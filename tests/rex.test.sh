@@ -501,11 +501,14 @@ test_rex_claude_receipt_captures_only_an_explicit_native_resume_uuid() {
     bin: "$RT/bin/runtime"
 YAML
   local native=6b90062c-f7b9-4cf4-859c-6bba6e90df1d
-  _rex_launch widget-orch claude "$RT/ws/repos/widget" widget 'env CEL_ROLE=orchestrator' --resume "$native" >/dev/null
+  _REX_CLAUDE_GATEWAY_MODEL=work/claude-opus-5-5 _rex_launch widget-orch claude "$RT/ws/repos/widget" widget \
+    'env CEL_ROLE=orchestrator' --resume "$native" --model work/claude-opus-5-5 >/dev/null
+  assert_eq "$(cel_agent_list | jq -r '.result.agents[] | select(.name == "widget-orch") | .gateway_model')" work/claude-opus-5-5 || { _rext_down; return 1; }
   assert_eq "$(jq -r .agent_session.value "$CEL_REX_STATE/widget-orch.json")" "$native"
   rex_agent_stop rex/session:test/block:test
   _rex_launch widget-orch claude "$RT/ws/repos/widget" widget 'env CEL_ROLE=orchestrator' >/dev/null
   assert_eq "$(jq 'has("agent_session")' "$CEL_REX_STATE/widget-orch.json")" false
+  assert_eq "$(jq 'has("gateway_model")' "$CEL_REX_STATE/widget-orch.json")" false || { _rext_down; return 1; }
   _rext_down
 }
 

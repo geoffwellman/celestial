@@ -1477,17 +1477,16 @@ quota_pools() { # [--cached]   (the subscription list on stdin otherwise)
   if [ "$v" = null ]; then printf null; else jq -c 'if .applied then .pools else null end' <<<"$v"; fi
 }
 
-# NOT IN A POOL: the agents whose runtime is Claude Code (`claude`) on this
-# box. cel starts Claude Code on the box's own Claude login and never points
-# it at the gateway, so no pool can hold it. An agent in a sandbox is not on
-# this box's login, and is not one of these. [{name, runtime}], or `null`
-# when the agent list cannot be read - unknown, never "none".
-_quota_unpooled_agents() {
+# Partition one live roster by the gateway model recorded at launch. Profiles
+# and pool defaults may have changed since. Unknown is never an empty roster.
+_quota_claude_agents() {
   local roster
   command -v cel_agent_list >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/rex.sh"
   roster="$(cel_agent_list 2>/dev/null)" || { printf null; return 0; }
   jq -c '[.result.agents[]? | objects | select(.agent == "claude" and (.sandbox // "") == "")
-          | {name: (.name // .pane_id // "?"), runtime: "claude"}] | unique_by(.name)' <<<"$roster" 2>/dev/null \
+          | {name: (.name // .pane_id // "?"), model: (.gateway_model // "")}]
+          | {direct: (map(select(.model == "") | {name, runtime: "claude"}) | unique_by(.name)),
+             gateway: (map(select(.model != "") | . + {pool: (if .model | contains("/") then .model | split("/")[0] else null end)}) | unique_by(.name))}' <<<"$roster" 2>/dev/null \
     || printf null
 }
 
@@ -1577,7 +1576,7 @@ quota_read_doc() {
   if [ "$view" != null ]; then
     subs="$(jq -c --argjson v "$view" "$_SUB_KEY_JQ"'
       map(if type == "object" and ((sub_key) as $k | $v.keys | has($k)) then . + {pool: $v.keys[sub_key]} else . end)' <<< "$subs")"
-    agents="$(_quota_unpooled_agents)"
+    agents="$(_quota_claude_agents)"
   fi
   for p in $(_quota_providers ""); do
     while IFS=$'\t' read -r wn wd; do
@@ -1599,7 +1598,7 @@ quota_read_doc() {
   jq -nc --argjson s "$subs" --argjson b "$bal" --argjson o "$pool" --argjson g "$gw" \
     --argjson v "$view" --argjson a "$agents" \
     '{doc: ({subscriptions: $s, balances: $b, orch_pool: $o, gateway: $g}
-            + (if $v == null then {} else {pools: $v.pools, pools_applied: $v.applied, agents_not_in_a_pool: $a} end)),
+            + (if $v == null then {} else {pools: $v.pools, pools_applied: $v.applied, agents_not_in_a_pool: $a.direct, gateway_claude_agents: $a.gateway} end)),
       pool_view: $v}'
 }
 
@@ -1725,6 +1724,8 @@ if (type == "object") and ((.doc | type) == "object") then
         else (["NOTE", "  gateway.pools has \($v.faults) fault(s) - accounts it could not place are left out: cel gateway pools --check"] | join("\u001f")) end),
        (if ($v.applied | tostring) == "true" then empty
         else (["NOTE", "  pools are set but not applied - the gateway still serves every account to every agent (cel gateway pools --apply)"] | join("\u001f")) end),
+       (($R.doc.gateway_claude_agents // []) | group_by(.pool)[]
+        | ["NOTE", "  Claude Code (\(.[0].pool // "gateway without a pool")): \(map(.name) | join(", "))"] | join("\u001f")),
        (["UNPOOL", unpooled_text($R.doc.agents_not_in_a_pool)] | join("\u001f")),
        (["BLANK"] | join("\u001f"))
      end),
