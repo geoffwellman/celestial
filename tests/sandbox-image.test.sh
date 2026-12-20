@@ -61,6 +61,22 @@ _si_run() { # <fn> -> output; rc in SI_RC. The free-space floor is SI_FLOOR (GiB
 
 _si_builds() { grep -c '^build ' "$T/docker.log" || true; }
 
+test_sandbox_image_only_cold_build_skips_the_suite_proxy() {
+  source "$CEL_ROOT/tests/lib/sandbox-image.sh"
+  local dead="$HTTPS_PROXY" log
+  log="$(mktemp)"
+  [[ "$dead" == http://127.0.0.1:* ]] || return 1
+  docker() {
+    case "$1" in
+      image) echo "$HTTPS_PROXY" > "$log.inspect"; return 1 ;;
+      build) printf '%s' "${HTTP_PROXY-}${HTTPS_PROXY-}${ALL_PROXY-}${http_proxy-}${https_proxy-}${all_proxy-}" ;;
+      *) return 1 ;;
+    esac
+  }
+  sandbox_image_build "$log" || return 1
+  assert_eq "$(cat "$log.inspect")" "$dead" && assert_eq "$(cat "$log")" '' && assert_eq "$HTTPS_PROXY" "$dead"
+}
+
 test_sandbox_image_built_when_missing_with_keep_and_sha_labels() {
   _si_fixture
   local sum; sum="$(sha256sum "$T/root/docker/sandbox-base/Dockerfile" | cut -d' ' -f1)"

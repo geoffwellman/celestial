@@ -19,7 +19,15 @@ sandbox_image_tag() {
 sandbox_image_build() { # [log file]
   local tag; tag="$(sandbox_image_tag)"
   docker image inspect "$tag" >/dev/null 2>&1 && return 0
-  docker build -q --label cel.test=true -t "$tag" "$CEL_ROOT/docker/sandbox-base" >"${1:-/dev/null}" 2>&1
+  # Docker forwards proxy settings to the builder, including the suite's
+  # dead loopback proxy. Drop only that sentinel, only for this cold build.
+  (
+    local key
+    for key in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY; do
+      if [ "${CEL_TESTING:-}" = 1 ] && [ "${!key-}" = http://127.0.0.1:9 ]; then unset "$key"; fi
+    done
+    docker build -q --label cel.test=true -t "$tag" "$CEL_ROOT/docker/sandbox-base"
+  ) >"${1:-/dev/null}" 2>&1
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
