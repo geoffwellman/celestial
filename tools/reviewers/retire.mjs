@@ -1353,8 +1353,9 @@ function safeDirectory(state, { maxPackets = MAX_PACKETS } = {}) {
 // was read (a rewrite inside the clock's granularity would leave the stamp alone). Anything
 // else - no entry, another stamp, a young file, an index that is missing, unreadable, from
 // another version or state, or not ours - is read in full, as before. A dry run reads the index
-// and writes nothing. The guard protects the entire retirements folder against agent writes:
-// a stamp detects a changed packet, not someone editing the index itself.
+// and writes nothing. Stamps detect changed packets, not edits to the index. The guard
+// refuses agent edit tools, common shell writers and inline interpreters naming this folder.
+// It is a tripwire, not isolation: removing or moving the parent can still replace the tree.
 // The index is a cache: deleting it costs one full read.
 const INDEX_NAME = '.cite-index';
 const INDEX_VERSION = 1;

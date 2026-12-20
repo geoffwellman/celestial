@@ -2135,7 +2135,8 @@ _guard_pipelines_write() { # <command> -> 0 when a piece writes to the pipelines
 # way). Only the WORKSPACE's folder.
 _guard_runs_path() { _guard_ws_cel_path runs "$1"; }
 
-# Rex's evidence and the cache trusted by gc are one write-protected tree.
+# The guard catches familiar writers and inline interpreters naming Rex's
+# evidence. It does not sandbox code or protect a move of the parent.
 _GUARD_RETIRE_DENY='deny only cel may write retirement evidence and its index (cel/rex/retirements/)'
 _guard_retire_path() {
   local root="${XDG_STATE_HOME:-$HOME/.local/state}/cel/rex/retirements" custom="${CEL_REX_STATE:-}/retirements"
@@ -2170,6 +2171,14 @@ _guard_retire_target() { # <word> <possible working directories>
   return 1
 }
 _guard_retire_write() {
+  # Inline code can write without a shell redirect. As with QA status, judge
+  # the path it names rather than trying to parse a second language.
+  local interpreter='(^|[[:space:]/;|&])(node(js)?|python[0-9.]*|ruby|perl|bun|deno|php)([[:space:]]+[^[:space:];|&]+)*[[:space:]]+(-[A-Za-z]*[ec]|--eval)([[:space:]=]|$)'
+  if [[ "$1" == *retirements* && "$1" =~ $interpreter ]]; then
+    [[ "$1" =~ (^|/)cel/rex/retirements([^A-Za-z0-9_.-]|$) || "$1" == *'CEL_REX_STATE'*'/retirements'* ]] && return 0
+    [[ -n "${CEL_REX_STATE:-}" && "$1" == *"$CEL_REX_STATE/retirements"* ]] && return 0
+    _guard_cmd_reaches _guard_retire_path "$1" && return 0
+  fi
   _guard_shell_writes_to _guard_retire_target "$1"
 }
 # A READ-ONLY REPO IS WRITTEN BY NO AGENT (workspace.yaml repos[].read_only, lib/workspace.sh): a client repo the workspace
