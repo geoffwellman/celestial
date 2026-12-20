@@ -120,7 +120,12 @@ left it back there, and says the id is new. Each receipt goes back to the scope 
 it had. An undo that skips an agent (its launch is still running) or stops part-way keeps
 the record open, to be run again: the record names the session each agent was put back
 in, so the rerun puts the rest beside them in that same reopened session while Rex lists
-it, and opens one new one only if that session is gone too. Core and the owner run it; a
+it, and opens one new one only if that session is gone too. A step that fails after it
+reopened a session closes that session again while only its placeholder window is in it;
+one that stops for good (its process dies, or Rex's answer to opening the session is lost)
+leaves the record naming the session - by id, or by that placeholder, labelled for the
+record and move before the session is asked for - and the rerun puts the agents there, so
+an undo never leaves two sessions under one label. Core and the owner run it; a
 product agent may only dry-run it.
 
 ## Restarting a Rex agent

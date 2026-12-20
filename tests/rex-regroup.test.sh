@@ -450,6 +450,109 @@ test_regroup_undo_run_again_opens_one_session_when_the_reopened_one_is_gone() {
   _rg_down
 }
 
+# After an undo of the _rg_both regroup: Rex lists the recorded widget and ONE widget-orch
+# (S_N), and no other session; the three agents that left widget-orch are back in it, its
+# windows are theirs alone under their old labels, and their processes are the ones they
+# were. Says what is wrong.
+_rg_back_in_one_session() { # <pids "orch lead docs"> -> S_N
+  local a st="$FAKE_REX_DIR/state.json"
+  S_N="$(jq -r '[.sessions[] | select(.label == "widget-orch") | .session_id] | if length == 1 then .[0] else "" end' "$st")"
+  [ -n "$S_N" ] && [ "$(jq '.sessions | length' "$st")" = 2 ] \
+    || { echo "sessions: $(jq -c '[.sessions[] | [.session_id, .label, [.windows[]?.label]]]' "$st")"; return 1; }
+  for a in widget-orch widget-lead widget-docs; do
+    [ "$(_rg_session_of_block "$(_rg_field "$a" .rex_block)")" = "$S_N" ] && [ "$(_rg_field "$a" .rex_session)" = "$S_N" ] \
+      || { echo "$a is not back in $S_N"; return 1; }
+  done
+  [ "$(_rg_labels "$S_N" | sort | tr '\n' '|')" = "widget lead|widget solo|widget/docs solo|" ] \
+    || { echo "$S_N holds: $(_rg_labels "$S_N" | tr '\n' '|')"; return 1; }
+  [ "$(_rg_field widget-orch .pid) $(_rg_field widget-lead .pid) $(_rg_field widget-docs .pid)" = "$1" ] \
+    || { echo 'an agent was restarted'; return 1; }
+}
+_rg_first_undo_window() { # <record> -> the window of the first agent its undo moves
+  _rg_window_of_block "$(jq -r 'first(.moves[] | select(.action == "move")) | .block' "$1")"
+}
+
+# AN UNDO STEP THAT FAILS LEAVES NO SESSION BEHIND. The regroup closed widget-orch; the undo
+# reopens it for the first agent, and Rex refuses to move that agent's window into it. The
+# session holds only its placeholder, so it is closed again: Rex lists no widget-orch. The
+# undo run again opens one widget-orch and puts all three agents back in it.
+test_regroup_undo_step_that_fails_closes_the_session_it_opened() {
+  _rg_setup
+  local S_P S_O S_N out rc=0 rec pids
+  _rg_both || { echo 'fixture: the two sessions were not set up'; _rg_down; return 1; }
+  pids="$(_rg_field widget-orch .pid) $(_rg_field widget-lead .pid) $(_rg_field widget-docs .pid)"
+  ( cmd_regroup ) >/dev/null 2>&1 || { echo 'the regroup itself failed'; _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json | head -1)"
+  _rg_first_undo_window "$rec" > "$FAKE_REX_DIR/fail.window-move"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" && { echo "an undo whose window move was refused said it was done: $out"; _rg_down; return 1; }
+  rm -f "$FAKE_REX_DIR/fail.window-move"
+  assert_contains "$out" "Rex refused to move" || { _rg_down; return 1; }
+  assert_eq "$(jq '[.sessions[] | select(.label == "widget-orch")] | length' "$FAKE_REX_DIR/state.json")" 0 \
+    || { echo "the failed step left a session: $(jq -c '[.sessions[] | [.session_id, .label, [.windows[]?.label]]]' "$FAKE_REX_DIR/state.json")"; _rg_down; return 1; }
+
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "the undo run again failed: $out"; _rg_down; return 1; }
+  _rg_back_in_one_session "$pids" || { echo "$out"; _rg_down; return 1; }
+  _rg_down
+}
+
+# A STEP THAT DIES WITH ITS SESSION OPEN LEAVES IT TO THE RERUN. The undo reopens widget-orch
+# and records it before it puts anything in it; the step dies at the first window move. Rex
+# lists one widget-orch, holding only its placeholder. The undo run again puts all three agents
+# in that very session, opens none, and the placeholder goes.
+test_regroup_undo_run_again_after_a_step_died_puts_the_agents_in_the_session_it_opened() {
+  _rg_setup
+  local S_P S_O S_N out rc=0 rec pids R n
+  _rg_both || { echo 'fixture: the two sessions were not set up'; _rg_down; return 1; }
+  pids="$(_rg_field widget-orch .pid) $(_rg_field widget-lead .pid) $(_rg_field widget-docs .pid)"
+  ( cmd_regroup ) >/dev/null 2>&1 || { echo 'the regroup itself failed'; _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json | head -1)"
+  _rg_first_undo_window "$rec" > "$FAKE_REX_DIR/crash.window-move"
+  ( cmd_regroup --undo "$rec" ) >/dev/null 2>&1 && { echo 'an undo whose step died said it was done'; _rg_down; return 1; }
+  rm -f "$FAKE_REX_DIR/crash.window-move"
+  R="$(jq -r '[.sessions[] | select(.label == "widget-orch") | .session_id] | if length == 1 then .[0] else "" end' "$FAKE_REX_DIR/state.json")"
+  [ -n "$R" ] && [ "$(jq --arg s "$R" '[.sessions[] | select(.session_id == $s) | .windows[]] | length' "$FAKE_REX_DIR/state.json")" = 1 ] \
+    || { echo "fixture: the step did not die with one widget-orch holding its placeholder: $(jq -c '[.sessions[] | [.session_id, .label, [.windows[]?.label]]]' "$FAKE_REX_DIR/state.json")"; _rg_down; return 1; }
+
+  n="$(_rg_ncalls)"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "the undo run again failed: $out"; _rg_down; return 1; }
+  _rg_back_in_one_session "$pids" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$S_N" "$R" || { echo 'the agents were not put in the session the step opened'; _rg_down; return 1; }
+  assert_eq "$(_rg_calls_from "$n" | grep -c '^new ')" 0 || { echo "sessions opened: $(_rg_calls_from "$n" | grep '^new ')"; _rg_down; return 1; }
+  assert_contains "$out" "into session $R, reopened as widget-orch" || { _rg_down; return 1; }
+  _rg_down
+}
+
+# A SESSION WHOSE ID THE UNDO NEVER HEARD IS STILL ITS OWN. Rex opens widget-orch but the
+# answer to `rex new` is lost, and Rex refuses to close that session again, so the undo stops
+# with it open and its id unrecorded. Its one window is the placeholder the undo labelled for
+# that step before it asked: the undo run again finds it there, puts all three agents in it,
+# and opens none.
+test_regroup_undo_run_again_puts_the_agents_in_a_session_whose_opening_answer_was_lost() {
+  _rg_setup
+  local S_P S_O S_N out rc=0 rec pids R n
+  _rg_both || { echo 'fixture: the two sessions were not set up'; _rg_down; return 1; }
+  pids="$(_rg_field widget-orch .pid) $(_rg_field widget-lead .pid) $(_rg_field widget-docs .pid)"
+  ( cmd_regroup ) >/dev/null 2>&1 || { echo 'the regroup itself failed'; _rg_down; return 1; }
+  rec="$(ls "$CEL_REX_STATE"/regroup/*.json | head -1)"
+  printf widget-orch > "$FAKE_REX_DIR/fail.new"; printf widget-orch > "$FAKE_REX_DIR/fail.kill"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" && { echo "an undo whose session never opened said it was done: $out"; _rg_down; return 1; }
+  rm -f "$FAKE_REX_DIR/fail.new" "$FAKE_REX_DIR/fail.kill"
+  assert_contains "$out" "Rex did not open a session" || { _rg_down; return 1; }
+  R="$(jq -r '[.sessions[] | select(.label == "widget-orch") | .session_id] | if length == 1 then .[0] else "" end' "$FAKE_REX_DIR/state.json")"
+  [ -n "$R" ] || { echo "fixture: Rex did not keep the one widget-orch it opened: $(jq -c '[.sessions[] | [.session_id, .label]]' "$FAKE_REX_DIR/state.json")"; _rg_down; return 1; }
+  [ "$(jq -r '[.moves[].undo_pending.session // empty] | length' "$rec")" = 0 ] || { echo 'fixture: the record named the session'; _rg_down; return 1; }
+
+  n="$(_rg_ncalls)"
+  out="$( (cmd_regroup --undo "$rec") 2>&1 )" || rc=$?
+  [ "$rc" = 0 ] || { echo "the undo run again failed: $out"; _rg_down; return 1; }
+  _rg_back_in_one_session "$pids" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$S_N" "$R" || { echo 'the agents were not put in the session the first run opened'; _rg_down; return 1; }
+  assert_eq "$(_rg_calls_from "$n" | grep -c '^new ')" 0 || { echo "sessions opened: $(_rg_calls_from "$n" | grep '^new ')"; _rg_down; return 1; }
+  _rg_down
+}
+
 # AN AGENT WHOSE WINDOW ALSO HOLDS AN OWNER'S PANE STAYS, AND SO DOES ITS SESSION. The
 # owner split a pane into the lead's window in widget-orch: a window move would carry it,
 # so the lead is skipped with a warning that names widget-orch as staying, and the dry run

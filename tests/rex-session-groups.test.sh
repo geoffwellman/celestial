@@ -1088,37 +1088,46 @@ test_rex_sweep_keeps_a_session_while_a_launch_holds_a_receipt_for_a_block_past_a
   _sg_down
 }
 
-# A SESSION CLOSE NEVER CLOSES A SESSION WHOSE WINDOWS IT CANNOT READ. One session has a
-# window with no layers, the other a block that is not a block (a jq error), each beside
-# a dead agent's restored idle shell. Asked to close each, it closes neither, and every
-# product record and receipt is as it was.
+# A SESSION CLOSE THAT CANNOT READ A SESSION'S BLOCKS LEAVES IT, EVEN WHEN A SECOND READ
+# WOULD CALL IT IDLE. The blocks are what it locks: a dead agent's restored idle shell
+# whose receipt still names the session it was in before is tied to this one only by its
+# block. Rex's first answer has a block that is not a block (a jq error); every later
+# answer shows that shell alone, idle. While a launch holds that agent's receipt the
+# session is kept, and every product record and receipt is as it was. Once the launch is
+# done and the blocks read, the same session closes.
 test_rex_session_close_keeps_a_session_whose_windows_it_cannot_read() {
   _sg_setup
-  local S1="session:no-layers" S2="session:bad-block" kills="$RT/kills" shell dead snap
-  rex_product_session_write alpha widget "$S1" widget created
-  rex_product_session_write alpha gadget "$S2" gadget created
+  local S="session:unread" B="block:1" kills="$RT/kills" reads="$RT/reads" f="$CEL_REX_STATE/widget-orch.json" shell dead hold snap
+  rex_product_session_write alpha widget "$S" widget created
   sleep 300 & shell=$!
   sleep 0 & dead=$!; wait "$dead" 2>/dev/null || true
-  jq -n --argjson p "$dead" '{name: "widget-orch", pid: $p, pid_start: "1", rex_block: "block:1", rex_session: "session:no-layers"}' > "$CEL_REX_STATE/widget-orch.json"
-  jq -n --argjson p "$dead" '{name: "gadget-orch", pid: $p, pid_start: "1", rex_block: "block:2", rex_session: "session:bad-block"}' > "$CEL_REX_STATE/gadget-orch.json"
+  jq -n --arg b "$B" --argjson p "$dead" '{name: "widget-orch", pid: $p, pid_start: "1", rex_block: $b, rex_session: "session:before"}' > "$f"
   snap="$(cat "$CEL_REX_STATE"/*.json "$CEL_REX_STATE"/product-sessions/*.json | sha256sum)"
-  : > "$kills"
+  : > "$kills"; : > "$reads"
   export CEL_REX_LOGIN_SHELL=sleep
   _rex_cli() {
     case "$*" in
-      *" ls --json") printf '{"sessions":[{"session_id":"%s"},{"session_id":"%s"}]}' "$S1" "$S2" ;;
-      *"session inspect $S1 --json") printf '{"session_id":"%s","windows":[{"window_id":"window:0"},{"window_id":"window:1","layers":[{"layer_id":"layer:1","blocks":[{"block_id":"block:1"}]}]}]}' "$S1" ;;
-      *"session inspect $S2 --json") printf '{"session_id":"%s","windows":[{"window_id":"window:2","layers":[{"layer_id":"layer:2","blocks":[{"block_id":"block:2"},"broken"]}]}]}' "$S2" ;;
+      *" ls --json") printf '{"sessions":[{"session_id":"%s"}]}' "$S" ;;
+      *"session inspect $S --json")
+        printf 'read\n' >> "$reads"
+        if [ "$(wc -l < "$reads")" = 1 ]; then
+          printf '{"session_id":"%s","windows":[{"window_id":"window:1","layers":[{"layer_id":"layer:1","blocks":["broken",{"block_id":"%s"}]}]}]}' "$S" "$B"
+        else
+          printf '{"session_id":"%s","windows":[{"window_id":"window:1","layers":[{"layer_id":"layer:1","blocks":[{"block_id":"%s"}]}]}]}' "$S" "$B"
+        fi ;;
       *"block call process"*) printf '{"child":{"pid":%s,"name":"sleep"},"foreground":{"pid":%s,"name":"sleep"}}' "$shell" "$shell" ;;
       *"kill "*) printf '%s\n' "$*" >> "$kills" ;;
       *) return 1 ;;
     esac
   }
-  _rex_session_close "$S1" >/dev/null 2>&1 || true
-  _rex_session_close "$S2" >/dev/null 2>&1 || true
+  exec {hold}>"$f.lock"; flock "$hold"
+  _rex_session_close "$S" >/dev/null 2>&1 || true
+  exec {hold}>&-
+  [ ! -s "$kills" ] || { echo "the close went on past blocks it could not read, and closed the session while a launch held the receipt of the agent in it: $(cat "$kills")"; unset CEL_REX_LOGIN_SHELL; kill "$shell"; _sg_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE"/*.json "$CEL_REX_STATE"/product-sessions/*.json | sha256sum)" "$snap" || { echo 'a record or a receipt changed'; unset CEL_REX_LOGIN_SHELL; kill "$shell"; _sg_down; return 1; }
+  _rex_session_close "$S" >/dev/null 2>&1 || true
   unset CEL_REX_LOGIN_SHELL; kill "$shell"
-  [ ! -s "$kills" ] || { echo "a session whose windows could not be read was closed: $(cat "$kills")"; _sg_down; return 1; }
-  assert_eq "$(cat "$CEL_REX_STATE"/*.json "$CEL_REX_STATE"/product-sessions/*.json | sha256sum)" "$snap" || { echo 'a record or a receipt changed'; _sg_down; return 1; }
+  assert_eq "$(sort -u "$kills")" "--autostart=false kill $S" || { echo 'an idle session whose blocks read was kept'; _sg_down; return 1; }
   _sg_down
 }
 

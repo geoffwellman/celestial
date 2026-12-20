@@ -1,0 +1,2 @@
+### Fixed
+- `cel agent regroup --undo` no longer leaves a second session under an agent's old label when a step fails after reopening that session. A step that fails closes the session it opened again while nothing but its placeholder is in it. One that stops for good (the process dies, or Rex's answer to opening the session is lost) leaves the record naming that session, and the undo run again puts the agents in it rather than opening another (b86).
