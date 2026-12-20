@@ -450,10 +450,10 @@ test_rex_solo_restart_keeps_exactly_the_live_blocks_in_one_product_session() {
   local host old peer
   host="$(_sg_field widget-orch .rex_session)"
   old="$(_sg_field widget-orch .pane_id)"
-  peer="$(_sg_field widget-rex .pane_id)"
+  peer="$(_sg_field widget-rex .rex_block)"
   _REX_REPLACE="$old" _sg_host || { _sg_down; return 1; }
   _rex_live "$CEL_REX_STATE/widget-orch.json" && _rex_live "$CEL_REX_STATE/widget-rex.json" &&
-    jq -e --arg host "$host" --arg old "$old" --arg peer "$peer" --arg new "$(_sg_field widget-orch .pane_id)" '
+    jq -e --arg host "$host" --arg old "${old##*/}" --arg peer "$peer" --arg new "$(_sg_field widget-orch .rex_block)" '
       $new != $old and (.sessions | length == 1) and (.sessions[0] |
         .session_id == $host and (.windows | length == 2) and
         ([.windows[].layers[].blocks[].block_id] | sort) == ([$new,$peer] | sort))' \
