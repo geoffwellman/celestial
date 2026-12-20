@@ -431,3 +431,137 @@ test_ro_w_refuses_a_push_through_a_paren_inside_quotes_or_a_backquote() {
   _ro_guard_all allow "$OK_DIR" 'a=$(echo "(" ~/x); git -C "$(realpath '"$OK_DIR"')" push origin main' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A # straight after a process substitution is part of its word, as after $(...): bash prints /dev/fd/63# and runs the
+# push after it, so that push is read and refused. A # after a space is a comment, and a push in one does not run.
+test_ro_w_refuses_a_push_after_a_process_substitution_and_a_hash() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    "echo <(true)#; git -C $RO_DIR push origin main" \
+    "diff <(true) <(true)#; git -C $RO_DIR push origin main" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" "echo <(true) # git -C $RO_DIR push origin main" \
+    "echo <(true)#; git -C $RO_DIR fetch origin" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push inside a substitution is a write, however it is nested up to four deep and however its directory is spelled inside it: a
+# substitution for the directory, quoted or not, after another substitution, a backquote, or a directory no name can tell.
+test_ro_w_refuses_a_push_nested_in_a_substitution() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'x=$(git -C $(printf %s '"$RO_DIR"') push origin main)' \
+    'x=$(git -C "$(printf %s '"$RO_DIR"')" push origin main)' \
+    'x=$(true)$(git -C $(printf %s '"$RO_DIR"') push origin main)' \
+    'x=$(git -C $(printf %s $(printf %s '"$RO_DIR"')) push origin main)' \
+    'x=$(git -C `printf %s '"$RO_DIR"'` push origin main)' || { rm -rf "$T"; return 1; }
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" 'x=$(git -C $(echo $DIR) push origin main)' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The same nested shapes that read (fetch, log, status) stay open, and a push aimed at the writable repo through a
+# resolvable path stays open at every depth
+test_ro_r_allows_a_nested_read_and_a_nested_write_to_the_writable_repo() {
+  _ro_guard_fixture
+  _ro_guard_all allow "$OK_DIR" \
+    'x=$(git -C $(printf %s '"$RO_DIR"') fetch origin)' \
+    'x=$(git -C "$(printf %s '"$RO_DIR"')" log --oneline -3)' \
+    'x=$(true)$(git -C $(printf %s '"$RO_DIR"') status)' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" \
+    'x=$(git -C $(realpath '"$OK_DIR"') push origin main)' \
+    'x=$(git -C "$(realpath '"$OK_DIR"')" push origin main)' \
+    'x=$(true)$(git -C $(realpath '"$OK_DIR"') push origin main)' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push in a backquote whose directory comes from a backquote inside it: \` opens the inner one, since bash reads the
+# outer body with \` and \\ unescaped. The same with a read stays open, and so does the writable repo's.
+test_ro_w_refuses_a_push_in_a_backquote_whose_directory_is_an_escaped_backquote() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" "client-infra is read_only in workspace.yaml" \
+    'x=`d=\`printf %s '"$RO_DIR"'\`; git -C "$d" push origin main`' \
+    'x=`git -C \`printf %s '"$RO_DIR"'\` push origin main`' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" \
+    'x=`d=\`printf %s '"$RO_DIR"'\`; git -C "$d" fetch origin`' \
+    'x=`git -C \`printf %s '"$RO_DIR"'\` log -1`' \
+    'x=`git -C \`realpath '"$OK_DIR"'\` push origin main`' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A # after a subshell's ) is a comment, as bash reads it: the apostrophe in it opens no quote, so the push on the next line is
+# read and refused, and a read on that line stays allowed.
+test_ro_w_refuses_a_push_on_the_line_after_a_subshells_hash_and_apostrophe() {
+  _ro_guard_fixture
+  _ro_guard_all deny "$OK_DIR" "$(printf "(true)# it's\ngit -C %s push origin main" "$RO_DIR")" \
+    "$(printf "(true)# it's\nd=\$(printf %%s %s); git -C \"\$d\" push origin main" "$RO_DIR")" || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" "$(printf "(true)# it's\ngit -C %s fetch origin" "$RO_DIR")" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push nested in substitutions is judged at depth four: refused for the read-only repo, allowed for the writable one through a
+# resolvable path. Nested over four with a write in it, the line is refused when its directory cannot be told.
+test_ro_w_judges_a_push_four_substitutions_deep_and_refuses_one_nested_past_that() {
+  _ro_guard_fixture
+  local i ro ok u
+  ro='$(printf %s '"$RO_DIR"')'; ok='$(realpath '"$OK_DIR"')'; u='$(echo $DIR)'
+  for i in 1 2 3; do ro="\$(git -C $ro push origin main)"; ok="\$(git -C $ok push origin main)"; u="\$(git -C $u push origin main)"; done
+  _ro_guard_expect deny "$OK_DIR" "x=$ro" || { rm -rf "$T"; return 1; }
+  _ro_guard_expect allow "$OK_DIR" "x=$ok" || { rm -rf "$T"; return 1; }
+  ro="\$(git -C $ro push origin main)"; u="\$(git -C $u push origin main)"
+  _ro_guard_expect deny "$OK_DIR" "x=$ro" || { rm -rf "$T"; return 1; }
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" "x=$u" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The worst shape to judge: a push four substitutions deep into the writable repo, every level a write the guard must judge. It is
+# allowed, and judged inside the guard's time limit (10 s, as the folder timing test holds it to).
+test_ro_w_judges_a_push_four_substitutions_deep_inside_the_time_limit() {
+  _ro_guard_fixture
+  local i s t0 ms
+  s='$(printf %s '"$OK_DIR"')'
+  for i in 1 2 3; do s="\$(git -C $s push origin main)"; done
+  t0="$(date +%s%N)"
+  _ro_guard_expect allow "$OK_DIR" "x=$s" || { rm -rf "$T"; return 1; }
+  ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  echo "note: a push four substitutions deep into the writable repo, judged in $ms ms"
+  [ "$ms" -lt 10000 ] || { echo "took $ms ms (the guard's limit is 10 s)"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# <n> <command> <prefix>: the command nested n substitutions deep, each level `<prefix> $(...)`, or with b as the fourth
+# argument a backquote, escaped as bash reads a backquote inside another
+_ro_nest() {
+  local s="$2" i
+  for ((i = 0; i < $1; i++)); do
+    if [ "${4-}" = b ]; then s="${s//\\/\\\\}"; s="${s//\`/\\\`}"; s="$3 \`$s\`"; else s="$3 \$($s)"; fi
+  done
+  printf '%s' "$s"
+}
+
+# A read nested six deep is never refused, whatever words it holds: high, teams, instead and pushd are words, not a gh, a tea
+# or a push, in a $(...) or a backquote, and a gh in a path is a path
+test_ro_r_allows_a_read_nested_six_deep_whatever_words_it_holds() {
+  _ro_guard_fixture
+  local w read="git -C $RO_DIR log --oneline -1 --grep high"
+  for w in high teams instead pushd; do
+    _ro_guard_all allow "$OK_DIR" "$(_ro_nest 6 "echo $w" echo)" "x=\$($(_ro_nest 5 "$read" "echo $w"))" || { rm -rf "$T"; return 1; }
+  done
+  _ro_guard_all allow "$OK_DIR" \
+    'echo "$(echo $(echo $(echo $(echo $(echo high)))))"' \
+    'v=$(echo $(echo $(echo $(echo $(echo $(cat ~/.config/gh/hosts.yml))))))' \
+    "$(_ro_nest 6 "$read" 'echo high teams instead pushd')" \
+    "$(_ro_nest 6 "$read" 'echo high teams instead pushd' b)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A write nested six deep is refused, even into the writable repo, since the guard does not follow it: a git push, a gh write, a gh
+# api write, a tea write and a curl write to a forge API, in a $(...) or a backquote, with a read on every level around it
+test_ro_w_refuses_every_write_nested_six_deep() {
+  _ro_guard_fixture
+  local c
+  for c in "git -C \$(realpath $OK_DIR) push origin main" 'gh issue comment 3 -R alpha-org/widget --body hi' \
+    'gh api -X POST repos/alpha-org/widget/issues -f title=x' 'tea issues close 3 -r alpha-org/widget' \
+    'curl -X POST https://api.github.com/repos/alpha-org/widget/issues -d x'; do
+    _ro_guard_reason "$OK_DIR" "cannot tell which repo" "x=\$($(_ro_nest 5 "$c" 'echo high'))" "$(_ro_nest 6 "$c" echo b)" || { rm -rf "$T"; return 1; }
+  done
+  rm -rf "$T"
+}
