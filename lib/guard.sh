@@ -2442,12 +2442,19 @@ _guard_git_route() { # <command>
 _guard_ro_env_var() { # <commands> -> _GEVR: possible variable or config change
   local ln re='(^|[^$A-Za-z0-9_])(GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)([^A-Za-z0-9_]|$)'
   local file='(^|[^[:alnum:]_])([.]git/(worktrees/[^/[:space:]]+/)?config|config[.]worktree|[.]gitconfig|git/config|/etc/gitconfig)([^[:alnum:]_]|$)'
+  local assignment='(^|[[:space:]])(GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)\+?='
+  local writer='(^|[[:space:]])(for|select|read|readarray|mapfile|export|unset|declare|typeset|local|readonly|let|printf[[:space:]]+-v)([[:space:]]|$)'
+  local reader='^[[:space:]]*((command|builtin)[[:space:]]+)?([^[:space:]]*/)?(cat|ls|grep|echo|printf)([[:space:]]|$)'
   _GEVR=""
   while IFS= read -r ln; do
+    # A reader can still redirect its output, and printf -v assigns a name.
+    # Check quoted arguments before removing their quotes: a displayed
+    # assignment is not an assignment to the shell.
+    if [[ "$ln" =~ $reader && "$ln" != *'>'* && ! "$ln" =~ $writer ]]; then continue; fi
+    if [[ "$ln" =~ $assignment ]]; then _GEVR="${BASH_REMATCH[2]}"; return 0; fi
     ln="${ln//\'/}"; ln="${ln//\"/}"
     if [[ "$ln" =~ $file ]]; then _GEVR=file; return 0; fi
-    [[ "$ln" =~ ^[[:space:]]*echo[[:space:]] ]] && continue
-    if [[ "$ln" =~ $re ]]; then _GEVR="${BASH_REMATCH[2]}"; return 0; fi
+    if [[ "$ln" =~ $writer && "$ln" =~ $re ]]; then _GEVR="${BASH_REMATCH[2]}"; return 0; fi
   done <<< "$1"
   return 1
 }

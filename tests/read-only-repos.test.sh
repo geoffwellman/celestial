@@ -769,7 +769,15 @@ test_ro_push_config_assignments_are_kept_apart_but_echoing_text_is_allowed() {
     "GIT_TERMINAL_PROMPT=0 git -C $OK_DIR push origin main" \
     "GIT_ASKPASS=true GIT_AUTHOR_NAME=x GIT_COMMITTER_EMAIL=y git -C $OK_DIR push origin main" \
     "HOME=/tmp/x npm test && git -C $OK_DIR push origin main" || { rm -rf "$T"; return 1; }
-  _ro_guard_all allow "$OK_DIR" "git -C $OK_DIR push origin main && echo \"HOME=x\"" || { rm -rf "$T"; return 1; }
+  local read_cmd failed=0
+  for read_cmd in 'echo "HOME=x"' "printf 'HOME=x\\n'" "printf '%s' 'GIT_DIR=/tmp'" \
+    'grep HOME README.md' 'grep "GIT_DIR=/tmp" README.md' 'cat .git/config' 'ls ~/.gitconfig' \
+    'grep url .git/config' 'printf "%s" .git/config'; do
+    _ro_guard_expect allow "$OK_DIR" "$read_cmd && git -C $OK_DIR push origin main" || failed=1
+  done
+  _ro_guard_all deny "$OK_DIR" 'printf -v HOME /tmp; git push origin main' \
+    'printf x >> .git/config; git push origin main' 'cat x > ~/.gitconfig; git push origin main' || failed=1
+  [ "$failed" = 0 ] || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
