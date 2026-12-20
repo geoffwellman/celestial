@@ -130,7 +130,7 @@ function AwayMode({ status }: { status: Home["away"] }) {
   }
   return (
     <div>
-      <Button className="navlink" disabled={pending || !status} aria-pressed={on} onClick={toggle}>
+      <Button className="navlink" disabled={pending || !status} aria-pressed={on} data-agent-confirm={`Turns away mode ${on ? "off" : "on"}`} onClick={toggle}>
         Away mode: {on === undefined ? "unknown" : on ? "on" : "off"}
       </Button>
       {on && status?.on && status.since && <time className="meta" dateTime={status.since}>Since {new Date(status.since).toLocaleString()}</time>}

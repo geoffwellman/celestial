@@ -2356,11 +2356,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // ---- act ----------------------------------------------------------------
   const NAME = /^[A-Za-z0-9._:-]{1,80}$/;
   const REF = /^[A-Za-z0-9._-]{1,80}\/[A-Za-z0-9._\/-]{1,160}$/;
-  const awayStatus = async () => {
+  // Read the atomic snapshot afresh after either a terminal or dashboard write.
+  const awayStatus = () => {
+    const dir = process.env.CEL_AFK_STATE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/afk');
     try {
-      const state = JSON.parse(await run(CEL(), ['afk', 'status', '--json'], 4000));
-      if (typeof state.on === 'boolean') return { on: state.on && !state.expired, since: state.since || null };
-    } catch { /* unavailable, not off */ }
+      const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+      // Match afk_state_json even when the deadline passes without a write.
+      const expired = state.until_epoch > 0 && state.until_epoch <= Math.floor(Date.now() / 1000);
+      if (typeof state.on === 'boolean') return { on: state.on && !expired, since: state.since || null };
+    } catch (err) {
+      if (err.code === 'ENOENT') return { on: false, since: null };
+    }
     return null;
   };
   const act = async (req, res, body) => {
@@ -2579,7 +2585,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // Not a `feed`: home names its own failed and pending reads, so one gh
       // failure elsewhere must not hold its next answer back as degraded.
       case 'home': {
-        const [v, away] = await Promise.all([slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all'))), awayStatus()]);
+        const v = await slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all')));
+        const away = awayStatus();
         return v && { v: { ...v, away }, at: Date.parse(v.at) };
       }
       // cel decide list reads each workspace's inbox mailbox (lib/decide.sh): kept while the inbox and the checkpoint records are

@@ -113,6 +113,12 @@ test_v2_away_owner_and_terminal_change() {
   assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on and (.away.since != null)')" true
   "$CEL_ROOT/bin/cel" afk off >/dev/null
   assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" false
+  printf '%s\n' '{"on":true,"until_epoch":1}' > "$CEL_AFK_STATE/state.json"
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" false
+  assert_eq "$(_v2_act '{"action":"afk.on"}' -H "x-cel-csrf: $TOKEN")" 200
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" true
+  assert_eq "$(_v2_act '{"action":"afk.off"}' -H "x-cel-csrf: $TOKEN")" 200
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq '.away.on')" false
   _v2_down
 }
 
