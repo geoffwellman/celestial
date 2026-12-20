@@ -135,15 +135,32 @@ test("Message sends the owner's text to that agent's inbox, and a refused act sa
   await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("cel did not restart it"))
 })
 
-test("Attach focuses a Herdr pane; a Rex window cannot be focused, and the detail says why", async () => {
+test("Attach focuses a Herdr pane", async () => {
   const user = userEvent.setup()
   feed = { ...withLeadAndCore(), agents: withLeadAndCore().agents.map((a) => (a.name === "widget-orch" ? { ...a, pane: "w1:p2", backend: "herdr" } : a)) }
   await openAgents()
   await user.click(screen.getByRole("button", { name: "Attach" }))
   await waitFor(() => expect(posts).toEqual([{ url: "/api/focus", body: { pane: "w1:p2" } }]))
+})
+
+test("Attach on a Rex agent shows the command that opens it, with its session, window and block, and Copy writes it", async () => {
+  const user = userEvent.setup()
+  const writeText = vi.fn(async () => {})
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+  const open = { app: "Rex", command: "rex focus -s session:fake0001 block:fake0007", target: "rex/session:fake0001/block:fake0007" }
+  feed = { ...withLeadAndCore(), agents: withLeadAndCore().agents.map((a) => (a.name === "widget-lead" ? { ...a, open, rex_session: "session:fake0001" } : a)) }
+  await openAgents()
   await user.click(screen.getByRole("option", { name: /^widget-lead/ }))
-  expect(screen.getByRole("button", { name: "Attach" })).toBeDisabled()
-  expect(screen.getByText("Rex windows open in Rex; the dashboard cannot focus one yet.")).toBeInTheDocument()
+  await user.click(within(screen.getByRole("group", { name: "Actions for widget-lead" })).getByRole("button", { name: "Attach" }))
+  const dialog = await screen.findByRole("dialog", { name: "Attach to widget-lead" })
+  expect(dialog).toHaveTextContent("on your Mac, or over ssh to the box")
+  expect(dialog).toHaveTextContent("widget-lead is in Rex session session:fake0001, window window:01a2-lead, block block:fake0007.")
+  expect(dialog).toHaveTextContent("rex focus -s session:fake0001 block:fake0007")
+  await user.click(within(dialog).getByRole("button", { name: "Copy command" }))
+  expect(writeText).toHaveBeenCalledWith("rex focus -s session:fake0001 block:fake0007")
+  expect(await within(dialog).findByText("Copied.")).toBeInTheDocument()
+  // nothing was sent: the owner runs the command in his own client
+  expect(posts).toEqual([])
 })
 
 test("Recent shows an agent's last things newest first, a reviewer's included", async () => {

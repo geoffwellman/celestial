@@ -982,8 +982,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       a.host = c.sandbox ? 'sandbox' : 'box';
       if (c.sandbox) a.sandbox = c.sandbox;
       if (c.rexWindow) a.rex_window = c.rexWindow;
-      // a Herdr pane is what the page can focus (/api/focus); a Rex agent has none the dashboard can name
+      // a Herdr pane is what the page can focus (/api/focus); a Rex agent's terminal is opened by the owner himself,
+      // with the command the run page gives (openOf), in the Rex session its receipt names
       a.pane = c.backend === 'herdr' ? c.pane : null;
+      if (c.backend === 'rex') {
+        a.open = openOf(c);
+        if (a.open) a.rex_session = REX_PANE.exec(c.pane)[1];
+      }
       const r = res.get(a.name);
       a.memory_mb = r && typeof r.memory_mb === 'number' ? r.memory_mb : null;
       if (!a.model && r && typeof r.model === 'string') a.model = r.model;
@@ -1591,17 +1596,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // (tools/drive/transcript.mjs), and sent as text, never markup.
   const PANE_LINES = 200;
   let redactor = null;
+  // How the owner opens an agent's terminal himself, where his client is attached: the command, its app and the
+  // terminal it names (the run page's and the Agents screen's Attach). The dashboard never runs it.
+  const REX_PANE = /^rex\/([^/\s]+)\/([^/\s]+)$/;
+  const openOf = (row) => {
+    const m = REX_PANE.exec(String(row.pane || ''));
+    if (row.backend === 'rex' && m) return { app: 'Rex', command: `rex focus -s ${m[1]} ${m[2]}`, target: row.pane };
+    if (row.backend === 'herdr' && /^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(row.pane || ''))) return { app: 'Herdr', command: `herdr pane focus ${row.pane}`, target: row.pane };
+    return null;
+  };
   const paneText = async (row) => {
-    const m = /^rex\/([^/\s]+)\/([^/\s]+)$/.exec(String(row.pane || ''));
+    const m = REX_PANE.exec(String(row.pane || ''));
+    const open = openOf(row);
     let out = null;
-    let open = null;
-    if (row.backend === 'rex' && m) {
-      out = await run('rex', ['capture', '-s', m[1], '-b', m[2], '--trim'], 5000);
-      open = { app: 'Rex', command: `rex focus -s ${m[1]} ${m[2]}`, target: row.pane };
-    } else if (row.backend === 'herdr' && /^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(row.pane || ''))) {
-      out = await run('herdr', ['pane', 'read', row.pane, '--source', 'recent', '--lines', String(PANE_LINES)], 5000);
-      open = { app: 'Herdr', command: `herdr pane focus ${row.pane}`, target: row.pane };
-    } else return { note: `${row.name}'s terminal is on a backend the dashboard has no read for (${row.backend || 'unknown'}).` };
+    if (open && open.app === 'Rex') out = await run('rex', ['capture', '-s', m[1], '-b', m[2], '--trim'], 5000);
+    else if (open) out = await run('herdr', ['pane', 'read', row.pane, '--source', 'recent', '--lines', String(PANE_LINES)], 5000);
+    else return { note: `${row.name}'s terminal is on a backend the dashboard has no read for (${row.backend || 'unknown'}).` };
     if (out === null) return { open, note: `${row.name}'s terminal did not answer just now.` };
     try { redactor ||= (await import('../drive/transcript.mjs')).redact; } catch { return { open, note: `${row.name}'s terminal is not shown: its redaction could not be loaded.` }; }
     const lines = out.replace(/\n+$/, '').split('\n');

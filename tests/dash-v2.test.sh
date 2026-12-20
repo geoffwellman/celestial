@@ -893,6 +893,12 @@ EOF
   # each keeps its own address: a Herdr pane id, or its Rex block
   assert_eq "$(printf '%s' "$f" | jq -r '[.orchestrators[] | select(.name == "alpha-orch" or .name == "bundle-orch") | .pane] | sort | join(" ")')" \
     "rex/session:bundle-orch/block:1 w0:p1"
+  # the Agents screen's Attach: a Rex agent carries the run page's open command for its session and block, and its
+  # session named; a Herdr agent keeps its pane for the dashboard's focus, and no command
+  local h; h="$(_v2_home 'ws=all')" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '.agents[] | select(.name == "widget-ui") | [.open, .rex_session, .pane]')" \
+    '[{"app":"Rex","command":"rex focus -s session:widget-ui block:1","target":"rex/session:widget-ui/block:1"},"session:widget-ui",null]' || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '.agents[] | select(.name == "alpha-orch") | [.open, .pane]')" '[null,"w0:p1"]' || { _v2_down; return 1; }
   # every workspace has its agents; core belongs to none
   assert_eq "$(printf '%s' "$f" | jq -r '[.orchestrators[].ws] | unique | join(",")')" "alpha,bundle"
   assert_eq "$(printf '%s' "$f" | jq '[.orchestrators[], .reviewers[] | select(.name == "core")] | length')" "0"

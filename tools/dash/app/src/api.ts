@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { useLive } from "./live"
+import type { Open } from "./attach"
 
 // What the server spliced into the page: the control token, the build line,
 // the update note. A placeholder left in a dev build reads as nothing.
@@ -87,6 +88,9 @@ export interface Agent {
   memory_mb?: number | null
   pool?: string | null
   pool_applied?: boolean
+  // a Rex agent: its Rex session, and the command the owner runs to open its terminal (the run page's Attach)
+  rex_session?: string
+  open?: Open | null
 }
 
 export interface Product {

@@ -2,6 +2,7 @@ import { Button } from "@ui-sdk/react/button"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { useEffect, useState } from "react"
+import { Attach, type Open } from "../attach"
 import { sendControl, type Agent, type Home } from "../api"
 import { ago, resetAt } from "../format"
 import { ListDetail, type Row } from "../listDetail"
@@ -45,6 +46,12 @@ function runsOn(a: Agent) {
   const host = a.sandbox ? `sandbox ${a.sandbox}` : a.host === "box" ? "the box" : "host not reported"
   const where = a.pane ? "a Herdr pane" : a.rex_window ? `Rex window ${a.rex_window}` : null
   return [a.runtime ?? "runtime not reported", a.model ?? "model not reported", host, where].filter(Boolean).join(" · ")
+}
+
+// where a Rex agent's terminal is, named: its session, its window and the block the command focuses
+function placeOf(a: Agent, open: Open) {
+  const block = open.target?.split("/").pop()
+  return `${a.name} is in ${open.app} session ${a.rex_session ?? "not recorded"}, window ${a.rex_window ?? "not recorded"}, block ${block ?? "not recorded"}.`
 }
 
 function billsOf(a: Agent) {
@@ -175,13 +182,15 @@ function Detail({ a }: { a: Agent }) {
           <Button disabled={busy} onClick={() => void answer(sendControl("/api/focus", JSON.stringify({ pane: a.pane })), "Focused its pane.")}>
             Attach
           </Button>
+        ) : a.open ? (
+          <Attach agent={a.name} open={a.open} where={placeOf(a, a.open)} />
         ) : (
           <>
             <Button disabled aria-describedby={`ag-attach-${a.name}`}>
               Attach
             </Button>
             <span className="meta" id={`ag-attach-${a.name}`}>
-              Rex windows open in Rex; the dashboard cannot focus one yet.
+              cel names no terminal for this agent, so there is nothing to attach to.
             </span>
           </>
         )}
