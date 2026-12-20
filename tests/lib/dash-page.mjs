@@ -1,15 +1,16 @@
 // One open dashboard page, as the app drives it on Home: each feed polled at the pace the app
-// polls it (tools/dash/app/src: shell 30 s, news 4 s, the rest 8 s). Usage:
+// polls it (tools/dash/app/src: shell 30 s, news 4 s, the rest 8 s). News itself
+// composes backlog and runs. Home reads accounts, not shared agents. Usage:
 //   node dash-page.mjs <port> <seconds> [--no-page]
 // Prints one line: the requests it made and how many did not answer 200.
 const [port, secs] = [process.argv[2], Number(process.argv[3] || 60)];
 const feeds = [
-  ['shell?ws=all', 30], ['home?ws=all', 8], ['decisions?ws=all', 8], ['news?ws=all', 4], ['runs?ws=all', 8], ['shared', 8], ['backlog?ws=all', 8],
+  ['shell?ws=all', 30], ['home?ws=all', 8], ['decisions?ws=all', 8], ['news?ws=all', 4], ['runs?ws=all', 8], ['accounts', 8],
 ];
 // Open the same live stream as the app, including the follow-up GETs it prompts.
 const stream = new AbortController();
 const params = new URLSearchParams();
-for (const [path] of feeds) params.append('w', `/api/v2/${path}`);
+for (const [path] of feeds) if (path !== 'accounts') params.append('w', `/api/v2/${path}`);
 async function listen() {
   const r = await fetch(`http://127.0.0.1:${port}/api/v2/live?${params}`, { signal: stream.signal });
   if (!r.ok) throw new Error(`live: ${r.status}`);
