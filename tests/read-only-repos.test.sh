@@ -684,6 +684,55 @@ test_ro_git_alias_pushes_follow_config_without_running_aliases() {
   return "$failed"
 }
 
+# Git follows an alias chain to any depth, so a chain longer than the guard follows may end in a push: it is a push from a
+# place that cannot be told, refused where the workspace has a read-only repo. A short chain that ends in a read stays open
+test_ro_w_an_alias_chain_longer_than_the_guard_follows_is_an_unknown_push() {
+  _ro_guard_fixture
+  local i
+  git -C "$OK_DIR" remote add ci git@github.com:alpha-org/client-infra.git
+  for i in $(seq 1 19); do git -C "$OK_DIR" config "alias.a$i" "a$((i + 1))"; done
+  git -C "$OK_DIR" config alias.a20 push
+  for i in $(seq 1 5); do git -C "$OK_DIR" config "alias.r$i" "r$((i + 1))"; done
+  git -C "$OK_DIR" config alias.r6 'log -1'
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" 'git a1 ci main' 'git a5 ci main' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" 'git r1' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# An alias --config-env could give comes from the environment, which the guard's own git cannot read, so a git command whose
+# verb is no builtin, with --config-env on it, is a push from a place that cannot be told; a builtin with one stays open
+test_ro_w_an_alias_config_env_could_give_is_an_unknown_push() {
+  _ro_guard_fixture
+  git -C "$OK_DIR" remote add ci git@github.com:alpha-org/client-infra.git
+  _ro_guard_reason "$OK_DIR" "cannot tell which repo" 'V=push git --config-env=alias.x=V x ci main' \
+    'git --config-env alias.x=V x ci main' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" 'P=cat git --config-env=core.pager=P log -1' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A line that sets git's config through the environment (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT and its KEY_n and VALUE_n),
+# or HOME or XDG_CONFIG_HOME, can give git an alias the guard's own git cannot read: a git command whose verb is no builtin is
+# then a push from a place that cannot be told, refused naming the variable. In a workspace with no read-only repo it is not
+test_ro_w_a_git_command_beside_a_variable_that_can_give_an_alias_is_an_unknown_push() {
+  _ro_guard_fixture
+  local c v
+  git -C "$OK_DIR" remote add ci git@github.com:alpha-org/client-infra.git
+  local -a cases=(
+    "GIT_CONFIG_PARAMETERS"$'\t'"GIT_CONFIG_PARAMETERS=\"'alias.x=push'\" git x ci main"
+    "GIT_CONFIG_PARAMETERS"$'\t'"export GIT_CONFIG_PARAMETERS=\"'alias.x=push'\"; git x ci main"
+    "GIT_CONFIG_COUNT"$'\t'"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=push git x ci main"
+    "HOME"$'\t'"HOME=$T/h git x ci main"
+    "XDG_CONFIG_HOME"$'\t'"XDG_CONFIG_HOME=$T/x git x ci main"
+  )
+  for c in "${cases[@]}"; do
+    v="${c%%$'\t'*}"
+    _ro_guard_reason "$OK_DIR" "the line sets $v," "${c#*$'\t'}" || { rm -rf "$T"; return 1; }
+  done
+  printf 'name: alpha\nrepos:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
+  for c in "${cases[@]}"; do _ro_guard_expect allow "$OK_DIR" "${c#*$'\t'}" || { rm -rf "$T"; return 1; }; done
+  rm -rf "$T"
+}
+
 # A remote already in the checkout's config, as git resolves it there: its url or pushurl, url.<base>.insteadOf and
 # pushInsteadOf (for a url given in a remote's place too), a remote whose name has a slash, a push that names its remote
 # after -o or by --repo, and one that names none (remote.pushDefault)
@@ -740,18 +789,41 @@ test_ro_push_config_spellings_require_a_separate_call_only_for_protected_workspa
   return "$failed"
 }
 
-# A push refused because HOME, XDG_CONFIG_HOME or a GIT_* variable that moves the repository or the config is set for it - by
-# its own leading assignments, env's, or a piece of the line that only assigns or exports it - says so: the refusal names the
-# variable, why it hides where the push goes, and what works instead (the push in a call of its own, without it), and names
-# the variables that count - every GIT_* but the six that only say how git talks or who commits
+# Quoted prose is data: a commit message that names HOME, GIT_DIR or .gitconfig beside a push to the writable repo is no
+# change to git's config, and the push stays open. Code still counts: a shell's -c string, eval's, a $(...) in the message,
+# and a quoted path to a config file are refused beside a push
+test_ro_r_quoted_prose_beside_a_push_is_no_config_change() {
+  _ro_guard_fixture
+  _ro_guard_all allow "$OK_DIR" "git commit -m 'read HOME docs' && git push origin main" \
+    "git commit -m 'Fix GIT_DIR handling for worktrees' && git push origin main" \
+    "git commit -m 'fix for .gitconfig parsing' && git push origin main" || { rm -rf "$T"; return 1; }
+  _ro_guard_reason "$OK_DIR" 'push in a call of its own' "bash -c 'read HOME'; git push origin main" \
+    'eval "read HOME"; git push origin main' 'git commit -m "$(read HOME)" && git push origin main' \
+    'printf x >> ".git/config"; git push origin main' 'cat >> "$HOME/.gitconfig"; git push origin main' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A bare config or config.worktree written in a .git folder, or in a worktree's folder under .git/worktrees, is git's config:
+# refused beside a push. Reading it there is not
+test_ro_w_a_bare_config_written_in_a_git_folder_is_a_config_change() {
+  _ro_guard_fixture
+  _ro_guard_reason "$OK_DIR" 'push in a call of its own' 'cd .git && printf x >> config; cd .. && git push origin main' \
+    'cd .git/worktrees/w && printf x >> config.worktree; cd ../../.. && git push origin main' || { rm -rf "$T"; return 1; }
+  _ro_guard_all allow "$OK_DIR" 'cd .git && cat config; cd .. && git push origin main' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A push refused because HOME, XDG_CONFIG_HOME or a GIT_* variable is set on the line - by its own leading assignments, env's,
+# or a piece of the line that assigns or exports it - says so: the refusal names the variable, why it hides where the push
+# goes, and what works instead (the push in a call of its own, without it), and names the variables that count: every GIT_*
 test_ro_w_a_push_beside_a_git_or_home_variable_is_refused_naming_it_and_what_works() {
   _ro_guard_fixture
   local v c k
-  for v in HOME XDG_CONFIG_HOME GIT_DIR GIT_CONFIG_GLOBAL; do
+  for v in HOME XDG_CONFIG_HOME GIT_DIR GIT_CONFIG_GLOBAL GIT_SSH_COMMAND; do
     c="$v=/tmp/elsewhere git -C $OK_DIR push origin main"
-    _ro_guard_reason "$OK_DIR" "the line sets $v, which moves the repository git pushes from or the config it reads its remotes from" "$c" \
+    _ro_guard_reason "$OK_DIR" "the line sets $v, which can change the repository git pushes from, the config it reads its remotes and aliases from, or how it reaches them" "$c" \
       && _ro_guard_reason "$OK_DIR" "Run the push in a call of its own, without setting $v on that line" "$c" \
-      && _ro_guard_reason "$OK_DIR" "The variables that count are HOME, XDG_CONFIG_HOME and every GIT_* but GIT_SSH, GIT_SSH_COMMAND, GIT_ASKPASS, GIT_TERMINAL_PROMPT, GIT_AUTHOR_* and GIT_COMMITTER_*" "$c" \
+      && _ro_guard_reason "$OK_DIR" "The variables that count are HOME, XDG_CONFIG_HOME and every GIT_* variable, however the line sets them" "$c" \
       || { rm -rf "$T"; return 1; }
   done
   for k in "XDG_CONFIG_HOME"$'\t'"env XDG_CONFIG_HOME=/tmp/x git -C $OK_DIR push origin main" \

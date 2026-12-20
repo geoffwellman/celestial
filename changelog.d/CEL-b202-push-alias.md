@@ -1,2 +1,2 @@
 ### Changed
-- The read-only check now follows git push aliases from the checkout, your global config and the command itself, without running the alias.
+- The read-only check now follows git push aliases from the checkout, your global config and the command itself, without running the alias. A chain longer than it follows, an alias `--config-env` could give, or a git verb that is no builtin on a line that sets git's config through the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `HOME`, ...) is refused as a push to an unknown repo, in a workspace with a read-only repo (b202).

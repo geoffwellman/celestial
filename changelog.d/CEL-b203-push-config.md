@@ -1,2 +1,2 @@
 ### Changed
-- In a workspace with a read-only repo, run a push in its own call, apart from changes to git config, HOME, XDG_CONFIG_HOME or any GIT_* variable. The guard now catches shell writes such as `read HOME` and edits made directly to git config files.
+- In a workspace with a read-only repo, run a push in its own call, apart from changes to git config, HOME, XDG_CONFIG_HOME or any GIT_* variable. The guard now catches shell writes such as `read HOME`, edits made directly to git config files, and a bare `config` written inside a `.git` folder; quoted prose such as a commit message that mentions `HOME` or `.gitconfig` does not count (b203).

@@ -2184,7 +2184,7 @@ _guard_retire_write() {
 # directory that cannot be told is refused too: the guard cannot rule it out. Every agent role is refused.
 _GUARD_READ_ONLY_DENY='deny %s is read_only in workspace.yaml - this workspace only reads it, so no agent writes to it (no push, PR, comment, review, merge, close, release or forge API write)'
 # Why a push's repo cannot be told, and what works instead (the reason rides in the unknown mark, ?<reason>, _guard_ro_scan_now)
-_GUARD_RO_ENV_WHY='the guard cannot tell which repo this push goes to: the line sets %s, which moves the repository git pushes from or the config it reads its remotes from, so the push could go anywhere, and this workspace has a repo it only reads - nothing ran. Run the push in a call of its own, without setting %s on that line. The variables that count are HOME, XDG_CONFIG_HOME and every GIT_* but GIT_SSH, GIT_SSH_COMMAND, GIT_ASKPASS, GIT_TERMINAL_PROMPT, GIT_AUTHOR_* and GIT_COMMITTER_*, which only say how git talks or who commits'
+_GUARD_RO_ENV_WHY='the guard cannot tell which repo this push goes to: the line sets %s, which can change the repository git pushes from, the config it reads its remotes and aliases from, or how it reaches them, so the push could go anywhere, and this workspace has a repo it only reads - nothing ran. Run the push in a call of its own, without setting %s on that line. The variables that count are HOME, XDG_CONFIG_HOME and every GIT_* variable, however the line sets them (an assignment, export, read, for, printf -v, ...)'
 _GUARD_RO_ROUTE_WHY='the guard cannot tell which repo this push goes to: a command before it on the line %s, a change to where the push goes that the guard does not follow, and this workspace has a repo it only reads - nothing ran. Run the change and the push as two calls: the guard then reads the remote as git will'
 # A push refused by name on a line that also changes where pushes go: a change the guard follows only adds to where the push may
 # go (it cannot tell whether the change runs), so the checkout's own url still counts; one it does not follow leaves only the
@@ -2439,24 +2439,41 @@ _guard_git_route() { # <command>
 # A push is judged against the environment and files as they are before
 # the call. A bare variable name can be a shell write target (read, for,
 # printf -v, ...); no list of writers covers every shell or program.
+# Quoted prose is data, not a write (`git commit -m 'read HOME docs'`): the
+# assignment, file and writer checks read the line with each quoted string
+# that holds a blank taken out (_guard_ro_blank_prose).
 _guard_ro_env_var() { # <commands> -> _GEVR: possible variable or config change
   local ln re='(^|[^$A-Za-z0-9_])(GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)([^A-Za-z0-9_]|$)'
   local file='(^|[^[:alnum:]_])([.]git/(worktrees/[^/[:space:]]+/)?config|config[.]worktree|[.]gitconfig|git/config|/etc/gitconfig)([^[:alnum:]_]|$)'
   local assignment='(^|[[:space:]])(GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)\+?='
   local writer='(^|[[:space:]])(for|select|read|readarray|mapfile|export|unset|declare|typeset|local|readonly|let|printf[[:space:]]+-v)([[:space:]]|$)'
-  local reader='^[[:space:]]*((command|builtin)[[:space:]]+)?([^[:space:]]*/)?(cat|ls|grep|echo|printf)([[:space:]]|$)'
   _GEVR=""
   while IFS= read -r ln; do
     # A reader can still redirect its output, and printf -v assigns a name.
-    # Check quoted arguments before removing their quotes: a displayed
-    # assignment is not an assignment to the shell.
-    if [[ "$ln" =~ $reader && "$ln" != *'>'* && ! "$ln" =~ $writer ]]; then continue; fi
+    if [[ "$ln" =~ $_GUARD_RO_READER && "$ln" != *'>'* && ! "$ln" =~ $writer ]]; then continue; fi
+    _guard_ro_blank_prose "$ln"; ln="$_GBP"
     if [[ "$ln" =~ $assignment ]]; then _GEVR="${BASH_REMATCH[2]}"; return 0; fi
     ln="${ln//\'/}"; ln="${ln//\"/}"
     if [[ "$ln" =~ $file ]]; then _GEVR=file; return 0; fi
     if [[ "$ln" =~ $writer && "$ln" =~ $re ]]; then _GEVR="${BASH_REMATCH[2]}"; return 0; fi
   done <<< "$1"
   return 1
+}
+# A command that only reads or shows what it is given (no redirect of its own)
+_GUARD_RO_READER='^[[:space:]]*((command|builtin)[[:space:]]+)?([^[:space:]]*/)?(cat|ls|grep|echo|printf)([[:space:]]|$)'
+# A command line with each quoted string that holds a blank replaced by `_` - prose, as a commit message or a title is -
+# unless it is code (a shell's -c string, su, flock or script -c, eval, ssh, watch: the lexer's own test) or holds a $( or a
+# backquote, whose commands run. A quoted single word stays: it may be a path (".git/config", "$HOME/.gitconfig").
+_guard_ro_blank_prose() { # <line> -> _GBP
+  local s="$1" out="" q
+  local re=$'^([^\'"]*)(\'[^\']*\'|"([^"\\\\]|\\\\.)*")(.*)$'
+  local code='(^|[^A-Za-z0-9_.-])((ba|z|da|k|mk|a)?sh([[:space:]].*)?[[:space:]]-[A-Za-z]*c|(su|flock|script)([[:space:]].*)?[[:space:]](-[A-Za-z]*c|--command)|(eval|ssh|watch)([[:space:]]|$))'
+  while [[ "$s" =~ $re ]]; do
+    out+="${BASH_REMATCH[1]}"; q="${BASH_REMATCH[2]}"; s="${BASH_REMATCH[4]}"
+    if [[ "$q" == *[[:space:]]* && "$q" != *'$('* && "$q" != *'`'* && ! "${out//[\'\"]/}" =~ $code ]]; then q=_; fi
+    out+="$q"
+  done
+  _GBP="$out$s"
 }
 # A CHECKOUT THE LINE MAKES OR MOVES, whose remotes the guard cannot read before it exists: cp's or mv's destination (a
 # copy carries its config), git worktree add's path or worktree move's new one (a worktree shares its repository's config),
@@ -2602,9 +2619,24 @@ _guard_read_only_final_now() { # <commands> -> the judgement itself (see _guard_
   _guard_lines_memo "$sp"; _guard_ro_scan "$_GLN" || return 1
   _GUARD_RO_REPO="$_GRO"; return 0
 }
+# THE TRIPWIRE READS THE LINE ONCE (_guard_ro_env_var): whether it can change HOME, a GIT_* or a git config file is a fact of
+# the whole line, not of the text one pass of the rule reads. Spelling a line out takes its quotes off, so a commit message
+# would read as commands; the tripwire reads the line's commands with quoted prose blanked, and that text spelt out too (a
+# variable the spelling resolves still counts). guard_classify sets it for the read-only rule; unset, a scan reads its own.
+_guard_ro_trip_text() { # <commands> -> _GRO_TRIPTEXT
+  local ln bl=""
+  while IFS= read -r ln; do _guard_ro_blank_prose "$ln"; bl+="$_GBP"$'\n'; done <<< "$1"
+  bl="${bl%$'\n'}"
+  _guard_spell "$bl"
+  _GRO_TRIPTEXT="$bl"; [ "$_GSP" = "$bl" ] || _GRO_TRIPTEXT+=$'\n'"$_GSP"
+}
 # Read alias data, never run it. Git resolves the alias in the checkout
 # selected by -C, with command config taking precedence. Keep those options
 # and the caller's arguments when handing the push to the usual remote check.
+# A builtin verb has no alias (git ignores one). An alias --config-env could
+# give, from the environment the guard's own git cannot read, may be a push,
+# and so may a chain longer than the guard follows (git has no depth limit):
+# both are a push from a place that cannot be told.
 _guard_ro_alias_push() { # <git command> <base directory>
   local line="$1" dir="$2" value key cfg arg depth base
   local -a opts
@@ -2612,11 +2644,15 @@ _guard_ro_alias_push() { # <git command> <base directory>
     base="$dir"
     _guard_git_cmd "$line" "$base" || return 0
     dir="$_GGD"
-    case "$_GGV" in
-      push) if ((depth)); then _GRP_SEG+=("$line"); _GRP_DIRS+=("$base"); fi; return 0 ;;
-      status|log|diff|show|config|remote|add|checkout|fetch|commit|branch|rev-parse) return 0 ;;
-    esac
+    if [ "$_GGV" = push ]; then
+      if ((depth)); then _GRP_SEG+=("$line"); _GRP_DIRS+=("$base"); fi
+      return 0
+    fi
+    case "$_GUARD_GIT_COMMON" in *" $_GGV "*) return 0 ;; esac
     [[ "$_GGV" =~ ^[[:alnum:]_.-]+$ ]] || return 0
+    _guard_ro_has_any "$dir" || return 0
+    _guard_git_builtin "$_GGV" && return 0
+    case " ${_GGC[*]} " in *' --config-env'*) _GRP_SEG+=('git push'); _GRP_DIRS+=('?'); return 0 ;; esac
     opts=(); cfg=''
     for arg in "${_GGC[@]}"; do opts+=("${arg//$'\x1c'/ }"); cfg+=" $arg"; done
     key="alias"$'\x1f'"$dir"$'\x1f'"$cfg"$'\x1f'"$_GGV"
@@ -2638,6 +2674,33 @@ _guard_ro_alias_push() { # <git command> <base directory>
     value="${value//\'/}"; value="${value//\"/}"
     line="git$cfg $value ${_GGA[*]}"
   done
+  _GRP_SEG+=('git push'); _GRP_DIRS+=('?')
+}
+# Is a git verb one of git's builtins, which no alias can stand for? The common ones without a process; the rest from
+# `git --list-cmds=builtins`, once per guard call (an empty list makes no verb a builtin, so every alias is still read).
+_GUARD_GIT_COMMON=' status log diff show config remote add checkout fetch commit branch rev-parse push '
+_guard_git_builtin() { # <verb>
+  case "$_GUARD_GIT_COMMON" in *" $1 "*) return 0 ;; esac
+  [ -n "${_GRO_MEMO[builtins]+x}" ] || _GRO_MEMO[builtins]=" $(git --list-cmds=builtins 2>/dev/null | tr '\n' ' ') "
+  [[ "${_GRO_MEMO[builtins]}" == *" $1 "* ]]
+}
+# Does a read-only repo count here: the agent's workspace (CEL_WORKSPACE), or the one that holds <dir>, has one, or has a
+# workspace.yaml that cannot be read (fail closed)? The early out that spares a line in other workspaces any alias read: the
+# agent's own workspace is read first (once per guard call), and a directory in its folder is that workspace's, so the
+# checkout's own workspace is looked up only for a directory outside it.
+_guard_ro_has_any() { # <dir>
+  local w="${CEL_WORKSPACE:-}"
+  if [[ "$w" == /* && -f "$w/workspace.yaml" ]]; then
+    _guard_ro_rows_of "$w"
+    [[ "$_GRW" == ok* && -z "${_GRW#ok$'\x1f'}" ]] || return 0
+    case "$1" in "$w"|"$w"/*) return 1 ;; esac
+  fi
+  [ "$1" != '?' ] || return 1
+  _guard_ro_here "$1"
+  [ -n "$_GHE" ] || return 1
+  _guard_ro_rows_of "$_GHE"
+  [[ "$_GRW" == ok* && -z "${_GRW#ok$'\x1f'}" ]] && return 1
+  return 0
 }
 
 # The pieces of a command the write rule reads, one a line each (_GRP_SEG, and the directories each may run in, _GRP_DIRS): the
@@ -2717,7 +2780,7 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
   _guard_ro_pieces "$cmd"
   # Read before the walk strips assignments and wrappers. Only a git push
   # below uses this flag, and only a workspace with protected repos objects.
-  _guard_ro_env_var "$cmd" && lvar="$_GEVR"
+  _guard_ro_env_var "${_GRO_TRIPTEXT:-$cmd}" && lvar="$_GEVR"
   # Git can write the file without naming it. Keep the more specific
   # remote-change refusal below when it already explains the risk.
   for seg in "${_GRP_SEG[@]}"; do
@@ -2728,6 +2791,30 @@ _guard_ro_scan_now() { # <commands> -> the judgement itself (see _guard_ro_scan)
     esac
     config_call=1
   done
+  # A bare config or config.worktree written in a .git folder (a bare repository's, or a worktree's under .git/worktrees)
+  # is git's config: `cd .git && printf x >> config`. A command that only reads it is not
+  if [ -z "$lvar" ]; then
+    local cfgw='(^|[[:space:]>])config([.]worktree)?([[:space:]]|$)'
+    for i in "${!_GRP_SEG[@]}"; do
+      seg="${_GRP_SEG[i]}"
+      [[ "$seg" =~ $cfgw ]] || continue
+      [[ "$seg" =~ $_GUARD_RO_READER && "$seg" != *'>'* ]] && continue
+      IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
+      for d in "${ds[@]}"; do
+        case "$d" in *.git|*/.git/worktrees/*) [[ "$d" == */.git/worktrees/*/* ]] || { lvar=file; break 2; } ;; esac
+      done
+    done
+  fi
+  # A variable or file that moves git's config (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT and its KEY_n and VALUE_n, HOME,
+  # XDG_CONFIG_HOME, a config file) can give git an alias the guard's own git cannot read: a git command whose verb is no
+  # builtin may then be a push, from a place that cannot be told
+  if [ -n "$lvar" ]; then
+    for i in "${!_GRP_SEG[@]}"; do
+      bare="$(_guard_ro_strip "${_GRP_SEG[i]}")"
+      [[ "$bare" == git\ * ]] && _guard_git_cmd "$bare" / && ! _guard_git_builtin "$_GGV" || continue
+      _GRP_SEG+=('git push'); _GRP_DIRS+=('?'); break
+    done
+  fi
   for i in "${!_GRP_SEG[@]}"; do
     seg="${_GRP_SEG[i]}"; bare="$(_guard_ro_strip "$seg")"
     IFS=$'\t' read -r -a ds <<< "${_GRP_DIRS[i]}"
@@ -5133,7 +5220,7 @@ guard_classify() { # <role> <command>
   # character of it as written, heredoc bodies included. The lib-file rules
   # (lib/forge.sh, lib/qa-record.sh) read the commands a line runs (_guard_lib_call).
   _GUARD_GM=()   # what a glob matches is read afresh for each line
-  _GRO_MEMO=(); _GRO_DEPTH=0; _GRO_CAPS=0
+  _GRO_MEMO=(); _GRO_DEPTH=0; _GRO_CAPS=0; _GRO_TRIPTEXT=""
   _GFP_SET=""    # and so is what the folder check works out (_guard_folder_prep): the home, the directory may have changed
   code="$(_guard_data_blank "$raw")"
   cmd="$(_guard_lines "$code")"
@@ -5181,6 +5268,7 @@ guard_classify() { # <role> <command>
   if _guard_folder _guard_pipelines_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
   if _guard_folder _guard_retire_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_RETIRE_DENY"; return 0; fi
   if _guard_folder _guard_runs_write _guard_none "$cmd" "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
+  [[ "$cmd" != *git* ]] || _guard_ro_trip_text "$cmd"
   if _guard_folder _guard_read_only_write _guard_none "$raw" "$code" || _guard_read_only_final "$code"; then
     case "$_GUARD_RO_REPO" in
       '?') printf 'deny the guard cannot tell which repo this command writes to, and this workspace has a repo it only reads - nothing ran' ;;
