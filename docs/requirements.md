@@ -112,15 +112,18 @@ revision's `cel agent start`, whose shell launch line exports that key. Update t
 together and keep the generated-config/launch regression green.
 
 `cel gateway pi-models --list` shows every gateway-advertised Claude/Codex chat
-model; `--json` includes capability-default and unsupported-transport details.
-Missing capability metadata never removes an advertised chat model. Exact
-reasoning, vision, context/output limits and compatibility come from the installed
-Pi catalog and matching authoritative local metadata, not sibling model names.
-`cel gateway pi-models --refresh` updates only Pi model metadata. It preserves
-provider URLs, authentication/header resolvers, unrelated providers, existing
-legacy entries and defaults; it never restarts sessions, changes their selected
-models, mints credentials or makes inference calls. Discovery reads the existing
-private gateway key and fails if it is missing rather than repairing credentials.
+model and the source of its capabilities; `--json` also lists the ids with no
+capability data and the unsupported transports. Exact reasoning, vision,
+context/output limits and thinking levels come from omp's model cache, with
+Pi's own wire settings from the installed Pi catalog, never from sibling model
+names. An advertised id with no data is not registered (no Pi defaults), and
+the refresh fails naming it unless `gateway.models_without_capabilities` lists
+it ([Gateway](gateway.md)). `cel gateway pi-models --refresh` updates only Pi
+model metadata. It preserves provider URLs, authentication/header resolvers,
+unrelated providers and existing legacy entries; it never restarts sessions,
+changes their selected models, mints credentials or makes inference calls.
+Discovery reads the existing private gateway key and fails if it is missing
+rather than repairing credentials.
 
 Pins govern **fresh setup**, not a hermetic machine image. Existing executables
 are retained (GitHub CLI must be at least 2.90), distribution packages follow

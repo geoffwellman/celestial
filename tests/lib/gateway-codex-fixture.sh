@@ -43,8 +43,16 @@ EOS
 [{"id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000,
   "thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high"]}}]
 EOS
+  # omp's own Codex rows: the only source omp's Codex block takes data from.
+  export CEL_OMP_CODEX_CATALOG_FILE="$T/codex-catalog.json"
+  cat >"$CEL_OMP_CODEX_CATALOG_FILE" <<'EOS'
+[{"id":"gpt-5.5","name":"GPT fixture","reasoning":true,"input":["text","image"],"contextWindow":272000,"maxTokens":128000,"thinking":{"mode":"effort","efforts":["low","medium","high"]}},
+ {"id":"gpt-5.5-codex","name":"Codex fixture","reasoning":true,"input":["text","image"],"contextWindow":400000,"maxTokens":128000,"thinking":{"mode":"effort","efforts":["medium"]}},
+ {"id":"gpt-5.6-2026-10-01","name":"Versioned fixture","reasoning":false,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000},
+ {"id":"codex-mini-latest","name":"Mini fixture","reasoning":true,"input":["text"],"contextWindow":200000,"maxTokens":100000,"thinking":{"mode":"effort","efforts":["low","high"]}}]
+EOS
 }
 _gwc_teardown() {
   rm -rf "$T"
-  unset CEL_CONFIG_FILE CEL_GATEWAY_STATE CEL_GATEWAY_STUB CEL_PI_AGENT_DIR CEL_OMP_AGENT_DIR GWC_MODELS CEL_PI_CODEX_CATALOG_FILE
+  unset CEL_CONFIG_FILE CEL_GATEWAY_STATE CEL_GATEWAY_STUB CEL_PI_AGENT_DIR CEL_OMP_AGENT_DIR GWC_MODELS CEL_PI_CODEX_CATALOG_FILE CEL_OMP_CODEX_CATALOG_FILE
 }

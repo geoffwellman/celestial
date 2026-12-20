@@ -3,6 +3,7 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/run.sh"
 source "$CEL_ROOT/lib/subagents.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/gateway-caps.sh"
 rt_fixture_install  # a lane's first turn reads its mail through `cel inbox` (Rust)
 
 _ws() {
@@ -857,6 +858,9 @@ _gw_state() { # an isolated gateway (state, stub, pi root) for the workspace in 
   GWT_PREVIOUS_CEL_PI_AGENT_DIR_SET="${CEL_PI_AGENT_DIR+x}"
   GWT_PREVIOUS_CEL_PI_AGENT_DIR="${CEL_PI_AGENT_DIR:-}"
   GWT="$(mktemp -d)"; mkdir -p "$GWT/bin"
+  # the published ids carry data, as a real box's omp cache gives them
+  gw_caps_seams "$GWT" claude-fable-5 claude-haiku-5-5 claude-opus-5-5 claude-sonnet-4-5-20250929 claude-sonnet-4-6 \
+    claude-sonnet-5-5 claude-sonnet-5-9 claude-sonnet-6-0 gpt-5.5 gpt-6-astra gpt-6.1-sol
   export CEL_PI_AGENT_DIR="$GWT/pi"
   export CEL_CONFIG_FILE="$GWT/config.yaml"
   printf 'gateway:\n  port: 8317\n' > "$CEL_CONFIG_FILE"
@@ -876,7 +880,7 @@ EOS
 }
 _ws_gateway_clean() {
   rm -rf "$T" "$GWT"
-  unset CEL_CONFIG_FILE CEL_GATEWAY_STUB CEL_GATEWAY_STATE
+  unset CEL_CONFIG_FILE CEL_GATEWAY_STUB CEL_GATEWAY_STATE CEL_PI_CODEX_CATALOG_FILE CEL_OMP_CODEX_CATALOG_FILE
   if [ -n "${GWT_PREVIOUS_CEL_PI_AGENT_DIR_SET:-}" ]; then
     export CEL_PI_AGENT_DIR="$GWT_PREVIOUS_CEL_PI_AGENT_DIR"
   else

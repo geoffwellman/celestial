@@ -593,6 +593,24 @@ _gateway_catalog_save() { # <ids, one a line> [since restarted dns_said still_sa
   return 1
 }
 
+# Ids the gateway publishes for the first time are checked for capability data
+# (see "capability data") on the tick that first sees them, and only then: one
+# notice to the owner for those with none, never one per tick.
+_gateway_catalog_new_ids_say() { # <newly served ids, one a line>
+  local missing='[]' audit line
+  if (have pi || [ -d "$(gateway_pi_dir)" ]) && audit="$(gateway_pi_models_audit_json 2>/dev/null)"; then
+    missing="$(jq -c .missing <<<"$audit")"
+  fi
+  if (have "omp" || [ -d "$(gateway_omp_dir)" ]) && audit="$(gateway_omp_models_audit_json 2>/dev/null)"; then
+    missing="$(jq -cs '.[0] + .[1]' <<<"$missing $(jq -c .missing <<<"$audit")")"
+  fi
+  missing="$(jq -c --arg new "$1" '[.[] | select(.id | IN($new | split("\n")[]))]' <<<"$missing")"
+  [ "$missing" != '[]' ] || return 0
+  line="$(gateway_models_missing_line "$missing")"
+  printf 'say\twarn\tthe model gateway newly publishes %s\n' "$line"
+  printf 'notice\t%s\t%s\n' "A newly published model has no capability data" "The model gateway newly publishes it: $line."
+}
+
 gateway_catalog_tick() {
   gateway_installed && gateway_ready || return 0
   local served; served="$(_gateway_served_ids)" || return 0
@@ -608,6 +626,8 @@ gateway_catalog_tick() {
     [ "${since:-0}" -eq 0 ] \
       || printf 'say\tok\tthe model gateway serves every model it served before again%s\n' \
         "$([ "${restarted:-0}" -gt 0 ] && printf ', after one restart')"
+    local new; new="$(LC_ALL=C comm -13 <(printf '%s\n' "$kept") <(printf '%s\n' "$served"))"
+    [ -z "$new" ] || _gateway_catalog_new_ids_say "$new"
     _gateway_catalog_save "$(printf '%s\n%s\n' "$kept" "$served" | LC_ALL=C sort -u)"
     return 0
   fi
@@ -753,15 +773,62 @@ _gateway_locked_publish() { # <file> <function> <args...> - function gets <real 
   ( flock -x 9 || exit 1; "$fn" "$real" "$@" ) 9>"$real.lock"
 }
 
-# Credential-blind metadata from the exact installed Pi distribution. An
-# exact model id may supply capabilities the gateway's id-only list omits;
-# unknown ids never borrow them from another model in the family.
+# --- capability data: one source, never defaults ---------------------------
+#
+# Every Claude and Codex id the gateway publishes is registered for Pi and omp
+# WITH its context window, max output, reasoning and thinking levels, all from
+# ONE source: OMP's model cache (<omp agent dir>/models.db), its newest
+# authoritative anthropic and openai-codex rows (tools/omp-model-cache.mjs).
+# Pi's installed catalog adds only Pi's own wire settings for the same exact
+# id. The gateway's /v1/models states no capabilities, and no id ever borrows
+# a neighbouring model's.
+#
+# An id with no data is NEVER registered (Pi and omp would give it their
+# defaults: 128K, 16K output, no thinking - an agent on it silently thinks
+# less and overflows), and existing entries are kept exactly as they are. A
+# refresh that leaves such an id exits 3 naming it, and doctor says the same
+# line - unless the owner listed the id under
+# gateway.models_without_capabilities in the box config: a model no source
+# on this box describes, left out on purpose. Doctor reports those once, as
+# the owner's choice, and names any listed id the gateway no longer publishes.
+GATEWAY_IMAGE_ID_RE='^(gpt-image([-.]|$)|chatgpt-image([-.]|$)|dall-e([-.]|$))'
+
+# gateway.models_without_capabilities: bare ids, a YAML list or a comma or
+# space separated string. A JSON array.
+gateway_models_without_caps_json() {
+  local v; v="$(cel_config_get_json gateway models_without_capabilities 2>/dev/null)" || v=""
+  jq -c '[(if type == "array" then .[] elif type == "string" then splits("[,\\s]+") else empty end)
+    | strings | select(length > 0)] | unique' <<<"${v:-null}" 2>/dev/null || printf '[]'
+}
+
+gateway_caps_source() { printf "OMP's model cache %s (its newest authoritative anthropic and openai-codex rows)" "$(gateway_omp_dir)/models.db"; }
+
+# THE ONE LINE for published ids with no capability data, from any number of
+# [{id, reason}] arrays (Pi's and omp's): which ids, and what to do.
+gateway_models_missing_line() { # <missing json>...
+  local ids n
+  ids="$(printf '%s\n' "$@" | jq -rs '[.[][]?.id] | unique | join(", ")')" || return 1
+  [ -n "$ids" ] || return 0
+  n="$(printf '%s\n' "$@" | jq -s '[.[][]?.id] | unique | length')"
+  printf 'no capability data for %s published model(s): %s - not registered, existing entries kept. Start omp once so its catalog refreshes, then cel gateway refresh; if you never use it, add it to gateway.models_without_capabilities in %s\n' \
+    "$n" "$ids" "$(cel_config_file)"
+}
+
+# 3 when a refresh (GATEWAY_PI_WRITE=refresh|metadata) left a published id
+# without data; a launch writes what has data and never fails for the rest.
+_gateway_missing_rc() { # <missing json>
+  [ "${GATEWAY_PI_WRITE:-launch}" != launch ] || return 0
+  [ "$(jq 'length' <<<"$1")" -eq 0 ] || return 3
+}
+
+# Credential-blind metadata from the exact installed Pi distribution joined
+# with the OMP cache above, for exact ids only.
 gateway_pi_catalog_json() {
   if [ -n "${CEL_TESTING:-}" ]; then
     if [ -n "${CEL_PI_CODEX_CATALOG_FILE:-}" ]; then cat "$CEL_PI_CODEX_CATALOG_FILE"; else printf '[]\n'; fi
     return
   fi
-  local exe real
+  local exe real db
   exe="$(command -v pi)" || return 1
   real="$(readlink -f "$exe")" || return 1
   if [ "${real##*/}" = mise ]; then
@@ -771,7 +838,9 @@ gateway_pi_catalog_json() {
     # the launcher's version: what a new pi launch runs (tools/pi/install.sh)
     real="$("$CEL_ROOT/tools/pi/install.sh" cli)" || return 1
   fi
-  node "$CEL_ROOT/tools/pi/codex-catalog.mjs" "$real"
+  db="$(gateway_omp_dir)/models.db"
+  if [ -f "$db" ]; then node "$CEL_ROOT/tools/pi/codex-catalog.mjs" "$real" "$db"
+  else node "$CEL_ROOT/tools/pi/codex-catalog.mjs" "$real"; fi
 }
 
 # The last line a failed step printed on stderr: its {"error": ...} message,
@@ -785,25 +854,26 @@ _gateway_stderr_cause() { # <stderr file> <fallback>
   printf '%s' "${line:-$2}"
 }
 
-# Discovery is the availability authority, not the capability cache. Unknown
-# published chat IDs remain selectable with Pi defaults; omissions are explicit.
-# Enrichment failure never blocks a launch, but it is LOUD: every published
-# Claude/Codex ID then registers bare, and Pi gives a bare entry its own
-# defaults (128K context, 16K output, no thinking) - a long live session
-# overflows. .enrichment says whether it was available and, if not, why.
+# Discovery is the availability authority; the cache is the capability one.
+# .models are the published chat ids WITH data, .missing those without (and
+# not listed by the owner), .unregistered the listed ones without data,
+# .omitted ids that are no chat model for Pi. A helper failure is LOUD: then
+# every published id is missing, with its cause.
 gateway_pi_models_audit_json() {
-  local native published err cause=""
+  local native published err cause="" omitted='[]'
   err="$(mktemp)" || return 1
   if native="$(gateway_pi_catalog_json 2>"$err")"; then
-    cat "$err" >&2
+    omitted="$(jq -sc '[.[] | objects | .omitted // [] | .[]]' "$err" 2>/dev/null)" || omitted='[]'
   else
     cause="$(_gateway_stderr_cause "$err" 'the Pi capability helper failed without a message')"
-    printf 'cel gateway: WARNING: Pi capability enrichment unavailable (%s); published Claude/Codex chat IDs are registered without contextWindow, maxTokens or reasoning, so Pi applies its defaults. Fix the cause, then cel gateway pi-models --refresh\n' "$cause" >&2
+    printf 'cel gateway: WARNING: Pi capability data unavailable (%s); published Claude/Codex chat IDs are not registered for Pi and existing entries are kept. Fix the cause, then cel gateway refresh\n' "$cause" >&2
     native='[]'
   fi
   rm -f "$err"
   published="$(gateway_models_json_existing)" || return 1
   jq -cn --argjson native "$native" --argjson published "$published" --arg codex_re "$GATEWAY_CODEX_ID_RE" --arg cause "$cause" \
+      --arg image_re "$GATEWAY_IMAGE_ID_RE" --argjson omitted "$omitted" --argjson listed "$(gateway_models_without_caps_json)" \
+      --arg source "$(gateway_caps_source), with Pi's installed catalog for Pi's own wire settings" \
       --argjson pools "$(_gateway_pool_names_json)" '
     if ($native | type) != "array" or ($published.data | type) != "array"
     then error("invalid Pi metadata or gateway model catalog") else . end |
@@ -811,10 +881,11 @@ gateway_pi_models_audit_json() {
       | map({key:.id,value:(with_entries(select(.key as $k |
           ["id","name","api","reasoning","input","contextWindow","maxTokens","thinkingLevelMap","compat"] | index($k))))})
       | from_entries) as $byid |
+    ($omitted | map(select(type == "object" and (.id | type) == "string") | {key:.id,value:.reason}) | from_entries) as $why |
     (reduce $published.data[] as $m ([];
       if ($m.id | type) != "string" then error("gateway model ID is not a string")
       elif any(.[]; . == $m.id) then . else . + [$m.id] end)) as $ids |
-    def image_only: test("^(gpt-image([-.]|$)|chatgpt-image([-.]|$)|dall-e([-.]|$))");
+    def image_only: test($image_re);
     # A pool id (<pool>/claude-..., once pools are applied) is the bare
     # id served by that pool: registered under its own id, with the bare
     # id'"'"'s metadata.
@@ -826,11 +897,13 @@ gateway_pi_models_audit_json() {
       elif startswith("claude-") then "anthropic-messages"
       elif test($codex_re) then "openai-responses"
       else null end;
-    {enrichment: (if $cause == "" then {available:true} else {available:false,cause:$cause} end),
-     models: [$ids[] | . as $id | (chat_api) as $api | select($api != null) |
-                (($byid[$id | bare] // null) | if . == null then null else . + {id:$id} end) // {id:$id,api:$api}],
-     defaults: [$ids[] | . as $id | select(chat_api != null and $byid[$id | bare] == null) |
-                  {id:$id,reason:"no exact capability metadata; using Pi defaults"}],
+    def nodata: chat_api != null and $byid[bare] == null;
+    {source: $source,
+     enrichment: (if $cause == "" then {available:true} else {available:false,cause:$cause} end),
+     models: [$ids[] | . as $id | select(chat_api != null) | $byid[bare] | select(. != null) | . + {id:$id}],
+     missing: ([$ids[] | select(nodata and (bare | IN($listed[]) | not)) | bare
+               | {id:., reason:(if $cause != "" then $cause else ($why[.] // "not in the cache") end)}] | unique_by(.id)),
+     unregistered: ([$ids[] | select(nodata and (bare | IN($listed[]))) | bare] | unique),
      omitted: [$ids[] | . as $id |
        if pooled then empty
        elif contains("/") then {id:$id,reason:"scoped or aliased model ID"}
@@ -839,17 +912,27 @@ gateway_pi_models_audit_json() {
        else empty end]}'
 }
 
-gateway_pi_models_write() { # [models.json path]
+# What the last pi or omp write found without data, [{id, reason}], for the
+# refresh's one line; and the Pi audit doctor ran, for its capability lines.
+GATEWAY_PI_MISSING='[]'
+GATEWAY_OMP_MISSING='[]'
+GATEWAY_PI_AUDIT=''
+
+gateway_pi_models_write() { # [models.json path] - 3: a refresh left published ids without data
   local f="${1:-$(gateway_pi_dir)/models.json}" audit models
+  GATEWAY_PI_MISSING='[]'
   audit="$(gateway_pi_models_audit_json)" || return 1
   models="$(jq -c .models <<<"$audit")" || return 1
-  _gateway_locked_publish "$f" _gateway_pi_publish "$models"
+  _gateway_locked_publish "$f" _gateway_pi_publish "$models" || return 1
+  GATEWAY_PI_MISSING="$(jq -c .missing <<<"$audit")"
+  _gateway_missing_rc "$GATEWAY_PI_MISSING"
 }
 
 # Narrow operator action: no service/config/account refresh or auth minting;
-# no other client registry or native session histories are touched.
+# no other client registry or native session histories are touched. --refresh
+# exits 3 when a published id has no data (the line says which and what to do).
 _gateway_pi_models_cmd() {
-  local refresh=0 json=0 arg audit models
+  local refresh=0 json=0 arg audit models rc=0
   for arg in "$@"; do
     case "$arg" in
       --refresh) refresh=1 ;;
@@ -862,15 +945,20 @@ _gateway_pi_models_cmd() {
   if [ "$refresh" = 1 ]; then
     models="$(jq -c .models <<<"$audit")" || return 1
     GATEWAY_PI_WRITE=metadata _gateway_locked_publish "$(gateway_pi_dir)/models.json" _gateway_pi_publish "$models" || return 1
+    GATEWAY_PI_WRITE=metadata _gateway_missing_rc "$(jq -c .missing <<<"$audit")" || rc=$?
   fi
   if [ "$json" = 1 ]; then
     jq --argjson refreshed "$([ "$refresh" = 1 ] && printf true || printf false)" '. + {refreshed:$refreshed}' <<<"$audit"
   else
     [ "$refresh" = 0 ] || printf 'Pi gateway model metadata refreshed; existing provider settings and legacy entries preserved.\n'
-    jq -r '.models[] | "\(.api)  \(.id)  context=\(.contextWindow // "client default") output=\(.maxTokens // "client default") reasoning=\(if has("reasoning") then .reasoning else "client default" end)"' <<<"$audit"
-    jq -r '.defaults[] | "defaults: \(.id) — \(.reason)"' <<<"$audit"
+    jq -r '"source: \(.source)"' <<<"$audit"
+    jq -r '.models[] | "\(.api)  \(.id)  context=\(.contextWindow) output=\(.maxTokens) reasoning=\(.reasoning)"' <<<"$audit"
+    jq -r '.missing[] | "missing: \(.id) — \(.reason)"' <<<"$audit"
+    jq -r '.unregistered[] | "unregistered by the owner'"'"'s choice: \(.) (gateway.models_without_capabilities)"' <<<"$audit"
     jq -r '.omitted[] | "omitted: \(.id) — \(.reason)"' <<<"$audit"
   fi
+  [ "$rc" -eq 0 ] || printf 'cel gateway pi-models: %s' "$(gateway_models_missing_line "$(jq -c .missing <<<"$audit")")" >&2
+  return "$rc"
 }
 
 # The read-merge-rename of the shared models.json, run UNDER the file lock with
@@ -1095,11 +1183,13 @@ gateway_omp_scope_apply() {
   return "$rc"
 }
 
-# omp's own resolved catalog for one provider, read-only from its models.db.
-# The thinking MODE is only here (`omp models --json` flattens it to levels),
-# and copying it is what keeps the profile's thinking level meaning the same
-# thing through the gateway as it does direct. `anthropic` for the Claude
-# block, `openai-codex` for the Codex block.
+# omp's own resolved catalog for one provider: the family's newest
+# authoritative models.db row (tools/omp-model-cache.mjs, the one source), []
+# when there is none yet. The thinking MODE is only here (`omp models --json`
+# flattens it to levels), and copying it is what keeps the profile's thinking
+# level meaning the same thing through the gateway as it does direct.
+# `anthropic` for the Claude block, `openai-codex` for the Codex block. A
+# refusal exits 1 with {"error": ...} on stderr.
 # CEL_OMP_CATALOG_FILE / CEL_OMP_CODEX_CATALOG_FILE are TEST SEAMS (the file
 # stands in for the database), honoured only under CEL_TESTING.
 gateway_omp_catalog_json() { # [provider-id: anthropic|openai-codex]
@@ -1111,74 +1201,96 @@ gateway_omp_catalog_json() { # [provider-id: anthropic|openai-codex]
     esac
     [ -z "$seam" ] || { cat "$seam"; return; }
   fi
-  local db; db="$(gateway_omp_dir)/models.db"
-  [ -f "$db" ] || return 1
-  python3 - "$db" "$prov" <<'PY' 2>/dev/null
-import json, sqlite3, sys
-c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
-r = c.execute("select models from model_cache where provider_id = ?", (sys.argv[2],)).fetchone()
-if not r:
-    sys.exit(1)
-print(json.dumps(json.loads(r[0])))
-PY
+  node "$CEL_ROOT/tools/omp-model-cache.mjs" "$(gateway_omp_dir)/models.db" "$prov"
+}
+
+# omp's blocks from the published ids and the two catalogs: {claude, codex,
+# missing, unregistered, cause, anthropic_entries}, by the rules at
+# "capability data" above. An entry counts as data when it is a chat model
+# with a positive context window and max output, a reasoning flag and, when it
+# reasons, thinking efforts.
+_gateway_omp_blocks_json() { # <published json> <anthropic catalog> <codex catalog> <cause>
+  jq -c --argjson cat "$2" --argjson codex "$3" --arg cause "$4" \
+      --argjson pre "$(_gateway_pool_names_json | jq -c --arg p "$GATEWAY_OMP_PREFIX" '[$p] + .')" \
+      --argjson listed "$(gateway_models_without_caps_json)" --arg re "$GATEWAY_CODEX_ID_RE" --arg image_re "$GATEWAY_IMAGE_ID_RE" \
+      --arg url "$(gateway_client_url)" '
+    def data: type == "object" and (.id | type) == "string" and ((.type // .kind // "chat") == "chat")
+      and (.contextWindow | type) == "number" and .contextWindow > 0
+      and (.maxTokens | type) == "number" and .maxTokens > 0 and (.reasoning | type) == "boolean"
+      and (if .reasoning then ((.thinking.efforts? // []) | length) > 0 else true end);
+    def byid($c): if ($c | type) == "array" then $c | map(select(data) | {key: .id, value: .}) | from_entries else {} end;
+    byid($cat) as $claude_by | byid($codex) as $codex_by
+    | [(.data // [])[] | .id | strings] as $ids
+    | [$ids[] | select(split("/") | length == 2 and (.[0] | IN($pre[])) and (.[1] | startswith("claude")))] as $claude_ids
+    | [$ids[] | select(test($re) and (contains("/") | not) and (test($image_re) | not))] as $codex_ids
+    | ([$claude_ids[] | split("/")[1] | select($claude_by[.] == null)] + [$codex_ids[] | select($codex_by[.] == null)] | unique) as $nodata
+    | { claude: { name: "cel gateway (omp-pool)", baseUrl: $url, api: "anthropic-messages",
+          apiKey: "OMP_GATEWAY_TOKEN", headers: { "x-session-id": "CEL_SESSION_ID" },
+          models: [ $claude_ids[] | . as $full | $claude_by[split("/")[1]] | select(. != null)
+            | { id: $full }
+              + (with_entries(select(.key | IN("name","reasoning","input","contextWindow","maxTokens","cost","tokenizer"))))
+              + (if .thinking then {thinking: (.thinking | with_entries(select(.key | IN("mode","efforts","supportsDisplay"))))} else {} end) ] },
+        codex: { name: "cel gateway (codex, responses)", baseUrl: ($url + "/v1"), api: "openai-responses",
+          apiKey: "OMP_GATEWAY_TOKEN", headers: { "x-session-id": "CEL_SESSION_ID" },
+          models: [ $codex_ids[] | . as $id | $codex_by[$id] | select(. != null)
+            | { id: $id } + with_entries(select(.key | IN("name","reasoning","input","contextWindow","maxTokens","cost","thinking"))) ] },
+        missing: [ $nodata[] | select(IN($listed[]) | not)
+          | {id: ., reason: (if $cause != "" then $cause else "not in the cache" end)} ],
+        unregistered: [ $nodata[] | select(IN($listed[])) ],
+        cause: $cause, anthropic_entries: (if ($cat | type) == "array" then $cat | length else 0 end) }' <<<"$1"
+}
+
+# omp's audit: the blocks it would write, nothing written.
+gateway_omp_models_audit_json() { # [catalog json file] [codex catalog json file]
+  local cat_file="${1:-}" codex_file="${2:-}" raw catalog codex_catalog err cause=""
+  raw="$(_gateway_models_json_raw)" || return 1
+  err="$(mktemp)" || return 1
+  if [ -n "$cat_file" ]; then catalog="$(cat "$cat_file")"
+  elif ! catalog="$(gateway_omp_catalog_json anthropic 2>"$err")"; then
+    cause="$(_gateway_stderr_cause "$err" "omp's model cache could not be read")"; catalog='[]'
+  fi
+  if [ -n "$codex_file" ]; then codex_catalog="$(cat "$codex_file")"
+  elif ! codex_catalog="$(gateway_omp_catalog_json openai-codex 2>"$err")"; then
+    cause="$(_gateway_stderr_cause "$err" "omp's model cache could not be read")"; codex_catalog='[]'
+  fi
+  rm -f "$err"
+  _gateway_omp_blocks_json "$raw" "${catalog:-[]}" "${codex_catalog:-[]}" "$cause"
 }
 
 # Merge the gateway's providers into omp's models.yml (omp 18.11 schema):
 #   celgw        Claude, one model per `omp/<id>` - and, once gateway.pools
-#                names pools, per `<pool>/<id>` - the gateway publishes AND
-#                omp's catalog describes under the bare <id>; an id with no
-#                metadata is dropped, never given another model's.
-#   celgw-codex  Codex over `openai-responses`, every Codex-family
-#                id the gateway publishes, versioned ids included. Metadata is
-#                omp's own catalog entry when it has one for the EXACT id, else
-#                only what the gateway catalog states - nothing is borrowed
-#                from a neighbouring model.
-# apiKey and the session header are ENV NAMES, resolved by omp in the pane.
-# A block with no models is not written; the call fails only when NOTHING could
-# be registered, so a gateway that has Codex and no Claude pool yet still
-# registers Codex.
+#                names pools, per `<pool>/<id>` - the gateway publishes, with
+#                omp's catalog entry for the bare <id>.
+#   celgw-codex  Codex over `openai-responses`, every Codex-family chat id the
+#                gateway publishes, versioned ids included, with omp's catalog
+#                entry for the EXACT id.
+# An id with no entry is not registered (see "capability data" above); the
+# gateway's /v1/models states nothing to fall back on. apiKey and the session
+# header are ENV NAMES, resolved by omp in the pane. A block with no models is
+# not written; the call fails only when NOTHING could be registered, so a
+# gateway that has Codex and no Claude pool yet still registers Codex. A
+# refresh that leaves published ids without data returns 3.
 gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog json file]
-  local f="${1:-$(gateway_omp_dir)/models.yml}" cat_file="${2:-}" codex_file="${3:-}"
-  local raw catalog codex_catalog claude_block codex_block n_claude n_codex
-  raw="$(_gateway_models_json_raw)" || return 1
-  if [ -n "$cat_file" ]; then catalog="$(cat "$cat_file")"; else catalog="$(gateway_omp_catalog_json anthropic || true)"; fi
-  if [ -n "$codex_file" ]; then codex_catalog="$(cat "$codex_file")"; else codex_catalog="$(gateway_omp_catalog_json openai-codex || true)"; fi
-  [ -n "$codex_catalog" ] || codex_catalog='[]'
-  claude_block='{"models":[]}'
-  if [ -n "$catalog" ]; then
-    claude_block="$(jq -c --argjson cat "$catalog" --argjson pre "$(_gateway_pool_names_json | jq -c --arg p "$GATEWAY_OMP_PREFIX" '[$p] + .')" --arg url "$(gateway_client_url)" '
-      ($cat | map({key: .id, value: .}) | from_entries) as $byid
-      | [ (.data // [])[] | .id | select(split("/") | length == 2 and (.[0] | IN($pre[])) and (.[1] | startswith("claude")))
-          | . as $full | ($full | split("/")[1]) as $id | $byid[$id] | select(. != null)
-          | { id: $full }
-            + (with_entries(select(.key | IN("name","reasoning","input","contextWindow","maxTokens","cost","tokenizer"))))
-            + (if .thinking then {thinking: (.thinking | with_entries(select(.key | IN("mode","efforts","supportsDisplay"))))} else {} end) ]
-      | { name: "cel gateway (omp-pool)", baseUrl: $url, api: "anthropic-messages",
-          apiKey: "OMP_GATEWAY_TOKEN", headers: { "x-session-id": "CEL_SESSION_ID" },
-          models: . }' <<<"$raw")" || return 1
-  fi
-  codex_block="$(jq -c --argjson cat "$codex_catalog" --arg re "$GATEWAY_CODEX_ID_RE" --arg url "$(gateway_client_url)/v1" '
-    ($cat | map({key: .id, value: .}) | from_entries) as $byid
-    | [ (.data // [])[] | select(.id | test($re)) | . as $g
-        | { id: $g.id }
-          + (if $byid[$g.id] then ($byid[$g.id] | with_entries(select(.key | IN("name","reasoning","input","contextWindow","maxTokens","cost","thinking"))))
-             else ((if $g.context_length then { contextWindow: $g.context_length } else {} end)
-                   + (if $g.max_output_tokens then { maxTokens: $g.max_output_tokens } else {} end)
-                   + (if (($g.thinking.levels // []) | length) > 0 then { reasoning: true } else {} end)) end) ]
-    | { name: "cel gateway (codex, responses)", baseUrl: $url, api: "openai-responses",
-        apiKey: "OMP_GATEWAY_TOKEN", headers: { "x-session-id": "CEL_SESSION_ID" },
-        models: . }' <<<"$raw")" || return 1
+  local f="${1:-$(gateway_omp_dir)/models.yml}" blocks cause claude_block codex_block n_claude n_codex
+  GATEWAY_OMP_MISSING='[]'
+  blocks="$(gateway_omp_models_audit_json "${2:-}" "${3:-}")" || return 1
+  GATEWAY_OMP_MISSING="$(jq -c .missing <<<"$blocks")"
+  cause="$(jq -r .cause <<<"$blocks")"
+  claude_block="$(jq -c .claude <<<"$blocks")"; codex_block="$(jq -c .codex <<<"$blocks")"
   n_claude="$(jq '.models | length' <<<"$claude_block")"
   n_codex="$(jq '.models | length' <<<"$codex_block")"
   if [ "$n_claude" -eq 0 ] && [ "$n_codex" -eq 0 ]; then
-    if [ -z "$catalog" ]; then
+    if [ -n "$cause" ]; then
+      c_err "omp's model cache could not be read: $cause"
+    elif [ "$(jq .anthropic_entries <<<"$blocks")" -eq 0 ]; then
       c_err "no anthropic catalog in $(gateway_omp_dir)/models.db - omp's catalog is built the first time it starts"
     else
       c_err "the gateway publishes no omp/claude model in omp's catalog and no Codex model - cel gateway omp-scope"
     fi
     return 1
   fi
-  _gateway_locked_publish "$f" _gateway_omp_publish "$claude_block" "$codex_block" "$n_claude" "$n_codex"
+  _gateway_locked_publish "$f" _gateway_omp_publish "$claude_block" "$codex_block" "$n_claude" "$n_codex" || return 1
+  _gateway_missing_rc "$GATEWAY_OMP_MISSING"
 }
 
 # omp's read-merge-rename, under the file lock. NON-DESTRUCTIVE like pi's writer:
@@ -1623,14 +1735,16 @@ _gateway_door_bring_up() {
 
 # Clients' provider files take the door's URL only on a refresh: a launch keeps
 # the URL a provider was written with, so apply refreshes pi's and OMP's files.
+# 3 is a written file that left an id without capability data (doctor says it).
 _gateway_door_refresh_writers() {
+  local rc
   if have pi || [ -d "$(gateway_pi_dir)" ]; then
-    GATEWAY_PI_WRITE=refresh gateway_pi_models_write >/dev/null 2>&1 \
-      || _gwp_warn "pi's model file keeps the gateway's URL - cel gateway refresh"
+    rc=0; GATEWAY_PI_WRITE=refresh gateway_pi_models_write >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || _gwp_warn "pi's model file keeps the gateway's URL - cel gateway refresh"
   fi
   if have "omp" || [ -d "$(gateway_omp_dir)" ]; then
-    GATEWAY_PI_WRITE=refresh gateway_omp_models_write >/dev/null 2>&1 \
-      || _gwp_warn "OMP's model file keeps the gateway's URL - cel gateway refresh"
+    rc=0; GATEWAY_PI_WRITE=refresh gateway_omp_models_write >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || _gwp_warn "OMP's model file keeps the gateway's URL - cel gateway refresh"
   fi
   return 0
 }
@@ -2073,14 +2187,23 @@ gateway_refresh() {
     c_err "gateway: installed but not answering on $(gateway_url) - models were NOT re-registered (cel gateway status)"
     return 1
   fi
+  # Both files are refreshed: the cache's fields win over what an entry held.
+  # 3 is a written file that left published ids without capability data;
+  # the ids and what to do are said once, for both runtimes, below.
+  local wrc missing
+  GATEWAY_PI_MISSING='[]'; GATEWAY_OMP_MISSING='[]'
   if have pi || [ -d "$(gateway_pi_dir)" ]; then
-    if GATEWAY_PI_WRITE=refresh gateway_pi_models_write; then c_ok "gateway: pi models registered ($(gateway_pi_dir)/models.json)"
+    wrc=0; GATEWAY_PI_WRITE=refresh gateway_pi_models_write || wrc=$?
+    if [ "$wrc" -eq 0 ] || [ "$wrc" -eq 3 ]; then c_ok "gateway: pi models registered ($(gateway_pi_dir)/models.json)"
     else c_err "gateway: pi models could not be registered - cel gateway status"; rc=1; fi
   fi
   if have "omp" || [ -d "$(gateway_omp_dir)" ]; then
-    if gateway_omp_models_write; then c_ok "gateway: OMP models registered ($(gateway_omp_dir)/models.yml)"
+    wrc=0; GATEWAY_PI_WRITE=refresh gateway_omp_models_write || wrc=$?
+    if [ "$wrc" -eq 0 ] || [ "$wrc" -eq 3 ]; then c_ok "gateway: OMP models registered ($(gateway_omp_dir)/models.yml)"
     else c_warn "gateway: OMP models not registered - OMP builds its catalog the first time it starts, or the gateway publishes nothing for it (cel gateway omp-scope --check)"; fi
   fi
+  missing="$(gateway_models_missing_line "$GATEWAY_PI_MISSING" "$GATEWAY_OMP_MISSING")"
+  [ -z "$missing" ] || { c_err "gateway: $missing"; rc=1; }
   return "$rc"
 }
 
@@ -2119,16 +2242,42 @@ gateway_doctor_line() {
     [ "$n" -gt 0 ] 2>/dev/null && continue
     printf '  gateway: no %s account in the vault - cel gateway login %s\n' "$p" "$p"
   done
+  GATEWAY_PI_AUDIT=''
   if have pi || [ -d "$(gateway_pi_dir)" ]; then gateway_pi_doctor_lines; fi
+  gateway_caps_doctor_lines
   return 0
 }
 
-# Pi registered a published Claude/Codex chat ID bare when capability
-# enrichment was unavailable; Pi then runs it at its own defaults (128K
-# context, 16K output, no thinking) and a long session overflows. Say both.
-# The audit itself failing (no readable published catalog, no private key) is
-# reported too; gateway_doctor_line only gets here once the gateway is
-# installed and ready.
+# Capability data, once for both runtimes (see "capability data" above): the
+# published ids with no data, the owner's left-out list, and any id on that
+# list the gateway no longer publishes. Reuses the Pi audit doctor just ran.
+gateway_caps_doctor_lines() {
+  local missing='[]' listed='[]' audit stale served
+  [ -z "$GATEWAY_PI_AUDIT" ] || {
+    missing="$(jq -c .missing <<<"$GATEWAY_PI_AUDIT")"
+    listed="$(jq -c .unregistered <<<"$GATEWAY_PI_AUDIT")"
+  }
+  if (have "omp" || [ -d "$(gateway_omp_dir)" ]) && audit="$(gateway_omp_models_audit_json 2>/dev/null)"; then
+    missing="$(jq -cs '.[0] + .[1]' <<<"$missing $(jq -c .missing <<<"$audit")")"
+    listed="$(jq -cs '.[0] + .[1] | unique' <<<"$listed $(jq -c .unregistered <<<"$audit")")"
+  fi
+  missing="$(gateway_models_missing_line "$missing")"
+  [ -z "$missing" ] || printf '  gateway: %s\n' "$missing"
+  [ "$listed" = '[]' ] \
+    || printf '  gateway: unregistered by the owner'"'"'s choice (gateway.models_without_capabilities): %s\n' "$(jq -r 'join(", ")' <<<"$listed")"
+  served="$(_gateway_served_ids)" || return 0
+  stale="$(jq -r --arg served "$served" '. - ($served | split("\n")) | join(", ")' <<<"$(gateway_models_without_caps_json)")"
+  [ -z "$stale" ] \
+    || printf '  gateway: gateway.models_without_capabilities lists %s, which the gateway no longer publishes - take them off the list in %s\n' "$stale" "$(cel_config_file)"
+}
+
+# Pi registered a published Claude/Codex chat ID bare when capability data
+# was unavailable (before entries with no data stopped being written); Pi then
+# runs it at its own defaults (128K context, 16K output, no thinking) and a
+# long session overflows. The audit itself failing (no readable published
+# catalog, no private key) is reported too; gateway_doctor_line only gets here
+# once the gateway is installed and ready. Leaves the audit in
+# GATEWAY_PI_AUDIT for gateway_caps_doctor_lines.
 gateway_pi_doctor_lines() {
   local audit f bare claude_provider err
   err="$(mktemp)" || return 0
@@ -2139,8 +2288,9 @@ gateway_pi_doctor_lines() {
     return 0
   fi
   rm -f "$err"
+  GATEWAY_PI_AUDIT="$audit"
   if [ "$(jq -r '.enrichment.available' <<<"$audit")" = false ]; then
-    printf '  gateway: Pi capability enrichment unavailable (%s) - fix it, then cel gateway pi-models --refresh\n' \
+    printf '  gateway: Pi capability data unavailable (%s) - fix it, then cel gateway refresh\n' \
       "$(jq -r '.enrichment.cause' <<<"$audit")"
   fi
   f="$(gateway_pi_dir)/models.json"

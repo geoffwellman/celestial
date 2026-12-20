@@ -197,6 +197,7 @@ Path is `cel_config_file` (`lib/config.sh:12`): `$CEL_CONFIG_FILE`, else `$XDG_D
 | `gateway.workspace_pools` | Map of workspace name to pool; that workspace never overflows | map `workspace: pool` | none | box | `cel gateway pools set` or Accounts screen | next launch after apply | no | `lib/gateway.sh:1268`, `1598-1604` |
 | `gateway.omp_exclude` | Identities omp must never be served by. Fails closed with no exclusion | comma or space separated address list | none (refused without it) | box | owner, hand edit (no setter) | next `cel gateway` omp-scope plan | no by value; personal addresses are never printed by design | `lib/gateway.sh:1000-1004`, `1021-1023` |
 | `gateway.omp_include_all` | Owner opt-in to an empty exclusion list (every claude account joins omp's pool) | the literal `true` | off | box | owner, hand edit | next omp-scope plan | no | `lib/gateway.sh:1014-1019` |
+| `gateway.models_without_capabilities` | Published model ids no source on the box describes, left out of Pi and omp on purpose: the refresh passes for them and doctor reports them once as the owner's choice | list of bare model ids (YAML list, or comma or space separated) | none (every published id without data fails the refresh) | box | owner, hand edit (no setter) | next `cel gateway refresh` / doctor | no | `gateway_models_without_caps_json` (`lib/gateway.sh`) |
 | `gateway.broker_port` | **Dead here.** No reader in this checkout (the live box holds it) | (any) | n/a | box | n/a | n/a | no | none found (searched lib, bin, rust/crates, tools/dash); see section 9 |
 
 ### 3c. Sandboxes, serve, agent memory, Rex, core
@@ -366,7 +367,7 @@ The React app is `tools/dash/app`. The write routes are in `tools/dash/v2.mjs`.
 
 ## 8. Settings only hand-editable
 
-- **Box config:** `box.*`, `host.*` (legacy), `build.slots`, `budget.*`, `dash.port`, `dash.host`, `fleet.cache_secs`, `update.hold`, `gateway.omp_exclude`, `gateway.omp_include_all`, `gateway.door_port`, `sandbox.offload_provider`, `sandbox.idle_stop_min`, `sandbox.max_lifetime_days`, `sandbox.monthly_ceiling_usd`, `serve.*`, `agent_memory.*`, `rex.extra_listen`, `core.*`, `triage.min_confidence`, `inbox.top_n`, `classifier.*`, `talk.*`, `memory.*`.
+- **Box config:** `box.*`, `host.*` (legacy), `build.slots`, `budget.*`, `dash.port`, `dash.host`, `fleet.cache_secs`, `update.hold`, `gateway.omp_exclude`, `gateway.omp_include_all`, `gateway.models_without_capabilities`, `gateway.door_port`, `sandbox.offload_provider`, `sandbox.idle_stop_min`, `sandbox.max_lifetime_days`, `sandbox.monthly_ceiling_usd`, `serve.*`, `agent_memory.*`, `rex.extra_listen`, `core.*`, `triage.min_confidence`, `inbox.top_n`, `classifier.*`, `talk.*`, `memory.*`.
 - **Workspace:** `layout.*`, `runtime.*`, `thinking`, `session_backend`, `sandbox.*`, `skill_sets`, `review.*` (except pool and overflow, which show in the Accounts screen's pool data), `tickets.*`, `policy.*`, `env`, `github.*`, `repos[].*` (except `mode`, which `cel mode` writes), `products[].*` (except `mode`), `people`, `services`, `profiles`, `role_profiles`, `backlog.*`.
 - **Local overlay, env.local, shared agents file, decide-bridge `url` and `token`, `disk-headroom.json`, `docker-keep-patterns`, and the `registry.yaml` path and remote for a hand edit.**
 

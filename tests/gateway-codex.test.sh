@@ -38,8 +38,8 @@ test_pi_codex_catalog_discovers_versioned_ids_and_leaves_claude_alone() {
   _gwc_teardown
 }
 
-# Exact catalog entries supply capability metadata; missing enrichment never
-# blocks a published chat ID or lends it another model's capabilities.
+# Exact catalog entries supply capability metadata; an id without its own
+# entry is never registered, and never lent another model's capabilities.
 test_pi_codex_metadata_is_only_what_the_catalog_states() {
   _gwc_setup
   gateway_pi_models_write "$T/pi/models.json" || { _gwc_teardown; return 1; }
@@ -64,7 +64,7 @@ EOS
   gateway_pi_models_write "$T/pi/models.json" || { _gwc_teardown; return 1; }
   local f="$T/pi/models.json" m='.providers["ompgw-codex"].models[]'
   assert_eq "$(jq -c "$m | select(.id==\"gpt-6.1-sol\") | [.contextWindow,.maxTokens,.input,.reasoning,.thinkingLevelMap.medium,.thinkingLevelMap.off,.compat.supportsMidConvoSystemMessages]" "$f")" '[500000,128000,["text","image"],true,"medium",null,true]'
-  assert_eq "$(jq -c '.providers["ompgw-codex"].models[] | select(.id=="gpt-6.1-sol-unpublished")' "$f")" '{"id":"gpt-6.1-sol-unpublished"}'
+  assert_eq "$(jq -c '[.providers[].models[] | select(.id=="gpt-6.1-sol-unpublished")] | length' "$f")" 0
   unset CEL_PI_CODEX_CATALOG_FILE
   _gwc_teardown
 }
@@ -303,7 +303,8 @@ esac
 EOS
   chmod +x "$T/gwstub-n"; export CEL_GATEWAY_STUB="$T/gwstub-n"
   local n pids=""
-  printf '[{"id":"claude-w1"},{"id":"claude-w2"},{"id":"claude-w3"},{"id":"claude-w4"},{"id":"claude-w5"},{"id":"claude-w6"}]' >"$T/cat6.json"
+  jq -n '[range(1;8) | {id:("claude-w\(.)"),name:"Claude",reasoning:true,input:["text"],contextWindow:1000000,maxTokens:128000,thinking:{mode:"anthropic-adaptive",efforts:["medium"]}}]' >"$T/cat6.json"
+  jq -n '[range(1;8) | {id:("gpt-w\(.)"),name:"GPT",reasoning:true,input:["text"],contextWindow:500000,maxTokens:128000,thinking:{mode:"effort",efforts:["medium"]}}]' >"$CEL_OMP_CODEX_CATALOG_FILE"
   jq -n '[range(1;8) | tostring as $n |
     {id:("claude-w"+$n),api:"anthropic-messages",name:("Claude "+$n),contextWindow:1000000,maxTokens:128000,reasoning:true,input:["text","image"]},
     {id:("gpt-w"+$n),api:"openai-responses",name:("GPT "+$n),contextWindow:500000,maxTokens:128000,reasoning:true,input:["text","image"]}]' >"$CEL_PI_CODEX_CATALOG_FILE"

@@ -64,6 +64,33 @@ in that pane never inherits one agent's session key. Pi resolves its key there
 and the generated provider stores only the variable name. Each agent uses its
 own alias as the session affinity key.
 
+**Every registered model carries its real capabilities.** The gateway's
+`/v1/models` lists ids only. Pi's `models.json` and omp's `models.yml` give each
+published Claude and Codex chat id its context window, max output, reasoning and
+thinking levels from one source: omp's model cache (`~/.omp/agent/models.db`,
+its newest `anthropic` and `openai-codex` rows, including the
+`openai-codex:models-v2:<version>` rows omp writes now). Pi's installed catalog
+adds only Pi's own wire settings for the same id; nothing is borrowed from a
+neighbouring model. `cel gateway pi-models --list` names the source and each id.
+An id with no data is never registered, so no agent runs it at Pi's or omp's
+defaults (128K, 16K output, no thinking), and existing entries are kept as they
+are. `cel gateway refresh` (and `cel update`) then fails, naming the id, and
+`cel doctor` says the same in one line: start omp once so its catalog
+refreshes, then `cel gateway refresh`; if you never use the model, add it to
+`gateway.models_without_capabilities` in the box config. A listed id stays
+unregistered without failing the refresh; doctor reports it once as your
+choice, and names any listed id the gateway no longer publishes. The steward
+tells you once when the gateway starts publishing an id that has no data.
+
+```yaml
+gateway:
+  # Published ids no source on this box describes (December 2026): five
+  # retired Claude models, two Codex ids with no chat data, two Codex ids
+  # Codex's current catalog no longer lists, and one Claude id whose thinking
+  # Pi cannot be told without its own wire data.
+  models_without_capabilities: claude-3-5-haiku-20241022, claude-3-7-sonnet-20250219, claude-opus-4-1-20250805, claude-opus-4-20250514, claude-sonnet-4-20250514, codex-auto-review, gpt-6-chat-thinking, gpt-5.6-sol, gpt-5.6-terra, claude-sonnet-4-5-20250929
+```
+
 **Pi and OMP never share an agent root.** Both read `PI_CODING_AGENT_DIR`, and
 OMP's startup renames every Pi-style `--blue-...--` session directory under its
 root, with no check that a Pi process is live; Pi never re-creates a vanished

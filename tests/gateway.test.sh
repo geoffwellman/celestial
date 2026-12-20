@@ -804,14 +804,15 @@ test_pi_models_use_canonical_opus_thinking_capabilities_only() {
   assert_eq "$(jq -r "$opus55 | .compat.supportsMidConvoToolChanges" "$f")" true
   assert_eq "$(jq -r "$opus55 | .compat.supportsTemperature" "$f")" false
   assert_eq "$(jq -r "$opus55 | .compat.supportsStrictTools" "$f")" true
-  assert_eq "$(jq -r "$other_opus | has(\"reasoning\") or has(\"contextWindow\")" "$f")" false
-  assert_eq "$(jq -r "$unknown | has(\"reasoning\") or has(\"contextWindow\")" "$f")" false
+  # published with no data: not registered, so no defaults stand in for it
+  assert_eq "$(jq -r "[$other_opus] | length" "$f")" 0
+  assert_eq "$(jq -r "[$unknown] | length" "$f")" 0
   assert_eq "$(jq -r '.providers["ompgw-codex"].models[] | select(.id == "gpt-5.5") | .reasoning' "$f")" true
   _gw_teardown
 }
 
-# Bare chat IDs always remain available. Exact entries obtain known capabilities;
-# unknown published IDs use Pi defaults without guessed or sibling-model caps.
+# Exact entries obtain known capabilities; a published id without its own
+# entry is not registered - never given Pi defaults or a sibling's caps.
 test_pi_models_project_native_5_5_capabilities_from_bare_ids() {
   _gw_setup
   cmd_gateway install --no-start >/dev/null
@@ -827,7 +828,7 @@ test_pi_models_project_native_5_5_capabilities_from_bare_ids() {
     assert_eq "$(jq -r "$q | .thinkingLevelMap.medium" "$f")" medium
     assert_eq "$(jq -r "$q | .compat.forceAdaptiveThinking" "$f")" true
   done
-  assert_eq "$(jq -c '.providers["ompgw-claude"].models[] | select(.id == "claude-custom-unknown")' "$f")" '{"id":"claude-custom-unknown"}'
+  assert_eq "$(jq -c '[.providers[].models[] | select(.id == "claude-custom-unknown")] | length' "$f")" 0
   unset GW_MODELS
   _gw_teardown
 }
@@ -838,9 +839,9 @@ test_pi_models_audit_exact_published_ids_and_explicit_omissions() {
   export GW_MODELS='{"data":[{"id":"claude-sonnet-5-5"},{"id":"claude-sonnet-5-5"},{"id":"gpt-5.5"},{"id":"unsupported-chat"},{"id":"omp/claude-sonnet-5-5"},{"id":"gpt-image-1"},{"id":"claude-retired"}]}'
   local out
   out="$(cmd_gateway pi-models --list --json)" || { _gw_teardown; return 1; }
-  assert_eq "$(jq -r '[.models[].id] | join(",")' <<<"$out")" 'claude-sonnet-5-5,gpt-5.5,claude-retired'
+  assert_eq "$(jq -r '[.models[].id] | join(",")' <<<"$out")" 'claude-sonnet-5-5,gpt-5.5'
   assert_eq "$(jq -r '.omitted | length' <<<"$out")" 3
-  assert_eq "$(jq -r '[.defaults[].id] | join(",")' <<<"$out")" claude-retired
+  assert_eq "$(jq -r '[.missing[].id] | join(",")' <<<"$out")" claude-retired
   assert_eq "$(jq -r '.omitted[] | select(.id == "omp/claude-sonnet-5-5") | .reason' <<<"$out")" 'scoped or aliased model ID'
   assert_eq "$(jq -r '.refreshed' <<<"$out")" false
   [ ! -e "$T/pi/models.json" ] && [ ! -e "$T/pi/models.json.lock" ] || { echo 'audit wrote the registry'; _gw_teardown; return 1; }
@@ -857,6 +858,7 @@ test_pi_models_audit_exact_published_ids_and_explicit_omissions() {
 test_pi_models_refresh_changes_metadata_only_and_launch_cannot_undo_it() {
   _gw_setup
   cmd_gateway install --no-start >/dev/null
+  cel_config_set gateway models_without_capabilities "claude-opus-4-8 claude-custom-unknown"
   cat >"$T/pi/models.json" <<'EOF'
 {"settings":{"keep":true},"providers":{
  "ompgw-codex":{"name":"owner codex","baseUrl":"https://owner.invalid/responses","api":"openai-responses","apiKey":"!private-key-command","headers":{"x-session-id":"!private-session-command","x-owner":"$OWNER_HEADER"},"compat":{"keep":1},"extra":{"keep":2},"models":[{"id":"gpt-5.5","contextWindow":128000,"maxTokens":8192,"reasoning":false,"ownerField":7},{"id":"gpt-retired","contextWindow":17}]},
@@ -964,24 +966,25 @@ EOF
   _gw_teardown
 }
 
-test_pi_models_catalog_failure_does_not_block_published_chat_availability() {
+test_pi_models_catalog_failure_registers_nothing_and_fails_the_refresh_naming_the_cause() {
   _gw_setup
   mkdir -p "$T/state"; printf 'fixture-existing-key' >"$T/state/api-key"; chmod 600 "$T/state/api-key"
   gateway_pi_catalog_json() { printf '{"error":"Unsupported authoritative OMP cache schema 99 for anthropic (this Celestial reads 13, 14, 15)"}\n' >&2; return 1; }
-  local out; out="$(cmd_gateway pi-models --refresh --json 2>"$T/err")" || { _gw_teardown; return 1; }
-  assert_eq "$(jq -r '.models | length' <<<"$out")" 5
-  assert_eq "$(jq -r '.defaults | length' <<<"$out")" 5
+  local out rc=0; out="$(cmd_gateway pi-models --refresh --json 2>"$T/err")" || rc=$?
+  assert_eq "$rc" 3
+  assert_eq "$(jq -r '.models | length' <<<"$out")" 0
+  assert_eq "$(jq -r '.missing | length' <<<"$out")" 5
+  assert_eq "$(jq -r '[.missing[].reason] | unique | join(",")' <<<"$out")" 'Unsupported authoritative OMP cache schema 99 for anthropic (this Celestial reads 13, 14, 15)'
   assert_eq "$(jq -r '.enrichment.available' <<<"$out")" false
-  assert_eq "$(jq -r '.enrichment.cause' <<<"$out")" 'Unsupported authoritative OMP cache schema 99 for anthropic (this Celestial reads 13, 14, 15)'
-  assert_eq "$(jq -r '[.providers[].models[] | has("contextWindow") or has("reasoning")] | any' "$T/pi/models.json")" false
+  assert_eq "$(jq -r '[.providers[]?.models[]?] | length' "$T/pi/models.json")" 0
   assert_eq "$(cat "$T/state/api-key")" fixture-existing-key
   # Loud, and naming the cause: a bare entry silently costs a live session its
-  # context window, output limit and thinking.
-  assert_contains "$(cat "$T/err")" 'WARNING: Pi capability enrichment unavailable (Unsupported authoritative OMP cache schema 99 for anthropic (this Celestial reads 13, 14, 15))'
-  assert_contains "$(cat "$T/err")" 'cel gateway pi-models --refresh'
-  # The launch-time write warns the same way and still succeeds.
+  # context window, output limit and thinking, so none is written.
+  assert_contains "$(cat "$T/err")" 'WARNING: Pi capability data unavailable (Unsupported authoritative OMP cache schema 99 for anthropic (this Celestial reads 13, 14, 15))'
+  assert_contains "$(cat "$T/err")" 'no capability data for 5 published model(s)'
+  # The launch-time write warns the same way, registers nothing and succeeds.
   gateway_pi_models_write "$T/pi/models.json" 2>"$T/err" || { echo 'launch write failed'; _gw_teardown; return 1; }
-  assert_contains "$(cat "$T/err")" 'WARNING: Pi capability enrichment unavailable (Unsupported authoritative OMP cache schema 99'
+  assert_contains "$(cat "$T/err")" 'WARNING: Pi capability data unavailable (Unsupported authoritative OMP cache schema 99'
   _gw_teardown
 }
 
@@ -1000,6 +1003,7 @@ test_pi_models_catalog_success_reports_enrichment_available() {
 test_pi_models_refresh_enriches_an_existing_bare_entry() {
   _gw_setup
   cmd_gateway install --no-start >/dev/null
+  cel_config_set gateway models_without_capabilities "claude-opus-4-8 claude-custom-unknown"
   local bare='{"providers":{"ompgw-claude":{"api":"anthropic-messages","models":[{"id":"claude-opus-5-5"},{"id":"claude-sonnet-4-6"}]},"ompgw-codex":{"api":"openai-responses","models":[{"id":"gpt-5.5"}]}}}'
   local q='.providers["ompgw-claude"].models[] | select(.id == "claude-opus-5-5") | [.contextWindow,.maxTokens,.reasoning,.thinkingLevelMap.medium,.compat.forceAdaptiveThinking]'
   printf '%s' "$bare" >"$T/pi/models.json"
@@ -1017,15 +1021,17 @@ test_gateway_doctor_reports_unavailable_pi_enrichment_and_bare_published_entries
   cmd_gateway install --no-start >/dev/null
   # Published and bare: flagged. Enriched, or bare but no longer published: not.
   printf '%s' '{"providers":{"ompgw-claude":{"models":[{"id":"claude-opus-5-5"},{"id":"claude-retired"},{"id":"claude-sonnet-4-6","contextWindow":1000000}]},"ompgw-codex":{"models":[{"id":"gpt-5.5"}]},"mine":{"models":[{"id":"claude-custom-unknown"}]}}}' >"$T/pi/models.json"
-  local out; out="$(gateway_doctor_line 2>/dev/null)"
+  local out bare; out="$(gateway_doctor_line 2>/dev/null)"
   assert_contains "$out" 'pi models.json: 2 published Claude/Codex chat model(s) without contextWindow (Pi defaults apply): claude-opus-5-5 gpt-5.5 - cel gateway pi-models --refresh'
-  case "$out" in *claude-retired*|*claude-custom-unknown*|*'enrichment unavailable'*) echo "unexpected doctor line: $out"; _gw_teardown; return 1 ;; esac
+  bare="$(grep 'pi models.json' <<<"$out")"
+  case "$bare" in *claude-retired*|*claude-custom-unknown*) echo "unexpected bare line: $bare"; _gw_teardown; return 1 ;; esac
+  case "$out" in *'data unavailable'*) echo "unexpected doctor line: $out"; _gw_teardown; return 1 ;; esac
   printf '%s' '{"providers":{"ompgw-claude":{"models":[{"id":"claude-opus-5-5","contextWindow":1000000}]}}}' >"$T/pi/models.json"
   out="$(gateway_doctor_line 2>/dev/null)"
-  case "$out" in *'pi models.json'*|*'enrichment unavailable'*) echo "unexpected doctor line: $out"; _gw_teardown; return 1 ;; esac
+  case "$out" in *'pi models.json'*|*'data unavailable'*) echo "unexpected doctor line: $out"; _gw_teardown; return 1 ;; esac
   gateway_pi_catalog_json() { printf '{"error":"Unsupported authoritative OMP cache schema 99 for anthropic (this Celestial reads 13, 14, 15)"}\n' >&2; return 1; }
   out="$(gateway_doctor_line 2>/dev/null)"
-  assert_contains "$out" 'Pi capability enrichment unavailable (Unsupported authoritative OMP cache schema 99 for anthropic (this Celestial reads 13, 14, 15))'
+  assert_contains "$out" 'Pi capability data unavailable (Unsupported authoritative OMP cache schema 99 for anthropic (this Celestial reads 13, 14, 15))'
   _gw_teardown
 }
 
@@ -1050,6 +1056,146 @@ test_gateway_doctor_reports_a_failed_pi_model_audit_once() {
 
 test_pi_models_provider_helper_recognises_claude_slash_model() {
   assert_eq "$(gateway_pi_provider_for_model "claude/claude-sonnet-4-6")" ompgw-claude
+}
+
+# --- capability data from the one source ----------------------------------
+#
+# THE REAL SHAPES, cut down from a box (tests/fixtures/gateway-capabilities): the
+# gateway's /v1/models (ids only - it states no capabilities), OMP's newest
+# authoritative cache rows (Codex keyed `openai-codex:models-v2:<ver>`, with
+# `audio` input and a `persistent` effort) and Pi's own native catalog rows.
+# The Pi helper and omp's writer read them for real; the cache is a real
+# sqlite file, and the Pi seam holds what the real helper printed for it.
+# Cut down to a few ids per kind (an adaptive and a budget Claude, astra, an id
+# the cache has but the gateway no longer publishes, an image model); fields no
+# reader uses are dropped and each name is its id.
+GW_CAPS="$CEL_ROOT/tests/fixtures/gateway-capabilities"
+# The published ids no source on that box describes, as the owner lists them.
+GW_CAPS_LISTED='claude-3-5-haiku-20241022, codex-auto-review, gpt-5.6-sol, gpt-6-chat-thinking'
+_gw_caps_setup() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  export CEL_OMP_AGENT_DIR="$T/omp"; mkdir -p "$T/omp"
+  python3 -c 'import json, sqlite3, sys
+rows = json.load(open(sys.argv[2]))
+with sqlite3.connect(sys.argv[1]) as db:
+ db.execute("CREATE TABLE model_cache (provider_id TEXT, version INTEGER, updated_at INTEGER, authoritative INTEGER, models TEXT)")
+ db.executemany("INSERT INTO model_cache VALUES (?, ?, ?, ?, ?)", [(r["provider"], r["version"], r["updated"], r["authoritative"], json.dumps(r["models"])) for r in rows])' \
+    "$T/omp/models.db" "$GW_CAPS/model-cache-rows.json" || return 1
+  local pkg="$T/pi-pkg/node_modules/@earendil-works/pi-coding-agent" ai
+  ai="$pkg/node_modules/@earendil-works/pi-ai"
+  mkdir -p "$pkg/dist/bundle" "$ai/dist/providers/data"
+  printf '{"name":"@earendil-works/pi-coding-agent","type":"module"}' >"$pkg/package.json"
+  printf '{"name":"@earendil-works/pi-ai","type":"module","exports":{".":{"import":"./dist/index.js"}}}' >"$ai/package.json"
+  : >"$pkg/dist/bundle/cli.js"; : >"$ai/dist/index.js"
+  cp "$GW_CAPS"/pi-native/*.json "$ai/dist/providers/data/"
+  node "$CEL_ROOT/tools/pi/codex-catalog.mjs" "$pkg/dist/bundle/cli.js" "$T/omp/models.db" >"$CEL_PI_CODEX_CATALOG_FILE" 2>"$T/helper.err" \
+    || { echo "the Pi helper refused the real cache: $(cat "$T/helper.err")"; return 1; }
+  export GW_MODELS; GW_MODELS="$(jq -c . "$GW_CAPS/v1-models.json")"
+}
+_gw_caps_teardown() { unset GW_MODELS CEL_OMP_AGENT_DIR; _gw_teardown; }
+
+# The published ids a runtime must carry with data: Codex chat ids and Claude
+# ids (omp: its omp/<claude id> spellings), not image models, not listed.
+_gw_caps_wanted() { # <pi|omp>
+  jq -c --arg rt "$1" --argjson l "$(gateway_models_without_caps_json)" --arg re "$GATEWAY_CODEX_ID_RE" --arg img "$GATEWAY_IMAGE_ID_RE" '
+    [.data[].id | select(if $rt == "omp" and startswith("omp/") then (sub("^omp/"; "") | startswith("claude-") and (IN($l[]) | not))
+      else (contains("/") | not) and (if $rt == "pi" then startswith("claude-") else false end or (test($re) and (test($img) | not))) and (IN($l[]) | not) end)]
+    | unique' "$GW_CAPS/v1-models.json"
+}
+
+# a1: after a refresh every published Codex chat id and Claude id carries its
+# context window, max output, reasoning and thinking levels - gpt-6.3-astra
+# included, with what the cache says for it, and every Codex one thinks.
+test_refresh_gives_every_published_claude_and_codex_id_its_cached_capabilities() {
+  _gw_caps_setup || { _gw_caps_teardown; return 1; }
+  cel_config_set gateway models_without_capabilities "$GW_CAPS_LISTED"
+  GATEWAY_PI_WRITE=refresh gateway_pi_models_write "$T/pi/models.json" || { echo "pi refresh failed: $GATEWAY_PI_MISSING"; _gw_caps_teardown; return 1; }
+  GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$T/omp/models.yml" || { echo "omp refresh failed: $GATEWAY_OMP_MISSING"; _gw_caps_teardown; return 1; }
+  local want pi omp
+  want="$(_gw_caps_wanted pi)"
+  assert_contains "$want" '"gpt-6.3-astra"' || { _gw_caps_teardown; return 1; }
+  pi="$(jq -c '[.providers["ompgw-codex", "ompgw-claude"].models[]
+    | select(.contextWindow > 0 and .maxTokens > 0 and .reasoning == true
+             and ([.thinkingLevelMap[]? | select(. != null)] | length) > 0) | .id] | unique' "$T/pi/models.json")"
+  assert_eq "$(jq -nc --argjson w "$want" --argjson h "$pi" '$w - $h')" '[]' || { _gw_caps_teardown; return 1; }
+  assert_eq "$(jq -c '[.providers[].models[] | select(has("contextWindow") | not) | .id]' "$T/pi/models.json")" '[]' || { _gw_caps_teardown; return 1; }
+  assert_eq "$(jq -c '.providers["ompgw-codex"].models[] | select(.id == "gpt-6.3-astra") | [.contextWindow, .maxTokens, .reasoning, .input, .thinkingLevelMap]' "$T/pi/models.json")" \
+    '[272000,128000,true,["text","image"],{"off":null,"minimal":"low","low":"low","medium":"medium","high":"high","xhigh":"xhigh","max":"max"}]' || { _gw_caps_teardown; return 1; }
+  want="$(_gw_caps_wanted omp)"
+  omp="$(yq -c '[.providers["celgw-codex", "celgw"].models[]
+    | select(.contextWindow > 0 and .maxTokens > 0 and .reasoning == true and (.thinking.efforts | length) > 0) | .id] | unique' "$T/omp/models.yml")"
+  assert_eq "$(jq -nc --argjson w "$want" --argjson h "$omp" '$w - $h')" '[]' || { _gw_caps_teardown; return 1; }
+  assert_eq "$(yq -c '[.providers[].models[] | select(has("contextWindow") | not) | .id]' "$T/omp/models.yml")" '[]' || { _gw_caps_teardown; return 1; }
+  assert_eq "$(yq -c '.providers["celgw-codex"].models[] | select(.id == "gpt-6.3-astra") | [.contextWindow, .maxTokens, .reasoning, .thinking.mode, .thinking.efforts]' "$T/omp/models.yml")" \
+    '[272000,128000,true,"effort",["low","medium","high","xhigh","max","persistent"]]'
+  _gw_caps_teardown
+}
+
+# a2: a published id no source describes fails the refresh LOUDLY - non-zero,
+# naming it and what to do - and nothing is written over: no entry with
+# defaults, and an entry already there (a hand fix) is kept byte for byte.
+# Doctor says the same one line. Listed by the owner, it passes and doctor
+# reports it once as his choice; a listed id no longer published is named.
+test_refresh_fails_naming_an_id_with_no_data_and_keeps_every_entry() {
+  _gw_caps_setup || { _gw_caps_teardown; return 1; }
+  cel_config_set gateway models_without_capabilities "$GW_CAPS_LISTED"
+  GATEWAY_PI_WRITE=refresh gateway_pi_models_write "$T/pi/models.json" || { _gw_caps_teardown; return 1; }
+  GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$T/omp/models.yml" || { _gw_caps_teardown; return 1; }
+  # a hand fix for the made-up id, the way an entry got patched by hand
+  jq '.providers["ompgw-codex"].models += [{"id":"gpt-9-made-up","contextWindow":400000,"maxTokens":64000,"reasoning":true}]' \
+    "$T/pi/models.json" >"$T/pi.tmp" && mv "$T/pi.tmp" "$T/pi/models.json"
+  cp "$T/pi/models.json" "$T/pi.before"; cp "$T/omp/models.yml" "$T/omp.before"
+  GW_MODELS="$(jq -c '.data += [{"id":"gpt-9-made-up","object":"model","created":1,"owned_by":"openai"}]' <<<"$GW_MODELS")"
+  local out rc=0 advice='Start omp once so its catalog refreshes, then cel gateway refresh; if you never use it, add it to gateway.models_without_capabilities'
+  out="$(cmd_gateway pi-models --refresh 2>&1 >/dev/null)" || rc=$?
+  assert_eq "$rc" 3 || { _gw_caps_teardown; return 1; }
+  assert_contains "$out" 'no capability data for 1 published model(s): gpt-9-made-up - not registered, existing entries kept.' || { _gw_caps_teardown; return 1; }
+  assert_contains "$out" "$advice" || { _gw_caps_teardown; return 1; }
+  cmp -s "$T/pi/models.json" "$T/pi.before" || { echo "pi models.json changed"; _gw_caps_teardown; return 1; }
+  rc=0; GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$T/omp/models.yml" || rc=$?
+  assert_eq "$rc" 3 || { _gw_caps_teardown; return 1; }
+  assert_eq "$(jq -c '[.[].id]' <<<"$GATEWAY_OMP_MISSING")" '["gpt-9-made-up"]' || { _gw_caps_teardown; return 1; }
+  cmp -s "$T/omp/models.yml" "$T/omp.before" || { echo "omp models.yml changed"; _gw_caps_teardown; return 1; }
+  # the refresh cel update runs: non-zero, the id named once for both runtimes
+  rc=0; out="$(gateway_refresh 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { _gw_caps_teardown; return 1; }
+  assert_eq "$(grep -c 'no capability data for 1 published model(s): gpt-9-made-up' <<<"$out")" 1 || { _gw_caps_teardown; return 1; }
+  cmp -s "$T/pi/models.json" "$T/pi.before" && cmp -s "$T/omp/models.yml" "$T/omp.before" \
+    || { echo "the refresh wrote over an entry"; _gw_caps_teardown; return 1; }
+  out="$(gateway_doctor_line 2>/dev/null)"
+  assert_eq "$(grep -c 'no capability data' <<<"$out")" 1 || { _gw_caps_teardown; return 1; }
+  assert_contains "$out" "gpt-9-made-up - not registered, existing entries kept. $advice" || { _gw_caps_teardown; return 1; }
+  # listed by the owner: the refresh passes, doctor says it once as his choice
+  cel_config_set gateway models_without_capabilities "$GW_CAPS_LISTED, gpt-9-made-up, gpt-0-retired"
+  rc=0; out="$(gateway_refresh 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _gw_caps_teardown; return 1; }
+  out="$(gateway_doctor_line 2>/dev/null)"
+  case "$out" in *'no capability data'*) echo "a listed id was reported missing: $out"; _gw_caps_teardown; return 1 ;; esac
+  assert_eq "$(grep -c "unregistered by the owner's choice (gateway.models_without_capabilities):.*gpt-9-made-up" <<<"$out")" 1 || { _gw_caps_teardown; return 1; }
+  assert_contains "$out" 'gateway.models_without_capabilities lists gpt-0-retired, which the gateway no longer publishes' || { _gw_caps_teardown; return 1; }
+  _gw_caps_teardown
+}
+
+# The owner hears of a newly published id with no data once, from the tick
+# that first sees it - not on every tick, and not for a new id that has data.
+test_catalog_tick_notices_a_newly_published_id_without_data_once() {
+  _gw_caps_setup || { _gw_caps_teardown; return 1; }
+  cel_config_set gateway models_without_capabilities "$GW_CAPS_LISTED"
+  local out
+  gateway_catalog_tick >/dev/null
+  GW_MODELS="$(jq -c '.data += [{"id":"gpt-9-made-up"}]' <<<"$GW_MODELS")"
+  out="$(gateway_catalog_tick)"
+  assert_eq "$(grep -c "^notice"$'\t'"A newly published model has no capability data"$'\t'".*gpt-9-made-up" <<<"$out")" 1 || { _gw_caps_teardown; return 1; }
+  out="$(gateway_catalog_tick)"
+  case "$out" in *notice*) echo "noticed again: $out"; _gw_caps_teardown; return 1 ;; esac
+  # a new id the cache describes says nothing: drop astra, then publish it again
+  GW_MODELS="$(jq -c '.data |= map(select(.id != "gpt-6.3-astra"))' <<<"$GW_MODELS")"
+  jq -c '{ids: [.ids[] | select(. != "gpt-6.3-astra")]}' "$(_gateway_catalog_file)" >"$T/cat.tmp" && mv "$T/cat.tmp" "$(_gateway_catalog_file)"
+  GW_MODELS="$(jq -c '.data += [{"id":"gpt-6.3-astra"}]' <<<"$GW_MODELS")"
+  out="$(gateway_catalog_tick)"
+  case "$out" in *notice*) echo "noticed an id with data: $out"; _gw_caps_teardown; return 1 ;; esac
+  _gw_caps_teardown
 }
 
 # --- the omp provider -----------------------------------------------------
@@ -1306,7 +1452,9 @@ test_no_gateway_verb_invokes_omp() {
   gateway_pi_models_write "$T/pi/models.json" >/dev/null
   [ ! -f "$T/omp.argv" ] \
     || { echo "a gateway verb still called omp: $(cat "$T/omp.argv")"; _gw_teardown; return 1; }
-  ! grep -rn "omp " "$CEL_ROOT/lib/gateway.sh" | grep -vE '^\s*[0-9]+:\s*#' | grep -q . \
+  # omp at a command position (a line start, after ; & | ( or a keyword), not
+  # the word in a message that tells the owner to start it
+  ! grep -nE '(^|[;&|(`]|\$\(|\b(then|do|else|exec|command))[[:space:]]*"?omp"?([[:space:]]|$)' "$CEL_ROOT/lib/gateway.sh" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -q . \
     || { echo "lib/gateway.sh still runs omp"; _gw_teardown; return 1; }
   _gw_teardown
 }
