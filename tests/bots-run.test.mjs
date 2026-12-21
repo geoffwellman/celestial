@@ -195,7 +195,7 @@ test('a1 gateway refuses a request that cannot fit: capped, with only actual spe
   const row = await runBot({ bot: base, store, runtime, gateway: { spent: async () => 0.03 }, pollMs: 1 });
   assert.equal(row.outcome, 'capped');
   assert.equal(row.spent, 0.03);
-  assert.equal(store.spentOn(row.at.slice(0, 10)), 0.03);
+  assert.equal(store.spentOn(localDay(row.at)), 0.03);
   assert.deepEqual(store.reports(), []);
 });
 
