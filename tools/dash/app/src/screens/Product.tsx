@@ -155,6 +155,16 @@ function stateOf(a: { status: string; error?: AgentError | null }) {
 }
 
 
+// a product's page address naming that product, with every other option the address carries kept in its order: the bare-name
+// redirect and the links to one product of several all build it this way
+function productHref(query: URLSearchParams, product: string) {
+  const next = new URLSearchParams({ product })
+  query.forEach((value, name) => {
+    if (name !== "product") next.append(name, value)
+  })
+  return `${PRODUCT_PATH}?${next}`
+}
+
 // A product's page: its tabs, each showing only that product's data. The tab is in the URL.
 export function Product({ ws, home, inbox }: { ws: string; home: Home | null; inbox: DecisionsState }) {
   const { query } = useLocation()
@@ -163,16 +173,13 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
   // a bare name (`/product/celestial`) is the product of that name, when only one workspace has one
   const named = home && key && !key.includes("/") ? home.products.filter((p) => p.name === key) : []
   const only = named.length === 1 ? productKey(named[0]) : null
-  const tabParam = query.get("tab")
   // the redirect keeps every option the address carries (the tab, and a tab's filters: state, days, show) and names the product
   const search = query.toString()
+  // the same address without the workspace filter, for the way to look in every workspace
+  const everywhere = new URLSearchParams(search)
+  everywhere.delete("ws")
   useEffect(() => {
-    if (!only) return
-    const next = new URLSearchParams({ product: only })
-    new URLSearchParams(search).forEach((value, name) => {
-      if (name !== "product") next.append(name, value)
-    })
-    navigate(`${PRODUCT_PATH}?${next}`, true)
+    if (only) navigate(productHref(new URLSearchParams(search), only), true)
   }, [only, search])
   if (!home) return <div className="screen product"><p className="empty">Reading the product.</p></div>
   const row = home.products.find((p) => productKey(p) === key) ?? null
@@ -188,7 +195,7 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
             <ul>
               {named.map((p) => (
                 <li key={productKey(p)}>
-                  <Link href={hrefFor(PRODUCT_PATH, ws, { product: productKey(p), ...(tabParam ? { tab } : {}) })}>{p.name} ({p.ws})</Link>
+                  <Link href={productHref(query, productKey(p))}>{p.name} ({p.ws})</Link>
                 </li>
               ))}
             </ul>
@@ -196,7 +203,7 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
         ) : (
           ws !== "all" && key && !key.includes("/") ? (
             <p className="empty">
-              No product {key} in {ws}. <Link href={hrefFor(PRODUCT_PATH, "all", { product: key, ...(tabParam ? { tab } : {}) })}>Look in every workspace</Link>
+              No product {key} in {ws}. <Link href={productHref(everywhere, key)}>Look in every workspace</Link>
             </p>
           ) : (
             <p className="empty">No product {key || "given"} on this box.</p>

@@ -322,6 +322,23 @@ test("a bare name the workspace filter does not hold says so, with the way to lo
   expect(screen.getByRole("link", { name: "Look in every workspace" })).toHaveAttribute("href", "/product?product=gadget")
 })
 
+test("the chooser's links keep every option the address carries, the product named first", async () => {
+  feed = home({ products: [...home().products, { ...home().products[0], ws: "beta" }] })
+  history.replaceState(null, "", "/product/widget?tab=pulls&show=approved&visuals=1")
+  render(<App />)
+  expect(await screen.findByText("More than one workspace has a product called widget:")).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "widget (alpha)" })).toHaveAttribute("href", "/product?product=alpha%2Fwidget&tab=pulls&show=approved&visuals=1")
+  expect(screen.getByRole("link", { name: "widget (beta)" })).toHaveAttribute("href", "/product?product=beta%2Fwidget&tab=pulls&show=approved&visuals=1")
+})
+
+test("the look-in-every-workspace link keeps the address's options and drops only the workspace filter", async () => {
+  feed = home({ products: home().products.filter((p) => p.ws === "alpha") })
+  history.replaceState(null, "", "/product/gadget?ws=alpha&tab=pulls&state=merged&days=90&visuals=1")
+  render(<App />)
+  expect(await screen.findByText(/^No product gadget in alpha\./)).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "Look in every workspace" })).toHaveAttribute("href", "/product?product=gadget&tab=pulls&state=merged&days=90&visuals=1")
+})
+
 test("a Home card's link opens Pull requests showing only the approved or only the stuck PRs, with the way back to every PR", async () => {
   history.replaceState(null, "", "/product?product=alpha%2Fwidget&tab=pulls&show=approved")
   render(<App />)
