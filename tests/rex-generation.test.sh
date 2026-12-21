@@ -1377,6 +1377,63 @@ test_steward_and_doctor_name_an_agent_running_twice_once_and_clear_it() {
   _rg_down
 }
 
+# ── an omp agent whose model calls fail (b223) ───────────────────────────────
+# omp's own log for its process: a models.yml that failed to load turns off every
+# custom provider, and a model call with no key says so there. The steward names
+# such an agent once, to root, with its restart in place; the doctor names it too.
+_rg_omp_log() { # <pid> <json line...>: that process's omp log under CEL_OMP_LOG_DIR
+  local pid="$1" line; shift
+  mkdir -p "$CEL_OMP_LOG_DIR"
+  : > "$CEL_OMP_LOG_DIR/omp.2026-12-21.$pid.log"
+  for line in "$@"; do printf '%s\n' "$line" >> "$CEL_OMP_LOG_DIR/omp.2026-12-21.$pid.log"; done
+}
+_rg_ago() { date -u -d "@$(( $(date +%s) - $1 ))" +%Y-%m-%dT%H:%M:%S.000Z; } # <seconds ago> -> a log timestamp
+_rg_models_fail() { # <pid> <seconds ago>: omp could not load its models.yml
+  printf '{"timestamp":"%s","level":"warn","pid":%s,"message":"Failed to parse config file","path":"/home/u/.omp/agent/models.yml","error":{"name":"LoadError","message":"Failed to load config file models, Schema error: providers.celgw-codex.models.8.thinking.efforts.5: must be one of six efforts (was persistent)"}}' "$(_rg_ago "$2")" "$1"
+}
+_rg_no_key() { # <pid> <seconds ago>: a model call that found no key for celgw
+  printf '{"timestamp":"%s","level":"warn","pid":%s,"message":"agent turn ended with provider error","provider":"celgw","model":"omp/claude-haiku-5-5","errorMessage":"No API key for provider: celgw"}' "$(_rg_ago "$2")" "$1"
+}
+
+test_an_omp_agent_whose_models_fail_is_named_once_with_its_restart_and_clears() {
+  _rg_setup
+  _rg_agent alpha-lane solo idle "$(_rg_line alpha)"
+  _rg_agent beta-lane solo idle "$(_rg_line beta)"
+  _rg_agent gamma-lane solo idle "$(_rg_line gamma)"
+  local a b c doc rc=0 msg
+  a="$(jq -r .pid "$CEL_REX_STATE/alpha-lane.json")"
+  b="$(jq -r .pid "$CEL_REX_STATE/beta-lane.json")"
+  c="$(jq -r .pid "$CEL_REX_STATE/gamma-lane.json")"
+  export CEL_PROC_ROOT="$RT/proc" CEL_OMP_LOG_DIR="$RT/logs"; mkdir -p "$CEL_PROC_ROOT"
+  _rg_omp_log "$a" "$(_rg_models_fail "$a" 60)"
+  _rg_omp_log "$b" "$(_rg_no_key "$b" 120)"
+  _rg_omp_log "$c" "$(_rg_models_fail "$c" 7200)"
+  source "$CEL_ROOT/lib/doctor.sh"
+  doc="$(doctor_omp_failure_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
+  assert_contains "$doc" "alpha-lane (solo) is failing its model calls: its models.yml failed to load"
+  assert_contains "$doc" "cel agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1 --restart"
+  assert_contains "$doc" "beta-lane (solo) is failing its model calls: a model call found no API key for provider celgw"
+  case "$doc" in *gamma-lane*) echo "gamma-lane named from a failure two hours old"; unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1 ;; esac
+  # the steward raises one open item for the set, however many ticks run
+  _steward_lane_duplicates >/dev/null 2>&1; _steward_lane_duplicates >/dev/null 2>&1
+  assert_eq "$(_rg_root_items agent-omp-models | wc -l | tr -d ' ')" 1
+  assert_eq "$(_rg_root_items agent-omp-models | jq -r .kind)" blocked
+  msg="$(_rg_root_items agent-omp-models | jq -r .message)"
+  assert_contains "$msg" "alpha-lane (solo)"
+  assert_contains "$msg" "beta-lane (solo)"
+  case "$msg" in *gamma-lane*) echo "steward named gamma-lane"; unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1 ;; esac
+  # the logs go (the failures age out or the agents come back): the item comes down, and the doctor is silent
+  rm -rf "$CEL_OMP_LOG_DIR"
+  doc="$(doctor_omp_failure_lines 2>&1)"; rc=$?
+  assert_eq "$rc" 0 || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
+  assert_eq "$doc" ""
+  _steward_lane_duplicates >/dev/null 2>&1
+  assert_eq "$(jq -s '[.[] | select(.to == "root" and (.message | startswith("cleared: no omp agent")))] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 1
+  unset CEL_PROC_ROOT CEL_OMP_LOG_DIR
+  _rg_down
+}
+
 # omp's shared headless Chrome (5 Dec 2026) was named every tick as a second
 # runtime of the lane it was opened from: the browser runs under omp's
 # systemd-user worker daemon (`omp __omp_worker_daemon`), in the lane's

@@ -793,6 +793,14 @@ _gateway_locked_publish() { # <file> <function> <args...> - function gets <real 
 # the owner's choice, and names any listed id the gateway no longer publishes.
 GATEWAY_IMAGE_ID_RE='^(gpt-image([-.]|$)|chatgpt-image([-.]|$)|dall-e([-.]|$))'
 
+# THE THINKING EFFORTS omp's models.yml may carry. omp 19.4.11 refuses the WHOLE
+# file, and so turns off every custom provider, for any other value: its schema
+# error names exactly these six. A catalog's other effort (`persistent`, a Codex
+# level no client selects) is dropped by the omp writer, with its effortMap key,
+# and a refresh names each id that lost one. Pi's writer already keeps only
+# THINKING_EFFORTS (tools/omp-model-cache.mjs clientEfforts), so Pi is not exposed.
+GATEWAY_OMP_EFFORTS='["minimal","low","medium","high","xhigh","max"]'
+
 # gateway.models_without_capabilities: bare ids, a YAML list or a comma or
 # space separated string. A JSON array.
 gateway_models_without_caps_json() {
@@ -1212,14 +1220,29 @@ gateway_omp_catalog_json() { # [provider-id: anthropic|openai-codex]
 _gateway_omp_blocks_json() { # <published json> <anthropic catalog> <codex catalog> <cause>
   jq -c --argjson cat "$2" --argjson codex "$3" --arg cause "$4" \
       --argjson pre "$(_gateway_pool_names_json | jq -c --arg p "$GATEWAY_OMP_PREFIX" '[$p] + .')" \
+      --argjson efforts "$GATEWAY_OMP_EFFORTS" --arg k "$GATEWAY_OMP_PROVIDER" \
       --argjson listed "$(gateway_models_without_caps_json)" --arg re "$GATEWAY_CODEX_ID_RE" --arg image_re "$GATEWAY_IMAGE_ID_RE" \
       --arg url "$(gateway_client_url)" '
     def data: type == "object" and (.id | type) == "string" and ((.type // .kind // "chat") == "chat")
       and (.contextWindow | type) == "number" and .contextWindow > 0
       and (.maxTokens | type) == "number" and .maxTokens > 0 and (.reasoning | type) == "boolean"
       and (if .reasoning then ((.thinking.efforts? // []) | length) > 0 else true end);
-    def byid($c): if ($c | type) == "array" then $c | map(select(data) | {key: .id, value: .}) | from_entries else {} end;
+    # THE EFFORTS OMP READS. An effort outside GATEWAY_OMP_EFFORTS goes, with its
+    # effortMap key, before any row counts as data; `dropped` names each one.
+    def writable: if (.thinking | type) == "object" and (.thinking.efforts | type) == "array"
+      then .thinking |= (.efforts |= map(select(IN($efforts[])))
+        | if (.effortMap | type) == "object"
+          then .effortMap |= with_entries(select(.key | IN($efforts[])))
+            | if .effortMap == {} then del(.effortMap) else . end
+          else . end)
+      else . end;
+    def bad_efforts: if (.thinking | type) == "object" and (.thinking.efforts | type) == "array"
+      then [.thinking.efforts[] | select(IN($efforts[]) | not)] else [] end;
+    def rawmap($c): if ($c | type) == "array" then $c | map(select(type == "object" and (.id | type) == "string") | {key: .id, value: .}) | from_entries else {} end;
+    def byid($c): if ($c | type) == "array" then $c | map(writable | select(data) | {key: .id, value: .}) | from_entries else {} end;
     byid($cat) as $claude_by | byid($codex) as $codex_by
+    | rawmap($cat) as $raw_claude | rawmap($codex) as $raw_codex
+    | ([$raw_claude[], $raw_codex[]] | map(select(data) | .id)) as $raw_ok
     | [(.data // [])[] | .id | strings] as $ids
     | [$ids[] | select(split("/") | length == 2 and (.[0] | IN($pre[])) and (.[1] | startswith("claude")))] as $claude_ids
     | [$ids[] | select(test($re) and (contains("/") | not) and (test($image_re) | not))] as $codex_ids
@@ -1235,8 +1258,12 @@ _gateway_omp_blocks_json() { # <published json> <anthropic catalog> <codex catal
           models: [ $codex_ids[] | . as $id | $codex_by[$id] | select(. != null)
             | { id: $id } + with_entries(select(.key | IN("name","reasoning","input","contextWindow","maxTokens","cost","thinking"))) ] },
         missing: [ $nodata[] | select(IN($listed[]) | not)
-          | {id: ., reason: (if $cause != "" then $cause else "not in the cache" end)} ],
+          | {id: ., reason: (if $cause != "" then $cause elif IN($raw_ok[]) then "no thinking effort omp reads" else "not in the cache" end)} ],
         unregistered: [ $nodata[] | select(IN($listed[])) ],
+        dropped: ([$claude_ids[] as $full | ($full | split("/")[1]) as $i | $raw_claude[$i] | select(. != null)
+            | bad_efforts as $b | select($b | length > 0) | {provider: $k, id: $full, efforts: $b}]
+          + [$codex_ids[] as $i | $raw_codex[$i] | select(. != null)
+            | bad_efforts as $b | select($b | length > 0) | {provider: ($k + "-codex"), id: $i, efforts: $b}]),
         cause: $cause, anthropic_entries: (if ($cat | type) == "array" then $cat | length else 0 end) }' <<<"$1"
 }
 
@@ -1279,6 +1306,9 @@ gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog j
   blocks="$(gateway_omp_models_audit_json "${2:-}" "${3:-}")" || return 1
   GATEWAY_OMP_MISSING="$(jq -c .missing <<<"$blocks")"
   cause="$(jq -r .cause <<<"$blocks")"
+  if [ "${GATEWAY_PI_WRITE:-launch}" = refresh ] && [ "$(jq '.dropped | length' <<<"$blocks")" -gt 0 ]; then
+    c_warn "omp: dropped a thinking effort the omp 19.4.11 reader refuses (its whole models.yml would be refused): $(jq -r '[.dropped[] | "\(.provider)/\(.id) \(.efforts | join(","))"] | join("; ")' <<<"$blocks")"
+  fi
   claude_block="$(jq -c .claude <<<"$blocks")"; codex_block="$(jq -c .codex <<<"$blocks")"
   n_claude="$(jq '.models | length' <<<"$claude_block")"
   n_codex="$(jq '.models | length' <<<"$codex_block")"
@@ -1326,8 +1356,82 @@ _gateway_omp_publish() { # <real path> <claude block> <codex block> <n claude> <
     | yq -y . >"$tmp" || { rm -f "$tmp"; return 1; }
   # unchanged => no write (the file is shared with live sessions)
   if [ -s "$f" ] && [ "$(yq -cS . "$tmp")" = "$(yq -cS . "$f")" ]; then rm -f "$tmp"; return 0; fi
+  # the candidate is read by every running omp first; a refusal keeps the file (_gateway_omp_validate)
+  _gateway_omp_validate "$tmp" || { rm -f "$tmp"; return 1; }
   chmod --reference="$f" "$tmp" 2>/dev/null || true
   mv "$tmp" "$f"
+}
+
+# THE CANDIDATE IS READ BY EVERY OMP THAT IS RUNNING, BEFORE IT REPLACES THE FILE.
+# omp reloads models.yml on its own (every four hours, or when the file's mtime
+# moves), and a file it refuses turns off EVERY custom provider until a good file
+# is read: agents then fail with "No API key for provider" until they restart. So
+# each distinct omp binary a live process runs reads the candidate alone
+# (_gateway_omp_refusal). One refusal keeps the file as it is; with no omp
+# running, the allow-list alone stands. CEL_PROC_ROOT is the process-table seam;
+# under CEL_TESTING it is the only one read, so a test never reads the box's own
+# omp processes.
+_gateway_omp_validate() { # <candidate models.yml>
+  local exe why
+  while IFS= read -r exe; do
+    [ -n "$exe" ] || continue
+    if ! why="$(_gateway_omp_refusal "$1" "$exe")"; then
+      c_err "refusing to publish $(gateway_omp_dir)/models.yml - the file stays as it was: $why"
+      return 1
+    fi
+  done < <(_gateway_omp_binaries)
+  return 0
+}
+
+# One /proc/<pid>/exe path per distinct running omp binary (its name is omp; a
+# binary replaced under a running process still reads as omp).
+_gateway_omp_binaries() {
+  local proc="${CEL_PROC_ROOT:-/proc}" d p
+  local -A seen=()
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_PROC_ROOT:-}" ]; then return 0; fi
+  for d in "$proc"/[0-9]*; do
+    p="$(readlink "$d/exe" 2>/dev/null)" || continue
+    p="${p% (deleted)}"
+    [ "${p##*/}" = omp ] || continue
+    [ -z "${seen[$p]:-}" ] || continue
+    seen[$p]=1
+    printf '%s/exe\n' "$d"
+  done
+}
+
+# Whether one omp binary reads the candidate: prints nothing and returns 0 when
+# it does; returns 1 and prints the reason (its version, its pid, what it said)
+# when it refuses. It reads the candidate alone, in an empty agent dir and HOME,
+# so its own state never lands in the owner's; each run is bounded at 30 seconds.
+_gateway_omp_refusal() { # <candidate models.yml> <omp exe>
+  local cand="$1" exe="$2" s rc=0 out err want have missing n why ver pid
+  s="$(mktemp -d)" || { printf 'no temporary directory to read it in'; return 1; }
+  mkdir -p "$s/agent" "$s/home"
+  cp "$cand" "$s/agent/models.yml" || { rm -rf "$s"; printf 'the candidate could not be copied to read it'; return 1; }
+  out="$(cd "$s/home" && PI_CODING_AGENT_DIR="$s/agent" HOME="$s/home" timeout 30 "$exe" models --json 2>"$s/err")" || rc=$?
+  pid="${exe%/exe}"; pid="${pid##*/}"
+  if [ "$rc" -ne 0 ]; then
+    why="exited $rc: $(sed -n 1p "$s/err")"
+  elif grep -q 'validation failed' "$s/err"; then
+    why="warned that models.yml failed validation: $(grep -e 'validation failed' -e 'Schema error' "$s/err" | sed -n 1,2p | paste -sd' ' -)"
+  elif ! printf '%s' "$out" | jq -e '.models | type == "array"' >/dev/null 2>&1; then
+    why="printed no model list"
+  else
+    want="$(yq -c . "$cand" | jq -r '(.providers // {}) | to_entries[] | select(.key == "celgw" or .key == "celgw-codex")
+      | .key as $p | (.value.models // [])[] | "\($p)/\(.id)"')"
+    have="$(printf '%s' "$out" | jq -r '.models[] | "\(.provider)/\(.id)"')"
+    missing="$(comm -23 <(printf '%s\n' "$want" | sed '/^$/d' | sort -u) <(printf '%s\n' "$have" | sed '/^$/d' | sort -u))"
+    if [ -n "$missing" ]; then
+      n="$(printf '%s\n' "$missing" | wc -l | tr -d ' ')"
+      why="does not list $n of the celgw ids the candidate carries, e.g. $(sed -n 1p <<<"$missing")"
+    fi
+  fi
+  if [ -z "${why:-}" ]; then rm -rf "$s"; return 0; fi
+  ver="$(cd "$s/home" && HOME="$s/home" timeout 30 "$exe" --version 2>/dev/null | sed -n 1p)"
+  rm -rf "$s"
+  ver="${ver##*/}"
+  printf 'omp %s (pid %s) %s' "${ver:-version unknown}" "$pid" "$why"
+  return 1
 }
 
 # Is <provider>/<id> (the launch spelling) registered in omp's models.yml?

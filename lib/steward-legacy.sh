@@ -367,7 +367,7 @@ _steward_rex_ws() { # [rows] -> workspace name for root's summary
 # runtime the plane did not start stands in a managed agent's directory beside
 # its registered one, and both act on its work and its conversation. Updated
 # only when the set changes; cleared when none is left.
-_steward_lane_duplicates() {
+_steward_twice_runtimes() {
   local ws rows name cwd reg pid pane argv list="" msg
   ws="$(_steward_rex_ws)"; [ -n "$ws" ] || return 0
   if ! rows="$(run_lane_duplicates)"; then
@@ -384,4 +384,36 @@ _steward_lane_duplicates() {
   msg="steward: an agent runs twice - a runtime Celestial did not start stands in a managed agent's directory beside its registered runtime, and both act on its work: $list. Check the unregistered one has nothing in flight and close it; never the registered one."
   c_err "$msg"
   _steward_raise_on_change "$ws" agent-duplicate blocked "$msg"
+}
+
+# THE STEP THE TICK RUNS AS lane_duplicates (rust/crates/cel-steward lib.rs names
+# it by this function): the agents that run twice, then the omp agents whose own
+# model calls fail. Both read the same Rex receipts.
+_steward_lane_duplicates() {
+  _steward_twice_runtimes
+  _steward_omp_failures
+}
+
+# AN OMP AGENT WHOSE MODEL CALLS FAIL (b223, run_omp_failures): its models.yml did
+# not load, so every custom provider is off, or a call found no API key. One open
+# item for the set of such agents, updated only when the set changes, cleared
+# once no agent is failing within the window. Names the restart in place on its
+# saved session and model; never a clock time, so the item does not drift.
+_steward_omp_failures() {
+  local ws rows name role cause restart list="" msg
+  ws="$(_steward_rex_ws)"; [ -n "$ws" ] || return 0
+  if ! rows="$(run_omp_failures)"; then
+    c_warn "a Rex receipt is unreadable - the omp model-call check skipped this tick"; return 0
+  fi
+  if [ -z "$rows" ]; then
+    _steward_clear "$ws" agent-omp-models "no omp agent's model calls have failed in the last $((_RUN_OMP_FAILURE_WINDOW / 60)) minutes"
+    return 0
+  fi
+  while IFS=$'\t' read -r name role cause restart; do
+    [ -n "$name" ] || continue
+    list+="${list:+; }$name ($role): $cause - restart it in place on its saved session and model: $restart"
+  done <<<"$rows"
+  msg="steward: an omp agent's model calls are failing - $list. Restart it in place; its session and model are kept."
+  c_err "$msg"
+  _steward_raise_on_change "$ws" agent-omp-models blocked "$msg"
 }

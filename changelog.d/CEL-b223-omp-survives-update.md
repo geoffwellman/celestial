@@ -1,0 +1,6 @@
+### Added
+- The steward and `cel doctor` name an omp agent whose model calls are failing, with its restart in place. The agent's own log shows its `models.yml` did not load (omp then turns off every custom provider), or a model call found no API key, within the last 30 minutes. The steward raises one item for the set of such agents and clears it when none is failing; the restart is `cel agent start <role> ... --restart`, which keeps the agent's saved session and model. This covers Rex-launched agents, whose receipts name the process.
+
+### Fixed
+- `cel update`'s gateway refresh no longer writes a thinking effort omp cannot read into omp's `models.yml`. A newer model catalog's `persistent` effort made a running omp 19.4.11 refuse the whole file, which turned off every custom provider, so its agents failed with `No API key for provider` until they restarted. The writer keeps the six efforts omp reads (`minimal` to `max`), drops any other, and its refresh says which model lost which effort.
+- Before the models file is replaced, every running omp reads the new file first. If one refuses it, the publish is refused, the old file stays as it was, and the refusal names that omp's version and process.
