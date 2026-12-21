@@ -76,7 +76,7 @@ the file is left as it is), so a damaged file never clears the owner's stop.
 
 `templates/bots/`: docs, research, pr-cleanup, security, live-app-tester,
 content-pipeline and housekeeper. All ship off, read-only and with a small cap.
-`cel bot templates` lists them.
+`cel bot templates` lists them, and the Bots page lists each one not yet added beside the declared bots (see below).
 
 The housekeeper runs every hour, reads every repo, and reports to one page only
 when its list changes: PRs with no change for more than 2 days, branches with no
@@ -127,12 +127,20 @@ to the product's lead, or one owner to-do card.
 [--id <id>]` are the owner's alone: an agent (a process under a launch's role mark) is
 refused before anything is read or written. Each checks the bot first and names the bad
 field; nothing is written for an invalid bot. `add` puts a copy in the bots folder, off, and
-refuses one that is already there. `disable` also sets the owner's stop, which holds against
-every way of running, a `run` by hand included; `enable` lifts it. (`cel bots` works too.)
+refuses one that is already there. A bare template name is always the shipped template, even
+where a folder of that name sits in the working directory; a path is a file. `disable` also
+sets the owner's stop, which holds against every way of running, a `run` by hand included;
+`enable` lifts it. (`cel bots` works too.)
 
 ## The Bots page
 
-The dashboard shows every declared bot under Settings > Agents & models > Bots: its scope, how it runs and when it next
+The dashboard shows every declared bot under Settings > Agents & models > Bots, and beneath them every shipped template
+not yet added, as a row marked "Template - not added": off, with its scope, how it runs, what it may do and its caps per
+run and per day, and no spend and no run. A template a bot already declares shows once, as that bot. Its one act is
+**Add from template**, which runs `cel bot add <id>` (the id is checked against the shipped list first, and a path is never
+taken from the page); the row is then the declared bot, off, and its switch is `cel bot enable`. Add does not turn the bot
+on: it is two acts, as cel's two verbs are. A failed read of the templates says so on the page and never shows as none.
+Each declared bot's row shows its scope, how it runs and when it next
 runs in plain words (`hourly`, `hourly at :15`, `every 20 min`, `daily 02:00`, `Sunday 02:00`, `weekdays 09:00`, `monthly on the 1st 09:00`, `every 60 min`, `when a PR opens or is updated`; a cron reads in the box's local time, and anything outside those shapes reads `on a schedule`; the raw cron and event names are in the bot's Details), what it may do, its state (on, off, stopped by the owner, at its daily cap, or not
 valid), its last run and outcome, today's spend against its daily cap, and its latest report. A bot's own recent runs and
 report texts open beneath the table. The page only reads: `cel bot list --json` for the declarations, and each bot's

@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react"
 import { sendControl } from "./api"
 
 // The Bots page's feed and actions: GET /api/v2/bots (`cel bot list --json`, with each bot's own folder read and never
-// written), GET /api/v2/bots/detail?id= (its recent runs and report texts), and the owner's POST /api/v2/bots/enable,
-// disable and run, each one cel's own verb. Every name, state word and refusal is the server's, shown as it comes.
+// written, and the shipped templates not yet declared from `cel bot templates --json`), GET /api/v2/bots/detail?id= (its
+// recent runs and report texts), and the owner's POST /api/v2/bots/enable, disable, run and add, each one cel's own verb.
+// Every name, state word and refusal is the server's, shown as it comes.
 
 export type BotState = "on" | "off" | "stopped" | "daily cap" | "invalid" | "unreadable"
 
@@ -58,9 +59,26 @@ export interface Bot {
   reports_count: number
 }
 
+// A shipped template not yet declared: what it would do and its caps. Nothing is spent on it and nothing runs.
+export interface BotTemplate {
+  id: string | null
+  file: string | null
+  valid: boolean
+  error: string | null
+  about: string | null
+  scope: BotScope | null
+  run: BotRunSpec | null
+  may: "read" | "propose" | "pr" | null
+  outside: string[]
+  cap: { per_run_usd: number; per_day_usd: number } | null
+}
+
 export interface BotsFeed {
   at: string
   bots: Bot[]
+  templates: BotTemplate[]
+  // why the templates could not be read: the page shows this in place of the templates, never an empty list
+  unavailable: string | null
   error: string | null
 }
 
@@ -136,8 +154,8 @@ export interface BotSaid {
   text: string
 }
 
-// The owner's enable, disable or run of one bot: cel's words back, or the refusal in the server's words.
-export async function botAction(verb: "enable" | "disable" | "run", id: string): Promise<BotSaid> {
+// The owner's enable, disable, run or add of one bot or template: cel's words back, or the refusal in the server's words.
+export async function botAction(verb: "enable" | "disable" | "run" | "add", id: string): Promise<BotSaid> {
   try {
     const sent = await sendControl(`/api/v2/bots/${verb}`, JSON.stringify({ id }))
     return { ok: sent.ok, text: sent.text || (sent.ok ? "" : `Refused (${sent.status})`) }

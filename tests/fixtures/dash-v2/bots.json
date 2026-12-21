@@ -1,6 +1,7 @@
 {
   "at": "2026-12-21T10:00:00.000Z",
   "error": null,
+  "unavailable": null,
   "bots": [
     {
       "id": "housekeeper",
@@ -109,6 +110,44 @@
       "last_run": null,
       "latest_report": null,
       "reports_count": 0
+    }
+  ],
+  "templates": [
+    {
+      "id": "live-app-tester",
+      "file": "live-app-tester.yaml",
+      "valid": true,
+      "error": null,
+      "about": "Visits the app's address every 30 minutes as a user would, and reports when something breaks",
+      "scope": { "kind": "box", "workspace": "alpha" },
+      "run": { "mode": "heartbeat", "every_minutes": 30 },
+      "may": "read",
+      "outside": ["http-get:https://app.example.invalid/"],
+      "cap": { "per_run_usd": 0.2, "per_day_usd": 2 }
+    },
+    {
+      "id": "research",
+      "file": "research.yaml",
+      "valid": true,
+      "error": null,
+      "about": "Looks for news, releases and advisories that touch what the products use",
+      "scope": { "kind": "box", "workspace": "alpha" },
+      "run": { "mode": "scheduled", "cron": "0 7 * * 1" },
+      "may": "read",
+      "outside": [],
+      "cap": { "per_run_usd": 0.5, "per_day_usd": 1 }
+    },
+    {
+      "id": "pr-cleanup",
+      "file": "pr-cleanup.yaml",
+      "valid": true,
+      "error": null,
+      "about": "Lists PRs that are stuck, behind, conflicting or abandoned, and why",
+      "scope": { "kind": "box", "workspace": "alpha" },
+      "run": { "mode": "triggered", "on": ["pr_updated", "main_ci_failed"] },
+      "may": "read",
+      "outside": [],
+      "cap": { "per_run_usd": 0.25, "per_day_usd": 1 }
     }
   ]
 }

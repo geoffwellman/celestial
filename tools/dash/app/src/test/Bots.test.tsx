@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { BotDetail, BotsFeed } from "../bots"
+import type { Bot, BotDetail, BotsFeed } from "../bots"
 import { home, shellFeed } from "./fixture"
 
 const feedOf = (): BotsFeed => ({
@@ -73,7 +73,68 @@ const feedOf = (): BotsFeed => ({
       error: null,
     },
   ],
+  templates: [
+    {
+      id: "security",
+      file: "security.yaml",
+      valid: true,
+      error: null,
+      about: "Reads each repo for leaked secrets",
+      scope: { kind: "box", workspace: "alpha" },
+      run: { mode: "scheduled", cron: "0 3 * * *" },
+      may: "read",
+      outside: [],
+      cap: { per_run_usd: 0.5, per_day_usd: 1 },
+    },
+    {
+      id: "research",
+      file: "research.yaml",
+      valid: true,
+      error: null,
+      about: "Looks for news, releases and advisories",
+      scope: { kind: "box", workspace: "alpha" },
+      run: { mode: "scheduled", cron: "0 7 * * 1" },
+      may: "read",
+      outside: [],
+      cap: { per_run_usd: 0.5, per_day_usd: 1 },
+    },
+    {
+      id: null,
+      file: "broken-template.yaml",
+      valid: false,
+      error: "not valid: cel bot validate broken-template.yaml names the field",
+      about: null,
+      scope: null,
+      run: null,
+      may: null,
+      outside: [],
+      cap: null,
+    },
+  ],
+  unavailable: null,
 })
+
+const addedBot: Bot = {
+  id: "security",
+  file: "security.yaml",
+  valid: true,
+  about: "Reads each repo for leaked secrets",
+  enabled: false,
+  stopped: false,
+  state: "off",
+  error: null,
+  scope: { kind: "box", workspace: "alpha" },
+  run: { mode: "scheduled", cron: "0 3 * * *" },
+  next: { at: null, waits_for: null },
+  may: "read",
+  outside: [],
+  cap: { per_run_usd: 0.5, per_day_usd: 1 },
+  spent_today: 0,
+  day: "2026-12-21",
+  last_run: null,
+  latest_report: null,
+  reports_count: 0,
+}
 
 const detailOf = (id: string): BotDetail =>
   id === "housekeeper"
@@ -87,11 +148,13 @@ const detailOf = (id: string): BotDetail =>
 
 let feed: BotsFeed = feedOf()
 let reply: { status: number; text: string } | null = null
+let onPost: ((url: string) => void) | null = null
 const posted: { url: string; body: { id: string }; csrf: string | null }[] = []
 
 beforeEach(() => {
   feed = feedOf()
   reply = null
+  onPost = null
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
   token.setAttribute("content", "test-token")
@@ -102,6 +165,7 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posted.push({ url, body: JSON.parse(String(init.body)) as { id: string }, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        onPost?.(url)
         if (reply) return new Response(reply.text, { status: reply.status })
         return new Response(`${JSON.parse(String(init.body)).id} is on`, { status: 200 })
       }
@@ -196,4 +260,78 @@ test("a refusal is shown in cel's words and the switch stays where it was", asyn
   await userEvent.click(sw)
   expect(await screen.findByRole("alert")).toHaveTextContent("this dashboard is an agent's (CEL_ROLE=solo)")
   expect(sw).not.toBeChecked()
+})
+
+test("the shipped templates not yet added sit beside the bots: off, what they would do, their caps, and an Add", async () => {
+  const table = await open()
+  const sec = within(row(table, "security"))
+  expect(sec.getByText("Template - not added")).toBeInTheDocument()
+  expect(sec.getByText("Reads each repo for leaked secrets")).toBeInTheDocument()
+  expect(sec.getByText("box · alpha")).toBeInTheDocument()
+  expect(sec.getByText("daily 03:00")).toBeInTheDocument()
+  expect(sec.getByText("read")).toBeInTheDocument()
+  expect(sec.getByText("up to $1.00 a day")).toBeInTheDocument()
+  expect(sec.getByText("per run $0.50")).toBeInTheDocument()
+  expect(sec.queryByText(/today/)).not.toBeInTheDocument()
+  const sw = sec.getByRole("switch", { name: "Enable security" })
+  expect(sw).not.toBeChecked()
+  expect(sw).toBeDisabled()
+  expect(sec.getByRole("button", { name: "Add from template security" })).toBeEnabled()
+})
+
+test("a template that is not valid says so, and has no Add", async () => {
+  const table = await open()
+  const bad = within(table).getByText("broken-template.yaml").closest("tr") as HTMLElement
+  expect(within(bad).getByText("Not valid")).toBeInTheDocument()
+  expect(within(bad).queryByRole("button")).not.toBeInTheDocument()
+})
+
+test("the page says no bot is declared only when no template ships either", async () => {
+  feed = { ...feedOf(), bots: [] }
+  await open()
+  expect(screen.queryByText("No bot is declared on this box.")).not.toBeInTheDocument()
+})
+
+test("with no bot and no template, the page says no bot is declared", async () => {
+  feed = { ...feedOf(), bots: [], templates: [] }
+  history.replaceState(null, "", "/settings?page=Bots")
+  render(<App />)
+  expect(await screen.findByText("No bot is declared on this box.")).toBeInTheDocument()
+})
+
+test("a failed templates read is said in its own words, and is never shown as no templates", async () => {
+  feed = { ...feedOf(), bots: [], templates: [], unavailable: "cel bot templates did not answer" }
+  history.replaceState(null, "", "/settings?page=Bots")
+  render(<App />)
+  expect(await screen.findByRole("alert")).toHaveTextContent("cel bot templates did not answer")
+  expect(screen.queryByText("No bot is declared on this box.")).not.toBeInTheDocument()
+})
+
+test("Add from template posts to cel's add verb; the feed is read again, so the row is the declared bot, off, and it is focused", async () => {
+  onPost = (url) => {
+    if (url !== "/api/v2/bots/add") return
+    const base = feedOf()
+    feed = { ...base, bots: [...base.bots, addedBot], templates: base.templates.filter((t) => t.id !== "security") }
+  }
+  reply = { status: 200, text: "turn it on with: cel bot enable security" }
+  const table = await open()
+  await userEvent.click(within(row(table, "security")).getByRole("button", { name: "Add from template security" }))
+  await waitFor(() => expect(posted).toEqual([{ url: "/api/v2/bots/add", body: { id: "security" }, csrf: "test-token" }]))
+  expect(await screen.findByRole("status")).toHaveTextContent("turn it on with: cel bot enable security")
+  const added = () => within(row(screen.getByRole("table", { name: "Bots" }), "security"))
+  await waitFor(() => expect(added().getByRole("switch", { name: "Enable security" })).toBeEnabled())
+  expect(added().getByText("Off")).toBeInTheDocument()
+  expect(added().queryByRole("button", { name: /Add from template/ })).not.toBeInTheDocument()
+  expect(added().queryByText("Template - not added")).not.toBeInTheDocument()
+  expect(added().getByRole("switch", { name: "Enable security" })).toHaveFocus()
+  await userEvent.click(added().getByRole("switch", { name: "Enable security" }))
+  await waitFor(() => expect(posted.at(-1)).toEqual({ url: "/api/v2/bots/enable", body: { id: "security" }, csrf: "test-token" }))
+})
+
+test("a refused add is shown in cel's words, and the template stays a template", async () => {
+  reply = { status: 409, text: "cel bot: not added: security already exists" }
+  const table = await open()
+  await userEvent.click(within(row(table, "security")).getByRole("button", { name: "Add from template security" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("security already exists")
+  expect(within(row(table, "security")).getByRole("button", { name: "Add from template security" })).toBeInTheDocument()
 })
