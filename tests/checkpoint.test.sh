@@ -3799,6 +3799,8 @@ _fi_unexplain() { # <product file>...
 
 # THE LABELLING DEADLINE IS SHARED OUT BY WORKSPACE: a workspace whose forge never answers takes only its share of the
 # labelling time, and the next workspace's outcome is still read in the same run. (Alone, the first would use it all.)
+# The run has 30 s (labelling 20, so 10 a workspace): with 6 s, a loaded CI runner spent each 2 s share before either
+# workspace reached its forge, and nothing was read at all. The forge still sleeps past the whole deadline.
 test_risk_labelling_gives_each_workspace_its_share_of_the_deadline() {
   _nd_ws
   local T1="$T" T2 h51
@@ -3811,10 +3813,10 @@ test_risk_labelling_gives_each_workspace_its_share_of_the_deadline() {
 #!/usr/bin/env bash
 echo "\$@" >> "$T1/gh.log"
 if [ "\$3" = 51 ]; then echo '{"state":"open"}'; exit 0; fi
-exec sleep 30
+exec sleep 60
 EOF
   chmod +x "$T1/gh"
-  checkpoint_label_all "$((EPOCHSECONDS + 6))" "$T1" "$T2" >/dev/null 2>&1 || true
+  checkpoint_label_all "$((EPOCHSECONDS + 30))" "$T1" "$T2" >/dev/null 2>&1 || true
   grep -q 'pr view 51' "$T1/gh.log" \
     || { echo "the second workspace's outcome was not read in the run"; cat "$T1/gh.log"; rm -rf "$T1" "$T2"; return 1; }
   rm -rf "$T1" "$T2"
