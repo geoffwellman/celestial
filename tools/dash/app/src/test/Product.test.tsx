@@ -1,7 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
+import { card, pulls } from "./pulls-fixture"
+import settings from "../../../../../tests/fixtures/dash-v2/settings.json"
 import { App } from "../App"
 import type { TalkStatus } from "../talk"
 import { backlogFeed, decisionsFeed, home, pane, pipeline, pipelineFile, pipelinesFeed, run, runsFeed, shellFeed } from "./fixture"
@@ -48,6 +50,12 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string) => {
       const u = String(url)
+      if (u.startsWith("/api/v2/settings")) return Response.json(settings)
+      if (u.startsWith("/api/v2/pulls")) return Response.json(pulls([
+        ...feed.prs.map((p) => card({ ...p, summary: `Summary for ${p.repo}#${p.number}` })),
+        card({ repo: "other", number: 9, product: "other", title: "Another product" }),
+        card({ repo: "widget", number: 10, ws: "beta", product: "widget", title: "Same name elsewhere" }),
+      ], { loading: feed.loading, unavailable: feed.unavailable }))
       if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (u.startsWith("/api/v2/accounts") || u.startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(u)
@@ -112,6 +120,13 @@ test("the Runs tab of a product with no run says so, and shows no run of another
   expect(screen.queryByRole("link", { name: /Add a dark mode/ })).toBeNull()
 })
 
+test("a run deep link cannot open another product's detail under this product", async () => {
+  history.replaceState(null, "", "/product?product=alpha%2Fwidget&tab=runs&run=beta%2Fgadget%2F261208-091000-c3d4")
+  render(<App />)
+  await waitFor(() => expect(location.search).toBe("?product=alpha%2Fwidget&tab=runs"))
+  expect(asked.some((url) => url.startsWith("/api/v2/run?"))).toBe(false)
+})
+
 test("picking a run on the Runs tab in All workspaces keeps the page in All workspaces", async () => {
   const user = userEvent.setup()
   await openProduct("alpha/widget", "runs")
@@ -135,9 +150,14 @@ test("the Pull requests tab lists this product's PRs with their review", async (
   const user = userEvent.setup()
   await openProduct("alpha/widget")
   await user.click(screen.getByRole("tab", { name: "Pull requests" }))
-  const table = await screen.findByRole("table", { name: "Pull requests" })
-  expect(within(table).getByRole("row", { name: /widget#7/ })).toHaveTextContent("approved")
-  expect(within(table).getByRole("row", { name: /widget#8/ })).toHaveTextContent("changes requested")
+  expect(await screen.findByText("Summary for widget#7")).toBeInTheDocument()
+  expect(screen.getByText("Summary for widget#8")).toBeInTheDocument()
+  expect(screen.queryByText("Another product")).toBeNull()
+  expect(screen.queryByText("Same name elsewhere")).toBeNull()
+  expect(screen.queryByRole("combobox", { name: "Product" })).toBeNull()
+  await user.click(screen.getByRole("button", { name: "Has visuals" }))
+  expect(location.pathname).toBe("/product")
+  expect(Object.fromEntries(new URLSearchParams(location.search))).toMatchObject({ product: "alpha/widget", tab: "pulls", visuals: "1" })
 })
 
 test("the Pull requests tab of a product with no open PR says so", async () => {
@@ -145,6 +165,13 @@ test("the Pull requests tab of a product with no open PR says so", async () => {
   await openProduct("beta/gadget")
   await user.click(screen.getByRole("tab", { name: "Pull requests" }))
   expect(await screen.findByText("No open PRs for gadget.")).toBeInTheDocument()
+})
+
+test("a failed product PR feed is unknown, not empty", async () => {
+  feed = { ...home(), prs: [], unavailable: ["prs"] }
+  await openProduct("alpha/widget", "pulls")
+  expect(await screen.findByText(/PR lists could not be read/)).toBeInTheDocument()
+  expect(screen.queryByText("No open PRs for widget.")).toBeNull()
 })
 
 test("the Agents tab lists this product's agents only", async () => {
@@ -174,7 +201,7 @@ test("a PR list still reading is never shown as no open PRs", async () => {
   const user = userEvent.setup()
   await openProduct("beta/gadget")
   await user.click(screen.getByRole("tab", { name: "Pull requests" }))
-  expect(await screen.findByText("Reading the PR lists.")).toBeInTheDocument()
+  expect(await screen.findByText("Reading the open PRs.")).toBeInTheDocument()
   expect(screen.queryByText("No open PRs for gadget.")).toBeNull()
 })
 
@@ -187,13 +214,14 @@ test("the Pipeline tab is the product's own pipeline, and a product with no file
   expect(await screen.findByRole("region", { name: "gadget has no pipeline file yet" })).toBeInTheDocument()
 })
 
-test("the Settings tab shows what the app reads of the product and says it cannot change it yet", async () => {
+test("the Settings tab is the product's registry page, including its pipeline but no box controls", async () => {
   const user = userEvent.setup()
   await openProduct("alpha/widget")
   await user.click(screen.getByRole("tab", { name: "Settings" }))
-  expect(await screen.findByText("solo", { selector: "dd" })).toBeInTheDocument()
-  expect(screen.getByText("widget", { selector: "dd" })).toBeInTheDocument()
-  expect(screen.getByText("This product's own settings, as the app reads them from the workspace. It cannot change them yet.")).toBeInTheDocument()
+  expect(await screen.findByRole("group", { name: "Lead agent" })).toBeInTheDocument()
+  expect(screen.getByRole("group", { name: "Budget per run" })).toBeInTheDocument()
+  expect(screen.queryByRole("group", { name: "Refuse new work below" })).toBeNull()
+  expect(screen.queryByRole("navigation", { name: "Settings pages" })).toBeNull()
 })
 
 test("a lane whose turn ended on an error shows the error and when, on the Agents tab and in Settings, never as working", async () => {
@@ -297,9 +325,8 @@ test("a bare name the workspace filter does not hold says so, with the way to lo
 test("a Home card's link opens Pull requests showing only the approved or only the stuck PRs, with the way back to every PR", async () => {
   history.replaceState(null, "", "/product?product=alpha%2Fwidget&tab=pulls&show=approved")
   render(<App />)
-  const table = await screen.findByRole("table", { name: "Pull requests" })
-  expect(table).toHaveTextContent("widget#7")
-  expect(table).not.toHaveTextContent("widget#8")
+  expect(await screen.findByText("Summary for widget#7")).toBeInTheDocument()
+  expect(screen.queryByText("Summary for widget#8")).toBeNull()
   expect(screen.getByRole("link", { name: "Show every PR" })).toHaveAttribute("href", "/product?product=alpha%2Fwidget&tab=pulls")
 })
 
@@ -407,6 +434,18 @@ test("a cold backlog answer that still has this product loading says it is being
   expect(building).not.toHaveTextContent("No item of widget's backlog is building.")
 })
 
+test("keyboard selection changes the product address and survives remount", async () => {
+  const user = userEvent.setup()
+  await openProduct("alpha/widget")
+  screen.getByRole("tab", { name: "Overview" }).focus()
+  await user.keyboard("{ArrowRight}{Enter}")
+  expect(new URLSearchParams(location.search).get("tab")).toBe("backlog")
+  expect(screen.getByRole("tab", { name: "Backlog" })).toHaveFocus()
+  cleanup()
+  render(<App />)
+  expect(await screen.findByRole("tab", { name: "Backlog", selected: true })).toBeInTheDocument()
+})
+
 test("every tab is in the address: opening it by link, or reloading, shows the same tab", async () => {
   for (const [tab, label] of [["overview", "Overview"], ["backlog", "Backlog"], ["runs", "Runs"], ["pulls", "Pull requests"], ["agents", "Agents"], ["pipeline", "Pipeline"], ["settings", "Settings"]]) {
     history.replaceState(null, "", `/product?product=alpha%2Fwidget&tab=${tab}`)
@@ -415,4 +454,11 @@ test("every tab is in the address: opening it by link, or reloading, shows the s
     expect(screen.getByRole("tab", { name: label })).toHaveAttribute("aria-selected", "true")
     view.unmount()
   }
+})
+
+test("a bare product link keeps the tab and the pull request filters it carries, as it opens the product's page", async () => {
+  history.replaceState(null, "", "/product/widget?tab=pulls&state=merged&days=90&visuals=1")
+  render(<App />)
+  await waitFor(() => expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({ product: "alpha/widget", tab: "pulls", state: "merged", days: "90", visuals: "1" }))
+  expect(location.pathname).toBe("/product")
 })

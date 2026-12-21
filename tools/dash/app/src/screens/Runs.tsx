@@ -1138,7 +1138,8 @@ function RunActions({
 
 export function Runs({ ws, reads = ws, product, onStart }: { ws: string; reads?: string; product?: string; onStart?: () => void }) {
   const { query } = useLocation()
-  const r = parseRunKey(query.get("run"))
+  const requested = parseRunKey(query.get("run"))
+  const r = requested && product && productKey(requested) !== product ? null : requested
   const bad = !!query.get("run") && !r
   useEffect(() => {
     if (bad) navigate(product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs" }) : hrefFor("/runs", ws), true)

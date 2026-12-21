@@ -340,12 +340,12 @@ function Grouped({ rows, byWhere, ...rest }: { rows: Setting[]; byWhere?: boolea
   )
 }
 
-export function Settings({ ws }: { ws: string }) {
+export function Settings({ ws, product }: { ws: string; product?: string }) {
   const { feed, error, refresh } = useSettings()
   const { query } = useLocation()
   const search = query.get("q") ?? ""
   const requested = query.get("page") ?? DEFAULT_PAGE
-  const page = search ? ALL : requested
+  const page = product ? `product:${product}` : search ? ALL : requested
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [notes, setNotes] = useState<Record<string, Outcome>>({})
   const [busy, setBusy] = useState(false)
@@ -405,7 +405,7 @@ export function Settings({ ws }: { ws: string }) {
   if (!feed) {
     body = (
       <>
-        <Head title="Settings" sub="Every setting cel reads, where it comes from, and how to change it." />
+        {!product && <Head title="Settings" sub="Every setting cel reads, where it comes from, and how to change it." />}
         <p className="meta" role="status">
           {error ? `Could not read the settings: ${error}` : "Reading the settings from cel…"}
         </p>
@@ -437,10 +437,10 @@ export function Settings({ ws }: { ws: string }) {
         : (SUBS[page] ?? "")
     body = (
       <>
-        {(page.startsWith("workspace:") || page.startsWith("product:")) && (
+        {!product && (page.startsWith("workspace:") || page.startsWith("product:")) && (
           <p className="meta st-crumb">{page.startsWith("workspace:") ? "Workspace" : "Product"}</p>
         )}
-        <Head title={title} sub={sub} />
+        {product ? <p className="meta">{sub}</p> : <Head title={title} sub={sub} />}
         {rows.length === 0 ? (
           <p className="meta">Nothing to show here: cel lists no settings for it.</p>
         ) : (
@@ -451,8 +451,8 @@ export function Settings({ ws }: { ws: string }) {
   }
 
   return (
-    <div className="st">
-      <nav className="st-tree" aria-label="Settings pages">
+    <div className={product ? "st-product" : "st"}>
+      {!product && <nav className="st-tree" aria-label="Settings pages">
         <input
           className="st-input st-search"
           type="search"
@@ -473,7 +473,7 @@ export function Settings({ ws }: { ws: string }) {
             ))}
           </div>
         ))}
-      </nav>
+      </nav>}
       <div className="st-pane">
         {feed?.error && (
           <p role="alert" className="st-bad">

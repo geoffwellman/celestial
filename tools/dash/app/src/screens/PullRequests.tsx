@@ -5,7 +5,9 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { useState } from "react"
 import { LandAll } from "../landAll"
 import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, coverOf, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, type Group, type PullCard, type PullState } from "../prs"
-import { Link, PR_PATH, hrefFor, navigate, useLocation } from "../router"
+import type { Product } from "../api"
+import { productKey } from "../backlog"
+import { Link, PR_PATH, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 
 // THE PULL REQUESTS SCREEN. Open (the default): every open PR across the products the filters show, grouped by what each one
 // needs next, with the count inline in each group's heading. Merged and Closed: the PRs that ended within the period chosen,
@@ -14,14 +16,15 @@ import { Link, PR_PATH, hrefFor, navigate, useLocation } from "../router"
 // picture, or a note on why it has none); in View: rows every PR is a compact row. Land goes through the owner-only Land all
 // path; Ask to rebase asks the product's orchestrator.
 type View = "cards" | "rows"
-type Filters = { state: PullState; days: number; product: string; visuals: boolean }
+type Filters = { state: PullState; days: number; product: string; visuals: boolean; scope?: Product; show?: string | null }
 
 // this screen's address with its filters; a default is left out of it
 const filtersHref = (ws: string, f: Filters) =>
-  hrefFor("/pulls", ws, {
+  hrefFor(f.scope ? PRODUCT_PATH : "/pulls", ws, {
+    ...(f.scope ? { product: productKey(f.scope), tab: "pulls" } : f.product === "all" ? {} : { product: f.product }),
+    ...(f.show && f.state === "open" ? { show: f.show } : {}),
     ...(f.state === "open" ? {} : { state: f.state }),
     ...(f.state !== "open" && f.days !== DEFAULT_DAYS ? { days: String(f.days) } : {}),
-    ...(f.product === "all" ? {} : { product: f.product }),
     ...(f.visuals ? { visuals: "1" } : {}),
   })
 
@@ -29,11 +32,11 @@ const filtersHref = (ws: string, f: Filters) =>
 const prHref = (card: PullCard, ws: string, days: number) =>
   hrefFor(PR_PATH, ws, { pr: prKey(card), ...(card.state === "open" ? {} : { state: card.state, days: String(days) }) })
 
-export function PullRequests({ ws }: { ws: string }) {
+export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
   const { query } = useLocation()
   const state = pullState(query.get("state"))
   const days = pullDays(query.get("days"))
-  const feed = usePulls(ws, state, days)
+  const feed = usePulls(scope?.ws ?? ws, state, days)
   const [landing, setLanding] = useState<PullCard | null>(null)
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
   const [asking, setAsking] = useState<string | null>(null)
@@ -43,8 +46,12 @@ export function PullRequests({ ws }: { ws: string }) {
   const chosen = query.get("product") ?? "all"
   const product = chosen === "all" || products.includes(chosen) ? chosen : "all"
   const withVisuals = query.get("visuals") === "1"
-  const filters: Filters = { state, days, product, visuals: withVisuals }
-  const inView = prs.filter((p) => product === "all" || p.product === product)
+  const show = scope && state === "open" ? query.get("show") : null
+  const filters: Filters = { state, days, product, visuals: withVisuals, scope, show }
+  // An empty product is not the standalone picker's fallback to all products.
+  const matching = prs.filter((p) => scope ? p.ws === scope.ws && p.product === scope.name : product === "all" || p.product === product)
+  const inView = show === "approved" ? matching.filter((p) => groupOf(p) === "Ready to land")
+    : show === "stuck" ? matching.filter((p) => p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED") : matching
   const shown = inView.filter((p) => !withVisuals || p.visuals.length > 0)
   // no PR in the view has a picture: one line says why, and only a UI PR's card or row keeps its own note
   const bare = inView.length > 0 && inView.every((p) => p.visuals.length === 0)
@@ -64,7 +71,9 @@ export function PullRequests({ ws }: { ws: string }) {
     setNote(sent.ok ? { text: `Asked ${to} to rebase ${card.repo}#${card.number}.`, ok: true } : { text: sent.text || `${sent.status}`, ok: false })
   }
 
-  const unavailable = feed.data?.unavailable ?? []
+  const relevant = (source: string) => !scope || !source.startsWith("prs:") || scope.repos.includes(source.slice(4))
+  const unavailable = (feed.data?.unavailable ?? []).filter(relevant)
+  const reading = !feed.data || feed.data.loading.some(relevant)
   // the repos Home could not read, one line per reason, each with Home's own reason (no account with access, or the read failed)
   const unreadByReason = new Map<string, string[]>()
   for (const u of unavailable.filter((x) => x.startsWith("prs:"))) {
@@ -72,6 +81,9 @@ export function PullRequests({ ws }: { ws: string }) {
     unreadByReason.set(reason, [...(unreadByReason.get(reason) ?? []), u.slice(4)])
   }
   const unreadCount = [...unreadByReason.values()].reduce((n, repos) => n + repos.length, 0)
+  // a product's counts are known only when every one of its repos was read: while one is not, a group's count or "None." would
+  // claim a complete list, so the heading has no count (as for a failed first read) and an empty group says "-"
+  const countsUnknown = (!!feed.error && !feed.data) || (unavailable.includes("prs") && !matching.length) || (!!scope && unreadCount > 0)
   const unreadAllNoLogin = [...unreadByReason.keys()].every((reason) => reason.startsWith("no account with access"))
   const unreadSummary = `${unreadCount} ${unreadCount === 1 ? "repo" : "repos"} not read: ${unreadAllNoLogin ? `no GitHub login for ${unreadCount === 1 ? "it" : "them"}` : "some reads failed"}`
   const unreadLines = [...unreadByReason].map(([reason, repos]) => `${repos.join(", ")} - ${reason}`)
@@ -80,11 +92,18 @@ export function PullRequests({ ws }: { ws: string }) {
 
   return (
     <section className="screen pulls">
-      <header className="screen-head">
+      {!scope && <header className="screen-head">
         <div className="muted">Workspace {ws === "all" ? "all" : ws}</div>
         <h1 tabIndex={-1}>Pull requests</h1>
         <p>What each PR changed, shown before you approve it. {state === "open" ? "Grouped by what it needs." : `The ${stateName} ones, newest first.`}</p>
-      </header>
+      </header>}
+      {(show === "approved" || show === "stuck") && (
+        <p className="meta">Showing only the {show} PRs. <Link href={filtersHref(ws, { ...filters, visuals: false, show: null })}>Show every PR</Link></p>
+      )}
+      {unavailable.includes("prs") && <p role="status" className="notice">PR lists could not be read.</p>}
+      {scope && !reading && !feed.error && !unavailable.includes("prs") && !unreadCount && state === "open" && !matching.length && (
+        <p className="empty">No open PRs for {scope.name}.</p>
+      )}
       <div className="pulls-chips" role="toolbar" aria-label="Filters">
         <SegmentedControl
           aria-label="State"
@@ -116,7 +135,7 @@ export function PullRequests({ ws }: { ws: string }) {
             ))}
           </SegmentedControl>
         )}
-        <Select
+        {!scope && <Select
           items={items}
           value={product}
           onValueChange={(value) => {
@@ -135,7 +154,7 @@ export function PullRequests({ ws }: { ws: string }) {
               </SelectItem>
             ))}
           </SelectContent>
-        </Select>
+        </Select>}
         <Button className="chip" aria-pressed={withVisuals} onClick={() => navigate(filtersHref(ws, { ...filters, visuals: !withVisuals }))}>
           Has visuals
         </Button>
@@ -163,7 +182,7 @@ export function PullRequests({ ws }: { ws: string }) {
           Reading the pull requests.
         </p>
       )}
-      {feed.data && feed.data.loading.length > 0 && (
+      {feed.data && reading && (
         <p role="status" className="meta">
           Reading the {state === "open" ? "open PRs" : `${stateName} PRs`}.
         </p>
@@ -190,17 +209,18 @@ export function PullRequests({ ws }: { ws: string }) {
       {bare && <p className="meta pulls-none">{noPicturesLine(inView)}</p>}
       {state === "open" &&
         GROUPS.map((g) => (
-          <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={!feed.data && !feed.error} failed={!!feed.error && !feed.data} view={view} {...handlers} />
+          <Group key={g} group={g} members={shown.filter((p) => groupOf(p) === g)} reading={reading && !feed.error && !matching.length} unknown={countsUnknown} view={view} {...handlers} />
         ))}
       {state !== "open" && feed.data && (
         <section aria-labelledby="pulls-ended-h" className="pulls-group">
           <h2 id="pulls-ended-h">
-            {state === "merged" ? "Merged" : "Closed"} <span className="count">{shown.length}</span>
+            {state === "merged" ? "Merged" : "Closed"}
+            {!countsUnknown && <> <span className="count">{shown.length}</span></>}
           </h2>
           <p className="meta">
             {state === "merged" ? "Merged" : "Closed without merging"} in the last {periodName}.
           </p>
-          <Members members={shown} view={view} {...handlers} />
+          <Members members={shown} view={view} unknown={countsUnknown} {...handlers} />
         </section>
       )}
       <LandAll
@@ -217,7 +237,7 @@ export function PullRequests({ ws }: { ws: string }) {
 
 type Handlers = { ws: string; days: number; asking: string | null; bare: boolean; onLand: (card: PullCard) => void; onAsk: (card: PullCard) => void }
 
-function Group({ group, members, reading, failed, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; failed: boolean; view: View } & Handlers) {
+function Group({ group, members, reading, unknown, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; unknown: boolean; view: View } & Handlers) {
   const id = `pulls-${group.toLowerCase().replace(/\W+/g, "-")}-h`
   // until the first read answers, a group is loading: it shows no count and no "None", since none is not known yet
   if (reading) {
@@ -228,28 +248,21 @@ function Group({ group, members, reading, failed, view, ...handlers }: { group: 
       </section>
     )
   }
-  // a first read that failed knows nothing: no count and no "None", the alert above says why
-  if (failed) {
-    return (
-      <section aria-labelledby={id} className="pulls-group">
-        <h2 id={id}>{group}</h2>
-        <p className="meta">-</p>
-      </section>
-    )
-  }
+  // a count is known only when every PR of the group was read (see countsUnknown): until then the heading has none, and an empty group says "-"
   return (
     <section aria-labelledby={id} className="pulls-group">
       <h2 id={id}>
-        {group} <span className="count">{members.length}</span>
+        {group}
+        {!unknown && <> <span className="count">{members.length}</span></>}
       </h2>
-      <Members members={members} view={view} {...handlers} />
+      <Members members={members} view={view} unknown={unknown} {...handlers} />
     </section>
   )
 }
 
-// the PRs of one list in the view asked for: cards or compact rows, or "None." when there are none
-function Members({ members, view, ...handlers }: { members: PullCard[]; view: View } & Handlers) {
-  if (members.length === 0) return <p className="meta">None.</p>
+// the PRs of one list in the view asked for: cards or compact rows; with none, "None." or "-" while the list is not known to be complete
+function Members({ members, view, unknown = false, ...handlers }: { members: PullCard[]; view: View; unknown?: boolean } & Handlers) {
+  if (members.length === 0) return <p className="meta">{unknown ? "-" : "None."}</p>
   if (view === "cards") {
     // the cards with a picture in one grid, the compact cards in a second below it: in one grid a row holding both
     // would stretch each compact card to the picture cards' height
