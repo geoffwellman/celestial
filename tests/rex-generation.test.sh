@@ -1388,8 +1388,8 @@ _rg_omp_log() { # <pid> <json line...>: that process's omp log under CEL_OMP_LOG
   for line in "$@"; do printf '%s\n' "$line" >> "$CEL_OMP_LOG_DIR/omp.2026-12-21.$pid.log"; done
 }
 _rg_ago() { date -u -d "@$(( $(date +%s) - $1 ))" +%Y-%m-%dT%H:%M:%S.000Z; } # <seconds ago> -> a log timestamp
-_rg_models_fail() { # <pid> <seconds ago>: omp could not load its models.yml
-  printf '{"timestamp":"%s","level":"warn","pid":%s,"message":"Failed to parse config file","path":"/home/u/.omp/agent/models.yml","error":{"name":"LoadError","message":"Failed to load config file models, Schema error: providers.celgw-codex.models.8.thinking.efforts.5: must be one of six efforts (was persistent)"}}' "$(_rg_ago "$2")" "$1"
+_rg_models_fail() { # <pid> <seconds ago> [models.yml path]: omp could not load its models.yml
+  printf '{"timestamp":"%s","level":"warn","pid":%s,"message":"Failed to parse config file","path":"%s","error":{"name":"LoadError","message":"Failed to load config file models, Schema error: providers.celgw-codex.models.8.thinking.efforts.5: must be one of six efforts (was persistent)"}}' "$(_rg_ago "$2")" "$1" "${3:-/home/u/.omp/agent/models.yml}"
 }
 _rg_no_key() { # <pid> <seconds ago>: a model call that found no key for celgw
   printf '{"timestamp":"%s","level":"warn","pid":%s,"message":"agent turn ended with provider error","provider":"celgw","model":"omp/claude-haiku-5-5","errorMessage":"No API key for provider: celgw"}' "$(_rg_ago "$2")" "$1"
@@ -1407,7 +1407,7 @@ test_an_omp_agent_whose_models_fail_is_named_once_with_its_restart_and_clears() 
   export CEL_PROC_ROOT="$RT/proc" CEL_OMP_LOG_DIR="$RT/logs"; mkdir -p "$CEL_PROC_ROOT"
   _rg_omp_log "$a" "$(_rg_models_fail "$a" 60)"
   _rg_omp_log "$b" "$(_rg_no_key "$b" 120)"
-  _rg_omp_log "$c" "$(_rg_models_fail "$c" 7200)"
+  _rg_omp_log "$c" "$(_rg_no_key "$c" 7200)"
   source "$CEL_ROOT/lib/doctor.sh"
   doc="$(doctor_omp_failure_lines 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
@@ -1430,6 +1430,59 @@ test_an_omp_agent_whose_models_fail_is_named_once_with_its_restart_and_clears() 
   assert_eq "$doc" ""
   _steward_lane_duplicates >/dev/null 2>&1
   assert_eq "$(jq -s '[.[] | select(.to == "root" and (.message | startswith("cleared: no omp agent")))] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 1
+  unset CEL_PROC_ROOT CEL_OMP_LOG_DIR
+  _rg_down
+}
+
+# A models.yml load failure is logged once per reload, and an idle broken agent logs
+# nothing more: it stands until the file is rewritten after the line, not for a
+# window (b223 follow-up). A dead agent is never named.
+test_a_models_load_failure_stands_until_models_yml_is_rewritten_or_the_agent_exits() {
+  _rg_setup
+  _rg_agent alpha-lane solo idle "$(_rg_line alpha)"
+  local a doc rc=0 i
+  a="$(jq -r .pid "$CEL_REX_STATE/alpha-lane.json")"
+  export CEL_PROC_ROOT="$RT/proc" CEL_OMP_LOG_DIR="$RT/logs"; mkdir -p "$CEL_PROC_ROOT" "$RT/agent"
+  printf 'providers: {}\n' > "$RT/agent/models.yml"; touch -d '3 hours ago' "$RT/agent/models.yml"
+  _rg_omp_log "$a" "$(_rg_models_fail "$a" 7200 "$RT/agent/models.yml")"
+  source "$CEL_ROOT/lib/doctor.sh"
+  # two hours after the line, the file untouched since before it: still named
+  doc="$(doctor_omp_failure_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
+  assert_contains "$doc" "alpha-lane (solo) is failing its model calls: its models.yml failed to load"
+  # the file rewritten after the line: no longer standing
+  touch "$RT/agent/models.yml"
+  rc=0; doc="$(doctor_omp_failure_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
+  assert_eq "$doc" ""
+  # rewritten back to older than the line, and the agent exits: not named either
+  touch -d '3 hours ago' "$RT/agent/models.yml"
+  rc=0; doc="$(doctor_omp_failure_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
+  kill "$a" 2>/dev/null || true
+  for ((i = 0; i < 100; i++)); do _rex_live "$CEL_REX_STATE/alpha-lane.json" || break; sleep 0.05; done
+  rc=0; doc="$(doctor_omp_failure_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 0
+  assert_eq "$doc" ""
+  unset CEL_PROC_ROOT CEL_OMP_LOG_DIR
+  _rg_down
+}
+
+# The omp check is not skipped when the duplicate-runtime half fails (b223 follow-up):
+# the step's first half failing under set -e must not end the step before it.
+test_the_omp_failure_check_runs_when_the_duplicate_runtime_check_fails() {
+  _rg_setup
+  _rg_agent alpha-lane solo idle "$(_rg_line alpha)"
+  local a
+  a="$(jq -r .pid "$CEL_REX_STATE/alpha-lane.json")"
+  export CEL_PROC_ROOT="$RT/proc" CEL_OMP_LOG_DIR="$RT/logs"; mkdir -p "$CEL_PROC_ROOT"
+  _rg_omp_log "$a" "$(_rg_no_key "$a" 60)"
+  (
+    set -e
+    _steward_twice_runtimes() { return 1; }
+    _steward_lane_duplicates
+  ) >/dev/null 2>&1
+  assert_eq "$(_rg_root_items agent-omp-models | wc -l | tr -d ' ')" 1
   unset CEL_PROC_ROOT CEL_OMP_LOG_DIR
   _rg_down
 }
