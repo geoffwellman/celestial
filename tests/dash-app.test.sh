@@ -423,7 +423,8 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .agents.loaded)" "true"
   assert_eq "$(j -c .agents.names)" '["widget-orch","widget-lead","widget-docs","widget-pr-8-review","core"]'
   assert_eq "$(j .agents.detail)" "widget-orch"
-  assert_eq "$(j -c .agents.facts)" '["State","Doing","Runs on","Bills","Memory","Running","Cost"]'
+  # Route names the gateway route only here, in the detail; the list and Runs on give the model's one name
+  assert_eq "$(j -c .agents.facts)" '["State","Doing","Runs on","Route","Bills","Memory","Running","Cost"]'
   assert_eq "$(j .agents.afterJ)" "widget-lead"
   # from the keyboard: Enter goes into the detail, Tab reaches Message, Enter opens its box, Escape is back on the row
   assert_eq "$(j .agents.enterDetail)" "true"

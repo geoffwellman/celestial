@@ -1,10 +1,14 @@
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
-import { useEffect } from "react"
-import type { AgentError, Home, Product as ProductRow } from "../api"
+import { Button } from "@ui-sdk/react/button"
+import { useEffect, useState } from "react"
+import type { AgentError, Home, PullRequest, Product as ProductRow } from "../api"
 import { productKey, useBacklog, type Item } from "../backlog"
 import { type Decision, type DecisionsState } from "../decisions"
 import { plural, resetAt } from "../format"
+import { LandAll } from "../landAll"
+import { landHeld, usePulls } from "../prs"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
+import { useRuns } from "../runs"
 import { useTalkStatus } from "../talk"
 import { Backlog } from "./Backlog"
 import { PipelinePanel } from "./Pipelines"
@@ -28,6 +32,10 @@ type Tab = (typeof TABS)[number]["value"]
 function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: DecisionsState }) {
   const backlog = useBacklog(row.ws)
   const talk = useTalkStatus(row.ws)
+  // THIS WEEK's landed count reads the merged PRs of the workspace; its spend reads the runs' own cost
+  const merged = usePulls(row.ws, "merged", 7)
+  const runs = useRuns(row.ws)
+  const [landing, setLanding] = useState<PullRequest | null>(null)
   const key = productKey(row)
   const waiting = inbox.data?.items?.filter((d: Decision) => d.workspace === row.ws && !d.routine && (d.route?.product === row.name || d.asker === `${row.name}-orch` || d.asker === `${row.name}-lead`))
   // the backlog's read of this product: read only when the server answered it read or stale, as it sends its items; a loading product is being read, anything else unknown
@@ -41,21 +49,34 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
   const week = read?.items.filter((i: Item) => productKey(i) === key && i.verdict?.at && Number.isFinite(weekEnd) && weekEnd - Date.parse(i.verdict.at) <= 7 * 86400000 && Date.parse(i.verdict.at) <= weekEnd)
   const accepted = week?.filter((i) => i.verdict?.result === "accepted").length
   const stillRejected = week?.filter((i) => i.verdict?.result === "rejected").length
+  // landed: this product's merged PRs ended in the seven days before the merged read was taken
+  const mergedAt = merged.data ? Date.parse(merged.data.at) : NaN
+  const landed = merged.data?.prs.filter((p) => p.ws === row.ws && p.product === row.name && p.merged_at && Date.parse(p.merged_at) <= mergedAt && mergedAt - Date.parse(p.merged_at) <= 7 * 86400000)
+  // spend: the cost cel reports for this product's runs last updated in the seven days before the runs read was taken
+  const runsAt = runs.data ? Date.parse(runs.data.at) : NaN
+  const spent = runs.data?.runs.filter((r) => r.ws === row.ws && r.product === row.name && r.updated_at && Date.parse(r.updated_at) <= runsAt && runsAt - Date.parse(r.updated_at) <= 7 * 86400000)
+  const missingCost = spent?.filter((r) => r.cost_usd == null).length ?? 0
+  const spendUsd = spent?.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) ?? 0
   // THE LEAD AND BUILDER: the product's two standing agents, by their names, with their state from the roster.
   // The talk feed says whether the product has a lead at all: one that has none says so, and a lead the roster lacks is unknown until that feed is read.
   const leadName = `${row.name}-lead`
   const noLead = talk.data?.products.find((p) => p.ws === row.ws && p.name === row.name)?.lead === false
   const standing = [leadName, `${row.name}-orch`].map((name) => ({ name, agent: home.agents.find((a) => a.ws === row.ws && a.name === name) ?? null }))
   return (
-    <div className="grid">
+    <div className="grid prod-overview">
       <section className="card" aria-labelledby="product-needs-h">
         <h2 id="product-needs-h">Needs you</h2>
         {waiting ? (
           waiting.length ? (
-            <ul>
+            <ul className="ov-rows">
               {waiting.map((d) => (
-                <li key={d.id}>
-                  <Link href={hrefFor("/inbox", row.ws, { card: d.id })}>{d.title}</Link>
+                <li key={d.id} className="ov-row">
+                  <span className="ov-title" title={d.title}>
+                    {d.title}
+                  </span>
+                  <Button render={<Link href={hrefFor("/inbox", row.ws, { card: d.id })} />}>
+                    Answer<span className="vh">: {d.title}</span>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -70,10 +91,12 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
         <h2 id="product-building-h">Building now</h2>
         {building ? (
           building.length ? (
-            <ul>
+            <ul className="ov-rows">
               {building.map((i) => (
-                <li key={i.id}>
-                  {i.id} {i.title}
+                <li key={i.id} className="ov-row">
+                  <span className="ov-title" title={`${i.id} ${i.title}`}>
+                    {i.id} {i.title}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -87,12 +110,22 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
       <section className="card" aria-labelledby="product-land-h">
         <h2 id="product-land-h">Ready to land</h2>
         {landable.length ? (
-          <ul>
-            {landable.map((p) => (
-              <li key={p.url}>
-                {p.repo}#{p.number} {p.title}
-              </li>
-            ))}
+          <ul className="ov-rows">
+            {landable.map((p) => {
+              const held = landHeld(p)
+              const text = `${p.repo}#${p.number} ${p.title}`
+              return (
+                <li key={p.url} className="ov-row">
+                  <span className="ov-title" title={text}>
+                    {text}
+                  </span>
+                  <Button disabled={held !== null} onClick={() => setLanding(p)}>
+                    Land <span className="vh">{p.repo}#{p.number}</span>
+                  </Button>
+                  {held && <span className="meta">{held}</span>}
+                </li>
+              )
+            })}
           </ul>
         ) : (
           <p className="meta">No PR of {row.name} is approved at its head. Land all approved is in the search.</p>
@@ -122,7 +155,24 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
         ) : (
           <p className="meta">{reading ? "Reading the backlog." : "The backlog could not be read, so this week is unknown."}</p>
         )}
-        <p className="meta">Spend for one product is not read yet; Hosts &amp; spend shows the box's.</p>
+        {merged.data ? (
+          <p>{landed?.length ?? 0} landed this week</p>
+        ) : merged.error ? (
+          <p className="meta">The merged PRs could not be read, so what landed this week is unknown.</p>
+        ) : (
+          <p className="meta">Reading the merged PRs.</p>
+        )}
+        {runs.data ? (
+          <>
+            <p>Spend ${spendUsd.toFixed(2)} on its runs this week</p>
+            {missingCost > 0 && <p className="meta">{plural(missingCost, "run")} {missingCost === 1 ? "has" : "have"} no cost read.</p>}
+            <p className="meta">The cost cel reports for this product's runs; a pool's spend is a share of its window, not dollars, on this dashboard.</p>
+          </>
+        ) : runs.error ? (
+          <p className="meta">The runs could not be read, so this week's spend is unknown.</p>
+        ) : (
+          <p className="meta">Reading the runs.</p>
+        )}
       </section>
       <section className="card" aria-labelledby="product-lead-h">
         <h2 id="product-lead-h">Lead and builder</h2>
@@ -143,6 +193,14 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
           <Link href={hrefFor("/talk", row.ws)}>Talk to them</Link>
         </p>
       </section>
+      <LandAll
+        open={landing !== null}
+        onOpenChange={(open) => {
+          if (!open) setLanding(null)
+        }}
+        prs={landing ? [landing] : []}
+        title={landing ? `Land ${landing.repo}#${landing.number}` : "Land"}
+      />
     </div>
   )
 }

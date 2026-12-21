@@ -6,12 +6,20 @@ import { card, pulls } from "./pulls-fixture"
 import settings from "../../../../../tests/fixtures/dash-v2/settings.json"
 import { App } from "../App"
 import type { TalkStatus } from "../talk"
-import { backlogFeed, decisionsFeed, home, pane, pipeline, pipelineFile, pipelinesFeed, run, runsFeed, shellFeed } from "./fixture"
+import type { RunsFeed } from "../runs"
+import type { PullCard } from "../prs"
+import type { DecisionsFeed } from "../decisions"
+import { backlogFeed, decisionList, decisionsFeed, home, pane, pipeline, pipelineFile, pipelinesFeed, run, runRow, runsFeed, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
 let feed: Home = home()
 let backlogOver: ReturnType<typeof backlogFeed> | null = null
+// the merged PRs the landed count reads (state=merged), and the runs the spend reads
+let merged: PullCard[] = []
+let runsOver: Partial<RunsFeed> = {}
+let decisionsOver: Partial<DecisionsFeed> = {}
 const asked: string[] = []
+const lands: { prs: { ws: string; repo: string; number: number }[] }[] = []
 const held = new Set<"backlog" | "talk">() // feeds held unanswered, so their first read is still pending
 
 const gadgetFile = () =>
@@ -44,13 +52,18 @@ beforeEach(() => {
   feed = home()
   backlogOver = null
   asked.length = 0
+  lands.length = 0
+  merged = []
+  runsOver = {}
+  decisionsOver = {}
   held.clear()
   history.replaceState(null, "", "/")
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
       const u = String(url)
       if (u.startsWith("/api/v2/settings")) return Response.json(settings)
+      if (u.startsWith("/api/v2/pulls") && u.includes("state=merged")) return Response.json(pulls(merged, { state: "merged" }))
       if (u.startsWith("/api/v2/pulls")) return Response.json(pulls([
         ...feed.prs.map((p) => card({ ...p, summary: `Summary for ${p.repo}#${p.number}` })),
         card({ repo: "other", number: 9, product: "other", title: "Another product" }),
@@ -58,12 +71,17 @@ beforeEach(() => {
       ], { loading: feed.loading, unavailable: feed.unavailable }))
       if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (u.startsWith("/api/v2/accounts") || u.startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
+      if (u.startsWith("/api/actions/land-all")) {
+        if (init?.method !== "POST") return Response.json({ run: null })
+        lands.push(JSON.parse(String(init.body)))
+        return Response.json({ run: { started: "2026-12-17T08:00:00.000Z", finished: null, done: false, prs: [] } })
+      }
       asked.push(u)
       if (u.startsWith("/api/v2/backlog")) return held.has("backlog") ? new Promise<Response>(() => {}) : Response.json(backlogOver ?? backlogFeed())
-      if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
+      if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed(decisionsOver))
       if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
       if (u.startsWith("/api/v2/pipeline?")) return Response.json(u.includes("product=gadget") ? gadgetFile() : pipelineFile())
-      if (u.startsWith("/api/v2/runs?")) return Response.json(runsFeed())
+      if (u.startsWith("/api/v2/runs?")) return Response.json(runsFeed(runsOver))
       if (u.startsWith("/api/v2/run?")) return Response.json(run())
       if (u.startsWith("/api/v2/run-pane?")) return Response.json(pane())
       if (u.startsWith("/api/talk/status")) return held.has("talk") ? new Promise<Response>(() => {}) : Response.json(talkFeed())
@@ -82,7 +100,7 @@ test("a product's page opens on Overview: what waits on the owner, building now 
   await openProduct("alpha/widget")
   expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
   const needs = (await screen.findByRole("heading", { name: "Needs you" })).closest("section")!
-  expect(await within(needs).findByRole("link", { name: "widget#31: migration renames a column" })).toBeInTheDocument()
+  expect(within(needs).getByRole("link", { name: "Answer: widget#31: migration renames a column" }).getAttribute("href")).toContain("card=1001")
   expect(within(needs).queryByText("Pick a release name")).toBeNull()
   expect(await screen.findByText(/Sign-in remembers the last workspace/)).toBeInTheDocument()
   expect(screen.getByRole("heading", { name: "Ready to land" }).closest("section")).toHaveTextContent("widget#7 Add the widget")
@@ -91,7 +109,7 @@ test("a product's page opens on Overview: what waits on the owner, building now 
 test("the Overview of a product with nothing building says so, and shows the other product's asks only on its own page", async () => {
   await openProduct("beta/gadget")
   const needs = (await screen.findByRole("heading", { name: "Needs you" })).closest("section")!
-  expect(await within(needs).findByRole("link", { name: "Pick a release name" })).toBeInTheDocument()
+  expect(await within(needs).findByRole("link", { name: "Answer: Pick a release name" })).toBeInTheDocument()
   expect(within(needs).queryByText("widget#31: migration renames a column")).toBeNull()
   expect(screen.getByRole("heading", { name: "Building now" }).closest("section")).toHaveTextContent("No item of gadget's backlog is building.")
   expect(screen.getByRole("heading", { name: "Ready to land" }).closest("section")).toHaveTextContent("No PR of gadget is approved at its head.")
@@ -374,7 +392,7 @@ test("This week counts items by their current verdict, set in the seven days bef
   const week = (await screen.findByRole("heading", { name: "This week" })).closest("section")!
   await waitFor(() => expect(week).toHaveTextContent("2 accepted · 1 still rejected"))
   expect(week).toHaveTextContent("a rejection a later accept replaced is not counted")
-  expect(week).toHaveTextContent("Spend for one product is not read yet")
+  expect(week).not.toHaveTextContent("Spend for one product")
 })
 
 test("Lead and builder names the product's two standing agents with their state, and links to Talk", async () => {
@@ -478,4 +496,65 @@ test("a bare product link keeps the tab and the pull request filters it carries,
   render(<App />)
   await waitFor(() => expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({ product: "alpha/widget", tab: "pulls", state: "merged", days: "90", visuals: "1" }))
   expect(location.pathname).toBe("/product")
+})
+test("Needs you rows are one line each: a long question keeps its whole text in its title, and Answer opens its card in the Inbox", async () => {
+  const long = `Decide whether the export keeps every column of the monthly report, including the ${"ones nobody reads, ".repeat(6).trim()}`
+  decisionsOver = { items: decisionList().map((d) => (d.id === "1001" ? { ...d, title: long } : d)) }
+  await openProduct("alpha/widget")
+  const needs = (await screen.findByRole("heading", { name: "Needs you" })).closest("section")!
+  const row = (await within(needs).findByText(long)).closest("li") as HTMLElement
+  expect(row.firstElementChild).toHaveAttribute("title", long)
+  expect(within(needs).getByRole("link", { name: `Answer: ${long}` }).getAttribute("href")).toContain("card=1001")
+})
+
+test("Ready to land: Land opens cel's Land all for that one PR, and its confirm lands only that PR", async () => {
+  const user = userEvent.setup()
+  await openProduct("alpha/widget")
+  const ready = (await screen.findByRole("heading", { name: "Ready to land" })).closest("section")!
+  await user.click(await within(ready).findByRole("button", { name: "Land widget#7" }))
+  const dialog = await screen.findByRole("dialog", { name: "Land widget#7" })
+  const confirm = await within(dialog).findByRole("button", { name: "Land 1 PR" })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  expect(confirm).toHaveAttribute("data-agent-confirm", "Lands 1 PR with cel pr land")
+  await user.click(confirm)
+  await waitFor(() => expect(lands).toEqual([{ prs: [{ ws: "alpha", repo: "widget", number: 7 }] }]))
+})
+
+test("a Ready to land PR whose checks are failing has a Land that is disabled and says why", async () => {
+  feed = home({ prs: home().prs.map((p) => (p.number === 7 ? { ...p, checks: "failing" as const } : p)) })
+  await openProduct("alpha/widget")
+  const ready = (await screen.findByRole("heading", { name: "Ready to land" })).closest("section")!
+  expect(await within(ready).findByRole("button", { name: "Land widget#7" })).toBeDisabled()
+  expect(ready).toHaveTextContent("CI failing")
+})
+
+test("a long Ready to land row keeps its whole text in its title, with its Land beside it", async () => {
+  const long = `Add the widget and every adapter the migration tool needs, including the ${"legacy import paths, ".repeat(5).trim()}`
+  feed = home({ prs: home().prs.map((p) => (p.number === 7 ? { ...p, title: long } : p)) })
+  await openProduct("alpha/widget")
+  const ready = (await screen.findByRole("heading", { name: "Ready to land" })).closest("section")!
+  const row = (await within(ready).findByText(`widget#7 ${long}`)).closest("li") as HTMLElement
+  expect(row.firstElementChild).toHaveAttribute("title", `widget#7 ${long}`)
+  expect(within(row).getByRole("button", { name: "Land widget#7" })).toBeInTheDocument()
+})
+
+test("This week counts the product's PRs landed in the seven days to the PR read, and the spend of its runs in the same week", async () => {
+  const landed = (number: number, merged_at: string, product = "widget", ws = "alpha") =>
+    card({ repo: "widget", number, ws, product, state: "merged", merged_at, title: `Landed ${number}` })
+  merged = [landed(20, "2026-12-16T10:00:00.000Z"), landed(21, "2026-12-12T10:00:00.000Z"), landed(22, "2026-12-15T10:00:00.000Z", "gadget", "beta"), landed(23, "2026-12-09T10:00:00.000Z")]
+  runsOver = {
+    at: "2026-12-17T08:00:00.000Z",
+    runs: [
+      runRow({ id: "r1", cost_usd: 1.12, updated_at: "2026-12-16T09:00:00+00:00" }),
+      runRow({ id: "r2", cost_usd: 0.88, updated_at: "2026-12-12T09:00:00+00:00" }),
+      runRow({ id: "r3", cost_usd: 4, updated_at: "2026-12-01T09:00:00+00:00" }),
+      runRow({ id: "r4", ws: "beta", product: "gadget", cost_usd: 9, updated_at: "2026-12-16T09:00:00+00:00" }),
+      runRow({ id: "r5", cost_usd: null, updated_at: "2026-12-14T09:00:00+00:00" }),
+    ],
+  }
+  await openProduct("alpha/widget")
+  const week = (await screen.findByRole("heading", { name: "This week" })).closest("section")!
+  await waitFor(() => expect(week).toHaveTextContent("2 landed"))
+  await waitFor(() => expect(week).toHaveTextContent("Spend $2.00 on its runs this week"))
+  expect(week).toHaveTextContent("1 run has no cost read")
 })

@@ -3861,6 +3861,8 @@ main a:not([data-slot]) {
   margin: 0;
   display: block;
   font-size: 0.85em;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .home-card .rows > li.two-line > [data-slot="button"] {
   grid-column: 2;
@@ -3870,6 +3872,37 @@ main a:not([data-slot]) {
 .home-card .rows .meta {
   display: inline;
   margin-inline-start: 6px;
+}
+
+/* A product's Overview row is one line: its title is cut with an ellipsis and its whole text is the title; the action
+   and the status beside it never shrink, so a long title cannot hide a row's Answer, Land or reason */
+.prod-overview .ov-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.prod-overview .ov-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-top: 1px solid var(--ui-border);
+}
+.prod-overview .ov-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.prod-overview .ov-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prod-overview .ov-row > :not(.ov-title) {
+  flex: none;
 }
 
 .home-card .urgent {
