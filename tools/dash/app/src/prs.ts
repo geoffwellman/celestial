@@ -1,4 +1,5 @@
 import { sendControl, type PullRequest, type Sent } from "./api"
+import { dayOnly } from "./format"
 import { usePoll } from "./runs"
 
 // The Pull requests screen and PR page read GET /api/v2/pulls (tools/dash/pulls.mjs): the open PRs the Home feed reads, or the
@@ -132,9 +133,9 @@ export const CI: Record<PullRequest["checks"], string> = {
   unknown: "CI unknown",
 }
 
-// when a merged or closed PR ended, as its day (UTC), and what the card says about it
+// when a merged or closed PR ended, as its day, and what the card says about it
 export const endedLabel = (p: Pick<PullCard, "state" | "merged_at" | "closed_at">) =>
-  p.state === "merged" ? `Merged ${p.merged_at?.slice(0, 10)}` : `Closed without merging ${p.closed_at?.slice(0, 10)}`
+  p.state === "merged" ? `Merged ${dayOnly(p.merged_at)}` : `Closed without merging ${dayOnly(p.closed_at)}`
 
 export const prKey = (p: { ws: string; repo: string; number: number }) => `${p.ws}/${p.repo}#${p.number}`
 
