@@ -91,6 +91,27 @@ gateway:
   models_without_capabilities: claude-3-5-haiku-20241022, claude-3-7-sonnet-20250219, claude-opus-4-1-20250805, claude-opus-4-20250514, claude-sonnet-4-20250514, codex-auto-review, gpt-6-chat-thinking, gpt-5.6-sol, gpt-5.6-terra, claude-sonnet-4-5-20250929
 ```
 
+**A model released before the gateway's catalog lists it.** The gateway routes
+only the model ids in its catalog: the copy built into CLIProxyAPI, refreshed
+every three hours from upstream's catalog (`router-for-me/models`). It refuses
+any other id with `unknown provider`, even one Anthropic already serves. Until
+upstream lists the model, the owner can point the gateway at a catalog that does
+with `gateway.models_catalog` in the box config. The value is an absolute file
+path or an http(s) URL. `cel gateway refresh` (and `cel update`) writes it into
+the gateway's config as `models.catalog`, and the gateway re-reads it every three
+hours and whenever it changes.
+
+While the key is set, the gateway takes no catalog from upstream at all, so
+`cel doctor` says so until it is removed. To go back to upstream's catalog,
+delete the key and run `cel gateway refresh`. A relative path, or a file that is
+not there, is not written, and doctor names the value.
+
+```yaml
+gateway:
+  # upstream's models.json with the two Claude 5.6 entries added (December 2026)
+  models_catalog: /srv/cel/models-catalog.json
+```
+
 **omp's `models.yml` is read by the running omp first.** A running omp reloads
 `models.yml` on its own (every four hours, or when the file changes), and a file
 it refuses turns off every custom provider until a good file is read, so its

@@ -169,6 +169,40 @@ test_gateway_config_derives_claude_user_agent_from_installed_version() {
   _gw_teardown
 }
 
+# THE OWNER'S MODEL CATALOG (gateway.models_catalog, b228): unset, the config has no
+# models: block and the gateway takes upstream's catalog; set to a readable absolute file
+# or an http(s) URL it is written as models.catalog, and doctor says the gateway no longer
+# takes upstream's models; a relative path, or a file that is not there, is not written
+# and doctor names it. CLIProxyAPI 8.0.29 reads models.catalog (checked on the box: a
+# scratch copy listed the two ids the file adds).
+test_gateway_config_writes_the_owners_model_catalog_only_when_set_and_usable() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  local f; f="$(gateway_config_file)"
+  assert_eq "$(yq -r '.models' "$f")" "null" || { _gw_teardown; return 1; }
+  printf '{"claude":[]}\n' >"$T/catalog.json"
+  _gw_pools_config "  models_catalog: $T/catalog.json"
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.models.catalog' "$f")" "$T/catalog.json" || { _gw_teardown; return 1; }
+  assert_contains "$(gateway_models_catalog_doctor_line)" "the model catalog is $T/catalog.json (gateway.models_catalog), not upstream's"
+  _gw_pools_config "  models_catalog: https://example.invalid/models.json"
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.models.catalog' "$f")" "https://example.invalid/models.json" || { _gw_teardown; return 1; }
+  _gw_pools_config "  models_catalog: catalog.json"
+  cmd_gateway install --no-start >/dev/null 2>&1
+  assert_eq "$(yq -r '.models' "$f")" "null" || { _gw_teardown; return 1; }
+  assert_contains "$(gateway_models_catalog_doctor_line)" "is neither an absolute file path nor an http(s) URL - not written"
+  _gw_pools_config "  models_catalog: $T/nowhere.json"
+  cmd_gateway install --no-start >/dev/null 2>&1
+  assert_eq "$(yq -r '.models' "$f")" "null" || { _gw_teardown; return 1; }
+  assert_contains "$(gateway_models_catalog_doctor_line)" "$T/nowhere.json is not a readable file - not written"
+  _gw_pools_config ""
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.models' "$f")" "null" || { _gw_teardown; return 1; }
+  assert_eq "$(gateway_models_catalog_doctor_line)" ""
+  _gw_teardown
+}
+
 # The panel is a loopback page; the tunnel line is how a laptop reaches it,
 # because it must never be exposed on the tailnet.
 test_gateway_panel_prints_the_url_and_the_tunnel_never_the_key() {

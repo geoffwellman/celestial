@@ -389,6 +389,38 @@ EOS
   fi
 }
 
+# THE MODEL CATALOG, ONLY WHEN THE OWNER SETS ONE (gateway.models_catalog in the box
+# config): the gateway routes only ids its catalog lists, and that catalog is upstream's
+# (router-for-me/models, re-read every 3 h). A model Anthropic released before upstream
+# lists it is refused ('unknown provider'). The key names a copy that lists it: an absolute
+# file path or an http(s) URL, written as models.catalog (CLIProxyAPI 8.0.29 reads it, and
+# re-reads it every 3 h and when it changes). While it is set the gateway never falls back
+# to upstream's catalog, so doctor says so until the key is removed. Prints the value, or
+# nothing when unset; rc 1 (with why on stderr) for a value it will not write.
+gateway_models_catalog() {
+  local v; v="$(cel_config_get gateway models_catalog 2>/dev/null)" || v=""
+  [ -n "$v" ] || return 0
+  case "$v" in
+    http://*|https://*) ;;
+    /*) [ -f "$v" ] && [ -r "$v" ] || { printf 'gateway.models_catalog: %s is not a readable file - not written\n' "$v" >&2; return 1; } ;;
+    *) printf 'gateway.models_catalog: %s is neither an absolute file path nor an http(s) URL - not written\n' "$v" >&2; return 1 ;;
+  esac
+  case "$v" in *'"'*|*\\*|*$'\n'*) printf 'gateway.models_catalog: %s holds a quote, backslash or newline - not written\n' "$v" >&2; return 1 ;; esac
+  printf '%s' "$v"
+}
+_gateway_models_catalog_lines() {
+  # stdout is the config file being written: the warning goes to stderr
+  local v; v="$(gateway_models_catalog)" || { c_warn "$(gateway_models_catalog 2>&1 >/dev/null)" >&2; return 0; }
+  [ -n "$v" ] || return 0
+  cat <<EOS
+
+# The owner's model catalog (gateway.models_catalog): the gateway lists and routes only
+# the models in it, and never falls back to upstream's catalog while it is set.
+models:
+  catalog: "$v"
+EOS
+}
+
 # CLIProxyAPI HAS NO FLAG-ONLY MODE (cmd/server/main.go): every setting below
 # exists only in this file, so install writes it and the suite asserts each
 # line by key. The comments say WHY, because the next person to edit this file
@@ -442,6 +474,7 @@ remote-management:
   secret-key: "$(_gateway_mgmt_key)"
   disable-control-panel: false
 EOS
+    _gateway_models_catalog_lines
   } > "$tmp"
   local claude_version; claude_version="$(_gateway_claude_cli_version || true)"
   if [ -n "$claude_version" ]; then
@@ -2410,6 +2443,7 @@ gateway_doctor_line() {
     return 0
   fi
   gateway_pools_doctor_line
+  gateway_models_catalog_doctor_line
   if ! gateway_ready; then
     printf '  gateway: installed, NOT ready on %s - cel gateway status\n' "$(gateway_url)"
     return 0
@@ -2436,6 +2470,18 @@ gateway_doctor_line() {
   if have pi || [ -d "$(gateway_pi_dir)" ]; then gateway_pi_doctor_lines; fi
   gateway_caps_doctor_lines
   return 0
+}
+
+# The owner's catalog override, while it is set: the gateway takes no new model from
+# upstream until it is removed.
+gateway_models_catalog_doctor_line() {
+  local v why
+  if ! v="$(gateway_models_catalog 2>/dev/null)"; then
+    why="$(gateway_models_catalog 2>&1 >/dev/null)"
+    printf '  gateway: %s (%s)\n' "$why" "$(cel_config_file)"
+    return 0
+  fi
+  [ -z "$v" ] || printf '  gateway: the model catalog is %s (gateway.models_catalog), not upstream'"'"'s - no model upstream adds reaches the gateway until the key is removed from %s and cel gateway refresh runs\n' "$v" "$(cel_config_file)"
 }
 
 # Capability data, once for both runtimes (see "capability data" above): the
