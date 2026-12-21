@@ -8,7 +8,9 @@ import viteConfig from "./vite.config.ts"
 // test timed out; 4 workers took 79.8 s, all 539 green. Below full load nothing changes: the default count stays.
 const cores = availableParallelism()
 const load = loadavg()[0]
-const maxWorkers = load > cores ? Math.max(4, cores - 1 - Math.round(load - cores)) : cores - 1
+const base = Math.max(1, cores - 1)
+// never more than the default, so a small box under load gets fewer workers, never more
+const maxWorkers = load > cores ? Math.min(base, Math.max(4, cores - 1 - Math.round(load - cores))) : base
 
 export default mergeConfig(
   viteConfig,
