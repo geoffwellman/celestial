@@ -1634,7 +1634,9 @@ _gateway_pools_base_json() {
 # contradict its mapped pool; nothing for a setting unset or agreeing with the
 # map. One jq over the workspace's files, whatever its number of profiles: the
 # profiles as a launch reads them (workspace.local.yaml merged), the review
-# block from workspace.yaml alone, as ws_review reads it.
+# block from workspace.yaml alone, as ws_review reads it. A profiles: that is
+# not a map gives no profile lines (profile_names failed on it) and still the
+# review's.
 _gateway_pools_contradictions() { # <workspace> <wsdir> <mapped pool>
   local wj rj
   wj="$(_ws_effective_json "$2")" && rj="$(_yaml_json "$2/workspace.yaml")" || return 0
@@ -1642,7 +1644,7 @@ _gateway_pools_contradictions() { # <workspace> <wsdir> <mapped pool>
     def val($o; $k): ((try ($o[$k]) catch null) // "") | tostring;
     def line($tail; $what; $v): select($v != "" and $v != $m)
       | "workspace.\($w).\($tail)\tworkspace.\($w).\($tail): \($w)\u0027s agents bill pool \($m) (gateway.workspace_pools); \($what) \($v)";
-    ('"$_WS_PROFILES"' | to_entries[] | .key as $p | .value as $o
+    (try ('"$_WS_PROFILES"' | to_entries[]) catch empty | .key as $p | .value as $o
        | ("pool", "overflow") as $k | line("profiles.\($p).\($k)"; "profile \($p) names \($k)"; val($o; $k))),
     (("pool", "overflow") as $k | line("review.\($k)"; "review names \($k)"; val($r[0].review; $k)))' "$wj"
 }
