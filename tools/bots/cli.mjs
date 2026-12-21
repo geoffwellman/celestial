@@ -18,11 +18,12 @@ import { tick } from './tick.mjs';
 import { emit, since } from './events.mjs';
 import { live } from './live.mjs';
 import { declaration, publish } from './declaration.mjs';
+import { botsDir, stateDir } from './dirs.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = join(here, '..', '..', 'templates', 'bots');
-const STATE = process.env.CEL_BOTS_STATE_DIR || join(process.env.XDG_STATE_HOME || join(process.env.HOME || '', '.local/state'), 'cel', 'bots');
-const BOTS = process.env.CEL_BOTS_DIR || join(process.env.XDG_DATA_HOME || join(process.env.HOME || '', '.local/share'), 'cel', 'bots');
+const STATE = stateDir();
+const BOTS = botsDir();
 
 const load = (file) => {
   try { return { bot: JSON.parse(execFileSync('yq', ['-c', '.', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) }; }
@@ -153,7 +154,7 @@ if (verb === 'validate') {
   const rows = check(yamls(verb === 'templates' ? TEMPLATES : BOTS));
   const usable = (r) => r.bot && typeof r.bot === 'object' && typeof r.bot.id === 'string';
   const how = (b) => (b.run ? (b.run.mode === 'scheduled' ? `cron ${b.run.cron}` : b.run.mode === 'heartbeat' ? `every ${b.run.every_minutes} min` : `on ${Array.isArray(b.run.on) ? b.run.on.join(', ') : '?'}`) : '?');
-  if (json) say(JSON.stringify(rows.map((r) => (!usable(r) ? { file: r.file, id: null, valid: false } : { file: r.file, id: r.bot.id, enabled: r.bot.enabled === true, scope: r.bot.scope, run: r.bot.run, may: r.bot.may, cap: r.bot.cap, valid: !r.bad.length }))));
+  if (json) say(JSON.stringify(rows.map((r) => (!usable(r) ? { file: r.file, id: null, valid: false } : { file: r.file, id: r.bot.id, about: r.bot.about ?? null, enabled: r.bot.enabled === true, scope: r.bot.scope, run: r.bot.run, may: r.bot.may, outside: r.bot.outside ?? [], cap: r.bot.cap, valid: !r.bad.length }))));
   else for (const r of rows) say(!usable(r) ? `${basename(r.file).padEnd(18)} (invalid: cel bot validate ${r.file})` : `${r.bot.id.padEnd(18)} ${(r.bot.enabled === true ? 'on' : 'off').padEnd(4)} ${r.bot.scope ? r.bot.scope.kind : '?'}  ${how(r.bot)}  may ${r.bot.may}${r.bad.length ? '  (invalid: cel bot validate)' : ''}`);
 } else if (['enable', 'disable', 'run', 'add', 'tick', 'event', 'guard'].includes(verb)) {
   await owned(verb).catch(e => fail(e.message));

@@ -3,11 +3,13 @@ import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useMemo, useState } from "react"
 import { PageHelp } from "../pageHelp"
 import { GO_KEYS } from "../shortcuts"
+import { Bots } from "./Bots"
 import { chooseScheme, readScheme, type Scheme } from "../scheme"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 import {
   ALL,
   APPEARANCE,
+  BOTS,
   MODELS,
   SHARED,
   SHORTCUTS,
@@ -412,6 +414,7 @@ export function Settings({ ws }: { ws: string }) {
   } else if (page === SHORTCUTS) body = <Shortcuts />
   else if (page === APPEARANCE) body = <Appearance />
   else if (page === SHARED) body = <Shared ws={ws} />
+  else if (page === BOTS) body = <Bots ws={ws} />
   else if (page === ALL) body = <AllSettings feed={feed} rows={search ? hits : all} query={search} go={(id) => go(id)} />
   else if (page === UNUSED) body = <Unused feed={feed} />
   else if (page === SKILLS) {

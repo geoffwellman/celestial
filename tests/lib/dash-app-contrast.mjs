@@ -136,6 +136,8 @@ const VIEWS = [
     open: `(() => { const i = document.querySelector('.st-field input.st-input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '4500'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`,
     opened: `document.querySelector('.st-savebar')` },
   { view: 'settings-all', path: '/settings?page=All%20settings', ready: `document.querySelector('table[aria-label="All settings"] tbody tr')` },
+  { view: 'bots', path: '/settings?page=Bots', width: 1512, height: 900, ready: `document.querySelector('table[aria-label="Bots"] tbody tr')` },
+  { view: 'bots-detail', path: '/settings?page=Bots&bot=housekeeper', width: 1512, height: 900, ready: `document.querySelector('section[aria-label="housekeeper: recent runs and reports"] table[aria-label="housekeeper runs"] tbody tr')` },
   { view: 'skills-open', path: '/skills', ready: `document.querySelector('.sk-list .sk-open')`,
     open: allThenOpen("row().click()"), opened: `document.querySelector('[aria-label="SKILL.md text"]')` },
   skillsOpen(1365, 768),

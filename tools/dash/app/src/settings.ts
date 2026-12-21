@@ -82,6 +82,7 @@ export const SKILLS = "Skills"
 export const APPEARANCE = "Appearance"
 export const MODELS = "Models & roles"
 export const SHARED = "Shared agents"
+export const BOTS = "Bots"
 
 export function treeOf(feed: SettingsFeed | null): Group[] {
   const places = feed?.workspaces ?? []
@@ -89,7 +90,7 @@ export function treeOf(feed: SettingsFeed | null): Group[] {
   return [
     { name: "You", pages: [{ id: SHORTCUTS, label: "Shortcuts" }, { id: APPEARANCE, label: "Appearance" }] },
     { name: "Accounts & spend", pages: [{ id: "Accounts & pools", label: "Accounts & pools" }, { id: "Budgets & caps", label: "Budgets & caps" }] },
-    { name: "Agents & models", pages: [{ id: MODELS, label: "Models & roles" }, { id: SKILLS, label: "Skills" }, { id: SHARED, label: "Shared agents" }] },
+    { name: "Agents & models", pages: [{ id: MODELS, label: "Models & roles" }, { id: SKILLS, label: "Skills" }, { id: SHARED, label: "Shared agents" }, { id: BOTS, label: "Bots" }] },
     { name: "Workspaces", pages: places.map((w) => ({ id: `workspace:${w.name}`, label: w.name })) },
     {
       name: "Products",
