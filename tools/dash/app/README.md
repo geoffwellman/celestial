@@ -3,8 +3,8 @@
 The factory screens of `cel dash`, in React on UI SDK (`@ui-sdk/core` and
 `@ui-sdk/react`, both pinned to `0.1.0-beta.24`). `tools/dash/server.mjs`
 serves the build in `dist/` at `/` and at each screen's path (`/pipelines`, `/accounts`,
-`/runs`, `/inbox` (the Inbox was `/decisions`, which still opens it, with its query), `/backlog`, `/risk`). `/classic` redirects to `/` with its query.
-Each screen reads one feed in `tools/dash/v2.mjs`: the home
+`/runs`, `/inbox` (the Inbox was `/decisions`, which still opens it, with its query), `/backlog`, `/risk`); the classic page stays at `/classic` for one
+release. Each screen reads one feed in `tools/dash/v2.mjs`: the home
 `/api/v2/home` (Home itself draws only cards with something in them, from that feed and
 the Decisions, Runs, Accounts, shell and since feeds), Decisions `/api/v2/decisions` (every open record of `cel decide
 list --json`, routine notices included for the screen to keep apart, and owner
@@ -31,7 +31,7 @@ Runs `/api/v2/runs` (each workspace's `cel pipeline run list
 and the latest finished ones), one run `/api/v2/run` (`cel pipeline run show
 --json`), and a step's agent terminal `/api/v2/run-pane`. Nothing reads a
 run's folder: the record is the CLI's to read ([pipelines.md](../../../docs/pipelines.md#seeing-a-run-on-the-dashboard)).
-Inbox sends answers to `POST /api/decide`, with
+Decisions answers through the classic panel's route, `POST /api/decide`, with
 the page's control token.
 
 ## The build is committed

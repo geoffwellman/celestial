@@ -138,11 +138,12 @@ const main = async () => {
     out.paletteCleared = await ev(`document.querySelector('.palette input')?.value`);
     await key('Escape');
     out.paletteClosed = await until(`!document.querySelector('.palette input')`);
-    // Enter toggles settings without moving focus.
+    // the rail's Settings line is closed until it is opened: Enter opens the colour scheme, Classic and the build under it, Enter again shuts it, and focus stays on the line
     out.settingsClosed = await ev(`document.querySelector('#rail-settings-panel').hidden === true`);
     await ev(`document.querySelector('.rail-settings-line').focus()`);
     await key('Enter');
     out.settingsOpen = await ev(`document.querySelector('#rail-settings-panel').hidden === false && document.querySelector('.rail-settings-line').getAttribute('aria-expanded') === 'true'`);
+    out.settingsHasClassic = await ev(`[...document.querySelectorAll('#rail-settings-panel a')].some((a) => a.textContent.trim() === 'Classic dashboard')`);
     out.settingsFocusKept = await ev(`document.activeElement === document.querySelector('.rail-settings-line')`);
     await key('Enter');
     out.settingsShut = await ev(`document.querySelector('#rail-settings-panel').hidden === true`);
@@ -355,10 +356,19 @@ const main = async () => {
     await shot('app-home-360.png');
     await send('Emulation.clearDeviceMetricsOverride');
     out.homePhone = phone;
-    // Browsers carry the fragment across a redirect. Even an old room link
-    // must mount Home rather than sending the browser back to /classic.
-    await send('Page.navigate', { url: base + '/classic?ws=alpha#room=alpha-orch' });
-    out.bookmark = await until(`location.pathname === '/' && location.search === '?ws=alpha' && document.querySelector('aside.rail a[aria-current="page"]')?.textContent.trim() === 'Home'`);
+    // an old room bookmark on / opens that room on the classic page
+    const appErrors = [...out.errors];
+    // typed over the open app (a hash change, no reload)
+    await send('Page.navigate', { url: base + '/?ws=alpha#room=alpha-orch' });
+    await until(`location.pathname === '/classic'`);
+    out.room = await ev('location.pathname + location.search + location.hash');
+    // and loaded fresh, as a bookmark is
+    await send('Page.navigate', { url: 'about:blank' });
+    await until(`location.href === 'about:blank'`);
+    await send('Page.navigate', { url: base + '/#room=bundle-orch' });
+    await until(`location.pathname === '/classic'`);
+    out.roomFresh = await ev('location.pathname + location.search + location.hash');
+    out.errors = appErrors;
   } finally { chrome.kill('SIGKILL'); }
   console.log(JSON.stringify(out));
 };

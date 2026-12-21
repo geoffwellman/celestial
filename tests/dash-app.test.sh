@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # The dashboard app (tools/dash/app): the factory screens on UI SDK, served by
-# the real dash server from its committed build at / and each screen's path.
-# The browser test answers every /api/ call
+# the real dash server from its committed build at /, each screen's path and
+# the classic page at /classic. The browser test answers every /api/ call
 # from tests/fixtures/dash-v2 (tests/lib/dash-app-browser.mjs), so nothing
 # here reads a real inbox, decision or agent.
 source "$CEL_ROOT/lib/common.sh"
@@ -35,7 +35,7 @@ _da_down() {
 }
 _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://127.0.0.1:$DASH_PORT$1"; }
 
-test_dash_app_is_the_front_door_and_old_bookmarks_redirect() {
+test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_boot
   local p asset
   for p in / '/?ws=alpha' /pipelines /runs /inbox '/inbox?ws=alpha' /decisions '/decisions?ws=alpha' /backlog /pulls '/pulls?ws=alpha' '/pr?pr=alpha%2Fwidget%238' /risk /accounts /skills /settings /agents /talk '/product?product=alpha%2Fwidget' /product/alpha/widget /product/widget; do
@@ -47,7 +47,7 @@ test_dash_app_is_the_front_door_and_old_bookmarks_redirect() {
   assert_contains "$(cat "$T/body")" 'content="v9.9.9 abc1234"'
   assert_contains "$(cat "$T/body")" 'content="main +3: run cel update"'
   if grep -q '__CEL_' "$T/body"; then echo "placeholder left in the app index"; _da_down; return 1; fi
-  # the browser's control token
+  # the browser's control token, the same one the classic page carries
   assert_contains "$(cat "$T/body")" "<meta name=\"cel-csrf-token\" content=\"$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)\">"
   # its hashed assets are served for good; nothing else under /assets is
   asset="$(grep -o '/assets/index-[A-Za-z0-9_-]*\.js' "$T/body" | head -1)"
@@ -63,13 +63,15 @@ test_dash_app_is_the_front_door_and_old_bookmarks_redirect() {
   assert_eq "$(_da_get '/api/v2/pulls?ws=alpha')" "200"
   assert_contains "$(cat "$T/body")" '"prs"'
   assert_eq "$(_da_get '/api/v2/pr-media?src=bogus')" "400"
-  assert_eq "$(_da_get /classic)" "308"
-  assert_contains "$(tr -d '\r' < "$T/head")" 'location: /'
-  assert_eq "$(_da_get '/classic?ws=alpha')" "308"
-  assert_contains "$(tr -d '\r' < "$T/head")" 'location: /?ws=alpha'
-  for p in /v2.js /v2.css /decisions.js /decisions.css /v2.html; do
-    assert_eq "$(_da_get "$p")" "404" || return 1
-  done
+  # the classic page, kept for one release, with its token and its scripts
+  assert_eq "$(_da_get /classic)" "200"
+  assert_contains "$(cat "$T/body")" 'src="/v2.js"'
+  assert_contains "$(cat "$T/body")" 'main +3'
+  if grep -q '__CEL_CSRF__' "$T/body"; then echo "csrf placeholder left in the classic page"; _da_down; return 1; fi
+  assert_eq "$(_da_get '/classic?ws=alpha')" "200"
+  # and the script it loads is served, so the page works, not just its shell
+  assert_eq "$(_da_get /v2.js)" "200"
+  assert_contains "$(tr -d '\r' < "$T/head")" "content-type: text/javascript"
   _da_down
 }
 
@@ -307,8 +309,8 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .listbox)" '["All workspaces","alpha","bundle"]'
   # the search finds an action by its word; Escape clears the search, a second closes it
   assert_eq "$(j -c '[.paletteOpen, .paletteStart, .paletteCleared, .paletteClosed]')" '[true,["Give work"],"",true]'
-  # Enter toggles the settings panel without moving focus.
-  assert_eq "$(j -c '[.settingsClosed, .settingsOpen, .settingsFocusKept, .settingsShut]')" "[true,true,true,true]"
+  # the rail's Settings line: closed by default; Enter opens the colour scheme, Classic and the build, Enter shuts them, focus stays on the line
+  assert_eq "$(j -c '[.settingsClosed, .settingsOpen, .settingsHasClassic, .settingsFocusKept, .settingsShut]')" "[true,true,true,true,true]"
   assert_eq "$(j -c '.walk[0:12]')" "$(jq -nc '[
     "Tab -> a Skip to content @ /",
     "Tab -> button Search or do… @ /",
@@ -395,7 +397,6 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .pipelines.loaded)" "true"
   assert_eq "$(j .pipelines.at)" "/product?product=alpha%2Fwidget&tab=pipeline"
   assert_eq "$(j .pipelines.tab)" "Pipeline"
-  assert_eq "$(j .bookmark)" "true"
   # the Agents screen: every agent on the box is a row (the workspaces' and the box's core), the first one's detail beside it
   # with its facts, J moves to the next row's detail, a product chip narrows the list, and the rows draw within the
   # one-second budget of the page's request
@@ -412,6 +413,8 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .agents.narrowed)" '["widget-orch","widget-lead","widget-docs","widget-pr-8-review"]'
   assert_eq "$(j '.agents.opensMs < 1000')" "true"
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
+  assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
+  assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
   _da_down
 }
 
@@ -1618,7 +1621,9 @@ test_dash_app_pipeline_canvas_draws_the_example_and_cel_checks_an_edit() {
 # restart holds the old one, and its actions were refused ("invalid CSRF token")
 # until someone reloaded it. Here the page is opened on the real server, the
 # server is restarted on the same port (the page's origin), and the page acts
-# through Validate on the Pipelines screen, with no reload.
+# through its own code: the app's Validate on the Pipelines screen, and the
+# classic page's own post(). Both must go through, with no reload.
+# _dtr_case <app|classic>: its report is the last line of $T/out.<mode>.
 # Returns 3 when no headless Chrome is on the box.
 _dtr_case() {
   local mode="$1" go="$T/go.$1" before after i bp
@@ -1667,6 +1672,8 @@ test_dash_app_a_page_open_across_a_restart_still_acts() {
   shown="$(tail -n 1 "$T/out.app" | jq -r .shown)"
   echo "app: $shown" >&2
   assert_contains "$shown" "Valid: " || { _da_down; return 1; }
+  _dtr_case classic || { _da_down; return 1; }
+  assert_eq "$(tail -n 1 "$T/out.classic" | jq -c '[.ok, .shown]')" '[false,"unknown action"]' || { _da_down; return 1; }
   _da_down
 }
 

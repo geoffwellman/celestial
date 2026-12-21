@@ -1,6 +1,6 @@
 // A dashboard page opened before the dashboard restarted, driven after it.
 //
-//   node dash-token-browser.mjs app <base-url> <go-file>
+//   node dash-token-browser.mjs <app|classic> <base-url> <go-file>
 //
 // The page is served by the real dash server with its control token baked in.
 // The driver prints OPENED, then waits until <go-file> exists: the test restarts
@@ -8,6 +8,8 @@
 // restarted server no longer knows. Then it acts through the page's own code
 // and prints one JSON object with what the owner was shown:
 //   app      the Pipelines screen's Validate button (the app's sendDraft)
+//   classic  the classic page's own post() to /api/v2/act, an unknown action
+//            the server answers 400 once the token has been accepted
 import { existsSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { findChrome, launchChrome } from './dash-browser.mjs';
@@ -45,18 +47,26 @@ const run = async () => {
       return false;
     };
 
-    await send('Page.navigate', { url: base + '/pipelines?ws=sample' });
-    const ready = await until(`[...document.querySelectorAll('button')].some((b) => b.textContent === 'Validate')`);
+    const entry = mode === 'classic' ? '/classic' : '/pipelines?ws=sample';
+    await send('Page.navigate', { url: base + entry });
+    const ready = mode === 'classic'
+      ? await until(`typeof post === 'function' && document.readyState === 'complete'`)
+      : await until(`[...document.querySelectorAll('button')].some((b) => b.textContent === 'Validate')`);
     if (!ready) { console.log(JSON.stringify({ error: 'the page never showed its controls' })); return; }
     console.log('OPENED');
 
     const t0 = Date.now();
     while (!existsSync(go) && Date.now() - t0 < 120000) await sleep(100);
 
-    await ev(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Validate').click()`);
-    await until(`[...document.querySelectorAll('p')].some((p) => /^(Valid: |Not checked: )/.test(p.textContent))`);
-    const shown = await ev(`[...document.querySelectorAll('p')].map((p) => p.textContent).find((t) => /^(Valid: |Not checked: )/.test(t)) || ''`);
-    console.log(JSON.stringify({ mode, shown }));
+    if (mode === 'classic') {
+      const r = await ev(`post('/api/v2/act', { action: 'no-such-action', target: '', args: {} })`);
+      console.log(JSON.stringify({ mode, ok: r.ok, shown: r.text }));
+    } else {
+      await ev(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Validate').click()`);
+      await until(`[...document.querySelectorAll('p')].some((p) => /^(Valid: |Not checked: )/.test(p.textContent))`);
+      const shown = await ev(`[...document.querySelectorAll('p')].map((p) => p.textContent).find((t) => /^(Valid: |Not checked: )/.test(t)) || ''`);
+      console.log(JSON.stringify({ mode, shown }));
+    }
     ws.close();
   } finally {
     chrome.kill('SIGKILL');

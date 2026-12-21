@@ -67,10 +67,11 @@ test_dash_one_old_ports_are_closed() {
   _do_down
 }
 
-test_dash_one_old_bookmark_opens_the_app() {
+# /classic serves the classic page for one release beside the app at /.
+test_dash_one_classic_is_served_beside_the_app() {
   _do_setup
   "$CEL_ROOT/bin/cel" dash --ensure >/dev/null 2>&1
-  assert_contains "$(curl -fsSL -m 3 "http://127.0.0.1:$PA/classic?ws=beta")" 'id="root"'
+  assert_contains "$(curl -s -m 3 "http://127.0.0.1:$PA/classic?ws=beta")" 'src="/v2.js"'
   assert_contains "$(curl -s -m 3 "http://127.0.0.1:$PA/")" 'id="root"'
   assert_eq "$(curl -sf "http://127.0.0.1:$PA/api/state?ws=beta" | jq -r .workspace)" "beta"
   _do_down

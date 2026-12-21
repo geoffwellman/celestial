@@ -77,7 +77,7 @@ stays, with one line saying what happened, until you press **Dismiss** or
 open the Talk screen, which shows the same line.
 
 Three things still end a talk: closing the tab, reloading the page, and
-following a link out of the app in the same tab.
+following a link out of the app (the header's **Classic dashboard** is one).
 The talk is handed over as the page goes (see [The handoff](#the-handoff)).
 
 ### The microphone

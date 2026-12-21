@@ -190,7 +190,7 @@ export const choiceOf = (d: Decision) => d.choice || d.title
 export const effectOf = (o: DecisionOption) => o.effect || o.tradeoff || ""
 
 const DAY = 86400
-// The board's groupings:
+// The board's groupings, as the owner approved them for the classic board:
 // urgency by default. A fixed grouping keeps its empty columns.
 export const GROUPINGS: Record<string, { label: string; cols?: [string, string][]; of: (d: Decision) => string }> = {
   urgency: {
@@ -316,7 +316,7 @@ export type Answer =
   | { id: string; action: "defer"; value: string }
   | { id: string; action: "todo"; outcome: TodoOutcome; value?: string }
 
-// The guarded route: POST /api/decide with the page's
+// The classic panel's one guarded route: POST /api/decide with the page's
 // control token, as cel decide answer|drop.
 export async function send(body: Answer): Promise<{ ok: boolean; text: string }> {
   try {
