@@ -105,6 +105,11 @@ pub struct Report {
     /// provider (`changed_after`): not judged this pass; the next one judges them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub listing_stale: Vec<String>,
+    /// Receipts whose last state change is stamped later than this host's clock
+    /// (`clock_ahead`): the clock stepped back after the write. They are judged
+    /// all the same; the pass names each once here, so the step back is visible.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clock_ahead: Vec<String>,
     /// Workspaces whose daily line went to root this pass (daily.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub daily: Vec<String>,
@@ -291,8 +296,19 @@ pub async fn pass(opts: &Opts) -> Report {
 /// listing, which may show the sandbox as it was before the change: no pass acts
 /// on the listing for it, and the next pass judges the receipt on a listing of its
 /// own. A write that changes none of those, a heartbeat or a note, is no change.
+/// A `state_at` later than this host's clock is not such a change: the clock
+/// stepped back after the write, so the receipt is judged all the same
+/// ([`clock_ahead`]).
 fn changed_after(x: &Receipt, listed_at: u64) -> bool {
-    x.life.state_at > listed_at
+    let at = x.life.state_at;
+    listed_at < at && at <= util::wall_ms()
+}
+
+/// Is receipt `x`'s last state change stamped later than this host's clock now?
+/// That is a clock that stepped back after the write (an NTP step). The receipt
+/// is still judged; the pass names it once in `Report.clock_ahead`.
+fn clock_ahead(x: &Receipt) -> bool {
+    x.life.state_at > util::wall_ms()
 }
 
 /// A sandbox still at the provider after its receipt said it is gone, which
@@ -336,9 +352,15 @@ async fn judge(
     now: u64,
     rep: &mut Report,
 ) -> Result<()> {
+    let fresh = receipt::load(&r.id)?;
+    // A change stamped later than this host's clock (the clock stepped back after
+    // it was written) is judged all the same; the pass says so once.
+    if clock_ahead(&fresh) && !rep.clock_ahead.contains(&r.id) {
+        rep.clock_ahead.push(r.id.clone());
+    }
     // A change recorded after this pass listed the provider: the listing may show
     // the sandbox as it was before it, so nothing is judged on that listing here.
-    if changed_after(&receipt::load(&r.id)?, listed_at) {
+    if changed_after(&fresh, listed_at) {
         rep.listing_stale.push(r.id.clone());
         return Ok(());
     }
@@ -1888,6 +1910,36 @@ pub(crate) mod tests {
             assert!(!agentlife::owner_stopped(&x), "{x:?}");
             assert!(rep.provider_stopped.is_empty(), "{rep:?}");
             assert_eq!(rep.listing_stale, vec![r.id.clone()], "{rep:?}");
+        });
+    }
+
+    /// A change stamped later than this host's clock (the clock stepped back after
+    /// the write) is no reason to skip the receipt: a cap stop still applies to it,
+    /// and the pass names it in `clock_ahead`.
+    #[test]
+    fn a_change_stamped_ahead_of_the_clock_is_still_judged_and_a_cap_stop_applies() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-f1", false);
+            receipt::update(&r.id, |x| {
+                x.caps.max_usd = 2.0;
+                x.life.state_at = util::wall_ms() + 3_600_000;
+                Ok(())
+            })
+            .unwrap();
+            crate::ledger::append(&crate::ledger::Entry::new(
+                &r.id, "alice", "fake", "compute", 2.0,
+            ))
+            .unwrap();
+            let rep = rt.block_on(pass(&Opts {
+                owner: None,
+                only: None,
+            }));
+            let x = receipt::load(&r.id).unwrap();
+            assert_eq!(x.state, State::Stopped, "{x:?}");
+            assert_eq!(rep.stopped, vec![r.id.clone()], "{rep:?}");
+            assert_eq!(rep.clock_ahead, vec![r.id.clone()], "{rep:?}");
+            assert!(rep.listing_stale.is_empty(), "{rep:?}");
+            assert_eq!(rt.block_on(p.status(&pid)).unwrap().state, "stopped");
         });
     }
 
