@@ -54,3 +54,11 @@ export function resetAt(at: string | null | undefined, now = Date.now()) {
     ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
     : { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
 }
+// The one form a date and time take where a page says when a thing happened: the day, the short month and the 24-hour clock,
+// `21 Dec 20:00`, in this box's zone (the zone `resetAt` reads). Nothing when there is no time.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+export function dayTime(at: string | null | undefined) {
+  if (!at) return ""
+  const t = new Date(at)
+  return `${t.getDate()} ${MONTHS[t.getMonth()]} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`
+}

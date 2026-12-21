@@ -2,6 +2,7 @@ import { Button } from "@ui-sdk/react/button"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useState } from "react"
 import { botAction, runWords, useBotDetail, useBots, type Bot, type BotDetail, type BotRunSpec, type BotSaid, type BotScope, type BotState, type BotTemplate } from "../bots"
+import { dayTime } from "../format"
 import { hrefFor, Link, useLocation } from "../router"
 import { BOTS } from "../settings"
 
@@ -22,8 +23,6 @@ const MAY_NOTE = {
 
 const usd = (n: number) => `$${n.toFixed(2)}`
 
-const timeOf = (iso: string) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
-
 const scopeWord = (scope: BotScope) => {
   if (scope.kind === "box") return `box · ${scope.workspace}`
   if (scope.kind === "workspace") return `workspace · ${scope.workspace}`
@@ -40,15 +39,15 @@ interface LineProps {
   onAct: (verb: Verb, id: string) => Promise<void>
 }
 
+// A bot's facts across one row, its switch, Run now and Details in the last column; its latest report on the line under it.
 function BotLine({ bot, ws, busy, focus, onAct }: LineProps) {
   if (!bot.valid || bot.id === null || bot.scope === null || bot.run === null || bot.cap === null || bot.may === null) {
     return (
       <tr>
         <th scope="row">{bot.file ?? "A bot file"}</th>
-        <td colSpan={6}>
+        <td colSpan={5}>
           <span className="bots-state">Not valid</span> <span className="bots-note">{bot.error}</span>
         </td>
-        <td />
       </tr>
     )
   }
@@ -56,62 +55,67 @@ function BotLine({ bot, ws, busy, focus, onAct }: LineProps) {
   const spent = bot.spent_today ?? 0
   const lastRun = bot.last_run
   return (
-    <tr>
-      <th scope="row">
-        <span className="bots-name">{id}</span>
-        {bot.about && <span className="bots-note">{bot.about}</span>}
-        <span className="bots-note">{scopeWord(bot.scope)}</span>
-      </th>
-      <td>
-        <span>{runWords(bot.run)}</span>
-        {bot.next.at && <span className="bots-note">next {timeOf(bot.next.at)}</span>}
-        {bot.next.waits_for && <span className="bots-note">waits for {bot.next.waits_for.join(", ")}</span>}
-      </td>
-      <td>
-        <span>{bot.may}</span>
-        <span className="bots-note">{MAY_NOTE[bot.may]}</span>
-        {bot.outside.map((o) => (
-          <code key={o}>{o}</code>
-        ))}
-      </td>
-      <td>
-        <span className="bots-state">{STATE_WORD[bot.state]}</span>
-        {lastRun ? (
-          <span className="bots-note">
-            last run {lastRun.outcome} {lastRun.at ? timeOf(lastRun.at) : ""}
-          </span>
-        ) : (
-          <span className="bots-note">no run yet</span>
-        )}
-      </td>
-      <td>
-        <span className="bots-cap">{`${usd(spent)} of ${usd(bot.cap.per_day_usd)} today`}</span>
-        <span className="bots-note">per run {usd(bot.cap.per_run_usd)}</span>
-      </td>
-      <td>
-        {bot.latest_report ? (
-          <>
-            <span>{bot.latest_report.head}</span>
-            {bot.latest_report.at && <span className="bots-note">{timeOf(bot.latest_report.at)}</span>}
-          </>
-        ) : (
-          <span className="bots-note">no report yet</span>
-        )}
-      </td>
-      <td>
-        <Switch checked={bot.enabled} disabled={busy} autoFocus={focus} aria-label={`Enable ${id}`} onCheckedChange={(on) => onAct(on ? "enable" : "disable", id)}>
-          <SwitchThumb />
-        </Switch>
-      </td>
-      <td>
-        <Button aria-label={`Run now ${id}`} disabled={busy} onClick={() => onAct("run", id)}>
-          Run now
-        </Button>{" "}
-        <Link href={hrefFor("/settings", ws, { page: BOTS, bot: id })} aria-label={`Details for ${id}`}>
-          Details
-        </Link>
-      </td>
-    </tr>
+    <>
+      <tr className="bots-main">
+        <th scope="row">
+          <span className="bots-name">{id}</span>
+          {bot.about && <span className="bots-note">{bot.about}</span>}
+          <span className="bots-note">{scopeWord(bot.scope)}</span>
+        </th>
+        <td data-label="Runs">
+          <span>{runWords(bot.run)}</span>
+          {bot.next.at && <span className="bots-note">next {dayTime(bot.next.at)}</span>}
+          {bot.next.waits_for && <span className="bots-note">waits for {bot.next.waits_for.join(", ")}</span>}
+        </td>
+        <td data-label="May">
+          <span>{bot.may}</span>
+          <span className="bots-note">{MAY_NOTE[bot.may]}</span>
+          {bot.outside.map((o) => (
+            <code key={o}>{o}</code>
+          ))}
+        </td>
+        <td data-label="State">
+          <span className="bots-state">{STATE_WORD[bot.state]}</span>
+          {lastRun ? (
+            <span className="bots-note">
+              last run {lastRun.outcome} {lastRun.at ? dayTime(lastRun.at) : ""}
+            </span>
+          ) : (
+            <span className="bots-note">no run yet</span>
+          )}
+        </td>
+        <td data-label="Cap">
+          <span className="bots-cap">{`${usd(spent)} of ${usd(bot.cap.per_day_usd)} today`}</span>
+          <span className="bots-note">per run {usd(bot.cap.per_run_usd)}</span>
+        </td>
+        <td data-label="On, run, details or add">
+          <div className="bots-act">
+            <Switch checked={bot.enabled} disabled={busy} autoFocus={focus} aria-label={`Enable ${id}`} onCheckedChange={(on) => onAct(on ? "enable" : "disable", id)}>
+              <SwitchThumb />
+            </Switch>
+            <Button aria-label={`Run now ${id}`} disabled={busy} onClick={() => onAct("run", id)}>
+              Run now
+            </Button>
+            <Link href={hrefFor("/settings", ws, { page: BOTS, bot: id })} aria-label={`Details for ${id}`}>
+              Details
+            </Link>
+          </div>
+        </td>
+      </tr>
+      <tr className="bots-report-row">
+        <td colSpan={6}>
+          <span className="bots-note">Latest report</span>{" "}
+          {bot.latest_report ? (
+            <>
+              <span>{bot.latest_report.head}</span>
+              {bot.latest_report.at && <span className="bots-note">{dayTime(bot.latest_report.at)}</span>}
+            </>
+          ) : (
+            <span className="bots-note">no report yet</span>
+          )}
+        </td>
+      </tr>
+    </>
   )
 }
 
@@ -122,10 +126,9 @@ function TemplateLine({ tpl, busy, onAdd }: { tpl: BotTemplate; busy: boolean; o
     return (
       <tr>
         <th scope="row">{tpl.file ?? "A template file"}</th>
-        <td colSpan={6}>
+        <td colSpan={5}>
           <span className="bots-state">Not valid</span> <span className="bots-note">{tpl.error}</span>
         </td>
-        <td />
       </tr>
     )
   }
@@ -137,36 +140,33 @@ function TemplateLine({ tpl, busy, onAdd }: { tpl: BotTemplate; busy: boolean; o
         {tpl.about && <span className="bots-note">{tpl.about}</span>}
         <span className="bots-note">{scopeWord(tpl.scope)}</span>
       </th>
-      <td>
+      <td data-label="Runs">
         <span>{runWords(tpl.run)}</span>
       </td>
-      <td>
+      <td data-label="May">
         <span>{tpl.may}</span>
         <span className="bots-note">{MAY_NOTE[tpl.may]}</span>
         {tpl.outside.map((o) => (
           <code key={o}>{o}</code>
         ))}
       </td>
-      <td>
+      <td data-label="State">
         <span className="bots-state">Template - not added</span>
         <span className="bots-note">not added, so it does not run</span>
       </td>
-      <td>
+      <td data-label="Cap">
         <span className="bots-cap">{`up to ${usd(tpl.cap.per_day_usd)} a day`}</span>
         <span className="bots-note">{`per run ${usd(tpl.cap.per_run_usd)}`}</span>
       </td>
-      <td>
-        <span className="bots-note">—</span>
-      </td>
-      <td>
-        <Switch checked={false} disabled aria-label={`Enable ${id}`}>
-          <SwitchThumb />
-        </Switch>
-      </td>
-      <td>
-        <Button aria-label={`Add from template ${id}`} disabled={busy} onClick={() => onAdd(id)}>
-          Add from template
-        </Button>
+      <td data-label="On, run, details or add">
+        <div className="bots-act">
+          <Switch checked={false} disabled aria-label={`Enable ${id}`}>
+            <SwitchThumb />
+          </Switch>
+          <Button aria-label={`Add from template ${id}`} disabled={busy} onClick={() => onAdd(id)}>
+            Add from template
+          </Button>
+        </div>
       </td>
     </tr>
   )
@@ -229,7 +229,7 @@ function BotDetailView({ id, run, detail }: { id: string; run: BotRunSpec | null
               <tbody>
                 {detail.runs.map((r) => (
                   <tr key={r.at ?? r.ended ?? ""}>
-                    <td>{r.at ? timeOf(r.at) : "—"}</td>
+                    <td>{r.at ? dayTime(r.at) : "—"}</td>
                     <td>{r.trigger ?? "—"}</td>
                     <td>{r.outcome ?? "—"}</td>
                     <td>{usd(r.spent)}</td>
@@ -260,9 +260,9 @@ function BotDetailView({ id, run, detail }: { id: string; run: BotRunSpec | null
   )
 }
 
-// The Bots page under Settings > Agents & models: every declared bot, what it is and how it runs, what it may do, its
-// state, its last run, today's spend against its cap and its latest report; a bot's own recent runs and reports open
-// beneath the table (`?bot=<id>`). Enable, disable and Run now are cel's verbs, the owner's, through the dashboard's control.
+// The Bots page under Settings > Agents & models: every declared bot, what it is and how it runs, what it may do, its state, its
+// last run, today's spend against its cap and its latest report; a bot's own recent runs and reports open beneath the table
+// (`?bot=<id>`). Enable, disable and Run now are cel's verbs, the owner's, through the dashboard's control.
 export function Bots({ ws }: { ws: string }) {
   const { feed, error, refresh } = useBots()
   const { query } = useLocation()
@@ -320,9 +320,7 @@ export function Bots({ ws }: { ws: string }) {
                 <th scope="col">May</th>
                 <th scope="col">State</th>
                 <th scope="col">Cap</th>
-                <th scope="col">Latest report</th>
-                <th scope="col">On</th>
-                <th scope="col">Run, details or add</th>
+                <th scope="col">On, run, details or add</th>
               </tr>
             </thead>
             <tbody>

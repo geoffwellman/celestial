@@ -140,7 +140,10 @@ const VIEWS = [
     open: `(() => { const i = document.querySelector('.st-field input.st-input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '4500'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`,
     opened: `document.querySelector('.st-savebar')` },
   { view: 'settings-all', path: '/settings?page=All%20settings', ready: `document.querySelector('table[aria-label="All settings"] tbody tr')` },
-  { view: 'bots', path: '/settings?page=Bots', width: 1512, height: 900, ready: `document.querySelector('table[aria-label="Bots"] tbody tr')` },
+  { view: 'bots', path: '/settings?page=Bots', width: 1512, height: 900, ready: `document.querySelector('table[aria-label="Bots"] tbody tr')`, botsFit: true },
+  { view: 'bots-1280', path: '/settings?page=Bots', width: 1280, height: 900, ready: `document.querySelector('table[aria-label="Bots"] tbody tr')`, botsFit: true },
+  { view: 'bots-1920', path: '/settings?page=Bots', width: 1920, height: 1000, ready: `document.querySelector('table[aria-label="Bots"] tbody tr')`, botsFit: true },
+  { view: 'bots-360', path: '/settings?page=Bots', width: 360, height: 780, ready: `document.querySelector('table[aria-label="Bots"] tbody tr')`, botsFit: true },
   { view: 'bots-detail', path: '/settings?page=Bots&bot=housekeeper', width: 1512, height: 900, ready: `document.querySelector('section[aria-label="housekeeper: recent runs and reports"] table[aria-label="housekeeper runs"] tbody tr')` },
   { view: 'skills-open', path: '/skills', ready: `document.querySelector('.sk-list .sk-open')`,
     open: allThenOpen("row().click()"), opened: `document.querySelector('[aria-label="SKILL.md text"]')` },
@@ -200,6 +203,33 @@ const GEOM = `(() => {
     }
   }
   return { cards: cards.length, overlaps, spills, rows_tall: tall, card_height_spread: Math.max(...heights) - Math.min(...heights), week_spills: weekSpills, page_overflow_x: root.scrollWidth - root.clientWidth };
+})()`;
+
+// The Bots table as laid out: every control of its rows (a bot's switch, Run now and Details, a template's Add from template)
+// sits whole inside the screen and inside the table's own scroller; the scroller and the page do not scroll sideways; no leaf of
+// three words or more sits one word to a line; and no leaf sticks out of its own cell.
+const BOTS_FIT = `(() => {
+  const table = document.querySelector('table[aria-label="Bots"]');
+  const box = table.closest('.table-scroll');
+  const vw = document.documentElement.clientWidth;
+  const br = box.getBoundingClientRect();
+  const controls = [...table.querySelectorAll('tbody button, tbody a, tbody [role=switch]')];
+  const cut = controls.filter((c) => { const r = c.getBoundingClientRect(); return r.left < -0.5 || r.right > vw + 0.5 || r.left < br.left - 0.5 || r.right > br.right + 0.5; })
+    .map((c) => c.getAttribute('aria-label') || c.textContent.trim());
+  const leaves = [...table.querySelectorAll('tbody span, tbody code, tbody button, tbody a')].filter((el) => !el.querySelector('span, code, button, a') && el.textContent.trim());
+  const wordPerLine = [];
+  const spills = [];
+  for (const el of leaves) {
+    const r = el.getBoundingClientRect();
+    const c = el.closest('td, th').getBoundingClientRect();
+    const text = el.textContent.trim();
+    if (r.left < c.left - 0.5 || r.right > c.right + 0.5) spills.push(text.slice(0, 40));
+    const words = text.split(/\\s+/).length;
+    const cs = getComputedStyle(el);
+    const lines = Math.round(r.height / (parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2));
+    if (words >= 3 && lines >= words) wordPerLine.push(text.slice(0, 40) + ' ' + lines + '/' + words);
+  }
+  return { controls: controls.length, cut, tableSideways: box.scrollWidth > box.clientWidth + 0.5, pageSideways: document.documentElement.scrollWidth > vw + 0.5, wordPerLine, spills };
 })()`;
 
 const main = async () => {
@@ -265,6 +295,7 @@ const main = async () => {
         const render = await ev(`({ feedAt: window.__feedAt ?? null, rowsAt: window.__rowsAt ?? null })`);
         const layout = v.layout ? await ev(skillsLayout(loadedByName())) : undefined;
         const geometry = v.geometry ? await ev(GEOM) : undefined;
+        const botsFit = v.botsFit ? await ev(BOTS_FIT) : undefined;
         const { height } = (await send('Page.getLayoutMetrics')).result.cssContentSize;
         await fit(Math.min(Math.ceil(height), 8000), v.width ?? WIDTH);
         await sleep(300);
@@ -275,7 +306,7 @@ const main = async () => {
         // the focus reads need keyboard-focus modality: presses Tab until a script focus in the view matches :focus-visible, or the view is refused
         dropped = 0;
         const { presses, probe } = await keyboardMode(ev, tab, { scope: v.scope });
-        if (presses) out.views.push({ view: v.view, scheme, render, keyboard: presses, probe, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }), ...(geometry === undefined ? {} : { geometry }) });
+        if (presses) out.views.push({ view: v.view, scheme, render, keyboard: presses, probe, ...(await measure(ev, { scope: v.scope })), ...(layout === undefined ? {} : { layout }), ...(geometry === undefined ? {} : { geometry }), ...(botsFit === undefined ? {} : { botsFit }) });
         else out.views.push({ view: v.view, scheme, error: 'keyboard mode not set' });
         // the board choice is remembered; each view starts from the default
         await ev('localStorage.clear()');

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { Bot, BotDetail, BotsFeed } from "../bots"
 import { home, shellFeed } from "./fixture"
@@ -146,6 +146,10 @@ const detailOf = (id: string): BotDetail =>
       }
     : { id, error: null, runs: [], reports: [] }
 
+// the zone is pinned, so the times read the same on any box: 10:30 UTC is 05:30 in New York
+beforeEach(() => vi.stubEnv("TZ", "America/New_York"))
+afterEach(() => vi.unstubAllEnvs())
+
 let feed: BotsFeed = feedOf()
 let reply: { status: number; text: string } | null = null
 let onPost: ((url: string) => void) | null = null
@@ -184,6 +188,12 @@ const open = async (path = "/settings?page=Bots") => {
   return screen.findByRole("table", { name: "Bots" })
 }
 const row = (table: HTMLElement, id: string) => within(table).getByText(id, { selector: ".bots-name" }).closest("tr") as HTMLElement
+// a bot's latest report is the line under its row, a row of its own
+const reportOf = (table: HTMLElement, id: string) => {
+  const line = row(table, id).nextElementSibling as HTMLElement
+  expect(line).toHaveClass("bots-report-row")
+  return line
+}
 
 test("the Bots page lists every bot with its scope, how it runs, what it may do, its state, last run, spend and latest report", async () => {
   const table = await open()
@@ -191,12 +201,13 @@ test("the Bots page lists every bot with its scope, how it runs, what it may do,
   expect(hk.getByText("Reads every repo")).toBeInTheDocument()
   expect(hk.getByText("box · alpha")).toBeInTheDocument()
   expect(hk.getByText(/every 60 min/)).toBeInTheDocument()
-  expect(hk.getByText(/next/)).toBeInTheDocument()
+  expect(hk.getByText("next 21 Dec 05:30")).toBeInTheDocument()
   expect(hk.getByText("read")).toBeInTheDocument()
   expect(hk.getByText("On")).toBeInTheDocument()
-  expect(hk.getByText(/reported/)).toBeInTheDocument()
+  expect(hk.getByText("last run reported 21 Dec 04:00")).toBeInTheDocument()
   expect(hk.getByText("$0.12 of $0.50 today")).toBeInTheDocument()
-  expect(hk.getByText("PRs with no change for two days: widget#4")).toBeInTheDocument()
+  expect(reportOf(table, "housekeeper")).toHaveTextContent("PRs with no change for two days: widget#4")
+  expect(reportOf(table, "housekeeper")).toHaveTextContent("21 Dec 04:00")
 
   const docs = within(row(table, "docs"))
   expect(docs.getByText("product · widget")).toBeInTheDocument()
@@ -204,7 +215,18 @@ test("the Bots page lists every bot with its scope, how it runs, what it may do,
   expect(docs.getByText("forge:open-pr")).toBeInTheDocument()
   expect(docs.getByText("Off")).toBeInTheDocument()
   expect(docs.getByText("$0.00 of $1.00 today")).toBeInTheDocument()
-  expect(docs.getByText("no report yet")).toBeInTheDocument()
+  expect(reportOf(table, "docs")).toHaveTextContent("no report yet")
+})
+
+test("the table reads Bot, Runs, May, State, Cap and the action, and each row's action sits in its last cell", async () => {
+  const table = await open()
+  expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Bot", "Runs", "May", "State", "Cap", "On, run, details or add"])
+  const act = row(table, "housekeeper").lastElementChild as HTMLElement
+  expect(within(act).getByRole("switch", { name: "Enable housekeeper" })).toBeInTheDocument()
+  expect(within(act).getByRole("button", { name: "Run now housekeeper" })).toBeInTheDocument()
+  expect(within(act).getByRole("link", { name: "Details for housekeeper" })).toBeInTheDocument()
+  const tplAct = within(table).getByRole("button", { name: "Add from template security" }).closest("td")
+  expect(tplAct).toBe(row(table, "security").lastElementChild)
 })
 
 test("the Runs column says how a bot runs in plain words, never the raw cron", async () => {
@@ -234,6 +256,7 @@ test("a bot's detail shows its recent runs and its reports", async () => {
   const detail = await screen.findByRole("region", { name: "housekeeper: recent runs and reports" })
   expect(within(detail).getByRole("table", { name: "housekeeper runs" })).toHaveTextContent("reported")
   expect(within(detail).getByRole("table", { name: "housekeeper runs" })).toHaveTextContent("one finding")
+  expect(within(detail).getByRole("table", { name: "housekeeper runs" })).toHaveTextContent("21 Dec 04:00")
   await userEvent.click(within(detail).getByText("2026-12-21T09-00-00-000Z.md"))
   expect(within(detail).getByText(/widget#4/)).toBeInTheDocument()
 })
