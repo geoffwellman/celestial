@@ -339,7 +339,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const forgetForWrite = () => { forgetAgents(); delete flights.v2ws; delete flights['drive:list']; };
   // Each repo is read the way cel reads it (forge.mjs): GitHub as the
   // workspace's own account, Forgejo through `cel pr list`. How a repo is
-  // read is asked once per ten minutes, per repo. A repo nothing can read
+  // read (its account, its forge, its web address) comes from the workspace's
+  // files alone, so it is asked again only when one of them moves (b167: it
+  // was a shell per repo, every repo at once, every ten minutes). Each repo's
+  // PR lists are read again every CEL_DASH_REPO_TTL_MS (default ten minutes),
+  // each list at its own point in a further three minutes, so the repos'
+  // reads are spread out rather than all landing in one minute. A repo nothing can read
   // says why, kept apart for the open and the merged reads (`denied`, keyed
   // kind:ws/repo). A read that failed is not asked again for
   // CEL_DASH_REPO_RETRY_MS (default 3 min). An ask reads its repos four at a
@@ -348,17 +353,27 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // repo never holds the others up.
   const REPO_RETRY = () => Number(process.env.CEL_DASH_REPO_RETRY_MS) || 180000;
   const REPO_BUDGET = () => Number(process.env.CEL_DASH_REPO_BUDGET_MS) || 20000;
+  const REPO_TTL = () => Number(process.env.CEL_DASH_REPO_TTL_MS) || 600000;
+  // a key's own share of the spread: the same key always gets the same share
+  const spreadOf = (key, span) => {
+    let h = 2166136261;
+    for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+    return (h >>> 0) % span;
+  };
+  const repoTtl = (key) => { const t = REPO_TTL(); return t + spreadOf(key, Math.max(1, Math.floor(t * 0.3))); };
   const backoff = new Map();
-  const repoRead = (key, ttl, fn) => {
+  const repoRead = (key, ttl, fn, changedAt = null) => {
     const f = flights[key];
     if (!(f && f.v !== undefined) && (backoff.get(key) || 0) > Date.now()) return Promise.resolve(null);
     return slow(key, ttl, async () => {
       const v = await fn();
       if (v === null || v === undefined) backoff.set(key, Date.now() + REPO_RETRY()); else backoff.delete(key);
       return v;
-    });
+    }, changedAt);
   };
-  const accessOf = (ws, r) => repoRead(`access:${ws.name}/${r.name}`, 600000, () => forge.access(ws, r));
+  // what forge_repo and ws_github_user read: the workspace's files, and the checkout's origin for a repo with no url
+  const accessFilesOf = (ws, r) => (ws.path ? [join(ws.path, 'workspace.yaml'), join(ws.path, 'workspace.local.yaml'), join(ws.path, 'repos', r.name, '.git', 'config')] : []);
+  const accessOf = (ws, r) => repoRead(`access:${ws.name}/${r.name}`, DAY, () => forge.access(ws, r), () => stampOf(accessFilesOf(ws, r)));
   // each item's answer, or null for one not answered within the ask's budget
   const readAll = (items, fn) => {
     let running = 0; const waiting = [];
@@ -384,7 +399,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return note(key, v);
   };
   const readRepos = async (kind, ps, keyOf, fn) => {
-    const got = await readAll(ps, ([ws, r]) => repoRead(keyOf(ws, r), 600000, () => fn(ws, r)));
+    const got = await readAll(ps, ([ws, r]) => repoRead(keyOf(ws, r), repoTtl(keyOf(ws, r)), () => fn(ws, r)));
     return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
   };
   // the fields the fleet, the home and the classic page's list all read
