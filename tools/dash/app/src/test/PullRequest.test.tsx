@@ -73,6 +73,20 @@ beforeEach(() => {
   )
 })
 
+test("reviewer history stays behind current shots, never paired as this PR's after picture", async () => {
+  feed = pulls([widget8({ visuals: [
+    { name: "now.png", kind: "image", role: "before", source: "builder", src: PICTURE.before },
+    { name: "then.png", kind: "image", role: "after", source: "reviewer", headStatus: "older", head: "c".repeat(40), src: PICTURE.after },
+    { name: "legacy.mp4", kind: "video", role: "shot", source: "reviewer", headStatus: "unknown", head: null, src: PICTURE.clip },
+  ] })])
+  render(<PullRequest ws="all" />)
+  await screen.findByRole("heading", { name: "What it looks like" })
+  expect(Array.from(document.querySelectorAll("figcaption"), (c) => c.textContent)).toEqual([
+    "Builder screenshot · now.png", "Reviewer QA · older head cccccccccccc · then.png", "Reviewer QA · unknown head · legacy.mp4",
+  ])
+  expect(screen.queryByText("After (this PR)")).toBeNull()
+})
+
 test("on the PR page an oversize clip is named with its size and not played", async () => {
   feed = pulls([widget8({ visuals: [{ name: "clip.webm", kind: "video", role: "shot", src: PICTURE.clip, size: 26 * 1048576, too_large: true }], visualsKind: "video" })])
   render(<PullRequest ws="all" />)

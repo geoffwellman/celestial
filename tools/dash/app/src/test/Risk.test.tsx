@@ -457,7 +457,11 @@ test("below the rings, every product's calls that need you, each with the card's
   cards = decisionsFeed({
     items: [
       riskCard("9001", "widget#32", {
-        prs: [{ ref: "widget#32", url: "https://example.invalid/pr/32", visuals: [{ name: "deploy.png", kind: "image", role: "shot", source: "builder", src: "/api/v2/pr-media?src=deploy" }], ui: true }],
+        prs: [{ ref: "widget#32", url: "https://example.invalid/pr/32", visuals: [
+          { name: "deploy.png", kind: "image", role: "shot", source: "builder", src: "/api/v2/pr-media?src=deploy" },
+          { name: "old.png", kind: "image", role: "shot", source: "reviewer", headStatus: "older", head: "d".repeat(40), src: "/api/v2/pr-media?src=old" },
+          { name: "legacy.png", kind: "image", role: "shot", source: "reviewer", headStatus: "unknown", head: null, src: "/api/v2/pr-media?src=legacy" },
+        ], ui: true }],
       }),
       riskCard("9002", "widget#33"),
       // another asker's card is not the checkpoint's; another product's risk card is, whichever product the page shows
@@ -481,6 +485,8 @@ test("below the rings, every product's calls that need you, each with the card's
   await user.click(within(a).getByRole("button", { name: "More" }))
   expect(a).toHaveTextContent("Also fired: a check failed at this head.")
   expect(within(a).getByText("Builder screenshot")).toBeVisible()
+  expect(within(a).getByText("Reviewer QA · older head dddddddddddd")).toBeVisible()
+  expect(within(a).getByText("Reviewer QA · unknown head")).toBeVisible()
   expect(within(a).getByRole("button", { name: "Open deploy.png of widget#32" })).toBeTruthy()
   expect(within(a).queryByRole("link", { name: "attachment" })).toBeNull()
   expect(need("widget#33")).toHaveTextContent("What set it off: access-deps")

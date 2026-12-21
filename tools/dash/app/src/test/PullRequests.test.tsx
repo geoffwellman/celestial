@@ -94,6 +94,20 @@ test("when no PR in the view has visuals, one line names the UI PR with no recor
   expect(container.querySelectorAll(".pr-thumb")).toHaveLength(0)
 })
 
+test("reviewer QA leads a builder on the cover; history alone is explicitly marked", async () => {
+  feed = pulls([card({ repo: "celestial", number: 586, visuals: [
+    { name: "review.png", kind: "image", role: "shot", source: "reviewer", headStatus: "current", head: "a".repeat(40), src: PICTURE.before },
+    { name: "built.png", kind: "image", role: "shot", source: "builder", src: PICTURE.after },
+  ] }), card({ repo: "celestial", number: 587, visuals: [
+    { name: "old.png", kind: "image", role: "shot", source: "reviewer", headStatus: "older", head: "b".repeat(40), src: PICTURE.after },
+  ] })])
+  render(<PullRequests ws="all" />)
+  const current = within(await cardOf("celestial#586"))
+  expect(current.getByText("Reviewer QA")).toBeVisible()
+  expect(current.getByAltText("review.png")).toHaveAttribute("src", PICTURE.before)
+  expect(within(await cardOf("celestial#587")).getByText("Reviewer QA · older head bbbbbbbbbbbb")).toBeVisible()
+})
+
 test("a builder fallback is identified on the cover, not presented as QA", async () => {
   feed = pulls([card({ repo: "celestial", number: 586, ui: true, visualsKind: "screenshot", visuals: [
     { name: "screen.png", kind: "image", role: "shot", source: "builder", src: PICTURE.after },

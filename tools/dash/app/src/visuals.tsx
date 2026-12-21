@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/react/dialog"
 import { useState } from "react"
-import { tooLargeNote, type Visual } from "./prs"
+import { tooLargeNote, visualLabel, visualRank, type Visual } from "./prs"
 
 // THE PICTURES OF A PR'S CALL (the Risk screen, Home and the Inbox): up to four thumbnails at the top of the call, a video
 // playing inline (muted, with controls), and a thumbnail opening its picture large in a dialog. Every source is the
@@ -14,11 +14,11 @@ export const isRiskCard = (d: { asker?: string; group_key?: string }) =>
   d.asker === "checkpoint" && (d.group_key ?? "").startsWith("checkpoint-labels:")
 
 // the thumbnails a strip shows: the first STRIP_MAX of the visuals, and the first video in place of the last one when
-// the video lies past them, so a clip is never left out of the strip
+// the video lies past them and does not displace higher-priority evidence
 export function thumbsOf(visuals: Visual[]): Visual[] {
   const shown = visuals.slice(0, STRIP_MAX)
   const video = visuals.find((v) => v.kind === "video")
-  if (video && !shown.includes(video)) shown[STRIP_MAX - 1] = video
+  if (video && !shown.includes(video) && visualRank(video) <= visualRank(shown[STRIP_MAX - 1])) shown[STRIP_MAX - 1] = video
   return shown
 }
 
@@ -49,14 +49,14 @@ export function VisualStrip({ label, visuals, ui }: { label: string; visuals: Vi
                   <img className="visual-tile" src={v.src} alt="" loading="lazy" />
                 </button>
               )}
-              {v.source === "builder" && <span className="meta">Builder screenshot</span>}
+              {visualLabel(v) && <span className="meta" title={v.head ?? undefined}>{visualLabel(v)}</span>}
             </li>
           ))}
         </ul>
       )}
       {large.map((v) => (
         <p key={v.src} className="meta visuals-large">
-          {tooLargeNote(v)}: {v.name}
+          {tooLargeNote(v)}: {[visualLabel(v), v.name].filter(Boolean).join(" · ")}
         </p>
       ))}
       <Dialog open={at !== null} onOpenChange={(o) => !o && setOpen(null)}>
@@ -66,7 +66,7 @@ export function VisualStrip({ label, visuals, ui }: { label: string; visuals: Vi
             <>
               <DialogTitle>{at.name}</DialogTitle>
               <DialogDescription>
-                {at.source === "builder" && "Builder screenshot · "}{label} · {open + 1} of {fits.length}
+                {visualLabel(at) && `${visualLabel(at)} · `}{label} · {open + 1} of {fits.length}
               </DialogDescription>
               {at.kind === "video" ? (
                 <video className="visual-large" src={at.src} controls preload="metadata" aria-label={`Video of ${label}: ${at.name}`} />

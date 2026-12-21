@@ -31,7 +31,9 @@ export const pullDays = (v: string | null | undefined): number => {
 }
 
 export interface Visual {
-  source?: "recording" | "builder"
+  source?: "recording" | "reviewer" | "builder"
+  head?: string | null
+  headStatus?: "current" | "older" | "unknown"
   name: string
   kind: "image" | "video"
   role: "before" | "after" | "shot"
@@ -153,11 +155,26 @@ export function sendToOrchestrator(ws: string, product: string, text: string, as
 export const usePulls = (ws: string, state: PullState = "open", days = DEFAULT_DAYS) =>
   usePoll<PullsFeed>(`/api/v2/pulls?${new URLSearchParams({ ws, state, ...(state === "open" ? {} : { days: String(days) }) })}`)
 
-// the first picture a card shows: the PR's after screenshot, else its first picture, else its first video
+// Use the same provenance on PR covers, detail captions and risk calls.
+export function visualLabel(v: Visual): string {
+  if (v.source === "builder") return "Builder screenshot"
+  if (v.source !== "reviewer") return ""
+  if (v.headStatus === "current" && v.head) return "Reviewer QA"
+  if (v.headStatus === "older" && v.head) return `Reviewer QA · older head ${v.head.slice(0, 12)}`
+  return "Reviewer QA · unknown head"
+}
+
+export function visualRank(v: Visual): number {
+  if (v.source === "recording") return 0
+  if (v.source === "reviewer") return v.headStatus === "current" && v.head ? 1 : v.headStatus === "older" ? 4 : 5
+  return v.source === "builder" ? 2 : 3
+}
+
+// Follow pulls.mjs's evidence order before preferring an after image within a tier.
 export function coverOf(visuals: Visual[]): Visual | null {
-  const recorded = visuals.filter((v) => v.source === "recording")
-  if (recorded.length) return recorded.find((v) => v.role === "after") ?? recorded[0]
-  return visuals.find((v) => v.source === "builder") ?? visuals.find((v) => v.role === "after") ?? visuals.find((v) => v.kind === "image") ?? visuals[0] ?? null
+  const rank = Math.min(...visuals.map(visualRank))
+  const first = visuals.filter((v) => visualRank(v) === rank)
+  return first.find((v) => v.role === "after") ?? first.find((v) => v.kind === "image") ?? first[0] ?? null
 }
 
 // what a visual that is over the cap says in its place, with its size

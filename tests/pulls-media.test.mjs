@@ -189,6 +189,49 @@ test('a git picture is served only when a diffmedia record names it at that head
   assert.equal((await get(s.base, git('docs/shot.png', 'abc'))).status, 400);
 });
 
+test('reviewer QA is bound to its full head on PRs and risk calls, with unstamped legacy pictures last', async (t) => {
+  const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
+  const pr = { ws: 'plane', repo: 'widget', product: 'widget', number: 7, branch: 'feat-x', head: f.head };
+  const m = pulls(f.workspace, { homeOf: async () => ({ prs: [pr], unavailable: [], loading: [] }) });
+  const s = await serve(m.media); t.after(s.close);
+  const root = join(f.ws, '.cel/reviews/pr-7');
+  const folder = join(root, 'qa-review-6-widget-focus.shots');
+  const old = f.head.slice(0, 12) + '0'.repeat(28);
+  const put = async (dir, name) => { await mkdir(dir, { recursive: true }); await writeFile(join(dir, name), name); };
+  await put(join(folder, old), 'old-after.png');
+  await put(join(root, 'qa-builder-widget.shots'), `01-${pr.head}.png`);
+  const cards = async () => (await m.feed([f.workspace])).prs[0].visuals;
+  for (const list of [await cards(), ...(await m.visualsAt([pr]))]) {
+    assert.equal(list[0].source, 'builder');
+    assert.deepEqual(list.slice(-2).map((v) => [v.name, v.headStatus, v.head]), [
+      ['old-after.png', 'older', old], ['qa.png', 'unknown', null],
+    ]);
+  }
+  await put(join(folder, pr.head), 'new.png');
+  await symlink(join(folder, pr.head), join(folder, 'e'.repeat(40)));
+  const current = await cards();
+  assert.equal(current[0].source, 'reviewer');
+  assert.equal(current.filter((v) => v.name === 'new.png').length, 1, 'no symlinked head folders');
+  const token = current[0].src.split('src=')[1];
+  await put(join(root, 'qa-auto-widget.shots'), `home-after-${pr.head.slice(0, 12)}.png`);
+  for (const list of [await cards(), ...(await m.visualsAt([pr]))]) {
+    assert.deepEqual(list.slice(0, 3).map((v) => v.source), ['recording', 'reviewer', 'builder']);
+    assert.equal(list[1].head, pr.head);
+    assert.equal(list[1].headStatus, 'current');
+    for (const v of list.filter((x) => x.source === 'reviewer')) {
+      assert.equal((await get(s.base, v.src.split('src=')[1])).status, 200);
+    }
+  }
+  const [superseded] = await m.visualsAt([{ ...pr, head: old, currentHead: pr.head }]);
+  assert.ok(!superseded.some((v) => v.name === 'new.png' || v.headStatus === 'current'));
+  assert.equal(superseded.find((v) => v.name === 'old-after.png')?.headStatus, 'older');
+  pr.head = 'f'.repeat(40);
+  const history = (await cards()).find((v) => v.name === 'new.png');
+  assert.equal(history?.headStatus, 'older');
+  assert.equal((await get(s.base, token)).status, 404, 'a previously current media URL is retired');
+  assert.equal((await get(s.base, history.src.split('src=')[1])).status, 200);
+});
+
 test('builder shots belong to one repo, PR and full head on both cards; a current recording leads', async (t) => {
   const f = await fixture(); t.after(() => rm(f.dir, { recursive: true, force: true }));
   const pr = { ws: 'plane', repo: 'widget', product: 'widget', number: 7, branch: 'feat-x', head: f.head };
