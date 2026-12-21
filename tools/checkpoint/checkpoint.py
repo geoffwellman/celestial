@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""The risk checkpoint's call on one pull request head: rules r5, record-only.
+"""The risk checkpoint's call on one pull request head: rules r6, record-only.
 
   checkpoint.py evaluate < input.json  -> the call, as one JSON object
   checkpoint.py locate < input.json    -> where a call's signals tripped, read from its diff
+  checkpoint.py cut < input.json       -> the diff text the rules read, written to its out file
 
 THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
 
-  diff        `git diff -M <merge-base> <head>`, as text
-  truncated   true when the diff was cut at its size cap (it is then not
-              scanned as complete: an ask floor says so)
+  diff_file   `git diff -M <merge-base> <head>`, the whole diff, as a file
+  names_file  `git diff --raw --numstat -z -M <merge-base> <head>`: the whole change's
+              files, never cut (with no names_file the diff's own list is taken)
+  max         the cap in bytes on what the rules read, or none. The diff's text is cut
+              there after the bodies of the skipped machine-written files are left out;
+              the call is truncated (unscanned) only when a file it reads was cut
+  diff        the diff as text, whole (tests, and a caller that holds it): no cut
   base_files  every path in the base branch's tip (the "is this area tested"
               question looks there, and in the change, for a file's tests)
   repo_rules  the repository's .cel/checkpoint/rules.json AS IT IS ON THE BASE
@@ -27,7 +32,7 @@ THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
               stands in for removed assertions only when it is one of those)
   test_symbols  {defined, called} given directly instead (tests)
 
-THE RULES (r5, every number a starting value - docs/checkpoint.md):
+THE RULES (r6, every number a starting value - docs/checkpoint.md):
 
   floors   the base map's cases. A T1 case is an ask floor, a T0 case an ask
            floor that is decide-first while `cel afk` is on, the checkpoint's
@@ -60,6 +65,7 @@ one is scanned like any other, and the comments added are listed as evidence.
 Overlay and repo rules only ADD paths and cases; nothing in either can lower
 or remove a built-in floor.
 """
+import io
 import json
 import os
 import re
@@ -88,6 +94,7 @@ def _side(path):
 
 
 HUNK_HEAD = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HEADER = re.compile(r'^diff --git (?:"?a/(.*?)"?) (?:"?b/(.*?)"?)$')
 
 
 def _new_hunk(cur, line):
@@ -110,7 +117,7 @@ def parse_diff(text):
                    "hunks": [], "added": [], "removed": [], "added_no": [], "removed_no": []}
             files.append(cur)
             hunk = None
-            m = re.match(r'^diff --git (?:"?a/(.*?)"?) (?:"?b/(.*?)"?)$', line)
+            m = HEADER.match(line)
             if m:
                 cur["old_path"], cur["path"] = m.group(1), m.group(2)
             continue
@@ -165,6 +172,176 @@ def parse_diff(text):
         if f["status"] == "deleted":
             f["path"] = f["old_path"] or f["path"]
     return [f for f in files if f["path"]]
+
+# ------------------------------------------------------- the change, whole
+# THE CHANGE'S FILE LIST IS GIT'S, NEVER THE CUT TEXT'S. lib/checkpoint.sh asks `git diff --raw --numstat -z -M` for every
+# path the change touches (a rename's new path with its old one, its status, its line counts) and cuts the diff's own text
+# only after the bodies of the machine-written files a source of their build stands for are left out (cut). So the skip, the
+# file and code-file counts and changed_lines see the whole change however far the cap reaches, and a generated bundle listed
+# before the sources it was built from spends none of the cap.
+
+STATUS = {"A": "added", "D": "deleted", "R": "renamed", "C": "renamed"}
+
+
+def names_of(raw):
+    """The change's files from `git diff --raw --numstat -z -M`: the raw records first (a status and a path; a rename carries
+    its old path too), then the numstat records (line counts; a binary file has none). One dict a file, in git's order: path
+    (a rename's new path), old_path, status, binary, added_count and removed_count."""
+    tok = raw.split("\0")
+    raws, i = [], 0
+    while i < len(tok) and tok[i].startswith(":"):
+        code = tok[i].rsplit(" ", 1)[-1][:1]
+        if code in ("R", "C"):
+            raws.append((code, tok[i + 1], tok[i + 2]))
+            i += 3
+        else:
+            raws.append((code, tok[i + 1], tok[i + 1]))
+            i += 2
+    counts = {}
+    while i < len(tok):
+        if not tok[i]:
+            i += 1
+            continue
+        added, _, rest = tok[i].partition("\t")
+        deleted, _, path = rest.partition("\t")
+        if path:
+            new = path
+            i += 1
+        else:
+            new = tok[i + 2]
+            i += 3
+        counts[new] = (None if added == "-" else int(added), None if deleted == "-" else int(deleted))
+    out = []
+    for code, old, new in raws:
+        added, removed = counts[new]
+        out.append({"path": new, "old_path": old, "status": STATUS.get(code, "modified"), "binary": added is None,
+                    "added_count": added, "removed_count": removed})
+    return out
+
+
+def _header_path(raw):
+    """The new path a `diff --git` line names, unquoted the way git quotes it (a quoted name has `"b/` after its space)."""
+    line = raw.decode("utf-8", "replace").rstrip("\n")
+    m = HEADER.match(line)
+    if m is None:
+        return None
+    return _unquote('"%s"' % m.group(2)) if ' "b/' in line else m.group(2)
+
+
+def _sources(files, paths):
+    """The machine-written files of the change, and the source of its build each one is skipped for (_source_of, over the
+    change's whole list): (written, {path: source} of the skipped). Each entry needs only its path."""
+    changed = {f["path"] for f in files}
+    sources = sorted(p for p in changed if paths.source(p))
+    written = sorted(p for p in changed if machine_written(p))
+    return written, {p: s for p, s in ((p, _source_of(p, changed, sources)) for p in written) if s}
+
+
+def _has_lines(f):
+    """Whether a file has lines to read: a binary file, or one with added or removed lines. A rename or a mode change has none."""
+    return f["binary"] or bool(f["added_count"] or f["removed_count"])
+
+
+def cut(names, opener, cap, paths):
+    """THE DIFF TEXT THE RULES READ, and whether it was cut: git's diff of the change in its own order, the body of each
+    skipped file left out (_sources), at most <cap> bytes (None: no cap). The cap is spent only on what is read. Truncated
+    only when a file with lines to read was not read in full: a skipped body never is, nor is a file with no lines."""
+    _, skipped = _sources(names, paths)
+    lines = {f["path"] for f in names if _has_lines(f) and f["path"] not in skipped}
+    out, used, done, cur, keep, stopped = [], 0, set(), None, False, False
+    with opener() as fh:
+        for raw in fh:
+            if raw.startswith(b"diff --git "):
+                if keep:
+                    done.add(cur)
+                cur = _header_path(raw)
+                keep = cur not in skipped
+            if not keep:
+                continue
+            if cap is not None and used + len(raw) > cap:
+                if cap > used:
+                    out.append(raw[: cap - used])
+                stopped = True
+                break
+            out.append(raw)
+            used += len(raw)
+        else:
+            if keep:
+                done.add(cur)
+    return b"".join(out).decode("utf-8", "replace"), bool(stopped and not lines <= done)
+
+
+def _opener(inp):
+    """The diff as a fresh binary stream each time it is read: the file (diff_file), or the text given whole (diff)."""
+    if inp.get("diff_file") is not None:
+        return lambda: open(inp["diff_file"], "rb")
+    data = (inp.get("diff") or "").encode("utf-8")
+    return lambda: io.BytesIO(data)
+
+
+def _names(inp, opener):
+    """The change's files: names_file's list (names_of), or, with no list given, the whole diff's own (parse_diff of it),
+    with the line counts its lines give."""
+    if inp.get("names_file") is not None:
+        with open(inp["names_file"], encoding="utf-8", errors="replace") as fh:
+            return names_of(fh.read())
+    with opener() as fh:
+        whole = parse_diff(fh.read().decode("utf-8", "replace"))
+    return [dict(f, added_count=None if f["binary"] else len(f["added"]),
+                 removed_count=None if f["binary"] else len(f["removed"])) for f in whole]
+
+
+def _secret_lines(opener, skipped):
+    """The added lines of the skipped files that a literal secret is in, as {path: [(line number, category)]}, read from the whole
+    diff and never cut. A skipped body is left out of the text the rules read, but the literal-secret scan reads every file: a
+    secret in a generated bundle still blocks. Read only when a file is skipped, and only its own lines are decoded."""
+    found = {}
+    if not skipped:
+        return found
+    with opener() as fh:
+        cur, keep, new_no, in_hunk = None, False, 0, False
+        for raw in fh:
+            if raw.startswith(b"diff --git "):
+                cur = _header_path(raw)
+                keep, in_hunk = cur in skipped, False
+                continue
+            if not keep:
+                continue
+            if raw.startswith(b"@@"):
+                m = HUNK_HEAD.match(raw.decode("utf-8", "replace"))
+                new_no, in_hunk = (int(m.group(2)) - 1 if m else 0), True
+                continue
+            if not in_hunk:
+                continue
+            if raw[:1] == b"+":
+                new_no += 1
+                cat = _secret(raw[1:].decode("utf-8", "replace").rstrip("\n"))
+                if cat:
+                    found.setdefault(cur, []).append((new_no, cat))
+            elif raw[:1] == b" ":
+                new_no += 1
+    return found
+
+
+def _change(inp, paths):
+    """THE CHANGE AS THE RULES SEE IT: (files, truncated). `files` is the whole change, every path once, with its status, its
+    line counts and the lines read for it - none where its body was skipped or cut away. Evaluate and locate both read the
+    change here, so a verdict and the signal locations on its card cannot disagree."""
+    opener = _opener(inp)
+    names = _names(inp, opener)
+    text, truncated = cut(names, opener, inp.get("max"), paths)
+    bodies = {f["path"]: f for f in parse_diff(text)}
+    _, skipped = _sources(names, paths)
+    secrets = _secret_lines(opener, skipped)
+    files = []
+    for n in names:
+        b = bodies.get(n["path"], {})
+        files.append({"path": n["path"], "old_path": n["old_path"], "status": n["status"], "binary": n["binary"],
+                      "added_count": n["added_count"], "removed_count": n["removed_count"],
+                      "hunks": b.get("hunks", []), "added": b.get("added", []), "removed": b.get("removed", []),
+                      "added_no": b.get("added_no", []), "removed_no": b.get("removed_no", []),
+                      "secret_lines": secrets.get(n["path"], [])})
+    return files, truncated
 
 
 # ------------------------------------------------------------- path classes
@@ -507,7 +684,8 @@ GROUNDS = ("name", "crate", "module")
 # the new version (tools/checkpoint/gate.py replay) before the counts go on.
 # Change any value here and the version must change with it.
 RULES = {
-    "version": "r5",
+    # r6: what the rules read is cut after the skipped bodies are left out, and the counts are the whole change's (_change)
+    "version": "r6",
     # case -> ask | t0 | block | points: the base map's cases, then the floors
     # that come from the change's UI files, its size and the gates
     "effects": dict({c["id"]: c["effect"] for c in CASES},
@@ -859,13 +1037,12 @@ def _scan(inp, files, paths, extra):
 
     suppressions = []
     # a machine-written file's lines are not read when the change also changes a source file of its build
-    changed = {f["path"] for f in files}
-    sources = sorted(p for p in changed if paths.source(p))
-    written = sorted(p for p in changed if machine_written(p))
-    skipped = {p: s for p, s in ((p, _source_of(p, changed, sources)) for p in written) if s}
+    written, skipped = _sources(files, paths)
     for f in files:
         p = f["path"]
         is_test, is_doc, unread = paths.test(p), paths.doc(p), p in skipped
+        for ln, cat in f["secret_lines"]:  # a skipped body's secret: read from the whole diff (_secret_lines), never cut
+            hit("access-secret-literal", p, f"a {cat} in an added line", line=ln)
         for ln, line in zip(f["added_no"], f["added"]):
             if SUPPRESSION.search(line) and len(suppressions) < 20:
                 suppressions.append({"file": p, "line": _clip(_redact(line))})
@@ -942,7 +1119,7 @@ def evaluate(inp):
     overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
     extra = _extra(overlay, inp.get("repo_rules"))
     paths = Paths(extra)
-    files = parse_diff(inp.get("diff") or "")
+    files, truncated = _change(inp, paths)
     scan = _scan(inp, files, paths, extra)
     hits, skipped, written = scan["hits"], scan["skipped"], scan["written"]
     suppressions, declaring = scan["suppressions"], scan["declaring"]
@@ -959,12 +1136,12 @@ def evaluate(inp):
         "skipped": sorted(skipped),
         "ui_files": len(ui),
         "ui_paths": ui[:20],
-        "truncated": bool(inp.get("truncated")),
+        "truncated": truncated,
         "gates": {"checks": facts.get("checks"), "approval": facts.get("approval"), "qa": facts.get("qa"),
                   "recording": facts.get("recording")},
         "afk": bool(facts.get("afk")),
         "overlay_paths": [p for p in paths_changed if _any(sensitive, p) and p not in covered],
-        "changed_lines": sum(len(f["added"]) + len(f["removed"]) for f in files if paths.counted(f["path"])),
+        "changed_lines": sum((f["added_count"] or 0) + (f["removed_count"] or 0) for f in files if paths.counted(f["path"])),
         "files": len(files),
         "code_files": len(code),
         "review_rounds": facts.get("review_rounds"),
@@ -1028,11 +1205,21 @@ def locate(inp):
     overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
     extra = _extra(overlay, inp.get("repo_rules"))
     paths = Paths(extra)
-    files = parse_diff(inp.get("diff") or "")
+    files, truncated = _change(inp, paths)
     hits = _scan(inp, files, paths, extra)["hits"]
     return {"cases": {cid: hits.get(cid, []) for cid in inp.get("cases") or []},
             "ui_paths": [f["path"] for f in files if paths.ui_file(f["path"])][:20],
-            "truncated": bool(inp.get("truncated"))}
+            "truncated": truncated}
+
+
+def cut_op(inp):
+    """The diff text the rules read, written to inp["out"] (the explanation's prompt is that text); prints whether it was cut."""
+    overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
+    opener = _opener(inp)
+    text, truncated = cut(_names(inp, opener), opener, inp.get("max"), Paths(_extra(overlay, inp.get("repo_rules"))))
+    with open(inp["out"], "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return {"truncated": truncated}
 
 
 def _step(table, n):
@@ -1393,9 +1580,9 @@ def _tests_of(code, files, base_files, paths, declaring):
 
 
 def main(argv):
-    ops = {"evaluate": evaluate, "locate": locate}
+    ops = {"evaluate": evaluate, "locate": locate, "cut": cut_op}
     if len(argv) != 2 or argv[1] not in ops:
-        sys.stderr.write("usage: checkpoint.py evaluate|locate < input.json\n")
+        sys.stderr.write("usage: checkpoint.py evaluate|locate|cut < input.json\n")
         return 2
     inp = json.load(sys.stdin)
     json.dump(ops[argv[1]](inp), sys.stdout, separators=(",", ":"))
