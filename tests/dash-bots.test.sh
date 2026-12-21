@@ -82,10 +82,12 @@ test_reading_the_page_calls_cels_list_and_writes_nothing() {
   _dbt_boot
   curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/bots"
   curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/bots/detail?id=housekeeper"
+  # calls.log is the stub cel's record of what it was asked, not the page's: a read that finds its
+  # cached list stale under load asks cel again and appends to it, which is a read, not a write
   local before after
-  before="$(find "$T/state" "$T/bots" -type f -exec cksum {} + | sort)"
+  before="$(find "$T/state" "$T/bots" -type f ! -name calls.log -exec cksum {} + | sort)"
   curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/bots"
-  after="$(find "$T/state" "$T/bots" -type f -exec cksum {} + | sort)"
+  after="$(find "$T/state" "$T/bots" -type f ! -name calls.log -exec cksum {} + | sort)"
   assert_eq "$before" "$after" || return 1
   assert_contains "$(cat "$T/state/calls.log")" "bot list --json" || return 1
   if grep -q '^bot \(enable\|disable\|run\)' "$T/state/calls.log"; then echo "a read ran a bot verb"; _dbt_down; return 1; fi
