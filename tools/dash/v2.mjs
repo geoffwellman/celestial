@@ -342,9 +342,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // read (its account, its forge, its web address) comes from the workspace's
   // files alone, so it is asked again only when one of them moves (b167: it
   // was a shell per repo, every repo at once, every ten minutes). Each repo's
-  // PR lists are read again every CEL_DASH_REPO_TTL_MS (default ten minutes),
-  // each list at its own point in a further three minutes, so the repos'
-  // reads are spread out rather than all landing in one minute. A repo nothing can read
+  // PR lists are read again on average every CEL_DASH_REPO_TTL_MS (default ten
+  // minutes): each list keeps a fixed lifetime of its own between half and one
+  // and a half of that, so lists first read together come due at points spread
+  // over the whole period, not in one minute (live, a three-minute spread still
+  // left a minute over the page's budget). A repo nothing can read
   // says why, kept apart for the open and the merged reads (`denied`, keyed
   // kind:ws/repo). A read that failed is not asked again for
   // CEL_DASH_REPO_RETRY_MS (default 3 min). An ask reads its repos four at a
@@ -360,7 +362,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
     return (h >>> 0) % span;
   };
-  const repoTtl = (key) => { const t = REPO_TTL(); return t + spreadOf(key, Math.max(1, Math.floor(t * 0.3))); };
+  const repoTtl = (key) => { const t = REPO_TTL(); return Math.floor(t / 2) + spreadOf(key, Math.max(1, t)); };
   const backoff = new Map();
   const repoRead = (key, ttl, fn, changedAt = null) => {
     const f = flights[key];
