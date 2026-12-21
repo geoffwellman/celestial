@@ -142,7 +142,9 @@ taken from the page); the row is then the declared bot, off, and its switch is `
 on: it is two acts, as cel's two verbs are. A failed read of the templates says so on the page and never shows as none.
 Each declared bot's row shows its scope, how it runs and when it next
 runs in plain words (`hourly`, `hourly at :15`, `every 20 min`, `daily 02:00`, `Sunday 02:00`, `weekdays 09:00`, `monthly on the 1st 09:00`, `every 60 min`, `when a PR opens or is updated`; a cron reads in the box's local time, and anything outside those shapes reads `on a schedule`; the raw cron and event names are in the bot's Details), what it may do, its state (on, off, stopped by the owner, at its daily cap, or not
-valid), its last run and outcome, today's spend against its daily cap, and its latest report. A bot's own recent runs and
+valid), its last run and outcome, today's spend against its daily cap, and its latest report on the line under its row. The
+table's last column holds the switch, Run now and Details (or Add from template), each kept whole on screen, and every time
+reads as the day, the short month and the 24-hour clock, `21 Dec 20:00`. A bot's own recent runs and
 report texts open beneath the table. The page only reads: `cel bot list --json` for the declarations, and each bot's
 folder as it stands (its state and reports), without writing anything. Its Enable, Disable and Run now are the owner's
 `cel bot enable|disable|run`, through the dashboard's control: a dashboard an agent started refuses each of them, and

@@ -1704,6 +1704,25 @@ test_dash_app_a_page_open_across_a_restart_still_acts() {
   _da_down
 }
 
+# The Bots table at 1280, 1512 and 1920, and on a phone (360): every control of every row (a bot's switch, Run now and Details, a
+# template's Add from template) sits whole inside the screen and inside the table's own scroller, the table and the page do not
+# scroll sideways, no cell of three words or more is set a word to a line, and no leaf sticks out of its cell. Both schemes.
+test_dash_app_bots_actions_stay_in_view_at_1280_1512_1920_and_360() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CONTRAST_ONLY=bots,bots-1280,bots-1920,bots-360 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/b.json"
+  assert_eq "$(jq -c .errors "$T/b.json")" "[]" || { _da_down; return 1; }
+  local v s got
+  for v in bots bots-1280 bots-1920 bots-360; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, fit: (.botsFit // null | if . == null then null else {controls, cut, tableSideways, pageSideways, wordPerLine, spills} end)}' "$T/b.json")"
+      assert_eq "$got" '{"error":null,"fit":{"controls":15,"cut":[],"tableSideways":false,"pageSideways":false,"wordPerLine":[],"spills":[]}}' || { echo "$v $s: $got"; _da_down; return 1; }
+    done
+  done
+  _da_down
+}
+
 # The Hosts cards at 1440 and 1280, both schemes: no two cards overlap, no card's content sticks out of it, and the page does not scroll sideways.
 test_dash_app_hosts_cards_fit_at_1440_and_1280() {
   [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }

@@ -166,7 +166,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
           <>
             <p>Spend ${spendUsd.toFixed(2)} on its runs this week</p>
             {missingCost > 0 && <p className="meta">{plural(missingCost, "run")} {missingCost === 1 ? "has" : "have"} no cost read.</p>}
-            <p className="meta">The cost cel reports for this product's runs; a pool's spend is a share of its window, not dollars, on this dashboard.</p>
+            <p className="meta">run cost; pool spend is per account</p>
           </>
         ) : runs.error ? (
           <p className="meta">The runs could not be read, so this week's spend is unknown.</p>

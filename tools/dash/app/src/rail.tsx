@@ -8,7 +8,7 @@ import { meta, sendControl, type Home, type Product } from "./api"
 import { diskLevelText, gibText, pctText } from "./hosts"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { productKey } from "./backlog"
-import { ageShort, plural } from "./format"
+import { ageShort, dayTime, plural } from "./format"
 import { useMedia, PHONE } from "./media"
 import { Palette } from "./palette"
 import { Link, PR_PATH, PRODUCT_PATH, RISK_CHECKS, hrefFor, useLocation } from "./router"
@@ -133,7 +133,7 @@ function AwayMode({ status }: { status: Home["away"] }) {
       <Button className="navlink" disabled={pending || !status} aria-pressed={on} data-agent-confirm={`Turns away mode ${on ? "off" : "on"}`} onClick={toggle}>
         Away mode: {on === undefined ? "unknown" : on ? "on" : "off"}
       </Button>
-      {on && status?.on && status.since && <time className="meta" dateTime={status.since}>Since {new Date(status.since).toLocaleString()}</time>}
+      {on && status?.on && status.since && <time className="meta" dateTime={status.since}>Since {dayTime(status.since)}</time>}
       {error && <p role="alert">{error}</p>}
     </div>
   )

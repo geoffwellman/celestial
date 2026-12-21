@@ -4715,10 +4715,26 @@ main a:not([data-slot]) {
   max-height: 100vh;
   overflow: auto;
 }
-/* THE BOTS PAGE (Settings > Agents & models > Bots): a bot's cells stack its facts; its detail opens beneath the table */
+/* THE BOTS PAGE (Settings > Agents & models > Bots): six columns, each a fixed share of the table, so a cell's text wraps inside its
+   share and never a word to a line; the action is the last column, its controls wrapping inside it and never clipped; a bot's latest
+   report is the line under its row; its detail opens beneath the table. */
+.bots-table { table-layout: fixed; }
+.bots-table th,
+.bots-table td { overflow-wrap: anywhere; }
+.bots-table thead th:nth-child(1) { width: 22%; }
+.bots-table thead th:nth-child(2) { width: 13%; }
+.bots-table thead th:nth-child(3) { width: 16%; }
+.bots-table thead th:nth-child(4) { width: 14%; }
+.bots-table thead th:nth-child(5) { width: 13%; }
+.bots-table thead th:nth-child(6) { width: 22%; }
 .bots-table th[scope="row"] { text-align: left; vertical-align: top; }
-.bots-cap { white-space: nowrap; }
 .bots-table td { vertical-align: top; }
+.bots-table tr.bots-main > * { border-bottom: 0; }
+.bots-table .bots-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.bots-table .bots-act > * { flex: none; }
+.bots-table .bots-report-row > td { padding-top: 0; }
+.bots-table .bots-report-row > td > span { display: inline; }
+.bots-table .bots-report-row > td > span + span { margin-inline-start: 0.5em; }
 .bots-table td > span, .bots-table th[scope="row"] > span, .bots-table td > code { display: block; }
 .bots-table td > code { display: inline-block; margin: 0 4px 2px 0; }
 .bots-name { font-weight: 600; }
@@ -4727,6 +4743,21 @@ main a:not([data-slot]) {
 .bots-detail { margin-top: 1.5rem; }
 .bots-detail pre { white-space: pre-wrap; background: var(--panel2); padding: 8px; border-radius: var(--ui-radius); }
 .bots-reports summary { cursor: pointer; }
+/* a phone (720 wide and under): each bot's facts stack under their labels and its action comes last, so no row needs a sideways scroll */
+@media (max-width: 720px) {
+  .bots-table thead { display: none; }
+  .bots-table,
+  .bots-table tbody,
+  .bots-table tr,
+  .bots-table th,
+  .bots-table td { display: block; width: 100%; }
+  .bots-table tbody tr { border-bottom: 1px solid var(--ui-border); padding: 8px 0; }
+  .bots-table tr.bots-main { border-bottom: 0; padding-bottom: 0; }
+  .bots-table th,
+  .bots-table td { border: 0; padding: 3px 0; }
+  .bots-table td[data-label]::before { content: attr(data-label); display: block; color: var(--ui-muted-foreground); font-size: 0.75rem; }
+  .bots-table .bots-act { margin-top: 6px; }
+}
 
 .st-g {
   font-size: 0.6875rem;

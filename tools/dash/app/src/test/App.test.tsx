@@ -1,12 +1,14 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
-import { beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { Home, UsageWindow } from "../api"
 import { App } from "../App"
 import { resetAt } from "../format"
 import { accountsFeed, checkpointFeed, decisionList, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
+
+afterEach(() => vi.unstubAllEnvs())
 
 const agent = createAgent({ allow: () => true })
 let feed: Home | Error = home()
@@ -50,9 +52,11 @@ const ready = async () => {
   return screen.findByRole("region", { name: "Needs you" })
 }
 test("the rail shows when away mode started and switches it off", async () => {
+  vi.stubEnv("TZ", "America/New_York")
   feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
   await ready()
   expect(screen.getByText(/Since /i, { selector: "time" })).toHaveAttribute("datetime", "2026-12-19T12:00:00Z")
+  expect(screen.getByText(/Since /i, { selector: "time" })).toHaveTextContent("Since 19 Dec 07:00")
   const toggle = screen.getByRole("button", { name: "Away mode: on" })
   expect(toggle).toHaveAttribute("data-agent-confirm", "Turns away mode off")
   await userEvent.click(toggle)

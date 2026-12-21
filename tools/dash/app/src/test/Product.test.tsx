@@ -557,4 +557,5 @@ test("This week counts the product's PRs landed in the seven days to the PR read
   await waitFor(() => expect(week).toHaveTextContent("2 landed"))
   await waitFor(() => expect(week).toHaveTextContent("Spend $2.00 on its runs this week"))
   expect(week).toHaveTextContent("1 run has no cost read")
+  expect(week).toHaveTextContent("run cost; pool spend is per account")
 })
