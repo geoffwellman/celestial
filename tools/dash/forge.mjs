@@ -189,14 +189,17 @@ export const createForge = ({ CEL_ROOT, cel }) => {
 
   // A Forgejo PR's checks at its head, as the rollup checksOf reads: one entry per check, { conclusion } or { state }
   // while it runs, [] for none, and null when cel could not answer for that head. Forgejo's list carries no checks, so
-  // this is the one read; it is kept per head for CHECKS_TTL so a poll does not ask the forge again.
+  // this is the one read; it is kept per head for CHECKS_TTL so a poll does not ask the forge again. A head whose every
+  // check has finished is kept for CHECKS_DONE_TTL: its answer moves only if someone reruns a check on that same head, and
+  // each open-list read would otherwise ask again for every open PR (b167: ten `cel pr checks` in one minute).
   const CHECKS_TTL = 30000;
+  const CHECKS_DONE_TTL = () => Number(process.env.CEL_DASH_CHECKS_DONE_TTL_MS) || 1800000;
   const FJ_CONCLUSION = { success: 'SUCCESS', failure: 'FAILURE', error: 'ERROR', warning: 'NEUTRAL' };
   const checkMemo = new Map();
   const prChecks = async (ws, repo, number, head) => {
     const key = `${ws.name}/${repo}#${number}@${head}`;
     const hit = checkMemo.get(key);
-    if (hit && Date.now() - hit.at < CHECKS_TTL) return hit.rollup;
+    if (hit && Date.now() - hit.at < (hit.done ? CHECKS_DONE_TTL() : CHECKS_TTL)) return hit.rollup;
     const r = await exec(cel(), ['pr', 'checks', `${repo}#${number}`, '--workspace', ws.name, '--json'], 60000);
     let got = null;
     try { got = r.ok ? JSON.parse(r.out) : null; } catch { got = null; }
@@ -204,7 +207,9 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     if (got && Array.isArray(got.checks) && got.head_sha === head) {
       rollup = got.checks.map((c) => (c.status !== 'completed' ? { state: 'PENDING' } : { conclusion: FJ_CONCLUSION[c.conclusion] || 'PENDING' }));
     }
-    checkMemo.set(key, { at: Date.now(), rollup });
+    // no checks at all is not finished: a head just pushed has none until CI registers its runs
+    const done = Array.isArray(rollup) && rollup.length > 0 && rollup.every((c) => c.conclusion && c.conclusion !== 'PENDING');
+    checkMemo.set(key, { at: Date.now(), rollup, done });
     if (checkMemo.size > 500) checkMemo.delete(checkMemo.keys().next().value);
     return rollup;
   };
