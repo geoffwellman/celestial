@@ -91,6 +91,30 @@ gateway:
   models_without_capabilities: claude-3-5-haiku-20241022, claude-3-7-sonnet-20250219, claude-opus-4-1-20250805, claude-opus-4-20250514, claude-sonnet-4-20250514, codex-auto-review, gpt-6-chat-thinking, gpt-5.6-sol, gpt-5.6-terra, claude-sonnet-4-5-20250929
 ```
 
+**omp's `models.yml` is read by the running omp first.** A running omp reloads
+`models.yml` on its own (every four hours, or when the file changes), and a file
+it refuses turns off every custom provider until a good file is read, so its
+agents fail with `No API key for provider` until they restart. The omp writer
+therefore keeps only the thinking efforts omp reads (`minimal`, `low`, `medium`,
+`high`, `xhigh`, `max`; the list is `GATEWAY_OMP_EFFORTS` in `lib/gateway.sh`).
+A catalog's other efforts, such as Codex's `persistent`, are dropped with their
+`effortMap` keys, and `cel gateway refresh` (and `cel update`) names each id
+that lost one. Pi's writer already keeps only the same set of efforts, so a new
+catalog value cannot reach Pi's `models.json`. Before the file is replaced,
+every distinct omp binary a running process uses reads the candidate alone (its
+`models --json` in an empty agent dir, bounded at 30 seconds). If one warns that
+`models.yml` failed validation, exits non-zero or does not list the gateway's
+ids, the publish is refused, the old file stays byte for byte, and the refusal
+names that omp's version and pid. With no omp running, the allow-list alone
+applies.
+
+A Rex-launched omp agent whose own log (`~/.omp/logs`) shows a `models.yml` load
+failure, or a model call with no API key, within the last 30 minutes is named by
+the steward (once, as one root item) and by `cel doctor`, with its restart in
+place on its saved session and model (`cel agent start <role> ... --restart`,
+with the launch line its receipt recorded). Herdr panes carry no process id, so
+this check covers Rex-launched agents only.
+
 **Pi and OMP never share an agent root.** Both read `PI_CODING_AGENT_DIR`, and
 OMP's startup renames every Pi-style `--blue-...--` session directory under its
 root, with no check that a Pi process is live; Pi never re-creates a vanished

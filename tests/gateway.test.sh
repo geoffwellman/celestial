@@ -1127,8 +1127,9 @@ test_refresh_gives_every_published_claude_and_codex_id_its_cached_capabilities()
     | select(.contextWindow > 0 and .maxTokens > 0 and .reasoning == true and (.thinking.efforts | length) > 0) | .id] | unique' "$T/omp/models.yml")"
   assert_eq "$(jq -nc --argjson w "$want" --argjson h "$omp" '$w - $h')" '[]' || { _gw_caps_teardown; return 1; }
   assert_eq "$(yq -c '[.providers[].models[] | select(has("contextWindow") | not) | .id]' "$T/omp/models.yml")" '[]' || { _gw_caps_teardown; return 1; }
+  # omp writes only the efforts it reads (b223): Codex's `persistent` is dropped, or omp 19.4.11 refuses the file.
   assert_eq "$(yq -c '.providers["celgw-codex"].models[] | select(.id == "gpt-6.3-astra") | [.contextWindow, .maxTokens, .reasoning, .thinking.mode, .thinking.efforts]' "$T/omp/models.yml")" \
-    '[272000,128000,true,"effort",["low","medium","high","xhigh","max","persistent"]]'
+    '[272000,128000,true,"effort",["low","medium","high","xhigh","max"]]'
   _gw_caps_teardown
 }
 

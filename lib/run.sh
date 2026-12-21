@@ -3095,6 +3095,56 @@ run_lane_duplicates() {
   return 0
 }
 
+# AN OMP AGENT WHOSE MODEL CALLS FAIL (b223). omp writes its own log per process
+# (~/.omp/logs/omp.<date>.<pid>.log, JSON lines). Two of its lines say the agent
+# cannot call a model: omp could not load models.yml - it then turns off EVERY
+# custom provider until a good file is read - or a model call found no API key
+# for its provider. Named for each Rex-launched omp agent whose last such line is
+# within _RUN_OMP_FAILURE_WINDOW seconds, so a failure that stops appearing is
+# not named after that. The receipts name the pid; the newest log of that pid is
+# read (a log's date is in its name, so the last one sorts newest). Rows:
+#   name<TAB>role<TAB>cause<TAB>restart line
+# rc 1 when a receipt is unreadable.
+_RUN_OMP_FAILURE_WINDOW=1800
+run_omp_failures() {
+  local f pid name role log line at cause provider relaunch restart now logd
+  now="$(date +%s)"
+  logd="${CEL_OMP_LOG_DIR:-$HOME/.omp/logs}"
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] || continue
+    _rex_receipt_valid "$f" || return 1
+    _rex_live "$f" || continue
+    [ "$(jq -r '.agent // empty' "$f")" = omp ] || continue
+    pid="$(jq -r .pid "$f")"
+    log="$(ls -1 "$logd"/omp.*."$pid".log 2>/dev/null | sed -n '$p')" || log=""
+    [ -n "$log" ] || continue
+    line="$(tail -c 8000000 "$log" 2>/dev/null \
+      | { grep -e 'Failed to parse config file' -e 'No API key for provider' || true; } \
+      | { jq -Rc 'fromjson? | select(. != null) | select((.message == "Failed to parse config file" and ((.path // "") | endswith("models.yml")))
+          or (((.errorMessage // "") + " " + (.message // "")) | contains("No API key for provider")))' 2>/dev/null || true; } \
+      | sed -n '$p')" || line=""
+    [ -n "$line" ] || continue
+    at="$(date -d "$(jq -r .timestamp <<<"$line")" +%s 2>/dev/null)" || continue
+    [ $((now - at)) -le "$_RUN_OMP_FAILURE_WINDOW" ] || continue
+    name="$(jq -r .name "$f")"
+    role="$(jq -r '.role // "?"' "$f")"
+    if [ "$(jq -r .message <<<"$line")" = "Failed to parse config file" ]; then
+      cause="its models.yml failed to load, so omp turns off every custom provider until a good file is read"
+    else
+      provider="$(jq -r '.provider // "?"' <<<"$line")"
+      cause="a model call found no API key for provider $provider"
+    fi
+    relaunch="$(jq -r "$REX_RELAUNCH_JQ"' (.relaunch // []) | relaunch_words | join(" ")' "$f")"
+    if [ -n "$relaunch" ]; then
+      restart="cel $relaunch --restart"
+    else
+      restart="cel agent start $role --restart (its launch line is not recorded: add the --product and --workspace it was started with)"
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$name" "$role" "$cause" "$restart"
+  done
+  return 0
+}
+
 # CLAIMING A SESSION. Two launches that overlap both see an empty /proc -
 # neither agent has started yet. The check and a short-lived claim are taken
 # under one flock, so the second launch inside the window

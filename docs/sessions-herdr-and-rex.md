@@ -302,6 +302,10 @@ gets one `blocked` item until it is closed. The same check catches `claude -c`
 typed into a shell Rex restored in an agent's old session, and a resume of an
 agent whose session such a `-c` already holds is refused.
 
+The same step names a Rex-launched omp agent whose own log shows its `models.yml`
+failed to load, or a model call with no API key, within the last 30 minutes, with
+the restart in place on its saved session and model; see [gateway.md](gateway.md).
+
 The steward also keeps rex current, at most every 30 minutes:
 
 ```sh

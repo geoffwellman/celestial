@@ -1060,6 +1060,25 @@ doctor_lane_duplicate_lines() { # -> 1 when any managed agent has a second runti
   return "$bad"
 }
 
+# AN OMP AGENT WHOSE MODEL CALLS FAIL (b223): its models.yml did not load (every
+# custom provider is off) or a model call found no API key, per its own log
+# (run_omp_failures). One line per agent, with the restart in place on its saved
+# session and model. A failure.
+doctor_omp_failure_lines() { # -> 1 when any omp agent's model calls fail
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  local name role cause restart bad=0 rows
+  if ! rows="$(run_omp_failures)"; then
+    c_warn "a Rex receipt is unreadable - could not check omp agents' model calls"; return 0
+  fi
+  while IFS=$'\t' read -r name role cause restart; do
+    [ -n "$name" ] || continue
+    c_err "$name ($role) is failing its model calls: $cause - restart it in place on its saved session and model: $restart"
+    bad=1
+  done <<<"$rows"
+  return "$bad"
+}
+
 # AN AGENT THE STEWARD COULD NOT BRING BACK after a Rex restart, whose resume
 # it still owes and retries (lib/rex.sh rex_resume_owed). A failure.
 doctor_rex_owed_lines() { # -> 1 when any resume is owed
@@ -1567,6 +1586,7 @@ cmd_doctor() {
   doctor_inbox_hook_lines || fail=1
   doctor_shared_session_lines || fail=1
   doctor_lane_duplicate_lines || fail=1
+  doctor_omp_failure_lines || fail=1
   doctor_rex_owed_lines || fail=1
   doctor_rex_extra_listen_lines || fail=1
   doctor_agent_roots_lines || fail=1

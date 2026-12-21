@@ -127,6 +127,118 @@ test_omp_models_write_keeps_unrelated_providers() {
   _gwc_teardown
 }
 
+# A stand-in for omp 19.4.11's `models --json`, as the evidence measured it (b223):
+# an effort outside STUB_OMP_ACCEPTS (default: the six it accepts) makes it warn
+# that models.yml failed validation on stderr, exit 0 and list no celgw entry;
+# otherwise it lists each celgw and celgw-codex id. Its version: STUB_OMP_VERSION.
+_gwc_stub_omp() { # <dir> -> <dir>/omp
+  mkdir -p "$1"
+  cat >"$1/omp" <<'EOS'
+#!/bin/sh
+if [ "$1" = --version ]; then echo "omp/${STUB_OMP_VERSION:-19.4.11}"; exit 0; fi
+[ "$1" = models ] && [ "$2" = --json ] || exit 2
+json="$(yq -c . "$PI_CODING_AGENT_DIR/models.yml" 2>/dev/null)" || json='{}'
+accepts="${STUB_OMP_ACCEPTS:-minimal low medium high xhigh max}"
+bad="$(printf '%s' "$json" | jq -r --arg a "$accepts" '[(.providers // {})[] | (.models // [])[] | (.thinking.efforts // [])[]] | map(select(. as $e | ($a | split(" ") | index($e)) | not)) | .[0] // empty')"
+if [ -n "$bad" ]; then
+  echo "Warning: models.yml validation failed - custom providers disabled" >&2
+  echo "Schema error: providers.celgw-codex.models.0.thinking.efforts: must be one of $accepts (was \"$bad\")" >&2
+  echo '{"models":[]}'
+  exit 0
+fi
+printf '%s' "$json" | jq -c '{models: [(.providers // {}) | to_entries[] | select(.key == "celgw" or .key == "celgw-codex") | .key as $p | (.value.models // [])[] | {provider: $p, kind: "chat", id: .id}]}'
+EOS
+  chmod +x "$1/omp"
+}
+
+# A process table with one live omp (pid 4242) whose exe is the stand-in in <dir>.
+_gwc_proc_omp() { # <dir>
+  mkdir -p "$T/proc/4242"; ln -sfn "$1/omp" "$T/proc/4242/exe"; export CEL_PROC_ROOT="$T/proc"
+}
+
+# omp 19.8.6's catalog carries `persistent` (Codex lists it, with an effortMap
+# naming its wire value). omp 19.4.11 turns off every custom provider for it. The
+# writer drops the effort and its effortMap key, the file reads clean on 19.4.11,
+# and the refresh says which ids lost one.
+test_omp_writer_drops_a_thinking_effort_omp_cannot_read_and_the_file_it_writes_loads() {
+  _gwc_setup
+  _gwc_stub_omp "$T/stub"; _gwc_proc_omp "$T/stub"
+  cat >"$T/catalog-persistent.json" <<'EOS'
+[{"id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000,
+  "thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high","persistent"]}}]
+EOS
+  cat >"$CEL_OMP_CODEX_CATALOG_FILE" <<'EOS'
+[{"id":"gpt-5.5","name":"GPT fixture","reasoning":true,"input":["text","image"],"contextWindow":272000,"maxTokens":128000,"thinking":{"mode":"effort","efforts":["low","medium","high","persistent"],"effortMap":{"persistent":"disabled"}}},
+ {"id":"gpt-5.5-codex","name":"Codex fixture","reasoning":true,"input":["text","image"],"contextWindow":400000,"maxTokens":128000,"thinking":{"mode":"effort","efforts":["medium"]}},
+ {"id":"gpt-5.6-2026-10-01","name":"Versioned fixture","reasoning":false,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000},
+ {"id":"codex-mini-latest","name":"Mini fixture","reasoning":true,"input":["text"],"contextWindow":200000,"maxTokens":100000,"thinking":{"mode":"effort","efforts":["low","high"]}}]
+EOS
+  local f="$T/omp/models.yml" out rc=0
+  out="$(GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$f" "$T/catalog-persistent.json" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { _gwc_teardown; unset CEL_PROC_ROOT; return 1; }
+  assert_eq "$(grep -c persistent "$f" || true)" 0
+  assert_eq "$(yq -r '.providers.celgw.models[0].thinking.efforts | join(",")' "$f")" "low,medium,high"
+  assert_eq "$(yq -r '.providers["celgw-codex"].models[0].thinking | has("effortMap")' "$f")" false
+  assert_contains "$out" "celgw/omp/claude-sonnet-4-6 persistent"
+  assert_contains "$out" "celgw-codex/gpt-5.5 persistent"
+  PI_CODING_AGENT_DIR="$T/omp" "$T/stub/omp" models --json >"$T/reader.json" 2>"$T/reader.err"
+  assert_eq "$?" 0
+  assert_eq "$(grep -c 'validation failed' "$T/reader.err" || true)" 0
+  assert_eq "$(jq -r '[.models[] | select(.provider == "celgw")] | length' "$T/reader.json")" 1
+  unset CEL_PROC_ROOT
+  _gwc_teardown
+}
+
+# A running omp that refuses the candidate keeps the file byte for byte, names
+# its version and the error, and leaves no temporary file. When it reads the same
+# candidate, the publish goes through.
+test_omp_writer_keeps_the_old_models_yml_when_a_running_omp_refuses_the_candidate() {
+  _gwc_setup
+  _gwc_stub_omp "$T/stub"; _gwc_proc_omp "$T/stub"
+  local f="$T/omp/models.yml" out rc=0
+  gateway_omp_models_write "$f" "$T/catalog.json" >/dev/null 2>&1 || { echo "first write failed"; _gwc_teardown; unset CEL_PROC_ROOT; return 1; }
+  cp "$f" "$T/old-models.yml"
+  cat >"$T/catalog-xhigh.json" <<'EOS'
+[{"id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000,
+  "thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high","xhigh"]}}]
+EOS
+  export STUB_OMP_ACCEPTS='minimal low medium high'
+  out="$(GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$f" "$T/catalog-xhigh.json" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { unset STUB_OMP_ACCEPTS; _gwc_teardown; unset CEL_PROC_ROOT; return 1; }
+  cmp -s "$f" "$T/old-models.yml" || { echo "the old models.yml was replaced"; unset STUB_OMP_ACCEPTS; _gwc_teardown; unset CEL_PROC_ROOT; return 1; }
+  assert_contains "$out" "omp 19.4.11 (pid 4242) warned that models.yml failed validation"
+  assert_contains "$out" "the file stays as it was"
+  assert_eq "$(ls -A "$T/omp" | grep -c '^\.models' || true)" 0
+  export STUB_OMP_ACCEPTS='minimal low medium high xhigh max'
+  GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$f" "$T/catalog-xhigh.json" >/dev/null 2>&1
+  assert_eq "$?" 0
+  assert_eq "$(yq -r '.providers.celgw.models[0].thinking.efforts | join(",")' "$f")" "low,medium,high,xhigh"
+  unset STUB_OMP_ACCEPTS CEL_PROC_ROOT
+  _gwc_teardown
+}
+
+# With no omp running only the allow-list stands: a process whose exe is not omp
+# is never asked, so a stand-in that would refuse the candidate (named node here)
+# does not block the publish. An empty process table publishes the same way.
+test_omp_writer_publishes_on_the_allow_list_alone_when_no_omp_runs() {
+  _gwc_setup
+  _gwc_stub_omp "$T/stub"; cp "$T/stub/omp" "$T/stub/node"
+  mkdir -p "$T/proc/4243"; ln -sfn "$T/stub/node" "$T/proc/4243/exe"; export CEL_PROC_ROOT="$T/proc"
+  export STUB_OMP_ACCEPTS='minimal low medium high'
+  cat >"$T/catalog-xhigh.json" <<'EOS'
+[{"id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000,
+  "thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high","xhigh"]}}]
+EOS
+  gateway_omp_models_write "$T/omp/models.yml" "$T/catalog-xhigh.json" >/dev/null 2>&1
+  assert_eq "$?" 0 || { unset STUB_OMP_ACCEPTS CEL_PROC_ROOT; _gwc_teardown; return 1; }
+  assert_eq "$(yq -r '.providers.celgw.models[0].thinking.efforts | join(",")' "$T/omp/models.yml")" "low,medium,high,xhigh"
+  rm -rf "$T/proc"; mkdir -p "$T/proc"
+  gateway_omp_models_write "$T/omp/models2.yml" "$T/catalog-xhigh.json" >/dev/null 2>&1
+  assert_eq "$?" 0
+  unset STUB_OMP_ACCEPTS CEL_PROC_ROOT
+  _gwc_teardown
+}
+
 # ---------------------------------------------------------------- the router
 
 _gwc_profile() { # <runtime> <model> -> resolves a gateway profile in $T
