@@ -349,6 +349,14 @@ pub struct Life {
     /// someone else's.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub save_start: u64,
+    /// When the receipt last changed what its provider's state is judged by
+    /// (`state`, the stop and resume records, a start the reaper recorded, a
+    /// save's mark, a claim under way), in epoch milliseconds; 0 never. Set by
+    /// [`update`] alone. A provider listing taken before it may show the
+    /// sandbox as it was before the change, so the reaper judges the receipt on
+    /// a listing taken after it (reaper::changed_after).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub state_at: u64,
     /// The last time the provider stopped it on its own while this receipt
     /// said running (its idle backstop, its dashboard): found by the reaper,
     /// the relay or the model link, or by a stop or resume asked for.
@@ -617,6 +625,40 @@ pub fn create(r: &Receipt) -> Result<()> {
     write(r, &l)
 }
 
+/// What the provider's state is judged by (reaper::judge): the state, the stop
+/// and resume records, a start the reaper recorded, a save's mark and a claim
+/// under way. A write that changes any of these is a change to the receipt's
+/// provider state, which `life.state_at` records.
+#[derive(PartialEq)]
+struct Judged {
+    state: State,
+    stopped_by: String,
+    stopped_at: u64,
+    resumed_at: u64,
+    provider_stop: Option<ProviderStop>,
+    provider_start: Option<ProviderStart>,
+    host_stop: Option<HostStop>,
+    save_start: u64,
+    resuming: Option<Hold>,
+}
+
+impl Judged {
+    fn of(r: &Receipt) -> Judged {
+        let l = &r.life;
+        Judged {
+            state: r.state,
+            stopped_by: l.stopped_by.clone(),
+            stopped_at: l.stopped_at,
+            resumed_at: l.resumed_at,
+            provider_stop: l.provider_stop.clone(),
+            provider_start: l.provider_start.clone(),
+            host_stop: l.host_stop.clone(),
+            save_start: l.save_start,
+            resuming: l.resuming.clone(),
+        }
+    }
+}
+
 /// Read, change and write one receipt under its lock. `f` may refuse.
 pub fn update<F>(id: &str, f: F) -> Result<Receipt>
 where
@@ -625,8 +667,12 @@ where
     let l = lock(id)?;
     let mut r = load(id)?;
     let was = r.state;
+    let judged = Judged::of(&r);
     f(&mut r)?;
     r.updated_at = util::now();
+    if Judged::of(&r) != judged {
+        r.life.state_at = util::wall_ms();
+    }
     // Each change of state is kept, with when: the receipt's runs.
     if r.state != was {
         r.life.history.push(Event {
@@ -962,5 +1008,40 @@ pub(crate) mod tests {
         };
         r.roll_window(u64::MAX);
         assert_eq!(r.cap_warnings(u64::MAX).len(), 2);
+    }
+
+    /// `life.state_at` moves for a change the reaper judges (a stop, a resume)
+    /// and not for one it does not (a relay's heartbeat, a note): a busy relay
+    /// never holds the reaper off a sandbox.
+    #[test]
+    fn state_at_moves_for_a_stop_or_resume_and_not_for_a_heartbeat() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        create(&sample("sbx-t")).unwrap();
+        update("sbx-t", |r| {
+            r.state = State::Running;
+            Ok(())
+        })
+        .unwrap();
+        let running = load("sbx-t").unwrap().life.state_at;
+        assert!(running > 0, "a change to running is recorded");
+        update("sbx-t", |r| {
+            r.relayed_at = 5;
+            r.note = Some("heartbeat".into());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(load("sbx-t").unwrap().life.state_at, running);
+        while util::wall_ms() <= running {
+            std::hint::spin_loop();
+        }
+        update("sbx-t", |r| {
+            r.state = State::Stopped;
+            r.life.stopped_by = "host".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(load("sbx-t").unwrap().life.state_at > running);
+        fs::remove_dir_all(d).unwrap();
     }
 }

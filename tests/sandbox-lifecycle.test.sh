@@ -1467,3 +1467,70 @@ test_sandbox_life_a_stale_save_mark_does_not_stop_a_later_start() {
   assert_eq "$(_field "$id" life.save_start)" null || { echo "the stale mark stayed"; _lc_down; return 1; }
   _lc_down
 }
+
+# The reaper records a provider's stop of a sandbox its receipt said was running
+# as the owner's. `correct-stop` from the owner's own terminal puts cel's stop
+# back: stopped_by host, mail wakes the sandbox again, and the verb prints the
+# record before and after and what changed. An agent is refused, at a terminal
+# of its own or not.
+_agent_term() { # <cel args...> - cel from a terminal, with an agent's mark: an agent's own shell
+  env CEL_INBOX_ME=w1 script -qec "$(printf '%q ' "$CEL_ROOT/bin/cel" "$@")" /dev/null </dev/null
+}
+test_sandbox_life_correct_stop_puts_a_provider_stop_back_as_cels_and_mail_wakes_it() {
+  _lc || return 1
+  local id rc out
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _provider_stops "$id"
+  _reap "$(date +%s)"
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { _cel sandbox status "$id"; _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox correct-stop "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent's correct-stop put the stop back"; _lc_down; return 1; }
+  assert_contains "$out" "owner's" || { _lc_down; return 1; }
+  rc=0; out="$(_agent_term sandbox correct-stop "$id" 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent at its own terminal put the stop back"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { echo "a refused correction changed the record"; _lc_down; return 1; }
+  _human sandbox correct-stop "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" host || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop)" null || { _lc_down; return 1; }
+  assert_contains "$(_field "$id" note)" "put back as cel's own stop by the owner" || { _lc_down; return 1; }
+  jq -e '(.changed | contains(["stopped_by"])) and (.changed | contains(["provider_stop"]))' "$T/human.out" >/dev/null \
+    || { echo "the verb did not name what it changed"; cat "$T/human.out"; _lc_down; return 1; }
+  jq -e '.before.stopped_by == "owner" and (.before.owner_stop | type) == "string" and .after.stopped_by == "host" and .after.resume_refused == null' "$T/human.out" >/dev/null \
+    || { echo "the verb did not print the record before and after"; cat "$T/human.out"; _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'wake after the correction' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' state)\" = running ]" || { _cel sandbox status "$id"; _lc_down; return 1; }
+  _lc_down
+}
+
+# The verb is the owner's alone, at his own terminal: core is refused a misread
+# stop as any agent is. The owner's own refusals hold for him too: a running
+# sandbox, cel's own stop and his own stop from his shell are not put back.
+test_sandbox_life_correct_stop_is_the_owners_alone_and_refuses_what_is_not_a_misread() {
+  _lc || return 1
+  local id rc out
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _provider_stops "$id"
+  _reap "$(date +%s)"
+  rc=0; out="$(CEL_ROLE=core _cel sandbox correct-stop "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "core put a misread stop back"; _lc_down; return 1; }
+  assert_contains "$out" "owner's" || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { echo "core's refusal changed the record"; _lc_down; return 1; }
+  _human sandbox correct-stop "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" host || { cat "$T/human.out"; _lc_down; return 1; }
+  rc=0; _human sandbox correct-stop "$id" >"$T/human.out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "a stop already cel's was put back again"; _lc_down; return 1; }
+  assert_contains "$(cat "$T/human.out")" "already cel's" || { _lc_down; return 1; }
+  _cel sandbox resume "$id" </dev/null >/dev/null 2>"$T/r.err" || { cat "$T/r.err"; _lc_down; return 1; }
+  rc=0; _human sandbox correct-stop "$id" >"$T/human.out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "a running sandbox's stop was put back"; _lc_down; return 1; }
+  assert_contains "$(cat "$T/human.out")" "is running" || { cat "$T/human.out"; _lc_down; return 1; }
+  _human sandbox stop "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  rc=0; _human sandbox correct-stop "$id" >"$T/human.out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "the owner's own stop was put back"; _lc_down; return 1; }
+  assert_contains "$(cat "$T/human.out")" "owner's own shell" || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { echo "a refused correction changed the owner's stop"; _lc_down; return 1; }
+  _lc_down
+}

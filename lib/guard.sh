@@ -1315,6 +1315,19 @@ _guard_cel_sandbox_owner() { # <commands> -> 0 when one is cel sandbox resume --
   done < <(_guard_segments "$1")
   return 1
 }
+# `cel sandbox correct-stop <id>` puts a stop of cel's back as cel's, where the
+# reaper had taken its provider's stop of the sandbox for the owner's
+# (agentlife::put_back_cels_stop): the owner himself, at his own terminal, and no
+# one else - no agent and not core, however the line is wrapped, as `resume
+# --owner` is refused. The rule reads the line the segmenter reads.
+_guard_cel_sandbox_correct_stop() { # <commands> -> 0 when one is cel sandbox correct-stop
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ ^cel\ sandbox\ correct-stop(\ |$) ]] && return 0
+  done < <(_guard_segments "$1")
+  return 1
+}
+_GUARD_SANDBOX_CORRECT_STOP_DENY='deny cel sandbox correct-stop is the owner himself, at his own terminal - no agent or core puts a sandbox stop back as cel, however it is wrapped; tell root, which tells the owner'
 # Where an agent sandbox's work is saved (`cel sandbox set <id> --host-repo
 # PATH`, and `cel sandbox save <id> --repo PATH`, which records the checkout
 # it is given) is the owner's too, from his own terminal (util::human_shell,
@@ -5261,6 +5274,7 @@ guard_classify() { # <role> <command>
   if _guard_qa_record_lib "$raw"; then printf '%s' "$_GUARD_QA_RECORD_LIB_DENY"; return 0; fi
   if _guard_cel_env_tamper "$code"; then printf '%s' "$_GUARD_CEL_ENV_DENY"; return 0; fi
   if _guard_cel_sandbox_owner "$cmd"; then printf '%s' "$_GUARD_SANDBOX_OWNER_DENY"; return 0; fi
+  if _guard_cel_sandbox_correct_stop "$cmd"; then printf '%s' "$_GUARD_SANDBOX_CORRECT_STOP_DENY"; return 0; fi
   if hr="$(_guard_cel_sandbox_host_repo "$cmd")"; then printf 'deny cel sandbox %s %s' "$hr" "$_GUARD_SANDBOX_HOST_REPO_DENY"; return 0; fi
   if _guard_cel_sandbox_shed "$code" "$cmd"; then printf '%s' "$_GUARD_SANDBOX_SHED_DENY"; return 0; fi
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
