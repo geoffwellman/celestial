@@ -801,6 +801,11 @@ GATEWAY_IMAGE_ID_RE='^(gpt-image([-.]|$)|chatgpt-image([-.]|$)|dall-e([-.]|$))'
 # THINKING_EFFORTS (tools/omp-model-cache.mjs clientEfforts), so Pi is not exposed.
 GATEWAY_OMP_EFFORTS='["minimal","low","medium","high","xhigh","max"]'
 
+# The omp check (_gateway_omp_refusal) is bounded per omp binary, in seconds, and a
+# publish takes _GATEWAY_OMP_PUBLISH_TRIES lock-free checks before one under the lock (b223).
+_GATEWAY_OMP_CHECK_SECS=10
+_GATEWAY_OMP_PUBLISH_TRIES=5
+
 # gateway.models_without_capabilities: bare ids, a YAML list or a comma or
 # space separated string. A JSON array.
 gateway_models_without_caps_json() {
@@ -1327,20 +1332,71 @@ gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog j
     fi
     return 1
   fi
-  _gateway_locked_publish "$f" _gateway_omp_publish "$claude_block" "$codex_block" "$n_claude" "$n_codex" || return 1
+  _gateway_omp_publish "$f" "$claude_block" "$codex_block" "$n_claude" "$n_codex" || return 1
   _gateway_missing_rc "$GATEWAY_OMP_MISSING"
 }
 
-# omp's read-merge-rename, under the file lock. NON-DESTRUCTIVE like pi's writer:
-# existing model entries keep their fields and ids no longer published are kept;
-# only GATEWAY_PI_WRITE=refresh lets the catalog's fields win (nothing is ever
-# removed). Provider-level fields (name, baseUrl, api, apiKey, headers) follow
-# the same precedence: existing values win on launch, the plane's on refresh.
-_gateway_omp_publish() { # <real path> <claude block> <codex block> <n claude> <n codex>
-  local f="$1" claude_block="$2" codex_block="$3" n_claude="$4" n_codex="$5" cur tmp refresh=false
+# omp's read-merge-rename, with the file lock held only for the reads and the
+# rename. NON-DESTRUCTIVE like pi's writer: existing model entries keep their
+# fields and ids no longer published are kept; only GATEWAY_PI_WRITE=refresh lets
+# the catalog's fields win (nothing is ever removed). Provider-level fields (name,
+# baseUrl, api, apiKey, headers) follow the same precedence: existing values win on
+# launch, the plane's on refresh.
+#
+# THE ORDER (b223 follow-up). The candidate is built under the lock from the file
+# as it is, then every running omp reads it with NO lock held (a check takes up to
+# _GATEWAY_OMP_CHECK_SECS per binary, and another launch's write must not wait for
+# that), then the rename happens under the lock only if the file still holds the
+# bytes the candidate was built from. If it changed meanwhile the candidate is built
+# again from the new file and checked again, so a write that landed in between is
+# merged, never overwritten, and nothing is published that was not checked. A file
+# that keeps changing for _GATEWAY_OMP_PUBLISH_TRIES builds gets one last try that
+# builds, checks and renames under the lock, so a busy file still gets the write.
+_gateway_omp_publish() { # <models.yml> <claude block> <codex block> <n claude> <n codex>
+  local f="$1" real dir cand base n=0 rc=0
+  shift
+  real="$(readlink -f "$f" 2>/dev/null)" || real="$f"
+  [ -n "$real" ] || real="$f"
+  mkdir -p "$(dirname "$real")" || return 1
+  dir="$(dirname "$real")"
+  cand="$(mktemp "$dir/.models.cand.XXXXXX")" || return 1
+  base="$(mktemp "$dir/.models.base.XXXXXX")" || { rm -f "$cand"; return 1; }
+  while :; do
+    rc=0
+    _gateway_locked_publish "$real" _gateway_omp_candidate "$cand" "$base" "$@" || rc=$?
+    case "$rc" in
+      0) ;;
+      3) rc=0; break ;;          # unchanged: nothing to write
+      *) break ;;
+    esac
+    _gateway_omp_validate "$cand" || { rc=1; break; }
+    rc=0
+    _gateway_locked_publish "$real" _gateway_omp_commit "$cand" "$base" || rc=$?
+    [ "$rc" -eq 4 ] || break     # 0 published; anything else is an error
+    n=$((n + 1))
+    if [ "$n" -ge "$_GATEWAY_OMP_PUBLISH_TRIES" ]; then
+      # other writers kept landing during the check: one last try builds, checks and
+      # commits under the lock, so a busy file still gets this write (the others wait
+      # for one bounded check instead of this one giving up)
+      rc=0
+      _gateway_locked_publish "$real" _gateway_omp_locked_cycle "$cand" "$base" "$@" || rc=$?
+      [ "$rc" -ne 3 ] || rc=0
+      break
+    fi
+  done
+  rm -f "$cand" "$base"
+  return "$rc"
+}
+
+# The candidate, under the file lock: <real path> <candidate> <base> <claude
+# block> <codex block> <n claude> <n codex>. The base is a copy of the file it was
+# built from (empty when there is none). rc 0 with the candidate written, 3 when
+# the file would not change (nothing to write), 1 on error.
+_gateway_omp_candidate() {
+  local f="$1" cand="$2" base="$3" claude_block="$4" codex_block="$5" n_claude="$6" n_codex="$7" cur refresh=false
   [ "${GATEWAY_PI_WRITE:-launch}" = refresh ] && refresh=true
+  if [ -e "$f" ]; then cp -- "$f" "$base" || return 1; else : >"$base"; fi
   cur='{}'; [ -s "$f" ] && cur="$(yq -c '. // {}' "$f")"
-  tmp="$(mktemp "$(dirname "$f")/.models.XXXXXX")"
   jq --argjson c "$claude_block" --argjson x "$codex_block" --arg k "$GATEWAY_OMP_PROVIDER" --argjson nc "$n_claude" --argjson nx "$n_codex" --argjson refresh "$refresh" '
       def mm($old; $new):
         [ $new[] | . as $e0 | (($old // []) | map(select(.id == $e0.id)) | .[0]) as $e
@@ -1353,13 +1409,31 @@ _gateway_omp_publish() { # <real path> <claude block> <codex block> <n claude> <
       .providers = ((.providers // {})
         + (if $nc > 0 then {($k): blk($k; $c)} else {} end)
         + (if $nx > 0 then {($k + "-codex"): blk($k + "-codex"; $x)} else {} end))' <<<"$cur" \
-    | yq -y . >"$tmp" || { rm -f "$tmp"; return 1; }
+    | yq -y . >"$cand" || return 1
   # unchanged => no write (the file is shared with live sessions)
-  if [ -s "$f" ] && [ "$(yq -cS . "$tmp")" = "$(yq -cS . "$f")" ]; then rm -f "$tmp"; return 0; fi
-  # the candidate is read by every running omp first; a refusal keeps the file (_gateway_omp_validate)
-  _gateway_omp_validate "$tmp" || { rm -f "$tmp"; return 1; }
-  chmod --reference="$f" "$tmp" 2>/dev/null || true
-  mv "$tmp" "$f"
+  if [ -s "$f" ] && [ "$(yq -cS . "$cand")" = "$(yq -cS . "$f")" ]; then return 3; fi
+  chmod --reference="$f" "$cand" 2>/dev/null || true
+}
+
+# Build, check and commit in one hold of the lock: the publish's last try, when other
+# writers kept changing the file during its checks. rc 0 published, 3 nothing to write.
+_gateway_omp_locked_cycle() { # <real path> <candidate> <base> <claude block> <codex block> <n claude> <n codex>
+  local f="$1" cand="$2"
+  _gateway_omp_candidate "$@" || return $?
+  _gateway_omp_validate "$cand" || return 1
+  touch -- "$cand" && mv -- "$cand" "$f"
+}
+
+# The rename, under the file lock: <real path> <candidate> <base>. rc 4 when the
+# file no longer holds the bytes the candidate was built from (a write landed while
+# the candidate was checked), so the caller builds it again; nothing is replaced then.
+_gateway_omp_commit() {
+  local f="$1" cand="$2" base="$3"
+  if [ -e "$f" ]; then cmp -s -- "$f" "$base" || return 4
+  elif [ -s "$base" ]; then return 4; fi
+  # stamped now: the file was built before its check, and a load failure omp logged meanwhile
+  # must read as older than the file that replaced it (run_omp_failures compares the two)
+  touch -- "$cand" && mv -- "$cand" "$f"
 }
 
 # THE CANDIDATE IS READ BY EVERY OMP THAT IS RUNNING, BEFORE IT REPLACES THE FILE.
@@ -1402,13 +1476,13 @@ _gateway_omp_binaries() {
 # Whether one omp binary reads the candidate: prints nothing and returns 0 when
 # it does; returns 1 and prints the reason (its version, its pid, what it said)
 # when it refuses. It reads the candidate alone, in an empty agent dir and HOME,
-# so its own state never lands in the owner's; each run is bounded at 30 seconds.
+# so its own state never lands in the owner's; each run is bounded at _GATEWAY_OMP_CHECK_SECS.
 _gateway_omp_refusal() { # <candidate models.yml> <omp exe>
   local cand="$1" exe="$2" s rc=0 out err want have missing n why ver pid
   s="$(mktemp -d)" || { printf 'no temporary directory to read it in'; return 1; }
   mkdir -p "$s/agent" "$s/home"
   cp "$cand" "$s/agent/models.yml" || { rm -rf "$s"; printf 'the candidate could not be copied to read it'; return 1; }
-  out="$(cd "$s/home" && PI_CODING_AGENT_DIR="$s/agent" HOME="$s/home" timeout 30 "$exe" models --json 2>"$s/err")" || rc=$?
+  out="$(cd "$s/home" && PI_CODING_AGENT_DIR="$s/agent" HOME="$s/home" timeout "$_GATEWAY_OMP_CHECK_SECS" "$exe" models --json 2>"$s/err")" || rc=$?
   pid="${exe%/exe}"; pid="${pid##*/}"
   if [ "$rc" -ne 0 ]; then
     why="exited $rc: $(sed -n 1p "$s/err")"
@@ -1427,7 +1501,7 @@ _gateway_omp_refusal() { # <candidate models.yml> <omp exe>
     fi
   fi
   if [ -z "${why:-}" ]; then rm -rf "$s"; return 0; fi
-  ver="$(cd "$s/home" && HOME="$s/home" timeout 30 "$exe" --version 2>/dev/null | sed -n 1p)"
+  ver="$(cd "$s/home" && HOME="$s/home" timeout "$_GATEWAY_OMP_CHECK_SECS" "$exe" --version 2>/dev/null | sed -n 1p)"
   rm -rf "$s"
   ver="${ver##*/}"
   printf 'omp %s (pid %s) %s' "${ver:-version unknown}" "$pid" "$why"

@@ -3099,15 +3099,21 @@ run_lane_duplicates() {
 # (~/.omp/logs/omp.<date>.<pid>.log, JSON lines). Two of its lines say the agent
 # cannot call a model: omp could not load models.yml - it then turns off EVERY
 # custom provider until a good file is read - or a model call found no API key
-# for its provider. Named for each Rex-launched omp agent whose last such line is
-# within _RUN_OMP_FAILURE_WINDOW seconds, so a failure that stops appearing is
-# not named after that. The receipts name the pid; the newest log of that pid is
-# read (a log's date is in its name, so the last one sorts newest). Rows:
+# for its provider. Named for each Rex-launched omp agent (its receipt's pid is
+# live) whose log shows one of them still standing:
+#  - a models.yml load failure stands until models.yml is rewritten after its
+#    line (mtime newer): omp logs it once per reload, every four hours or when
+#    the file changes, and an idle broken agent logs nothing more, so a window
+#    would clear it while the agent still has no custom providers;
+#  - a "No API key" line stands for _RUN_OMP_FAILURE_WINDOW seconds, so one that
+#    stops appearing is not named after that.
+# The receipts name the pid; the newest log of that pid is read (a log's date is
+# in its name, so the last one sorts newest). Rows:
 #   name<TAB>role<TAB>cause<TAB>restart line
 # rc 1 when a receipt is unreadable.
 _RUN_OMP_FAILURE_WINDOW=1800
 run_omp_failures() {
-  local f pid name role log line at cause provider relaunch restart now logd
+  local f pid name role logd log load path at mt key cause provider relaunch restart now
   now="$(date +%s)"
   logd="${CEL_OMP_LOG_DIR:-$HOME/.omp/logs}"
   for f in "$(_rex_state)"/*.json; do
@@ -3118,22 +3124,33 @@ run_omp_failures() {
     pid="$(jq -r .pid "$f")"
     log="$(ls -1 "$logd"/omp.*."$pid".log 2>/dev/null | sed -n '$p')" || log=""
     [ -n "$log" ] || continue
-    line="$(tail -c 8000000 "$log" 2>/dev/null \
-      | { grep -e 'Failed to parse config file' -e 'No API key for provider' || true; } \
-      | { jq -Rc 'fromjson? | select(. != null) | select((.message == "Failed to parse config file" and ((.path // "") | endswith("models.yml")))
-          or (((.errorMessage // "") + " " + (.message // "")) | contains("No API key for provider")))' 2>/dev/null || true; } \
-      | sed -n '$p')" || line=""
-    [ -n "$line" ] || continue
-    at="$(date -d "$(jq -r .timestamp <<<"$line")" +%s 2>/dev/null)" || continue
-    [ $((now - at)) -le "$_RUN_OMP_FAILURE_WINDOW" ] || continue
-    name="$(jq -r .name "$f")"
-    role="$(jq -r '.role // "?"' "$f")"
-    if [ "$(jq -r .message <<<"$line")" = "Failed to parse config file" ]; then
-      cause="its models.yml failed to load, so omp turns off every custom provider until a good file is read"
-    else
-      provider="$(jq -r '.provider // "?"' <<<"$line")"
+    cause=""
+    # the LAST load failure, from the whole log: it may be older than any tail
+    load="$({ grep -e 'Failed to parse config file' "$log" || true; } \
+      | { jq -Rc 'fromjson? | select(.message == "Failed to parse config file" and ((.path // "") | endswith("models.yml")))' 2>/dev/null || true; } \
+      | sed -n '$p')" || load=""
+    if [ -n "$load" ]; then
+      path="$(jq -r '.path // ""' <<<"$load")"
+      at="$(date -d "$(jq -r .timestamp <<<"$load")" +%s 2>/dev/null)" || at=""
+      mt="$(stat -c %Y "$path" 2>/dev/null)" || mt=0
+      # standing unless the file was rewritten after the line (an unreadable time stands)
+      if [ -z "$at" ] || [ "$mt" -le "$at" ]; then
+        cause="its models.yml failed to load, so omp turns off every custom provider until a good file is read"
+      fi
+    fi
+    if [ -z "$cause" ]; then
+      key="$(tail -c 8000000 "$log" 2>/dev/null \
+        | { grep -e 'No API key for provider' || true; } \
+        | { jq -Rc 'fromjson? | select(. != null) | select(((.errorMessage // "") + " " + (.message // "")) | contains("No API key for provider"))' 2>/dev/null || true; } \
+        | sed -n '$p')" || key=""
+      [ -n "$key" ] || continue
+      at="$(date -d "$(jq -r .timestamp <<<"$key")" +%s 2>/dev/null)" || continue
+      [ $((now - at)) -le "$_RUN_OMP_FAILURE_WINDOW" ] || continue
+      provider="$(jq -r '.provider // "?"' <<<"$key")"
       cause="a model call found no API key for provider $provider"
     fi
+    name="$(jq -r .name "$f")"
+    role="$(jq -r '.role // "?"' "$f")"
     relaunch="$(jq -r "$REX_RELAUNCH_JQ"' (.relaunch // []) | relaunch_words | join(" ")' "$f")"
     if [ -n "$relaunch" ]; then
       restart="cel $relaunch --restart"

@@ -102,18 +102,27 @@ A catalog's other efforts, such as Codex's `persistent`, are dropped with their
 that lost one. Pi's writer already keeps only the same set of efforts, so a new
 catalog value cannot reach Pi's `models.json`. Before the file is replaced,
 every distinct omp binary a running process uses reads the candidate alone (its
-`models --json` in an empty agent dir, bounded at 30 seconds). If one warns that
+`models --json` in an empty agent dir, bounded at 10 seconds). If one warns that
 `models.yml` failed validation, exits non-zero or does not list the gateway's
 ids, the publish is refused, the old file stays byte for byte, and the refusal
 names that omp's version and pid. With no omp running, the allow-list alone
-applies.
+applies. The gate sees the omp processes whose executable is the omp binary (its
+`/proc/<pid>/exe` is named `omp`, a replaced binary included); an omp started
+through bun or node, whose executable is that runtime, is not seen and its binary
+is not checked. The check runs with no file lock held, so another writer is not
+held up by it; a write that lands during the check is merged into the candidate,
+which is checked again, and nothing is published that was not checked. If other
+writers keep changing the file through five checks, the last try builds, checks
+and replaces it while holding the lock, so a busy file still gets the write.
 
-A Rex-launched omp agent whose own log (`~/.omp/logs`) shows a `models.yml` load
-failure, or a model call with no API key, within the last 30 minutes is named by
-the steward (once, as one root item) and by `cel doctor`, with its restart in
-place on its saved session and model (`cel agent start <role> ... --restart`,
-with the launch line its receipt recorded). Herdr panes carry no process id, so
-this check covers Rex-launched agents only.
+The steward and `cel doctor` name a Rex-launched omp agent whose own log
+(`~/.omp/logs`) shows a standing failure, once, as one root item, with its restart
+in place on its saved session and model (`cel agent start <role> ... --restart`,
+with the launch line its receipt recorded). A failed `models.yml` load stands until
+the file is rewritten after it, or the agent exits; a "No API key" line stands for
+30 minutes. The check reads Rex receipts for the agent name and pid, so it covers
+Rex-launched agents only; an agent started in a Herdr pane has no receipt and is
+not named.
 
 **Pi and OMP never share an agent root.** Both read `PI_CODING_AGENT_DIR`, and
 OMP's startup renames every Pi-style `--blue-...--` session directory under its

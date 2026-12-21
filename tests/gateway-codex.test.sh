@@ -137,6 +137,16 @@ _gwc_stub_omp() { # <dir> -> <dir>/omp
 #!/bin/sh
 if [ "$1" = --version ]; then echo "omp/${STUB_OMP_VERSION:-19.4.11}"; exit 0; fi
 [ "$1" = models ] && [ "$2" = --json ] || exit 2
+# STUB_OMP_LOCK: log whether that lock file is free while this check runs (a writer
+# holding it blocks this probe). STUB_OMP_TOUCH: once, replace that file with
+# STUB_OMP_TOUCH_SRC, as a concurrent writer would during the check.
+if [ -n "${STUB_OMP_LOCK:-}" ]; then
+  if flock -n "$STUB_OMP_LOCK" true; then echo free >>"$STUB_OMP_LOG"; else echo held >>"$STUB_OMP_LOG"; fi
+fi
+if [ -n "${STUB_OMP_TOUCH:-}" ] && [ ! -e "$STUB_OMP_TOUCH_MARK" ]; then : >"$STUB_OMP_TOUCH_MARK"; cp "$STUB_OMP_TOUCH_SRC" "$STUB_OMP_TOUCH"; fi
+# STUB_OMP_SLEEP: the check takes that many seconds, as a slow omp would, and writes
+# the time it ended (epoch seconds) to STUB_OMP_DONE
+if [ -n "${STUB_OMP_SLEEP:-}" ]; then sleep "$STUB_OMP_SLEEP"; date +%s >"$STUB_OMP_DONE"; fi
 json="$(yq -c . "$PI_CODING_AGENT_DIR/models.yml" 2>/dev/null)" || json='{}'
 accepts="${STUB_OMP_ACCEPTS:-minimal low medium high xhigh max}"
 bad="$(printf '%s' "$json" | jq -r --arg a "$accepts" '[(.providers // {})[] | (.models // [])[] | (.thinking.efforts // [])[]] | map(select(. as $e | ($a | split(" ") | index($e)) | not)) | .[0] // empty')"
@@ -236,6 +246,71 @@ EOS
   gateway_omp_models_write "$T/omp/models2.yml" "$T/catalog-xhigh.json" >/dev/null 2>&1
   assert_eq "$?" 0
   unset STUB_OMP_ACCEPTS CEL_PROC_ROOT
+  _gwc_teardown
+}
+
+# The check runs with no file lock held: another launch's write must not wait for it
+# (b223 follow-up). The stand-in probes the lock while it runs.
+test_omp_check_runs_with_no_lock_held_so_another_writer_is_not_blocked() {
+  _gwc_setup
+  _gwc_stub_omp "$T/stub"; _gwc_proc_omp "$T/stub"
+  local f="$T/omp/models.yml"
+  gateway_omp_models_write "$f" "$T/catalog.json" >/dev/null 2>&1 || { echo "first write failed"; _gwc_teardown; unset CEL_PROC_ROOT; return 1; }
+  cat >"$T/catalog-xhigh.json" <<'EOS'
+[{"id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000,
+  "thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high","xhigh"]}}]
+EOS
+  export STUB_OMP_LOCK="$f.lock" STUB_OMP_LOG="$T/lockstate"; : >"$STUB_OMP_LOG"
+  rc=0; out="$(GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$f" "$T/catalog-xhigh.json" 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "second write refused: $out"; unset STUB_OMP_LOCK STUB_OMP_LOG CEL_PROC_ROOT; _gwc_teardown; return 1; }
+  assert_eq "$(cat "$STUB_OMP_LOG")" free
+  unset STUB_OMP_LOCK STUB_OMP_LOG CEL_PROC_ROOT
+  _gwc_teardown
+}
+
+# A write that lands while the candidate is checked is merged, not overwritten: the
+# candidate is built again from the file as it now is and checked again (b223
+# follow-up). Here another writer adds an owner's provider during the first check.
+test_omp_publish_merges_a_write_that_lands_while_the_candidate_is_checked() {
+  _gwc_setup
+  _gwc_stub_omp "$T/stub"; _gwc_proc_omp "$T/stub"
+  local f="$T/omp/models.yml"
+  gateway_omp_models_write "$f" "$T/catalog.json" >/dev/null 2>&1 || { echo "first write failed"; _gwc_teardown; unset CEL_PROC_ROOT; return 1; }
+  cat >"$T/catalog-xhigh.json" <<'EOS'
+[{"id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000,
+  "thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high","xhigh"]}}]
+EOS
+  jq -n '{baseUrl: "https://example.invalid/v1", apiKey: "MINE", models: []}' >"$T/mine.json"
+  yq -y --slurpfile m "$T/mine.json" '.providers.mine = $m[0]' "$f" >"$T/other2.yml"
+  export STUB_OMP_TOUCH="$f" STUB_OMP_TOUCH_SRC="$T/other2.yml" STUB_OMP_TOUCH_MARK="$T/touched"
+  rc=0; out="$(GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$f" "$T/catalog-xhigh.json" 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "write refused: $out"; unset STUB_OMP_TOUCH STUB_OMP_TOUCH_SRC STUB_OMP_TOUCH_MARK CEL_PROC_ROOT; _gwc_teardown; return 1; }
+  assert_eq "$([ -e "$T/touched" ] && echo touched)" touched
+  assert_eq "$(yq -r '.providers.mine.apiKey' "$f")" MINE
+  assert_eq "$(yq -r '.providers.celgw.models[0].thinking.efforts | join(",")' "$f")" "low,medium,high,xhigh"
+  unset STUB_OMP_TOUCH STUB_OMP_TOUCH_SRC STUB_OMP_TOUCH_MARK CEL_PROC_ROOT
+  _gwc_teardown
+}
+
+# The published file is stamped when it replaces the old one, not when it was built:
+# a load failure omp logs during the check must read as older than the fixed file, or
+# the steward would keep naming an agent that has since read a good file (b223 follow-up).
+test_omp_publish_stamps_the_file_at_the_rename_not_at_the_build() {
+  _gwc_setup
+  _gwc_stub_omp "$T/stub"; _gwc_proc_omp "$T/stub"
+  local f="$T/omp/models.yml"
+  gateway_omp_models_write "$f" "$T/catalog.json" >/dev/null 2>&1 || { echo "first write failed"; _gwc_teardown; unset CEL_PROC_ROOT; return 1; }
+  cat >"$T/catalog-xhigh.json" <<'EOS'
+[{"id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"input":["text","image"],"contextWindow":1000000,"maxTokens":128000,
+  "thinking":{"mode":"anthropic-adaptive","efforts":["low","medium","high","xhigh"]}}]
+EOS
+  export STUB_OMP_SLEEP=2 STUB_OMP_DONE="$T/check-done"
+  rc=0; out="$(GATEWAY_PI_WRITE=refresh gateway_omp_models_write "$f" "$T/catalog-xhigh.json" 2>&1)" || rc=$?
+  unset STUB_OMP_SLEEP STUB_OMP_DONE CEL_PROC_ROOT
+  [ "$rc" -eq 0 ] || { echo "write refused: $out"; _gwc_teardown; return 1; }
+  [ -s "$T/check-done" ] || { echo "no omp check ran"; _gwc_teardown; return 1; }
+  # the file was built 2 s before its check ended; it must carry a time from after that
+  [ "$(stat -c %Y "$f")" -ge "$(cat "$T/check-done")" ] || { echo "file stamped $(( $(cat "$T/check-done") - $(stat -c %Y "$f") )) s before its check ended"; _gwc_teardown; return 1; }
   _gwc_teardown
 }
 

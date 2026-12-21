@@ -390,7 +390,7 @@ _steward_twice_runtimes() {
 # it by this function): the agents that run twice, then the omp agents whose own
 # model calls fail. Both read the same Rex receipts.
 _steward_lane_duplicates() {
-  _steward_twice_runtimes
+  _steward_twice_runtimes || true
   _steward_omp_failures
 }
 
@@ -406,7 +406,7 @@ _steward_omp_failures() {
     c_warn "a Rex receipt is unreadable - the omp model-call check skipped this tick"; return 0
   fi
   if [ -z "$rows" ]; then
-    _steward_clear "$ws" agent-omp-models "no omp agent's model calls have failed in the last $((_RUN_OMP_FAILURE_WINDOW / 60)) minutes"
+    _steward_clear "$ws" agent-omp-models "no omp agent is failing its model calls any more"
     return 0
   fi
   while IFS=$'\t' read -r name role cause restart; do
