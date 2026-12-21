@@ -330,6 +330,7 @@ echo "$3" >> "${dir}/asked"
 case "$3" in
   widget#1) printf '%s' '{"head_sha":"${'b'.repeat(40)}","checks":[{"name":"ci","status":"in_progress","conclusion":null}]}' ;;
   widget#2) printf '%s' '{"head_sha":"${'c'.repeat(40)}","checks":[{"name":"ci","status":"completed","conclusion":"success"}]}' ;;
+  widget#3) printf '%s' '{"head_sha":"${'d'.repeat(40)}","checks":[]}' ;;
 esac
 `);
   await chmod(stub, 0o755);
@@ -339,10 +340,13 @@ esac
   const asked = async () => (await readFile(join(dir, 'asked'), 'utf8')).trim().split('\n');
   assert.equal(checksOf(await forge.prChecks(ws, 'widget', 1, 'b'.repeat(40))), 'pending');
   assert.equal(checksOf(await forge.prChecks(ws, 'widget', 2, 'c'.repeat(40))), 'green');
+  assert.equal(checksOf(await forge.prChecks(ws, 'widget', 3, 'd'.repeat(40))), 'none');
   t.mock.timers.tick(60000);
   assert.equal(checksOf(await forge.prChecks(ws, 'widget', 1, 'b'.repeat(40))), 'pending');
   assert.equal(checksOf(await forge.prChecks(ws, 'widget', 2, 'c'.repeat(40))), 'green');
-  assert.deepEqual(await asked(), ['widget#1', 'widget#2', 'widget#1'], 'the finished head is kept, the running one asked again');
+  await forge.prChecks(ws, 'widget', 3, 'd'.repeat(40));
+  assert.deepEqual(await asked(), ['widget#1', 'widget#2', 'widget#3', 'widget#1', 'widget#3'],
+    'the finished head is kept; the running one, and one with no checks yet, are asked again');
   t.mock.timers.tick(1800000);
   await forge.prChecks(ws, 'widget', 2, 'c'.repeat(40));
   assert.deepEqual((await asked()).slice(-1), ['widget#2'], 'after half an hour the finished head is asked again');

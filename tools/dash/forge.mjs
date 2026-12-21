@@ -207,7 +207,8 @@ export const createForge = ({ CEL_ROOT, cel }) => {
     if (got && Array.isArray(got.checks) && got.head_sha === head) {
       rollup = got.checks.map((c) => (c.status !== 'completed' ? { state: 'PENDING' } : { conclusion: FJ_CONCLUSION[c.conclusion] || 'PENDING' }));
     }
-    const done = Array.isArray(rollup) && rollup.every((c) => c.conclusion && c.conclusion !== 'PENDING');
+    // no checks at all is not finished: a head just pushed has none until CI registers its runs
+    const done = Array.isArray(rollup) && rollup.length > 0 && rollup.every((c) => c.conclusion && c.conclusion !== 'PENDING');
     checkMemo.set(key, { at: Date.now(), rollup, done });
     if (checkMemo.size > 500) checkMemo.delete(checkMemo.keys().next().value);
     return rollup;
