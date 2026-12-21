@@ -1,0 +1,2 @@
+### Changed
+- The Bots page's Runs column says how each bot runs in plain words (b164): `hourly`, `hourly at :15`, `every 20 min`, `daily 02:00`, `Sunday 02:00`, `weekdays 09:00`, `monthly on the 1st 09:00` for a schedule (in the box's local time), `every 60 min` for a heartbeat, and `when a PR opens or is updated` for an event. A schedule outside those shapes reads `on a schedule`. The raw cron and event names are shown in the bot's Details, labelled `Schedule (cron)` and `Waits for (events)`.

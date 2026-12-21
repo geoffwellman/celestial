@@ -132,7 +132,7 @@ every way of running, a `run` by hand included; `enable` lifts it. (`cel bots` w
 ## The Bots page
 
 The dashboard shows every declared bot under Settings > Agents & models > Bots: its scope, how it runs and when it next
-runs (or the event it waits for), what it may do, its state (on, off, stopped by the owner, at its daily cap, or not
+runs in plain words (`hourly`, `hourly at :15`, `every 20 min`, `daily 02:00`, `Sunday 02:00`, `weekdays 09:00`, `monthly on the 1st 09:00`, `every 60 min`, `when a PR opens or is updated`; a cron reads in the box's local time, and anything outside those shapes reads `on a schedule`; the raw cron and event names are in the bot's Details), what it may do, its state (on, off, stopped by the owner, at its daily cap, or not
 valid), its last run and outcome, today's spend against its daily cap, and its latest report. A bot's own recent runs and
 report texts open beneath the table. The page only reads: `cel bot list --json` for the declarations, and each bot's
 folder as it stands (its state and reports), without writing anything. Its Enable, Disable and Run now are the owner's
