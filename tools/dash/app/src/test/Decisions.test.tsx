@@ -106,6 +106,22 @@ test("the Inbox total counts a group once plus to-dos, but uses the oldest waiti
   expect(screen.getByText("4 waiting on you · Oldest: 19 d")).toBeInTheDocument()
 })
 
+test("a waiting card with no age is left out of Oldest: the aged cards still give it, never NaN", async () => {
+  const items = decisionList()
+  items[0] = { ...items[0], age_secs: undefined }
+  items[2] = { ...items[2], age_secs: 19 * 86400 }
+  feed = decisionsFeed({ items: items.slice(0, 4) })
+  await open()
+  expect(screen.getByText("3 waiting on you · Oldest: 19 d")).toBeInTheDocument()
+})
+
+test("with no waiting card carrying an age, the Inbox line says how many wait and nothing about age", async () => {
+  feed = decisionsFeed({ items: decisionList().slice(0, 4).map((d) => ({ ...d, age_secs: undefined })) })
+  await open()
+  expect(screen.getByText("3 waiting on you")).toBeInTheDocument()
+  expect(screen.queryByText(/Oldest:/)).not.toBeInTheDocument()
+})
+
 test("an older record falls back: context for what happened, the title for the choice, tradeoffs for effects", async () => {
   const user = userEvent.setup()
   const list = await open()
