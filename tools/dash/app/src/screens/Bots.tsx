@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useState } from "react"
-import { botAction, runWords, useBotDetail, useBots, type Bot, type BotDetail, type BotRunSpec, type BotSaid, type BotScope, type BotState } from "../bots"
+import { botAction, runWords, useBotDetail, useBots, type Bot, type BotDetail, type BotRunSpec, type BotSaid, type BotScope, type BotState, type BotTemplate } from "../bots"
 import { hrefFor, Link, useLocation } from "../router"
 import { BOTS } from "../settings"
 
@@ -30,16 +30,17 @@ const scopeWord = (scope: BotScope) => {
   return `product · ${scope.product ?? ""}`
 }
 
-type Verb = "enable" | "disable" | "run"
-
+type Verb = "enable" | "disable" | "run" | "add"
 interface LineProps {
   bot: Bot
   ws: string
   busy: boolean
+  // the row a successful Add has just made a declared bot: its switch takes the focus, so the keyboard is not left nowhere
+  focus: boolean
   onAct: (verb: Verb, id: string) => Promise<void>
 }
 
-function BotLine({ bot, ws, busy, onAct }: LineProps) {
+function BotLine({ bot, ws, busy, focus, onAct }: LineProps) {
   if (!bot.valid || bot.id === null || bot.scope === null || bot.run === null || bot.cap === null || bot.may === null) {
     return (
       <tr>
@@ -98,7 +99,7 @@ function BotLine({ bot, ws, busy, onAct }: LineProps) {
         )}
       </td>
       <td>
-        <Switch checked={bot.enabled} disabled={busy} aria-label={`Enable ${id}`} onCheckedChange={(on) => onAct(on ? "enable" : "disable", id)}>
+        <Switch checked={bot.enabled} disabled={busy} autoFocus={focus} aria-label={`Enable ${id}`} onCheckedChange={(on) => onAct(on ? "enable" : "disable", id)}>
           <SwitchThumb />
         </Switch>
       </td>
@@ -109,6 +110,63 @@ function BotLine({ bot, ws, busy, onAct }: LineProps) {
         <Link href={hrefFor("/settings", ws, { page: BOTS, bot: id })} aria-label={`Details for ${id}`}>
           Details
         </Link>
+      </td>
+    </tr>
+  )
+}
+
+// A shipped template not yet declared: a row like a bot's, marked as a template, off, with no spend and no run. Its one act
+// is Add, cel's own `bot add`, which declares it off; turning it on is the switch on the bot's row once it is declared.
+function TemplateLine({ tpl, busy, onAdd }: { tpl: BotTemplate; busy: boolean; onAdd: (id: string) => Promise<void> }) {
+  if (!tpl.valid || tpl.id === null || tpl.scope === null || tpl.run === null || tpl.cap === null || tpl.may === null) {
+    return (
+      <tr>
+        <th scope="row">{tpl.file ?? "A template file"}</th>
+        <td colSpan={6}>
+          <span className="bots-state">Not valid</span> <span className="bots-note">{tpl.error}</span>
+        </td>
+        <td />
+      </tr>
+    )
+  }
+  const id = tpl.id
+  return (
+    <tr>
+      <th scope="row">
+        <span className="bots-name">{id}</span>
+        {tpl.about && <span className="bots-note">{tpl.about}</span>}
+        <span className="bots-note">{scopeWord(tpl.scope)}</span>
+      </th>
+      <td>
+        <span>{runWords(tpl.run)}</span>
+      </td>
+      <td>
+        <span>{tpl.may}</span>
+        <span className="bots-note">{MAY_NOTE[tpl.may]}</span>
+        {tpl.outside.map((o) => (
+          <code key={o}>{o}</code>
+        ))}
+      </td>
+      <td>
+        <span className="bots-state">Template - not added</span>
+        <span className="bots-note">not added, so it does not run</span>
+      </td>
+      <td>
+        <span className="bots-cap">{`up to ${usd(tpl.cap.per_day_usd)} a day`}</span>
+        <span className="bots-note">{`per run ${usd(tpl.cap.per_run_usd)}`}</span>
+      </td>
+      <td>
+        <span className="bots-note">—</span>
+      </td>
+      <td>
+        <Switch checked={false} disabled aria-label={`Enable ${id}`}>
+          <SwitchThumb />
+        </Switch>
+      </td>
+      <td>
+        <Button aria-label={`Add from template ${id}`} disabled={busy} onClick={() => onAdd(id)}>
+          Add from template
+        </Button>
       </td>
     </tr>
   )
@@ -211,18 +269,22 @@ export function Bots({ ws }: { ws: string }) {
   const open = query.get("bot")
   const [pending, setPending] = useState<string | null>(null)
   const [said, setSaid] = useState<BotSaid | null>(null)
+  const [focus, setFocus] = useState<string | null>(null)
   const detail = useBotDetail(open, feed?.at ?? "")
 
   const act = async (verb: Verb, id: string) => {
     setPending(id)
     setSaid(null)
+    setFocus(null)
     const got = await botAction(verb, id)
     setSaid(got)
     setPending(null)
+    if (verb === "add" && got.ok) setFocus(id)
     refresh()
   }
 
   const bots = feed?.bots ?? []
+  const templates = feed?.templates ?? []
   return (
     <>
       <div className="screen-head">
@@ -240,8 +302,15 @@ export function Bots({ ws }: { ws: string }) {
         </p>
       )}
       {!feed && !error && <p className="meta">Reading the bots from cel…</p>}
-      {feed && !feed.error && bots.length === 0 && <p className="meta">No bot is declared on this box.</p>}
-      {bots.length > 0 && (
+      {feed?.unavailable && (
+        <p role="alert" className="st-bad">
+          {feed.unavailable}
+        </p>
+      )}
+      {feed && !feed.error && feed.unavailable === null && bots.length === 0 && templates.length === 0 && (
+        <p className="meta">No bot is declared on this box.</p>
+      )}
+      {bots.length + templates.length > 0 && (
         <div className="table-scroll">
           <table aria-label="Bots" className="bots-table">
             <thead>
@@ -253,12 +322,15 @@ export function Bots({ ws }: { ws: string }) {
                 <th scope="col">Cap</th>
                 <th scope="col">Latest report</th>
                 <th scope="col">On</th>
-                <th scope="col">Run and details</th>
+                <th scope="col">Run, details or add</th>
               </tr>
             </thead>
             <tbody>
               {bots.map((bot) => (
-                <BotLine key={bot.file ?? bot.id ?? ""} bot={bot} ws={ws} busy={pending === bot.id} onAct={act} />
+                <BotLine key={bot.file ?? bot.id ?? ""} bot={bot} ws={ws} busy={pending === bot.id} focus={focus === bot.id} onAct={act} />
+              ))}
+              {templates.map((tpl) => (
+                <TemplateLine key={tpl.file ?? tpl.id ?? ""} tpl={tpl} busy={pending === tpl.id} onAdd={(id) => act("add", id)} />
               ))}
             </tbody>
           </table>

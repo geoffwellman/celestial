@@ -9,7 +9,7 @@
 // nothing here types into a pane: a dashboard that could would be a remote
 // shell behind a cookie.
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, renameSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, resolve, basename } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { execFile, execFileSync } from 'node:child_process';
@@ -3045,6 +3045,28 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return { rows, stores };
   };
   const botsRead = () => slow('bots:read', botsTtl(), botsRaw, botsStamp);
+  // the shipped templates (`cel bot templates --json`), read like the declarations: kept while the templates folder stands
+  // still, and a failed read is null, never kept in place of the last good answer. A template a bot already declares is
+  // dropped by the feed, not here, so an Add of one is cel's refusal to give.
+  const BOT_TEMPLATES = join(CEL_ROOT, 'templates/bots');
+  const botTemplatesRaw = async () => {
+    const r = await botCel(['templates', '--json']);
+    let rows = null;
+    try { const v = JSON.parse(r.out); if (Array.isArray(v)) rows = v.filter(isObj); } catch { /* not answered */ }
+    return rows === null ? null : { rows };
+  };
+  const botTemplatesRead = () => slow('bots:templates', keyedTtl([BOT_TEMPLATES], 15000, 'CEL_DASH_BOTS_TTL_MS'), botTemplatesRaw,
+    () => stampOf([BOT_TEMPLATES, ...listOf(BOT_TEMPLATES, /\.ya?ml$/)]));
+  const templateRow = (row) => {
+    const id = typeof row.id === 'string' ? row.id : null;
+    const file = typeof row.file === 'string' ? basename(row.file) : null;
+    if (row.valid !== true || id === null) {
+      return { id, file, valid: false, error: `not valid: cel bot validate ${file ?? ''} names the field`.trim(), about: null,
+        scope: null, run: null, may: null, outside: [], cap: null };
+    }
+    return { id, file, valid: true, error: null, about: typeof row.about === 'string' ? row.about : null, scope: row.scope,
+      run: row.run, may: row.may, outside: Array.isArray(row.outside) ? row.outside : [], cap: row.cap };
+  };
   const runRow = (r) => ({ at: r.at ?? null, ended: r.ended ?? null, trigger: r.trigger ?? null, outcome: r.outcome ?? null,
     spent: Number(r.spent) || 0, said: r.said ?? null, findings: Number.isFinite(r.findings) ? r.findings : null });
   const reportHead = (name, text) => ({ name, at: reportAt(name),
@@ -3079,11 +3101,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return { ...base, stopped, state: word, error: null, spent_today: spent, last_run: last ? runRow(last) : null,
       latest_report: st.reports.length ? reportHead(st.reports[0], st.latest) : null, next, reports_count: st.reports.length };
   };
+  // the feed: the declared bots, and the shipped templates not yet declared (a template a bot declares shows once, as the bot).
+  // A failed templates read is `unavailable` with no templates, never an empty list passed off as none.
   const botsFeed = async () => {
     const now = Date.now();
-    const raw = await botsRead();
-    if (!raw) return { at: new Date(now).toISOString(), bots: [], error: 'cel bot list did not answer' };
-    return { at: new Date(now).toISOString(), bots: raw.rows.map((row) => botRow(row, raw.stores, now)), error: null };
+    const [raw, tpl] = await Promise.all([botsRead(), botTemplatesRead()]);
+    const declared = new Set(raw ? raw.rows.map((r) => r.id).filter((id) => typeof id === 'string') : []);
+    const templates = tpl ? tpl.rows.map(templateRow).filter((t) => !declared.has(t.id)) : [];
+    const unavailable = tpl ? null : 'cel bot templates did not answer';
+    const at = new Date(now).toISOString();
+    if (!raw) return { at, bots: [], templates, unavailable, error: 'cel bot list did not answer' };
+    return { at, bots: raw.rows.map((row) => botRow(row, raw.stores, now)), templates, unavailable, error: null };
   };
   // one bot's recent runs (newest first) and its newest reports with their text; a bot cel does not declare is not read
   const botDetail = async (id) => {
@@ -3113,6 +3141,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (r.code === 0) return [200, botLastLine(r.out) || `${id}: ${verb} done`];
     if (r.code === null) return [502, `cel bot ${verb} did not answer: ${botLastLine(r.err) || 'no answer in time'}`];
     return [409, botLastLine(r.out) || botLastLine(r.err) || `cel bot ${verb} refused it`];
+  };
+  // the owner's Add of one shipped template: the id is checked against the shipped list here (never a path from the page),
+  // then cel's own `bot add <id>` declares it, off. Turning it on is the enable above, as for any declared bot.
+  const botAdd = async (body) => {
+    const id = isObj(body) ? body.id : undefined;
+    if (typeof id !== 'string' || !BOT_ID.test(id)) return [400, 'a template is named by its id (lower case, letters, digits and dashes); nothing changed'];
+    const tpl = await botTemplatesRead();
+    if (!tpl) return [502, 'cel bot templates did not answer; nothing changed'];
+    if (!tpl.rows.some((r) => r.id === id && r.valid === true)) return [400, `no valid template '${id}' ships here; nothing changed`];
+    const r = await botCel(['add', id]);
+    delete flights['bots:read'];
+    if (r.code === 0) return [200, botLastLine(r.out) || `${id}: added`];
+    if (r.code === null) return [502, `cel bot add did not answer: ${botLastLine(r.err) || 'no answer in time'}`];
+    return [409, botLastLine(r.out) || botLastLine(r.err) || 'cel bot add refused it'];
   };
 
   // ---- skills (tools/dash/app's Skills screen) ----------------------------
@@ -3584,13 +3626,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
-      // the owner's enable, disable and run of a bot (the Bots page): cel's own verb; a dashboard an agent started refuses each
-      if (name === 'bots/enable' || name === 'bots/disable' || name === 'bots/run') {
+      // the owner's enable, disable, run and add of a bot (the Bots page): cel's own verb; a dashboard an agent started refuses each
+      if (name === 'bots/enable' || name === 'bots/disable' || name === 'bots/run' || name === 'bots/add') {
         const mark = agentMarkOf(process.env);
         if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(`a bot is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
         let body;
         try { body = await readBody(req, 4000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = await botAct(name.slice('bots/'.length), body);
+        const [code, text] = name === 'bots/add' ? await botAdd(body) : await botAct(name.slice('bots/'.length), body);
         res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }

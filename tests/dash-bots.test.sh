@@ -19,7 +19,17 @@ printf '%s\n' "$*" >> "$STUB_STATE/calls.log"
 [ "$1" = bot ] || { printf '[]'; exit 0; }
 case "$2" in
   list)
-    printf '%s' '[{"file":"housekeeper.yaml","id":"housekeeper","enabled":true,"about":"Reads every repo","scope":{"kind":"box","workspace":"alpha"},"run":{"mode":"heartbeat","every_minutes":60},"may":"read","outside":[],"cap":{"per_run_usd":0.05,"per_day_usd":0.5},"valid":true},{"file":"docs.yaml","id":"docs","enabled":false,"about":"Docs for merged PRs","scope":{"kind":"product","workspace":"alpha","product":"widget"},"run":{"mode":"triggered","on":["pr_merged"]},"may":"pr","outside":["forge:open-pr"],"cap":{"per_run_usd":0.1,"per_day_usd":1},"valid":true},{"file":"broken.yaml","id":null,"valid":false}]' ;;
+    printf '%s' '[{"file":"housekeeper.yaml","id":"housekeeper","enabled":true,"about":"Reads every repo","scope":{"kind":"box","workspace":"alpha"},"run":{"mode":"heartbeat","every_minutes":60},"may":"read","outside":[],"cap":{"per_run_usd":0.05,"per_day_usd":0.5},"valid":true},{"file":"docs.yaml","id":"docs","enabled":false,"about":"Docs for merged PRs","scope":{"kind":"product","workspace":"alpha","product":"widget"},"run":{"mode":"triggered","on":["pr_merged"]},"may":"pr","outside":["forge:open-pr"],"cap":{"per_run_usd":0.1,"per_day_usd":1},"valid":true},{"file":"broken.yaml","id":null,"valid":false}'
+    [ -e "$STUB_STATE/added-security" ] && printf '%s' ',{"file":"security.yaml","id":"security","enabled":false,"about":"Reads each repo for leaked secrets","scope":{"kind":"box","workspace":"alpha"},"run":{"mode":"scheduled","cron":"0 3 * * *"},"may":"read","outside":[],"cap":{"per_run_usd":0.5,"per_day_usd":1},"valid":true}'
+    printf '%s' ']' ;;
+  templates)
+    [ -n "${STUB_TEMPLATES_FAIL:-}" ] && { echo "the templates folder is unreadable" >&2; exit 1; }
+    printf '%s' '[{"file":"/box/templates/housekeeper.yaml","id":"housekeeper","about":"Hourly look at every repo","enabled":false,"scope":{"kind":"box","workspace":"my-workspace"},"run":{"mode":"heartbeat","every_minutes":60},"may":"read","outside":[],"cap":{"per_run_usd":0.05,"per_day_usd":0.5},"valid":true},{"file":"/box/templates/docs.yaml","id":"docs","about":"Reads each repo docs against its code","enabled":false,"scope":{"kind":"box","workspace":"my-workspace"},"run":{"mode":"scheduled","cron":"0 6 * * 1"},"may":"read","outside":[],"cap":{"per_run_usd":0.5,"per_day_usd":1},"valid":true},{"file":"/box/templates/security.yaml","id":"security","about":"Reads each repo for leaked secrets","enabled":false,"scope":{"kind":"box","workspace":"my-workspace"},"run":{"mode":"scheduled","cron":"0 3 * * *"},"may":"read","outside":[],"cap":{"per_run_usd":0.5,"per_day_usd":1},"valid":true},{"file":"/box/templates/research.yaml","id":"research","about":"Looks for news, releases and advisories","enabled":false,"scope":{"kind":"box","workspace":"my-workspace"},"run":{"mode":"scheduled","cron":"0 7 * * 1"},"may":"read","outside":[],"cap":{"per_run_usd":0.5,"per_day_usd":1},"valid":true},{"file":"/box/templates/broken.yaml","id":null,"valid":false}]' ;;
+  add)
+    case "$3" in
+      housekeeper|docs) echo "cel bot: not added: $3 already exists" >&2; exit 1 ;;
+      *) : > "$STUB_STATE/added-$3"; printf '%s\n' "added $3 (off): $STUB_STATE/bots/$3.yaml" "turn it on with: cel bot enable $3" ;;
+    esac ;;
   enable) printf '%s\n' "$3 is on: it runs by its own schedule, within its caps" ;;
   disable) printf '%s\n' "$3 is off and stopped: nothing of it runs, a round in progress ends" ;;
   run)
@@ -90,7 +100,8 @@ test_reading_the_page_calls_cels_list_and_writes_nothing() {
   after="$(find "$T/state" "$T/bots" -type f ! -name calls.log -exec cksum {} + | sort)"
   assert_eq "$before" "$after" || return 1
   assert_contains "$(cat "$T/state/calls.log")" "bot list --json" || return 1
-  if grep -q '^bot \(enable\|disable\|run\)' "$T/state/calls.log"; then echo "a read ran a bot verb"; _dbt_down; return 1; fi
+  assert_contains "$(cat "$T/state/calls.log")" "bot templates --json" || return 1
+  if grep -q '^bot \(enable\|disable\|run\|add\)' "$T/state/calls.log"; then echo "a read ran a bot verb"; _dbt_down; return 1; fi
   _dbt_down
 }
 
@@ -147,5 +158,79 @@ test_a_bad_or_undeclared_id_never_reaches_cel() {
   assert_eq "$(_dbt_post run '{"id":"nope"}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
   assert_eq "$(_dbt_post run '{}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
   assert_eq "$(grep -c '^bot \(enable\|disable\|run\)' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
+  _dbt_down
+}
+
+# The templates that ship and are not yet declared are the feed's `templates`: a template whose id a bot declares is
+# not listed (the bot is), and a template that is not valid says so with no Add.
+test_the_feed_carries_the_shipped_templates_not_yet_added() {
+  _dbt_boot
+  local feed; feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/bots")"
+  assert_eq "$(jq -c '[.error, .unavailable, [.templates[].id]]' <<<"$feed")" '[null,null,["security","research",null]]' || return 1
+  assert_eq "$(jq -c '.templates[] | select(.id == "security") | [.valid, .about, .scope.kind, .run.mode, .may, .outside, .cap.per_day_usd]' <<<"$feed")" \
+    '[true,"Reads each repo for leaked secrets","box","scheduled","read",[],1]' || return 1
+  local bad; bad="$(jq -c '.templates[] | select(.id == null)' <<<"$feed")"
+  assert_eq "$(jq -c '[.valid, .scope]' <<<"$bad")" '[false,null]' || return 1
+  assert_contains "$(jq -r .error <<<"$bad")" "not valid" || return 1
+  _dbt_down
+}
+
+# A failing templates read is said in `unavailable`, never an empty list: the bots still list, and Add is refused as nothing changed.
+test_a_failed_templates_read_is_said_in_unavailable_and_add_changes_nothing() {
+  _dbt_boot STUB_TEMPLATES_FAIL=1
+  local feed; feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/bots")"
+  assert_eq "$(jq -c '[.error, (.bots | length), .templates, .unavailable]' <<<"$feed")" '[null,3,[],"cel bot templates did not answer"]' || return 1
+  assert_eq "$(_dbt_post add '{"id":"security"}' -H "x-cel-csrf: $TOKEN")" 502 || return 1
+  assert_contains "$(cat "$T/body")" "nothing changed" || return 1
+  assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
+  _dbt_down
+}
+
+# The owner's Add: cel's own `bot add <id>`, for the owner, the template's id checked against the shipped list. The feed is read
+# again after it, so the template is a declared bot (off), and its switch is cel's enable as for any declared bot.
+test_add_runs_cels_add_for_the_owner_and_the_feed_is_read_again() {
+  _dbt_boot
+  assert_eq "$(_dbt_post add '{"id":"security"}' -H "x-cel-csrf: $TOKEN")" 200 || return 1
+  assert_contains "$(cat "$T/body")" "turn it on with: cel bot enable security" || return 1
+  assert_contains "$(cat "$T/state/calls.log")" "bot add security" || return 1
+  local feed; feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/bots")"
+  assert_eq "$(jq -c '.bots[] | select(.id == "security") | [.enabled, .state, .may, .scope.kind]' <<<"$feed")" '[false,"off","read","box"]' || return 1
+  assert_eq "$(jq -c '[.templates[].id]' <<<"$feed")" '["research",null]' || return 1
+  assert_eq "$(_dbt_post enable '{"id":"security"}' -H "x-cel-csrf: $TOKEN")" 200 || return 1
+  assert_contains "$(cat "$T/state/calls.log")" "bot enable security" || return 1
+  _dbt_down
+}
+
+# cel's own refusal comes back in its words: a template already declared is not added twice.
+test_add_of_a_template_already_declared_is_cels_refusal_in_its_words() {
+  _dbt_boot
+  assert_eq "$(_dbt_post add '{"id":"docs"}' -H "x-cel-csrf: $TOKEN")" 409 || return 1
+  assert_contains "$(cat "$T/body")" "docs already exists" || return 1
+  assert_contains "$(cat "$T/state/calls.log")" "bot add docs" || return 1
+  _dbt_down
+}
+
+# Add is the owner's write: no dashboard token, or an agent's dashboard, and nothing runs.
+test_add_is_refused_without_the_token_and_on_an_agents_dashboard() {
+  _dbt_boot
+  assert_eq "$(_dbt_post add '{"id":"security"}')" 403 || return 1
+  assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
+  _dbt_down
+  _dbt_boot CEL_ROLE=solo
+  assert_eq "$(_dbt_post add '{"id":"security"}' -H "x-cel-csrf: $TOKEN")" 403 || return 1
+  assert_contains "$(cat "$T/body")" "the owner's" || return 1
+  assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
+  _dbt_down
+}
+
+# A name that is not a shipped template never reaches cel: not a bot's, not a path, not a broken template's.
+test_a_name_that_is_not_a_shipped_template_never_reaches_cel() {
+  _dbt_boot
+  local id
+  for id in nope widget broken '../security' ''; do
+    assert_eq "$(_dbt_post add "{\"id\":\"$id\"}" -H "x-cel-csrf: $TOKEN")" 400 || { echo "id '$id'"; return 1; }
+  done
+  assert_eq "$(_dbt_post add '{}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
+  assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
   _dbt_down
 }

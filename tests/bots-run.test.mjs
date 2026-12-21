@@ -3,7 +3,7 @@
 // session is handed. Stand-in names throughout.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -158,7 +158,7 @@ test('a tick never overlaps another pass', async () => {
 const world = () => {
   const bots = tmp(); const state = tmp();
   const env = { ...process.env, CEL_ROOT: root, CEL_BOTS_DIR: bots, CEL_BOTS_STATE_DIR: state, CEL_ROLE: '', CEL_ROLE_FILE: '' };
-  const cel = (args, extra = {}, input) => spawnSync(join(root, 'bin/cel'), ['bot', ...args], { encoding: 'utf8', env: { ...env, ...extra }, input });
+  const cel = (args, extra = {}, input, cwd) => spawnSync(join(root, 'bin/cel'), ['bot', ...args], { encoding: 'utf8', env: { ...env, ...extra }, input, cwd });
   return { bots, state, cel };
 };
 test('a2 only events from the watched repo and workspace reach the session', async () => {
@@ -233,6 +233,12 @@ test('a5 invalid add writes nothing and inline YAML can be toggled', () => {
   assert.equal(JSON.parse(w.cel(['list', '--json']).stdout)[0].enabled, false);
 });
 
+test('a5 add takes a template by its bare name even where a folder of that name is in the working directory', () => {
+  const w = world(); const dir = tmp(); mkdirSync(join(dir, 'docs'));
+  const r = w.cel(['add', 'docs'], {}, undefined, dir);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(join(w.bots, 'docs.yaml'), 'utf8'), /^enabled: false$/m);
+});
 test('a5 add copies a template in, off; refuses one that exists, one that is not valid, and one that is not there', () => {
   const w = world();
   const ok = w.cel(['add', 'housekeeper']);

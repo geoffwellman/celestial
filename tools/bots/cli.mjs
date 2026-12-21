@@ -6,7 +6,7 @@
 //   tick                                          one pass: run every bot that is due (the steward runs it each minute)
 //   event <name> [--repo r] [--pr n]              a PR opened, updated or merged... a triggered bot may wait for it
 //   guard <id>                                    an action as JSON on stdin: exit 0 allowed, 1 refused, with why
-import { readdirSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { readdirSync, existsSync, readFileSync, mkdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,8 +93,10 @@ async function owned(v) {
     if (!['reported', 'unchanged'].includes(row.outcome)) process.exitCode = 1;
   } else if (v === 'add') {
     const from = rest[0]; if (!from) fail('name a template (cel bot templates) or a file');
-    const src = existsSync(from) ? from : join(TEMPLATES, `${from}.yaml`);
-    if (!existsSync(src)) fail(`no template or file '${from}' (cel bot templates)`);
+    // a bare name is a shipped template, whatever is in the working directory; a path is a file, and a folder is neither
+    const named = join(TEMPLATES, `${from}.yaml`);
+    const src = !from.includes('/') && existsSync(named) ? named : from;
+    if (!existsSync(src) || statSync(src).isDirectory()) fail(`no template or file '${from}' (cel bot templates)`);
     if (!(args.length === 1 || (args.length === 3 && args[1] === '--id'))) fail('usage: cel bot add <template|file> [--id <id>]');
     const { bot, text } = declaration(readFileSync(src, 'utf8'), false, args[2]);
     const id = bot.id; const dest = file(id);
