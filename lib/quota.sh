@@ -1334,12 +1334,17 @@ _quota_vault_keys() {
     2>/dev/null || printf '{}'
 }
 
+# The instant the overflow count's "today" is read at: CEL_QUOTA_NOW (epoch seconds) under a live suite only, so a test
+# pins the day its records and the read share; otherwise the wall clock.
+_quota_now() { if [ -n "${CEL_QUOTA_NOW:-}" ] && cel_under_suite; then printf '%s' "$CEL_QUOTA_NOW"; else date +%s; fi; }
+
 # Today's overflow episodes, [{from, to}], or `null` when there is no
 # overflow log. A line that is not JSON is skipped.
 _quota_overflow_today() {
-  local f; f="$(gateway_state_dir)/overflow.jsonl"
+  local f day; f="$(gateway_state_dir)/overflow.jsonl"
   [ -f "$f" ] || { printf null; return 0; }
-  jq -Rsc --argjson day "$(date -d 'today 00:00' +%s)" "$_SUB_RESET_JQ"'
+  day="$(date -d "$(date -d "@$(_quota_now)" +%F) 00:00" +%s)"
+  jq -Rsc --argjson day "$day" "$_SUB_RESET_JQ"'
     [split("\n")[] | fromjson? | select(type == "object")
      | select(.reason == "model_cooldown" or .reason == "unusable")
      | select((.from | type) == "string" and (.to | type) == "string")

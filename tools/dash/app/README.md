@@ -58,6 +58,24 @@ and how a source that is loading or unavailable reads.
 `tests/dash-app.test.sh` serves the committed build from the real server and
 walks it with real keys in headless Chrome, in both color schemes.
 
+The worker count and the find wait are set for a shared box, and both are
+suite-level on purpose. Do not change them to make one slow test pass, and
+do not add a per-test timeout: the slowness is CPU contention that every
+worker shares, so a per-test timeout only waits longer under it.
+
+- Workers (`vitest.config.ts`, `maxWorkers`): the default is the core count
+  minus one. Above full load (the one-minute load average over the core
+  count) the count is `max(4, cores - 1 - round(load - cores))`, never more
+  than the default, so a loaded box never gets more workers than an idle one.
+  Measured on a load-20 box: 9 workers took 99.6 s with a test timed out; 4
+  workers took 79.8 s, all green. Below full load the default stays.
+- Find wait (`src/test/setup.ts`, `asyncUtilTimeout`): every `find*` waits up
+  to 5 s, not Testing Library's 1 s. Each test file runs in a fresh worker, so
+  its first render is cold: a file's first find took 1.2 to 1.6 s with three busy
+  loops running, and the finds in that run had a median of 0.58 s and a 90th
+  percentile of 0.91 s. 5 s is more than three times the worst of those. A
+  missing element still fails, only later.
+
 ## A preview of a dashboard PR
 
 `tools/dash/preview.sh --host <host> --port <port> --data <dir>` serves a

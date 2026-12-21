@@ -997,7 +997,10 @@ test_sandbox_relay_up_is_capped_per_hour_and_an_oversized_outbox_never_wedges() 
   for i in 1 2 3 4; do
     _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss "n$i" >/dev/null || return 1
   done
-  _life CEL_SANDBOX_RELAY_UP_PER_HOUR=2 CEL_SANDBOX_RELAY_OUTBOX_MAX=4096
+  # The relay counts its hourly budget in util::now() / 3600, so a run that crosses the top of a clock hour is given a second
+  # budget. Its clock is pinned to the middle of the current hour: a pinned clock does not advance, so the run stays in one hour.
+  local hour_mid=$(( $(date +%s) / 3600 * 3600 + 1800 ))
+  _life CEL_SANDBOX_RELAY_UP_PER_HOUR=2 CEL_SANDBOX_RELAY_OUTBOX_MAX=4096 CEL_SANDBOX_NOW="$hour_mid"
   _until "[ \"\$(_count_in '$T/inbox/demo.jsonl' n2)\" = 1 ]" || { kill "$LIFE"; return 1; }
   _until "grep -q '\"relay_budget\"' '$SB/alerts.jsonl'" || { kill "$LIFE"; return 1; }
   sleep 1
