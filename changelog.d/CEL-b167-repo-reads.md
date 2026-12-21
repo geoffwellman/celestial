@@ -1,0 +1,2 @@
+### Changed
+- The dashboard reads how each repo is reached (its account, forge and web address) again only when the workspace's files or the repo's git config change, not every ten minutes. Each repo's PR lists are re-read at their own point within three minutes after their ten-minute lifetime, so the reads of every repo no longer land in one minute (about 70 processes and three quarters of a core for that minute, once every ten).
