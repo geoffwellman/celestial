@@ -1625,8 +1625,13 @@ test_quota_groups_vault_accounts_by_pool_with_cooling() {
 # yesterday's and a session going home are not.
 test_quota_counts_overflow_only_from_the_overflow_log() {
   _pool_box || { _pool_teardown; return 1; }
-  local f="$CEL_GATEWAY_STATE/overflow.jsonl" now y
-  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; y="$(date -u -d "$(date -d 'today 00:00' -Iseconds) - 1 hour" +%Y-%m-%dT%H:%M:%SZ)"
+  # one pinned instant for both sides: the records are stamped from it and the count reads "today" from it, so a
+  # midnight between the write and the read cannot move a record out of today
+  local CEL_QUOTA_NOW; CEL_QUOTA_NOW="$(date +%s)"
+  local f="$CEL_GATEWAY_STATE/overflow.jsonl" now y day0
+  day0="$(date -d "@$CEL_QUOTA_NOW" +%F) 00:00"
+  now="$(date -u -d "@$CEL_QUOTA_NOW" +%Y-%m-%dT%H:%M:%SZ)"
+  y="$(date -u -d "@$(( $(date -d "$day0" +%s) - 3600 ))" +%Y-%m-%dT%H:%M:%SZ)"
   {
     jq -nc --arg a "$y" '{at: $a, session: "widget-orch", model: "work/claude-opus-5-5", from: "work", to: "personal", reason: "model_cooldown"}'
     printf 'not json\n'
