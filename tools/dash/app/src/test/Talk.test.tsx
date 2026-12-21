@@ -191,7 +191,10 @@ afterEach(() => {
 const open = async () => {
   history.replaceState(null, "", "/talk")
   render(<App />)
-  return screen.findByRole("button", { name: "Start talking" })
+  // the Start button is on the page before the status has loaded, and it stays disabled until it has:
+  // the products (and so the Product picker) come with the status, so wait for them
+  await screen.findByRole("combobox", { name: "Product" })
+  return screen.getByRole("button", { name: "Start talking" })
 }
 
 test("the screen offers a talk per product with its lead, its orchestrator or core, the lead first, with the month's spend, its rate and the replies", async () => {

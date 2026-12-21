@@ -52,7 +52,10 @@ beforeEach(() => {
 const open = async (path = "/accounts") => {
   history.replaceState(null, "", path)
   render(<App />)
-  return screen.findByRole("heading", { level: 1, name: "Accounts" })
+  // the heading is on the page before the feed has loaded; the feed's "Updated" line comes with its tables and notices
+  const heading = await screen.findByRole("heading", { level: 1, name: "Accounts" })
+  await screen.findByText(/Updated /)
+  return heading
 }
 const row = (table: "Accounts" | "Workspaces", text: string) => within(screen.getByRole("table", { name: table })).getByText(text).closest("tr") as HTMLElement
 const pool = (name: string) => screen.getByRole("region", { name: `Pool ${name}` })
