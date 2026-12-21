@@ -358,3 +358,31 @@ test("a product with some repos unread shows its merged list with no count and n
   expect(ended).not.toHaveTextContent("None.")
   expect(within(ended).getByText("-")).toBeInTheDocument()
 })
+
+test("when a repo the screen covers is unread, the standalone groups show no count and no None, and the PRs it did read still list", async () => {
+  feed = pulls([card({ repo: "celestial", number: 582, review: "APPROVED", checks: "green" })], {
+    unavailable: ["prs:gizmo"],
+    reasons: { "prs:gizmo": "the read failed" },
+  })
+  render(<PullRequests ws="all" />)
+  expect(await screen.findByRole("button", { name: "1 repo not read: some reads failed" })).toBeInTheDocument()
+  const ready = await group(/^Ready to land/)
+  expect(within(ready).getByRole("link", { name: "celestial#582" })).toBeInTheDocument()
+  expect(ready).not.toHaveTextContent(/^Ready to land \d/)
+  for (const g of ["Needs review", "Waiting on agent", "Conflicting"]) {
+    const region = await group(new RegExp(`^${g}`))
+    expect(region).not.toHaveTextContent(new RegExp(`^${g} \\d`))
+    expect(region).not.toHaveTextContent("None.")
+    expect(within(region).getByText("-")).toBeInTheDocument()
+  }
+})
+
+test("when a repo the screen covers is unread, the standalone merged list shows no count and no None either", async () => {
+  history.replaceState(null, "", "/pulls?state=merged")
+  feed = pulls([], { state: "merged", unavailable: ["prs:gizmo"], reasons: { "prs:gizmo": "the read failed" } })
+  render(<PullRequests ws="all" />)
+  const ended = await group(/^Merged/)
+  expect(ended).not.toHaveTextContent(/^Merged \d/)
+  expect(ended).not.toHaveTextContent("None.")
+  expect(within(ended).getByText("-")).toBeInTheDocument()
+})

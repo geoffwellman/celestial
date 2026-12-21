@@ -81,9 +81,9 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
     unreadByReason.set(reason, [...(unreadByReason.get(reason) ?? []), u.slice(4)])
   }
   const unreadCount = [...unreadByReason.values()].reduce((n, repos) => n + repos.length, 0)
-  // a product's counts are known only when every one of its repos was read: while one is not, a group's count or "None." would
+  // the counts are known only when every repo this screen covers was read: while one is not, a group's count or "None." would
   // claim a complete list, so the heading has no count (as for a failed first read) and an empty group says "-"
-  const countsUnknown = (!!feed.error && !feed.data) || (unavailable.includes("prs") && !matching.length) || (!!scope && unreadCount > 0)
+  const countsUnknown = (!!feed.error && !feed.data) || (unavailable.includes("prs") && !matching.length) || unreadCount > 0
   const unreadAllNoLogin = [...unreadByReason.keys()].every((reason) => reason.startsWith("no account with access"))
   const unreadSummary = `${unreadCount} ${unreadCount === 1 ? "repo" : "repos"} not read: ${unreadAllNoLogin ? `no GitHub login for ${unreadCount === 1 ? "it" : "them"}` : "some reads failed"}`
   const unreadLines = [...unreadByReason].map(([reason, repos]) => `${repos.join(", ")} - ${reason}`)
