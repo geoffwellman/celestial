@@ -1,0 +1,2 @@
+### Fixed
+- The dashboard app's test suite (`npm test` in `tools/dash/app`) no longer fails a find on a busy box. A find waits up to 5 s, not 1 s: each test file starts in a fresh worker, so its first screen render is cold (1.2 to 1.6 s under load). Talk and Accounts tests wait for their feed-backed content before reading it; the suite runs fewer workers only while the box's load is above its cores, and at or below that it keeps the default count. (b219)
