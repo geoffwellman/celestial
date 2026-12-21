@@ -111,7 +111,9 @@ applies. The gate sees the omp processes whose executable is the omp binary (its
 through bun or node, whose executable is that runtime, is not seen and its binary
 is not checked. The check runs with no file lock held, so another writer is not
 held up by it; a write that lands during the check is merged into the candidate,
-which is checked again, and nothing is published that was not checked.
+which is checked again, and nothing is published that was not checked. If other
+writers keep changing the file through five checks, the last try builds, checks
+and replaces it while holding the lock, so a busy file still gets the write.
 
 The steward and `cel doctor` name a Rex-launched omp agent whose own log
 (`~/.omp/logs`) shows a standing failure, once, as one root item, with its restart

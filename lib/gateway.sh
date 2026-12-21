@@ -802,7 +802,7 @@ GATEWAY_IMAGE_ID_RE='^(gpt-image([-.]|$)|chatgpt-image([-.]|$)|dall-e([-.]|$))'
 GATEWAY_OMP_EFFORTS='["minimal","low","medium","high","xhigh","max"]'
 
 # The omp check (_gateway_omp_refusal) is bounded per omp binary, in seconds, and a
-# publish takes at most _GATEWAY_OMP_PUBLISH_TRIES builds of the candidate (b223).
+# publish takes _GATEWAY_OMP_PUBLISH_TRIES lock-free checks before one under the lock (b223).
 _GATEWAY_OMP_CHECK_SECS=10
 _GATEWAY_OMP_PUBLISH_TRIES=5
 
@@ -1350,7 +1350,8 @@ gateway_omp_models_write() { # [models.yml] [catalog json file] [codex catalog j
 # bytes the candidate was built from. If it changed meanwhile the candidate is built
 # again from the new file and checked again, so a write that landed in between is
 # merged, never overwritten, and nothing is published that was not checked. A file
-# that keeps changing for _GATEWAY_OMP_PUBLISH_TRIES builds is refused.
+# that keeps changing for _GATEWAY_OMP_PUBLISH_TRIES builds gets one last try that
+# builds, checks and renames under the lock, so a busy file still gets the write.
 _gateway_omp_publish() { # <models.yml> <claude block> <codex block> <n claude> <n codex>
   local f="$1" real dir cand base n=0 rc=0
   shift
@@ -1374,8 +1375,13 @@ _gateway_omp_publish() { # <models.yml> <claude block> <codex block> <n claude> 
     [ "$rc" -eq 4 ] || break     # 0 published; anything else is an error
     n=$((n + 1))
     if [ "$n" -ge "$_GATEWAY_OMP_PUBLISH_TRIES" ]; then
-      c_err "omp's models.yml kept changing while it was checked - nothing was published; run cel gateway refresh again"
-      rc=1; break
+      # other writers kept landing during the check: one last try builds, checks and
+      # commits under the lock, so a busy file still gets this write (the others wait
+      # for one bounded check instead of this one giving up)
+      rc=0
+      _gateway_locked_publish "$real" _gateway_omp_locked_cycle "$cand" "$base" "$@" || rc=$?
+      [ "$rc" -ne 3 ] || rc=0
+      break
     fi
   done
   rm -f "$cand" "$base"
@@ -1409,6 +1415,15 @@ _gateway_omp_candidate() {
   chmod --reference="$f" "$cand" 2>/dev/null || true
 }
 
+# Build, check and commit in one hold of the lock: the publish's last try, when other
+# writers kept changing the file during its checks. rc 0 published, 3 nothing to write.
+_gateway_omp_locked_cycle() { # <real path> <candidate> <base> <claude block> <codex block> <n claude> <n codex>
+  local f="$1" cand="$2"
+  _gateway_omp_candidate "$@" || return $?
+  _gateway_omp_validate "$cand" || return 1
+  touch -- "$cand" && mv -- "$cand" "$f"
+}
+
 # The rename, under the file lock: <real path> <candidate> <base>. rc 4 when the
 # file no longer holds the bytes the candidate was built from (a write landed while
 # the candidate was checked), so the caller builds it again; nothing is replaced then.
@@ -1416,7 +1431,9 @@ _gateway_omp_commit() {
   local f="$1" cand="$2" base="$3"
   if [ -e "$f" ]; then cmp -s -- "$f" "$base" || return 4
   elif [ -s "$base" ]; then return 4; fi
-  mv -- "$cand" "$f"
+  # stamped now: the file was built before its check, and a load failure omp logged meanwhile
+  # must read as older than the file that replaced it (run_omp_failures compares the two)
+  touch -- "$cand" && mv -- "$cand" "$f"
 }
 
 # THE CANDIDATE IS READ BY EVERY OMP THAT IS RUNNING, BEFORE IT REPLACES THE FILE.
