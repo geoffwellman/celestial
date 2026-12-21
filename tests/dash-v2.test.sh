@@ -2099,6 +2099,29 @@ test_v2_a_feed_asked_again_with_no_change_starts_no_child_and_a_change_is_picked
   _v2_down
 }
 
+# HOW A REPO IS READ IS ASKED AGAIN ONLY WHEN ITS FILES MOVE (b167, measured live: a shell per repo, every repo
+# at once, every ten minutes, made one minute in ten cost 70 children). With the PR lists read again every
+# second, the access read runs once per repo while the lists keep being read; when workspace.yaml moves, the
+# next ask reads it again.
+test_v2_a_repos_access_is_read_again_only_when_its_files_move() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200 CEL_DASH_REPO_TTL_MS=1000 CEL_DASH_FEED_TTL_MS=300
+  _v2_boot || return 1
+  local i
+  # the stuck feed reads the open lists itself, kept only 300 ms here
+  for i in $(seq 1 8); do _v2_get "$(_v2_url 'stuck?ws=alpha')" >/dev/null || true; sleep 0.5; done
+  local a1 l1; a1="$(_v2_spawned 'ws_github_user')"; l1="$(_v2_spawned 'ws_gh')"
+  [ "$a1" -ge 1 ] || _v2_fail "no access read ran: $(awk '{print $2, $3, $4}' "$CEL_SPAWN_LOG" | sort | uniq -c | head)"
+  [ "$l1" -ge 2 ] || _v2_fail "the PR list was read $l1 times in 4 s with a 1 s lifetime"
+  for i in $(seq 1 8); do _v2_get "$(_v2_url 'stuck?ws=alpha')" >/dev/null || true; sleep 0.5; done
+  [ "$(_v2_spawned 'ws_github_user')" = "$a1" ] || _v2_fail "the access read ran again with no file moved: $a1 -> $(_v2_spawned 'ws_github_user')"
+  [ "$(_v2_spawned 'ws_gh')" -gt "$l1" ] || _v2_fail "the PR list was not read again past its lifetime"
+  sleep 0.3; touch "$T/alpha/workspace.yaml"
+  for i in $(seq 1 8); do _v2_get "$(_v2_url 'stuck?ws=alpha')" >/dev/null || true; sleep 0.5; done
+  [ "$(_v2_spawned 'ws_github_user')" -gt "$a1" ] || _v2_fail "a moved workspace.yaml did not make the access read run again"
+  rm -f "$CEL_SPAWN_LOG"
+  _v2_down
+}
+
 # THE PROBE MUST NOT BE MOVED BY THE READ IT GUARDS (b167 review). `cel backlog list` writes its cache by
 # mktemp and mv into the product's folder, which moves that folder's mtime: a probe on the folder made every
 # read look like a change, so the backlog was read again after each re-read floor, for ever.
