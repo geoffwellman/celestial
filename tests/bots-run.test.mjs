@@ -122,6 +122,30 @@ test('a1 a bot past its daily cap runs no more that day, says so once, and a tic
   assert.equal(r.specs.length, 0);
   assert.equal(openStore(r.stateDir, bot.id).state().runs.length, 1);
 });
+
+// the box's local calendar day of an instant: the day the daily cap counts (docs/bots.md)
+const localDay = (t) => { const d = new Date(t); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
+// one round by hand at `now`: a session that spends `usd` and reports something new
+const spendRound = (bot, store, now, usd) => runBot({
+  bot, store, now: () => now, pollMs: 1,
+  runtime: { start: async () => ({ id: 's', done: Promise.resolve({ report: `spent ${usd} at ${now}` }), stop: async () => {} }) },
+  gateway: { spent: async () => usd }, sinks: { report: async () => 'page' },
+});
+test('a1 the daily cap counts the local day: spend just before local midnight is that day\'s, and just after it the next day\'s', async () => {
+  const store = openStore(tmp(), base.id);
+  const bot = { ...base, cap: { per_run_usd: 0.3, per_day_usd: 0.3 } };
+  assert.equal((await spendRound(bot, store, at(2026, 12, 17, 23, 50), 0.3)).outcome, 'capped');
+  assert.equal((await spendRound(bot, store, at(2026, 12, 18, 0, 10), 0.01)).outcome, 'reported');
+  assert.equal(store.spentOn('2026-12-17'), 0.3);
+  assert.equal(store.spentOn('2026-12-18'), 0.01);
+});
+test('a1 two times in one local day that span a UTC midnight count to the same day', async () => {
+  const store = openStore(tmp(), base.id);
+  const bot = { ...base, cap: { per_run_usd: 0.3, per_day_usd: 0.3 } };
+  assert.equal((await spendRound(bot, store, at(2026, 12, 21, 8, 0), 0.3)).outcome, 'capped');
+  assert.equal((await spendRound(bot, store, at(2026, 12, 21, 15, 0), 0.01)).outcome, 'daily-cap');
+  assert.equal(store.spentOn('2026-12-21'), 0.3);
+});
 test('a tick never overlaps another pass', async () => {
   const r = rig();
   const t = at(2026, 12, 17, 10, 0);
@@ -156,13 +180,13 @@ test('a1 manual and scheduled rounds share a process-safe lock and reserve spend
   const active = runBot({ bot: base, store, runtime: { start: async () => ({ id: 's', done }) },
     gateway: { spent: async () => 0.02 }, sinks: { report: async () => 'page' }, pollMs: 2 });
   try {
-    assert.equal(store.spentOn(new Date().toISOString().slice(0, 10)), base.cap.per_run_usd);
+    assert.equal(store.spentOn(localDay(Date.now())), base.cap.per_run_usd);
     const other = w.cel(['run', base.id]);
     assert.match(other.stdout, /busy/);
     assert.equal(store.state().runs.length, 0);
   } finally { finish({ report: 'something changed' }); }
   assert.equal((await active).spent, 0.02);
-  assert.equal(store.spentOn(new Date().toISOString().slice(0, 10)), 0.02);
+  assert.equal(store.spentOn(localDay(Date.now())), 0.02);
 });
 
 test('a1 gateway refuses a request that cannot fit: capped, with only actual spend billed', async () => {
@@ -266,7 +290,7 @@ test('a5 run once now checks spend and the owner stop before loading a session',
   const file = join(w.bots, 'widget-watch.yaml');
   writeFileSync(file, JSON.stringify({ ...base, enabled: false }));
   const store = openStore(w.state, base.id);
-  store.update(s => { s.days[new Date().toISOString().slice(0, 10)] = { spent: base.cap.per_day_usd }; });
+  store.update(s => { s.days[localDay(Date.now())] = { spent: base.cap.per_day_usd }; });
   const r = w.cel(['run', base.id]);
   assert.equal(r.status, 1); assert.match(r.stdout, /daily-cap/);
   assert.equal(store.reports().length, 1);
