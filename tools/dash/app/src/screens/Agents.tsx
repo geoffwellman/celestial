@@ -89,9 +89,11 @@ export function plainLine(text: string): string {
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/`([^`]*)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/__([^_]+)__/g, "$1")
-    .replace(/(^|\s)\*([^*\n]+)\*/g, "$1$2")
+    // emphasis only where it hugs its words, so arithmetic ("2 * 3 * 4"), globs ("*.js") and identifiers
+    // ("a_b__c__d") keep their characters
+    .replace(/\*\*(?=\S)([^*]*?\S)\*\*/g, "$1")
+    .replace(/(^|\W)__(?=\S)([^_]*?\S)__(?=\W|$)/g, "$1$2")
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?=[^\w*]|$)/g, "$1$2")
     .trim()
     .slice(0, 200)
 }

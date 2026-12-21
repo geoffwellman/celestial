@@ -4,7 +4,7 @@ import { beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import { App } from "../App"
 import { backlogFeed, decisionsFeed, home, shellFeed } from "./fixture"
-import { doingOf, recentLines } from "../screens/Agents"
+import { doingOf, plainLine, recentLines } from "../screens/Agents"
 
 
 // the lead and the box's core sit beside the fixture's product agents here: the shared fixture keeps them out, since
@@ -246,6 +246,14 @@ test("Recent shows a message's markdown as plain text: no asterisks, backticks o
   await openAgents()
   const line = await screen.findByText(/b167 is landed/)
   expect(line.textContent).toBe("b167 is landed, see pulls and the PR")
+})
+
+test("the markdown cleaner keeps asterisks and underscores that are text, not emphasis", () => {
+  expect(plainLine("Computed 2 * 3 * 4 = 24")).toBe("Computed 2 * 3 * 4 = 24")
+  expect(plainLine("Matches *.js and *.ts files")).toBe("Matches *.js and *.ts files")
+  expect(plainLine("a_b__c__d and snake_case_name")).toBe("a_b__c__d and snake_case_name")
+  expect(plainLine("2 ** 3 ** 4")).toBe("2 ** 3 ** 4")
+  expect(plainLine("*emphasis* and **strong** and __bold__ stay words")).toBe("emphasis and strong and bold stay words")
 })
 
 test("one model, one name: the list and the detail name a model the same way, and only the detail gives its gateway route", async () => {
