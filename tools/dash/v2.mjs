@@ -3782,7 +3782,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const warm = async () => {
     try {
       const wss = await workspaces();
-      await Promise.all([merged(wss), open(wss), quota(), services(wss)]);
+      await Promise.all([quota(), services(wss)]);
+    } catch { /* a failed warm-up is retried next interval */ }
+  };
+  // The repo lists are asked every minute (b167): a list not yet due is served from its cache and starts nothing, so each
+  // list is read in the minute it comes due (its own lifetime, repoTtl), not on one tick with every other list due by then.
+  const warmLists = async () => {
+    try {
+      const wss = await workspaces();
+      await Promise.all([merged(wss), open(wss)]);
     } catch { /* a failed warm-up is retried next interval */ }
   };
   // Started by the first v2 request, not at boot: a dashboard nobody opens
@@ -3792,7 +3800,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (warming) return;
     warming = true;
     setTimeout(warm, 0).unref();
+    setTimeout(warmLists, 0).unref();
     setInterval(warm, Number(process.env.CEL_DASH_WARM_MS) || 300000).unref();
+    setInterval(warmLists, Number(process.env.CEL_DASH_LIST_WARM_MS) || 60000).unref();
     setInterval(feedWarm, Number(process.env.CEL_DASH_FEED_WARM_MS) || 5000).unref();
   };
   // test seam: drop the slow caches so a test can watch a cold start
