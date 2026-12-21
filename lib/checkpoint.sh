@@ -9,7 +9,7 @@
 #   cel checkpoint replay              replay the labelled calls under new rules
 #
 # A call is land, ask or block, from the base map's hard floors, process
-# signals and a score (rules r5, tools/checkpoint/checkpoint.py). In
+# signals and a score (rules r6, tools/checkpoint/checkpoint.py). In
 # record-only mode a call changes nothing: `cel pr land` records one just
 # before it merges and merges whatever the call says, and the record verb
 # records a PR that is not landing. The records start the checkpoint's
@@ -182,7 +182,7 @@ checkpoint_overlay() { # <wsdir> <product>
 # to record. Prints the reason and fails when the diff cannot be read.
 checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> record JSON
   local wsdir="$1" product="$2" repo="$3" num="$4" pr="$5" via="$6"
-  local repodir="$wsdir/repos/$repo" head base pref bref fetched base_sha mb tmp max size truncated=false rules overlay facts out
+  local repodir="$wsdir/repos/$repo" head base pref bref fetched base_sha mb tmp max rules overlay facts out
   head="$(jq -r '.head_sha // ""' <<<"$pr")" base="$(jq -r '.base_ref // ""' <<<"$pr")"
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { printf '%s' "$repo#$num reports no head commit - nothing to call"; return 1; }
   [ -n "$base" ] || { printf '%s' "$repo#$num reports no base branch - nothing to diff against"; return 1; }
@@ -199,15 +199,13 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
   mb="$(_ck_git "$repodir" merge-base "$base_sha" "$head" 2>/dev/null)" \
     || { printf '%s' "$head and $base share no history - nothing to diff"; return 1; }
   tmp="$(mktemp -d)" || return 1
-  # The diff, cut at its size cap: a cut diff is never read as complete
-  # (an ask floor says so). Land's step has a time budget, so its cap is
-  # lower (CEL_CHECKPOINT_LAND_MAX_DIFF, 2 MiB) than the record verb's
-  # (CEL_CHECKPOINT_MAX_DIFF, 16 MiB).
+  # THE CAP: the rules read the diff's text, cut at it after the bodies of the skipped files are left out (checkpoint.py). Land's
+  # step has a time budget, so its cap is lower (CEL_CHECKPOINT_LAND_MAX_DIFF, 2 MiB) than the record verb's (CEL_CHECKPOINT_MAX_DIFF, 16 MiB).
   if [ "$via" = land ]; then max="${CEL_CHECKPOINT_LAND_MAX_DIFF:-2097152}"; else max="${CEL_CHECKPOINT_MAX_DIFF:-16777216}"; fi
   _ck_git "$repodir" diff --no-color --no-ext-diff -M "$mb" "$head" > "$tmp/diff" 2>/dev/null \
     || { rm -rf "$tmp"; printf '%s' "git could not diff $mb..$head"; return 1; }
-  size="$(stat -c %s "$tmp/diff")"
-  if [ "$size" -gt "$max" ]; then truncate -s "$max" "$tmp/diff"; truncated=true; fi
+  _ck_git "$repodir" diff --raw --numstat -z -M "$mb" "$head" > "$tmp/names" 2>/dev/null \
+    || { rm -rf "$tmp"; printf '%s' "git could not list the files of $mb..$head"; return 1; }
   _checkpoint_base_files "$repodir" "$base_sha" > "$tmp/files"
   _ck_git "$repodir" log --since='30 days ago' -E --grep='^Revert ' --format= --name-only "$base_sha" 2>/dev/null \
     | sort -u > "$tmp/reverted" || : > "$tmp/reverted"
@@ -218,10 +216,10 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
   [ -n "$overlay" ] || overlay=null
   facts="$(checkpoint_facts "$wsdir" "$repo" "$num" "$pr")" || facts='{}'
   facts="$(jq -c --rawfile rv "$tmp/reverted" '. + {reverted_files: ($rv | split("\n") | map(select(. != "")))}' <<<"$facts")"
-  out="$(jq -n --rawfile diff "$tmp/diff" --rawfile files "$tmp/files" --argjson rules "$rules" \
-      --argjson overlay "$overlay" --argjson facts "$facts" --argjson truncated "$truncated" \
+  out="$(jq -n --arg diff_file "$tmp/diff" --arg names_file "$tmp/names" --argjson max "$max" --rawfile files "$tmp/files" \
+      --argjson rules "$rules" --argjson overlay "$overlay" --argjson facts "$facts" \
       --arg repo_dir "$repodir" --arg base_sha "$base_sha" \
-      '{diff: $diff, truncated: $truncated, base_files: ($files | split("\n") | map(select(. != ""))),
+      '{diff_file: $diff_file, names_file: $names_file, max: $max, base_files: ($files | split("\n") | map(select(. != ""))),
         repo_rules: $rules, overlay: $overlay, facts: $facts, repo_dir: $repo_dir, base_sha: $base_sha}' \
     | python3 "$CEL_ROOT/tools/checkpoint/checkpoint.py" evaluate)" \
     || { rm -rf "$tmp"; printf '%s' "the checkpoint's rules could not evaluate $repo#$num"; return 1; }
@@ -256,11 +254,20 @@ _checkpoint_base_rules() { # <repodir> <base_sha> -> the rules JSON, or null
   printf '%s' "$rules"
 }
 
-# THE DIFF AT A CALL'S HEAD, from the workspace's own checkout of the repo: the diff between the merge base
-# the call recorded and its head, written to <out> and cut at <max> bytes. Prints "true" when it was cut and
-# "false" when not, and returns 0. Prints the reason and returns 1 when it cannot be read; returns 2 when a
-# git read ran out of time. A head the checkout does not hold is fetched once from the forge
-# (refs/pull/<n>/head); a head the forge no longer serves cannot be read.
+# THE CHANGE AT A CALL'S HEAD, as git lists it, into <dir>: diff (the whole diff against the merge base the call recorded,
+# never cut) and names (git's list of its files, `--raw --numstat -z -M`). Prints the reason and returns 1 when they cannot be
+# read; returns 2 when the head's merge base cannot be read in time (_checkpoint_head_base: a head the checkout does not hold
+# is fetched once from the forge).
+_checkpoint_head_files() { # <wsdir> <call JSON> <dir> -> the reason, or nothing
+  local wsdir="$1" call="$2" dir="$3" mb rc repodir head
+  mb="$(_checkpoint_head_base "$wsdir" "$call")"; rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s' "$mb"; return "$rc"; }
+  repodir="$wsdir/repos/$(jq -r .repo <<<"$call")" head="$(jq -r .head <<<"$call")"
+  _ck_git "$repodir" diff --no-color --no-ext-diff -M "$mb" "$head" > "$dir/diff" 2>/dev/null \
+    || { printf '%s' "git could not diff $mb..$head"; return 1; }
+  _ck_git "$repodir" diff --raw --numstat -z -M "$mb" "$head" > "$dir/names" 2>/dev/null \
+    || { printf '%s' "git could not list the files of $mb..$head"; return 1; }
+}
 # THE BASE A CALL'S DIFF IS READ FROM, AT ITS HEAD (the merge base): the head made present in the checkout, fetched once from
 # the forge when the checkout does not hold it. Prints the merge base; prints the reason and returns 1 when it cannot be read,
 # and 2 when a git read ran out of time.
@@ -291,17 +298,25 @@ _checkpoint_head_base() { # <wsdir> <call JSON> -> the merge base
   [ -n "$mb" ] || { printf '%s' "its diff base is not in the checkout"; return 1; }
   printf '%s' "$mb"
 }
-# A CALL'S DIFF AT ITS HEAD, written to <out> and cut at <max> bytes: "true" when it was cut, "false" when not; the
-# reason when it cannot be read (see _checkpoint_head_base).
+# A CALL'S DIFF AS THE RULES READ IT, written to <out> and cut at <max> bytes (checkpoint.py cut: the bodies of its skipped files
+# are left out first): "true" when it was cut, "false" when not. The reason when it cannot be read (see _checkpoint_head_files).
 _checkpoint_head_diff() { # <wsdir> <call JSON> <out> <max bytes> -> "true" or "false"
-  local wsdir="$1" call="$2" out="$3" max="$4" mb rc repodir head size
-  mb="$(_checkpoint_head_base "$wsdir" "$call")"; rc=$?
-  [ "$rc" -eq 0 ] || { printf '%s' "$mb"; return "$rc"; }
-  repodir="$wsdir/repos/$(jq -r .repo <<<"$call")" head="$(jq -r .head <<<"$call")"
-  _ck_git "$repodir" diff --no-color --no-ext-diff -M "$mb" "$head" > "$out" 2>/dev/null \
-    || { printf '%s' "git could not diff $mb..$head"; return 1; }
-  size="$(stat -c %s "$out")"
-  if [ "$size" -gt "$max" ]; then truncate -s "$max" "$out"; printf 'true'; else printf 'false'; fi
+  local wsdir="$1" call="$2" out="$3" max="$4" tmp reason rc repo base_sha repodir product overlay rules cut
+  tmp="$(mktemp -d)" || return 1
+  reason="$(_checkpoint_head_files "$wsdir" "$call" "$tmp")"; rc=$?
+  if [ "$rc" -ne 0 ]; then rm -rf "$tmp"; printf '%s' "$reason"; return "$rc"; fi
+  repo="$(jq -r .repo <<<"$call")" base_sha="$(jq -r '.base_sha // ""' <<<"$call")" repodir="$wsdir/repos/$repo"
+  rules="$(_checkpoint_base_rules "$repodir" "$base_sha")"
+  product="$(ws_product_of_repo "$wsdir" "$repo")"
+  overlay=null
+  [ -z "$product" ] || overlay="$(checkpoint_overlay "$wsdir" "$product")"; [ -n "$overlay" ] || overlay=null
+  cut="$(jq -nc --arg d "$tmp/diff" --arg n "$tmp/names" --arg o "$out" --argjson max "$max" \
+      --argjson rules "$rules" --argjson overlay "$overlay" \
+      '{diff_file: $d, names_file: $n, out: $o, max: $max, repo_rules: $rules, overlay: $overlay}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/checkpoint.py" cut)" \
+    || { rm -rf "$tmp"; printf '%s' "the checkpoint's rules could not cut $repo's diff"; return 1; }
+  rm -rf "$tmp"
+  jq -r 'if .truncated then "true" else "false" end' <<<"$cut"
 }
 # THE FILES A CALL'S PR ADDS AT ITS HEAD, one path a line (the files its diff shows as added); the reason when they cannot
 # be read (see _checkpoint_head_base).
@@ -354,27 +369,27 @@ _checkpoint_diffmedia() { # <wsdir> <file> <rows JSON> [noread] -> rows JSON, ea
   jq -sc . <<<"$out"
 }
 
-# WHERE A CALL'S SIGNALS TRIPPED, READ FROM ITS DIFF AT THE HEAD IT WAS CALLED ON (_checkpoint_head_diff): the
-# cases its floors and T2 signals name, read with the rules and evidence code of tools/checkpoint/checkpoint.py
-# (locate). Prints {cases, ui_paths, truncated} and returns 0; prints the reason and returns 1; returns 2 when a
-# git read ran out of time.
+# WHERE A CALL'S SIGNALS TRIPPED, READ FROM ITS DIFF AT THE HEAD IT WAS CALLED ON (_checkpoint_head_files): the same change that
+# evaluate reads, with the rules and evidence code of tools/checkpoint/checkpoint.py (locate). Prints {cases, ui_paths, truncated}
+# and returns 0; prints the reason and returns 1; returns 2 when a git read ran out of time.
 _checkpoint_locate_call() { # <wsdir> <call JSON>
-  local wsdir="$1" call="$2" repo num base_sha repodir tmp truncated rc product overlay cases rules out
+  local wsdir="$1" call="$2" repo num base_sha repodir tmp reason rc product overlay cases rules out
   repo="$(jq -r .repo <<<"$call")" num="$(jq -r .pr <<<"$call")" base_sha="$(jq -r '.base_sha // ""' <<<"$call")"
   repodir="$wsdir/repos/$repo"
   tmp="$(mktemp -d)" || return 1
-  truncated="$(_checkpoint_head_diff "$wsdir" "$call" "$tmp/diff" "${CEL_CHECKPOINT_LAND_MAX_DIFF:-2097152}")"; rc=$?
-  if [ "$rc" -ne 0 ]; then rm -rf "$tmp"; printf '%s' "$truncated"; return "$rc"; fi
+  reason="$(_checkpoint_head_files "$wsdir" "$call" "$tmp")"; rc=$?
+  if [ "$rc" -ne 0 ]; then rm -rf "$tmp"; printf '%s' "$reason"; return "$rc"; fi
   _checkpoint_base_files "$repodir" "$base_sha" > "$tmp/files"
   rules="$(_checkpoint_base_rules "$repodir" "$base_sha")"
   product="$(ws_product_of_repo "$wsdir" "$repo")"
   overlay=null
   [ -z "$product" ] || overlay="$(checkpoint_overlay "$wsdir" "$product")"; [ -n "$overlay" ] || overlay=null
   cases="$(jq -c '[(.floors // [] | map(.case)), (.signals.t2_cases // [])] | add | unique' <<<"$call")"
-  out="$(jq -n --rawfile diff "$tmp/diff" --rawfile files "$tmp/files" --argjson rules "$rules" \
-      --argjson overlay "$overlay" --argjson cases "$cases" --argjson truncated "$truncated" \
+  out="$(jq -n --arg diff_file "$tmp/diff" --arg names_file "$tmp/names" --argjson max "${CEL_CHECKPOINT_LAND_MAX_DIFF:-2097152}" \
+      --rawfile files "$tmp/files" --argjson rules "$rules" --argjson overlay "$overlay" --argjson cases "$cases" \
       --arg repo_dir "$repodir" --arg base_sha "$base_sha" \
-      '{diff: $diff, truncated: $truncated, base_files: ($files | split("\n") | map(select(. != ""))),
+      '{diff_file: $diff_file, names_file: $names_file, max: $max,
+        base_files: ($files | split("\n") | map(select(. != ""))),
         repo_rules: $rules, overlay: $overlay, facts: {}, repo_dir: $repo_dir, base_sha: $base_sha, cases: $cases}' \
     | python3 "$CEL_ROOT/tools/checkpoint/checkpoint.py" locate)" \
     || { rm -rf "$tmp"; printf '%s' "the checkpoint's rules could not read $repo#$num's diff"; return 1; }
@@ -1503,7 +1518,7 @@ _checkpoint_file_rows() { # <kept line JSON>
 }
 
 # A REPLAY ON A RULES CHANGE (tools/checkpoint/gate.py replay). The rules
-# are versioned (r5; each call records the version it was made under). When
+# are versioned (r6; each call records the version it was made under). When
 # a labelled call of the last 90 days was made under another version and no
 # replay under the installed rules covered it yet, every such call is remade
 # from its stored signals under the installed rules and compared with its

@@ -8,7 +8,7 @@ The risk checkpoint looks at a pull request's head and makes a **call**:
 
 The call comes from three things, each listed with the call so it can be
 explained: **hard floors** from a base map of high-risk changes, **process
-signals**, and a **score**. The rules are version **r5**. Every number in
+signals**, and a **score**. The rules are version **r6**. Every number in
 them is a starting value, not a tuned one.
 
 ## Record-only mode
@@ -31,8 +31,10 @@ For now the checkpoint only **records**. A call changes nothing:
     (`CEL_CHECKPOINT_FORGE_TIMEOUT`). A read that runs out leaves its fact
     `null`. Each git call has a 120-second deadline and never prompts for a
     password.
-  - Land reads at most 2 MiB of diff (`CEL_CHECKPOINT_LAND_MAX_DIFF`). A larger
-    diff is cut there and recorded as cut.
+  - Land reads at most 2 MiB of what the rules read (`CEL_CHECKPOINT_LAND_MAX_DIFF`).
+    A generated file's body is left out before that cap applies when its source
+    is in the change ([below](#hard-floors)): the cap is spent on files that are
+    read. Whatever is still over it is cut there and recorded as cut.
   - If no call can be made (no checkout of the repo to diff, no `python3` or
     `jq`, the forge unreachable), land prints a warning and merges as before.
 - `cel checkpoint record <repo>#<n>` makes and records the call on an open PR
@@ -370,7 +372,7 @@ from there, so the screen and the command can never disagree.
 ## Rules versions and replay
 
 The rules are versioned: `RULES` in `tools/checkpoint/checkpoint.py` holds
-every case's effect and every number, with its version (**r5** now). Each call
+every case's effect and every number, with its version (**r6** now). Each call
 records the version it was made under (`rules`) and every signal it saw, so
 it can be made again from the record alone. Changing any value, or what a
 rule reads, means a new version (r4, ...), landed by hand like any change to
@@ -439,6 +441,16 @@ The versions so far:
   case, fires ([a money document](#hard-floors)). It only raises: every
   path r4 matched, r5 matches, and nothing else changes, so it needs no
   approval. Tests and documents are still not read for this case.
+- **r6**: the cap does not count a generated file's body whose source is in
+  the change. Up to r5 the diff was cut at its size cap in path order, and git
+  lists `dist/` before `src/`: a rebuilt bundle could use up the whole cap, so
+  the sources after it were never read, the bundle's lines were, and the call
+  said the diff was too large to scan. From r6 the rules take the file list
+  from the whole change, leave the skipped bodies out, and only then cut: the
+  cap is spent on what is read. The file and code-file counts and the changed
+  lines count the whole change. `unscanned` is set only when a file the rules
+  read was cut. Nothing else changes; a floor that fired only from a cut inside
+  a skipped bundle no longer fires.
 
 When the installed rules are a version some labelled calls of the last 90
 days were not made under, those calls are **replayed**: each is remade from
@@ -508,6 +520,12 @@ the record keeps no path that no floor matched and no line, so it cannot
 show a report, a ledger, an invoice or payroll the newer rules would now
 see. Both only raise a floor, so neither can make an unsafe miss; what
 they newly catch shows on the calls made under them.
+
+For r6 it means a replay cannot show what changed in what the rules read. The
+counts a call was made with are the ones its record keeps: a call made under
+r5 counted the cut text, and a replay does not read the diff again. A replay
+shows an r6 skip only where the record proves it (`machine_written`). The
+change itself shows on the calls made under r6.
 
 A replay is triggered two ways:
 
@@ -652,7 +670,7 @@ score can raise a call above its floors but never lower one below them.
 | Shipping | `ship-infra`: CI, deploy, infrastructure | ask | workflows, Dockerfiles, compose, `wrangler.*`, Terraform, systemd units, setup scripts, agent image recipes (`.cel/images/`) and the setup scripts every agent image is built with (`docker/image-tools/`) |
 | Shipping | `ship-flags`: flag defaults, schedules, rate limits | +15 | flag, cron and rate-limit paths |
 | Shipping | `ui-no-qa`: UI paths changed, no QA pass | ask | UI files with no QA agent approval at the head, and no ok QA recording of the head (`cel qa record`; its status in `${XDG_STATE_HOME:-~/.local/state}/cel/qa-record/`, written by the recorder alone, docs in `lib/qa-record.sh`); a failed recording does not answer it |
-| Shipping | `unscanned`: the diff is too large to scan whole | ask | a diff over 2 MiB on the land path (`CEL_CHECKPOINT_LAND_MAX_DIFF`), 16 MiB for `cel checkpoint record` (`CEL_CHECKPOINT_MAX_DIFF`) |
+| Shipping | `unscanned`: the diff is too large to scan whole | ask | what the rules read is over 2 MiB on the land path (`CEL_CHECKPOINT_LAND_MAX_DIFF`), or 16 MiB for `cel checkpoint record` (`CEL_CHECKPOINT_MAX_DIFF`), and a file they read was cut; a generated body left out for its source does not count |
 
 Test files are not read for content cases (the test scanner reads them), and
 documentation files only for the cases that live in documents (`ship-rules`,
@@ -756,6 +774,12 @@ Machine-written goes by a file's name alone, never by how it looks:
   `Cargo.toml` below its directory counts too: a Cargo workspace keeps one
   lockfile at its root, and it moves when a member crate's manifest
   changes.
+
+The skip holds for the cap too: a skipped body is left out of the text the
+rules read before the cap is applied, so it never makes a call unscanned. Its
+path still counts for every path case, and the file counts see it. The
+literal-secret scan still reads a skipped body, from the whole diff, so a
+secret written in one still blocks.
 
 A code file is what the checkpoint counts as one everywhere else, and no
 doc: never a test, never another machine-written file. Each machine-written
@@ -890,7 +914,7 @@ nothing new. A new push is a new head and gets its own line.
 | `kind`, `id` | `call`, and `<repo>#<n>@<head>`. A land step that ran out of time writes a line of kind `timeout` instead, with `status: "timed out"` and `budget_seconds`; it is not a call |
 | `at`, `workspace`, `product`, `repo`, `pr`, `head` | when and what was called |
 | `base`, `base_sha`, `merge_base`, `author`, `title` | what the diff was taken against, whose PR it is, and its title as the forge gave it (shown on the question) |
-| `mode`, `rules`, `via`, `by`, `role` | `record`, `r5`, `land` or `record`, and who made the call |
+| `mode`, `rules`, `via`, `by`, `role` | `record`, `r6`, `land` or `record`, and who made the call |
 | `call`, `score`, `band` | the call, its score, and the call the score alone gives |
 | `floors` | each floor: case, group, tier, `ask` or `block`, `decide_first`, and up to 20 pieces of evidence (file and what was seen) |
 | `points` | each scored signal with its points and why |
