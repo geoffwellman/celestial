@@ -88,21 +88,73 @@ solo_review_get() { # <wsdir> <repo> <pr> [slot] -> the verdict object, or nothi
   jq -c --arg k "$(_solo_review_key "$2" "$3" "${4:-}")" '.[$k] // empty' "$(_solo_reviews "$1")" 2>/dev/null || true
 }
 
-# THE PLAIN REVIEWER'S WORD ON <head>: `approved` when its recorded verdict
-# approves exactly that head or the forge's own review decision is an
-# approval, else `changes` (a recorded change request at that head, or the
-# forge's), `stale` (a verdict for another head) or `none`. The forge is asked
-# only when the recorded verdict is not an approval of the head.
-solo_plain_approval() { # <wsdir> <repo> <pr> <head> -> approved|changes|stale|none
-  local v rd
+# THE RULE, IN ONE PLACE. Every answer about whether a PR is approved - the
+# plain reviewer's word, one extra agent's state, the extras' object, and a
+# reviewer's row in cel pr approvals - is a jq definition here. solo_plain_approval,
+# solo_extra_approvals and the approvals batch (cmd_solo_approvals) all run these
+# definitions and nothing else, so `cel pr land` and the dashboard cannot disagree.
+# The callers gather what the forge and the verdict file say; the definitions
+# read nothing.
+#   solo_plain($v; $rd; $h)      $v the plain reviewer's verdict record (null when
+#                                none), $rd the forge's review decision ("" when
+#                                unknown), $h the PR's head
+#   solo_st($r; $a; $h)          one extra agent's record $r, its alias $a, the head
+#   solo_extras($req; $v; $info; $k; $h)  the matched extra reviewers $req (review_match),
+#                                the verdict file $v, each slot's {kind, focus, alias}
+#                                $info, the key prefix $k ("<repo>#<n>/"): the object
+#                                required, advisory, blocking and ok
+#   solo_row($alias; $plain; $x) the reviewers cel pr approvals reports for a PR
+_SOLO_RULE_JQ='def solo_plain($v; $rd; $h):
+  if ($v | type) == "object" and $v.verdict == "approved" and $v.head == $h then "approved"
+  elif $rd == "approved" then "approved"
+  elif $rd == "changes_requested" then "changes"
+  elif $v == null or $v == false then ""
+  elif ($v | type) != "object" then "none"
+  elif $v.head != $h then "stale"
+  elif $v.verdict == "changes" then "changes"
+  else "none" end;
+def solo_st($r; $a; $h):
+  if ($r | type) != "object" or (($r.by // "") != $a) then "missing"
+  elif $r.head != $h then "stale"
+  elif $r.verdict == "approved" then "approved"
+  elif $r.verdict == "changes" then "changes"
+  elif $r.verdict == "blocked" then "blocked"
+  else "missing" end;
+def solo_extras($req; $v; $info; $k; $h):
+  ([$req[].slot]) as $rs
+  | { required: [$req[] | ($v[$k + .slot]) as $r | $info[.slot] as $i
+                 | . + {alias: $i.alias, verdict: $r, state: solo_st($r; $i.alias; $h)}
+                 + (if $i.unstartable then {unstartable: $i.unstartable} else {} end)],
+      advisory: [$v | to_entries[] | select(.key | startswith($k)) | (.key | ltrimstr($k)) as $s
+                 | select($rs | index($s) | not) | $info[$s] as $i
+                 | {kind: $i.kind, slot: $s, focus: $i.focus, alias: $i.alias, verdict: .value, state: solo_st(.value; $i.alias; $h)}] }
+  | .blocking = [.advisory[] | select(.state == "changes")]
+  | .ok = (all(.required[]; .state == "approved") and (.blocking | length) == 0);
+def solo_row($alias; $plain; $x):
+  ([{alias: $alias, kind: "review", focus: null, required: true, why: "every pull request", state: $plain}]
+   + [$x.required[] | {alias, kind, focus, required: true, why: review_why, state}]
+   + [$x.advisory[] | {alias, kind, focus, required: false, why: "started by hand", state}]);'
+# Every definition the rule needs, in one program prefix: the extra-reviewer
+# match and its why, then the rule.
+_SOLO_JQ="$_REVIEW_JQ_GLOB$_REVIEW_JQ_MATCH$_REVIEW_JQ_WHY$_SOLO_RULE_JQ"
+
+# THE PLAIN REVIEWER'S WORD (solo_plain): `approved` when its recorded verdict
+# approves exactly that head or the forge's own review decision is an approval,
+# else `changes` (a change request at that head, or the forge's), `stale` (a
+# verdict for another head), `none`, or nothing when no verdict is on record.
+# The forge is asked only when the recorded verdict does not already approve the
+# head - first with no forge decision, which settles the approved case alone.
+_solo_plain() { # <verdict-record-or-empty> <forge-decision> <head> -> the word
+  jq -nr --argjson v "${1:-null}" --arg rd "$2" --arg h "$3" "$_SOLO_JQ"'solo_plain($v; $rd; $h)'
+}
+solo_plain_approval() { # <wsdir> <repo> <pr> <head> -> approved|changes|stale|none|""
+  local v word
   v="$(solo_review_get "$1" "$2" "$3")"
-  if [ "$(printf '%s' "$v" | jq -r 'if .verdict == "approved" then .head else "" end' 2>/dev/null)" = "$4" ]; then
-    printf approved; return 0
+  word="$(_solo_plain "$v" "" "$4")"
+  if [ "$word" != approved ]; then
+    word="$(_solo_plain "$v" "$(_solo_forge forge_pr_reviews "$1" "$2" "$3" 2>/dev/null | jq -r '.decision // ""' 2>/dev/null)" "$4")"
   fi
-  rd="$(_solo_forge forge_pr_reviews "$1" "$2" "$3" 2>/dev/null | jq -r '.decision // ""' 2>/dev/null)" || rd=""
-  case "$rd" in approved) printf approved; return 0 ;; changes_requested) printf changes; return 0 ;; esac
-  printf '%s' "$v" | jq -r --arg h "$4" 'if type != "object" then "none" elif .head != $h then "stale"
-    elif .verdict == "changes" then "changes" else "none" end' 2>/dev/null || printf none
+  printf '%s' "$word"
 }
 
 # THE EXTRA AGENTS' WORD ON <head>, by the review policy as it stands now
@@ -147,21 +199,8 @@ solo_extra_approvals() { # <wsdir> <repo> <pr> <head> -> JSON
       --arg c "$clash" '.[$s] = {kind: $k, focus: $f, alias: $a} + (if $c != "" then {unstartable: $c} else {} end)' <<<"$info")"
   done <<<"$slots"
   jq -nc --argjson req "$req" --slurpfile vs <(printf '%s' "$verdicts") --argjson in "$info" \
-    --arg k "$(_solo_review_key "$repo" "$pr")/" --arg h "$head" '
-    def st($r; $a): if ($r | type) != "object" or ($r.by // "") != $a then "missing"
-      elif $r.head != $h then "stale"
-      elif $r.verdict == "approved" then "approved"
-      elif $r.verdict == "changes" then "changes"
-      elif $r.verdict == "blocked" then "blocked" else "missing" end;
-    $vs[0] as $v | ([$req[].slot]) as $rs
-    | { required: [$req[] | ($v[$k + .slot]) as $r | $in[.slot] as $i
-                   | . + {alias: $i.alias, verdict: $r, state: st($r; $i.alias)}
-                   + (if $i.unstartable then {unstartable: $i.unstartable} else {} end)],
-        advisory: [$v | to_entries[] | select(.key | startswith($k)) | (.key | ltrimstr($k)) as $s
-                   | select($rs | index($s) | not) | $in[$s] as $i
-                   | {kind: $i.kind, slot: $s, focus: $i.focus, alias: $i.alias, verdict: .value, state: st(.value; $i.alias)}] }
-    | .blocking = [.advisory[] | select(.state == "changes")]
-    | .ok = (all(.required[]; .state == "approved") and (.blocking | length) == 0)'
+    --arg k "$(_solo_review_key "$repo" "$pr")/" --arg h "$head" "$_SOLO_JQ"'
+    solo_extras($req; $vs[0]; $in; $k; $h)'
 }
 
 # What an extra agent is, in a refusal: `focus security` for a reviewer,
@@ -968,48 +1007,26 @@ _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
   return 0
 }
 
-# EVERY REVIEWER A PR NEEDS AND WHAT EACH SAID, by the rule `cel pr land`
-# applies (solo_plain_approval, solo_extra_approvals): for a view to show
-# "approved" exactly when land would take the reviews. One object:
-#   {ref: "<repo>#<n>", head, state: approved|changes|pending|unknown|n/a, reason,
-#    reviewers: [{alias, kind, focus, required, why, state}]}
-# `unknown` (with `reason`) when the PR, the policy or its files cannot be
-# read; `n/a` for a ref that is not a solo product's PR in the workspace.
-# Checks, conflicts and the gate are land's other questions, not this.
-_solo_approvals_unknown() { # <ref> <reason> [head] [state]
-  jq -nc --arg ref "$1" --arg why "$2" --arg h "${3:-}" --arg s "${4:-unknown}" \
-    '{ref: $ref, head: (if $h == "" then null else $h end), state: $s, reason: $why, reviewers: []}'
-}
-solo_approvals_json() { # <wsdir> <repo> <pr>
-  local wsdir="$1" repo="$2" pr="$3" view head plain extra
-  view="$(_solo_forge forge_pr_view "$wsdir" "$repo" "$pr" 2>/dev/null)" \
-    || { _solo_approvals_unknown "$repo#$pr" "cannot read $repo#$pr from its forge"; return 0; }
-  head="$(printf '%s' "$view" | jq -r '.head_sha // ""')"
-  [ -n "$head" ] || { _solo_approvals_unknown "$repo#$pr" "$repo#$pr reports no head commit"; return 0; }
-  plain="$(solo_plain_approval "$wsdir" "$repo" "$pr" "$head")"
-  extra="$(solo_extra_approvals "$wsdir" "$repo" "$pr" "$head" 2>&1)" \
-    || { _solo_approvals_unknown "$repo#$pr" "$extra" "$head"; return 0; }
-  jq -nc --arg ref "$repo#$pr" --arg h "$head" --arg plain "$plain" --arg pa "$(review_alias "$repo" "$pr")" \
-    --argjson x "$extra" "$_REVIEW_JQ_WHY"'
-    ([{alias: $pa, kind: "review", focus: null, required: true, why: "every pull request", state: $plain}]
-     + [$x.required[] | {alias, kind, focus, required: true, why: review_why, state}]
-     + [$x.advisory[] | {alias, kind, focus, required: false, why: "started by hand", state}]) as $rv
-    | {ref: $ref, head: $h, reason: null, reviewers: $rv,
-       state: (if any($rv[]; .state == "changes") then "changes"
-               elif $plain == "approved" and $x.ok then "approved" else "pending" end)}'
-}
 
-# <ref>... answered together. The time of a long list went to doing each ref
-# from the start: its workspace and product lookups, then the forge reads, one
-# ref after another. Now each distinct repo is resolved once; a repo with
-# several refs has its open PRs' views and reviews read in ONE forge query
-# (forge_prefetch_open; the per-PR read answers what that holds not); and the
-# refs are worked eight at a time (CEL_APPROVALS_JOBS). Every answer is still
-# solo_approvals_json's - the one rule - and a ref that fails is `unknown` or
-# `n/a` on its own line, never a drop of the rest.
+# <ref>... answered together, in a fixed number of processes whatever the number
+# of refs (for a repo with no extra reviewers declared; see below). Each distinct
+# key (a repo, or none for a bare number) is resolved once; each repo's review
+# policy is read once and each workspace's verdict file once; a repo with several
+# refs has its open PRs read in ONE forge query (forge_prefetch_open), and the
+# views and reviews that read holds are taken from its file in jq. A PR the read
+# does not hold (a closed one, one past the read's limit, every PR of a forge
+# with no such read) is read on its own, eight at a time (CEL_APPROVALS_JOBS); a
+# PR's file list is read the same way when the repo's policy declares extra
+# reviewers, because only the per-PR list keeps the old names of renamed files.
+# The rule (_SOLO_JQ) then decides every ref in ONE jq program. A ref that fails
+# is `unknown` or `n/a` on its own line, never a drop of the rest: each step
+# decides each ref under its own `try`, so data that breaks one ref's step makes
+# that ref unknown, and the answer is completed from the refs at the end, so a
+# step that fails whole leaves every ref unknown, never missing. The work files
+# are NDJSON, one value a line, in $tmp; each step is one jq over all the refs.
 cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
   local usage="usage: cel pr approvals <repo>#<pr>... [--workspace NAME] [--json]"
-  local workspace="" json=0 ref all
+  local workspace="" json=0 ref all key n r w g gk kk c i rp wd f ent err s kind focus f_
   local -a refs=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1020,70 +1037,226 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     esac
   done
   [ "${#refs[@]}" -gt 0 ] || die "$usage"
-  local jobs="${CEL_APPROVALS_JOBS:-8}" tmp key r i n=0 _FORGE_PREFETCH=""
+  local jobs="${CEL_APPROVALS_JOBS:-8}" tmp
   [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || jobs=8
   tmp="$(mktemp -d)" || die "cel pr approvals: no temporary folder"
-  # Stopped part way (the dashboard's limit, a TERM): the workers stop with it
-  # (a read one has already started runs to its end, into a folder then gone),
-  # and the folder goes.
+  # Stopped part way (the dashboard's limit, a TERM): the reads stop with it
+  # (one already started runs to its end, into a folder then gone), and the
+  # folder goes.
   trap 'kill $(jobs -pr) 2>/dev/null; rm -rf -- "$tmp"; exit 143' TERM
   trap 'kill $(jobs -pr) 2>/dev/null; rm -rf -- "$tmp"; exit 130' INT
-  # Each repo once. A ref names its repo before the #; a bare number names the
-  # product's one repo. A ref whose repo does not resolve, or whose number is
-  # not one, is said as such; the others are still answered.
-  local -A rwsdir=() rrepo=() rcount=() rseen=()
-  local -a keys=()
+  mkdir -p "$tmp/fv" "$tmp/fr" "$tmp/ff"
+  for f_ in pfs ents ws fv fr ff slotinfo; do : > "$tmp/$f_.ndjson"; done
+  # 1. Each distinct key resolved once: kmap maps a key to its group g (one repo
+  # of one workspace) and its workspace w. A ref whose key does not resolve, or
+  # whose number is not one, is n/a.
+  local -A kseen=() gi=() wi=()
+  local -a gw=() gr=() ww=()
+  local kmap='{}'
   for ref in "${refs[@]}"; do
-    case "$ref" in *#*) key="${ref%%#*}"; n="${ref#*#}" ;; *) key=""; n="$ref" ;; esac
-    keys+=("k:$key")
-    [[ "$n" =~ ^[0-9]+$ ]] || continue
-    if [ -z "${rseen[k:$key]:-}" ]; then
-      rseen["k:$key"]=1
-      r="$(_solo_resolve "${key:+$key#}1" "$workspace" 2>/dev/null && printf '%s\t%s' "$SOLO_WSDIR" "$SOLO_REPO")" || r=""
-      if [ -n "$r" ]; then rwsdir["k:$key"]="${r%%$'\t'*}"; rrepo["k:$key"]="${r#*$'\t'}"; fi
+    case "$ref" in *#*) key="${ref%%#*}" ;; *) key="" ;; esac
+    kk="k:$key"
+    [ -z "${kseen[$kk]+x}" ] || continue
+    kseen[$kk]=1
+    r="$(_solo_resolve "${key:+$key#}1" "$workspace" 2>/dev/null && printf '%s\t%s' "$SOLO_WSDIR" "$SOLO_REPO")" || r=""
+    [ -n "$r" ] || continue
+    wd="${r%%$'\t'*}"; rp="${r#*$'\t'}"
+    gk="$wd"$'\t'"$rp"
+    if [ -z "${gi[$gk]+x}" ]; then gi[$gk]=${#gw[@]}; gw+=("$wd"); gr+=("$rp"); fi
+    if [ -z "${wi[$wd]+x}" ]; then wi[$wd]=${#ww[@]}; ww+=("$wd"); fi
+    kmap="$(jq -nc --argjson m "$kmap" --arg k "$key" --arg wd "$wd" --arg rp "$rp" \
+      --argjson g "${gi[$gk]}" --argjson w "${wi[$wd]}" '$m + {($k): {g: $g, w: $w, wsdir: $wd, repo: $rp}}')"
+  done
+  jq -nc --args --argjson km "$kmap" '$ARGS.positional | to_entries[] | (.key + 1) as $i | .value as $ref
+    | ($ref | index("#")) as $p
+    | (if $p == null then "" else $ref[0:$p] end) as $key
+    | (if $p == null then $ref else $ref[($p + 1):] end) as $n
+    | ($km[$key]) as $m
+    | {i: $i, ref: $ref, n: $n, ok: (($m != null) and ($n | test("^[0-9]+$"))), g: $m.g, w: $m.w,
+       wsdir: $m.wsdir, repo: $m.repo, rref: (if $m != null then "\($m.repo)#\($n)" else null end)}' \
+    "${refs[@]}" > "$tmp/refs.ndjson"
+  # 2. The open PRs of each repo with several refs, read once, the repos at once.
+  while read -r c g; do
+    [ "$c" -ge 2 ] || continue
+    _solo_forge forge_prefetch_open "${gw[g]}" "${gr[g]}" "$tmp/pf$g" &
+  done < <(jq -r 'select(.ok) | .g' "$tmp/refs.ndjson" | sort -n | uniq -c)
+  # 3. Each repo's review policy once, and each workspace's verdict file once (a
+  # file that does not parse is named, and no verdict is read from it).
+  for ((g = 0; g < ${#gw[@]}; g++)); do
+    if ent="$(review_extra_entries "${gw[g]}" "${gr[g]}" 2>"$tmp/ent.err")"; then
+      printf '%s' "${ent:-[]}" | jq -c --argjson g "$g" '{g: $g, ok: true, entries: .}' >> "$tmp/ents.ndjson"
+    else
+      jq -nc --argjson g "$g" --arg e "$(cat "$tmp/ent.err")" '{g: $g, ok: false, err: $e}' >> "$tmp/ents.ndjson"
     fi
-    [ -z "${rrepo[k:$key]:-}" ] || rcount["${rrepo[k:$key]}"]=$(( ${rcount["${rrepo[k:$key]}"]:-0} + 1 ))
   done
-  # One read of the open PRs for each repo that has several refs, the repos
-  # at once. The yaml and review-policy reads are warmed here too, so the
-  # workers only read what is cached.
-  local pf="$tmp/prefetch" wsd="" rp
-  for ref in "${!rrepo[@]}"; do wsd="${rwsdir[$ref]}"; break; done
-  for rp in "${!rcount[@]}"; do
-    review_extra_entries "$wsd" "$rp" >/dev/null 2>&1 || true
-    [ "${rcount[$rp]}" -ge 2 ] || continue
-    _solo_forge forge_prefetch_open "$wsd" "$rp" "$pf" &
-  done
-  wait
-  [ ! -d "$pf" ] || _FORGE_PREFETCH="$pf"
-  local -a outs=()
-  i=0
-  for ref in "${refs[@]}"; do
-    i=$((i + 1)); key="${keys[$((i - 1))]}"; outs+=("$tmp/$i.json")
-    case "$ref" in *#*) n="${ref#*#}" ;; *) n="$ref" ;; esac
-    (
-      out=""
-      if [ -n "${rrepo[$key]:-}" ] && [[ "$n" =~ ^[0-9]+$ ]]; then
-        out="$(solo_approvals_json "${rwsdir[$key]}" "${rrepo[$key]}" "$n" 2>/dev/null)" || out=""
-      fi
-      if [ -z "$out" ]; then out="$(_solo_approvals_unknown "$ref" "not a pull request of a solo product in this workspace" "" "n/a")"
-      elif ! printf '%s' "$out" | jq -e 'type == "object"' >/dev/null 2>&1; then
-        out="$(_solo_approvals_unknown "$ref" "the answer for $ref could not be read")"
-      fi
-      printf '%s' "$out" > "$tmp/$i.json"
-    ) &
-    [ "$(jobs -rp | wc -l)" -lt "$jobs" ] || wait -n || true
+  for ((w = 0; w < ${#ww[@]}; w++)); do
+    f="$(_solo_reviews "${ww[w]}")"
+    if [ ! -s "$f" ]; then
+      jq -nc --argjson w "$w" '{w: $w, ok: true, v: {}}' >> "$tmp/ws.ndjson"
+    elif jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+      jq -c --argjson w "$w" '{w: $w, ok: true, v: .}' "$f" >> "$tmp/ws.ndjson"
+    else
+      jq -nc --argjson w "$w" --arg e "$f does not parse - no verdict on record can be read" '{w: $w, ok: false, v: {}, err: $e}' >> "$tmp/ws.ndjson"
+    fi
   done
   wait
-  for ((i = 1; i <= ${#refs[@]}; i++)); do
-    [ -s "$tmp/$i.json" ] || _solo_approvals_unknown "${refs[$((i - 1))]}" "the answer for ${refs[$((i - 1))]} could not be read" > "$tmp/$i.json"
+  for ((g = 0; g < ${#gw[@]}; g++)); do
+    f="$tmp/pf$g/${gr[g]//\//_}.json"
+    [ -s "$f" ] && jq -c --argjson g "$g" '{g: $g, prs: .}' "$f" >> "$tmp/pfs.ndjson"
   done
-  all="$(jq -sc . "${outs[@]}")"
+  # 4. The views the open-PR read does not hold, read one by one.
+  jq -r --slurpfile pfs "$tmp/pfs.ndjson" '
+    def pfget($g; $n): ([$pfs[] | select(.g == $g) | .prs[$n] // empty] | first) // null;
+    select(.ok) | select((pfget(.g; .n) | .view) == null) | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' \
+    "$tmp/refs.ndjson" > "$tmp/fetchv.tsv"
+  while IFS=$'\t' read -r i wd rp n; do
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
+    ( out="$(_solo_forge forge_pr_view "$wd" "$rp" "$n" 2>/dev/null)" && [ -n "$out" ] \
+        && printf '%s' "$out" | jq -c --argjson i "$i" '{i: $i, ok: true, d: .}' > "$tmp/fv/$i.json" ) &
+  done < "$tmp/fetchv.tsv"
+  wait
+  cat "$tmp"/fv/*.json > "$tmp/fv.ndjson" 2>/dev/null || true
+  # 5. Heads, and what each ref still needs read: its reviews where neither the
+  # open-PR read nor its verdict already answers them, its files where the
+  # policy declares extra reviewers. Every ref is one object: stage na or unknown
+  # (said, with its reason), or check (its head, and the reads it needs).
+  jq -c -n --slurpfile refs "$tmp/refs.ndjson" --slurpfile pfs "$tmp/pfs.ndjson" --slurpfile fv "$tmp/fv.ndjson" \
+    --slurpfile ws "$tmp/ws.ndjson" --slurpfile ents "$tmp/ents.ndjson" '
+    def pfget($g; $n): ([$pfs[] | select(.g == $g) | .prs[$n] // empty] | first) // null;
+    def fvrec($i): ([$fv[] | select(.i == $i and .ok == true) | .d] | first) // null;
+    def vrec($w): ([$ws[] | select(.w == $w)] | first) // {ok: false, err: "no verdict file was read", v: {}};
+    def ent($g): ([$ents[] | select(.g == $g)] | first) // {ok: false, err: "the review policy was not read"};
+    [ $refs[] | . as $r
+      | try (if $r.ok != true then {i: $r.i, ref: $r.ref, stage: "na", reason: "not a pull request of a solo product in this workspace"}
+        else
+          (pfget($r.g; $r.n)) as $pf
+          | (if $pf != null and $pf.view != null then $pf.view else fvrec($r.i) end) as $view
+          | if $view == null then {i: $r.i, ref: $r.ref, stage: "unknown", rref: $r.rref, head: null, reason: "cannot read \($r.rref) from its forge"}
+            else ($view.head_sha // "") as $h
+              | if $h == "" then {i: $r.i, ref: $r.ref, stage: "unknown", rref: $r.rref, head: null, reason: "\($r.rref) reports no head commit"}
+                else
+                  (vrec($r.w)) as $vr
+                  | (if $vr.ok == true then ($vr.v[$r.rref] // null) else null end) as $v
+                  | (($v | type) == "object" and $v.verdict == "approved" and $v.head == $h) as $appr
+                  | (if $pf != null and $pf.reviews != null then "pf" elif $appr then "none" else "fetch" end) as $rv
+                  | (ent($r.g)) as $e
+                  | {i: $r.i, ref: $r.ref, stage: "check", rref: $r.rref, g: $r.g, w: $r.w, repo: $r.repo, n: $r.n,
+                     wsdir: $r.wsdir, head: $h, rv: $rv,
+                     need_files: (($e.ok == true) and ((($e.entries // []) | length) > 0))}
+                end
+            end
+        end)
+        catch {i: $r.i, ref: $r.ref, stage: "unknown", rref: ($r.rref // $r.ref), head: null,
+               reason: "cannot decide \($r.rref // $r.ref): \(.)"} ] | .[]' > "$tmp/p2.ndjson"
+  jq -r 'select(.stage == "check" and .rv == "fetch") | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' "$tmp/p2.ndjson" > "$tmp/fetchr.tsv"
+  jq -r 'select(.stage == "check" and .need_files) | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' "$tmp/p2.ndjson" > "$tmp/fetchf.tsv"
+  # 6. The reviews the open-PR read does not hold, and the files of each PR whose
+  # repo declares extra reviewers, one by one. A file list that cannot be read
+  # says why, as solo_extra_approvals did: the forge's own words first.
+  while IFS=$'\t' read -r i wd rp n; do
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
+    ( out="$(_solo_forge forge_pr_reviews "$wd" "$rp" "$n" 2>/dev/null)" && [ -n "$out" ] \
+        && printf '%s' "$out" | jq -c --argjson i "$i" '{i: $i, ok: true, d: .}' > "$tmp/fr/$i.json" ) &
+  done < "$tmp/fetchr.tsv"
+  while IFS=$'\t' read -r i wd rp n; do
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
+    ( if out="$(_solo_forge forge_pr_files "$wd" "$rp" "$n" 2>"$tmp/ff/$i.err")" && [ -n "$out" ]; then
+        printf '%s' "$out" | jq -c --argjson i "$i" '{i: $i, ok: true, d: .}' > "$tmp/ff/$i.json"
+      else
+        err="$({ cat "$tmp/ff/$i.err"; printf 'cannot read the files %s#%s touches from its forge - which extra reviewers it needs is unknown' "$rp" "$n"; })"
+        jq -nc --argjson i "$i" --arg e "$err" '{i: $i, ok: false, err: $e}' > "$tmp/ff/$i.json"
+      fi ) &
+  done < "$tmp/fetchf.tsv"
+  wait
+  cat "$tmp"/fr/*.json > "$tmp/fr.ndjson" 2>/dev/null || true
+  cat "$tmp"/ff/*.json > "$tmp/ff.ndjson" 2>/dev/null || true
+  # 7. Which extra reviewers each PR needs (review_match, the policy's own rule),
+  # and its slots (the ones required, and any a verdict is on record for), or
+  # the reason it cannot be decided.
+  jq -c -n --slurpfile p2 "$tmp/p2.ndjson" --slurpfile ents "$tmp/ents.ndjson" --slurpfile ws "$tmp/ws.ndjson" \
+    --slurpfile ff "$tmp/ff.ndjson" "$_REVIEW_JQ_GLOB$_REVIEW_JQ_MATCH"'
+    def ent($g): ([$ents[] | select(.g == $g)] | first) // {ok: false, err: "the review policy was not read"};
+    def vrec($w): ([$ws[] | select(.w == $w)] | first) // {ok: false, err: "no verdict file was read", v: {}};
+    def ffrec($i): ([$ff[] | select(.i == $i)] | first) // null;
+    [ $p2[] | . as $p
+      | try (if $p.stage != "check" then $p
+        else (ent($p.g)) as $e
+          | (if $e.ok != true then {ok: false, err: $e.err}
+             elif (($e.entries | length) == 0) then {ok: true, req: []}
+             else (ffrec($p.i)) as $f
+               | if $f == null then {ok: false, err: "cannot read the files \($p.rref) touches from its forge - which extra reviewers it needs is unknown"}
+                 elif $f.ok != true then {ok: false, err: $f.err}
+                 else {ok: true, req: review_match($e.entries; $f.d.files)} end
+             end) as $m
+          | if $m.ok != true then {i: $p.i, ref: $p.ref, stage: "unknown", rref: $p.rref, head: $p.head, reason: $m.err}
+            else (vrec($p.w)) as $vr
+              | if $vr.ok != true then {i: $p.i, ref: $p.ref, stage: "unknown", rref: $p.rref, head: $p.head, reason: $vr.err}
+                else {i: $p.i, ref: $p.ref, stage: "ok", rref: $p.rref, repo: $p.repo, n: $p.n, g: $p.g, w: $p.w, head: $p.head,
+                      req: $m.req,
+                      slots: ([$m.req[].slot] + [$vr.v | keys[] | select(startswith("\($p.rref)/")) | ltrimstr("\($p.rref)/")] | unique)}
+                end
+            end
+        end)
+        catch {i: $p.i, ref: $p.ref, stage: "unknown", rref: ($p.rref // $p.ref), head: $p.head,
+               reason: "cannot decide which reviewers \($p.rref // $p.ref) needs: \(.)"} ] | .[]' > "$tmp/p3.ndjson"
+  # 8. Each slot's kind, focus, alias and clash: the naming rule's own answers
+  # (review_alias, review_alias_free), never re-derived here.
+  jq -r 'select(.stage == "ok") | . as $p | .slots[] | "\($p.i)\t\(.)\t\($p.repo)\t\($p.n)"' "$tmp/p3.ndjson" > "$tmp/slots.tsv"
+  while IFS=$'\t' read -r i s rp n; do
+    kind="$(review_slot_kind "$s")"; focus="$(review_slot_focus "$s")"
+    c="$(review_alias_free "$rp" "$n" "$focus" "$kind")" || true
+    jq -nc --argjson i "$i" --arg s "$s" --arg k "$kind" --arg f "$focus" \
+      --arg a "$(review_alias "$rp" "$n" "$focus" "$kind")" --arg c "$c" \
+      '{i: $i, slot: $s, info: ({kind: $k, focus: $f, alias: $a} + (if $c != "" then {unstartable: $c} else {} end))}' >> "$tmp/slotinfo.ndjson"
+  done < "$tmp/slots.tsv"
+  # 9. Each ok ref's plain reviewer alias, the naming rule's answer for all of them at once.
+  jq -r 'select(.ok) | "\(.i)\t\(.repo)\t\(.n)"' "$tmp/refs.ndjson" > "$tmp/alias.tsv"
+  printf '%s' "$(while IFS=$'\t' read -r i rp n; do printf '%s\t' "$i"; review_alias "$rp" "$n"; printf '\n'; done < "$tmp/alias.tsv")" \
+    | jq -Rc 'select(length > 0) | split("\t") | {i: (.[0] | tonumber), alias: .[1]}' > "$tmp/aliases.ndjson"
+  # 10. THE RULE, for every ref in one jq program: the plain word, the extras and
+  # the reviewers (_SOLO_JQ, the definitions solo_plain_approval and
+  # solo_extra_approvals run too).
+  all="$(jq -c -n --slurpfile p3 "$tmp/p3.ndjson" --slurpfile pfs "$tmp/pfs.ndjson" --slurpfile fr "$tmp/fr.ndjson" \
+    --slurpfile ws "$tmp/ws.ndjson" --slurpfile si "$tmp/slotinfo.ndjson" --slurpfile al "$tmp/aliases.ndjson" "$_SOLO_JQ"'
+    def pfget($g; $n): ([$pfs[] | select(.g == $g) | .prs[$n] // empty] | first) // null;
+    def frec($i): ([$fr[] | select(.i == $i and .ok == true) | .d] | first) // null;
+    def vrec($w): ([$ws[] | select(.w == $w)] | first) // {ok: false, v: {}};
+    def slotmap($i): [$si[] | select(.i == $i) | {key: .slot, value: .info}] | from_entries;
+    def aliasof($i): ([$al[] | select(.i == $i) | .alias] | first) // "";
+    def unk($ref; $why; $h; $st): {ref: $ref, head: (if $h == null or $h == "" then null else $h end), state: $st, reason: $why, reviewers: []};
+    [ $p3[] | . as $p
+      | {i: $p.i} + (try (if $p.stage == "na" then {ref: $p.ref, head: null, state: "n/a", reason: $p.reason, reviewers: []}
+        elif $p.stage == "unknown" then unk($p.rref; $p.reason; $p.head; "unknown")
+        else ($p.head) as $h
+          | ($p.rref) as $ref
+          | (pfget($p.g; $p.n)) as $pf
+          | (if $pf != null and $pf.reviews != null then ($pf.reviews.decision // "")
+             else ((frec($p.i) | .decision) // "") end) as $rd
+          | (vrec($p.w).v) as $vobj
+          | (solo_plain(($vobj[$ref] // null); $rd; $h)) as $plain
+          | (solo_extras($p.req; $vobj; slotmap($p.i); "\($ref)/"; $h)) as $x
+          | (solo_row(aliasof($p.i); $plain; $x)) as $rv
+          | {ref: $ref, head: $h, reason: null, reviewers: $rv,
+             state: (if any($rv[]; .state == "changes") then "changes"
+                     elif $plain == "approved" and $x.ok then "approved" else "pending" end)}
+        end)
+        catch unk($p.rref // $p.ref; "cannot decide \($p.rref // $p.ref): \(.)"; $p.head; "unknown")) ]' 2>/dev/null)" || all=""
+  # Every ref asked has its line, in the order asked: one a step lost is unknown.
+  [ -n "$all" ] || all='[]'
+  all="$(printf '%s' "$all" | jq -c --slurpfile refs "$tmp/refs.ndjson" '
+    (reduce .[] as $x ({}; .[$x.i | tostring] = $x)) as $by
+    | [ $refs[] | . as $r
+        | ($by[$r.i | tostring] // {ref: ($r.rref // $r.ref), head: null, state: "unknown",
+             reason: "the answer for \($r.rref // $r.ref) could not be decided", reviewers: []})
+        | del(.i) ]' 2>/dev/null)" || all=""
+  [ -n "$all" ] || all="$(jq -nc --args '[$ARGS.positional[] | {ref: ., head: null, state: "unknown",
+    reason: "the answer for \(.) could not be read", reviewers: []}]' "${refs[@]}")"
   trap - TERM INT
   rm -rf -- "$tmp"
   if [ "$json" = 1 ]; then printf '%s\n' "$all"; return 0; fi
   printf '%s' "$all" | jq -r '.[] | "\(.ref)\(if .head then " at " + .head[0:12] else "" end): \(.state)\(if .reason then " - " + .reason else "" end)",
     (.reviewers[] | "  \(.alias)\(if .focus then " (" + (if .kind == "qa" then "qa " else "" end) + .focus + ")" else "" end)  \(.state)  \(if .required then "required: " else "advisory: " end)\(.why)")'
+
 }
 
 cmd_solo() {

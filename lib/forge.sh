@@ -135,11 +135,6 @@
 #     _forge_forgejo_base_required.
 [ -n "${_CEL_FORGE:-}" ] && return 0
 _CEL_FORGE=1
-# _FORGE_PREFETCH answers a PR's view and reviews in place of the forge (see
-# forge_prefetch_open): only cel pr approvals may set it, in its own scope. One
-# inherited from the caller would let them stand in for the forge in cel pr
-# land, so it is dropped here, and _forge_prefetched refuses an exported one.
-unset _FORGE_PREFETCH
 # shellcheck source=lib/common.sh
 . "${BASH_SOURCE[0]%/*}/common.sh"
 # shellcheck source=lib/workspace.sh
@@ -147,11 +142,11 @@ unset _FORGE_PREFETCH
 # shellcheck source=lib/identity.sh
 . "${BASH_SOURCE[0]%/*}/identity.sh"   # cel_launch_identity: a write acts as its launch
 
-forge_pr_view()    { _forge_prefetched view "$@" || _forge_call pr_view "$@"; }
+forge_pr_view()    { _forge_call pr_view "$@"; }
 forge_pr_list()    { _forge_call pr_list "$@"; }
 forge_issue_list() { _forge_call issue_list "$@"; }
 forge_pr_checks()  { _forge_call pr_checks "$@"; }
-forge_pr_reviews() { _forge_prefetched reviews "$@" || _forge_call pr_reviews "$@"; }
+forge_pr_reviews() { _forge_call pr_reviews "$@"; }
 forge_pr_files()   { _forge_call pr_files "$@"; }
 forge_pr_merge()   { _forge_call pr_merge "$@"; }
 forge_pr_close()   { _forge_call pr_close "$@"; }
@@ -205,15 +200,14 @@ forge_pr_create() { # <wsdir> <repo> <head> <base> <title> <body-file>
   _forge_call pr_create "$@" "$draft"
 }
 
-# ONE READ FOR MANY PRs. A caller that wants the view and the reviews of many
-# open PRs of a repo (cel pr approvals) reads them once with
-# forge_prefetch_open and sets _FORGE_PREFETCH, a local shell variable never
-# exported, to the directory it used: forge_pr_view and forge_pr_reviews then
-# answer a PR the read holds from it - the same JSON the per-PR read gives,
-# shaped by the same jq - and ask the forge as before for any other PR (closed,
-# or beyond the read's limit). A backend with no such read (Forgejo's list
-# carries no reviews; its pr_facts exits 2) holds nothing, and every PR is read
-# one by one. A read that fails says so once: every PR is then read one by one.
+# ONE READ FOR MANY PRs. cel pr approvals reads a repo's open PRs once with
+# forge_prefetch_open, which writes {"<number>": {view, reviews}} to <dir>, and
+# answers every PR that read holds from that file itself, in one jq over all
+# of them (lib/solo.sh). Nothing else reads the file: forge_pr_view and
+# forge_pr_reviews always ask the forge, so no file can answer for it in cel pr
+# land. A backend with no such read (Forgejo's list carries no reviews; its
+# pr_facts exits 2) writes no file, and every PR is read one by one. A read
+# that fails says so once, and writes nothing.
 forge_prefetch_open() { # <wsdir> <repo> <dir>: 0 when the open PRs were read and held
   local out rc=0
   out="$(_forge_call pr_facts "$1" "$2" 2>/dev/null)" || rc=$?
@@ -224,15 +218,6 @@ forge_prefetch_open() { # <wsdir> <repo> <dir>: 0 when the open PRs were read an
   fi
   mkdir -p -- "$3" || return 1
   printf '%s' "$out" > "$3/${2//\//_}.json"
-}
-_forge_prefetched() { # <view|reviews> <wsdir> <repo> <number>
-  [ -n "${_FORGE_PREFETCH:-}" ] || return 1
-  [[ "${_FORGE_PREFETCH@a}" != *x* ]] || return 1
-  local f="$_FORGE_PREFETCH/${3//\//_}.json" o
-  [ -s "$f" ] || return 1
-  o="$(jq -c --arg n "${4:-}" --arg k "$1" '.[$n][$k] // empty' "$f" 2>/dev/null)" || return 1
-  [ -n "$o" ] || return 1
-  printf '%s' "$o"
 }
 
 # Resolve the repo, then hand the operation to its provider's backend with

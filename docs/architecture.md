@@ -1050,7 +1050,11 @@ extra agent's own verdict at the head, computed from the PR's files at
 that moment, `blocked` never an approval; a hand-started one that is not
 required counts only when its `changes` is at the head, and then blocks).
 `cel pr land`, `solo_ready_prs` (the steward's land nudge) and `cel pr
-approvals` (the dashboard's PR approval) all call them.
+approvals` (the dashboard's PR approval) all call them. The rule is written
+once, as jq definitions (`_SOLO_RULE_JQ`, lib/solo.sh); `cel pr approvals`
+decides every ref it is given in one jq program over one read of each repo, and
+the dashboard asks it only for the PRs of solo products, since cel answers any
+other product's PR `n/a`.
 
 Every `CEL_ROLE=reviewer` - plain, focus and QA - is one guard class,
 decided by that launch role before the cwd-derived role (`_guard_reviewer`):

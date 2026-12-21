@@ -210,12 +210,16 @@ review_policy_problems() { # <wsdir>
 # Which of <entries> the files of a PR touch: each matching entry with
 # `because`, the first {glob, file} pair that matched, and `files`, how many
 # of the PR's files match any of its globs.
-review_extra_match() { # <entries-json> <files-json> -> JSON array
-  jq -nc --argjson es "$1" --argjson fs "$2" "$_REVIEW_JQ_GLOB"'
+# The match itself, one jq definition: which entries (review_extra_entries) the
+# files of a PR (a JSON array of paths) touch. review_extra_match and the
+# approvals batch (lib/solo.sh) both run this definition, never a copy.
+_REVIEW_JQ_MATCH='def review_match($es; $fs):
     [$es[] | . as $e
      | [$e.paths[] as $g | ($g | review_glob_re) as $re | $fs[] | select(test($re)) | {glob: $g, file: .}] as $hits
      | select($hits | length > 0)
-     | $e + {because: $hits[0], files: ([$hits[].file] | unique | length)}]'
+     | $e + {because: $hits[0], files: ([$hits[].file] | unique | length)}];'
+review_extra_match() { # <entries-json> <files-json> -> JSON array
+  jq -nc --argjson es "$1" --argjson fs "$2" "$_REVIEW_JQ_GLOB$_REVIEW_JQ_MATCH"'review_match($es; $fs)'
 }
 
 # THE EXTRA REVIEWERS THIS PR NEEDS, from its touched files read now. A repo

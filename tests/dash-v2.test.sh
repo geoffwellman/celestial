@@ -1622,6 +1622,12 @@ EOF
 _v2_approval_runs() { local n; n="$(cat "$T/approvals.log" 2>/dev/null | wc -l)"; echo "${n// /}"; }
 _v2_as_of() { _v2_get "$(_v2_url 'home?ws=all')" | jq -r '.approvals_as_of'; }
 _v2_has_as_of() { local v; v="$(_v2_as_of)"; [ -n "$v" ] && [ "$v" != null ]; }
+_v2_approvals_settled() { _v2_get "$(_v2_url 'home?ws=all')" | jq -e '(.loading | index("approvals") == null) and .approvals_as_of != null' >/dev/null; }
+_v2_runs_past() { [ "$(_v2_approval_runs)" -gt "$1" ] || { _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; return 1; }; }
+_v2_approvals_settled_with_fleet() {
+  _v2_get "$(_v2_url 'home?ws=all')" | jq -e '(.loading | index("approvals") == null) and .approvals_as_of != null
+    and ([.prs[] | select(.ws == "fleetws" and .repo == "gizmo")] | length == 2)' >/dev/null
+}
 
 # An approvals run takes minutes on a busy box: the page answers at once with the
 # last good answer and its time, and one run at a time is in flight. A run that
@@ -1676,6 +1682,28 @@ test_v2_approvals_never_start_a_second_run_while_one_runs() {
   assert_eq "$(_v2_approval_runs)" "1" || { _v2_down; return 1; }
   rm -f "$T/approvals-slow"
   _v2_wait_for 90 _v2_has_as_of || { echo "the run never answered"; _v2_down; return 1; }
+  _v2_down
+}
+
+# cel pr approvals is asked for the PRs of a solo product only: a workspace
+# whose products are all fleet is not asked at all (every answer would be n/a),
+# and the solo workspace's run names its own PR and never the fleet repo's.
+test_v2_approvals_are_asked_only_for_solo_products_prs() {
+  export CEL_DASH_APPROVALS_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture
+  mkdir -p "$T/fleetws/gizmo"
+  printf 'name: fleetws\nrepos:\n  - name: gizmo\n    url: git@github.com:fleetws/gizmo.git\nproducts:\n  - name: gizmo\n    mode: fleet\n    repos: [gizmo]\n' > "$T/fleetws/workspace.yaml"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  bundle: {path: "%s/bundle"}\n  fleetws: {path: "%s/fleetws"}\n' "$T" "$T" "$T" > "$T/registry.yaml"
+  # the fleet repo's PRs are on Home (so asking for them would be a real question) and approvals has settled;
+  # then one more run, begun after that, is the one judged - an earlier run may predate the fleet workspace
+  _v2_wait_for 60 _v2_approvals_settled_with_fleet || { echo "approvals never settled with the fleet PRs shown: $(_v2_get "$(_v2_url 'home?ws=all')" | jq -c '{loading, prs: [.prs[] | {ws, repo, number}]}')"; _v2_down; return 1; }
+  local seen; seen="$(_v2_approval_runs)"
+  _v2_wait_for 40 _v2_runs_past "$seen" || { echo "no run after the fleet PRs were shown"; _v2_down; return 1; }
+  _v2_wait_for 40 _v2_approvals_settled || { echo "that run never settled"; _v2_down; return 1; }
+  assert_contains "$(cat "$T/approvals.log")" "--workspace alpha --json widget#9" || { cat "$T/approvals.log"; _v2_down; return 1; }
+  if grep -q -- '--workspace fleetws' "$T/approvals.log" || grep -q 'gizmo#' "$T/approvals.log"; then
+    echo "a fleet workspace was asked: $(cat "$T/approvals.log")"; _v2_down; return 1
+  fi
   _v2_down
 }
 

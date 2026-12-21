@@ -1428,6 +1428,41 @@ test_solo_approvals_forty_refs_of_one_repo_cost_a_constant_number_of_forge_calls
   [ "$calls" -le 3 ] || { echo "$calls forge calls for 40 refs (want at most 3):"; sort "$GH_LOG" | uniq -c | head; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# THE LOCAL WORK DOES NOT GROW WITH THE REFS EITHER. Each jq a run starts is
+# counted by a PATH shim (the suite's tools come from the caller's PATH), and
+# 3 refs of one repo start as many as 60 of it: the per-ref decision is one jq
+# over the prefetched data, not a subshell and several jq calls per ref.
+test_solo_approvals_jq_starts_do_not_grow_with_the_refs() {
+  _batch_fixture 0
+  local n real; real="$(command -v jq)"
+  for n in $(seq 45 68); do _batch_pr "$n" "$H" "" '["README.md"]'; done
+  mkdir -p "$T/shim"
+  printf '#!/usr/bin/env bash\necho x >> "%s/jq.log"\nexec "%s" "$@"\n' "$T" "$real" > "$T/shim/jq"
+  chmod +x "$T/shim/jq"
+  local -a refs; mapfile -t refs < <(for n in $(seq 9 68); do printf 'widget#%s\n' "$n"; done)
+  : > "$T/jq.log"
+  ( cd "$T" && PATH="$T/shim:$PATH" cmd_solo_approvals widget#9 widget#10 widget#11 --json >/dev/null ) || { rm -rf "$T"; return 1; }
+  local small; small="$(wc -l < "$T/jq.log")"
+  : > "$T/jq.log"
+  ( cd "$T" && PATH="$T/shim:$PATH" cmd_solo_approvals "${refs[@]}" --json >/dev/null ) || { rm -rf "$T"; return 1; }
+  local big; big="$(wc -l < "$T/jq.log")"
+  assert_eq "$big" "$small" || { echo "jq starts: $small for 3 refs, $big for 60"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# DATA THAT BREAKS ONE REF BREAKS ONLY THAT REF. widget#6's file answer has no
+# file list (review_match cannot iterate it): widget#6 is unknown, saying why,
+# and every other ref keeps its answer - never an empty list for all of them.
+test_solo_approvals_one_refs_bad_data_leaves_the_others_decided() {
+  _batch_fixture 1
+  local out
+  out="$(cd "$T" && forge_pr_files() { if [ "$3" = 6 ]; then echo '{"nofiles":true}'; else _forge_call pr_files "$@"; fi; }
+         cmd_solo_approvals widget#1 widget#2 widget#3 widget#6 widget#7 widget#8 --json)" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.[] | [.ref, .state]]' <<<"$out")" \
+    '[["widget#1","approved"],["widget#2","approved"],["widget#3","changes"],["widget#6","unknown"],["widget#7","approved"],["widget#8","unknown"]]' \
+    || { jq -c '.[] | [.ref, .state, .reason]' <<<"$out"; rm -rf "$T"; return 1; }
+  jq -e '.[3].reason | test("widget#6")' <<<"$out" >/dev/null || { jq -c '.[3]' <<<"$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # One ref's failure is its own: and a one-ref run asks for that PR alone.
 test_solo_approvals_one_ref_reads_only_that_pr() {
   _batch_fixture 0
