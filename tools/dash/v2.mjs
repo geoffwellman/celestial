@@ -819,11 +819,19 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // could not answer for at all; a solo PR whose reviews cannot be read
   // (`unknown`) is not approved. `waiting` names the required reviewers that
   // have not approved the current head.
+  // Only the PRs of a solo product are asked for: cel answers every other repo
+  // `n/a` (lib/solo.sh _solo_resolve refuses a product not in solo mode), so a
+  // read for one would only confirm what is already known, and a workspace with
+  // no PR of a solo product is not asked at all. The modes are the workspace's
+  // own (workspaces(): a product's mode, solo by default, and an implicit
+  // product's repo mode), the answer ws_build_mode gives.
+  const soloRepos = (ws) => new Set((ws.products || []).filter((p) => p.mode === 'solo').flatMap((p) => p.repos || []));
   const approvals = async (wss, pulls) => {
     const out = new Map();
     const ats = [];
     await Promise.all(wss.map(async (ws) => {
-      const refs = pulls.filter((p) => p.ws === ws.name).map((p) => `${p.repo}#${p.number}`);
+      const solo = soloRepos(ws);
+      const refs = pulls.filter((p) => p.ws === ws.name && solo.has(p.repo)).map((p) => `${p.repo}#${p.number}`);
       if (!refs.length) return;
       const k = kept(`approvals:${ws.name}`, {
         ttlMs: APPROVALS_TTL(), savedAs: { kind: 'approvals', key: ws.name },

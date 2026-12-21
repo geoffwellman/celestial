@@ -331,20 +331,17 @@ test_forge_pr_reviews_normalises_decision_and_reviewed_heads() {
   rm -rf "$T"
 }
 
-# THE PREFETCH IS cel pr approvals' OWN. A _FORGE_PREFETCH from the caller's
-# environment would let a crafted file answer for the forge in cel pr land (an
-# "approved" no reviewer gave): forge.sh drops one at load, and an exported one
-# is never read. The plain shell variable approvals sets is still read.
-test_forge_prefetch_from_the_environment_never_answers_for_the_forge() {
+# A PR's reviews come from the forge and from nothing else: a prefetch file
+# that names an approval for PR 12 (exported, or set in the shell) is never
+# read, so cel pr land cannot be answered by a file.
+test_forge_pr_reviews_always_asks_the_forge_whatever_a_prefetch_names() {
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
   local d="$T/spoof" out
   mkdir -p "$d" && printf '{"12":{"reviews":{"decision":"approved","reviews":[]}}}' >"$d/widget.json"
   out="$(export _FORGE_PREFETCH="$d"; forge_pr_reviews "$T" widget 12)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   assert_eq "$(printf '%s' "$out" | jq -r .decision)" changes_requested || { echo "an exported prefetch answered: $out"; rm -rf "$T"; return 1; }
   out="$(_FORGE_PREFETCH="$d"; forge_pr_reviews "$T" widget 12)" || { rm -rf "$T"; return 1; }
-  assert_eq "$(printf '%s' "$out" | jq -r .decision)" approved || { echo "approvals' own prefetch was not read: $out"; rm -rf "$T"; return 1; }
-  out="$(env _FORGE_PREFETCH="$d" /bin/bash -c '. "$1/lib/forge.sh"; printf %s "${_FORGE_PREFETCH-dropped}"' _ "$CEL_ROOT")"
-  assert_eq "$out" dropped || { rm -rf "$T"; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r .decision)" changes_requested || { echo "a shell prefetch answered: $out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

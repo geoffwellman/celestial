@@ -478,7 +478,12 @@ cel_alias_norm() { # <string> -> alias
   # also squeezes a literal `--`, so a name containing one takes the full path.
   if [[ "$n" =~ ^[a-z][a-z0-9_-]*$ ]] && [[ "$n" != *--* ]]; then :
   else
-    n="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9_-' '-')"
+    # The same rule as the tr pipeline it replaces (C locale, bytes), in
+    # builtins: a name with a slash - every PR's alias - starts no process.
+    local LC_ALL=C
+    n="${n,,}"
+    n="${n//[^a-z0-9_-]/-}"
+    while [[ "$n" == *--* ]]; do n="${n//--/-}"; done
     n="${n#"${n%%[a-z]*}"}"
   fi
   if [ "${#n}" -gt 32 ]; then
