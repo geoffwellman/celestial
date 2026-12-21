@@ -1449,6 +1449,20 @@ test_solo_approvals_jq_starts_do_not_grow_with_the_refs() {
   assert_eq "$big" "$small" || { echo "jq starts: $small for 3 refs, $big for 60"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# DATA THAT BREAKS ONE REF BREAKS ONLY THAT REF. widget#6's file answer has no
+# file list (review_match cannot iterate it): widget#6 is unknown, saying why,
+# and every other ref keeps its answer - never an empty list for all of them.
+test_solo_approvals_one_refs_bad_data_leaves_the_others_decided() {
+  _batch_fixture 1
+  local out
+  out="$(cd "$T" && forge_pr_files() { if [ "$3" = 6 ]; then echo '{"nofiles":true}'; else _forge_call pr_files "$@"; fi; }
+         cmd_solo_approvals widget#1 widget#2 widget#3 widget#6 widget#7 widget#8 --json)" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.[] | [.ref, .state]]' <<<"$out")" \
+    '[["widget#1","approved"],["widget#2","approved"],["widget#3","changes"],["widget#6","unknown"],["widget#7","approved"],["widget#8","unknown"]]' \
+    || { jq -c '.[] | [.ref, .state, .reason]' <<<"$out"; rm -rf "$T"; return 1; }
+  jq -e '.[3].reason | test("widget#6")' <<<"$out" >/dev/null || { jq -c '.[3]' <<<"$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # One ref's failure is its own: and a one-ref run asks for that PR alone.
 test_solo_approvals_one_ref_reads_only_that_pr() {
   _batch_fixture 0

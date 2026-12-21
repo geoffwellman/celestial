@@ -1019,7 +1019,10 @@ _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
 # PR's file list is read the same way when the repo's policy declares extra
 # reviewers, because only the per-PR list keeps the old names of renamed files.
 # The rule (_SOLO_JQ) then decides every ref in ONE jq program. A ref that fails
-# is `unknown` or `n/a` on its own line, never a drop of the rest. The work files
+# is `unknown` or `n/a` on its own line, never a drop of the rest: each step
+# decides each ref under its own `try`, so data that breaks one ref's step makes
+# that ref unknown, and the answer is completed from the refs at the end, so a
+# step that fails whole leaves every ref unknown, never missing. The work files
 # are NDJSON, one value a line, in $tmp; each step is one jq over all the refs.
 cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
   local usage="usage: cel pr approvals <repo>#<pr>... [--workspace NAME] [--json]"
@@ -1124,7 +1127,7 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     def vrec($w): ([$ws[] | select(.w == $w)] | first) // {ok: false, err: "no verdict file was read", v: {}};
     def ent($g): ([$ents[] | select(.g == $g)] | first) // {ok: false, err: "the review policy was not read"};
     [ $refs[] | . as $r
-      | if $r.ok != true then {i: $r.i, ref: $r.ref, stage: "na", reason: "not a pull request of a solo product in this workspace"}
+      | try (if $r.ok != true then {i: $r.i, ref: $r.ref, stage: "na", reason: "not a pull request of a solo product in this workspace"}
         else
           (pfget($r.g; $r.n)) as $pf
           | (if $pf != null and $pf.view != null then $pf.view else fvrec($r.i) end) as $view
@@ -1142,7 +1145,9 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
                      need_files: (($e.ok == true) and ((($e.entries // []) | length) > 0))}
                 end
             end
-        end ] | .[]' > "$tmp/p2.ndjson"
+        end)
+        catch {i: $r.i, ref: $r.ref, stage: "unknown", rref: ($r.rref // $r.ref), head: null,
+               reason: "cannot decide \($r.rref // $r.ref): \(.)"} ] | .[]' > "$tmp/p2.ndjson"
   jq -r 'select(.stage == "check" and .rv == "fetch") | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' "$tmp/p2.ndjson" > "$tmp/fetchr.tsv"
   jq -r 'select(.stage == "check" and .need_files) | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' "$tmp/p2.ndjson" > "$tmp/fetchf.tsv"
   # 6. The reviews the open-PR read does not hold, and the files of each PR whose
@@ -1174,7 +1179,7 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     def vrec($w): ([$ws[] | select(.w == $w)] | first) // {ok: false, err: "no verdict file was read", v: {}};
     def ffrec($i): ([$ff[] | select(.i == $i)] | first) // null;
     [ $p2[] | . as $p
-      | if $p.stage != "check" then $p
+      | try (if $p.stage != "check" then $p
         else (ent($p.g)) as $e
           | (if $e.ok != true then {ok: false, err: $e.err}
              elif (($e.entries | length) == 0) then {ok: true, req: []}
@@ -1191,7 +1196,9 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
                       slots: ([$m.req[].slot] + [$vr.v | keys[] | select(startswith("\($p.rref)/")) | ltrimstr("\($p.rref)/")] | unique)}
                 end
             end
-        end ] | .[]' > "$tmp/p3.ndjson"
+        end)
+        catch {i: $p.i, ref: $p.ref, stage: "unknown", rref: ($p.rref // $p.ref), head: $p.head,
+               reason: "cannot decide which reviewers \($p.rref // $p.ref) needs: \(.)"} ] | .[]' > "$tmp/p3.ndjson"
   # 8. Each slot's kind, focus, alias and clash: the naming rule's own answers
   # (review_alias, review_alias_free), never re-derived here.
   jq -r 'select(.stage == "ok") | . as $p | .slots[] | "\($p.i)\t\(.)\t\($p.repo)\t\($p.n)"' "$tmp/p3.ndjson" > "$tmp/slots.tsv"
@@ -1218,7 +1225,7 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     def aliasof($i): ([$al[] | select(.i == $i) | .alias] | first) // "";
     def unk($ref; $why; $h; $st): {ref: $ref, head: (if $h == null or $h == "" then null else $h end), state: $st, reason: $why, reviewers: []};
     [ $p3[] | . as $p
-      | if $p.stage == "na" then {ref: $p.ref, head: null, state: "n/a", reason: $p.reason, reviewers: []}
+      | {i: $p.i} + (try (if $p.stage == "na" then {ref: $p.ref, head: null, state: "n/a", reason: $p.reason, reviewers: []}
         elif $p.stage == "unknown" then unk($p.rref; $p.reason; $p.head; "unknown")
         else ($p.head) as $h
           | ($p.rref) as $ref
@@ -1232,7 +1239,16 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
           | {ref: $ref, head: $h, reason: null, reviewers: $rv,
              state: (if any($rv[]; .state == "changes") then "changes"
                      elif $plain == "approved" and $x.ok then "approved" else "pending" end)}
-        end ]' 2>/dev/null)" || all=""
+        end)
+        catch unk($p.rref // $p.ref; "cannot decide \($p.rref // $p.ref): \(.)"; $p.head; "unknown")) ]' 2>/dev/null)" || all=""
+  # Every ref asked has its line, in the order asked: one a step lost is unknown.
+  [ -n "$all" ] || all='[]'
+  all="$(printf '%s' "$all" | jq -c --slurpfile refs "$tmp/refs.ndjson" '
+    (reduce .[] as $x ({}; .[$x.i | tostring] = $x)) as $by
+    | [ $refs[] | . as $r
+        | ($by[$r.i | tostring] // {ref: ($r.rref // $r.ref), head: null, state: "unknown",
+             reason: "the answer for \($r.rref // $r.ref) could not be decided", reviewers: []})
+        | del(.i) ]' 2>/dev/null)" || all=""
   [ -n "$all" ] || all="$(jq -nc --args '[$ARGS.positional[] | {ref: ., head: null, state: "unknown",
     reason: "the answer for \(.) could not be read", reviewers: []}]' "${refs[@]}")"
   trap - TERM INT
