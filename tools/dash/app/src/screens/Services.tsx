@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { useState } from "react"
 import { sendControl } from "../api"
-import { age } from "../format"
+import { age, dayTime } from "../format"
 import { usePoll } from "../runs"
 
 type Service = {
@@ -78,7 +78,7 @@ export function Services() {
           <tbody>{servers.map((s) => <tr key={`${s.kind}/${s.name}/${s.started_at}`}>
             <th scope="row">{s.name}{s.permanent && " · permanent"}</th>
             <td>{s.product || "Unknown"}</td><td>{s.ref || "Unknown"}</td><td><Address server={s} /></td>
-            <td>{s.last_request_at ? new Date(s.last_request_at * 1000).toLocaleString() : "Unknown"}</td>
+            <td>{s.last_request_at ? dayTime(s.last_request_at * 1000) : "Unknown"}</td>
             <td>{s.owner || "Unknown"}</td><td>{s.kind === "preview" ? <Stop server={s} /> : "Not registered"}</td>
           </tr>)}</tbody>
         </table>

@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ago, plural } from "../format"
+import { ago, dayTime, plural } from "../format"
 import { useListKeys } from "../listDetail"
 import {
   KIND_WORD,
@@ -100,7 +100,7 @@ const readWord = (s: Skill) => {
   return s.kind === "learned" || s.kind === "workspace" ? "Not read" : ""
 }
 
-const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "unknown")
+const when = (iso: string | null | undefined) => (iso ? dayTime(iso) : "unknown")
 
 // What a change did, in cel's words: what went, what was refused and why.
 function movedWords(verb: "trash" | "scope", moved: string[], refused: string[], to?: string) {

@@ -146,9 +146,16 @@ const detailOf = (id: string): BotDetail =>
       }
     : { id, error: null, runs: [], reports: [] }
 
-// the zone is pinned, so the times read the same on any box: 10:30 UTC is 05:30 in New York
-beforeEach(() => vi.stubEnv("TZ", "America/New_York"))
-afterEach(() => vi.unstubAllEnvs())
+// the zone and the day are pinned: 10:30 UTC is 05:30 in New York, and the year is judged against 22 Dec 2026
+beforeEach(() => {
+  vi.stubEnv("TZ", "America/New_York")
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-22T12:00:00Z"))
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
 
 let feed: BotsFeed = feedOf()
 let reply: { status: number; text: string } | null = null

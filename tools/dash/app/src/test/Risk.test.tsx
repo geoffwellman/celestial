@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
-import { beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { CallRecord, CheckpointFeed, Reset } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
@@ -30,6 +30,17 @@ const riskCard = (id: string, ref: string, over: Partial<Decision> = {}): Decisi
   ...over,
 })
 let cards: DecisionsFeed = decisionsFeed({ items: [] })
+
+// the zone and the day are pinned: New York is five hours behind UTC in December, and the year is judged against 22 Dec 2026
+beforeEach(() => {
+  vi.stubEnv("TZ", "America/New_York")
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-22T12:00:00Z"))
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
 
 beforeEach(() => {
   feed = checkpointFeed()
@@ -175,8 +186,8 @@ test("the resets log, newest first, and each rules change's replay with the call
   const resets = screen.getByRole("region", { name: "Resets" })
   expect(resets).toHaveTextContent("2 resets in the last 90 days")
   expect([...within(resets).getAllByRole("listitem")].map((li) => li.textContent)).toEqual([
-    expect.stringMatching(/rules r2 were replayed on your labelled calls and missed widget#31 \(an unsafe miss\) The gate counts from here\.$/),
-    expect.stringMatching(/it called land on widget#29, you said ask \(an unsafe miss\)$/),
+    expect.stringMatching(/^4 Dec: rules r2 were replayed on your labelled calls and missed widget#31 \(an unsafe miss\) The gate counts from here\.$/),
+    expect.stringMatching(/^1 Dec: it called land on widget#29, you said ask \(an unsafe miss\)$/),
   ])
   const replays = screen.getByRole("region", { name: "Rules changes replayed" })
   expect(replays).toHaveTextContent("Rules r2 installed; the latest call was made under r1")
@@ -416,7 +427,7 @@ test("each call's row and detail keep the values the table and drawer asserted",
   const meta = (pr: string) => [...rowOf(pr).querySelectorAll(".meta")].map((m) => m.textContent)
 
   await user.click(rowOf("widget#32"))
-  expect(meta("widget#32")[0]).toMatch(/ · block$/)
+  expect(meta("widget#32")[0]).toMatch(/^4 Dec 05:00 · block$/)
   expect(meta("widget#32")[1]).toBe("match")
   expect(heading()).toBe("widget#32 · called block (15)")
   expect(head()).toBe("ddddddd")

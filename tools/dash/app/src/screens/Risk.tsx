@@ -23,7 +23,7 @@ import {
   type Row,
 } from "../checkpoint"
 import { useLocation } from "../router"
-import { clock, plural } from "../format"
+import { clock, dayOnly, dayTime, plural } from "../format"
 import { NeedsYou } from "../riskCalls"
 import type { DecisionsState } from "../decisions"
 
@@ -40,9 +40,8 @@ const T0 = "backups, secrets, personal data, legal"
 const PAGE = 100
 
 const short = (head: string) => head.slice(0, 7)
-const when = (at: string | null) =>
-  at ? new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "an unrecorded time"
-const day = (at: string | null) => (at ? new Date(at).toLocaleDateString([], { day: "numeric", month: "short" }) : "an unrecorded day")
+const when = (at: string | null) => (at ? dayTime(at) : "an unrecorded time")
+const day = (at: string | null) => (at ? dayOnly(at) : "an unrecorded day")
 const refs = (ids: string[]) => ids.map((id) => id.split("@")[0]).join(", ")
 
 const resetText = (r: Reset) =>

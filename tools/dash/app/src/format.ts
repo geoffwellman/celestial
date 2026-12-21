@@ -26,9 +26,17 @@ export function plural(n: number, one: string, many = `${one}s`) {
   return `${n} ${n === 1 ? one : many}`
 }
 
-export function clock(at: string | null | undefined) {
+// A time of day in this box's zone, 24-hour: `20:00:05` (clock) and `20:00` (hhmm), for a stamp that has no day beside it.
+const pad = (n: number) => String(n).padStart(2, "0")
+export function clock(at: DateInput) {
   if (!at) return ""
-  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+  const t = new Date(at)
+  return `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`
+}
+export function hhmm(at: DateInput) {
+  if (!at) return ""
+  const t = new Date(at)
+  return `${pad(t.getHours())}:${pad(t.getMinutes())}`
 }
 
 export const LONG_LIVED = new Set(["product agent", "workspace agent", "lane"])
@@ -55,10 +63,21 @@ export function resetAt(at: string | null | undefined, now = Date.now()) {
     : { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
 }
 // The one form a date and time take where a page says when a thing happened: the day, the short month and the 24-hour clock,
-// `21 Dec 20:00`, in this box's zone (the zone `resetAt` reads). Nothing when there is no time.
+// `21 Dec 20:00`, in this box's zone (the zone `resetAt` reads). A year is added only when it is not this year, so
+// `21 Dec 2025 20:00`; `now` is the instant "this year" is judged against. Nothing when there is no time.
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-export function dayTime(at: string | null | undefined) {
+type DateInput = string | number | Date | null | undefined
+function dayLabel(t: Date, now: number) {
+  const year = t.getFullYear() === new Date(now).getFullYear() ? "" : ` ${t.getFullYear()}`
+  return `${t.getDate()} ${MONTHS[t.getMonth()]}${year}`
+}
+// A day alone, `21 Dec` (`21 Dec 2025` in any other year): for a day with no time beside it.
+export function dayOnly(at: DateInput, now = Date.now()) {
+  if (!at) return ""
+  return dayLabel(new Date(at), now)
+}
+export function dayTime(at: DateInput, now = Date.now()) {
   if (!at) return ""
   const t = new Date(at)
-  return `${t.getDate()} ${MONTHS[t.getMonth()]} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`
+  return `${dayLabel(t, now)} ${pad(t.getHours())}:${pad(t.getMinutes())}`
 }

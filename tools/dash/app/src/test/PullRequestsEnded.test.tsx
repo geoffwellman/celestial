@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { PullCard, PullsFeed } from "../prs"
 import { PullRequest } from "../screens/PullRequest"
 import { PullRequests } from "../screens/PullRequests"
@@ -8,6 +8,11 @@ import { PICTURE, card, pulls } from "./pulls-fixture"
 
 // The Merged and Closed states of the Pull requests screen, and the PR page opened from them: the state and period are in
 // the address, the feed is asked for them, and a merged or closed PR shows its visuals with nothing to land.
+
+// the day the ended PRs show, in the year they ended: '16 Dec', with no year
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-22T12:00:00Z")) })
+afterEach(() => { vi.useRealTimers() })
+
 let feed: PullsFeed
 let requested: string[] = []
 
@@ -61,7 +66,7 @@ test("a merged list is one list, newest first, each PR with when it merged and n
   render(<PullRequests ws="all" />)
   const list = await screen.findByRole("region", { name: /^Merged/ })
   expect(list).toHaveTextContent("Merged 2")
-  expect(within(list).getByText("Merged 2026-12-16")).toBeInTheDocument()
+  expect(within(list).getByText("Merged 16 Dec")).toBeInTheDocument()
   expect(within(list).queryByRole("button", { name: "Land" })).toBeNull()
   const links = within(list).getAllByRole("link", { name: /^celestial#/ })
   expect(links.map((a) => a.textContent)).toEqual(["celestial#12", "celestial#11"])
@@ -101,7 +106,7 @@ test("a closed PR says it closed without merging, and a closed list counts only 
   render(<PullRequests ws="all" />)
   const list = await screen.findByRole("region", { name: /^Closed/ })
   expect(list).toHaveTextContent("Closed 1")
-  expect(within(list).getByText("Closed without merging 2026-12-10")).toBeInTheDocument()
+  expect(within(list).getByText("Closed without merging 10 Dec")).toBeInTheDocument()
 })
 
 test("a merged or closed list where no PR has visuals says why in one line, and draws no empty boxes", async () => {
@@ -130,7 +135,7 @@ test("a merged PR's page opens from its list's state and period, shows its visua
   expect(await screen.findByRole("heading", { name: "gadget#861 · Ended change" })).toBeInTheDocument()
   expect(screen.getByRole("img", { name: "After: gadget-after.png" })).toHaveAttribute("src", PICTURE.after)
   const ended = screen.getByRole("region", { name: "Merged" })
-  expect(within(ended).getByText("Merged 2026-12-16")).toBeInTheDocument()
+  expect(within(ended).getByText("Merged 16 Dec")).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Land" })).toBeNull()
   expect(screen.queryByRole("button", { name: "Request changes" })).toBeNull()
   expect(screen.getByRole("link", { name: "Pull requests" })).toHaveAttribute("href", "/pulls?state=merged&days=30")

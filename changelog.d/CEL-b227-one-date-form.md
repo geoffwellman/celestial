@@ -1,0 +1,2 @@
+### Changed
+- Every date and time on the dashboard reads in one form: `21 Dec 20:00`, the day, the short month and the 24-hour clock, in the box's zone. A date in another year gives its year (`21 Dec 2025 20:00`), a day alone reads `21 Dec`, and clock-only stamps such as `Updated 20:00:05` read 24-hour. Risk, Talk, Skills, Services, Hosts and Backlog showed their own forms (`Dec 21, 08:00 PM`, `12/21/2026, 8:00:00 PM`); they now read the same as the rest of the dashboard.

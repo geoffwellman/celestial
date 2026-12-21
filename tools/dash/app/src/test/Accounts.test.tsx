@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
-import { beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { AccountsFeed } from "../accounts"
 import { accountsFeed, home, shellFeed } from "./fixture"
@@ -15,7 +15,9 @@ let applyReply: { status: number; body: string } | null = null
 const asked: string[] = []
 const posted: { url: string; body: unknown; csrf: string | null }[] = []
 
-const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+// the zone is pinned: 15:40 UTC is 10:40 in New York, so the clock reads the same on any box
+beforeEach(() => vi.stubEnv("TZ", "America/New_York"))
+afterEach(() => vi.unstubAllEnvs())
 
 beforeEach(() => {
   feed = accountsFeed()
@@ -98,9 +100,9 @@ test("each pool shows its members' usage and says whether it is full or cooling,
   expect(work).toHaveTextContent("cooling unknown for 51ac05")
 
   const personal = pool("personal")
-  expect(personal).toHaveTextContent(`Full until ${clock("2026-12-11T15:40:00.000Z")}`)
+  expect(personal).toHaveTextContent("Full until 10:40")
   expect(personal).toHaveTextContent("1 of 2 usable")
-  expect(personal).toHaveTextContent(`cooling 0a1b2c until ${clock("2026-12-11T14:40:00.000Z")}`)
+  expect(personal).toHaveTextContent("cooling 0a1b2c until 09:40")
   expect(personal).toHaveTextContent("out: 0a1b2c (7d 100%, cooling)")
   expect(personal).toHaveTextContent("unusable: 61e9a2 (disabled)")
 })
