@@ -1629,13 +1629,24 @@ _gateway_pools_base_json() {
               | {field: "gateway.pools", line: "claude account \(.id) (org \(.org)) is in no pool - it would serve any request; place it"}) ] end) }'
 }
 
-# One line "<field><TAB><line>" saying a workspace's own setting (a profile's
-# pool:, a review block's overflow:, ...) contradicts its mapped pool; nothing
-# when the setting is unset or agrees with the map.
-_gateway_pools_contradiction() { # <workspace> <field tail> <mapped pool> <what> <setting value>
-  [ -n "$5" ] && [ "$5" != "$3" ] || return 0
-  printf "%s\t%s: %s's agents bill pool %s (gateway.workspace_pools); %s %s\n" \
-    "workspace.$1.$2" "workspace.$1.$2" "$1" "$3" "$4" "$5"
+# The lines "<field><TAB><line>" saying a workspace's own settings (each
+# profile's pool: and overflow:, the review block's pool: and overflow:)
+# contradict its mapped pool; nothing for a setting unset or agreeing with the
+# map. One jq over the workspace's files, whatever its number of profiles: the
+# profiles as a launch reads them (workspace.local.yaml merged), the review
+# block from workspace.yaml alone, as ws_review reads it. A profiles: that is
+# not a map gives no profile lines (profile_names failed on it) and still the
+# review's.
+_gateway_pools_contradictions() { # <workspace> <wsdir> <mapped pool>
+  local wj rj
+  wj="$(_ws_effective_json "$2")" && rj="$(_yaml_json "$2/workspace.yaml")" || return 0
+  jq -r --arg w "$1" --arg m "$3" --slurpfile r "$rj" '
+    def val($o; $k): ((try ($o[$k]) catch null) // "") | tostring;
+    def line($tail; $what; $v): select($v != "" and $v != $m)
+      | "workspace.\($w).\($tail)\tworkspace.\($w).\($tail): \($w)\u0027s agents bill pool \($m) (gateway.workspace_pools); \($what) \($v)";
+    (try ('"$_WS_PROFILES"' | to_entries[]) catch empty | .key as $p | .value as $o
+       | ("pool", "overflow") as $k | line("profiles.\($p).\($k)"; "profile \($p) names \($k)"; val($o; $k))),
+    (("pool", "overflow") as $k | line("review.\($k)"; "review names \($k)"; val($r[0].review; $k)))' "$wj"
 }
 
 # The whole picture, read only, for `cel gateway pools --json` and the
@@ -1674,14 +1685,7 @@ gateway_pools_json() {
         pool: (if $p == "" then null else $p end), from: $f}')
 "
     if [ -n "$mapped" ] && [ -f "$path/workspace.yaml" ]; then
-      while IFS= read -r p; do
-        [ -n "$p" ] || continue
-        pp="$(profile_get "$path" "$p" pool)"; po="$(profile_get "$path" "$p" overflow)"
-        contra="$contra$(_gateway_pools_contradiction "$name" "profiles.$p.pool" "$mapped" "profile $p names pool" "$pp")"$'\n'
-        contra="$contra$(_gateway_pools_contradiction "$name" "profiles.$p.overflow" "$mapped" "profile $p names overflow" "$po")"$'\n'
-      done < <(profile_names "$path")
-      contra="$contra$(_gateway_pools_contradiction "$name" "review.pool" "$mapped" "review names pool" "$(ws_review "$path" pool)")"$'\n'
-      contra="$contra$(_gateway_pools_contradiction "$name" "review.overflow" "$mapped" "review names overflow" "$(ws_review "$path" overflow)")"$'\n'
+      contra="$contra$(_gateway_pools_contradictions "$name" "$path" "$mapped")"$'\n'
     fi
   done < <(jq -r '.[]' <<<"$names")
   # core launches on core.pool, else gateway.default_pool (run.sh _run_core_default): with neither, it would get no pool

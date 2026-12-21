@@ -1941,6 +1941,50 @@ test_gateway_pools_check_faults_a_workspace_profile_that_contradicts_its_mapped_
   _gw_teardown
 }
 
+# THE POOLS READ COSTS THE SAME WHATEVER A WORKSPACE'S PROFILE COUNT. The
+# dashboard reads it every 30 s with a page open: a mapped workspace with 14
+# profiles starts no more jq or md5sum processes than one with 2, and the last
+# profile's contradiction is still named.
+test_gateway_pools_json_process_starts_do_not_grow_with_a_workspaces_profiles() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  local d n prof="worker_profiles:"
+  for n in 1 2; do prof="$prof
+  p$n: { runtime: pi, model: claude/claude-opus-5-5, via: gateway, pool: work }"; done
+  d="$(_gw_ws alpha hustle "$prof")"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work
+  workspace_pools:
+    alpha: work"
+  mkdir -p "$T/shim"
+  local tool real
+  for tool in jq md5sum; do
+    real="$(command -v "$tool")"
+    printf '#!/usr/bin/env bash\necho %s >> "%s/starts.log"\nexec "%s" "$@"\n' "$tool" "$T" "$real" > "$T/shim/$tool"
+    chmod +x "$T/shim/$tool"
+  done
+  : > "$T/starts.log"
+  ( PATH="$T/shim:$PATH" gateway_pools_json >/dev/null ) || { _gw_teardown; return 1; }
+  local small_jq small_md5; small_jq="$(grep -c '^jq$' "$T/starts.log")"; small_md5="$(grep -c '^md5sum$' "$T/starts.log")"
+  for n in $(seq 3 13); do prof="$prof
+  p$n: { runtime: pi, model: claude/claude-opus-5-5, via: gateway, pool: work }"; done
+  prof="$prof
+  p14: { runtime: pi, model: claude/claude-opus-5-5, via: gateway, pool: work, overflow: personal }"
+  cp "$CEL_ROOT/tests/fixtures/ws-alpha/workspace.yaml" "$d/workspace.yaml"
+  printf '%s\n' "$prof" >> "$d/workspace.yaml"
+  : > "$T/starts.log"
+  local js; js="$(PATH="$T/shim:$PATH" gateway_pools_json)" || { _gw_teardown; return 1; }
+  local big_jq big_md5; big_jq="$(grep -c '^jq$' "$T/starts.log")"; big_md5="$(grep -c '^md5sum$' "$T/starts.log")"
+  # the second read may start fewer (a cache the first one filled), never more
+  [ "$big_jq" -le "$small_jq" ] && [ "$big_md5" -le "$small_md5" ] \
+    || { echo "starts with 2 profiles: jq $small_jq, md5sum $small_md5; with 14: jq $big_jq, md5sum $big_md5"; _gw_teardown; return 1; }
+  assert_eq "$(jq -c '[.faults[].field]' <<<"$js")" '["workspace.alpha.profiles.p14.overflow"]' || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 # A mapped workspace whose directory is not there yet (the owner maps before he
 # creates it) is a warning, never a crash: the dashboard read still answers, exit
 # 0, with kind null and the pool it would get.
@@ -1980,6 +2024,10 @@ test_gateway_pools_check_faults_a_review_pool_that_contradicts_its_mapped_pool()
   [ "$POOLS_RC" != 0 ] || { echo "a review pool that contradicts its workspace passed the check"; _gw_teardown; return 1; }
   assert_contains "$POOLS_OUT" "workspace.alpha.review.pool: alpha's agents bill pool work (gateway.workspace_pools); review names pool personal"
   assert_eq "$(cmd_gateway pools --json | jq -c '[.faults[].field]')" '["workspace.alpha.review.pool"]'
+  # a profiles: that is not a map takes no profile lines with it, and never the review's
+  local d; d="$(registry_path alpha)"
+  printf 'profiles: [1, 2]\n' >> "$d/workspace.yaml"
+  assert_eq "$(cmd_gateway pools --json 2>/dev/null | jq -c '[.faults[].field]')" '["workspace.alpha.review.pool"]'
   _gw_teardown
 }
 
