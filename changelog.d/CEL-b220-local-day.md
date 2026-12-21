@@ -1,0 +1,2 @@
+### Fixed
+- A bot's daily cap counts the box's local calendar day and resets at local midnight, not at 00:00 UTC (b220). Spend stored under an old UTC date stays in state and is not counted again on the new local day, so a change made part-way through a day can let that bot spend up to its daily cap once more that day. Deploy just after local midnight, before the day's first round, to avoid it. On a box west of UTC, the first day can instead cap early once.

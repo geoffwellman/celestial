@@ -7,8 +7,11 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rename
 import { join } from 'node:path';
 
 const RUNS_KEPT = 200;
-// a day is the UTC date: the daily cap resets at 00:00 UTC (docs/bots.md)
-export const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
+// a day is the box's LOCAL calendar date, YYYY-MM-DD: the daily cap resets at local midnight (docs/bots.md)
+export const dayOf = (t) => {
+  const d = new Date(t);
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+};
 
 export const openStore = (root, id) => {
   const dir = join(root, id);

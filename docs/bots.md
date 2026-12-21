@@ -64,7 +64,8 @@ in a scratch repository with `core.protectHFS` and `core.protectNTFS` on.
 A fresh session each time, with the bot's own `MEMORY.md`, billing its
 workspace's account pool. Every bot names that workspace in `scope.workspace`
 (a box bot too): billing is always to a workspace's own pool. The daily cap is
-counted per UTC day and resets at 00:00 UTC. It stops at its per-run cap. Past its daily cap it
+counted per local calendar day on the box and resets at local midnight. It stops
+at its per-run cap. Past its daily cap it
 runs no more that day and says so once. The owner's stop holds against every
 way of running, a run by hand included. A bot reports only when what it found
 changed since its last report; when its findings clear, the report says
