@@ -991,6 +991,21 @@ test_v2_services_two_simultaneous_requests_run_cel_services_once() {
   _v2_down
 }
 
+# THE WARM-UP RUNS NO `cel services` (b167): its runs were kept 8 s, so a five-minute warm-up served nothing and cost
+# a `cel services` per workspace in one minute. With Home open and the warm-up every second, none runs; asking the
+# Services feed still runs it.
+test_v2_the_warm_up_runs_no_cel_services_and_the_services_feed_still_does() {
+  export CEL_DASH_WARM_MS=1000
+  _v2_boot
+  : > "$T/cel.log"
+  local i
+  for i in 1 2 3 4 5 6; do _v2_get "$(_v2_url 'home?ws=all')" >/dev/null || true; sleep 0.5; done
+  assert_eq "$(grep -c '^services --workspace' "$T/cel.log")" "0" || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'services?ws=alpha')" >/dev/null
+  assert_eq "$(grep -c '^services --workspace alpha' "$T/cel.log")" "1" || { _v2_down; return 1; }
+  _v2_down
+}
+
 # --- the usage card's feed --------------------------------------------------
 # One feed for the one card: subscriptions grouped by provider with every
 # window projected to its reset, who runs on each account (omp's pool for the

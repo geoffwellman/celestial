@@ -3778,11 +3778,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       .end(JSON.stringify(r.v));
     return true;
   };
-  // keep the slow passes warm so a request never waits on gh or quota
+  // keep the slow passes warm so a request never waits on gh or quota. Not services: its runs are kept for 8 s (once), so
+  // a warm-up every five minutes left nothing for the Services screen to use, and cost a `cel services` per workspace in
+  // one minute (b167). The Services feed is kept warm by feedWarm while a page asks for it.
   const warm = async () => {
     try {
-      const wss = await workspaces();
-      await Promise.all([quota(), services(wss)]);
+      await quota();
     } catch { /* a failed warm-up is retried next interval */ }
   };
   // The repo lists are asked every minute (b167): a list not yet due is served from its cache and starts nothing, so each
