@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { SkillsFeed } from "../skills"
 import { bigFeed, skill, skillDetail, skills, skillsFeed } from "./skills-fixture"
@@ -27,6 +27,17 @@ const answer = (verb: string, body: Record<string, unknown>): object => {
   }
   return { ok: true, name: body.name, scope: body.scope, message: "done" }
 }
+
+// the zone and the day are pinned: New York is five hours behind UTC in December, and the year is judged against 22 Dec 2026
+beforeEach(() => {
+  vi.stubEnv("TZ", "America/New_York")
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-22T12:00:00Z"))
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
 
 beforeEach(() => {
   localStorage.clear()
@@ -110,6 +121,8 @@ test("every row shows its name, its kind and when it changed, and never where it
     expect(within(row).getByText(new RegExp(`^${kind} · `)), `${name} kind and age`).toBeInTheDocument()
     expect(row.textContent, `${name} loaded by`).not.toContain(loaded)
   }
+  // when it changed is the row's tooltip, the day and the clock in the box's zone: 09:00 UTC is 04:00 in New York
+  expect(screen.getByRole("button", { name: "widget-review" }).closest("li")?.querySelector(".sk-meta")).toHaveAttribute("title", "12 Dec 04:00")
 })
 
 test("the open skill's pane says where it is loaded", async () => {

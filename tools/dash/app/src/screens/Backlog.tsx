@@ -10,10 +10,10 @@ import { DONE_STATUSES, STATUSES, actOn, historyOf, itemKey, productKey, useBack
 import { clock, plural } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { useLocation } from "../router"
+import { dayOnly, hhmm } from "../format"
 
 const short = (head: string | null) => (head ? head.slice(0, 7) : "?")
-const hhmm = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-const day = (at: string | null) => (at ? new Date(at).toLocaleDateString([], { day: "numeric", month: "short" }) : "an unrecorded day")
+const day = (at: string | null) => (at ? dayOnly(at) : "an unrecorded day")
 
 function Status({ status }: { status: string }) {
   return (

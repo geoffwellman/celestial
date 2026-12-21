@@ -6,19 +6,20 @@ import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-s
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useEffect, useRef, useState } from "react"
-import { plural } from "../format"
+import { dayOnly, dayTime, plural } from "../format"
 import { ORDER, WITH, post, usd, useTalkStatus, type Check, readTranscript, type Draft, type Line, type News, type Recipient, type TalkProduct, type TalkRecord } from "../talk"
 import { useTalkSession } from "../talkSession"
 import { useLocation } from "../router"
 
 const keyOf = (ws: string, name: string) => `${ws}/${name}`
-const when = (at: string) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+const when = (at: string) => dayTime(at)
 // how long a talk ran, start to end; the minutes it was granted are not that
 const ran = (at: string, ended: string) => {
   const m = Math.round((Date.parse(ended) - Date.parse(at)) / 60000)
   return m < 1 ? "under a minute" : `${m} min`
 }
-const resetDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
+// a reset day is a calendar date from cel: read at noon it is that date in any zone, and dayOnly gives its day alone
+const resetDay = (day: string) => dayOnly(`${day}T12:00:00`)
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
 
 const who = (c: Check) => (c.provider === "openai" ? "OpenAI" : c.provider === "qwen" ? "Alibaba" : "Google")

@@ -75,6 +75,13 @@ const homeWith = (balances: Balances): Home => ({
 let hosts: HostsFeed = hostsFeed()
 const asked: string[] = []
 
+// the zone and the day are pinned: New York is five hours behind UTC in November, and the year is judged against 22 Dec 2026
+beforeEach(() => {
+  vi.stubEnv("TZ", "America/New_York")
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-22T12:00:00Z"))
+})
+
 beforeEach(() => {
   hosts = hostsFeed()
   asked.length = 0
@@ -100,6 +107,13 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
+
+test("the week's steps say since which day, as a day in the box's zone: midnight UTC on 10 Dec is the evening of 9 Dec in New York", async () => {
+  render(<Hosts ws="all" home={homeWith([])} />)
+  expect(await screen.findByText(/Steps are pipeline steps that ended since/)).toHaveTextContent("ended since 9 Dec")
 })
 
 test.each(["dark", "light"])("services and a keyboard stop in %s mode", async (scheme) => {
@@ -110,7 +124,7 @@ test.each(["dark", "light"])("services and a keyboard stop in %s mode", async (s
     expect(services).toHaveTextContent(/pagesup2 h.*34 MB/)
     const servers = screen.getByRole("table", { name: "Previews and dev servers" })
     expect(servers).toHaveTextContent("shop#12")
-    expect(servers).toHaveTextContent(new Date(1700000000000).toLocaleString())
+    expect(servers).toHaveTextContent("14 Nov 2023 17:13")
     expect(servers).toHaveTextContent("shop-orch")
     expect(within(servers).getAllByRole("button")).toHaveLength(2)
     expect(within(services).getByTitle("Service did not report uptime")).toHaveTextContent("—")

@@ -112,6 +112,13 @@ let reads = 0
 const drafted: Draft[] = [{ title: "Magic link", why: "Passwords get lost.", criteria: ["A link signs in once"], at: "2026-12-07T10:01:00.000Z" }]
 let toolDrafts = drafted
 
+// the zone and the day are pinned: New York is five hours behind UTC in December, and the year is judged against 22 Dec 2026
+beforeEach(() => {
+  vi.stubEnv("TZ", "America/New_York")
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-22T12:00:00Z"))
+})
+
 beforeEach(() => {
   status = talkStatus()
   grantReply = { status: 200, body: grant }
@@ -185,6 +192,8 @@ afterEach(() => {
   delete PROVIDERS.fake
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
   document.head.querySelector('meta[name="cel-csrf-token"]')?.remove()
 })
 
@@ -214,9 +223,9 @@ test("the screen offers a talk per product with its lead, its orchestrator or co
   expect(budget).toHaveTextContent("USD 1.50 of USD 20.00")
   expect(budget).toHaveTextContent("at USD 0.023 a minute for its 10 minutes (USD 0.23)")
   expect(budget).toHaveTextContent("Rate: https://ai.google.dev/gemini-api/docs/pricing (Gemini 4 Live)")
-  expect(budget).toHaveTextContent(/Resets (1 January|January 1,) 2027/)
+  expect(budget).toHaveTextContent("Resets 1 Jan 2027.")
   const talks = within(screen.getByRole("region", { name: "Earlier talks" })).getAllByRole("listitem")
-  expect(talks[0]).toHaveTextContent("talk 0a1b2c3d with widget-lead, 0 drafts")
+  expect(talks[0]).toHaveTextContent("6 Dec 04:00 talk 0a1b2c3d with widget-lead, 0 drafts")
   expect(talks[0]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
   expect(talks[1]).toHaveTextContent("talk 0c0de0c0 with core, 1 request")
   expect(talks[1]).toHaveTextContent("talk 0c0de0c0: asked gadget-lead to rank the launch first")

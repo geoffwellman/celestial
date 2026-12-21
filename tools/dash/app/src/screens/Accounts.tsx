@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { useState } from "react"
 import type { Usage } from "../api"
 import { Account, ReadingLine } from "../usageAccount"
+import { clock, hhmm } from "../format"
 import {
   addPool,
   applyPools,
@@ -32,7 +33,6 @@ import {
 const NO_POOL = "(none)"
 const BOX_DEFAULT = "(box default)"
 
-const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const windowWords = (w: Window) => `${w.name ?? "window"}${w.scope ? ` ${w.scope}` : ""} ${w.used_pct === null ? "no number" : `${Math.round(w.used_pct)}%`}`
 
 // The pool's state in cel's words (cel quota's POOL section): free, full until a
@@ -42,7 +42,7 @@ function stateWords(u: PoolUsage | undefined): string {
   if (u.state === "free") return "Has room"
   if (u.state === "full") {
     if (u.usable === 0) return "Full: no usable account"
-    return u.resets_at ? `Full until ${clock(u.resets_at)}` : "Full, no reset known"
+    return u.resets_at ? `Full until ${hhmm(u.resets_at)}` : "Full, no reset known"
   }
   return "Unknown: the gateway did not say whether it has room"
 }
@@ -76,7 +76,7 @@ function PoolBox({
   if (usage) {
     facts.push(`${usage.usable ?? "?"} of ${usage.total ?? "?"} usable`)
     if (usage.tightest) facts.push(`tightest ${windowWords(usage.tightest)} (${usage.tightest.account ?? "?"})`)
-    for (const c of usage.cooling) facts.push(c.until ? `cooling ${c.account} until ${clock(c.until)}` : `cooling ${c.account}`)
+    for (const c of usage.cooling) facts.push(c.until ? `cooling ${c.account} until ${hhmm(c.until)}` : `cooling ${c.account}`)
     if (usage.cooling_unknown.length) facts.push(`cooling unknown for ${usage.cooling_unknown.join(", ")}`)
     for (const o of usage.out) facts.push(`out: ${o.account} (${o.why})`)
     for (const u of usage.unusable) facts.push(`unusable: ${u.account} (${u.why})`)
@@ -112,7 +112,7 @@ function PoolBox({
             const m = usage?.accounts.find((x) => x.id === id)
             const parts = [a?.disabled ? "disabled" : a?.usable === false ? "not usable" : "usable"]
             if (m?.tightest) parts.push(`tightest ${windowWords(m.tightest)}`)
-            if (m?.cooling === true) parts.push(m.cooling_until ? `cooling until ${clock(m.cooling_until)}` : "cooling")
+            if (m?.cooling === true) parts.push(m.cooling_until ? `cooling until ${hhmm(m.cooling_until)}` : "cooling")
             if (m?.cooling === null) parts.push("cooling unknown")
             if (m?.spent.length) parts.push(`spent: ${m.spent.join(", ")}`)
             return (

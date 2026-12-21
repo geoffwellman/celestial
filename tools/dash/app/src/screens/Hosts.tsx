@@ -3,7 +3,7 @@ import { Meter, MeterIndicator, MeterTrack } from "@ui-sdk/react/meter"
 import type { ReactNode } from "react"
 import { useAccounts } from "../accounts"
 import type { Home } from "../api"
-import { plural } from "../format"
+import { dayOnly, plural } from "../format"
 import {
   decimalText,
   diskLevelText,
@@ -389,7 +389,7 @@ function Week({ feed, reading }: { feed: HostsFeed | null; reading: boolean }) {
             </tbody>
           </table>
           <p className="meta">
-            Steps are pipeline steps that ended since {new Date(week.since).toLocaleDateString()}, counted where they ran. Agent hours are their active time. Step spend is what those steps cost; a sandbox&apos;s month total is on Sandboxes. Runs read: {week.runs_read}
+            Steps are pipeline steps that ended since {dayOnly(week.since)}, counted where they ran. Agent hours are their active time. Step spend is what those steps cost; a sandbox&apos;s month total is on Sandboxes. Runs read: {week.runs_read}
             {week.runs_unread ? `, not yet read: ${week.runs_unread}` : ""}. This box&apos;s own spend is a dash: its model spend is on Accounts.
           </p>
         </>

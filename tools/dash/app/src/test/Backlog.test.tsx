@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
-import { beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { BacklogFeed, SearchFeed } from "../backlog"
 import { backlogFeed, backlogItems, home, shellFeed } from "./fixture"
@@ -14,6 +14,17 @@ const posted: string[] = []
 const acts: Record<string, unknown>[] = []
 let reply = { status: 200, text: "ok" }
 let searched: SearchFeed = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
+
+// the zone and the day are pinned: New York is five hours behind UTC in December, and the year is judged against 22 Dec 2026
+beforeEach(() => {
+  vi.stubEnv("TZ", "America/New_York")
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-22T12:00:00Z"))
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
 
 beforeEach(() => {
   feed = backlogFeed()
@@ -111,7 +122,7 @@ test("the selected item's why, criteria with evidence, linked PRs and verdict sh
     "Signing in opens the last workspace Evidence: unit test",
     "A removed workspace falls back to the default Evidence: screenshot",
   ])
-  expect(criteria).toHaveTextContent("Signed off by widget-lead")
+  expect(criteria).toHaveTextContent("Signed off by widget-lead on 2 Dec.")
   expect(within(detail()).getByRole("region", { name: "Linked PRs" })).toHaveTextContent("widget#41 approved @ aaaaaaa by widget-pr-41-review")
   expect(within(detail()).getByRole("region", { name: "Verdict" })).toHaveTextContent("The lead has not judged it yet.")
   // nothing was sent by looking
@@ -150,11 +161,10 @@ test("reviews that couldn't be read say review unknown on every PR, never no rev
 
 test("a backlog whose refresh failed keeps its items and says as of when", async () => {
   const asOf = "2026-12-05T09:42:00.000Z"
-  const hhmm = new Date(asOf).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
   feed = backlogFeed({ products: [{ ws: "alpha", name: "widget", state: "stale", as_of: asOf, done: 1 }, { ws: "beta", name: "gadget", state: "read", as_of: null, done: 0 }] })
   await open()
   expect(titles()).toEqual(["Sign-in remembers the last workspace", "Dark mode for the settings page", "Offline queue for uploads"])
-  expect(screen.getByRole("status")).toHaveTextContent(`Couldn't refresh alpha's backlog; showing it as of ${hhmm}.`)
+  expect(screen.getByRole("status")).toHaveTextContent("Couldn't refresh alpha's backlog; showing it as of 04:42.")
   expect(screen.getByRole("status")).not.toHaveTextContent("Couldn't refresh beta")
 })
 
@@ -301,7 +311,7 @@ test("the item's history says when it was written, signed off, reviewed and judg
   const history = within(detail()).getByRole("region", { name: "History" })
   const lines = within(history).getAllByRole("listitem").map((l) => l.textContent)
   expect(lines[0]).toMatch(/^Written/)
-  expect(lines).toEqual(expect.arrayContaining([expect.stringMatching(/^Criteria signed off by widget-lead · /), "Taken by widget-orch", "Built by widget#41", expect.stringMatching(/^widget#41: review approved by widget-pr-41-review · /)]))
+  expect(lines).toEqual(expect.arrayContaining(["Criteria signed off by widget-lead · 2 Dec", "Taken by widget-orch", "Built by widget#41", "widget#41: review approved by widget-pr-41-review · 3 Dec"]))
 })
 
 test("Open, Done and Archived are three lists; the archive is apart from the working list", async () => {

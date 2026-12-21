@@ -8,7 +8,10 @@ import { resetAt } from "../format"
 import { accountsFeed, checkpointFeed, decisionList, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
-afterEach(() => vi.unstubAllEnvs())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
 
 const agent = createAgent({ allow: () => true })
 let feed: Home | Error = home()
@@ -53,6 +56,8 @@ const ready = async () => {
 }
 test("the rail shows when away mode started and switches it off", async () => {
   vi.stubEnv("TZ", "America/New_York")
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-22T12:00:00Z"))
   feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
   await ready()
   expect(screen.getByText(/Since /i, { selector: "time" })).toHaveAttribute("datetime", "2026-12-19T12:00:00Z")
