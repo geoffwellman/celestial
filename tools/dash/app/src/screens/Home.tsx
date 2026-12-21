@@ -108,21 +108,35 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
   const stuckRuns = runList.filter((r) => r.status === "parked" || r.status === "halted")
   const running = runList.filter((r) => r.status === "running" || r.status === "new")
   const working = (d?.agents ?? []).filter((a) => a.status === "working")
-  // what is at risk, one line each: a window on pace to run out or used up, an account needing a login or
-  // unreadable; healthy windows stay on Accounts. The summary's own names stand in for one the groups do not list.
-  const riskLines = (d?.usage?.groups ?? []).flatMap((g) => g.accounts).flatMap((a) => {
-    if (a.state === "needs_login") return [{ key: a.who, who: a.who, said: "needs logging in again" }]
-    if (a.state === "unreadable") return [{ key: a.who, who: a.who, said: `could not be read${a.reason ? `: ${a.reason}` : ""}` }]
+  // what is at risk, one row per warning: a window on pace to run out or used up, an account needing a login or
+  // unreadable; healthy windows stay on Accounts. Each row names its provider and the pools its address is in on
+  // Accounts, so two rows for one address never read alike, and says what to do; it wraps rather than being cut.
+  // The summary's own names stand in for one the groups do not list.
+  const MOVE = "Move a workspace to a pool with room on Accounts."
+  const groups = d?.usage?.groups ?? []
+  const labelOf = (provider: string, who: string) => {
+    const title = groups.find((g) => g.provider === provider)?.title ?? provider
+    const pools = [...new Set(accounts.data?.accounts?.flatMap((x) => (x.provider === provider && x.email === who && x.pool ? [x.pool] : [])) ?? [])]
+    return `${who} · ${title}${pools.length ? ` · ${pools.length > 1 ? "pools" : "pool"} ${pools.join(" and ")}` : ""}`
+  }
+  const riskLines = groups.flatMap((g) => g.accounts.map((a) => ({ provider: g.provider, a }))).flatMap(({ provider, a }) => {
+    const base = { provider, who: a.who, label: labelOf(provider, a.who) }
+    if (a.state === "needs_login") {
+      const hint = /^needs login: (.+)$/.exec(a.reason)
+      return [{ ...base, key: `${provider}/${a.who}`, said: "needs logging in again", todo: hint ? `Run ${hint[1]}.` : "Log it in again on the box." }]
+    }
+    if (a.state === "unreadable") return [{ ...base, key: `${provider}/${a.who}`, said: `could not be read${a.reason ? `: ${a.reason}` : ""}`, todo: "Check it on Accounts." }]
     const lines = a.windows
       .filter((w) => w.at_risk || w.used_pct >= 100)
       .map((w) => ({
-        key: `${a.who}/${w.name}/${w.scope ?? ""}`,
-        who: a.who,
+        ...base,
+        key: `${provider}/${a.who}/${w.name}/${w.scope ?? ""}`,
         said: `${w.label} ${w.used_pct >= 100 ? "used up" : `on pace for ${w.projected_pct}%`}${w.resets ? ` - resets ${resetAt(w.resets)}` : ""}`,
+        todo: MOVE,
       }))
-    return lines.length || !a.at_risk ? lines : [{ key: a.who, who: a.who, said: a.reason || "at risk" }]
+    return lines.length || !a.at_risk ? lines : [{ ...base, key: `${provider}/${a.who}`, said: a.reason || "at risk", todo: MOVE }]
   })
-  const usage = (d?.usage?.summary.at_risk ?? []).filter((u) => !riskLines.some((l) => l.who === u.who))
+  const usage = (d?.usage?.summary.at_risk ?? []).filter((u) => !riskLines.some((l) => l.who === u.who && l.provider === u.provider))
   const pools = (accounts.data?.usage?.pools ?? []).filter((p) => p.usable === 0)
   const risk = shell?.counts.risk ?? 0
   // the disk line shows whenever free space is under the box floor (or under 10 GiB), and links to Hosts & spend
@@ -243,15 +257,19 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
             {cards.risk && (
               <Card id="home-risk" title="At risk" see={{ href: hrefFor("/accounts", ws), label: "Open Accounts" }}>
                 {riskLines.map((l) => (
-                  <li key={l.key}>
-                    <span>{l.who}</span>{" "}
-                    <span className="meta">{l.said}</span>
+                  <li className="two-line" key={l.key}>
+                    <span>{l.label}</span>{" "}
+                    <span className="meta">
+                      {l.said}. {l.todo}
+                    </span>
                   </li>
                 ))}
                 {usage.map((u) => (
-                  <li key={`${u.who}/${u.window}`}>
-                    <span>{u.who}</span>{" "}
-                    <span className="meta">{u.window} on pace to run out before it resets</span>
+                  <li className="two-line" key={`${u.provider}/${u.who}/${u.window}`}>
+                    <span>{labelOf(u.provider, u.who)}</span>{" "}
+                    <span className="meta">
+                      {u.window} on pace to run out before it resets. {MOVE}
+                    </span>
                   </li>
                 ))}
                 {pools.map((p) => (

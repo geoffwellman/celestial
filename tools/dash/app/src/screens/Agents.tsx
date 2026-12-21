@@ -35,18 +35,24 @@ const keyOf = (a: Agent) => `${a.ws}/${a.name}`
 // the box's own agents (core, team members) answer to the box, not to a workspace
 const scopeOf = (a: Agent) => (a.ws === "box" ? {} : { ws: a.ws })
 
+// What the agent is doing: its PR or branch, else the last message it sent to anyone. A tool it ran is never its doing.
 export function doingOf(a: Agent, recent: Recent | null) {
   if (a.role === "reviewer" || a.role === "QA") return a.pr ? `Reviewing ${a.repo}#${a.pr}${a.title ? `: ${a.title}` : ""}` : "Reviewing a PR"
   if (a.branch) return `On ${a.branch}${a.pr ? `, ${a.repo}#${a.pr}` : ""}`
   if (recent === null) return "Reading its conversation."
-  if (recent.lines.length) return `Last in its conversation: ${recent.lines[0]}`
+  if (recent.said) return `Its last message: ${recent.said}`
+  if (recent.lines.length) return "No message from it in its recent conversation."
   return recent.note ?? "Nothing in its conversation yet."
 }
+
+// A model's name as the page shows it: a gateway route's last part (celgw/omp/claude-opus-5-5 is claude-opus-5-5).
+// The route itself is shown only in the detail, as the Route line.
+export const modelName = (model: string) => model.split("/").pop() || model
 
 function runsOn(a: Agent) {
   const host = a.sandbox ? `sandbox ${a.sandbox}` : a.host === "box" ? "the box" : "host not reported"
   const where = a.pane ? "a Herdr pane" : a.rex_window ? `Rex window ${a.rex_window}` : null
-  return [a.runtime ?? "runtime not reported", a.model ?? "model not reported", host, where].filter(Boolean).join(" · ")
+  return [a.runtime ?? "runtime not reported", a.model ? modelName(a.model) : "model not reported", host, where].filter(Boolean).join(" · ")
 }
 
 // where a Rex agent's terminal is, named: its session, its window and the block the command focuses
@@ -68,7 +74,26 @@ interface TailEvent {
 }
 interface Recent {
   lines: string[]
+  // the last message the agent sent, as one plain line; null when its conversation has none
+  said: string | null
   note: string | null
+}
+
+// A message's first line as the page shows it: markdown's marks taken out (a bold or code span keeps its words, a link its
+// text, a heading or list marker goes), so no asterisks, backticks or brackets reach the page.
+export function plainLine(text: string): string {
+  const line = text.split("\n").find((l) => l.trim()) ?? ""
+  return line
+    .replace(/^\s{0,3}#{1,6}\s+/, "")
+    .replace(/^\s{0,3}(?:>\s?|[-*+]\s+|\d+[.)]\s+)/, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/(^|\s)\*([^*\n]+)\*/g, "$1$2")
+    .trim()
+    .slice(0, 200)
 }
 
 export function recentLines(events: TailEvent[]): string[] {
@@ -79,10 +104,23 @@ export function recentLines(events: TailEvent[]): string[] {
       const name = typeof e.tool === "string" ? e.tool : e.tool?.name
       out.push(`ran ${name ?? "a tool"}`)
     } else if (e.kind === "assistant" && e.text?.trim()) {
-      out.push(e.text.trim().split("\n")[0].slice(0, 200))
+      const line = plainLine(e.text)
+      if (line) out.push(line)
     }
   }
   return out
+}
+
+// The last message the agent sent, however far back its conversation has it: a tool step after it does not hide it.
+export function saidOf(events: TailEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (e.kind === "assistant" && e.text?.trim()) {
+      const line = plainLine(e.text)
+      if (line) return line
+    }
+  }
+  return null
 }
 
 // one read of an agent's conversation, and another every 15 s while its detail is open
@@ -95,15 +133,16 @@ function useRecent(name: string): Recent | null {
       try {
         const response = await fetch(`/api/v2/drive/tail?orch=${encodeURIComponent(name)}`, { headers: { accept: "application/json" } })
         if (!alive) return
-        if (response.status === 404) setRecent({ lines: [], note: "cel has no conversation to read for this agent yet." })
-        else if (!response.ok) setRecent({ lines: [], note: "The conversation did not answer, so its recent activity is unknown." })
+        if (response.status === 404) setRecent({ lines: [], said: null, note: "cel has no conversation to read for this agent yet." })
+        else if (!response.ok) setRecent({ lines: [], said: null, note: "The conversation did not answer, so its recent activity is unknown." })
         else {
           const data = (await response.json()) as { events?: TailEvent[] }
-          const lines = recentLines(data.events ?? [])
-          setRecent({ lines, note: lines.length ? null : "Nothing in its conversation yet." })
+          const events = data.events ?? []
+          const lines = recentLines(events)
+          setRecent({ lines, said: saidOf(events), note: lines.length ? null : "Nothing in its conversation yet." })
         }
       } catch {
-        if (alive) setRecent({ lines: [], note: "The conversation did not answer, so its recent activity is unknown." })
+        if (alive) setRecent({ lines: [], said: null, note: "The conversation did not answer, so its recent activity is unknown." })
       }
       if (alive) timer = setTimeout(tick, 15000)
     }
@@ -171,6 +210,12 @@ function Detail({ a }: { a: Agent }) {
         <dd>{doingOf(a, recent)}</dd>
         <dt>Runs on</dt>
         <dd>{runsOn(a)}</dd>
+        {a.model?.includes("/") && (
+          <>
+            <dt>Route</dt>
+            <dd>{a.model}</dd>
+          </>
+        )}
         <dt>Bills</dt>
         <dd>{billsOf(a)}</dd>
         <dt>Memory</dt>
@@ -311,7 +356,7 @@ export function AgentsPanel({ agents, reading, unavailable, scope }: { agents: A
             </span>
           </span>
           <span className="meta">
-            {roleOf(a)} · {a.runtime ?? "runtime not reported"} · {a.model ?? "model not reported"}
+            {roleOf(a)} · {a.runtime ?? "runtime not reported"} · {a.model ? modelName(a.model) : "model not reported"}
           </span>
         </>
       ),

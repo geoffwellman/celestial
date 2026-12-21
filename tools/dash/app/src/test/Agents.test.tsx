@@ -81,7 +81,7 @@ test("the selected agent's detail says what it is doing, where it runs, what it 
   await openAgents()
   const detail = screen.getByRole("region", { name: "widget-orch, detail" })
   expect(detail).toHaveTextContent("On ABC-1-x, widget#7")
-  expect(detail).toHaveTextContent("omp · omp/claude-opus · the box · Rex window window:01a2-orch")
+  expect(detail).toHaveTextContent("omp · claude-opus · the box · Rex window window:01a2-orch")
   expect(detail).toHaveTextContent("personal pool, not applied yet: every agent can use every account")
   expect(detail).toHaveTextContent("1458 MB")
   expect(detail).toHaveTextContent("Running")
@@ -219,12 +219,48 @@ test("an assistant's first text line is a recent line", () => {
   expect(recentLines([{ kind: "assistant", text: "Rebasing the branch now\nmore detail" }])).toEqual(["Rebasing the branch now"])
 })
 
-test("a lead with no branch says what its conversation says it last did", () => {
+test("a lead with no branch says the last message it sent, and never the tool its last step ran", () => {
   const lead = { name: "widget-lead", role: "lead", status: "idle" } as unknown as Parameters<typeof doingOf>[0]
-  expect(doingOf(lead, { lines: ["Judging the gadget item on the live box"], note: null })).toBe(
-    "Last in its conversation: Judging the gadget item on the live box",
+  expect(doingOf(lead, { lines: ["ran read", "Judging the gadget item on the live box"], said: "Judging the gadget item on the live box", note: null })).toBe(
+    "Its last message: Judging the gadget item on the live box",
   )
-  expect(doingOf(lead, { lines: [], note: "cel has no conversation to read for this agent yet." })).toBe(
+  expect(doingOf(lead, { lines: ["ran read"], said: null, note: null })).toBe("No message from it in its recent conversation.")
+  expect(doingOf(lead, { lines: [], said: null, note: "cel has no conversation to read for this agent yet." })).toBe(
     "cel has no conversation to read for this agent yet.",
   )
+})
+
+test("Doing says the last message the agent sent, never the tool its last step ran", async () => {
+  tail = { events: [{ kind: "assistant", text: "Checking the b98 gate on the box" }, { kind: "tool", tool: "read" }] }
+  const user = userEvent.setup()
+  await openAgents()
+  await user.click(screen.getByRole("option", { name: /^widget-lead/ }))
+  const detail = screen.getByRole("region", { name: "widget-lead, detail" })
+  const doing = within(detail).getByText("Doing").nextElementSibling as HTMLElement
+  await waitFor(() => expect(doing).toHaveTextContent("Its last message: Checking the b98 gate on the box"))
+  expect(doing).not.toHaveTextContent("ran read")
+})
+
+test("Recent shows a message's markdown as plain text: no asterisks, backticks or link brackets", async () => {
+  tail = { events: [{ kind: "assistant", text: "**b167** is landed, see `pulls` and [the PR](https://example.invalid/pr/7)" }] }
+  await openAgents()
+  const line = await screen.findByText(/b167 is landed/)
+  expect(line.textContent).toBe("b167 is landed, see pulls and the PR")
+})
+
+test("one model, one name: the list and the detail name a model the same way, and only the detail gives its gateway route", async () => {
+  feed = { ...withLeadAndCore(), agents: withLeadAndCore().agents.map((a) => (a.name === "widget-lead" ? { ...a, model: "celgw/omp/claude-opus-5-5" } : a.name === "widget-docs" ? { ...a, model: "omp/claude-opus-5-5" } : a)) }
+  const user = userEvent.setup()
+  const list = await openAgents()
+  const lead = within(list).getByRole("option", { name: /^widget-lead/ })
+  const docs = within(list).getByRole("option", { name: /^widget-docs/ })
+  expect(lead).toHaveTextContent("claude-opus-5-5")
+  expect(lead).not.toHaveTextContent("celgw")
+  expect(docs).toHaveTextContent("claude-opus-5-5")
+  expect(docs).not.toHaveTextContent("omp/")
+  await user.click(lead)
+  const detail = screen.getByRole("region", { name: "widget-lead, detail" })
+  expect(within(detail).getByText("Runs on").nextElementSibling).toHaveTextContent("omp · claude-opus-5-5")
+  expect(within(detail).getByText("Runs on").nextElementSibling).not.toHaveTextContent("celgw")
+  expect(within(detail).getByText("Route").nextElementSibling).toHaveTextContent("celgw/omp/claude-opus-5-5")
 })

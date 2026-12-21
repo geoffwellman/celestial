@@ -14,6 +14,7 @@ let shell = shellFeed()
 let news = newsFeed()
 let decisions = decisionsFeed()
 let runs = runsFeed()
+let accounts = accountsFeed()
 const asked: string[] = []
 let newsHeld = false
 
@@ -23,6 +24,7 @@ beforeEach(() => {
   news = newsFeed()
   decisions = decisionsFeed()
   runs = runsFeed()
+  accounts = accountsFeed()
   asked.length = 0
   newsHeld = false
   localStorage.clear()
@@ -31,7 +33,7 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string) => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shell)
-      if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
+      if (String(url).startsWith("/api/v2/accounts")) return Response.json(accounts)
       if (String(url).startsWith("/api/v2/news")) return newsHeld ? new Promise<Response>(() => {}) : Response.json(news)
       if (String(url).startsWith("/api/v2/runs")) return Response.json(runs)
       if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
@@ -100,7 +102,10 @@ test("home shows only the cards that have something in them, each with its rows"
 
   const risk = card("At risk")
   // one line per thing at risk: the account's healthy 5-hour window and its plan renewal stay on Accounts
-  expect(within(risk).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["one@example.invalid Week on pace for 130%", "3 risk calls to check"])
+  expect(within(risk).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    "one@example.invalid · Claude · pool work Week on pace for 130%. Move a workspace to a pool with room on Accounts.",
+    "3 risk calls to check",
+  ])
   expect(risk).toHaveTextContent("3 risk calls to check")
 
   const running = card("Running now")
@@ -200,12 +205,61 @@ test("At risk names each risk in one line: a window on pace or used up with its 
   render(<App />)
   const risk = await screen.findByRole("region", { name: "At risk" }, { timeout: 3000 })
   expect(within(risk).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-    `g@example.invalid Week on pace for 150% - resets ${resetAt(resets)}`,
-    "credits@example.invalid Extra usage used up",
-    "gone@example.invalid needs logging in again",
-    "odd@example.invalid could not be read: the API timed out",
+    `g@example.invalid · Claude Week on pace for 150% - resets ${resetAt(resets)}. Move a workspace to a pool with room on Accounts.`,
+    "credits@example.invalid · Claude Extra usage used up. Move a workspace to a pool with room on Accounts.",
+    "gone@example.invalid · Claude needs logging in again. Log it in again on the box.",
+    "odd@example.invalid · Claude could not be read: the API timed out. Check it on Accounts.",
   ])
   expect(risk).not.toHaveTextContent("plan renewal")
+})
+
+// An account warning is a row of its own second line: its figure, its reset and what to do wrap rather than being cut.
+// The longest real one: a pooled account, a reset time, and the figure it is on pace for.
+test("an account warning reads in full on a second line that wraps: its figure, its reset and what to do", async () => {
+  const resets = "2026-12-19T09:00:00.000Z"
+  feed = home({
+    usage: {
+      ...home().usage!,
+      summary: { ...home().usage!.summary, at_risk: [] },
+      groups: [{ provider: "claude", title: "Claude", accounts: [{ who: "one@example.invalid", state: "", reason: "", at_risk: true, tags: [], windows: [{ label: "Week", name: "7d", scope: null, used_pct: 80, projected_pct: 128, level: "warn", at_risk: true, resets }] }] }],
+    },
+  })
+  shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
+  render(<App />)
+  const risk = await screen.findByRole("region", { name: "At risk" }, { timeout: 3000 })
+  const row = within(risk).getByText(/^one@example.invalid/).closest("li") as HTMLElement
+  expect(row).toHaveClass("two-line")
+  expect(row).toHaveTextContent(`one@example.invalid · Claude · pool work Week on pace for 128% - resets ${resetAt(resets)}. Move a workspace to a pool with room on Accounts.`)
+})
+
+// Two warnings for one address read alike unless each says its provider or pool: here one address is in two Claude pools,
+// and in ChatGPT's pool too, so its two rows name where each one is.
+test("two warnings for one address say their provider and pool, so no two rows read alike", async () => {
+  accounts = accountsFeed({
+    accounts: [
+      ...accountsFeed().accounts,
+      { provider: "claude", id: "zz1", org: "o2", email: "one@example.invalid", plan: null, disabled: false, usable: true, pool: "personal" },
+      { provider: "codex", id: "cx1", org: "o3", email: "one@example.invalid", plan: null, disabled: false, usable: true, pool: "gpt" },
+    ],
+  })
+  feed = home({
+    usage: {
+      ...home().usage!,
+      summary: { ...home().usage!.summary, at_risk: [] },
+      groups: [
+        { provider: "claude", title: "Claude", accounts: [{ who: "one@example.invalid", state: "", reason: "", at_risk: true, tags: [], windows: [{ label: "Week", name: "7d", scope: null, used_pct: 80, projected_pct: 128, level: "warn" as const, at_risk: true, resets: null }] }] },
+        { provider: "codex", title: "ChatGPT (codex)", accounts: [{ who: "one@example.invalid", state: "", reason: "", at_risk: true, tags: [], windows: [{ label: "Week", name: "7d", scope: null, used_pct: 80, projected_pct: 120, level: "warn" as const, at_risk: true, resets: null }] }] },
+      ],
+    },
+  })
+  shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
+  render(<App />)
+  const risk = await screen.findByRole("region", { name: "At risk" }, { timeout: 3000 })
+  const rows = within(risk).getAllByRole("listitem").map((li) => li.textContent)
+  expect(rows).toEqual([
+    "one@example.invalid · Claude · pools work and personal Week on pace for 128%. Move a workspace to a pool with room on Accounts.",
+    "one@example.invalid · ChatGPT (codex) · pool gpt Week on pace for 120%. Move a workspace to a pool with room on Accounts.",
+  ])
 })
 
 test("Stuck leaves out a draft PR, as Ready to land does", async () => {
