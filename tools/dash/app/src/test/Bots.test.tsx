@@ -51,6 +51,27 @@ const feedOf = (): BotsFeed => ({
       reports_count: 0,
       error: null,
     },
+    {
+      id: "weekly",
+      file: "weekly.yaml",
+      valid: true,
+      about: "Weekly security pass",
+      enabled: false,
+      stopped: false,
+      state: "off",
+      scope: { kind: "workspace", workspace: "alpha" },
+      run: { mode: "scheduled", cron: "0 2 * * 0" },
+      next: { at: null, waits_for: null },
+      may: "propose",
+      outside: [],
+      cap: { per_run_usd: 0.1, per_day_usd: 1 },
+      spent_today: 0,
+      day: "2026-12-21",
+      last_run: null,
+      latest_report: null,
+      reports_count: 0,
+      error: null,
+    },
   ],
 })
 
@@ -115,11 +136,32 @@ test("the Bots page lists every bot with its scope, how it runs, what it may do,
 
   const docs = within(row(table, "docs"))
   expect(docs.getByText("product · widget")).toBeInTheDocument()
-  expect(docs.getByText(/triggered on pr_merged/)).toBeInTheDocument()
+  expect(docs.getByText("when a PR merges")).toBeInTheDocument()
   expect(docs.getByText("forge:open-pr")).toBeInTheDocument()
   expect(docs.getByText("Off")).toBeInTheDocument()
   expect(docs.getByText("$0.00 of $1.00 today")).toBeInTheDocument()
   expect(docs.getByText("no report yet")).toBeInTheDocument()
+})
+
+test("the Runs column says how a bot runs in plain words, never the raw cron", async () => {
+  const table = await open()
+  const weekly = row(table, "weekly")
+  expect(within(weekly).getByText("Sunday 02:00")).toBeInTheDocument()
+  expect(weekly.querySelector("td")).not.toHaveTextContent("cron")
+  expect(weekly.querySelector("td")).not.toHaveTextContent("0 2 * * 0")
+  expect(within(row(table, "housekeeper")).getByText("every 60 min")).toBeInTheDocument()
+})
+
+test("a bot's Details show the raw cron, and a triggered bot's raw event names", async () => {
+  const table = await open()
+  await userEvent.click(within(row(table, "weekly")).getByRole("link", { name: "Details for weekly" }))
+  const weekly = await screen.findByRole("region", { name: "weekly: recent runs and reports" })
+  expect(within(weekly).getByText("Schedule (cron)")).toBeInTheDocument()
+  expect(within(weekly).getByText("0 2 * * 0")).toBeInTheDocument()
+  await userEvent.click(within(row(table, "docs")).getByRole("link", { name: "Details for docs" }))
+  const docs = await screen.findByRole("region", { name: "docs: recent runs and reports" })
+  expect(within(docs).getByText("Waits for (events)")).toBeInTheDocument()
+  expect(within(docs).getByText("pr_merged", { selector: "code" })).toBeInTheDocument()
 })
 
 test("a bot's detail shows its recent runs and its reports", async () => {

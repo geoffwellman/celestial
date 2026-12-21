@@ -145,3 +145,85 @@ export async function botAction(verb: "enable" | "disable" | "run", id: string):
     return { ok: false, text: error instanceof Error ? error.message : String(error) }
   }
 }
+
+// How a bot runs, in plain words for the Runs column. A cron reads in the box's local time (the bots runtime runs it on
+// the box's clock), so the times are the box's, not the viewer's. A shape outside the plain ones reads "on a schedule";
+// the raw cron and event names are shown in the bot's Details, never here.
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const SCHEDULE = "on a schedule"
+const EVENT_WORDS: Record<string, [subject: string, verb: string]> = {
+  pr_opened: ["a PR", "opens"],
+  pr_updated: ["a PR", "is updated"],
+  pr_merged: ["a PR", "merges"],
+  main_ci_failed: ["main's CI", "fails"],
+  release: ["a release", "ships"],
+  issue_opened: ["an issue", "opens"],
+  card_answered: ["a card", "is answered"],
+}
+
+// "A", "A and B", "A, B and C" (or "or" as `last`)
+const joinWith = (items: string[], last: string) => (items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} ${last} ${items.at(-1)}`)
+const isNum = (s: string) => /^\d+$/.test(s)
+const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th"}`
+
+// the weekdays a plain list or range names (0 and 7 are Sunday), Monday first; null for anything else
+function weekdaysOf(dow: string): number[] | null {
+  const days = new Set<number>()
+  for (const part of dow.split(",")) {
+    const m = /^(\d)(?:-(\d))?$/.exec(part)
+    if (!m) return null
+    const from = Number(m[1])
+    const to = m[2] === undefined ? from : Number(m[2])
+    if (to < from) return null
+    for (let d = from; d <= to; d++) days.add(d % 7)
+  }
+  return [...days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7))
+}
+
+function cronWords(cron: string): string {
+  const f = cron.trim().split(/\s+/)
+  if (f.length !== 5 || f[3] !== "*") return SCHEDULE
+  const [min, hour, dom, , dow] = f
+  if (hour === "*" && dom === "*" && dow === "*") {
+    if (min === "0") return "hourly"
+    if (isNum(min)) return `hourly at :${min.padStart(2, "0")}`
+    if (min === "*") return "every minute"
+    const step = /^\*\/(\d+)$/.exec(min)
+    if (!step) return SCHEDULE
+    const n = Number(step[1])
+    if (n === 1) return "every minute"
+    // a step that does not divide the hour would not repeat evenly ("every 7 min" is wrong at the hour), so it is not named
+    return 60 % n === 0 ? `every ${n} min` : SCHEDULE
+  }
+  if (!isNum(min) || !isNum(hour)) return SCHEDULE
+  const at = `${hour.padStart(2, "0")}:${min.padStart(2, "0")}`
+  if (dom === "*" && dow === "*") return `daily ${at}`
+  if (dom === "*") {
+    if (isNum(dow)) return `${DAY_NAMES[Number(dow) % 7]} ${at}`
+    const days = weekdaysOf(dow)
+    if (!days) return SCHEDULE
+    if (days.length === 5 && days.every((d) => d >= 1 && d <= 5)) return `weekdays ${at}`
+    return `${joinWith(days.map((d) => DAY_NAMES[d]), "and")} ${at}`
+  }
+  if (dow === "*" && isNum(dom)) return `monthly on the ${ordinal(Number(dom))} ${at}`
+  return SCHEDULE
+}
+
+// "when a PR opens or is updated": events for one subject share it, in the order the bot names them
+function eventWords(on: string[]): string {
+  const groups = new Map<string, Set<string>>()
+  for (const e of on) {
+    const [subject, verb] = Object.hasOwn(EVENT_WORDS, e) ? EVENT_WORDS[e] : [e.replace(/_/g, " "), ""]
+    const verbs = groups.get(subject) ?? new Set<string>()
+    if (verb) verbs.add(verb)
+    groups.set(subject, verbs)
+  }
+  const phrases = [...groups].map(([subject, verbs]) => (verbs.size ? `${subject} ${joinWith([...verbs], "or")}` : subject))
+  return `when ${joinWith(phrases, "or")}`
+}
+
+export function runWords(run: BotRunSpec): string {
+  if (run.mode === "heartbeat") return `every ${run.every_minutes} min`
+  if (run.mode === "scheduled") return cronWords(run.cron ?? "")
+  return eventWords(run.on ?? [])
+}

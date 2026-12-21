@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useState } from "react"
-import { botAction, useBotDetail, useBots, type Bot, type BotDetail, type BotRunSpec, type BotSaid, type BotScope, type BotState } from "../bots"
+import { botAction, runWords, useBotDetail, useBots, type Bot, type BotDetail, type BotRunSpec, type BotSaid, type BotScope, type BotState } from "../bots"
 import { hrefFor, Link, useLocation } from "../router"
 import { BOTS } from "../settings"
 
@@ -23,12 +23,6 @@ const MAY_NOTE = {
 const usd = (n: number) => `$${n.toFixed(2)}`
 
 const timeOf = (iso: string) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
-
-const howWord = (run: BotRunSpec) => {
-  if (run.mode === "heartbeat") return `every ${run.every_minutes} min`
-  if (run.mode === "scheduled") return `cron ${run.cron}`
-  return `triggered on ${(run.on ?? []).join(", ")}`
-}
 
 const scopeWord = (scope: BotScope) => {
   if (scope.kind === "box") return `box · ${scope.workspace}`
@@ -68,7 +62,7 @@ function BotLine({ bot, ws, busy, onAct }: LineProps) {
         <span className="bots-note">{scopeWord(bot.scope)}</span>
       </th>
       <td>
-        <span>{howWord(bot.run)}</span>
+        <span>{runWords(bot.run)}</span>
         {bot.next.at && <span className="bots-note">next {timeOf(bot.next.at)}</span>}
         {bot.next.waits_for && <span className="bots-note">waits for {bot.next.waits_for.join(", ")}</span>}
       </td>
@@ -120,10 +114,38 @@ function BotLine({ bot, ws, busy, onAct }: LineProps) {
   )
 }
 
-function BotDetailView({ id, detail }: { id: string; detail: BotDetail | null }) {
+function BotDetailView({ id, run, detail }: { id: string; run: BotRunSpec | null; detail: BotDetail | null }) {
   return (
     <section aria-label={`${id}: recent runs and reports`} className="bots-detail">
       <h2>Recent runs and reports</h2>
+      {run && (
+        <dl className="bots-config">
+          {run.mode === "scheduled" && (
+            <>
+              <dt>Schedule (cron)</dt>
+              <dd>
+                <code>{run.cron}</code> <span className="bots-note">box time</span>
+              </dd>
+            </>
+          )}
+          {run.mode === "triggered" && (
+            <>
+              <dt>Waits for (events)</dt>
+              <dd>
+                {(run.on ?? []).map((e) => (
+                  <code key={e}>{e}</code>
+                ))}
+              </dd>
+            </>
+          )}
+          {run.mode === "heartbeat" && (
+            <>
+              <dt>Every (minutes)</dt>
+              <dd>{run.every_minutes}</dd>
+            </>
+          )}
+        </dl>
+      )}
       {detail === null ? (
         <p className="meta">Reading the runs and reports of {id}…</p>
       ) : detail.error ? (
@@ -247,7 +269,7 @@ export function Bots({ ws }: { ws: string }) {
           {said.text}
         </p>
       )}
-      {open && <BotDetailView id={open} detail={detail} />}
+      {open && <BotDetailView id={open} run={bots.find((b) => b.id === open)?.run ?? null} detail={detail} />}
     </>
   )
 }
