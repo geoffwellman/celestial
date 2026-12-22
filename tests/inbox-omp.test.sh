@@ -90,7 +90,7 @@ test_omp_inbox_hook_says_a_repeat_as_the_read_does() {
   said="$(CEL_INBOX_DIR="$d.read" CEL_INBOX_ME=widget-orch "$CEL_ROOT/bin/cel" inbox read --workspace demo 2>/dev/null)"
   assert_eq "$said" "↻ steward (1 new, 4 since 15 Nov): again 103" || { rm -rf "$d" "$d.read"; return 1; }
   out="$(_omp_inbox_harness "$d")"
-  assert_contains "$(jq -r '.turn1.message.content' <<<"$out")" "[103] $said" || { rm -rf "$d" "$d.read"; return 1; }
+  assert_contains "$(jq -r '.turn1.message.content' <<<"$out")" "[103] [demo] $said" || { rm -rf "$d" "$d.read"; return 1; }
   rm -rf "$d" "$d.read"
 }
 
