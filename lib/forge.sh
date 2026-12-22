@@ -216,14 +216,20 @@ forge_pr_create() { # <wsdir> <repo> <head> <base> <title> <body-file>
 # forge_pr_reviews always ask the forge, so no file can answer for it in cel pr
 # land. A backend with no such read (Forgejo's list carries no reviews; its
 # pr_facts exits 2) writes no file, and every PR is read one by one. A read
-# that fails says so once, and writes nothing.
-forge_prefetch_open() { # <wsdir> <repo> <dir>: 0 when the open PRs were read and held
-  local out rc=0
-  out="$(_forge_call pr_facts "$1" "$2" 2>/dev/null)" || rc=$?
-  [ "$rc" != 2 ] || return 1
+# that fails says so once, writes nothing and exits 3: its PRs are then not
+# read one by one either (b236: 122 of them cost 850 processes, at the moment
+# the forge was least able to answer), and <dir>.why holds the forge's own last
+# line and how long the read took.
+forge_prefetch_open() { # <wsdir> <repo> <dir>: 0 read and held, 1 no such read, 3 the read failed
+  local out rc=0 why s=$SECONDS
+  out="$(_forge_call pr_facts "$1" "$2" 2>"$3.err")" || rc=$?
+  if [ "$rc" = 2 ]; then rm -f -- "$3.err"; return 1; fi
   if [ "$rc" != 0 ] || [ -z "$out" ]; then
-    printf 'forge: the one read of %s open pull requests failed - each is read on its own\n' "$2" >&2
-    return 1
+    why="$(awk 'NF { l = $0 } END { print substr(l, 1, 200) }' "$3.err" 2>/dev/null)"
+    why="${why:-it said nothing, exit $rc}, after $((SECONDS - s)) s"
+    printf '%s' "$why" > "$3.why"
+    printf 'forge: the one read of %s open pull requests failed - none of them is answered: %s\n' "$2" "$why" >&2
+    return 3
   fi
   mkdir -p -- "$3" || return 1
   printf '%s' "$out" > "$3/${2//\//_}.json"

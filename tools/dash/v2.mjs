@@ -13,7 +13,7 @@ import { join, dirname, resolve, basename } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { crashed, errorLine, execFile } from './childerr.mjs';
+import { crashed, errorLine, execFile, logSaid } from './childerr.mjs';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs';
@@ -949,8 +949,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           let rows;
           try { rows = JSON.parse(raw || ''); } catch { return null; }
           if (!Array.isArray(rows)) return null;
+          // cel exits 0 with a repo it could not read: why goes to the log, once for the repo
+          const unread = rows.filter((a) => isObj(a) && a.unread === true && isStr(a.ref));
+          for (const repo of new Set(unread.map((a) => a.ref.split('#')[0]))) {
+            const its = unread.filter((a) => a.ref.startsWith(`${repo}#`));
+            logSaid('cel pr approvals', `${ws.name}/${repo} unread, ${its.length} asked`, isStr(its[0].reason) ? its[0].reason : '');
+          }
           await within(listAgain(ws, rows), FAST_WAIT()); // a slower one ends behind the answer, and says so itself
-          return { rows };
+          return heldRows(keptOf[`approvals:${ws.name}`], rows);
         },
       });
       const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
@@ -960,11 +966,31 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       note(`approvals:${ws.name}`, young && !k.failing ? got : null);
       if (!young || k.failing) out.unavailable = true;
       if (!young) return;
-      ats.push(k.at);
-      for (const a of got.rows || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
+      const rows = (got.rows || []).filter((a) => a && a.ref);
+      if (!rows.length || rows.some((a) => a.unread !== true)) ats.push(k.at); // a run that read nothing has no time to give
+      for (const a of rows) {
+        if (a.unread !== true) { out.set(`${ws.name}:${a.ref}`, a); continue; }
+        // a repo cel could not read this time: its last good row, for as long as any kept answer is one; else its own
+        // `unknown`, never no row, which would let the forge's review decision stand for a solo PR (fleetOf)
+        out.unavailable = true;
+        const held = isObj(a.last) && Date.now() - a.at <= APPROVALS_MAX_MS();
+        if (held) ats.push(a.at);
+        out.set(`${ws.name}:${a.ref}`, held ? a.last : a);
+      }
     }));
     out.asOf = ats.length ? Math.min(...ats) : null;
     return out;
+  };
+  // A repo whose one read failed has its PRs answered `unread` (lib/solo.sh, b236). Each keeps the last good row, with the
+  // time it was read, also when no repo could be read. The next run is on the usual timer.
+  const heldRows = (e, rows) => {
+    const had = new Map((e?.v?.rows || []).filter((a) => isObj(a) && isStr(a.ref)).map((a) => [a.ref, a]));
+    return { rows: rows.map((a) => {
+      if (!isObj(a) || a.unread !== true) return a;
+      const b = had.get(a.ref);
+      if (!b) return a;
+      return b.unread === true ? { ...a, last: b.last, at: b.at } : { ...a, last: b, at: e.at };
+    }) };
   };
   // cel asks the forge for each PR's head; the list here is kept for minutes. After a push the two differ, and an approval
   // of the new head is not shown on the old one (fleetOf). So the list of that repo is read again, once for each approvals
