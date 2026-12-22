@@ -153,11 +153,20 @@ const agentRow = (a) => {
     // the memory, start and gateway pool are not on the plain roster (--resources reads them): the dashboard reads them there
   };
 };
+// One read serves every feed of a page, and an ask made while it runs is answered with the roster from before. So a read
+// that brings another roster than the last is said to the open pages here, whichever feed started it (b131); the same
+// roster again says nothing.
+let rosterSaid;
 const agents = () => cached('agents', Number(process.env.CEL_DASH_AGENTS_TTL_MS) || KEYED_TTL(), async () => {
   const out = await run(join(CEL_ROOT, 'bin/cel'), ['agent', 'list', '--json']);
   try {
     const list = JSON.parse(out).result.agents;
-    return Array.isArray(list) ? list.filter((a) => a && typeof a === 'object').map(agentRow) : undefined;
+    if (!Array.isArray(list)) return undefined;
+    const rows = list.filter((a) => a && typeof a === 'object').map(agentRow);
+    const now = JSON.stringify(rows);
+    if (rosterSaid !== undefined && now !== rosterSaid) v2.arrived();
+    rosterSaid = now;
+    return rows;
   } catch { return undefined; }
 }, [], () => v2.rosterStamp());
 
