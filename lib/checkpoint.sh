@@ -240,6 +240,72 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
     + .' <<<"$out"
 }
 
+# THE PREVIEW OF THE OPEN PRS OF ONE REPO (cel checkpoint preview; the dashboard's Pull requests cards). Items are
+# [{number, head, base}]; the answer is {prs: {<number>: the preview | {error}}}, one entry per item. It records nothing and
+# moves no branch: the forge's pull heads are listed once (ls-remote), the heads the checkout lacks and the bases are fetched
+# in ONE fetch into refs/cel/checkpoint/preview/* (each ref alone only when that fetch fails), and the judging is one Python
+# process over the local objects. Those refs are the preview's own: checkpoint_evaluate, which a landing runs, holds pull-<n>
+# and base-<n> beside them, and must never lose one to a preview that ends meanwhile. A head the forge does not list, or
+# cannot give, is an error for its PR alone. The status is 1 only when the batch itself cannot be read.
+checkpoint_preview_repo() { # <wsdir> <repo> <items JSON> -> the batch's answer JSON
+  local wsdir="$1" repo="$2" items="$3" repodir product overlay remote sha ref num head base b bsha bmap input out
+  local -a refs=() bases=()
+  local -A remote_head=() base_sha=()
+  local status=0
+  repodir="$wsdir/repos/$repo"
+  git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  jq -e 'type == "array"' <<<"$items" >/dev/null || return 1
+  remote="$(_ck_git "$repodir" ls-remote --refs origin 'refs/pull/*/head' 2>/dev/null)" || return 1
+  while IFS=$'\t' read -r sha ref; do
+    if [[ "$ref" =~ ^refs/pull/([0-9]+)/head$ ]]; then remote_head["${BASH_REMATCH[1]}"]="$sha"; fi
+  done <<<"$remote"
+  while IFS=$'\t' read -r num head base; do
+    [[ "$num" =~ ^[0-9]+$ ]] || continue
+    if [[ "$head" =~ ^[0-9a-f]{40}$ ]] && [ -n "${remote_head[$num]:-}" ] && ! _ck_git "$repodir" cat-file -e "$head^{commit}" 2>/dev/null; then
+      refs+=("+refs/pull/$num/head:refs/cel/checkpoint/preview/pull-$num")
+    fi
+    if [[ "$base" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ " ${bases[*]} " != *" $base "* ]]; then
+      bases+=("$base")
+      refs+=("+refs/heads/$base:refs/cel/checkpoint/preview/base-$base")
+    fi
+  done < <(jq -r '.[] | [(.number | tostring), (.head // ""), (.base // "")] | @tsv' <<<"$items")
+  if [ "${#refs[@]}" -gt 0 ] && ! _ck_git "$repodir" fetch -q --no-tags origin "${refs[@]}" 2>/dev/null; then
+    # one head the forge cannot give must not fail the others: each ref is fetched alone, and one that still fails is left out
+    for ref in "${refs[@]}"; do _ck_git "$repodir" fetch -q --no-tags origin "$ref" 2>/dev/null || true; done
+  fi
+  for b in "${bases[@]}"; do
+    bsha="$(_ck_git "$repodir" rev-parse -q --verify "refs/cel/checkpoint/preview/base-$b^{commit}" 2>/dev/null)" && base_sha["$b"]="$bsha"
+  done
+  bmap="$(for b in "${!base_sha[@]}"; do printf '%s\t%s\n' "$b" "${base_sha[$b]}"; done | jq -Rn '[inputs | split("\t")] | map({(.[0]): .[1]}) | add // {}')"
+  input="$(jq -c --argjson bs "$bmap" '[.[] | {number: .number, head: (.head // ""), base_sha: ($bs[(.base // "")] // null)}]' <<<"$items")"
+  product="$(ws_product_of_repo "$wsdir" "$repo")"
+  overlay=null
+  [ -z "$product" ] || overlay="$(checkpoint_overlay "$wsdir" "$product")"; [ -n "$overlay" ] || overlay=null
+  out="$(jq -n --arg d "$repodir" --arg r "$repo" --argjson o "$overlay" --argjson items "$input" \
+      '{repo_dir: $d, repo: $r, overlay: $o, items: $items}' \
+    | python3 "$CEL_ROOT/tools/checkpoint/checkpoint.py" preview)" || status=1
+  for ref in "${refs[@]}"; do _ck_git "$repodir" update-ref -d "${ref#*:}" 2>/dev/null || true; done
+  [ "$status" -eq 0 ] || return 1
+  printf '%s\n' "$out"
+}
+
+# cel checkpoint preview <repo> [--workspace NAME]: the items [{number, head, base}] on stdin; the batch's answer on stdout.
+cmd_checkpoint_preview() {
+  local repo="" workspace="" wsdir items
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --workspace) [ -n "${2:-}" ] || die "cel checkpoint preview: --workspace needs a name"; workspace="$2"; shift 2 ;;
+      --json) shift ;;
+      -*) die "cel checkpoint preview: unknown option $1" ;;
+      *) repo="$1"; shift ;;
+    esac
+  done
+  [ -n "$repo" ] || die "usage: cel checkpoint preview <repo> [--workspace NAME] [--json] < items"
+  wsdir="$(_checkpoint_ws "$workspace")" || exit 1
+  items="$(cat)"
+  checkpoint_preview_repo "$wsdir" "$repo" "$items" || die "cel checkpoint preview: the batch for $repo could not be read"
+}
+
 # THE BASE BRANCH'S FILES AND REPO RULES AT <base_sha>: the rules come from the base
 # only, never from the head being judged (checkpoint_evaluate and the locations read
 # for an old call both read them here).
@@ -1992,6 +2058,7 @@ cmd_checkpoint_replay() { # [--product P] [--workspace W] [--dry-run] [--json]
 cmd_checkpoint() {
   case "${1:-}" in
     record) shift; cmd_checkpoint_record "$@" ;;
+    preview) shift; cmd_checkpoint_preview "$@" ;;
     show)   shift; cmd_checkpoint_show "$@" ;;
     list)   shift; cmd_checkpoint_list "$@" ;;
     labels) shift; cmd_checkpoint_labels "$@" ;;

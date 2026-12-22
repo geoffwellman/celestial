@@ -111,7 +111,7 @@ export const createForge = ({ CEL_ROOT, cel }) => {
 
   // Forgejo's normalised record (lib/forge.sh fj_pr) in the shape gh gives
   const MERGEABLE = { conflicting: 'CONFLICTING', clean: 'MERGEABLE', behind: 'MERGEABLE' };
-  const fromForge = (p) => ({ number: p.number, title: p.title || '', url: p.url || '', headRefName: p.head_ref || '', headRefOid: p.head_sha || null, body: typeof p.body === 'string' ? p.body : '',
+  const fromForge = (p) => ({ number: p.number, title: p.title || '', url: p.url || '', headRefName: p.head_ref || '', headRefOid: p.head_sha || null, baseRefName: p.base_ref || '', body: typeof p.body === 'string' ? p.body : '',
     mergeable: MERGEABLE[p.mergeable] || 'UNKNOWN', reviewDecision: '', updatedAt: p.updated_at || null,
     createdAt: p.created_at || null, mergedAt: p.merged_at || null, closedAt: p.closed_at || null, isDraft: !!p.draft, author: { login: p.author || '' } });
   const celList = async (ws, repo, state, limit, since) => {

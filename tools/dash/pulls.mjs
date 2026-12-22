@@ -133,7 +133,7 @@ export const sendMedia = (req, res, got) => {
 // Forgejo can replace a merged PR's branch with refs/pull/N/head. The label retains its name.
 export const realBranch = (...names) => names.find((s) => typeof s === 'string' && s && !s.startsWith('refs/')) || '';
 
-export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withheldPr, listedOf = null, branchOf = null, stateFile = null }) => {
+export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withheldPr, listedOf = null, branchOf = null, stateFile = null, batchOf = null, previewFile = null }) => {
   // THE BRANCH OF A PR whose call predates the branch field: looked up once through branchOf (`cel pr view`'s head ref),
   // kept in stateFile (the dashboard's state, never the checkpoint record). A failed lookup is kept too, and asked again
   // only after BRANCH_RETRY_MS; at most LOOKUPS_PER_REFRESH start per visuals read, in the background, so a poll never waits.
@@ -178,8 +178,77 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
     pending.set(k, p);
     return '';
   };
-  // the lookups started and not yet kept: a test waits on them, the dashboard never does
-  const settle = () => Promise.allSettled([...pending.values()]);
+  // THE PREVIEW OF THE OPEN PRS (cel checkpoint preview): the call and the UI files each open PR's head shows from its changed
+  // files, with no record and no model. One batch per repo, one batch at a time, asked only for a head with no answer, and an
+  // answer is held by PR and head (in previewFile when given, else in memory). A failed batch, or a PR the forge cannot give,
+  // keeps the last answer and waits PREVIEW_RETRY_MS before it is asked again. A feed never waits for a batch.
+  const PREVIEW_RETRY_MS = 600e3;
+  const PREVIEW_KEEP = 2000;
+  // one batch's size: a repo with hundreds of open PRs is answered in parts, so each part ends inside the command's time limit
+  // and its answers are kept even when a later part fails
+  const PREVIEW_BATCH = 40;
+  const previews = new Map();
+  let previewsLoaded = false;
+  let batchRunning = false;
+  let openWanted = [];
+  const loadPreviews = () => {
+    if (previewsLoaded) return;
+    previewsLoaded = true;
+    if (!previewFile) return;
+    try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(previewFile, 'utf8')))) previews.set(k, v); } catch { /* none kept yet */ }
+  };
+  const savePreviews = () => {
+    if (!previewFile) return;
+    const newest = [...previews].sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, PREVIEW_KEEP);
+    try {
+      mkdirSync(dirname(previewFile), { recursive: true, mode: 0o700 });
+      const tmp = `${previewFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(Object.fromEntries(newest)), { mode: 0o600 });
+      renameSync(tmp, previewFile);
+    } catch { /* the answers are kept in memory for this run */ }
+  };
+  // the open PRs whose head has no answer (or a failed one past its wait), one batch per repo, PREVIEW_BATCH of them at most
+  const previewBatches = () => {
+    const now = Date.now();
+    const groups = new Map();
+    for (const p of openWanted) {
+      if (!p.head || !p.base) continue;
+      const e = previews.get(keyOf(p.ws, p.repo, p.number));
+      if (e && e.head === p.head && (!e.error || now - e.failedAt < PREVIEW_RETRY_MS)) continue;
+      const g = `${p.ws}\u0000${p.repo}`;
+      if (!groups.has(g)) groups.set(g, { ws: p.ws, repo: p.repo, items: [] });
+      if (groups.get(g).items.length < PREVIEW_BATCH) groups.get(g).items.push({ number: p.number, head: p.head, base: p.base });
+    }
+    return [...groups.values()];
+  };
+  const pumpPreviews = () => {
+    if (batchRunning || !batchOf) return;
+    loadPreviews();
+    const [batch] = previewBatches();
+    if (!batch) return;
+    batchRunning = true;
+    // a PR's answer is kept with its head; a failure keeps the last answer and says why for the head asked
+    const keep = (it, answer, error) => {
+      const k = keyOf(batch.ws, batch.repo, it.number);
+      const prev = previews.get(k) ?? {};
+      previews.set(k, { head: it.head, base: it.base, answer: answer ?? prev.answer ?? null, error: error ?? null, failedAt: error ? Date.now() : null, at: Date.now() });
+    };
+    Promise.resolve()
+      .then(() => batchOf(batch.ws, batch.repo, batch.items))
+      .then((got) => {
+        for (const it of batch.items) {
+          const r = got?.prs?.[String(it.number)];
+          if (r && !r.error && r.head === it.head) keep(it, r, null);
+          else keep(it, null, r?.error || 'no answer for this head');
+        }
+      }, () => { for (const it of batch.items) keep(it, null, 'the batch could not be read'); })
+      .finally(() => { batchRunning = false; savePreviews(); pumpPreviews(); });
+  };
+  // the lookups started and not yet kept, and any preview batch under way: a test waits on them, the dashboard never does
+  const settle = async () => {
+    await Promise.allSettled([...pending.values()]);
+    for (let i = 0; batchRunning && i < 20000; i++) await new Promise((r) => setTimeout(r, 1));
+  };
   // THE CHECKPOINT RECORDS of one workspace, read once per RECORDS_TTL and shared by the feed and the visuals: the
   // explanation and diffmedia lines (the latest line per id winning), and the diffmedia named set a git picture must be
   // in. A file that cannot be read makes the workspace's records unknown (`failed`), and the rest still answer.
@@ -267,15 +336,19 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
             }
           }
           if (!SHA.test(head)) continue;
+          // A recording names the head it was taken at (-<head12>.<ext>). This head's are current; any other head's are
+          // pictures of an older version, listed after the current ones and marked as such (b159).
           if (d.name === `qa-auto-${repo}.shots`) {
-            const suffix = `-${head.slice(0, 12)}`;
-            for (const shot of files()) if (shot.name.endsWith(`${suffix}.${extOf(shot.name)}`)) out.push({ ...shot, source: 'recording' });
+            for (const shot of files()) {
+              const m = /-([0-9a-f]{12})\.[A-Za-z0-9]+$/.exec(shot.name);
+              if (m) out.push({ ...shot, source: 'recording', head: m[1], headStatus: head.startsWith(m[1]) ? 'current' : 'older' });
+            }
           }
           if (d.name === `qa-builder-${repo}.shots`) {
             for (const shot of files()) {
-              if (/^\d{2}-[0-9a-f]{40}\.(png|jpg|webp)$/.test(shot.name) && shot.name.slice(3, 43) === head) {
-                out.push({ ...shot, source: 'builder', name: shot.name.replace(`-${head}`, '') });
-              }
+              if (!/^\d{2}-[0-9a-f]{40}\.(png|jpg|webp)$/.test(shot.name)) continue;
+              const at = shot.name.slice(3, 43);
+              out.push({ ...shot, source: 'builder', name: shot.name.replace(`-${at}`, ''), head: at, headStatus: at === head ? 'current' : 'older' });
             }
           }
         }
@@ -323,13 +396,12 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         src: srcOf(enc({ ws: ws.name, k: 'git', repo: pr.repo, head: dm.head, path: at.path })) });
     }
     const cut = Number.isFinite(endedAt) ? endedAt + ENDED_SLACK_MS : null;
-    const shotHead = pr.head === current ? current : null;
-    for (const s of shotsOf(ws, pr.product, pr.branch, pr.number, pr.repo, shotHead)) {
+    for (const s of shotsOf(ws, pr.product, pr.branch, pr.number, pr.repo, current)) {
       if (cut !== null && s.mtimeMs > cut) continue;
-      // A superseded risk call can show its own (marked older) round, not
-      // a different round from a later push.
-      if (s.head && pr.head !== current && s.head !== pr.head) continue;
-      const review = s.source === 'reviewer' ? { head: s.head, headStatus: s.headStatus } : {};
+      // A superseded risk call can show its own (marked older) pictures, not
+      // a different head's from a later push. A recording's head is its first 12 characters.
+      if (s.head && pr.head !== current && (s.headStatus === 'current' || !pr.head.startsWith(s.head))) continue;
+      const review = s.head !== undefined ? { head: s.head, headStatus: s.headStatus } : {};
       out.push({ name: s.name, source: s.source, ...review, kind: kindOf(s.name), role: roleOf(s.name), size: s.size, too_large: s.size > MAX_BYTES,
         src: srcOf(enc({ ws: ws.name, k: 'file', rel: s.rel, repo: pr.repo, product: pr.product, branch: pr.branch, number: pr.number, headStatus: s.headStatus })) });
     }
@@ -342,7 +414,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
   };
   const visualsKind = (all) => {
     // An old after-image must not complete a current before/after pair.
-    const visuals = all.filter((v) => v.source !== 'reviewer' || v.headStatus === 'current');
+    const visuals = all.filter((v) => v.headStatus !== 'older' && (v.source !== 'reviewer' || v.headStatus === 'current'));
     if (!visuals.length) return null;
     if (visuals.some((v) => v.role === 'before') && visuals.some((v) => v.role === 'after')) return 'before/after';
     if (visuals.some((v) => v.kind === 'image')) return 'screenshot';
@@ -389,6 +461,8 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       access = got.access; unavailable = got.unavailable; reading = got.reading;
     } else {
       rows = ckArr(home?.prs).map((p) => ({ ...p, state: 'open', merged_at: null, closed_at: null }));
+      openWanted = rows;
+      pumpPreviews();
     }
     const cards = await Promise.all(rows.map(async (p) => {
       const k = keyOf(p.ws, p.repo, p.number);
@@ -413,7 +487,16 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         reasons: ckArr(ev.reasons).filter((r) => typeof r === 'string'),
         file: file ? { file: file.file, what: typeof file.what === 'string' ? file.what : '' } : null,
       } : null;
-      const ui = call0 ? uiOf(ev) : null;
+      // the preview of this PR's head, held by PR and head: the last answer stands while a newer head's is asked for or failed
+      const pv = listed ? null : previews.get(keyOf(p.ws, p.repo, p.number)) ?? null;
+      const answer = pv?.answer ?? null;
+      const preview = answer ? {
+        call: answer.call ?? null, score: Number.isFinite(answer.score) ? answer.score : null, floors: ckArr(answer.floors),
+        ui_paths: ckArr(answer.ui_paths), ui_files: Number(answer.ui_files) || 0, head: answer.head ?? null,
+        current: !!head && answer.head === head, failed: !!pv?.error, unread: ckArr(answer.unread), note: typeof answer.note === 'string' ? answer.note : null,
+      } : null;
+      // the record's call decides it when it is for this head; otherwise the preview does, then the last record call
+      const ui = call0 && current ? uiOf(ev) : preview ? preview.ui_files > 0 : call0 ? uiOf(ev) : null;
       const pr = { ...p, head, product: p.product ?? null, branch: p.branch ?? '' };
       const dm = head && rec ? rec.media.get(`${p.repo}#${p.number}@${head}`) || null : null;
       const endedAt = listed ? Date.parse(state === 'merged' ? p.merged_at : p.closed_at) : null;
@@ -426,6 +509,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         ui,
         summary: current && explanation && typeof explanation.explanation === 'string' ? explanation.explanation : (p.summary ?? null),
         risk,
+        preview,
         visuals,
         visualsKind: visualsKind(visuals),
         item: it ? { id: it.id, title: it.title, status: it.status, verdict: it.verdict?.result ?? null, verdict_heads: it.verdict && it.verdict.heads && typeof it.verdict.heads === 'object' ? it.verdict.heads : {}, product: it.product, ws: it.ws } : null,

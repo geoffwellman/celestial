@@ -251,17 +251,21 @@ test('builder shots belong to one repo, PR and full head on both cards; a curren
   const other = `${f.head.slice(0, 12)}${'0'.repeat(28)}`;
   const [risk, moved, repo, num] = await m.visualsAt([pr, { ...pr, head: other }, { ...pr, repo: 'widget-ui' }, { ...pr, number: 8 }]);
   assert.deepEqual(risk[0], v);
-  for (const list of [moved, repo, num]) assert.ok(!list.some((x) => x.source === 'builder'));
+  // a moved head's builder shot is a picture of another head: older, never current; another repo or PR never shows it (b159)
+  assert.deepEqual(moved.filter((x) => x.source === 'builder').map((x) => [x.head, x.headStatus]), [[f.head, 'older']]);
+  for (const list of [repo, num]) assert.ok(!list.some((x) => x.source === 'builder'));
   const qa = join(dir, 'qa-auto-widget.shots');
   await mkdir(qa);
   const after = `home-after-${f.head.slice(0, 12)}.png`;
   await writeFile(join(qa, after), 'recorded');
   assert.equal((await cards())[0].name, after);
   const [oldCall] = await m.visualsAt([{ ...pr, currentHead: 'f'.repeat(40) }]);
-  assert.ok(!oldCall.some((x) => x.source === 'builder' || x.source === 'recording'));
+  assert.ok(!oldCall.some((x) => x.headStatus === 'current'), 'a superseded call never shows the current head as current');
+  assert.ok(oldCall.some((x) => x.source === 'builder' && x.headStatus === 'older'), 'its own head\'s builder shot is shown as older');
   assert.equal((await get(s.base, token)).status, 404);
   pr.head = 'f'.repeat(40);
-  assert.ok(!(await cards()).some((x) => x.source === 'builder' || x.name === after));
+  assert.ok(!(await cards()).some((x) => x.source === 'builder' && x.headStatus === 'current'));
+  assert.equal((await cards()).find((x) => x.name === after)?.headStatus, 'older', 'the old head\'s recording is kept, marked older');
   assert.equal((await get(s.base, token)).status, 404);
 });
 

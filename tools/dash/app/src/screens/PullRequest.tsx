@@ -3,7 +3,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { CI, REVIEW, endedLabel, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Visual, type PullCard, type Risk } from "../prs"
+import { CI, REVIEW, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
 
 // THE PR PAGE: one PR as the Pull requests screen opened it, open or merged or closed (the list's state and period are in
@@ -140,7 +140,7 @@ export function PullRequest({ ws }: { ws: string }) {
                 </span>
               )}
             </h2>
-            {card.risk ? <RiskCall risk={card.risk} /> : <p className="meta">No risk call has been made on this PR yet.</p>}
+            {card.risk ? <RiskCall risk={card.risk} /> : card.preview ? <PreviewCall preview={card.preview} /> : <p className="meta">No risk call has been made on this PR yet.</p>}
           </section>
         </div>
       </div>
@@ -178,9 +178,11 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
   // Pair and promote videos only within one evidence tier. A past
   // reviewer's after.png must never become “After (this PR)”.
   const tiers = [...new Set(card.visuals.map(visualRank))].sort((a, b) => a - b)
+  const olderOnly = card.ui === true && card.state === "open" && !card.visuals.some(isCurrentVisual)
   return (
     <section className="card" aria-labelledby="pr-visuals-h">
       <h2 id="pr-visuals-h">What it looks like</h2>
+      {olderOnly && <p className="meta pr-reason">The pictures are from an older version. This PR changes what users see, so it needs pictures of this head.</p>}
       {tiers.map((rank) => <VisualTier key={rank} visuals={card.visuals.filter((v) => visualRank(v) === rank)} />)}
     </section>
   )
@@ -190,8 +192,8 @@ function VisualTier({ visuals }: { visuals: Visual[] }) {
   const fits = visuals.filter((v) => !v.too_large)
   const large = visuals.filter((v) => v.too_large)
   const videos = fits.filter((v) => v.kind === "video")
-  const before = fits.find((v) => v.source !== "reviewer" && v.role === "before" && v.kind === "image")
-  const after = fits.find((v) => v.source !== "reviewer" && v.role === "after" && v.kind === "image")
+  const before = fits.find((v) => v.source !== "reviewer" && isCurrentVisual(v) && v.role === "before" && v.kind === "image")
+  const after = fits.find((v) => v.source !== "reviewer" && isCurrentVisual(v) && v.role === "after" && v.kind === "image")
   const others = fits.filter((v) => v.kind === "image" && (!(before && after) || (v !== before && v !== after)))
   const caption = (v: Visual) => [visualLabel(v), v.name].filter(Boolean).join(" · ")
   return (
@@ -288,6 +290,35 @@ function Criteria({ card, ws }: { card: PullCard; ws: string }) {
         <p className="meta">Not linked to a backlog item.</p>
       )}
     </section>
+  )
+}
+
+// THE PREVIEW OF A CALL: the rules' call from the changed files at this head, labelled as a preview and never recorded; it names
+// what it did not read, in plain words, and the floors and UI files it went on
+function PreviewCall({ preview }: { preview: Preview }) {
+  return (
+    <>
+      <p>
+        <b>Preview, not recorded:</b> {preview.call ?? "no call"}.
+      </p>
+      {!preview.current && <p className="meta">This preview is for an older head, so the PR has moved on since it was made.</p>}
+      {preview.failed && <p className="meta">The last read of this PR failed, so this is the last one that worked.</p>}
+      {preview.note && <p className="meta">{preview.note}</p>}
+      {preview.floors.length > 0 && (
+        <ul className="meta">
+          {preview.floors.map((f) => (
+            <li key={f.case}>{f.title}</li>
+          ))}
+        </ul>
+      )}
+      {preview.ui_paths.length > 0 && (
+        <p className="ck-evidence">
+          {preview.ui_paths.slice(0, 3).map((p) => (
+            <code key={p}>{p}</code>
+          ))}
+        </p>
+      )}
+    </>
   )
 }
 

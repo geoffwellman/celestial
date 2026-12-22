@@ -69,8 +69,10 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release"))
 import hygiene  # noqa: E402  the secret rules, one definition for both scanners
@@ -1114,7 +1116,8 @@ def _scan(inp, files, paths, extra):
     return {"hits": hits, "suppressions": suppressions, "skipped": skipped, "written": written, "declaring": declaring}
 
 
-def evaluate(inp):
+def _judge(inp):
+    """The call and what it was made from: (call, seen). evaluate records the call; the preview (preview_batch) shows it."""
     facts = inp.get("facts") or {}
     overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
     extra = _extra(overlay, inp.get("repo_rules"))
@@ -1192,7 +1195,78 @@ def evaluate(inp):
         "tested": {"files": sorted(cleared, key=lambda c: (len(c["by"]), c["file"]))[:EVIDENCE_CAP],
                    "more": max(0, len(cleared) - EVIDENCE_CAP), "tests": counted[:EVIDENCE_CAP]},
     })
-    return out
+    return out, seen
+
+
+def evaluate(inp):
+    """The call on one head, as the record keeps it (_judge)."""
+    return _judge(inp)[0]
+
+
+# THE PREVIEW (cel checkpoint preview): the same call, judged from a PR's changed files at its head and the base branch, for the
+# dashboard's open PR cards. It reads only what the local checkout holds (the shell fetched the heads and bases first), and it
+# records nothing. The forge's checks, reviews and QA are not read, so the answer says so.
+PREVIEW_UNREAD = ["checks", "reviews and approvals", "QA results"]
+PREVIEW_NOTE = "Preview from the changed files only. Checks, reviews and QA are not included, and nothing is recorded."
+PREVIEW_MAX = 2097152
+
+
+def _git(repo_dir, *args):
+    """git's standard output for one read of the checkout; a failure raises."""
+    done = subprocess.run(["git", "-C", repo_dir, "-c", "core.quotePath=false", *args], capture_output=True, timeout=120)
+    if done.returncode != 0:
+        raise RuntimeError(done.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} failed")
+    return done.stdout
+
+
+def _has_commit(repo_dir, sha):
+    return subprocess.run(["git", "-C", repo_dir, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
+
+
+def _preview_one(repo_dir, overlay, item):
+    head, base_sha = item["head"], item["base_sha"]
+    mb = _git(repo_dir, "merge-base", base_sha, head).decode("utf-8", "replace").strip()
+    tmp = tempfile.mkdtemp(prefix="ck-preview-")
+    try:
+        diff_file, names_file = os.path.join(tmp, "diff"), os.path.join(tmp, "names")
+        with open(diff_file, "wb") as fh:
+            fh.write(_git(repo_dir, "diff", "--no-color", "--no-ext-diff", "-M", mb, head))
+        with open(names_file, "wb") as fh:
+            fh.write(_git(repo_dir, "diff", "--raw", "--numstat", "-z", "-M", mb, head))
+        base_files = _git(repo_dir, "ls-tree", "-r", "--name-only", base_sha).decode("utf-8", "replace").splitlines()
+        try:
+            rules = json.loads(_git(repo_dir, "show", f"{base_sha}:.cel/checkpoint/rules.json").decode("utf-8", "replace"))
+        except (RuntimeError, ValueError):
+            rules = None
+        reverted = sorted({p for p in _git(repo_dir, "log", base_sha, "--since=30 days ago", "-E", "--grep=^Revert ",
+                                           "--format=", "--name-only").decode("utf-8", "replace").splitlines() if p})
+        out, seen = _judge({"diff_file": diff_file, "names_file": names_file, "max": PREVIEW_MAX, "base_files": base_files,
+                            "repo_rules": rules if isinstance(rules, dict) else None, "overlay": overlay,
+                            "facts": {"reverted_files": reverted}, "repo_dir": repo_dir, "base_sha": base_sha})
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {"head": head, "call": out.get("call"), "score": out.get("score"),
+            "floors": [{"case": f.get("case"), "title": f.get("title"), "floor": f.get("floor")} for f in out.get("floors") or []],
+            "ui_paths": seen["ui_paths"], "ui_files": seen["ui_files"], "truncated": seen["truncated"],
+            "unread": PREVIEW_UNREAD, "note": PREVIEW_NOTE}
+
+
+def preview_batch(inp):
+    """One repo's batch: {repo_dir, overlay, items: [{number, head, base_sha}]} -> {prs: {number: the preview | {error}}}. A PR
+    whose head is not in the checkout, or whose diff cannot be read, is an error for that PR alone."""
+    repo_dir = inp["repo_dir"]
+    overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
+    prs = {}
+    for item in inp.get("items") or []:
+        key = str(item["number"])
+        if not item.get("base_sha") or not _has_commit(repo_dir, item["head"]):
+            prs[key] = {"error": "its head could not be fetched from the forge"}
+            continue
+        try:
+            prs[key] = _preview_one(repo_dir, overlay, item)
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as err:
+            prs[key] = {"error": f"its changed files could not be read: {str(err)[:200]}"}
+    return {"prs": prs}
 
 
 def locate(inp):
@@ -1580,9 +1654,9 @@ def _tests_of(code, files, base_files, paths, declaring):
 
 
 def main(argv):
-    ops = {"evaluate": evaluate, "locate": locate, "cut": cut_op}
+    ops = {"evaluate": evaluate, "locate": locate, "cut": cut_op, "preview": preview_batch}
     if len(argv) != 2 or argv[1] not in ops:
-        sys.stderr.write("usage: checkpoint.py evaluate|locate|cut < input.json\n")
+        sys.stderr.write("usage: checkpoint.py evaluate|locate|cut|preview < input.json\n")
         return 2
     inp = json.load(sys.stdin)
     json.dump(ops[argv[1]](inp), sys.stdout, separators=(",", ":"))

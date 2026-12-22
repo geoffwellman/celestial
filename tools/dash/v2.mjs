@@ -12,7 +12,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendF
 import { join, dirname, resolve, basename } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execFile as execFileCb } from 'node:child_process';
 import { crashed, errorLine, execFile, logSaid } from './childerr.mjs';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
@@ -516,7 +516,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
   };
   // the fields the fleet, the home and the classic page's list all read
-  const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author,body';
+  const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,baseRefName,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author,body';
   const openKey = (ws, r) => `prs:open:${ws.name}/${r.name}`;
   // Each open PR as home reads it: the body is cut to its summary here, and a Forgejo PR (whose list carries no checks)
   // gets its checks at its head from cel, per head and for a short time, so Home and the Pull requests screen agree.
@@ -1073,7 +1073,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         // the checks at the PR's head in one word (forge.mjs checksOf): Land all offers only a green one
         checks: checksOf(p.statusCheckRollup), summary: p.summary ?? null,
         // the head the PR is at: the checkpoint call for it is matched to this head
-        head: p.headRefOid ?? null };
+        head: p.headRefOid ?? null,
+        // the branch the head is judged against (the risk preview's merge base)
+        base: p.baseRefName || null };
     });
     return { orchestrators, reviewers, prs };
   };
@@ -2987,6 +2989,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // THE OPEN PRS AS CARDS (pulls.mjs): home's own rows, with each head's risk call, explanation and visuals from the
   // checkpoint records, and the backlog item that lists the PR. Every read is one the Home and Backlog screens already
   // make (the same slow keys), so the cards add no forge read.
+  // one command's answer with its standard input, as the command reads it (the batch preview's item list)
+  const runWithInput = (cmd, args, input, timeout) => new Promise((resolve, reject) => {
+    const child = execFileCb(cmd, args, { timeout, maxBuffer: 64 * 1024 * 1024 }, (err, out) => (err ? reject(err) : resolve(out)));
+    child.stdin.end(input);
+  });
   const pullCards = createPulls({
     workspaces,
     homeOf: (wss) => slow(`pulls:home:${wsKey(wss)}`, 3000, () => home(wss, false)),
@@ -2997,6 +3004,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // A legacy call can need the original head label as well as the forge's ref.
     branchOf: (ws, repo, number) => run(CEL(), ['pr', 'view', `${repo}#${number}`, '--json', '--workspace', ws.name], 20000).then((out) => JSON.parse(out || '{}')),
     stateFile: join(STATE_DIR, 'dash-pr-branches.json'),
+    // THE RISK PREVIEW OF THE OPEN PRS: one repo's items as cel checkpoint preview reads them (the local checkout, one fetch),
+    // answered as JSON keyed by PR number; a failed batch is a rejection, and a PR the forge cannot give is an error for it alone
+    batchOf: (wsName, repo, items) => runWithInput(CEL(), ['checkpoint', 'preview', repo, '--workspace', wsName, '--json'], JSON.stringify(items), 180000)
+      .then((out) => JSON.parse(String(out || 'null'))),
+    previewFile: join(STATE_DIR, 'dash-pr-previews.json'),
   });
 
   // one feed's answer as { v, t }: `since` is per browser (its cookie and

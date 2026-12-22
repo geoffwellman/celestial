@@ -16,6 +16,7 @@ export function card(over: Pick<PullCard, "repo" | "number"> & Partial<PullCard>
     ui: null,
     summary: null,
     risk: null,
+    preview: null,
     visuals: [],
     visualsKind: null,
     item: null,
