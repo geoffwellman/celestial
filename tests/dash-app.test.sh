@@ -497,6 +497,7 @@ _da_same_as_gate() { # <feed> <product>
   [ "$got" = "$want" ] || { diff <(jq -S . <<<"$want") <(jq -S . <<<"$got") | head -40; return 1; }
 }
 test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
+  export CEL_DASH_REREAD_FLOOR_MS=1 # a changed record is counted at the next ask: what is judged here is the numbers
   _da_boot
   local d="$T/alpha/.cel/checkpoint" f out
   mkdir -p "$d/gadget.jsonl"

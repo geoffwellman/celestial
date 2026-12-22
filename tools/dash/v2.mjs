@@ -205,7 +205,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     setTimeout(() => { owing.delete(key); arrived(); }, Math.max(0, at - Date.now()) + 5).unref();
   };
   const flights = {};
-  const slow = (key, ttlMs, fn, changedAt = null) => {
+  const slow = (key, ttlMs, fn, changedAt = null, floor = REREAD_FLOOR()) => {
     const f = flights[key] || (flights[key] = { v: undefined, t: 0, p: null, probe: null, tried: 0, hold: 0 });
     const refresh = () => {
       if (!f.p) {
@@ -220,7 +220,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return f.p;
     };
     if (f.v !== undefined) {
-      const free = Math.max(f.hold || 0, (f.tried || 0) + REREAD_FLOOR());
+      const free = Math.max(f.hold || 0, (f.tried || 0) + floor);
       const moved = changedAt !== null && changedAt() !== f.probe;
       if (moved && Date.now() >= free) return refresh().then((v) => (v === null || v === undefined ? f.v : v));
       if (moved && !f.hold) owed(key, free);
@@ -1000,6 +1000,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return kept || p; // the page never waits on a re-read
   };
   const within = (p, ms) => Promise.race([Promise.resolve(p).then((v) => ({ v }), () => ({ v: null })), sleep(ms).then(() => null)]);
+  // the same for a page of its own: one answered "loading" is told when that read is done, if it brought something (`good`)
+  const withinSaid = async (p, good) => {
+    const r = await within(p, FAST_WAIT());
+    if (!r) Promise.resolve(p).then((v) => { if (good(v)) arrived(); }, () => {});
+    return r;
+  };
   // Who is running, as Home last had it, per scope: an agent's change makes the roster be read again, and one slower
   // than the page's wait must not blank the agents the page shows (b131). A minute at most, then it says it is reading.
   const homeIds = new Map();
@@ -1044,10 +1050,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!r.v) unavailable.push('agents');
       return r.v;
     };
-    const [who, doc, needs, pulls, use, appr] = await Promise.all([
+    const [who, doc, needsRead, pulls, use, appr] = await Promise.all([
       readIds(), read('fleet', boxFleet()), read('decisions', Promise.resolve(decisions()).then(visibleCards)),
       read('prs', prsP), read('usage', usage(wss)), read('approvals', apprP),
     ]);
+    // asks read slower than the wait: the ones from before, still named in `loading`
+    const needs = needsRead ?? (loading.includes('decisions') ? await visibleCards(cache?.decisions?.v ?? null) : null);
     // a repo whose PRs could not be listed is named, not drawn as no PRs,
     // with why when no declared account can read it
     const reasons = {};
@@ -1205,11 +1213,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // The reader answers its `empty` [] when no read has ever succeeded: that is
   // no answer, never "nothing waiting", so it is unavailable here.
   const decisionsFeed = async (wss, all) => {
-    const r = await within(decisions(), FAST_WAIT());
+    const r = await withinSaid(decisions(), () => goodRead('decisions'));
     const read = !!cache && !!cache.decisions && cache.decisions.v !== undefined;
-    const list = r && read && Array.isArray(r.v) ? await visibleCards(r.v) : null;
+    // a read slower than the wait: the list from before it, with its time, still named in `loading`
+    const got = r ? r.v : read ? cache.decisions.v : null;
+    const list = read && Array.isArray(got) ? await visibleCards(got) : null;
     return {
-      at: new Date().toISOString(),
+      at: new Date(!r && list ? cache.decisions.good : Date.now()).toISOString(),
       items: list && (await withRiskVisuals(list.filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))))),
       // the cards put off (cel decide defer), each with when it returns; read with the list
       deferred: list ? (await visibleCards(deferredDecisions())).filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))) : [],
@@ -1251,10 +1261,34 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const ckKeyOf = (files, hidden = []) => JSON.stringify([hidden, files.map((f) => { try { const s = statSync(f); return [f, s.mtimeMs, s.size]; } catch { return [f, null]; } })]);
   // file -> its page, or null when gate.py could not answer. `hidden`: the repos its workspace only reads, which gate.py leaves
   // out before it counts (--exclude-repo), so a withheld repo's calls are in no number of the page
+  // One run at a time for a set of files, and once in the re-read floor: a busy record is written every second, and every
+  // page with a risk card on it asks. Meanwhile the last pages are given and the newer ones are owed (`ckBehind`: whose).
+  // A run that failed holds nothing: the next ask runs it again.
+  const ckLast = new Map();
+  const ckBehind = new Set();
   const ckPages = async (files, now, hidden = []) => {
     const key = ckKeyOf(files, hidden);
+    const id = JSON.stringify([hidden, files]);
     for (const [k, m] of pageMemo) if (now - m.at >= 60e3) pageMemo.delete(k);
-    if (pageMemo.has(key)) return pageMemo.get(key).out;
+    if (pageMemo.has(key)) { ckBehind.delete(id); return pageMemo.get(key).out; }
+    const l = ckLast.get(id);
+    if (l) {
+      const free = l.began + REREAD_FLOOR();
+      if (l.p && l.key === key) return l.p;
+      if (l.p || (l.out && Date.now() < free)) {
+        ckBehind.add(id);
+        if (!l.p) { owed(`gate:${id}`, free); return l.out; }
+        l.p.then((out) => { if (out) owed(`gate:${id}`, free); });
+        return l.had ?? l.p;
+      }
+    }
+    const run1 = { began: Date.now(), key, had: l?.out ?? null, out: null, p: null };
+    ckLast.set(id, run1);
+    ckBehind.delete(id);
+    run1.p = ckRead(files, now, hidden, key).then((out) => { run1.out = out; run1.p = null; return out; });
+    return run1.p;
+  };
+  const ckRead = async (files, now, hidden, key) => {
     const raw = await ckRun([GATE_PY, 'page', '--now', new Date(now).toISOString(), ...hidden.flatMap((r) => ['--exclude-repo', r]), ...files]);
     let list = null;
     try { list = raw === null ? null : JSON.parse(raw); } catch { list = null; }
@@ -1471,7 +1505,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const backlogFeed = async (wss) => {
     const now = Date.now();
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await within(backlogRead(ws), FAST_WAIT());
+      const r = await withinSaid(backlogRead(ws), (c) => !!c?.v && !c.failed);
       const c = r && r.v;
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
         : c.saved ? (now - c.good > BL_STALE() ? (c.failed ? 'unavailable' : 'loading') : c.failed ? 'stale' : 'read') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
@@ -1657,7 +1691,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const LIVE = (r) => r.status !== 'done';
   const runsFeed = async (wss) => {
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await within(runsOf(ws), FAST_WAIT());
+      const r = await withinSaid(runsOf(ws), (v) => !!v && !flights[`runs:${ws.name}`]?.hold && !flights[`pfiles:${ws.name}`]?.hold);
       return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
     }));
     const products = []; const runs = []; const recurring = [];
@@ -1835,7 +1869,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   });
   const pipelinesFeed = async (wss) => {
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await within(filesRead(ws), FAST_WAIT());
+      const r = await withinSaid(filesRead(ws), (v) => !!v && !flights[`pfiles:${ws.name}`]?.hold);
       return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
     }));
     return {
@@ -2871,7 +2905,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       }
       // cel decide list reads each workspace's inbox mailbox (lib/decide.sh): kept while the inbox and the checkpoint records are
       // unchanged and its read is current for them (decisionsFresh), and 30 seconds otherwise: the net for what no file shows
-      case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, decisionFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: decisionsFresh, kept: DECISIONS_KEPT() }), at: Date.now() };
+      case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, decisionFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: () => decisionsFresh() && !ckBehind.size, kept: DECISIONS_KEPT() }), at: Date.now() };
       // the files themselves, read each ask (store.mjs keeps them parsed); the
       // gate is gate.py's, kept while no record changes
       case 'checkpoint': return { v: await sharedOf('checkpoint', wss, 15000, (w) => filesUnder(w, 'checkpoint', /\.jsonl$/), () => checkpointFeed(wss), { kept: 60000, fresh: checkpointFresh }), at: Date.now() };
@@ -3466,6 +3500,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const partial = {};
   const failedRead = {};
   const sharedOf = (name, wss, ttlMs, srcOf, fn, { env = '', kept = KEYED_TTL(), fresh = () => true, keyed = () => true } = {}) => {
+    // No re-read floor here: the reads a feed is composed from hold it (the gate's too: ckPages), and a second one, begun
+    // at each compose, would keep a change back for up to two of them.
     // `feed:` apart from the keys the feed's own reads use (runs:<ws>, pfiles:<ws>): one key is one flight
     const key = `feed:${name}:${wsKey(wss)}`;
     // a feed whose answer moves with nothing on disk (keyed false: a backlog on a tracker) keeps no answer of its own: its inner
@@ -3481,7 +3517,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!keep) { partial[key] = v; delete flights[key]; return null; }
       delete partial[key];
       return v;
-    }, () => stampOf(srcOf(wss))).then((v) => {
+    }, () => stampOf(srcOf(wss)), 0).then((v) => {
       if (partial[key]) return partial[key];
       // a read that threw is not made a second time here: with a kept answer slow served it, with none the ask fails as the read did
       if (v === null || v === undefined) { if (failedRead[key]) throw failedRead[key]; return fn(); }
@@ -3973,7 +4009,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const next = rosterStamp();
     const e = cache.agents;
     roster ??= e?.probe ?? next;
-    const early = next !== roster && e && e.probe !== next ? REREAD_FLOOR() - (Date.now() - e.t) : 0;
+    const early = next !== roster && e && e.probe !== next ? REREAD_FLOOR() - (Date.now() - (e.bad ? e.t : e.began)) : 0;
     // seen inside the re-read floor: looked at again as it ends, not up to a second after
     if (early > 0) lookIn(early + 5);
     if (next !== roster && early <= 0) roster = next;

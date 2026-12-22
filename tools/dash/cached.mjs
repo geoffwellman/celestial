@@ -36,12 +36,13 @@ export const createCached = ({ owed = () => {} } = {}) => {
   // against the clock, so a coarse file clock or an mv of an older file hides nothing. Unchanged files leave
   // the answer for its whole TTL, and nothing is spawned. A read that failed is not tried again for min(ttl, 60 s).
   const cached = (key, ttlMs, fn, empty, changedAt = null) => {
-    const e = cache[key] || (cache[key] = { v: undefined, t: 0, good: 0, hold: 0, p: null, probe: null, bad: false });
+    const e = cache[key] || (cache[key] = { v: undefined, t: 0, began: 0, good: 0, hold: 0, p: null, probe: null, bad: false });
     const answer = () => (e.v === undefined ? empty : e.v);
     const refresh = () => {
       if (!e.p) {
         const failed = () => { e.bad = true; if (e.v !== undefined) { e.t = Date.now(); e.hold = Math.min(ttlMs, 60000); } };
         const probe = changedAt ? changedAt() : null;
+        e.began = Date.now();
         e.p = Promise.resolve().then(fn).then((v) => {
           if (v === undefined) { failed(); return answer(); }
           e.t = Date.now(); e.good = e.t; e.probe = probe; e.bad = false; e.v = v; e.hold = ttlMs; return v;
@@ -52,10 +53,11 @@ export const createCached = ({ owed = () => {} } = {}) => {
     const due = Date.now() - e.t >= e.hold;
     if (e.v === undefined) return refresh();
     if (changedAt && changedAt() !== e.probe) {
-      const floor = e.bad ? e.hold : Number(process.env.CEL_DASH_REREAD_FLOOR_MS) || 3000;
+      // the floor is from the read's start, as v2's `slow` has it: from its end, a read slow on a busy box adds itself twice
+      const free = e.bad ? e.t + e.hold : e.began + (Number(process.env.CEL_DASH_REREAD_FLOOR_MS) || 3000);
       if (e.p) e.p.catch(() => {}).then(() => { if (!e.bad) owed(key, Date.now()); });
-      else if (Date.now() - e.t >= floor) return refresh().catch(() => answer());
-      else if (!e.bad) owed(key, e.t + floor);
+      else if (Date.now() >= free || !e.t) return refresh().catch(() => answer());
+      else if (!e.bad) owed(key, free);
     }
     if (!due) return Promise.resolve(e.v);
     if (Date.now() - e.good >= 10 * ttlMs) return refresh().catch(() => answer());
