@@ -2171,6 +2171,29 @@ EOF
   _v2_down
 }
 
+# A SLOW RE-READ OF THE ROSTER BLANKS NOBODY (b131). An agent changes while cel is slow: every answer Home gives until the
+# roster is read keeps the agents it had, and the change then shows.
+test_v2_home_keeps_its_agents_while_a_changed_roster_is_read() {
+  export CEL_DASH_REREAD_FLOOR_MS=200 CEL_DASH_SNAPSHOT_FAST_MS=300
+  _v2_boot || return 1
+  mkdir -p "$T/alpha/.cel/solo/widget/lane-ui" "$T/alpha/.cel/solo/widget/lane-api"
+  _v2_rex widget-ui claude working "$T/alpha/.cel/solo/widget/lane-ui" "$T/alpha" solo
+  _v2_until 'home?ws=alpha' '(.loading | index("agents") | not) and any(.agents[]; .name == "widget-ui")' || _v2_fail "Home never showed its agent: $(_v2_get "$(_v2_url 'home?ws=alpha')" | jq -c '[.loading, .agents]')"
+  local i body
+  mv "$T/bin/cel" "$T/bin/cel.base"
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s/slow.log"\nsleep 2\nexec "%s/bin/cel.base" "$@"\n' "$T" "$T" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  sleep 0.5
+  _v2_rex widget-api claude working "$T/alpha/.cel/solo/widget/lane-api" "$T/alpha" solo
+  for i in 1 2 3 4 5 6; do
+    body="$(_v2_get "$(_v2_url 'home?ws=alpha')")"
+    jq -e '(.loading | index("agents") | not) and any(.agents[]; .name == "widget-ui")' <<<"$body" >/dev/null \
+      || _v2_fail "ask $i lost the agent while the roster was read again: $(jq -c '[.loading, [.agents[].name]]' <<<"$body")"
+  done
+  grep -q 'agent list --json' "$T/slow.log" || _v2_fail "the new agent did not make the roster be read again"
+  _v2_until 'home?ws=alpha' 'any(.agents[]; .name == "widget-api")' || _v2_fail "the new agent never showed"
+  _v2_down
+}
+
 # THE FEEDS WITH NO CHANGE TEST BEFORE b221. Usage and Accounts read the providers, which no file shows: nothing is
 # spawned within the timer, and its end picks the change up. News and the shell read files: a change shows at once.
 test_v2_usage_accounts_news_and_shell_start_nothing_until_their_source_changes() {
