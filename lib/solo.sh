@@ -948,7 +948,7 @@ Nothing merged."
   fi
   rm -f "$merge_err"
   afk_end completed "merged"
-  forge_pr_mark_changed
+  forge_pr_mark_changed "$wsdir" "$SOLO_REPO"
   c_ok "landed $SOLO_REPO#$num on $slug (approved via $approved_via)"
   _solo_land_retire_reviewer "$wsdir" "$SOLO_REPO" "$num" \
     "$(printf '%s' "$extra" | jq -r '[.required[].slot, .advisory[].slot] | unique[]')"

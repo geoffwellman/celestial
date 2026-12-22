@@ -1022,10 +1022,12 @@ test_github_pr_open_and_close_touch_the_pr_change_marker() {
   ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr open widget --head gadget-x --base main --title "Gadget x" --body-file "$T/body.md" ) >/dev/null 2>&1 \
     || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   [ -f "$T/state/cel/pr-changed" ] || { echo "cel pr open left no pr-changed marker"; rm -rf "$T"; return 1; }
-  rm -f "$T/state/cel/pr-changed"
+  [ "$(ls "$T/state/cel/pr-changed.d")" = "$(ws_name "$T")__widget" ] || { echo "cel pr open named no repo"; ls -la "$T/state/cel"; rm -rf "$T"; return 1; }
+  rm -rf "$T/state/cel/pr-changed" "$T/state/cel/pr-changed.d"
   ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr close widget#12 --comment-file "$T/why.md" ) >/dev/null 2>&1 \
     || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   [ -f "$T/state/cel/pr-changed" ] || { echo "cel pr close left no pr-changed marker"; rm -rf "$T"; return 1; }
+  [ "$(ls "$T/state/cel/pr-changed.d")" = "$(ws_name "$T")__widget" ] || { echo "cel pr close named no repo"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

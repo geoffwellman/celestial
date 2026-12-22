@@ -2137,6 +2137,32 @@ test_v2_a_repos_access_is_read_again_only_when_its_files_move() {
   _v2_down
 }
 
+# A PR CHANGE RE-READS ITS OWN REPO'S LISTS, NOT EVERY REPO'S (b167, measured live: one PR landed by another
+# product re-read every repo's lists in one minute, 63 children). A marker naming another repo reads nothing;
+# one naming alpha/widget reads widget's list again; a bare marker (a cel that names no repo) still drops all.
+test_v2_a_pr_change_re_reads_only_the_repo_it_names() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REPO_TTL_MS=3600000 CEL_DASH_FEED_TTL_MS=300
+  _v2_boot || return 1
+  local st="${XDG_STATE_HOME:-$HOME/.local/state}/cel" i n0 n1
+  mkdir -p "$st/pr-changed.d"
+  _ask() { for i in 1 2 3 4; do _v2_get "$(_v2_url 'stuck?ws=alpha')" >/dev/null || true; sleep 0.4; done; }
+  _ask
+  n0="$(_v2_spawned 'ws_gh')"
+  [ "$n0" -ge 1 ] || _v2_fail "widget's open list was never read: $(awk '{print $2, $3, $4}' "$CEL_SPAWN_LOG" | sort | uniq -c | head)"
+  sleep 0.1; touch "$st/pr-changed.d/elsewhere__gadget"; touch "$st/pr-changed"
+  _ask
+  [ "$(_v2_spawned 'ws_gh')" = "$n0" ] || _v2_fail "a PR change in another repo re-read widget's list: $n0 -> $(_v2_spawned 'ws_gh')"
+  sleep 0.1; touch "$st/pr-changed.d/alpha__widget"; touch "$st/pr-changed"
+  _ask
+  n1="$(_v2_spawned 'ws_gh')"
+  [ "$n1" -gt "$n0" ] || _v2_fail "a PR change in alpha/widget did not re-read its list"
+  sleep 0.1; touch "$st/pr-changed"
+  _ask
+  [ "$(_v2_spawned 'ws_gh')" -gt "$n1" ] || _v2_fail "a marker naming no repo did not drop the lists"
+  rm -f "$CEL_SPAWN_LOG"
+  _v2_down
+}
+
 # THE PROBE MUST NOT BE MOVED BY THE READ IT GUARDS (b167 review). `cel backlog list` writes its cache by
 # mktemp and mv into the product's folder, which moves that folder's mtime: a probe on the folder made every
 # read look like a change, so the backlog was read again after each re-read floor, for ever.

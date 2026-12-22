@@ -9,16 +9,31 @@
 // card says "no account with access" rather than a bare failure; any other
 // failure is null - a blip, retried, never cached.
 import { execFile } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 // THE PR CHANGE MARKER (lib/forge.sh forge_pr_mark_changed touches it once cel has
 // opened, landed or closed a PR): the mtime in ms, 0 when there is none. A PR list read
 // before it is stale. Its mtime is the only thing it carries.
+const stateCel = () => join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'cel');
 export const prChangedAt = () => {
-  try { return statSync(join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'cel', 'pr-changed')).mtimeMs; }
+  try { return statSync(join(stateCel(), 'pr-changed')).mtimeMs; }
   catch { return 0; }
+};
+// WHICH REPOS CHANGED (b167): beside it, forge_pr_mark_changed touches pr-changed.d/<workspace>__<repo>.
+// The `<workspace>/<repo>` of each marker changed after `since` (ms); [] when there is none, so a marker
+// from a cel that names no repo still drops every list.
+export const prChangedRepos = (since) => {
+  const dir = join(stateCel(), 'pr-changed.d');
+  let names; try { names = readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    const at = n.indexOf('__');
+    if (at <= 0 || at + 2 >= n.length) continue;
+    try { if (statSync(join(dir, n)).mtimeMs > since) out.push(`${n.slice(0, at)}/${n.slice(at + 2)}`); } catch { /* gone */ }
+  }
+  return out;
 };
 
 const exec = (cmd, args, timeout, env) => new Promise((resolve) => {

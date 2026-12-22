@@ -163,9 +163,16 @@ forge_run_resolve() { _forge_call run_resolve "$@"; }
 # means anything: the dashboard's PR lists read before it are stale (tools/dash/forge.mjs prChangedAt),
 # so an open page shows the change within seconds. Best effort: the change is already on the forge, so
 # a marker that cannot be written never fails it - the lists then age out on their own TTL.
-forge_pr_mark_changed() {
-  local dir="${XDG_STATE_HOME:-$HOME/.local/state}/cel"
-  mkdir -p "$dir" 2>/dev/null && touch "$dir/pr-changed" 2>/dev/null || true
+# With the workspace and repo, it also touches pr-changed.d/<workspace>__<repo>, so the dashboard
+# re-reads only that repo's lists (b167); the repo marker is touched first, so a dashboard that sees
+# pr-changed move always finds it.
+forge_pr_mark_changed() { # [wsdir repo]
+  local dir="${XDG_STATE_HOME:-$HOME/.local/state}/cel" ws
+  mkdir -p "$dir" 2>/dev/null || return 0
+  if [ -n "${2:-}" ] && ws="$(ws_name "$1" 2>/dev/null)" && [[ "$ws" =~ ^[A-Za-z0-9._-]+$ ]] && [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    mkdir -p "$dir/pr-changed.d" 2>/dev/null && touch "$dir/pr-changed.d/${ws}__$2" 2>/dev/null || true
+  fi
+  touch "$dir/pr-changed" 2>/dev/null || true
 }
 forge_runners()    { _forge_call runners "$@"; }
 forge_queued_jobs() { _forge_call queued_jobs "$@"; }
@@ -1544,7 +1551,7 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
       [ -n "$head" ] && [ -n "$base" ] && [ -n "$title" ] && [ -n "$bodyf" ] \
         || die "cel pr open: --head, --base, --title and --body-file are all required - $usage"
       out="$(forge_pr_create "$wsdir" "$repo" "$head" "$base" "$title" "$bodyf")" || exit 1
-      forge_pr_mark_changed
+      forge_pr_mark_changed "$wsdir" "$repo"
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '.url // "#\(.number)"'; fi ;;
     "pr close")
       [ -z "$commentf" ] || { [ -f "$commentf" ] && [ -r "$commentf" ]; } \
@@ -1552,7 +1559,7 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
       ws_repo_read_only_refuse "pr close" "$wsdir" "$repo" || exit 1
       _forge_cli_authorise "$wsdir" "$repo" "pr close" "$num"
       out="$(forge_pr_close "$wsdir" "$repo" "$num" ${commentf:+"$commentf"})" || exit 1
-      forge_pr_mark_changed
+      forge_pr_mark_changed "$wsdir" "$repo"
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '"#\(.number) \(.state)  \(.url // "")"'; fi ;;
     "pr ready")
       ws_repo_read_only_refuse "pr ready" "$wsdir" "$repo" || exit 1

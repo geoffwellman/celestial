@@ -83,6 +83,8 @@ test_solo_land_touches_the_pr_change_marker_once_merged() {
   _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
   _land widget#7 >/dev/null || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   [ -f "$T/state/cel/pr-changed" ] || { echo "cel pr land left no pr-changed marker"; rm -rf "$T"; return 1; }
+  # and names its repo, so the dashboard re-reads that repo's lists alone
+  [ "$(ls "$T/state/cel/pr-changed.d")" = "$(ws_name "$T")__widget" ] || { ls -la "$T/state/cel/pr-changed.d"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 test_solo_refused_land_touches_no_pr_change_marker() {
