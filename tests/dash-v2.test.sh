@@ -1870,7 +1870,7 @@ test_v2_a_saved_backlog_past_the_stale_cap_is_loading_while_its_live_read_runs()
   _v2_wait_for 40 _v2_backlog_alpha_is loading || { echo "the slow read did not show loading: $(_v2_backlog_alpha_state)"; _v2_down; return 1; }
   sleep 1
   _v2_backlog_alpha_is loading || { echo "loading became $(_v2_backlog_alpha_state) while the read ran"; _v2_down; return 1; }
-  rm -f "$T/backlog-slow"; touch "$T/backlog-down"
+  touch "$T/backlog-down"; rm -f "$T/backlog-slow" # down first: the one list that is waiting must not wake to a good answer
   _v2_wait_for 60 _v2_backlog_unavailable || { echo "the failed read did not show unavailable: $(_v2_backlog_alpha_state)"; _v2_down; return 1; }
   _v2_down
 }
@@ -1887,7 +1887,7 @@ test_v2_a_young_saved_backlog_is_read_while_its_refresh_runs_and_stale_once_it_f
   _v2_wait_for 40 _v2_backlog_alpha_is read || { echo "the young saved list while its refresh ran: $(_v2_backlog_alpha_state)"; _v2_down; return 1; }
   sleep 1
   _v2_backlog_alpha_is read || { echo "read became $(_v2_backlog_alpha_state) while the refresh ran"; _v2_down; return 1; }
-  rm -f "$T/backlog-slow"; touch "$T/backlog-down"
+  touch "$T/backlog-down"; rm -f "$T/backlog-slow"
   _v2_wait_for 60 _v2_backlog_alpha_is stale || { echo "the failed refresh did not show stale: $(_v2_backlog_alpha_state)"; _v2_down; return 1; }
   _v2_down
 }
@@ -2357,6 +2357,15 @@ EOS
   _v2_down
 }
 
+# the dashboard asks for every status by name: one cel has and it does not ask for would drop those items from the page
+test_v2_the_backlog_read_asks_for_every_status_cel_has() {
+  local cel page
+  cel="$(sed -n 's/^BACKLOG_STATUSES="\(.*\)"$/\1/p' "$CEL_ROOT/lib/backlog.sh")"
+  page="$(sed -n "s/^  const BL_STATUSES = \[\(.*\)\];$/\1/p" "$CEL_ROOT/tools/dash/v2.mjs" | tr -d "',")"
+  [ -n "$cel" ] || _v2_fail 'lib/backlog.sh names no statuses'
+  assert_eq "$page" "$cel"
+}
+
 # Nothing a read of cel's own writes may be under a path the dashboard probes: run the real reads in a workspace
 # that has a pipeline file, a run and a backlog, and see which paths moved.
 test_v2_the_reads_the_probes_guard_write_nowhere_a_probe_looks() {
@@ -2370,7 +2379,7 @@ test_v2_the_reads_the_probes_guard_write_nowhere_a_probe_looks() {
   before="$(eval "$snap" | sort)"
   sleep 0.1
   ( cd "$w" && "$CEL_ROOT/bin/cel" pipeline validate --json >/dev/null 2>&1; "$CEL_ROOT/bin/cel" pipeline run list --latest 20 --json >/dev/null 2>&1
-    "$CEL_ROOT/bin/cel" backlog list --all --json --workspace alpha >/dev/null 2>&1; "$CEL_ROOT/bin/cel" backlog list --all --done --json --workspace alpha >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" backlog list --all --status ready,accepted --json --workspace alpha >/dev/null 2>&1
     "$CEL_ROOT/bin/cel" backlog list --all --archived --json --workspace alpha >/dev/null 2>&1
     "$CEL_ROOT/bin/cel" decide list --json >/dev/null 2>&1; "$CEL_ROOT/bin/cel" decide list --json --deferred >/dev/null 2>&1 ) || true
   after="$(eval "$snap" | sort)"

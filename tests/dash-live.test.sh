@@ -400,6 +400,60 @@ test_live_a_second_skill_close_behind_the_first_shows() {
   _live_skill gadget-notes
   _live_two_changes skills 'any(.skills[]; .name == "gadget-notes")' 'any(.skills[]; .name == "widget-notes")' _live_skill widget-notes
 }
+# an edit costs one list: the open and the done items together, and the archive only when its own file moved
+test_live_a_backlog_edit_is_one_list() {
+  local W i; W="$(mktemp -d)"
+  printf '#!/usr/bin/env bash\n[ "$1 $2" != "backlog list" ] || echo "$*" >> "%s/runs"\nexec "%s/bin/cel" "$@"\n' "$W" "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
+  _live_boot "$W/cel"
+  mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget'
+  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '.items | length == 1' >/dev/null && break; sleep 0.2; done
+  sleep 4; : > "$W/runs"
+  _live_items 'A small widget' 'A red widget'
+  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '.items | length == 2' >/dev/null && break; sleep 0.2; done
+  assert_eq "$(wc -l < "$W/runs")" 1 || { cat "$W/runs"; return 1; }
+  sleep 4; : > "$W/runs"
+  printf 'version: 1\nproduct: widget\nnext: 90\nitems: []\n' > "$T/next"; mv "$T/next" "$T/alpha/.cel/products/widget/backlog.archive.yaml"
+  curl -fsS "$base/backlog?ws=alpha" >/dev/null; sleep 2
+  assert_eq "$(grep -c -- --archived "$W/runs")" 1 || { cat "$W/runs"; return 1; }
+}
+# an archive move writes the archive, then the working file: a page that asked between the two still has the item after
+test_live_an_item_archived_while_the_page_asks_is_not_lost() {
+  _live_boot
+  local d="$T/alpha/.cel/products/widget" i; mkdir -p "$d"; _live_items 'A small widget' 'A red widget'
+  jq -c '.items |= map(.status = "accepted")' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
+  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '.items | length == 2 and all(.status == "accepted")' >/dev/null && break; sleep 0.2; done
+  sleep 3.2
+  jq -c '.items |= map(select(.id == "b2") | .rank = null)' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.archive.yaml"
+  for i in {1..12}; do curl -fsS "$base/backlog?ws=alpha" >/dev/null; sleep 0.3; done
+  jq -c '.items |= map(select(.id == "b1"))' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
+  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '[.items[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
+  echo "after the move: $(curl -fsS "$base/backlog?ws=alpha" | jq -c '[.items[] | [.id, .archived]]')"; return 1
+}
+# the same move while one read runs: `--archived` is quick and `--status` slow here, and the working file is written
+# between them, so lists made side by side would each miss the item
+test_live_an_item_archived_between_the_two_lists_is_not_lost() {
+  local W i; W="$(mktemp -d)"
+  cat > "$W/cel" <<EOF
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "backlog list" ] && [ -f "$W/slow" ]; then case " \$* " in *" --status "*) echo x >> "$W/started"; sleep 2 ;; esac; fi
+exec "$CEL_ROOT/bin/cel" "\$@"
+EOF
+  chmod +x "$W/cel"
+  _live_boot "$W/cel"
+  local d="$T/alpha/.cel/products/widget"; mkdir -p "$d"; _live_items 'A small widget' 'A red widget'
+  jq -c '.items |= map(.status = "accepted")' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
+  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '.items | length == 2 and all(.status == "accepted")' >/dev/null && break; sleep 0.2; done
+  sleep 3.2
+  touch "$W/slow"
+  jq -c '.items |= map(select(.id == "b2") | .rank = null)' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.archive.yaml"
+  curl -fsS "$base/backlog?ws=alpha" >/dev/null &
+  for i in {1..50}; do [ -s "$W/started" ] && break; sleep 0.1; done
+  sleep 1.2 # --archived, had it been started too, has read the old working file by now
+  jq -c '.items |= map(select(.id == "b1"))' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
+  rm -f "$W/slow"
+  for i in {1..50}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '[.items[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
+  echo "after the move: $(curl -fsS "$base/backlog?ws=alpha" | jq -c '[.items[] | [.id, .archived]]')"; return 1
+}
 test_live_a_second_backlog_edit_close_behind_the_first_shows() {
   _live_boot
   mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget'
@@ -465,7 +519,7 @@ test_live_a_second_landing_close_behind_the_first_shows_on_pulls() { _live_two_l
 # A VERDICT RECORDED ON THIS BOX (b233): two workspaces, each with PR 9; `cel pr approvals` answers from the workspace's
 # review file, as it was when asked, 0.6 s later, and each run is logged with its workspace.
 _live_verdict() { # <workspace> <approved|changes>
-  jq -nc --arg v "$2" '{"widget#9": {verdict:$v, head:"abc123", at:(now | todate)}}' > "$T/state/next.json"
+  jq -nc --arg v "$2" --arg h "$(cat "$T/state/head" 2>/dev/null || echo abc123)" '{"widget#9": {verdict:$v, head:$h, at:(now | todate)}}' > "$T/state/next.json"
   mv "$T/state/next.json" "$T/$1/.cel/solo-reviews.json"
 }
 _live_reviews_boot() {
@@ -477,7 +531,7 @@ if [ "\$1 \$2" = "pr approvals" ]; then
   while [ \$# -gt 0 ]; do case "\$1" in --workspace) ws="\$2"; shift 2 ;; --json) shift ;; *) refs+=("\$1"); shift ;; esac; done
   echo "\$ws" >> "$W/approvals"
   v="\$(jq -r '."widget#9".verdict // "pending"' "\$T/\$ws/.cel/solo-reviews.json" 2>/dev/null || echo pending)"; sleep 0.6
-  jq -nc --arg v "\$v" '[\$ARGS.positional[] | {ref:., head:"abc123", reason:null, reviewers:[], state:\$v}]' --args "\${refs[@]}"; exit 0
+  jq -nc --arg v "\$v" --arg h "\$(cat "\$T/state/head" 2>/dev/null || echo abc123)" '[\$ARGS.positional[] | {ref:., head:\$h, reason:null, reviewers:[], state:\$v}]' --args "\${refs[@]}"; exit 0
 fi
 exec "$CEL_ROOT/bin/cel" "\$@"
 EOF
@@ -505,6 +559,17 @@ _live_verdict_shows() { # <url path>
 test_live_a_verdict_shows_on_home() { _live_verdict_shows 'home?ws=all'; }
 test_live_a_verdict_shows_on_a_products_overview() { _live_verdict_shows 'home?ws=alpha'; }
 test_live_a_verdict_shows_on_pulls() { _live_verdict_shows 'pulls?ws=all'; }
+# the review after a push: the PR list the dashboard keeps still holds the old head, and cel answers for the new one
+_live_verdict_after_a_push_shows() { # <url path>
+  _live_reviews_boot || return 1
+  _live_open "w=/api/v2/$(jq -rn --arg p "$1" '$p | @uri')"
+  printf 'def456' > "$T/state/head"
+  jq '.[0].headRefOid = "def456"' "$PRS_FILE" > "$T/next" && mv "$T/next" "$PRS_FILE"
+  local start; start="$(date +%s%3N)"; _live_verdict alpha approved
+  _live_follow "$1" "$(_live_reviewed APPROVED)" 5000 "$start"
+}
+test_live_a_verdict_on_a_new_head_shows_on_home() { _live_verdict_after_a_push_shows 'home?ws=all'; }
+test_live_a_verdict_on_a_new_head_shows_on_pulls() { _live_verdict_after_a_push_shows 'pulls?ws=all'; }
 test_live_a_verdict_reads_only_its_own_workspace_once() {
   _live_reviews_boot || return 1
   _live_open 'w=/api/v2/home%3Fws%3Dall&w=/api/v2/pulls%3Fws%3Dall'

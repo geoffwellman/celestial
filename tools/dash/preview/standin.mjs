@@ -82,16 +82,18 @@ const cel = () => {
     out(`${b === 'drop' ? 'dropped' : 'answered'} ${id}`);
   }
   if (a === 'backlog' && (b === 'list' || b === 'search')) {
-    // the real list: the open items, or with --done the done ones; a search takes the words too
+    // the real list: the open items, with --done the done ones, or those with a --status named; a search takes the words too
     const p = opt('--product');
     const ws = opt('--workspace');
     const done = ['accepted', 'landed', 'dropped'];
+    const asked = opt('--status')?.split(',');
+    const wanted = (it) => (asked ? asked.includes(it.status) : args.includes('--done') ? done.includes(it.status) : !done.includes(it.status));
     const stop = args.findIndex((w, i) => i >= 2 && w.startsWith('--'));
     const words = b === 'search' ? args.slice(2, stop < 0 ? undefined : stop).map((w) => w.toLowerCase()) : [];
     // the archive: the items that moved out of the working list (the fixture has none, so this answers none)
     if (args.includes('--archived')) out((A.backlog[ws] || []).filter((it) => it.archived === true && (!p || it.product === p)));
     const items = (A.backlog[ws] || []).filter((it) => !p || it.product === p)
-      .filter((it) => b === 'search' || (it.archived !== true && (args.includes('--done') ? done.includes(it.status) : !done.includes(it.status))));
+      .filter((it) => b === 'search' || (it.archived !== true && wanted(it)));
     out(items.filter((it) => words.every((w) => JSON.stringify(it).toLowerCase().includes(w))));
   }
   if (a === 'inbox' && b === 'send') {
