@@ -3970,5 +3970,5 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return { skills: checkSkills(), home, decisions: inbox, checkpoint: inbox, backlog,
       runs, run: runs, pipelines, pulls: pr, news: home + backlog + runs, shell: home, teams: roster };
   }
-  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot, onLiveNews, rosterStamp };
+  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot, onLiveNews, arrived, rosterStamp };
 };

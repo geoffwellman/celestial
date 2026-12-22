@@ -276,3 +276,33 @@ test_live_landed_pr_invalidates_home_before_its_ttl() {
   touch "$XDG_STATE_HOME/cel/pr-changed"
   _live_follow 'home?ws=alpha' '.prs == [] and (.loading | index("prs") | not)' 5000 "$(date +%s%3N)"
 }
+
+# A real page asks for several feeds at once, and whichever comes first starts the roster's read. Home, asking while it
+# runs, is answered with the roster from before: when the read is done the page is told, whoever started it.
+test_live_an_agent_change_read_for_another_feed_still_reaches_home() {
+  _live_boot
+  local ps i body n seen=0 start; ps="$(source "$CEL_ROOT/lib/rex.sh"; _rex_pid_start "$$")"
+  mkdir -p "$CEL_REX_STATE"
+  jq -n --argjson pid "$$" --arg ps "$ps" --arg cwd "$T/alpha" \
+    '{name:"widget-orch",agent:"pi",agent_status:"working",cwd:$cwd,workspace:$cwd,role:"orchestrator",backend:"rex",rex_session:"session:widget",rex_block:"block:1",pane_id:"rex/session:widget/block:1",pid:$pid,pid_start:$ps}' > "$CEL_REX_STATE/widget.json"
+  for i in {1..30}; do curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")' >/dev/null && break; sleep 0.2; done
+  sleep 3.2
+  mv "$T/bin/herdr" "$T/bin/herdr.base"
+  printf '#!/bin/sh\nsleep 0.9\nexec "%s/bin/herdr.base" "$@"\n' "$T" > "$T/bin/herdr"; chmod +x "$T/bin/herdr"
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  start="$(date +%s%3N)"
+  jq '.agent_status="idle"' "$CEL_REX_STATE/widget.json" > "$T/next" && mv "$T/next" "$CEL_REX_STATE/widget.json"
+  while [ $(( $(date +%s%3N) - start )) -lt 5000 ]; do
+    n="$(grep -Fc '"url":"/api/v2/home?ws=alpha"' "$T/events" || true)"
+    if [ "$n" -gt "$seen" ]; then
+      seen="$n"
+      curl -fsS "$base/fleet?ws=alpha" >/dev/null & # another feed of the page, first
+      sleep 0.2
+      body="$(curl -fsS "$base/home?ws=alpha")"
+      jq -e 'any(.agents[]; .name=="widget-orch" and .status=="idle")' <<<"$body" >/dev/null && { echo "shown after $(( $(date +%s%3N) - start )) ms, $n pushes"; return 0; }
+    fi
+    sleep 0.05
+  done
+  echo "still $(jq -c '[.agents[] | .status]' <<<"$body") after 5 s and $seen pushes" >&2
+  return 1
+}
