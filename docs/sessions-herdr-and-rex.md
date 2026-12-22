@@ -738,7 +738,10 @@ uncommitted files included, are kept; the row and receipt go; the command
 names where each is. A later `cel gc` sweep keeps that checkout while the PR
 is open, and `cel agent start reviewer` for the PR starts a fresh reviewer in
 that same worktree, on the workspace's current review model, whose brief names
-the earlier verdicts. A QA agent's preview and checkout are left as they are.
+the earlier verdicts. A worktree with nothing uncommitted is moved to the PR's
+head first; one with files stays where it is, and the brief names its commit
+and the files. The start is refused while another agent stands in it.
+A QA agent's preview and checkout are left as they are.
 Without the flag an open PR is refused, and the refusal names the option.
 
 `--wedged` ends a reviewer stuck `working` that cannot answer the native

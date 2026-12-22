@@ -1836,6 +1836,10 @@ test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_che
   gateway_ready() { return 0; }
   gateway_pools_applied() { return 1; }
   gateway_usable_count() { printf 1; }
+  printf 'fixture-key\n' > "$RR_T/gateway-key"
+  _gateway_key_file() { printf '%s' "$RR_T/gateway-key"; }
+  gateway_pi_models_write() { return 0; }
+  gateway_pi_registered() { return 0; }
   gateway_models_json() { printf '{"data":[{"id":"claude-opus-5-6"}]}'; }
   _run_reviewer_catalog_model() { printf 'claude-opus-5-6'; }
   _run_reviewer_pr_facts() { printf '%s\t%s\n' "$RR_HEAD" main; }
@@ -1845,9 +1849,37 @@ test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_che
   assert_contains "$(cat "$RR_T/launch.txt")" "$RR_CO" || return
   [ "$(find "$RR_T/state/cel/reviews" -mindepth 1 -maxdepth 1 | wc -l)" = 1 ] || { echo 'a sibling round checkout was cut'; return 1; }
   [ -f "$RR_CO/uncommitted-fix.txt" ] || return 1
-  assert_contains "$(cat "$RR_WS/.cel/reviews/pr-71/role-reviewer.md")" 'Earlier verdicts on this PR' || return
-  assert_contains "$(cat "$RR_WS/.cel/reviews/pr-71/role-reviewer.md")" 'Fixture review' || return
+  local brief; brief="$(cat "$RR_WS/.cel/reviews/pr-71/role-reviewer.md")"
+  assert_contains "$brief" 'Earlier verdicts on this PR' || return
+  assert_contains "$brief" 'Fixture review' || return
+  # the fixture's checkout is at another commit than the PR's head, with a file of the earlier reviewer's
+  assert_contains "$brief" "It is at \`$(git -C "$RR_CO" rev-parse HEAD)\`, NOT at the head" || return
+  assert_contains "$brief" 'uncommitted-fix.txt' || return
+  # somebody standing in the kept checkout: nothing starts beside them
+  cel_agent_list() { jq -cn --arg c "$RR_CO" '{result:{agents:[{pane_id:"rex/other/1",name:"someone",cwd:$c}]}}'; }
+  : > "$RR_T/launch.txt"; rc=0
+  ( cmd_run reviewer --repo widget --pr 71 --workspace bundle --session-backend rex ) >"$RR_T/start2.out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] && [ ! -s "$RR_T/launch.txt" ] || { echo "started in an occupied checkout: $(cat "$RR_T/start2.out")"; return 1; }
   _rr_cleanup
+}
+
+# A clean kept checkout moves to the PR's head before its new reviewer reads it; one with files stays put.
+test_kept_checkout_moves_to_the_head_only_when_nothing_is_uncommitted() {
+  source "$CEL_ROOT/lib/run.sh"
+  local T old new; T="$(mktemp -d)"
+  git init -q "$T/r"; g() { git -C "$T/r" -c user.email=f@example.invalid -c user.name=F "$@"; }
+  g commit -q --allow-empty -m one; old="$(g rev-parse HEAD)"
+  g commit -q --allow-empty -m two; new="$(g rev-parse HEAD)"
+  g worktree add -q --detach "$T/k" "$old"
+  echo mine > "$T/k/note.txt"
+  _run_reviewer_kept_sync "$T/k" 71 "$new"
+  assert_eq "$(git -C "$T/k" rev-parse HEAD) $(cat "$T/k/note.txt")" "$old mine" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_run_reviewer_kept_brief "$T/k" "$new")" "$old" || { rm -rf "$T"; return 1; }
+  rm "$T/k/note.txt"
+  _run_reviewer_kept_sync "$T/k" 71 "$new"
+  assert_eq "$(git -C "$T/k" rev-parse HEAD)" "$new" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_run_reviewer_kept_brief "$T/k" "$new")" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # b230 `--wedged`: a reviewer stuck 'working' on a PR that merged is ended by
