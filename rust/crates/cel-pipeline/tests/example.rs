@@ -359,15 +359,14 @@ fn the_documented_example_is_valid_against_the_box_and_walks_to_its_end() {
     )
     .unwrap();
 
-    let mut now = std::time::SystemTime::now()
+    let from = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64
         + 60;
-    for _ in 0..60 {
+    for now in from..from + 60 {
         pass(&ws, &mut h, now);
         dispatch(&mut h, now);
-        now += 1;
         if run.state().unwrap().at == Position::Done {
             break;
         }
