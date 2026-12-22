@@ -11,7 +11,7 @@
 // workspace, a PR and a file, and a shot is served only when that PR's shots folders list the file now, with no folder
 // or file on the way a link (a path's real path must be its own path). A diffmedia file is read at the PR's head from
 // the local checkout, and only when a diffmedia record names it.
-import { execFile } from 'node:child_process';
+import { execFile } from './childerr.mjs';
 import { pipeline } from 'node:stream';
 import { closeSync, constants, createReadStream, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

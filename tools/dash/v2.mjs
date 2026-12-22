@@ -12,7 +12,8 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendF
 import { join, dirname, resolve, basename } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { crashed, errorLine, execFile } from './childerr.mjs';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs';
@@ -1604,8 +1605,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const r = await celIn(ws, ['backlog', ...args, '--product', b.product, '--workspace', ws.name]);
     if (r.code === null) return [502, 'cel backlog did not answer - the change may or may not have been recorded; look again'];
     if (r.code !== 0) {
-      const lines = `${r.out}\n${r.err}`.split('\n').map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*✗\s*/, '').trim()).filter(Boolean);
-      const said = (lines[lines.length - 1] || 'cel backlog refused it').replace(/^cel backlog [a-z-]+: /, '');
+      const said = (errorLine(`${r.out}\n${r.err}`) || 'cel backlog refused it').replace(/^cel backlog [a-z-]+: /, '');
       return [BL_REFUSED.test(said) ? 403 : 409, said];
     }
     // read again now, after the change: the read starts once any read already in flight has ended (backlogRead)
@@ -1686,7 +1686,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const lines = String(r.err || '').split('\n').map((l) => l.trim()).filter(Boolean);
     const skew = lines.map((l) => /runtime is (\S+), checkout is (\S+)/.exec(l)).find(Boolean);
     if (skew) return `cel needs updating: runtime is ${skew[1]}, checkout is ${skew[2]}. Run cel update.`;
-    return (lines[0] || '').replace(/^cel: /, '').slice(0, 200);
+    return (crashed(r.err) ? errorLine(r.err) : lines[0] || '').replace(/^cel: /, '').slice(0, 200);
   };
   // Each CLI read follows its own files. A run event is not a pipeline
   // edit, and changing a pipeline must not require another run event.
@@ -1766,7 +1766,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (fresh || !e || now - e.at >= RUNS_TTL() / 2) {
       const r = await celIn(ws, ['pipeline', 'run', 'show', product, id, '--json']);
       const v = jsonOf(r);
-      const got = isObj(v) && r.code === 0 ? { run: v } : r.code === 1 ? { gone: (r.err.trim().split('\n').pop() || 'no such run').replace(/^cel pipeline run show: /, '') } : { failed: true };
+      const got = isObj(v) && r.code === 0 ? { run: v } : r.code === 1 ? { gone: (errorLine(r.err) || 'no such run').replace(/^cel pipeline run show: /, '') } : { failed: true };
       if (got.failed) return got;
       e = { ...got, at: now, asked: now };
       runReads.delete(key);
@@ -1801,7 +1801,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         done({ file: isStr(v.file) ? v.file : null, agents: code === 0 ? v.agents.filter(isObj) : [], error: code === 0 ? null : v.error });
         return;
       }
-      const said = String(stderr || '').trim().split('\n').pop().replace(/^cel shared list: /, '');
+      const said = errorLine(stderr).replace(/^cel shared list: /, '');
       done({ file: null, agents: [], error: said || (code === null ? 'cel shared list did not answer' : `cel shared list exited ${code} with no answer`) });
     });
   });
@@ -2044,7 +2044,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const strOf = (v) => (typeof v === 'string' && v !== '' ? v : null);
   const numOf = (v) => (Number.isFinite(v) ? v : null);
   const whenOf = (v) => { const ms = epochMs(v); return ms === null ? null : isoOf(ms); };
-  const lastLineOf = (s) => String(s || '').trim().split('\n').pop().trim();
   // `cel` on the box, not in a workspace's folder, with `input` piped in
   const celBox = (args, input = '', timeout = 20000) => new Promise((done) => {
     const child = execFile(CEL(), args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
@@ -2059,7 +2058,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const v = jsonOf(r);
     const shaped = isObj(v) && typeof v.set === 'boolean' && typeof v.ok === 'boolean' && typeof v.applied === 'boolean'
       && Array.isArray(v.accounts) && Array.isArray(v.workspaces) && Array.isArray(v.pools) && Array.isArray(v.faults) && Array.isArray(v.warnings);
-    if (!shaped) return { error: lastLineOf(r.err) || 'cel gateway pools did not answer in the shape the dashboard reads' };
+    if (!shaped) return { error: errorLine(r.err) || 'cel gateway pools did not answer in the shape the dashboard reads' };
     return { status: {
       set: v.set, ok: v.ok, applied: v.applied,
       faults: v.faults.filter(isObj).map(FAULT), warnings: v.warnings.filter(isObj).map(FAULT),
@@ -2141,7 +2140,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (Buffer.byteLength(text) > ACCOUNTS_MAX) return [400, `a save is the pool settings, at most ${ACCOUNTS_MAX / 1024} KiB`];
     const r = await celBox(['gateway', 'pools', 'set', '--json'], text);
     const v = jsonOf(r);
-    if (!isObj(v)) return [502, lastLineOf(r.err) || 'cel gateway pools set did not answer'];
+    if (!isObj(v)) return [502, errorLine(r.err) || 'cel gateway pools set did not answer'];
     const a = WRITE_ANSWER(v);
     if (a.refused) return [403, a.refused];
     await gatewayReread();
@@ -2151,7 +2150,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const accountsApply = async () => {
     const r = await celBox(['gateway', 'pools', '--apply', '--json']);
     const v = jsonOf(r);
-    if (!isObj(v)) return [502, lastLineOf(r.err) || 'cel gateway pools --apply did not answer'];
+    if (!isObj(v)) return [502, errorLine(r.err) || 'cel gateway pools --apply did not answer'];
     const a = WRITE_ANSWER(v);
     if (a.refused) return [403, a.refused];
     await gatewayReread();
@@ -3109,7 +3108,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     try { v = JSON.parse(r.out); } catch { /* answered below */ }
     if (r.code !== 0 || !isObj(v) || !Array.isArray(v.keys)) {
       return { ok: false, v: { keys: [], workspaces: [], unused: [], box_config: null,
-        error: String(r.err || '').trim().split('\n').pop() || 'cel settings list did not answer' } };
+        error: errorLine(r.err) || 'cel settings list did not answer' } };
     }
     return { ok: true, v: { keys: v.keys.filter(isObj), workspaces: Array.isArray(v.workspaces) ? v.workspaces.filter(isObj) : [],
       unused: Array.isArray(v.unused) ? v.unused.filter(isObj) : [], box_config: typeof v.box_config === 'string' ? v.box_config : null, error: null } };
@@ -3148,7 +3147,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     try { v = JSON.parse(r.out); } catch { /* said below */ }
     if (!check) { settingsKept = null; settingsFlight = null; settingsGen++; }
     if (isObj(v) && typeof v.ok === 'boolean') return [v.ok ? 200 : 409, v];
-    return [502, { ok: false, key: body.key, message: String(r.err || '').trim().split('\n').pop() || 'cel settings did not answer; nothing written' }];
+    return [502, { ok: false, key: body.key, message: errorLine(r.err) || 'cel settings did not answer; nothing written' }];
   };
 
   // ---- subagent models (tools/dash/app's Subagent models screen) --------------
@@ -3169,7 +3168,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     try { v = JSON.parse(l.out); } catch { /* said below */ }
     try { spend = JSON.parse(sp.out); } catch { /* none */ }
     if (l.code !== 0 || !isObj(v) || !Array.isArray(v.classes)) {
-      return { classes: [], default: {}, workspaces: [], spend: null, error: String(l.err || '').trim().split('\n').pop() || 'cel subagents list did not answer' };
+      return { classes: [], default: {}, workspaces: [], spend: null, error: errorLine(l.err) || 'cel subagents list did not answer' };
     }
     return { classes: v.classes.filter(isObj), default: isObj(v.default) ? v.default : {}, workspaces: Array.isArray(v.workspaces) ? v.workspaces.filter(isObj) : [],
       spend: isObj(spend) && typeof spend.message === 'string' ? { attributable: spend.attributable === true, message: spend.message } : null, error: null };
@@ -3188,7 +3187,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     let v = null;
     try { v = JSON.parse(r.out); } catch { /* said below */ }
     if (isObj(v) && typeof v.ok === 'boolean') return [v.ok ? 200 : 409, v];
-    return [502, { ok: false, message: String(r.err || '').trim().split('\n').pop() || 'cel subagents did not answer; nothing written' }];
+    return [502, { ok: false, message: errorLine(r.err) || 'cel subagents did not answer; nothing written' }];
   };
 
   // ---- bots (tools/dash/app's Bots page, under Settings > Agents & models) ----
@@ -3339,8 +3338,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const r = await botCel([verb, id], verb === 'run' ? BOT_RUN_MS : 60000);
     delete flights['bots:read'];
     if (r.code === 0) return [200, botLastLine(r.out) || `${id}: ${verb} done`];
-    if (r.code === null) return [502, `cel bot ${verb} did not answer: ${botLastLine(r.err) || 'no answer in time'}`];
-    return [409, botLastLine(r.out) || botLastLine(r.err) || `cel bot ${verb} refused it`];
+    if (r.code === null) return [502, `cel bot ${verb} did not answer: ${errorLine(r.err) || 'no answer in time'}`];
+    return [409, errorLine(r.out) || errorLine(r.err) || `cel bot ${verb} refused it`];
   };
   // the owner's Add of one shipped template: the id is checked against the shipped list here (never a path from the page),
   // then cel's own `bot add <id>` declares it, off. Turning it on is the enable above, as for any declared bot.
@@ -3353,8 +3352,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const r = await botCel(['add', id]);
     delete flights['bots:read'];
     if (r.code === 0) return [200, botLastLine(r.out) || `${id}: added`];
-    if (r.code === null) return [502, `cel bot add did not answer: ${botLastLine(r.err) || 'no answer in time'}`];
-    return [409, botLastLine(r.out) || botLastLine(r.err) || 'cel bot add refused it'];
+    if (r.code === null) return [502, `cel bot add did not answer: ${errorLine(r.err) || 'no answer in time'}`];
+    return [409, errorLine(r.out) || errorLine(r.err) || 'cel bot add refused it'];
   };
 
   // ---- skills (tools/dash/app's Skills screen) ----------------------------
@@ -3383,7 +3382,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   });
   const parsedOf = (text) => { try { return JSON.parse(text); } catch { return null; } };
   // cel's last words on stderr, without the verb's prefix
-  const skillSaid = (r) => String(r.err || '').trim().split('\n').pop().replace(/^cel skills [a-z-]+: /, '')
+  const skillSaid = (r) => errorLine(r.err).replace(/^cel skills [a-z-]+: /, '')
     || (r.code === null ? 'cel skills did not answer' : `cel skills exited ${r.code} with no answer`);
   // the list and the sets, read at most once per SKILLS_TTL and shared by every ask. A write the
   // server makes moves skillsGen on: a read that began before it is read again, so a list from

@@ -8,7 +8,7 @@
 // which come back for every PR as it lands. The landing runs here, not in the
 // page's request: its state is kept on the server, so a dropped connection or a
 // closed dialog loses nothing, and there is one at a time.
-import { execFile } from 'node:child_process';
+import { errorLine, execFile } from './childerr.mjs';
 import { readFileSync } from 'node:fs';
 import { underSuite } from '../under-suite.mjs';
 
@@ -27,7 +27,7 @@ const clean = (text) => text.split('\n')
 export const wordsOf = (out, errOut, ok) => {
   const lines = [...clean(out), ...clean(errOut)];
   if (ok) return lines.find((l) => /^(✓\s*)?landed \S+#\d+/.test(l))?.replace(/^✓\s*/, '') ?? '';
-  const refused = lines.find((l) => /^✗/.test(l)) ?? lines[lines.length - 1] ?? '';
+  const refused = lines.find((l) => /^✗/.test(l)) ?? errorLine(lines.join('\n'));
   return refused.replace(/^✗\s*/, '').replace(/^cel pr [a-z-]+: /, '');
 };
 

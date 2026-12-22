@@ -40,7 +40,7 @@ printf '[]'
 EOF
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   mkdir -p "$T/root/bin" "$T/root/tools"
-  cp -r "$CEL_ROOT/tools/dash" "$CEL_ROOT/tools/bots" "$T/root/tools/"
+  cp -r "$CEL_ROOT/tools/dash" "$CEL_ROOT/tools/bots" "$CEL_ROOT/tools/drive" "$T/root/tools/"
   cp "$CEL_ROOT/tools/http-security.mjs" "$CEL_ROOT/tools/under-suite.mjs" "$T/root/tools/"
   # the suite seam (port 0) is honoured under this checkout's own tests/run.sh
   ln -s "$CEL_ROOT/tests" "$T/root/tests"
@@ -205,7 +205,7 @@ EOF
   printf 'name: alpha\ndash: {port: 7770}\n' >"$T/alpha/workspace.yaml"
   printf 'name: beta\ndash: {port: 7771}\n' >"$T/beta/workspace.yaml"
   mkdir -p "$T/root/bin" "$T/root/tools"
-  cp -r "$CEL_ROOT/tools/dash" "$CEL_ROOT/tools/bots" "$T/root/tools/"
+  cp -r "$CEL_ROOT/tools/dash" "$CEL_ROOT/tools/bots" "$CEL_ROOT/tools/drive" "$T/root/tools/"
   cp "$CEL_ROOT/tools/http-security.mjs" "$CEL_ROOT/tools/under-suite.mjs" "$T/root/tools/"
   # the suite seam (port 0) is honoured under this checkout's own tests/run.sh
   ln -s "$CEL_ROOT/tests" "$T/root/tests"

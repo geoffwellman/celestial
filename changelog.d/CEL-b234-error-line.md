@@ -1,0 +1,2 @@
+### Fixed
+- When a command the dashboard runs fails, the page shows the line that names the error, never node's version, a stack frame or a blank line. A crash in node used to read `Node.js v24.21.0` and nothing else. The dashboard's log now keeps the failed command's name, how it ended and its error output (up to 4000 characters, secrets redacted); the same failure repeated within 10 minutes is counted, not written again.

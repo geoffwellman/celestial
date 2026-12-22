@@ -1519,6 +1519,24 @@ test_dash_app_accounts_feed_passes_named_fields_and_cel_quotas_pool_usage() {
   _da_down
 }
 
+# cel dies in node: the page names the error, not node's version, and the log has the whole of it
+test_dash_app_accounts_names_the_error_of_a_crashed_command() {
+  _da_boot || return 1
+  printf 'const status = undefined;\nprocess.stderr.write("api_key=aaaabbbb11112222\\n");\nconsole.log(status.pools);\n' > "$T/crash.mjs"
+  printf '#!/usr/bin/env bash\ncase "$*" in "gateway pools"*) exec "%s" "%s" ;; esac\nprintf "[]"\n' "$DA_NODE" "$T/crash.mjs" > "$T/bin/cel"
+  local body i
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+    [ "$(jq -r '.error // ""' <<<"$body")" != "" ] && break
+    sleep 0.3
+  done
+  assert_eq "$(jq -r .error <<<"$body")" "TypeError: Cannot read properties of undefined (reading 'pools')" || { _da_down; return 1; }
+  local line; line="$(grep 'failed: cel gateway pools: exit 1:' "$T/dash.log" | head -1)"
+  assert_contains "$line" "crash.mjs:3" || { tail -5 "$T/dash.log"; _da_down; return 1; }
+  assert_contains "$line" "api_key=[redacted]" || { _da_down; return 1; }
+  _da_down
+}
+
 test_dash_app_accounts_save_and_apply_go_through_cel_and_keep_the_state_on_a_refusal() {
   _da_boot || return 1
   _da_acc_standin
