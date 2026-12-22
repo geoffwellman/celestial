@@ -17,6 +17,7 @@ export function createLive({ snapshot, interval = 1000 }) {
   let timer;
   const send = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   function tick() {
+    if (!clients.size) return;
     const keys = probe();
     if (!keys) return;
     for (const [res, page] of clients) {
@@ -55,5 +56,6 @@ export function createLive({ snapshot, interval = 1000 }) {
       if (!clients.size) { clearInterval(timer); timer = null; }
     });
   }
-  return { attach };
+  // `tick` is also asked for between two of the timer's own: when something the page waits for is known to be there
+  return { attach, tick };
 }

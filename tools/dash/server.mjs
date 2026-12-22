@@ -860,6 +860,7 @@ setInterval(() => {
 }, STATE_TTL()).unref();
 
 const live = createLive({ snapshot: v2.liveSnapshot });
+v2.onLiveNews(live.tick);
 const server = createServer(async (req, res) => {
   if (req.method === 'POST') states.clear();
   res.on('finish', () => logReq(req, res.statusCode));

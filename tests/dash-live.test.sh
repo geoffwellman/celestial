@@ -131,9 +131,8 @@ test_live_agent_state_change_reaches_home() {
   printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
   # Herdr has no per-agent receipt. The steward's pane sample signals the change.
   printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
-  _live_wait '"url":"/api/v2/home?ws=alpha"'
-  curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")'
-  [ $(( $(date +%s%3N) - start )) -lt 5000 ]
+  # the first push may be a late part of the first answer, so this follows them as a page does
+  _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
 }
 
 test_live_unchanged_roster_starts_no_children_then_rex_receipt_wakes_home() {
@@ -151,8 +150,7 @@ test_live_unchanged_roster_starts_no_children_then_rex_receipt_wakes_home() {
   assert_eq "$(grep -c 'agent list' "$CEL_SPAWN_LOG")" "$before"
   jq '.agent_status="working"' "$CEL_REX_STATE/widget.json" > "$T/next"
   mv "$T/next" "$CEL_REX_STATE/widget.json"
-  _live_wait '"url":"/api/v2/home?ws=alpha"'
-  curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")'
+  _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$(date +%s%3N)"
   assert_eq "$(grep -c 'agent list' "$CEL_SPAWN_LOG")" "$((before+1))"
 }
 
@@ -185,6 +183,20 @@ test_live_an_agent_change_shows_when_its_slow_read_is_done() {
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   local start; start="$(date +%s%3N)"
   jq '.agent_status="working"' "$CEL_REX_STATE/widget.json" > "$T/next" && mv "$T/next" "$CEL_REX_STATE/widget.json"
+  _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
+}
+
+# The worst moment for a change: just after the roster was read, inside the 3 s before it may be read again. Every part of
+# Home is late here, as on a busy box.
+test_live_an_agent_change_just_after_a_read_still_shows_within_five_seconds() {
+  export CEL_DASH_SNAPSHOT_FAST_MS=20
+  _live_boot
+  local i start
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  for i in {1..40}; do curl -fsS "$base/home?ws=alpha" | jq -e '.loading | index("agents") | not' >/dev/null && break; sleep 0.1; done
+  printf '#!/bin/sh\nsleep 0.8\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  start=$(date +%s%3N)
+  printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
   _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
 }
 
@@ -262,6 +274,5 @@ test_live_landed_pr_invalidates_home_before_its_ttl() {
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   printf '[]' > "$PRS_FILE"
   touch "$XDG_STATE_HOME/cel/pr-changed"
-  _live_wait '"url":"/api/v2/home?ws=alpha"'
-  curl -fsS "$base/home?ws=alpha" | jq -e '.prs == []'
+  _live_follow 'home?ws=alpha' '.prs == [] and (.loading | index("prs") | not)' 5000 "$(date +%s%3N)"
 }

@@ -270,8 +270,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // ONLY A READ THAT BROUGHT SOMETHING IS SAID: a failed one is not kept, so the ask it caused would start it again, and
   // one slow failing command would run for as long as a page is open.
   let arrivals = 0;
+  // the live feed looks once a second; it is asked to look now, or in `ms`, when there is something to say. One look for
+  // several, and never a later one in place of an earlier.
+  let look = () => {}; let lookAt = 0; let lookTimer = null;
+  const lookIn = (ms) => {
+    const at = Date.now() + ms;
+    if (lookTimer && lookAt <= at) return;
+    clearTimeout(lookTimer);
+    lookAt = at;
+    lookTimer = setTimeout(() => { lookTimer = null; look(); }, ms).unref();
+  };
+  const onLiveNews = (fn) => { look = fn; };
   const arrived = () => {
     arrivals++;
+    lookIn(200); // parts that arrive together are said together
     for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
   };
   // the server's own kept reads (cached.mjs): there is a value, and the last read did not fail
@@ -3947,7 +3959,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const next = rosterStamp();
     const e = cache.agents;
     roster ??= e?.probe ?? next;
-    if (next !== roster && (!e || e.probe === next || Date.now() - e.t >= REREAD_FLOOR())) {
+    const early = next !== roster && e && e.probe !== next ? REREAD_FLOOR() - (Date.now() - e.t) : 0;
+    // seen inside the re-read floor: looked at again as it ends, not up to a second after
+    if (early > 0) lookIn(early + 5);
+    if (next !== roster && early <= 0) {
       roster = next;
       for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
     }
@@ -3955,5 +3970,5 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return { skills: checkSkills(), home, decisions: inbox, checkpoint: inbox, backlog,
       runs, run: runs, pipelines, pulls: pr, news: home + backlog + runs, shell: home, teams: roster };
   }
-  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot, rosterStamp };
+  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot, onLiveNews, rosterStamp };
 };
