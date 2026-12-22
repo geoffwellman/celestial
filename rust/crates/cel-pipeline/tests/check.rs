@@ -1085,3 +1085,46 @@ fn a_shared_reviewer_is_refused_beside_the_products_repo_reviewer() {
     step(&mut d, "review")["owner"] = json!("product-agent");
     assert!(check_declared(&d, Some("widget"), &the_box()).is_ok());
 }
+
+/// A step a recurring job owns is one the engine does not run yet: a file
+/// checked against the box refuses it, naming the step and the shared agent
+/// of the box that fits what it returns. A run's own copy is read without
+/// the box and without that rule, so an old run still reads.
+#[test]
+fn a_step_a_recurring_job_owns_is_refused_when_checked_and_still_read() {
+    let mut d = shared("widget");
+    step(&mut d, "review")["owner"] = json!("reviewer");
+    d["recurring"] = json!([{"id": "reviewer", "trigger": "pr_head"}]);
+    refused_by(
+        &d,
+        &the_box(),
+        "steps.review.owner",
+        &[
+            "\"reviewer\" is a recurring job, and the run engine does not run a step a recurring job owns yet",
+            "use owner: shared:reviewer (the box's shared reviewer",
+        ],
+    );
+    assert!(
+        check(&d, Some("widget")).is_ok(),
+        "a run's copy is read by its own rules"
+    );
+}
+
+/// With no shared agent of the box that fits the step, the message says what
+/// to use instead: the product's agent, or a shared agent whose kind fits.
+#[test]
+fn a_recurring_job_owned_step_with_no_fitting_box_agent_says_what_to_use() {
+    let mut d = shared("widget");
+    step(&mut d, "review")["owner"] = json!("reviewer");
+    d["recurring"] = json!([{"id": "reviewer", "trigger": "pr_head"}]);
+    let none = Declared {
+        file: "/box/cel/shared/agents.yaml".into(),
+        agents: Ok(Vec::new()),
+    };
+    refused_by(
+        &d,
+        &none,
+        "steps.review.owner",
+        &["use owner: product-agent, or a shared agent of the box whose kind fits"],
+    );
+}

@@ -463,6 +463,27 @@ fn shared_owner(owner: Option<&str>) -> Option<&str> {
     owner?.strip_prefix(shared::PREFIX)
 }
 
+/// What the run engine does with a long-lived step's owner: the one place
+/// that says it. The product agent is given the step; a shared agent's job
+/// queues it; any other name is a recurring job's, and the engine does not
+/// run a step one owns yet (its agent runs on its own triggers only). The
+/// pipeline check refuses that last case by this same classification.
+pub enum LongLivedOwner<'a> {
+    ProductAgent,
+    Shared(&'a str),
+    RecurringJob(&'a str),
+}
+
+pub fn long_lived_owner(owner: &str) -> LongLivedOwner<'_> {
+    if owner == "product-agent" {
+        LongLivedOwner::ProductAgent
+    } else if let Some(name) = owner.strip_prefix(shared::PREFIX) {
+        LongLivedOwner::Shared(name)
+    } else {
+        LongLivedOwner::RecurringJob(owner)
+    }
+}
+
 /// A new step key: 32 hex digits from the system's random source.
 fn new_key() -> Result<String, String> {
     use std::io::Read;
@@ -1389,9 +1410,9 @@ fn start(
                     Err(why) => fail(said, why),
                 };
             }
-            if owner != "product-agent" {
+            if let LongLivedOwner::RecurringJob(job) = long_lived_owner(owner) {
                 return fail(said, format!(
-                    "its owner is the recurring job {owner}, whose agent runs on its own triggers only: a run's step a recurring job owns does not run yet (factory plan P6 PR 3)"
+                    "its owner is the recurring job {job}, whose agent runs on its own triggers only: a run's step a recurring job owns does not run yet (factory plan P6 PR 3)"
                 ));
             }
             let Some(k) = step_key(st, i, round) else {

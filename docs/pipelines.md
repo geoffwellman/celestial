@@ -124,8 +124,8 @@ steps:
     name: Review
     kind: agent
     lifespan: long-lived
-    owner: reviewer
-    about: The repo's reviewer records its verdict at the exact head.
+    owner: shared:reviewer
+    about: The box's reviewer records its verdict at the exact head.
     takes:
       pr: pr
       head: sha
@@ -145,14 +145,11 @@ steps:
   - id: qa
     name: QA
     kind: agent
-    lifespan: one-time
-    about: When the dashboard changes, a short-lived agent checks each criterion in a browser.
+    lifespan: long-lived
+    owner: shared:qa
+    about: When the dashboard changes, the box's QA agent checks each criterion in a browser.
     when:
       paths: ["tools/dash/**"]
-    runs_on:
-      sandbox: daytona
-      image: platform
-    budget_usd: 1.50
     max_rounds: 2
     takes:
       pr: pr
@@ -187,21 +184,16 @@ steps:
     takes:
       pr: pr
     # cel pr land writes no fields: land hands over none
-
-recurring:
-  - id: reviewer
-    about: Reviews each celestial PR at its exact head, with a fresh session for each PR.
-    trigger: pr_head
-    runs_on: host
 ```
 
 Read top to bottom: the owner (or another app, over A2A) asks for something;
 the product agent writes the handover; a one-time agent in a Daytona sandbox
 builds it, within two hours (its `timeout`), and is shut down when its step
-ends; the repo's reviewer sends it back to implement while it asks for
-changes (at most 3 rounds, implement's `max_rounds`) and asks the owner if the
-change drifted from its handover; QA runs only when `tools/dash/**` changed;
-the checkpoint records its call; `cel pr land` merges it.
+ends; the box's reviewer (`shared:reviewer`, [shared-agents.md](shared-agents.md))
+judges the PR at its exact head, sending it back to implement while it asks for
+changes (at most 3 rounds, implement's `max_rounds`) and asking the owner if the
+change drifted from its handover; the box's QA agent (`shared:qa`) runs only when
+`tools/dash/**` changed; the checkpoint records its call; `cel pr land` merges it.
 
 ## Validating
 
@@ -216,7 +208,7 @@ It exits 0 when every file is valid, 1 when any is not, and 2 for a usage
 error. A valid file gets one line:
 
 ```
-.../.cel/pipelines/celestial.yaml: valid - 6 steps (intake > implement > review > qa > checkpoint > land), 1 recurring job
+.../.cel/pipelines/celestial.yaml: valid - 6 steps (intake > implement > review > qa > checkpoint > land)
 ```
 
 An invalid one gets one line per problem, each naming the field (as jq would
@@ -242,6 +234,19 @@ box's shared agents too: the name is declared there, and its kind fits the
 step ([shared-agents.md](shared-agents.md)). `save`, `run start` and
 `adopt` check it the same way; a run's own copy of its pipeline is never
 checked against the box.
+
+A long-lived step whose owner is a recurring job's id is refused by these same
+checks: the run engine does not run a step a recurring job owns yet, so the
+problem names the step and what to use instead - the box's shared agent whose
+kind fits what the step returns (`owner: shared:reviewer`), or `product-agent`:
+
+```
+celestial.yaml: steps.review.owner: "reviewer" is a recurring job, and the run engine does not run a step a recurring job owns yet (its agent runs on its own triggers only): use owner: shared:reviewer (the box's shared reviewer, which fits what the step returns), or owner: product-agent
+```
+
+A run keeps its own copy of its pipeline and is read by the file's own rules
+([Moving runs](#moving-runs)), so a run made before the rule still shows, and
+the recurring job itself still runs while the file says so.
 
 With `--json`, each file's object also holds the file as written (`text`,
 null when there is none) and, for a valid file, the pipeline as it is read

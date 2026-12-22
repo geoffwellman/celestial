@@ -12,6 +12,7 @@ use crate::model::*;
 use crate::run::SPEND_FLOOR_USD;
 use crate::secret;
 use crate::shared::{self, Declared, SharedKind};
+use crate::steps::{long_lived_owner, LongLivedOwner};
 use crate::ty::{is_word, Ty};
 
 /// The pipeline file versions this crate reads.
@@ -1090,6 +1091,18 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
                         return shared_owner(ck, at, label, name, &takes, &returns, ctx);
                     }
                     let ok = w == PRODUCT_AGENT || ctx.jobs.contains(w);
+                    // The engine does not run a step a recurring job owns:
+                    // a checked file (validate, save, run start, adopt) says
+                    // so. A run's own copy is read without the box, and
+                    // without this rule.
+                    if let (true, Some(d), LongLivedOwner::RecurringJob(job)) =
+                        (ok, ctx.shared, long_lived_owner(w))
+                    {
+                        ck.bad(
+                            &join(at, "owner"),
+                            job_owned(d, label, job, &returns),
+                        );
+                    }
                     if !ok {
                         let jobs = if ctx.jobs.is_empty() { "none".to_string() } else { ctx.jobs.join(", ") };
                         ck.bad(
@@ -1339,6 +1352,31 @@ fn shared_owner(
         );
     }
     true
+}
+
+/// The problem for a step a recurring job owns, in a file checked against
+/// the box: the engine does not run such a step yet, so the message names
+/// what to use instead - a shared agent of the box whose kind fits what the
+/// step returns, when it declares one.
+fn job_owned(d: &Declared, label: &str, job: &str, returns: &[Field]) -> String {
+    let judges = judgement_of(returns).map(|(_, j)| j);
+    let instead = match &d.agents {
+        Ok(agents) => match agents
+            .iter()
+            .find(|a| shared::kind_fits(a, label, judges).is_ok())
+        {
+            Some(a) => format!(
+                "use owner: shared:{} (the box's shared {}, which fits what the step returns), or owner: product-agent",
+                a.name,
+                a.kind.word()
+            ),
+            None => "use owner: product-agent, or a shared agent of the box whose kind fits what the step returns (cel shared validate lists them)".to_string(),
+        },
+        Err(_) => "use owner: product-agent, or shared:<name> once the box's shared agents file is valid (cel shared validate)".to_string(),
+    };
+    format!(
+        "\"{job}\" is a recurring job, and the run engine does not run a step a recurring job owns yet (its agent runs on its own triggers only): {instead}"
+    )
 }
 
 /// `scope_drift` IS A REVIEW'S WORD on how far the change has drifted from
