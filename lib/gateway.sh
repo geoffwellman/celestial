@@ -762,8 +762,8 @@ gateway_catalog_tick() {
 # in omp's tree, where omp's startup renames them from under the live process.
 # A custom pi-only root is an explicit choice, spelled CEL_PI_AGENT_DIR (the
 # twin of CEL_OMP_AGENT_DIR). Every consumer - the models writer, the child's
-# environment, doctor - asks this function, and the child is always handed
-# the answer.
+# environment, doctor - asks this function. The child is handed the answer
+# only when it is not pi's own default (_run_launch_env).
 gateway_pi_dir() { _agent_root_abs "${CEL_PI_AGENT_DIR:-$HOME/.pi/agent}"; }
 
 # Register published gateway chat IDs; enrich capabilities only by exact ID.

@@ -68,13 +68,15 @@ function commandFailure(bin, args, result) {
 }
 function selectedEnv(pid) {
   // Values outside this launch-identity allowlist never leave /proc parsing.
-  const allowed = new Set(['CEL_AGENT_NAME', 'CEL_ROLE', 'CEL_ROLE_FILE', 'CEL_WORKSPACE', 'CEL_ROOT', 'CEL_REX_RECORD', 'PI_CODING_AGENT_DIR', 'CEL_WATCH_PARENT_POLL']);
+  const allowed = new Set(['CEL_AGENT_NAME', 'CEL_ROLE', 'CEL_ROLE_FILE', 'CEL_WORKSPACE', 'CEL_ROOT', 'CEL_REX_RECORD', 'CEL_PI_ROOT', 'PI_CODING_AGENT_DIR', 'CEL_WATCH_PARENT_POLL']);
   const result = {};
   for (const entry of fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')) {
     const equal = entry.indexOf('=');
     const key = entry.slice(0, equal);
     if (allowed.has(key)) result[key] = entry.slice(equal + 1);
   }
+  // Pi on its default root is launched without the variable (lib/run.sh _run_launch_env); the launch still says which root
+  if (result.PI_CODING_AGENT_DIR === undefined && result.CEL_PI_ROOT !== undefined) result.PI_CODING_AGENT_DIR = result.CEL_PI_ROOT;
   return result;
 }
 function processIdentity(pid) {

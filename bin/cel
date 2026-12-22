@@ -49,6 +49,12 @@ for _cel_f in $(compgen -A function); do unset -f "$_cel_f"; done
 unset _cel_f
 set -euo pipefail
 
+# PI'S OWN ROOT REACHES NO OMP CEL STARTS (b229). An agent launched before cel
+# stopped exporting it still has it in its shells, and an omp cel runs from one
+# (`omp usage`, a plugin install) would rename pi's live session folders. It
+# names pi's default, so nothing is lost without it.
+[ "${PI_CODING_AGENT_DIR:-}" != "${HOME:-}/.pi/agent" ] || unset PI_CODING_AGENT_DIR
+
 # ROOT RUNS ONLY THE STEWARD GUARD, IN AN ENVIRONMENT OF ITS OWN. Under sudo,
 # HOME, XDG_* and the rest may still be the owner's, so anything cel read at
 # startup could be the owner's to write. As root only `cel steward guard

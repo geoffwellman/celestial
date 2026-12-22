@@ -278,9 +278,9 @@ SH
 }
 
 _rr_start() {
-  (cd "$RR_CO" && exec env CEL_AGENT_NAME="$RR_ALIAS" CEL_ROLE=reviewer CEL_REX_RECORD="$RR_RECEIPT" CEL_SESSION_BACKEND=rex \
+  (cd "$RR_CO" && exec env -u PI_CODING_AGENT_DIR CEL_AGENT_NAME="$RR_ALIAS" CEL_ROLE=reviewer CEL_REX_RECORD="$RR_RECEIPT" CEL_SESSION_BACKEND=rex \
     CEL_WORKSPACE_DIR="$RR_WS" CEL_WORKSPACE="$RR_WS" CEL_REPO=widget CEL_PR=71 \
-    CEL_ROLE_FILE="$RR_WS/.cel/reviews/pr-71/role-reviewer.md" CEL_ROOT="$CEL_ROOT" PI_CODING_AGENT_DIR="$PI_CODING_AGENT_DIR" \
+    CEL_ROLE_FILE="$RR_WS/.cel/reviews/pr-71/role-reviewer.md" CEL_ROOT="$CEL_ROOT" CEL_PI_ROOT="$PI_CODING_AGENT_DIR" \
     "$RR_NODE" "$RR_T/runtime.mjs") &
   RR_PID=$!
   RR_PID_START="$(_rex_pid_start "$RR_PID")"

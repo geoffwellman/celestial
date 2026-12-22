@@ -30,9 +30,9 @@ test_agent_roots_pi_ignores_an_inherited_omp_root() {
   _ar_setup
   export PI_CODING_AGENT_DIR="$HOME/.omp/agent"
   assert_eq "$(gateway_pi_dir)" "$HOME/.pi/agent"
-  local got; got="$(bash -c "$(_ar_line pi) printenv PI_CODING_AGENT_DIR")"
-  assert_eq "$got" "$HOME/.pi/agent"
-  # omp's own default root rides in no variable: the leaked value is removed
+  # neither harness's own default root rides in the variable: the leaked value is removed
+  local got; got="$(bash -c "$(_ar_line pi) sh -c 'printf \"%s|%s\" \"\${PI_CODING_AGENT_DIR-unset}\" \"\$CEL_PI_ROOT\"'")"
+  assert_eq "$got" "unset|$HOME/.pi/agent"
   got="$(bash -c "$(_ar_line omp) sh -c 'printf %s \"\${PI_CODING_AGENT_DIR-unset}\"'")"
   assert_eq "$got" unset
   _ar_teardown
@@ -57,6 +57,50 @@ test_agent_roots_omp_default_root_does_not_reach_its_child_shells() {
   assert_eq "$got" unset || { _ar_teardown; return 1; }
   export CEL_OMP_AGENT_DIR="$T/myomp"
   assert_eq "$(bash -c "$(_ar_line omp) printenv PI_CODING_AGENT_DIR")" "$T/myomp" || { _ar_teardown; return 1; }
+  _ar_teardown
+}
+
+# PI'S ROOT STAYS PI'S (b229, 2026-12-22). A pi agent's shell carried
+# PI_CODING_AGENT_DIR=~/.pi/agent, so an omp started from it migrated pi's
+# session folders: 1,852 renamed under live agents. The stand-in omp does what
+# omp's startup does; the stand-in pi starts it the way pi's bash tool would.
+_ar_fake_omp() {
+  mkdir -p "$T/bin" "$HOME/.pi/agent/sessions/--home-user-work--"
+  printf 'log\n' > "$HOME/.pi/agent/sessions/--home-user-work--/s.jsonl"
+  cat > "$T/bin/omp" <<'EOF'
+#!/usr/bin/env bash
+cd "${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}/sessions" 2>/dev/null || exit 0
+for d in ./--*--; do [ ! -d "$d" ] || mv -T -- "$d" "./-${d:8:-2}"; done
+EOF
+  printf '#!/bin/sh\nexec sh -c omp\n' > "$T/bin/pi-standin"
+  chmod +x "$T/bin/omp" "$T/bin/pi-standin"
+}
+test_agent_roots_omp_from_a_pi_agents_shell_moves_no_session_folder() {
+  _ar_setup; _ar_fake_omp
+  # the stand-in does move them when it is handed pi's root
+  PATH="$T/bin:$PATH" PI_CODING_AGENT_DIR="$HOME/.pi/agent" "$T/bin/pi-standin"
+  [ ! -e "$HOME/.pi/agent/sessions/--home-user-work--" ] || { echo "the stand-in omp moved nothing - this test proves nothing"; _ar_teardown; return 1; }
+  rm -rf "$HOME/.pi"; _ar_fake_omp
+  export PI_CODING_AGENT_DIR="$HOME/.pi/agent"   # the pane was a pi agent's shell
+  bash -c "$(_ar_line pi) env PATH='$T/bin:$PATH' $T/bin/pi-standin"
+  assert_eq "$(cat "$HOME/.pi/agent/sessions/--home-user-work--/s.jsonl" 2>/dev/null)" log || { ls -A "$HOME/.pi/agent/sessions"; _ar_teardown; return 1; }
+  # an omp cel itself runs from such a shell gets no root either
+  assert_eq "$(PI_CODING_AGENT_DIR="$HOME/.pi/agent" bash -c "$(sed -n '/^\[ "\${PI_CODING_AGENT_DIR:-}" != /p' "$CEL_ROOT/bin/cel"); printf %s \"\${PI_CODING_AGENT_DIR-unset}\"")" unset
+  _ar_teardown
+}
+
+test_agent_roots_doctor_names_an_agent_whose_shells_carry_pis_root() {
+  _ar_setup
+  source "$CEL_ROOT/lib/doctor.sh"
+  assert_eq "$(doctor_pi_root_carriers_lines 2>&1)" "" || { _ar_teardown; return 1; }
+  # a custom pi root elsewhere is not pi's root here
+  env CEL_AGENT_NAME=gadget-orch PI_CODING_AGENT_DIR="$T/elsewhere" sleep 60 & local other=$!
+  env CEL_AGENT_NAME=widget-orch PI_CODING_AGENT_DIR="$HOME/.pi/agent" sleep 60 & local old=$!
+  # one with no name is given by its pid
+  env -u CEL_AGENT_NAME -u CEL_INBOX_ME PI_CODING_AGENT_DIR="$HOME/.pi/agent" sleep 60 & local bare=$!
+  local out i; for i in 1 2 3 4 5 6 7 8 9 10; do out="$(doctor_pi_root_carriers_lines 2>&1)"; case "$out" in *pid*widget-orch*) break ;; esac; sleep 0.1; done
+  kill "$other" "$old" "$bare"; wait "$other" "$old" "$bare" 2>/dev/null || true
+  assert_contains "$out" "in the shells of: pid $bare, widget-orch -" || { _ar_teardown; return 1; }
   _ar_teardown
 }
 
@@ -129,7 +173,7 @@ test_agent_roots_launch_exports_do_not_survive_in_the_pane_shell() {
   local out; out="$(env -u CEL_SESSION_ID -u PI_CODING_AGENT_DIR -u OMP_GATEWAY_TOKEN bash -c \
     "$line sh -c 'printf \"in-agent:%s|%s|%s\\n\" \"\$CEL_SESSION_ID\" \"\$OMP_GATEWAY_TOKEN\" \"\$PI_CODING_AGENT_DIR\"'
      printf 'after:%s|%s|%s\\n' \"\${CEL_SESSION_ID-unset}\" \"\${OMP_GATEWAY_TOKEN-unset}\" \"\${PI_CODING_AGENT_DIR-unset}\"")"
-  assert_contains "$out" "in-agent:child-a|fixture-key|$HOME/.pi/agent"
+  assert_contains "$out" "in-agent:child-a|fixture-key|"$'\n'
   assert_contains "$out" "after:unset|unset|unset"
   # a second child in the same pane gets its own session id
   GATEWAY_ENV=(); PROFILE_VIA=gateway _run_profile_gateway_setup pi child-b 1 0 child-b
