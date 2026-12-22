@@ -199,10 +199,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // floor is answered with the kept value, and nothing else would tell the page once that change can be read. So it is
   // told then: one push for each key at a time, and no read is started here. After a read that failed nothing is owed.
   const owing = new Set();
-  const owed = (key, at) => {
+  const owed = (key, at, drop = () => {}) => {
     if (owing.has(key)) return;
     owing.add(key);
-    setTimeout(() => { owing.delete(key); arrived(); }, Math.max(0, at - Date.now()) + 5).unref();
+    setTimeout(() => { owing.delete(key); drop(); arrived(); }, Math.max(0, at - Date.now()) + 5).unref();
   };
   const flights = {};
   const slow = (key, ttlMs, fn, changedAt = null, floor = REREAD_FLOOR()) => {
@@ -242,20 +242,32 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const keptOf = {};
   // an approvals answer older than this is no answer: a failing source does not keep its rows for ever
   const APPROVALS_MAX_MS = () => Number(process.env.CEL_DASH_APPROVALS_MAX_AGE_MS) || 900000;
-  const kept = (key, { ttlMs, backoffMs = 60000, fn, savedAs = null, fresh = false }) => {
-    const e = keptOf[key] || (keptOf[key] = { v: undefined, at: 0, p: null, retryAt: 0, loaded: false, fn, failing: false });
+  // `changedAt` (b233): a stamp of the files that can change the answer before its ttl. Once it moves the read is made again
+  // behind the kept answer, at most once in the re-read floor. When the new one is in, or can be asked for, `drop` lets go
+  // of what was composed from the old one and the open pages are told.
+  const kept = (key, { ttlMs, backoffMs = 60000, fn, savedAs = null, fresh = false, changedAt = null, drop = () => {} }) => {
+    const e = keptOf[key] || (keptOf[key] = { v: undefined, at: 0, p: null, retryAt: 0, loaded: false, fn, failing: false, began: 0, probe: null });
     e.fn = fn;
     if (!e.loaded && savedAs) {
       e.loaded = true;
       const s = saved.read(savedAs.kind, savedAs.key);
       if (s && e.v === undefined) { e.v = s.v; e.at = Date.parse(s.at); }
     }
+    const stamp = changedAt ? changedAt() : null;
+    const moved = changedAt !== null && e.v !== undefined && stamp !== e.probe;
+    const free = e.began + REREAD_FLOOR();
+    if (moved && !e.failing) {
+      if (e.p) e.p.then((v) => { if (v !== null && changedAt() !== e.probe) owed(key, free, drop); });
+      else if (Date.now() < free) owed(key, free, drop);
+    }
     // a fresh read (a write's own) starts now, even within a back-off, and is saved at once
-    if (!e.p && (fresh || ((e.v === undefined || Date.now() - e.at >= ttlMs) && Date.now() >= e.retryAt))) {
+    if (!e.p && (fresh || ((e.v === undefined || Date.now() - e.at >= ttlMs || (moved && Date.now() >= free)) && Date.now() >= e.retryAt))) {
+      e.began = Date.now();
       e.p = Promise.resolve().then(() => e.fn()).then((v) => {
         if (v === undefined || v === null) { e.failing = true; e.retryAt = Date.now() + backoffMs; return null; }
-        e.v = v; e.at = Date.now(); e.retryAt = 0; e.failing = false;
+        e.v = v; e.at = Date.now(); e.retryAt = 0; e.failing = false; e.probe = stamp;
         if (savedAs) saved.write(savedAs.kind, savedAs.key, v, e.at, { force: fresh });
+        if (moved) { drop(); arrived(); }
         return v;
       }, () => { e.failing = true; e.retryAt = Date.now() + backoffMs; return null; }).finally(() => { e.p = null; });
     }
@@ -291,6 +303,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     lookTimer = setTimeout(() => { lookTimer = null; look(); }, ms).unref();
   };
   const onLiveNews = (fn) => { look = fn; };
+  // what the Pull requests page was given is made again at its next ask, and the page is told to ask
+  const dropPulls = () => {
+    for (const k of [...feeds.keys()]) if (k.startsWith('pulls:')) feeds.delete(k);
+    for (const k of Object.keys(flights)) if (k.startsWith('pulls:home:')) delete flights[k];
+    pullsLate++;
+  };
+  const reviewsFile = (ws) => join(ws.path, '.cel', 'solo-reviews.json');
   const arrived = () => {
     arrivals++;
     lookIn(200); // parts that arrive together are said together
@@ -922,6 +941,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!refs.length) return;
       const k = kept(`approvals:${ws.name}`, {
         ttlMs: APPROVALS_TTL(), savedAs: { kind: 'approvals', key: ws.name },
+        // a verdict recorded on this box; one given on the forge has no file here and waits for the ttl
+        changedAt: () => stampOf([reviewsFile(ws)]), drop: dropPulls,
         fn: async () => {
           const raw = await run(CEL(), ['pr', 'approvals', '--workspace', ws.name, '--json', ...refs], APPROVALS_RUN_MS());
           try { const j = JSON.parse(raw || ''); return Array.isArray(j) ? { rows: j } : null; } catch { return null; }
@@ -1266,6 +1287,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // A run that failed holds nothing: the next ask runs it again.
   const ckLast = new Map();
   const ckBehind = new Set();
+  // a set nobody asks for again (its card was answered, a record file was added) is not behind for ever: it is let go a
+  // little after its newer pages could be read, by when any answer composed from the older ones is out
+  const ckLetGo = (id, free) => setTimeout(() => {
+    const l = ckLast.get(id);
+    if (l && !l.p && Date.now() >= l.began + REREAD_FLOOR()) ckBehind.delete(id);
+  }, Math.max(0, free - Date.now()) + 5000).unref();
   const ckPages = async (files, now, hidden = []) => {
     const key = ckKeyOf(files, hidden);
     const id = JSON.stringify([hidden, files]);
@@ -1277,8 +1304,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (l.p && l.key === key) return l.p;
       if (l.p || (l.out && Date.now() < free)) {
         ckBehind.add(id);
-        if (!l.p) { owed(`gate:${id}`, free); return l.out; }
-        l.p.then((out) => { if (out) owed(`gate:${id}`, free); });
+        const owe = () => { if (l.out) owed(`gate:${id}`, free); ckLetGo(id, free); };
+        if (!l.p) { owe(); return l.out; }
+        l.p.then(owe);
         return l.had ?? l.p;
       }
     }
@@ -3996,7 +4024,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const panes = readJsonl(SAMPLES()).at(-1)?.panes || [];
     return `${current}|${pids.map((p) => existsSync(p) ? 1 : 0).join('')}|${stampOf(sandboxes)}|${JSON.stringify(panes)}`;
   }
-  let roster, homeSaid;
+  let roster, homeSaid, reviewsSeen;
   function liveSnapshot() {
     const wss = flights.v2ws?.v || [];
     const pr = checkPrs();
@@ -4013,7 +4041,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // seen inside the re-read floor: looked at again as it ends, not up to a second after
     if (early > 0) lookIn(early + 5);
     if (next !== roster && early <= 0) roster = next;
-    const home = `${pr}|${inbox}|${roster}|${arrivals}|${stampOf([join(afkDir(), 'state.json')])}`;
+    // the ask it brings starts the approvals read; what that finds is said by `approvals`
+    const reviews = stampOf(wss.filter((ws) => ws.path).map(reviewsFile));
+    if (reviews !== reviewsSeen) { if (reviewsSeen !== undefined) dropPulls(); reviewsSeen = reviews; }
+    const home = `${pr}|${inbox}|${roster}|${arrivals}|${reviews}|${stampOf([join(afkDir(), 'state.json')])}`;
     // the ask this push brings is not answered with the Home composed before it
     if (home !== homeSaid) { homeSaid = home; for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k]; }
     const late = `|${arrivals}`;
