@@ -459,7 +459,7 @@ EOF
 # still reading, and the last one is the new list.
 _live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is there; gh answers as it was when asked
   local W; W="$(mktemp -d)"
-  printf '#!/usr/bin/env bash\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
+  printf '#!/usr/bin/env bash\necho "$*" >> "$CEL_DASH_STATE_DIR/cel.asks"\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
   _live_boot "$W/cel"
   printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json" 2>/dev/null || echo "[]")" ;; *) l="[]" ;; esac\n[ ! -f "%s/state/slow" ] || sleep 3\nprintf "%%s" "$l"\n' "$T" "$T" > "$T/bin/gh"
 }
@@ -507,6 +507,27 @@ _live_keeps_prs() { # <url path>: PRs 9 and 10 are open, then 11 is as well
 }
 test_live_home_keeps_the_open_prs_during_a_slow_read() { _live_keeps_prs 'home?ws=alpha'; }
 test_live_pulls_keep_the_open_prs_during_a_slow_read() { _live_keeps_prs 'pulls?ws=alpha'; }
+# The read of a landing outlasts even the repo's budget, and another page asks for the same lists meanwhile: the held list
+# is not kept as the answer, and the page ends on the new one with nothing still read.
+_live_late_landing() { # <url path>
+  export CEL_DASH_REPO_BUDGET_MS=1000
+  _live_slow_boot
+  local _live_pr; _live_pr="$(<"$PRS_FILE")"; _live_landed 9 10
+  _live_land_and_ask() { _live_landed 10 11; ( for _ in {1..30}; do curl -fsS "$base/fleet?ws=alpha" >/dev/null; sleep 0.5; done ) & }
+  _live_keeps "$1" '[.prs[].number] | sort' '[9,10]' '[10,11]' _live_land_and_ask
+}
+test_live_home_shows_a_landing_whose_read_outlasts_the_budget() { _live_late_landing 'home?ws=alpha'; }
+test_live_pulls_show_a_landing_whose_read_outlasts_the_budget() { _live_late_landing 'pulls?ws=alpha'; }
+# while the open PRs are held, no approvals run is started for them: the next one asks for the PRs that are open now
+test_live_a_held_pr_list_starts_no_approvals_run() {
+  export CEL_DASH_APPROVALS_TTL_MS=3000
+  _live_slow_boot
+  local _live_pr; _live_pr="$(<"$PRS_FILE")"; _live_landed 9 10
+  _live_land() { : > "$T/state/cel.asks"; _live_landed 10 11; }
+  _live_keeps 'home?ws=alpha' '[.prs[].number] | sort' '[9,10]' '[10,11]' _live_land || return 1
+  local i; for i in {1..40}; do grep -q '^pr approvals ' "$T/state/cel.asks" && break; curl -fsS "$base/home?ws=alpha" >/dev/null; sleep 0.2; done
+  assert_eq "$(grep '^pr approvals ' "$T/state/cel.asks" | head -1 | grep -oE 'widget#[0-9]+' | sort | tr '\n' ' ')" "widget#10 widget#11 "
+}
 _live_merged() { # <the numbers of the merged PRs>
   jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson ns "$1" '.[0] as $p | [$ns[] | . as $n | $p + {number: $n, mergedAt: $at, state: "MERGED"}]' "$PRS_FILE" > "$T/state/next.json"
   mv "$T/state/next.json" "$T/state/merged.json"; mkdir -p "$XDG_STATE_HOME/cel"; touch "$XDG_STATE_HOME/cel/pr-changed"

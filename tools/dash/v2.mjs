@@ -497,11 +497,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const repoHeld = new Map();
   const heldList = (key) => { const h = repoHeld.get(key); return h && Date.now() - h.at <= HELD_MAX ? h.v : null; };
   const readRepos = async (kind, ps, keyOf, fn) => {
-    const got = await readAll(ps, ([ws, r]) => repoRead(keyOf(ws, r), repoTtl(keyOf(ws, r)), () => fn(ws, r)).then((v) => {
+    let over = false;
+    const got = await readAll(ps, ([ws, r]) => {
       const key = keyOf(ws, r);
-      if (v && v.rows && flights[key]?.v === v) repoHeld.set(key, { v, at: Date.now() }); else if (v && v.denied) repoHeld.delete(key);
-      return v;
-    }));
+      // a denial lets go of the held list whoever asked for the read, a refresh behind a kept answer too
+      const read = async () => { const v = await fn(ws, r); if (v && v.denied) repoHeld.delete(key); return v; };
+      return repoRead(key, repoTtl(key), read).then((v) => {
+        if (v && v.rows && flights[key]?.v === v) repoHeld.set(key, { v, at: Date.now() });
+        // past the budget the lists were made without this read: what was composed from them goes, and the pages ask again
+        if (over && v && (v.rows || v.denied)) {
+          for (const k of Object.keys(flights)) if (k.startsWith('home:open:')) delete flights[k];
+          arrived();
+        }
+        return v;
+      });
+    });
+    over = true;
     return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
   };
   // the fields the fleet, the home and the classic page's list all read
@@ -953,14 +964,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // own (workspaces(): a product's mode, solo by default, and an implicit
   // product's repo mode), the answer ws_build_mode gives.
   const soloRepos = (ws) => new Set((ws.products || []).filter((p) => p.mode === 'solo').flatMap((p) => p.repos || []));
-  const approvals = async (wss, pulls) => {
+  // `peek`: the kept answers as they are, and no run started: for a list held while the new one is read (b238), whose PRs are
+  // not the ones to ask for.
+  const approvals = async (wss, pulls, peek = false) => {
     const out = new Map();
     const ats = [];
     await Promise.all(wss.map(async (ws) => {
       const solo = soloRepos(ws);
       const refs = pulls.filter((p) => p.ws === ws.name && solo.has(p.repo)).map((p) => `${p.repo}#${p.number}`);
       if (!refs.length) return;
-      const k = kept(`approvals:${ws.name}`, {
+      const k = peek ? keptOf[`approvals:${ws.name}`] || { v: null, at: 0 } : kept(`approvals:${ws.name}`, {
         ttlMs: APPROVALS_TTL(), savedAs: { kind: 'approvals', key: ws.name },
         // a verdict recorded on this box; one given on the forge has no file here and waits for the ttl
         changedAt: () => stampOf([reviewsFile(ws)]), drop: dropPulls,
@@ -979,11 +992,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           return heldRows(keptOf[`approvals:${ws.name}`], rows);
         },
       });
-      const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
+      const got = k.v !== undefined ? k.v : peek ? null : await (k.p || Promise.resolve(null));
       // A failing run keeps serving the last good rows with their time, and the source is named
       // unavailable; rows older than APPROVALS_MAX_MS are dropped, and it stays unavailable.
       const young = !!got && Date.now() - k.at <= APPROVALS_MAX_MS();
-      note(`approvals:${ws.name}`, young && !k.failing ? got : null);
+      if (!peek) note(`approvals:${ws.name}`, young && !k.failing ? got : null);
       if (!young || k.failing) out.unavailable = true;
       if (!young) return;
       const rows = (got.rows || []).filter((a) => a && a.ref);
@@ -1154,7 +1167,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     ]);
     // open PRs read slower than the wait: the ones from before, with the approvals held for them, both still in `loading`
     const pulls = pullsRead ?? openHeld(wss);
-    const appr = apprRead ?? (pulls && !pullsRead ? (await within(approvals(wss, pulls), wait))?.v ?? null : null);
+    const appr = apprRead ?? (pulls && !pullsRead ? await approvals(wss, pulls, true) : null);
     // asks read slower than the wait: the ones from before, still named in `loading`
     const needs = needsRead ?? (loading.includes('decisions') ? await visibleCards(cache?.decisions?.v ?? null) : null);
     // a repo whose PRs could not be listed is named, not drawn as no PRs,
