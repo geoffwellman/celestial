@@ -28,7 +28,7 @@ _agent_usage() {
   cat <<'EOS'
 usage: cel agent start <role> [...]          start an agent pane (no role: Direct mode)
        cel agent restart <role> [...]        relaunch it on its session (start ... --restart)
-       cel agent stop reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run]
+       cel agent stop reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run] [--open-pr | --wedged]
        cel agent list [--json]               live Herdr and Rex agents, each with its class
        cel agent list --orchestrators [--json]
        cel agent tail <orch> [--json] [--follow] [--since <entry-id>]

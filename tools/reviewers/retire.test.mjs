@@ -27,6 +27,79 @@ const settled = () => [
 const bytes = entries => Buffer.from([header, ...entries].map(e => JSON.stringify(e)).join('\n') + '\n');
 const refusal = (fn, reason, status) => assert.throws(fn, e => e.message === reason && (!status || e.status === status));
 
+// b231 `--open-pr`: an OPEN PR is retired on purpose only when this reviewer
+// recorded a verdict of its own (any head); the basis is the open PR itself,
+// its state and head as the forge gave them, and that verdict. Without the
+// option the open PR is refused as it always was.
+test('a deliberate retirement of an open PR rests on the reviewer\'s own last verdict and needs one on record', () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-open-'));
+  try {
+    const head = 'a'.repeat(40), r = { workspace: ws, repo: 'widget', pr: 7, name: 'widget-pr-7-review' }, pr = { state: 'OPEN', headRefOid: head };
+    fs.mkdirSync(path.join(ws, '.cel'), { mode: 0o700 });
+    const file = path.join(ws, '.cel', 'solo-reviews.json');
+    const save = ledger => { fs.rmSync(file, { force: true }); fs.writeFileSync(file, JSON.stringify(ledger), { mode: 0o600 }); };
+    save({ 'widget#7': { verdict: 'changes', by: 'widget-other-review', head, at: at(3) } });
+    refusal(() => retirementBasis(r, pr, { openPr: true }), 'no_recorded_verdict', 'protected');
+    save({ 'widget#7': { verdict: 'approved', by: r.name, head: 'b'.repeat(40), at: at(3), note: 'Older head.' } });
+    const basis = retirementBasis(r, pr, { openPr: true });
+    assert.equal(basis.kind, 'pull_request_open_deliberate');
+    assert.deepEqual([basis.state, basis.headRefOid], ['OPEN', head]);
+    assert.equal(basis.lastVerdict.round.verdict, 'approved');
+    refusal(() => retirementBasis(r, pr), 'no_completed_current_head_round', 'protected');
+  } finally { fs.rmSync(ws, { recursive: true, force: true }); }
+});
+
+test('archived evidence of a deliberate open-PR retirement holds while the PR stays open at the same head', () => {
+  const head = 'a'.repeat(40), bytes = Buffer.from('Review widget exactly.\n');
+  const role = { path: '/tmp/widget-role.md', hash: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, encoding: 'base64', contentBase64: bytes.toString('base64') };
+  const round = { verdict: 'approved', by: 'widget-pr-7-review', head: 'b'.repeat(40), at: at(3), note: 'Saved.' };
+  const verdict = { path: '/tmp/widget/.cel/solo-reviews.json', selector: { kind: 'solo', key: 'widget#7' }, round, hash: createHash('sha256').update(JSON.stringify(round)).digest('hex') };
+  const evidence = { role, round: { kind: 'pull_request_open_deliberate', state: 'OPEN', headRefOid: head, lastVerdict: verdict }, remote: { state: 'OPEN', headRefOid: head, headRefName: 'review-widget' } };
+  archivedInstructionsPreserved(evidence);
+  for (const changed of [{ state: 'MERGED' }, { headRefOid: 'c'.repeat(40) }]) {
+    refusal(() => archivedInstructionsPreserved({ ...evidence, remote: { ...evidence.remote, ...changed } }), 'archived_verdict_evidence_changed');
+  }
+  refusal(() => archivedInstructionsPreserved({ ...evidence, round: { ...evidence.round, lastVerdict: null } }), 'archived_verdict_evidence_changed');
+});
+
+// The wedged progress: the newer of the session log's mtime and its last
+// entry; a log that moved is read where the sessions root keeps it, by its
+// session id, and is said to be unwritable at its recorded place.
+test('wedged progress is the newest of the session log mtime and its last entry, and a moved log is found by its session id', async () => {
+  const { wedgedProgress } = await import('./retire.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-sessions-'));
+  try {
+    const sessions = path.join(root, 'sessions');
+    const file = path.join(sessions, 'widget', 'stamp_native.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const entries = [header, event('user', null, 1, { role: 'user', content: 'Review widget.' }), event('final', 'user', 9, assistant([{ type: 'text', text: 'Done.' }]))];
+    fs.writeFileSync(file, entries.map(e => JSON.stringify(e)).join('\n') + '\n');
+    fs.utimesSync(file, new Date(Date.parse(at(2))), new Date(Date.parse(at(2))));
+    const first = wedgedProgress(file, sessions);
+    assert.equal(first.at, Date.parse(at(9)));
+    assert.match(first.source, /entry/);
+    assert.equal(first.unwritable, false);
+    fs.utimesSync(file, new Date(Date.parse(at(40))), new Date(Date.parse(at(40))));
+    const newer = wedgedProgress(file, sessions);
+    assert.equal(newer.at, Date.parse(at(40)));
+    assert.match(newer.source, /mtime/);
+    const found = wedgedProgress(path.join(sessions, 'gone', 'stamp_native.jsonl'), sessions);
+    assert.equal(found.unwritable, true);
+    assert.equal(found.path, file);
+    assert.equal(found.at, Date.parse(at(40)));
+    refusal(() => wedgedProgress(path.join(sessions, 'gone', 'stamp_absent.jsonl'), sessions), 'session_log_unreadable', 'unknown');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// The threshold is digits of minutes; unset or empty is the default of 30.
+test('the wedged threshold is digits of minutes, 30 when unset, and anything else is refused', async () => {
+  const { wedgedMinutes } = await import('./retire.mjs');
+  assert.equal(wedgedMinutes(undefined), 30);
+  assert.equal(wedgedMinutes(''), 30);
+  assert.equal(wedgedMinutes('5'), 5);
+  for (const bad of ['2x', '-1', '1.5', ' 7']) refusal(() => wedgedMinutes(bad), 'wedged_threshold_invalid', 'unknown');
+});
+
 test('settled actual Pi tool IDs and final stop bind to the completed round', () => {
   assert.deepEqual(parseNative(bytes(settled()), cwd, Date.parse(at(3))), { id: 'widget-session', leaf: 'final', final: 'final', finalAt: Date.parse(at(4)) });
 });

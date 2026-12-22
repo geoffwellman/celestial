@@ -22,11 +22,15 @@ _rr_fixture() {
   RR_STATUS=idle
   export CEL_ROOT="$RR_T/root"
   RR_WS="$RR_T/workspace" RR_CO="$RR_T/workspace/.cel/reviewers/widget/71"
+  # RR_KEPT=1: the reviewer's checkout is the canonical review path, a git worktree (see _rr_kept_worktree),
+  # so the receipt, the runtime's cwd and the retirement's proof all name the path a fresh start looks in.
+  [ "${RR_KEPT:-0}" = 1 ] && RR_CO="$RR_T/state/cel/reviews/widget-pr-71"
   RR_ALIAS=widget-pr-71-review RR_PANE=rex/widget-review/terminal
   RR_HEAD=1111111111111111111111111111111111111111
   export RR_NATIVE="$RR_T/pi/sessions/widget/native.jsonl"
   RR_RECEIPT="$CEL_REX_STATE/$RR_ALIAS.json"
-  mkdir -p "$HOME" "$CEL_REX_STATE" "$RR_CO/artifacts" "$RR_WS/repos/widget" "$RR_T/bin" "$CEL_ROOT/bin" "$(dirname "$RR_NATIVE")"
+  mkdir -p "$HOME" "$CEL_REX_STATE" "$RR_WS/repos/widget" "$RR_T/bin" "$CEL_ROOT/bin" "$(dirname "$RR_NATIVE")"
+  if [ "${RR_KEPT:-0}" = 1 ]; then _rr_kept_worktree; else mkdir -p "$RR_CO/artifacts"; fi
   local protocol_paths
   protocol_paths="$("$RR_NODE" --input-type=module - "$RR_SOURCE_ROOT/tools/reviewers/retirement-protocol.mjs" "$RR_RECEIPT" <<'NODE'
 import {pathToFileURL} from 'node:url';
@@ -177,6 +181,13 @@ if (cmd === 'gh') {
     process.exit(0);
   }
   if (state.windowScope && args.includes('kill')) { state.sessionKilled=true; save(); process.exit(95); }
+  if (args[0] === 'block' && args[1] === 'close') {
+    // Rex closes the block and the program in it: the reviewer's runtime dies with it.
+    if (state.blockCloseFailure) process.exit(1);
+    state.sessionGone = true; save();
+    try { process.kill(Number(fs.readFileSync(root + '/ready', 'utf8')), 'SIGKILL'); } catch {}
+    process.exit(0);
+  }
   if (args[0] === 'session' && args[1] === 'inspect') {
     if (state.inspectFailure || state.sessionGone || (state.movedBlock && args[2] !== 'widget-moved')) process.exit(1);
     state.observations=(state.observations||0)+1;
@@ -1670,6 +1681,316 @@ test_gc_rex_prepared_debt_without_valid_native_exit_proof_cannot_settle() {
     _rr_preserved || return
     _rr_cleanup
   done
+}
+
+# A reviewer stuck 'working' for hours on the PR in $1 (default MERGED): its
+# receipt was rewritten just now (a spinner does that), its session log was
+# last written and last entered in January.
+_rr_wedge() {
+  _rr_set ".prState=\"${1:-MERGED}\""
+  _rr_receipt_set '.agent_status="working"'
+  touch -d '2026-01-01T00:02:00Z' "$RR_NATIVE"
+}
+# The command closed no Rex block.
+_rr_no_close() { [ "$(jq -s '[.[] | select(.cmd=="rex" and (.args|index("block")) != null and (.args|index("close")) != null)] | length' "$RR_T/calls.jsonl")" = 0 ]; }
+# No wedged-evidence record was written.
+_rr_no_wedge_evidence() { ! compgen -G "$CEL_REX_STATE/retirements/wedged-*.json" >/dev/null; }
+# The reviewer's checkout as a real git worktree at RR_CO, with an uncommitted file in it: what a
+# deliberate retirement keeps. Started by RR_KEPT=1 _rr_fixture, before the receipt and runtime name RR_CO.
+_rr_kept_worktree() {
+  git -C "$RR_WS/repos/widget" init -q
+  printf 'source\n' > "$RR_WS/repos/widget/source.txt"
+  git -C "$RR_WS/repos/widget" add source.txt
+  git -C "$RR_WS/repos/widget" -c user.email=fixture@example.invalid -c user.name=Fixture commit -qm base
+  git -C "$RR_WS/repos/widget" worktree add -q --detach "$RR_CO" HEAD
+  mkdir -p "$RR_CO/artifacts"
+  printf 'review evidence\n' > "$RR_CO/artifacts/result.txt"
+  printf 'uncommitted fix in progress\n' > "$RR_CO/uncommitted-fix.txt"
+}
+
+# b231 `--open-pr`: an IDLE reviewer of an OPEN PR is retired on purpose once
+# its own verdict is on record. The transcript, the verdict ledger and the
+# checkout (uncommitted files included) stay; the row and the receipt go.
+test_stop_open_pr_retires_deliberately_and_keeps_transcript_verdicts_and_dirty_checkout() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  _rr_rounds stale || return # its own approval of an older head is still on record
+  printf 'uncommitted fix in progress\n' > "$RR_CO/uncommitted-fix.txt"
+  local rc=0
+  _rr_stop --open-pr || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason, .pane] | join(" ")' "$RR_T/stop.out")" "retired pull_request_open_deliberate $RR_PANE" || return
+  _rr_exited || return
+  [ ! -e "$RR_RECEIPT" ] || return 1
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
+  assert_eq "$(cat "$RR_CO/uncommitted-fix.txt")" 'uncommitted fix in progress' || return
+  _rr_preserved || return
+  assert_contains "$(cat "$RR_T/stop.err")" "$RR_NATIVE" || return
+  assert_contains "$(cat "$RR_T/stop.err")" "$RR_WS/.cel/solo-reviews.json" || return
+  assert_contains "$(cat "$RR_T/stop.err")" "$RR_CO" || return
+  _rr_cleanup
+}
+
+# Each refusal names its own condition, and closes nothing: not idle, unread
+# mail, and no verdict of its own on record for any head.
+test_stop_open_pr_refuses_a_working_reviewer_unread_mail_and_an_unrecorded_verdict() {
+  local run condition reason rc
+  for run in 'receipt@reviewer_not_idle' 'mail@pending_reviewer_mail' 'rounds@no_recorded_verdict'; do
+    IFS=@ read -r condition reason <<< "$run"
+    _rr_fixture
+    cel_agent_list() { _rr_agents; }
+    _rr_set '.prState="OPEN"'
+    case "$condition" in
+      receipt) _rr_receipt_set '.agent_status="working"' ;;
+      mail) _rr_set '.mail=1' ;;
+      rounds) _rr_rounds none || return ;;
+    esac
+    rc=0; _rr_stop --open-pr || rc=$?
+    assert_eq "$rc" 3 || { echo "$run: $(cat "$RR_T/stop.out")"; return 1; }
+    assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" "protected $reason" || { echo "$run: $(cat "$RR_T/stop.out")"; return 1; }
+    _rr_kept || return
+    _rr_no_close || return
+    _rr_cleanup
+  done
+}
+
+# Without the flag an open PR is refused as before, and what is printed names the option.
+test_stop_without_the_flag_refuses_an_open_pr_and_names_the_option() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  local rc=0
+  _rr_stop || rc=$?
+  assert_eq "$rc" 3 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'protected pull_request_open' || return
+  assert_contains "$(cat "$RR_T/stop.err")" '--open-pr' || return
+  _rr_kept || return
+  _rr_cleanup
+}
+
+# A dry run of the deliberate retirement says so, and changes nothing.
+test_stop_open_pr_dry_run_changes_nothing() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  local rc=0
+  _rr_stop --open-pr --dry-run || rc=$?
+  assert_eq "$rc" 0 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'eligible pull_request_open_deliberate' || return
+  _rr_kept || return
+  _rr_no_close || return
+  _rr_cleanup
+}
+
+# --open-pr and --wedged are two different retirements: asked together, the
+# command refuses and nothing runs.
+test_stop_open_pr_and_wedged_are_mutually_exclusive() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  local rc=0
+  _rr_stop --open-pr --wedged || rc=$?
+  assert_eq "$rc" 1 || return
+  assert_contains "$(cat "$RR_T/stop.err")" 'at most one of --open-pr and --wedged' || return
+  _rr_kept || return
+  _rr_cleanup
+}
+
+# THE KEPT CHECKOUT SURVIVES A LATER SWEEP: after a deliberate retirement of its
+# reviewer while the PR is still open, the sweep (with no row for it) removes
+# nothing, the uncommitted work included.
+test_open_pr_kept_checkout_survives_a_later_sweep_while_its_pr_is_open() {
+  RR_KEPT=1 _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  local rc=0
+  _rr_stop --open-pr || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  _rr_exited || return
+  _rr_gc 0 '{"result":{"agents":[]}}'
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  [ -f "$RR_CO/uncommitted-fix.txt" ] || { echo 'the sweep took the uncommitted work'; return 1; }
+  git -C "$RR_CO" rev-parse --git-dir >/dev/null 2>&1 || { echo 'the sweep removed the checkout'; return 1; }
+  _rr_preserved || return
+  _rr_cleanup
+}
+
+# `cel agent start reviewer` for that PR after it: a fresh reviewer, on the
+# review model the workspace names now, in the SAME kept checkout (no sibling
+# round checkout is cut beside it), whose brief names the earlier verdicts.
+test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_checkout() {
+  RR_KEPT=1 _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  local rc=0
+  _rr_stop --open-pr || rc=$?
+  assert_eq "$rc" 0 || return
+  _rr_exited || return
+  printf 'review:\n  runtime: pi\n  model: claude-opus-5-6\nprofiles:\n  reviewer-now: { runtime: pi, via: gateway, model: claude-opus-5-6 }\nrole_profiles: { reviewer: reviewer-now }\n' >> "$RR_WS/workspace.yaml"
+  cel_agent_list() { printf '%s' '{"result":{"agents":[]}}'; }
+  source "$CEL_ROOT/lib/run.sh"
+  # The gateway the claude model routes through is up here; this test is about the model and the checkout.
+  gateway_installed() { return 0; }
+  gateway_ready() { return 0; }
+  gateway_pools_applied() { return 1; }
+  gateway_usable_count() { printf 1; }
+  gateway_models_json() { printf '{"data":[{"id":"claude-opus-5-6"}]}'; }
+  _run_reviewer_catalog_model() { printf 'claude-opus-5-6'; }
+  _run_reviewer_pr_facts() { printf '%s\t%s\n' "$RR_HEAD" main; }
+  _rex_launch() { printf '%s\n' "$*" >> "$RR_T/launch.txt"; }
+  rc=0; cmd_run reviewer --repo widget --pr 71 --workspace bundle --session-backend rex >"$RR_T/start.out" 2>&1 || rc=$?
+  assert_contains "$(cat "$RR_T/launch.txt" 2>/dev/null)" 'claude-opus-5-6' || { echo "start rc $rc: $(cat "$RR_T/start.out")"; return 1; }
+  assert_contains "$(cat "$RR_T/launch.txt")" "$RR_CO" || return
+  [ "$(find "$RR_T/state/cel/reviews" -mindepth 1 -maxdepth 1 | wc -l)" = 1 ] || { echo 'a sibling round checkout was cut'; return 1; }
+  [ -f "$RR_CO/uncommitted-fix.txt" ] || return 1
+  assert_contains "$(cat "$RR_WS/.cel/reviews/pr-71/role-reviewer.md")" 'Earlier verdicts on this PR' || return
+  assert_contains "$(cat "$RR_WS/.cel/reviews/pr-71/role-reviewer.md")" 'Fixture review' || return
+  _rr_cleanup
+}
+
+# b230 `--wedged`: a reviewer stuck 'working' on a PR that merged is ended by
+# closing its own Rex block, and the existing reconcile drops only its row.
+# Its receipt, checkout, native session and verdicts stay; the evidence is
+# saved first, owner-only, with the PR's state and head and the last progress.
+test_stop_wedged_merged_pr_closes_its_block_keeps_session_and_names_evidence() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge MERGED
+  local rc=0 ev
+  _rr_stop --wedged || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'reconciled runtime_already_ended' || return
+  _rr_exited || return
+  [ -f "$RR_RECEIPT" ] || { echo 'the receipt was removed'; return 1; }
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
+  _rr_preserved || return
+  assert_eq "$(jq -s '[.[] | select(.cmd=="rex" and (.args|index("block")) != null and (.args|index("close")) != null)] | length' "$RR_T/calls.jsonl")" 1 || return
+  assert_eq "$(jq -s '[.[] | select(.cmd=="rex" and (.args|index("kill")) != null)] | length' "$RR_T/calls.jsonl")" 0 || return
+  ev="$(ls "$CEL_REX_STATE"/retirements/wedged-*.json 2>/dev/null | head -1)"
+  [ -n "$ev" ] || { echo 'no wedged evidence was saved'; return 1; }
+  assert_eq "$(stat -c %a "$ev")" 600 || return
+  assert_eq "$(jq -r '[.pullRequest.state, .pullRequest.headRefOid, .receipt.copy.name] | join(" ")' "$ev")" "MERGED $RR_HEAD $RR_ALIAS" || return
+  jq -e '.progress.at == "2026-01-01T00:02:00.000Z" and (.progress.source | type == "string" and length > 0)' "$ev" >/dev/null || { echo "progress not recorded: $(cat "$ev")"; return 1; }
+  assert_contains "$(cat "$RR_T/stop.err")" 'MERGED' || return
+  assert_contains "$(cat "$RR_T/stop.err")" '2026-01-01' || return
+  _rr_cleanup
+}
+
+# Recent progress - an entry written just now - keeps it: refused, and nothing is closed.
+test_stop_wedged_refuses_recent_progress_and_closes_nothing() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge MERGED
+  jq -nc --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{type:"message",id:"fresh",parentId:"final",timestamp:$t,message:{role:"assistant",content:[{type:"text",text:"still reading"}],stopReason:"toolUse"}}' >> "$RR_NATIVE"
+  local rc=0
+  _rr_stop --wedged || rc=$?
+  assert_eq "$rc" 3 || { cat "$RR_T/stop.out"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'protected recent_progress' || return
+  _rr_no_close || return
+  _rr_kept || return
+  _rr_cleanup
+}
+
+# An open PR is refused for --wedged too.
+test_stop_wedged_refuses_an_open_pr() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge OPEN
+  local rc=0
+  _rr_stop --wedged || rc=$?
+  assert_eq "$rc" 3 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'protected pull_request_open' || return
+  _rr_no_close || return
+  _rr_kept || return
+  _rr_cleanup
+}
+
+# An idle reviewer is not wedged: refused, and the refusal points at the plain stop.
+test_stop_wedged_refuses_an_idle_reviewer_and_points_at_the_plain_stop() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge MERGED
+  _rr_receipt_set '.agent_status="idle"'
+  local rc=0
+  _rr_stop --wedged || rc=$?
+  assert_eq "$rc" 3 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'protected reviewer_idle_not_wedged' || return
+  assert_contains "$(cat "$RR_T/stop.err")" 'retire it with the plain command: cel agent stop reviewer widget#71' || return
+  _rr_no_close || return
+  _rr_kept || return
+  _rr_cleanup
+}
+
+# A dry run of --wedged answers from the same proofs and writes nothing: no
+# evidence record, no close, the receipt byte-identical.
+test_stop_wedged_dry_run_changes_nothing() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge MERGED
+  local before rc=0
+  before="$(sha256sum "$RR_RECEIPT")"
+  _rr_stop --wedged --dry-run || rc=$?
+  assert_eq "$rc" 0 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'eligible wedged_runtime' || return
+  assert_eq "$(sha256sum "$RR_RECEIPT")" "$before" || return
+  _rr_no_close || return
+  _rr_no_wedge_evidence || return
+  _rr_kept || return
+  _rr_cleanup
+}
+
+# THE SESSION LOG MOVED: its folder is gone, so the log found under the
+# sessions root by its session id is read, its last entry counts, and the
+# answer says the log is unwritable at the place the receipt records.
+test_stop_wedged_reads_a_moved_session_log_under_the_sessions_root_and_says_so() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge MERGED
+  mkdir -p "$RR_T/pi/sessions/moved" && mv "$RR_NATIVE" "$RR_T/pi/sessions/moved/native.jsonl" && rmdir "$(dirname "$RR_NATIVE")"
+  local rc=0 ev
+  _rr_stop --wedged || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  assert_contains "$(cat "$RR_T/stop.err")" 'unwritable session log' || return
+  ev="$(ls "$CEL_REX_STATE"/retirements/wedged-*.json 2>/dev/null | head -1)"
+  [ -n "$ev" ] || { echo 'no wedged evidence was saved'; return 1; }
+  assert_eq "$(jq -r '[.progress.unwritableSessionLog, .progress.path] | join(" ")' "$ev")" "true $RR_T/pi/sessions/moved/native.jsonl" || return
+  _rr_exited || return
+  _rr_cleanup
+}
+
+# A threshold that is not digits refuses before anything is read or closed.
+test_stop_wedged_refuses_an_invalid_threshold() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge MERGED
+  local rc=0
+  CEL_REVIEWER_WEDGED_MIN=2x _rr_stop --wedged || rc=$?
+  [ "$rc" != 0 ] || { echo 'accepted a threshold of 2x'; return 1; }
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'unknown wedged_threshold_invalid' || return
+  _rr_no_close || return
+  _rr_kept || return
+  _rr_cleanup
+}
+
+# The plain sweep and `cel pr land` still refuse a wedged-looking reviewer: a
+# reviewer that is working is never retired by either, and --wedged is not on
+# their path.
+test_wedged_shape_is_still_refused_by_gc_and_pr_land() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge MERGED
+  _rr_gc
+  _rr_kept || return
+  local rc=0
+  _rr_target "$RR_WS" widget 71 0 >"$RR_T/land.out" 2>/dev/null || rc=$?
+  assert_eq "$rc" 3 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/land.out")" 'protected reviewer_not_idle' || return
+  _rr_no_close || return
+  _rr_kept || return
+  _rr_cleanup
 }
 
 test_gc_rex_failed_empty_session_close_retries_without_native_shutdown_again() {

@@ -688,20 +688,33 @@ fn unknown_json(reason: &str) -> Value {
     ])
 }
 
+/// One request to retire a PR's reviewer: what `target` acts on, and how.
+#[derive(Clone, Copy)]
+pub(crate) struct Ask<'a> {
+    pub wsdir: &'a str,
+    pub repo: &'a str,
+    pub pr: &'a str,
+    pub dry: bool,
+    pub focus: &'a str,
+    pub kind: &'a str,
+    pub stop: Stop,
+}
+
 /// `cel gc retire-target <wsdir> <repo> <pr> <dry 0|1> [focus] [kind]`:
 /// the PR's Rex reviewer (an extra one by its focus, a QA agent by its focus
 /// and kind `qa`) retired by its native proof. 0 retired (eligible on a dry
 /// run) or reconciled; 3 protected; 2 unknown; 4 when this PR has no Rex
 /// reviewer to retire - none, or a Herdr one, which keeps gc's path.
-pub(crate) fn target(
-    b: &mut Bridge,
-    wsdir: &str,
-    repo: &str,
-    pr: &str,
-    dry: bool,
-    focus: &str,
-    kind: &str,
-) -> R<Answer> {
+pub(crate) fn target(b: &mut Bridge, ask: Ask) -> R<Answer> {
+    let Ask {
+        wsdir,
+        repo,
+        pr,
+        dry,
+        focus,
+        kind,
+        stop,
+    } = ask;
     let file = retire_file();
     let mut out = String::new();
     let (mut pane, mut agent) = (String::new(), String::new());
@@ -799,6 +812,7 @@ pub(crate) fn target(
         &agent,
         if dry { "1" } else { "0" },
         &format!("{wsdir}/repos/{repo}"),
+        stop.arg(),
     ])?;
     let (result, rc) = (r.out, r.status);
     let parsed = jq::parse(&result);
@@ -819,6 +833,8 @@ pub(crate) fn target(
             })
             .unwrap_or_default()
     };
+    // What a wedged retirement saw (its PR, its last progress, its evidence) rides with the reconcile.
+    let wedged = parsed.as_ref().and_then(|v| v.get("wedged")).cloned();
     // NOTHING LEFT TO RETIRE: a runtime that had already ended is
     // reconciled, and the count of failed attempts ends with it.
     if status != "retired" && status != "eligible" {
@@ -841,6 +857,9 @@ pub(crate) fn target(
                 ]);
                 if !dry {
                     said.set("evidence", Value::str(done.evidence));
+                }
+                if let Some(w) = &wedged {
+                    said.set("wedged", w.clone());
                 }
                 say(&mut out, &said);
                 return Ok(Answer { out, rc: 0 });
@@ -894,7 +913,7 @@ pub(crate) fn target(
     if rc == 0 && !dry && status == "retired" {
         // A QA agent's preview and checkout go with it, released while its
         // row still names them.
-        if kind == "qa" {
+        if kind == "qa" && stop != Stop::OpenPr {
             let r = b.call(&["reviewer_checkout_release", repo, pr, &pane])?;
             if !r.out.is_empty() {
                 sys::err(&format!("{}\n", r.out));
@@ -929,7 +948,28 @@ pub(crate) fn target(
 }
 
 const STOP_USAGE: &str =
-    "usage: cel agent stop reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run]";
+    "usage: cel agent stop reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] [--open-pr | --wedged]";
+
+/// What `cel agent stop reviewer` may do beyond the plain retirement: `--open-pr` (an idle reviewer
+/// of an open PR, retired on purpose) or `--wedged` (a reviewer stuck working whose PR ended). Only
+/// stop_main asks for either; gc's sweep and `cel pr land` retire Plain, exactly as before.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Stop {
+    Plain,
+    OpenPr,
+    Wedged,
+}
+
+impl Stop {
+    /// The word rex_reviewer_retire takes for it ("" for the plain retirement).
+    fn arg(self) -> &'static str {
+        match self {
+            Stop::Plain => "",
+            Stop::OpenPr => "open-pr",
+            Stop::Wedged => "wedged",
+        }
+    }
+}
 
 /// `cel gc retire-target <wsdir> <repo> <pr> <dry 0|1> [focus] [kind]`.
 pub(crate) fn target_main(b: &mut Bridge, args: &[String]) -> R<i32> {
@@ -948,7 +988,17 @@ pub(crate) fn target_main(b: &mut Bridge, args: &[String]) -> R<i32> {
         return Ok(1);
     }
     let kind = a(5).filter(|k| !k.is_empty()).unwrap_or("review");
-    let ans = target(b, wsdir, repo, pr, dry == "1", a(4).unwrap_or(""), kind)?;
+    let focus = a(4).unwrap_or("");
+    let ask = Ask {
+        wsdir,
+        repo,
+        pr,
+        dry: dry == "1",
+        focus,
+        kind,
+        stop: Stop::Plain,
+    };
+    let ans = target(b, ask)?;
     sys::out(&ans.out);
     Ok(ans.rc)
 }
@@ -966,6 +1016,7 @@ pub(crate) fn stop_main(b: &mut Bridge, args: &[String]) -> R<i32> {
         return die(STOP_USAGE);
     };
     let (mut workspace, mut dry, mut focus, mut kind) = (None, false, String::new(), "review");
+    let mut stop = Stop::Plain;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -983,6 +1034,24 @@ pub(crate) fn stop_main(b: &mut Bridge, args: &[String]) -> R<i32> {
                 }
                 kind = if f == "--qa" { "qa" } else { "review" };
                 i += 2;
+            }
+            f @ ("--open-pr" | "--wedged") => {
+                let asked = if f == "--open-pr" {
+                    Stop::OpenPr
+                } else {
+                    Stop::Wedged
+                };
+                if stop != Stop::Plain && stop != asked {
+                    sys::err(&format!(
+                        "{}\n",
+                        cel_format::term::err(
+                            "reviewer retirement: at most one of --open-pr and --wedged"
+                        )
+                    ));
+                    return Ok(1);
+                }
+                stop = asked;
+                i += 1;
             }
             "--dry-run" => (dry, i) = (true, i + 1),
             _ => return die(STOP_USAGE),
@@ -1020,7 +1089,16 @@ pub(crate) fn stop_main(b: &mut Bridge, args: &[String]) -> R<i32> {
     }
     // with no focus it is the plain reviewer, whatever the flag said
     let kind = if focus.is_empty() { "review" } else { kind };
-    let ans = target(b, &wsdir, repo, pr, dry, &focus, kind)?;
+    let ask = Ask {
+        wsdir: &wsdir,
+        repo,
+        pr,
+        dry,
+        focus: &focus,
+        kind,
+        stop,
+    };
+    let ans = target(b, ask)?;
     let result = ans.out.trim_end_matches('\n');
     let v = jq::parse(result);
     if ans.rc == 4 {
@@ -1058,8 +1136,95 @@ pub(crate) fn stop_main(b: &mut Bridge, args: &[String]) -> R<i32> {
             _ => {}
         }
     }
+    if let Some(v) = &v {
+        says_stop(stop, r, v);
+    }
     sys::out(&format!("{result}\n"));
     Ok(ans.rc)
+}
+
+/// What `cel agent stop reviewer` says on stderr beyond its JSON: where a deliberate retirement kept
+/// the transcript, the verdicts and the worktree; what a wedged retirement found; and what names
+/// --open-pr. The JSON on stdout is the same as before.
+fn says_stop(stop: Stop, r: &str, v: &Value) {
+    let status = v.get_str("status").unwrap_or("");
+    let reason = v.get_str("reason").unwrap_or("");
+    let pane = v.get_str("pane").unwrap_or("");
+    let field = |k: &str| v.get_str(k).unwrap_or("-").to_string();
+    let facts = wedged_facts(v.get("wedged"));
+    match (status, reason) {
+        ("retired", "pull_request_open_deliberate") => sys::err(&cel_format::term::ok(&format!(
+            "retired on purpose: the reviewer for {r} (pane {pane}) was idle and its PR is still open. Kept: the transcript {native}, the verdicts {verdicts} and the worktree {checkout}, uncommitted files included. cel agent start reviewer for {r} starts a fresh reviewer in that worktree, on the review model the workspace names now",
+            native = field("native"),
+            verdicts = field("verdict"),
+            checkout = field("checkout"),
+        ))),
+        ("eligible", "pull_request_open_deliberate") => sys::err(&cel_format::term::ok(&format!(
+            "would retire on purpose: the reviewer for {r} (pane {pane}) is idle and its PR is still open; its transcript, verdicts and worktree would be kept"
+        ))),
+        ("eligible", "wedged_runtime") => sys::err(&cel_format::term::ok(&format!(
+            "would close the Rex block of the reviewer for {r} (pane {pane}), stuck working: {facts}; nothing is closed on a dry run"
+        ))),
+        ("reconciled", "runtime_already_ended") if stop == Stop::Wedged => sys::err(&cel_format::term::ok(&format!(
+            "wedged: {facts}"
+        ))),
+        ("unknown", "wedged_runtime_closed") => sys::err(&cel_format::term::err(&format!(
+            "wedged: the Rex block of the reviewer for {r} (pane {pane}) was closed ({facts}), but its registry row was not reconciled; cel agent start reviewer for {r} reconciles it once its runtime has ended"
+        ))),
+        ("protected" | "unknown", "pull_request_open") if stop == Stop::Plain => sys::err(&cel_format::term::err(&format!(
+            "the PR of {r} is still open, so its reviewer stays. To retire it deliberately (it idle, its own verdict on record): cel agent stop reviewer {r} --open-pr"
+        ))),
+        ("protected" | "unknown", _) if stop == Stop::Wedged && !reason.is_empty() => sys::err(&cel_format::term::err(&format!(
+            "not retired: {}", wedged_refusal(reason, r, v.get("wedged"))
+        ))),
+        _ => {}
+    }
+}
+
+/// What a wedged retirement found, in one line: the PR's state and head, the last progress and
+/// where it came from, and whether its log was where the receipt said. The receipt's own rewrite
+/// is named and not counted.
+fn wedged_facts(w: Option<&Value>) -> String {
+    let Some(w) = w else {
+        return String::new();
+    };
+    let pr = w.get("pullRequest");
+    let state = pr.and_then(|p| p.get_str("state")).unwrap_or("?");
+    let head = pr.and_then(|p| p.get_str("headRefOid")).unwrap_or("?");
+    let progress = w.get("progress");
+    let at = progress.and_then(|p| p.get_str("at")).unwrap_or("?");
+    let source = progress.and_then(|p| p.get_str("source")).unwrap_or("?");
+    let unwritable = if jq::raw(
+        progress
+            .and_then(|p| p.get("unwritableSessionLog"))
+            .unwrap_or(&NULL),
+    ) == "true"
+    {
+        ", an unwritable session log: the log at its recorded place is gone, so the one under the sessions root was read"
+    } else {
+        ""
+    };
+    let rewritten = w.get_str("receiptRewritten").unwrap_or("?");
+    let evidence = w.get_str("evidence").unwrap_or("not written (dry run)");
+    format!(
+        "its PR is {state} at head {head}; its last progress was {at} ({source}){unwritable}; its receipt was rewritten at {rewritten}, which is not progress; evidence {evidence}"
+    )
+}
+
+/// Why --wedged refused, by the condition that failed (its name in brackets).
+fn wedged_refusal(reason: &str, r: &str, w: Option<&Value>) -> String {
+    let progress = w.and_then(|w| w.get("progress"));
+    let at = progress.and_then(|p| p.get_str("at")).unwrap_or("-");
+    let source = progress.and_then(|p| p.get_str("source")).unwrap_or("-");
+    match reason {
+        "recent_progress" => format!("its progress is recent (last {at}, {source}), so it is not wedged [recent_progress]"),
+        "reviewer_idle_not_wedged" => format!("the reviewer is idle, so it is not wedged - retire it with the plain command: cel agent stop reviewer {r} [reviewer_idle_not_wedged]"),
+        "reviewer_not_working" => "its status is not working, and --wedged is for a reviewer stuck working [reviewer_not_working]".to_string(),
+        "pull_request_open" => "its PR is still open, and --wedged needs it merged or closed (an open PR can still take a push or a re-review request) [pull_request_open]".to_string(),
+        "session_log_unreadable" => "its session log cannot be read: it is unwritable at its recorded place, and no log under the sessions root carries its session id [session_log_unreadable]".to_string(),
+        "wedged_threshold_invalid" => "CEL_REVIEWER_WEDGED_MIN must be digits of minutes [wedged_threshold_invalid]".to_string(),
+        other => format!("refused: {other}"),
+    }
 }
 
 /// `cel gc doctor-lines`: what `cel doctor` says of gc, from the last

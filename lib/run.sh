@@ -755,6 +755,37 @@ _run_reviewer_pr_facts() { # <wsdir> <repo> <pr> -> head<TAB>base
   printf '%s' "$out" | jq -re 'if (.head_sha | type) == "string" and .head_sha != "" then [.head_sha, (.base_ref // "")] | @tsv else error("no head") end' 2>/dev/null
 }
 
+# THE KEPT CHECKOUT OF A DELIBERATE RETIREMENT. `cel agent stop reviewer --open-pr` keeps the checkout
+# of an idle reviewer whose PR is still open, uncommitted files included, and its retirement proof names
+# that checkout. A fresh start for the PR starts its reviewer in that same worktree (no sibling round
+# checkout is cut beside it) while the path is still a git worktree.
+_run_reviewer_kept_checkout() { # <repo> <pr> <focus> <kind> -> 0 when a deliberate retirement kept this review's checkout
+  local path proofs p
+  path="$(reviewer_checkout_path "$1" "$2" "$3" "$4")"
+  [ -d "$path" ] && [ ! -L "$path" ] || return 1
+  git -C "$path" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  proofs="$(_rex_state)/retirements"
+  [ -d "$proofs" ] || return 1
+  while IFS= read -r p; do
+    jq -e --arg c "$path" --arg r "$1" --argjson n "$2" \
+      '.openPr == true and .repo == $r and .pr == $n and .checkout == $c' "$p" >/dev/null 2>&1 && return 0
+  done < <(grep -l -F '"openPr": true' "$proofs"/*.retired.json 2>/dev/null)
+  return 1
+}
+
+# THE EARLIER VERDICTS OF A PULL REQUEST, told to a reviewer that starts again in its kept checkout: each
+# verdict on record for the PR (its own key and any extra reviewer's) with its head, its reviewer and when.
+# Nothing is printed when none is on record.
+_run_reviewer_earlier_verdicts() { # <wsdir> <repo> <pr>
+  local f="$1/.cel/solo-reviews.json" lines
+  [ -f "$f" ] || return 0
+  lines="$(jq -r --arg k "$2#$3" '[to_entries[] | select(.key == $k or (.key | startswith($k + "/")))
+    | .value | select(type == "object")
+    | "- \(.verdict // "unrecorded") on \((.head // "?")[0:12]), by \(.by // "?") at \(.at // "?")\(if (.note // "") == "" then "" else ": " + .note end)"] | .[]' "$f" 2>/dev/null)" || return 0
+  [ -n "$lines" ] || return 0
+  printf '\n## Earlier verdicts on this PR\nThis PR was reviewed before, and its earlier reviewer was retired while the PR stayed open.\nThese verdicts are on record:\n%s\n\nA verdict on an older head does not carry over to this one. The transcript and this checkout,\nuncommitted files included, were kept by that retirement: they belong to the earlier review.\n' "$lines"
+}
+
 # The PR head reaches a fork's commits too, which is why this fetches
 # `pull/<n>/head` rather than the branch name: a contributor's branch does not
 # exist in origin at all. GitHub and Forgejo both serve that ref.
@@ -4213,7 +4244,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   fi
 
   local tag="${role:-direct}" alias_name cwd runtime rolefile="" bind="$repo"
-  local review_head="" review_base="" review_path="" repodir="" label solo=0 build_mode=""
+  local review_head="" review_base="" review_path="" repodir="" label solo=0 build_mode="" review_kept=0
   # (the repo reviewer's review of one PR, --job, and a shared agent's job,
   # --shared, are cases of their own)
   case "$role${review_job:+/job}${review_shared:+/shared}" in
@@ -4579,8 +4610,14 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         IFS=$'\t' read -r review_head review_base <<< "$facts"
         [ -n "$review_head" ] \
           || die "cel agent start reviewer: the forge returned no head SHA for $repo#$pr"
-        review_path="$(reviewer_checkout_make "$repodir" "$repo" "$pr" "$review_head" "$review_focus" "$review_kind")" \
-          || die "cel agent start reviewer: could not check out $repo#$pr at $review_head (is $repodir a clone of $repo?)"
+        if _run_reviewer_kept_checkout "$repo" "$pr" "$review_focus" "$review_kind"; then
+          # THE KEPT WORKTREE, uncommitted files included: this start's checkout, not a round beside it.
+          review_path="$(reviewer_checkout_path "$repo" "$pr" "$review_focus" "$review_kind")"
+          review_kept=1
+        else
+          review_path="$(reviewer_checkout_make "$repodir" "$repo" "$pr" "$review_head" "$review_focus" "$review_kind")" \
+            || die "cel agent start reviewer: could not check out $repo#$pr at $review_head (is $repodir a clone of $repo?)"
+        fi
         cwd="$review_path"
         # The PR's evidence directory (its role files; a QA agent's shots,
         # where it saves the evidence it then records - _run_qa_brief) is
@@ -4859,6 +4896,10 @@ $(_run_shared_brief "$review_shared" "$sproduct" "$sabout" "$sdir/MEMORY.md" "$r
   elif [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ]; then
     RUN_BODY="$RUN_BODY
 $(_run_reviewer_brief "$repo" "$pr" "$review_head" "$review_base" "$review_path")$(_run_reviewer_solo_brief "$wsdir" "$repo" "$pr" "$review_focus" "$review_kind")"
+  fi
+  # A reviewer started again in the checkout a deliberate retirement kept is told the verdicts on record.
+  if [ "$role" = "reviewer" ] && [ "$dry_run" -eq 0 ] && [ "$review_kept" = 1 ]; then
+    RUN_BODY="$RUN_BODY$(_run_reviewer_earlier_verdicts "$wsdir" "$repo" "$pr")"
   fi
   # An extra reviewer's focus pack rides on the same role, after it: the
   # pack narrows what it judges, never what it may do. A QA agent's brief
