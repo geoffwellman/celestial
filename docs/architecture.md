@@ -1247,6 +1247,19 @@ state and control. An absent inbox produces a complete empty state. Fallible
 response construction finishes before headers; late failures are contained
 without trying to send a second status line.
 
+How often the dashboard reads a source depends on whether the source is files:
+
+- **Files** (receipts, mail, backlogs, run records, sandbox receipts and
+  spend): read again when a stat of them shows a change, and otherwise at most
+  every five minutes. An ask with nothing changed starts no process. `cel
+  fleet` and `cel agent list --resources`, which Home shows beside the roster,
+  follow a change within 30 seconds.
+- **Network sources** (nothing on disk to watch): one read in flight, on a
+  timer. Providers' usage (`cel quota`) every 30 seconds, PR approvals every
+  120 seconds, the forge's PR lists every ten minutes. When `cel pr open`,
+  `close` or `land` changes a PR, cel's own PR-changed marker clears that
+  repo's lists early.
+
 Both private surfaces use `tools/http-security.mjs`: exact configured
 Host/Origin checks and a per-process CSRF token. `GET /api/session` is the
 trusted automation handshake, not a login. The public pages tier intentionally

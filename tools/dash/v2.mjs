@@ -18,6 +18,7 @@ import { store } from './store.mjs';
 import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs';
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
+import { stampOf } from './cached.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 import { liveTtl } from './livetalk.mjs';
@@ -175,6 +176,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
 
   const inboxOf = (ws) => readJsonl(join(INBOX_DIR, `${ws.name}.jsonl`));
 
+  // ---- WHAT EACH READ IS KEYED ON (b167, b221; docs/architecture.md) ------
+  // A read whose source is files is made again when a stamp of them moves, and
+  // otherwise only every KEYED_TTL (five minutes, a net). A source with no file
+  // to key on - a provider's usage, the forge - gets one read in flight and a
+  // bounded timer: 30 s for `cel quota`, 120 s for the approvals, ten minutes
+  // for the forge's PR lists, which cel's own PR-changed marker clears early.
   // ---- slow upstreams: gh and `cel quota` -------------------------------
   // Per key: one computation in flight at a time; a failed computation
   // (throws, null or undefined) is never cached; and a warm value is served
@@ -321,15 +328,33 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // One cache for all roster consumers. A second stale-while-revalidate layer
   // here could keep the pre-change list after the server's read had finished.
   const agents = () => agentsCold().catch(() => cache.agents?.v || []);
+  // A stamp sampled at most once in HELD_MS: a busy box moves its receipts and mail every few seconds, and the reads
+  // keyed on it cost seconds, so they follow a change within 30 s and never run more often. `since` is when the stamp
+  // now held was first seen.
+  const HELD_MS = () => Number(process.env.CEL_DASH_HELD_STAMP_MS) || 30000;
+  const heldStamp = (stampNow) => {
+    let h = null;
+    return () => {
+      const now = Date.now();
+      if (!h || now - h.t >= HELD_MS()) {
+        const v = stampNow();
+        h = { v, t: now, since: h && h.v === v ? h.since : now };
+      }
+      return h;
+    };
+  };
+  const heldRoster = heldStamp(() => rosterStamp());
+  // what `cel fleet` reads: the roster, each workspace's mail and its workspace.yaml
+  const heldFleet = heldStamp(() => `${rosterStamp()}|${stampOf([...inboxFiles(flights.v2ws?.v || []), ...wsFiles()])}`);
   // What each agent costs and bills (memory, start, gateway pool): `cel agent list --json --resources`, seconds slower than
-  // the roster, so it is read behind a 30 s cache and the page takes what is warm now, never waiting on it. A read that
-  // failed is not made again until its hold has passed, even before one has answered: every home ask would start one.
+  // the roster, so it is read behind a cache keyed on the roster and the page takes what is warm now, never waiting on it. A
+  // read that failed is not made again until its hold has passed, even before one has answered: every home ask would start one.
   const resourcesCold = async () => {
     try { const j = JSON.parse((await run(CEL(), ['agent', 'list', '--json', '--resources'], 30000)) || ''); return Array.isArray(j?.result?.agents) ? j.result.agents : null; } catch { return null; }
   };
   const resources = () => {
     const f = flights['agent:resources'];
-    if (!f || f.v !== undefined || Date.now() >= f.hold) slow('agent:resources', 30000, resourcesCold);
+    if (!f || f.v !== undefined || Date.now() >= f.hold) slow('agent:resources', KEYED_TTL(), resourcesCold, () => heldRoster().v);
     return flights['agent:resources']?.v || [];
   };
   // A write acts on what is true NOW, never on a warm answer: an act forgets
@@ -917,10 +942,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // which, rather than drawing a calm zero. The PR pass and the approvals
   // are kept whole per scope: a repo gh cannot read is retried per pass, and
   // a pass that waits on it must still reach the next ask.
-  const boxFleet = () => slow('home:fleet', 30000, async () => {
-    const out = await run(CEL(), ['fleet', '--json'], 30000);
-    try { const j = JSON.parse(out || ''); return j && Array.isArray(j.workspaces) ? j : null; } catch { return null; }
-  });
+  // `cel fleet` answers at once from its own cache and refills it behind, so the read a change starts can still give the
+  // document from before it: one built before the change was seen is read again every 30 s until a newer one is there.
+  const boxFleet = () => {
+    const { v: stamp, since } = heldFleet();
+    const kept = flights['home:fleet']?.v;
+    const behind = !!kept && Date.parse(kept.generated_at) < since;
+    const p = slow('home:fleet', behind ? HELD_MS() : KEYED_TTL(), async () => {
+      const out = await run(CEL(), ['fleet', '--json'], 30000);
+      try { const j = JSON.parse(out || ''); return j && Array.isArray(j.workspaces) ? j : null; } catch { return null; }
+    }, () => stamp);
+    return kept || p; // the page never waits on a re-read
+  };
   const within = (p, ms) => Promise.race([Promise.resolve(p).then((v) => ({ v }), () => ({ v: null })), sleep(ms).then(() => null)]);
   const home = async (wss, all) => {
     const wait = FAST_WAIT();
@@ -1913,11 +1946,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     out: ckArr(p.out).map(WHY).filter(Boolean),
     accounts: ckArr(p.accounts).filter(isObj).map((a) => ({ id: strOf(a.id), usable: a.usable === true, disabled: a.disabled === true,
       cooling: typeof a.cooling === 'boolean' ? a.cooling : null, cooling_until: whenOf(a.cooling_until), spent: ckArr(a.spent).filter(isStr), tightest: WINDOW(a.tightest) })) });
-  // The accounts feed: the status (kept RUNS_TTL) and the pools' usage (the usage
-  // read, kept 60 s). A source still reading is named in `loading`, one that
+  const POOLS_TTL = () => Math.max(RUNS_TTL(), Number(process.env.CEL_DASH_POOLS_TTL_MS) || 30000);
+  // The accounts feed: the status (kept POOLS_TTL) and the pools' usage (the usage
+  // read, kept 30 s). A source still reading is named in `loading`, one that
   // failed in `unavailable`, and cel's own words say why the gateway gave none.
   const accountsFeed = async () => {
-    const gk = kept('gateway-pools', { ttlMs: Math.max(RUNS_TTL(), 30000), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' } });
+    const gk = kept('gateway-pools', { ttlMs: POOLS_TTL(), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' } });
     const [g, q] = await Promise.all([
       gk.v !== undefined ? { v: gk.v } : within(gk.p, FAST_WAIT()),
       within(quota(), FAST_WAIT()),
@@ -1958,7 +1992,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // and a restart's saved copy show what it did (a failed reread keeps the last good)
   const gatewayReread = async () => {
     while (keptOf['gateway-pools'] && keptOf['gateway-pools'].p) await keptOf['gateway-pools'].p;
-    const gk = kept('gateway-pools', { ttlMs: Math.max(RUNS_TTL(), 30000), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' }, fresh: true });
+    const gk = kept('gateway-pools', { ttlMs: POOLS_TTL(), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' }, fresh: true });
     if (gk.p) await gk.p;
   };
   const accountsSave = async (draft) => {
@@ -2254,7 +2288,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // `cel quota --json` answers from the reading it published (lib/quota.sh), so
   // asking is cheap, and a read that finished shows within 15 s of its end
-  const quota = () => slow('quota', 30000, async () => {
+  const quota = () => slow('quota', Number(process.env.CEL_DASH_QUOTA_TTL_MS) || 30000, async () => {
     const out = await run(CEL(), ['quota', '--json'], 45000);
     if (out === null) return null;
     let q; try { q = JSON.parse(out); } catch { return null; }
@@ -3324,15 +3358,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const KEYED_TTL = () => Number(process.env.CEL_DASH_KEYED_TTL_MS) || 300000;
   // (a TTL set by its own variable, as a test does, is kept as set)
   const keyedTtl = (files, base, env = '', kept = KEYED_TTL()) => (!process.env[env] && files.some(existsSync) ? kept : base);
-  // Include file identity: an atomic replacement can preserve both size
-  // and mtime. Missing halt markers are normal, not exceptional, on every tick.
-  const stampOf = (paths) => paths.map((p) => {
-    try {
-      const st = statSync(p, { throwIfNoEntry: false });
-      if (st) return `${p}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
-    } catch { /* unavailable */ }
-    return `${p}:-`;
-  }).join('|');
   // Enumerate the actual inputs on each probe. Their paths are part of
   // the stamp, so additions and removals (including the first ever file)
   // need no parent mtime. A busy .cel directory is NOT a change to every

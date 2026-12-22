@@ -7,9 +7,10 @@
 // already call, so they share its caches. A source that cannot be read is null,
 // never zero.
 import { homedir } from 'node:os';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { boxFacts } from './box-facts.mjs';
+import { stampOf } from './cached.mjs';
 
 const DATA_DIR = process.env.XDG_DATA_HOME || join(homedir(), '.local/share');
 const SANDBOX_DIR = join(DATA_DIR, 'cel/sandbox');
@@ -29,33 +30,47 @@ async function feedOf(v2, name, ws) {
   try { return JSON.parse(body); } catch { return null; }
 }
 
+// A read of files, kept until one of them moves: an ask with nothing changed costs a stat of each and opens
+// none. `also` is what else the answer depends on. The stamp is taken before the read.
+const stamped = (filesOf, read) => {
+  let kept = null;
+  return (also = '') => {
+    const files = filesOf();
+    const stamp = `${also}|${stampOf(files)}`;
+    if (kept?.stamp !== stamp) kept = { stamp, v: read(files, also) };
+    return kept.v;
+  };
+};
+
 // sandboxes not destroyed or failed: the doctor's count, from the same receipts
-function sandboxCount() {
-  const dir = join(SANDBOX_DIR, 'receipts');
-  if (!existsSync(dir)) return 0;
+const RECEIPTS = join(SANDBOX_DIR, 'receipts');
+// no folder yet is no sandbox; one that cannot be read fails the ask, as it always has: never zero
+const receiptFiles = () => {
+  try { return readdirSync(RECEIPTS).filter((f) => f.endsWith('.json')).map((f) => join(RECEIPTS, f)); }
+  catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+};
+const sandboxCount = stamped(receiptFiles, (files) => {
   let live = 0;
-  for (const f of readdirSync(dir)) {
-    if (!f.endsWith('.json')) continue;
+  for (const f of files) {
     let text;
-    try { text = readFileSync(join(dir, f), 'utf8'); } catch { continue; }
+    try { text = readFileSync(f, 'utf8'); } catch { continue; }
     if (!/"state":"(destroyed|failed)"/.test(text)) live += 1;
   }
   return live;
-}
+});
 
-// this month's sandbox spend in USD (UTC month), from the spend ledger
-function spendThisMonth(now) {
-  const month = now.toISOString().slice(0, 7);
+// a month's sandbox spend in USD (UTC month, YYYY-MM), from the spend ledger
+const spendIn = stamped(() => [join(SANDBOX_DIR, 'spend.jsonl')], ([ledger], month) => {
   let usd = 0;
   try {
-    for (const line of readFileSync(join(SANDBOX_DIR, 'spend.jsonl'), 'utf8').split('\n')) {
+    for (const line of readFileSync(ledger, 'utf8').split('\n')) {
       if (!line.includes(`"month":"${month}"`)) continue;
       const m = /"usd":([0-9.eE+-]+)/.exec(line);
       if (m) usd += Number(m[1]);
     }
   } catch { /* no ledger yet: nothing spent */ }
   return Math.round(usd * 100) / 100;
-}
+});
 
 // `v2` is the v2 handler (v2.mjs `handle`); the shell asks it for the same
 // feeds the pages ask for, in process.
@@ -123,7 +138,7 @@ export function createShell({ v2, now = () => new Date(), box = boxFacts }) {
         cores: facts.cores,
         ram_pct: facts.memory?.used_pct ?? null,
         sandboxes: sandboxCount(),
-        spend_usd: spendThisMonth(now()),
+        spend_usd: spendIn(now().toISOString().slice(0, 7)),
         disk: facts.disk,
       },
     };

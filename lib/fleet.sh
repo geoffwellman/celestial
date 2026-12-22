@@ -355,7 +355,11 @@ _fleet_cache_young() { # <file> <secs>
 }
 
 _fleet_doc() { # <only> -> the JSON document
-  local only="$1" roster names ws blocks=""
+  local only="$1" roster names ws blocks="" gen
+  # WHEN IT WAS READ, not when the build ended: a build takes most of a minute
+  # on a busy box, and what changed during it may not be in the document. The
+  # dashboard asks again for one older than a change it saw (v2.mjs boxFleet).
+  gen="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   roster="$(_fleet_roster)"
   # The mailbox reader is asked of the roster this pass already holds, not of
   # a fresh `herdr agent list` per workspace.
@@ -382,7 +386,7 @@ _fleet_doc() { # <only> -> the JSON document
     --argjson subs "$(_fleet_subscriptions)" \
     --argjson orphans "$(fleet_orphans_json)" \
     --argjson servers "$(serve_list_json 2>/dev/null || printf '[]')" \
-    --arg gen "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg gen "$gen" \
     '{generated_at: $gen, workspaces: ., subscriptions: $subs}
      | .box = {total_mb: $total, available_mb: $avail, used_pct: $used, orphans: $orphans,
                agents_rss_mb: ([.workspaces[].units[] | .orch_rss_mb // 0] | add // 0),

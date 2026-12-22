@@ -12,6 +12,19 @@
 // good answer at all sees the throw. While a last good value is served, a
 // failure holds off the next try for the same budget, at most a minute; with
 // none, nothing is held off - the next ask tries again at once.
+import { statSync } from 'node:fs';
+
+// The stamp of the files a read comes from (stat only): equal stamps, unchanged files.
+// Include file identity: an atomic replacement can preserve both size
+// and mtime. Missing halt markers are normal, not exceptional, on every tick.
+export const stampOf = (paths) => paths.map((p) => {
+  try {
+    const st = statSync(p, { throwIfNoEntry: false });
+    if (st) return `${p}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+  } catch { /* unavailable */ }
+  return `${p}:-`;
+}).join('|');
+
 export const createCached = () => {
   const cache = {};
   // `changedAt` (b167): a stamp of the files the read comes from, stat only, taken BEFORE each read and kept

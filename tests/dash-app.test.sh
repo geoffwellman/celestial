@@ -1490,12 +1490,13 @@ _da_acc_standin() { # the dashboard's cel (the $T/bin/cel stub _da_boot made) an
 test_dash_app_accounts_feed_passes_named_fields_and_cel_quotas_pool_usage() {
   _da_boot || return 1
   _da_acc_standin
-  # the first read can find cel quota still being read on a loaded box (loading: ["usage"]); read until
-  # nothing is loading, as the screen does, then judge the answer
+  # the first read can find cel quota still being read on a loaded box (loading: ["usage"]), or its first run
+  # failed there (unavailable: ["usage"], tried again by the next ask); read until neither, as the screen does,
+  # then judge the answer
   local body i
   for i in $(seq 1 40); do
     body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
-    [ "$(jq -c '.loading' <<<"$body")" = '[]' ] && break
+    [ "$(jq -c '[.loading, .unavailable]' <<<"$body")" = '[[],[]]' ] && break
     sleep 0.5
   done
   assert_eq "$(jq -c '[.loading, .unavailable, .error]' <<<"$body")" '[[],[],null]' || { _da_down; return 1; }
