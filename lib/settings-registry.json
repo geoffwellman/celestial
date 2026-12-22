@@ -396,6 +396,19 @@
    "eff": "next refresh"
   },
   {
+   "k": "gateway.models_catalog",
+   "scope": "box",
+   "page": "Gateway",
+   "label": "Model catalog",
+   "help": "A catalog file or URL the gateway reads in place of upstream's, so a model upstream does not list yet can be served. While it is set the gateway takes no model from upstream.",
+   "type": "string",
+   "def": null,
+   "file": "box",
+   "hand": "box config",
+   "by": "gateway_models_catalog (lib/gateway.sh)",
+   "eff": "next refresh"
+  },
+  {
    "k": "gateway.pools",
    "scope": "box",
    "page": "Accounts & pools",

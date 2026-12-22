@@ -169,6 +169,69 @@ test_gateway_config_derives_claude_user_agent_from_installed_version() {
   _gw_teardown
 }
 
+# THE OWNER'S MODEL CATALOG (gateway.models_catalog, b228): unset, the config has no
+# models: block and the gateway takes upstream's catalog; set to a readable absolute file
+# or an http(s) URL it is written as models.catalog, and doctor says the gateway no longer
+# takes upstream's models; a relative path, or a file that is not there, is not written
+# and doctor names it. CLIProxyAPI 8.0.29 reads models.catalog (checked on the box: a
+# scratch copy listed the two ids the file adds).
+test_gateway_config_writes_the_owners_model_catalog_only_when_set_and_usable() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  local f; f="$(gateway_config_file)"
+  assert_eq "$(yq -r '.models' "$f")" "null" || { _gw_teardown; return 1; }
+  printf '{"claude":[]}\n' >"$T/catalog.json"
+  _gw_pools_config "  models_catalog: $T/catalog.json"
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.models.catalog' "$f")" "$T/catalog.json" || { _gw_teardown; return 1; }
+  assert_contains "$(gateway_models_catalog_doctor_line)" "the model catalog is $T/catalog.json (gateway.models_catalog), not upstream's"
+  _gw_pools_config "  models_catalog: https://example.invalid/models.json"
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.models.catalog' "$f")" "https://example.invalid/models.json" || { _gw_teardown; return 1; }
+  _gw_pools_config "  models_catalog: catalog.json"
+  cmd_gateway install --no-start >/dev/null 2>&1
+  assert_eq "$(yq -r '.models' "$f")" "null" || { _gw_teardown; return 1; }
+  assert_contains "$(gateway_models_catalog_doctor_line)" "is neither an absolute file path nor an http(s) URL - not written"
+  _gw_pools_config "  models_catalog: $T/nowhere.json"
+  cmd_gateway install --no-start >/dev/null 2>&1
+  assert_eq "$(yq -r '.models' "$f")" "null" || { _gw_teardown; return 1; }
+  assert_contains "$(gateway_models_catalog_doctor_line)" "$T/nowhere.json is not a readable file - not written"
+  _gw_pools_config ""
+  cmd_gateway install --no-start >/dev/null
+  assert_eq "$(yq -r '.models' "$f")" "null" || { _gw_teardown; return 1; }
+  assert_eq "$(gateway_models_catalog_doctor_line)" ""
+  _gw_teardown
+}
+
+# WHILE THE OWNER'S CATALOG IS SET, the steward says so once a day, naming the models upstream does not
+# list yet; and the day upstream lists them all, it says the key can come off (b228, the lead's condition).
+test_gateway_models_catalog_tick_says_daily_and_when_upstream_catches_up() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  printf '{"claude":[{"id":"claude-opus-5-5"},{"id":"claude-opus-5-6"}]}\n' >"$T/ours.json"
+  printf '{"claude":[{"id":"claude-opus-5-5"}]}\n' >"$T/up.json"
+  _gw_pools_config "  models_catalog: $T/ours.json"
+  local out
+  out="$(CEL_GATEWAY_UPSTREAM_CATALOG_URL="$T/up.json" gateway_models_catalog_tick)"
+  assert_contains "$out" "upstream does not list claude-opus-5-6 yet" || { _gw_teardown; return 1; }
+  assert_contains "$out" "notice	The model gateway reads the owner's catalog, not upstream's" || { _gw_teardown; return 1; }
+  # once a day: the next tick says nothing
+  assert_eq "$(CEL_GATEWAY_UPSTREAM_CATALOG_URL="$T/up.json" gateway_models_catalog_tick)" "" || { _gw_teardown; return 1; }
+  # upstream catches up: a day later, the key can come off
+  printf '{"claude":[{"id":"claude-opus-5-5"},{"id":"claude-opus-5-6"}]}\n' >"$T/up.json"
+  out="$(CEL_GATEWAY_CATALOG_SAY_S=0 CEL_GATEWAY_UPSTREAM_CATALOG_URL="$T/up.json" gateway_models_catalog_tick)"
+  assert_contains "$out" "now lists every model the owner's catalog ($T/ours.json) adds. Remove gateway.models_catalog" || { _gw_teardown; return 1; }
+  # an upstream that cannot be read says so and is not tried again within the hour
+  out="$(CEL_GATEWAY_CATALOG_SAY_S=0 CEL_GATEWAY_UPSTREAM_CATALOG_URL="$T/nowhere.json" gateway_models_catalog_tick)"
+  assert_contains "$out" "could not read upstream's catalog" || { _gw_teardown; return 1; }
+  assert_eq "$(CEL_GATEWAY_CATALOG_SAY_S=0 CEL_GATEWAY_UPSTREAM_CATALOG_URL="$T/up.json" gateway_models_catalog_tick)" "" || { _gw_teardown; return 1; }
+  # unset: nothing said, and its state goes
+  _gw_pools_config ""
+  assert_eq "$(gateway_models_catalog_tick)" ""
+  [ ! -e "$(gateway_state_dir)/models-catalog.json" ] || { echo "state kept after the key went"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 # The panel is a loopback page; the tunnel line is how a laptop reaches it,
 # because it must never be exposed on the tailnet.
 test_gateway_panel_prints_the_url_and_the_tunnel_never_the_key() {
