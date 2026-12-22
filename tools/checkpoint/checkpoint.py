@@ -1108,7 +1108,9 @@ def _scan(inp, files, paths, extra):
     if isinstance(ts, dict):
         symbols, declaring = (set(ts.get("defined") or []), set(ts.get("called") or [])), set(ts.get("tests") or [])
     else:
-        *symbols, declaring = base_test_symbols(inp.get("repo_dir"), inp.get("base_sha"), inp.get("base_files") or [], paths)
+        # a batch of PRs on one base hands in what its base's test files hold, read once for them all (_preview_base)
+        *symbols, declaring = inp.get("base_symbols") or base_test_symbols(
+            inp.get("repo_dir"), inp.get("base_sha"), inp.get("base_files") or [], paths)
     for path, what in scan_tests(files, paths, symbols):
         hit("ship-tests", path, what)
     for path, what in scan_deps(files):
@@ -1223,7 +1225,23 @@ def _has_commit(repo_dir, sha):
     return subprocess.run(["git", "-C", repo_dir, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
 
 
-def _preview_one(repo_dir, overlay, item):
+def _preview_base(repo_dir, overlay, base_sha):
+    """What the judge reads from the base branch: the same for every PR on it, so a batch reads it once. The base's test files
+    are most of a preview's work (seconds for a large repo), and none of it changes from one PR to the next."""
+    base_files = _git(repo_dir, "ls-tree", "-r", "--name-only", base_sha).decode("utf-8", "replace").splitlines()
+    try:
+        rules = json.loads(_git(repo_dir, "show", f"{base_sha}:.cel/checkpoint/rules.json").decode("utf-8", "replace"))
+    except (RuntimeError, ValueError):
+        rules = None
+    rules = rules if isinstance(rules, dict) else None
+    reverted = sorted({p for p in _git(repo_dir, "log", base_sha, "--since=30 days ago", "-E", "--grep=^Revert ",
+                                       "--format=", "--name-only").decode("utf-8", "replace").splitlines() if p})
+    paths = Paths(_extra(overlay, rules))
+    symbols = tuple(frozenset(part) for part in base_test_symbols(repo_dir, base_sha, base_files, paths))
+    return {"base_files": base_files, "repo_rules": rules, "facts": {"reverted_files": reverted}, "base_symbols": symbols}
+
+
+def _preview_one(repo_dir, overlay, item, base):
     head, base_sha = item["head"], item["base_sha"]
     mb = _git(repo_dir, "merge-base", base_sha, head).decode("utf-8", "replace").strip()
     tmp = tempfile.mkdtemp(prefix="ck-preview-")
@@ -1233,16 +1251,8 @@ def _preview_one(repo_dir, overlay, item):
             fh.write(_git(repo_dir, "diff", "--no-color", "--no-ext-diff", "-M", mb, head))
         with open(names_file, "wb") as fh:
             fh.write(_git(repo_dir, "diff", "--raw", "--numstat", "-z", "-M", mb, head))
-        base_files = _git(repo_dir, "ls-tree", "-r", "--name-only", base_sha).decode("utf-8", "replace").splitlines()
-        try:
-            rules = json.loads(_git(repo_dir, "show", f"{base_sha}:.cel/checkpoint/rules.json").decode("utf-8", "replace"))
-        except (RuntimeError, ValueError):
-            rules = None
-        reverted = sorted({p for p in _git(repo_dir, "log", base_sha, "--since=30 days ago", "-E", "--grep=^Revert ",
-                                           "--format=", "--name-only").decode("utf-8", "replace").splitlines() if p})
-        out, seen = _judge({"diff_file": diff_file, "names_file": names_file, "max": PREVIEW_MAX, "base_files": base_files,
-                            "repo_rules": rules if isinstance(rules, dict) else None, "overlay": overlay,
-                            "facts": {"reverted_files": reverted}, "repo_dir": repo_dir, "base_sha": base_sha})
+        out, seen = _judge({**base, "diff_file": diff_file, "names_file": names_file, "max": PREVIEW_MAX, "overlay": overlay,
+                            "repo_dir": repo_dir, "base_sha": base_sha})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return {"head": head, "call": out.get("call"), "score": out.get("score"),
@@ -1256,14 +1266,17 @@ def preview_batch(inp):
     whose head is not in the checkout, or whose diff cannot be read, is an error for that PR alone."""
     repo_dir = inp["repo_dir"]
     overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
-    prs = {}
+    prs, bases = {}, {}
     for item in inp.get("items") or []:
         key = str(item["number"])
         if not item.get("base_sha") or not _has_commit(repo_dir, item["head"]):
             prs[key] = {"error": "its head could not be fetched from the forge"}
             continue
         try:
-            prs[key] = _preview_one(repo_dir, overlay, item)
+            base_sha = item["base_sha"]
+            if base_sha not in bases:
+                bases[base_sha] = _preview_base(repo_dir, overlay, base_sha)
+            prs[key] = _preview_one(repo_dir, overlay, item, bases[base_sha])
         except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as err:
             prs[key] = {"error": f"its changed files could not be read: {str(err)[:200]}"}
     return {"prs": prs}
