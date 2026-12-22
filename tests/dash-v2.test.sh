@@ -1699,6 +1699,35 @@ test_v2_approvals_an_unread_repo_keeps_its_last_rows_and_their_time() {
   _v2_down
 }
 
+# A solo PR cel could not read, with no young row kept, is not approved, whatever the forge says of it (b236).
+_v2_unread_fixture() { # one | all: the forge says APPROVED; one repo of two, or the only one, is unread while approvals-unread exists
+  local more=''; [ "$1" = one ] && more=',{"ref":"other#1","state":"pending","head":"abc"}'
+  sed -i '/ABC-3-clash/s|"reviewDecision":""|"reviewDecision":"APPROVED"|' "$T/bin/gh"
+  sed -i "s~^if \[ -f \"$T/approvals-fail\" \].*~if [ -f \"$T/approvals-unread\" ]; then echo unread >> \"$T/approvals.outcome\"; printf '%s' '[{\"ref\":\"widget#9\",\"state\":\"unknown\",\"head\":null,\"unread\":true}$more]'; exit 0; fi~" "$T/approvals"
+}
+_v2_unread_not_approved() { # <true when approvals_as_of has a time>
+  grep -q '^unread$' "$T/approvals.outcome" 2>/dev/null || { _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; return 1; }
+  _v2_get "$(_v2_url 'home?ws=all')" | jq -e --argjson t "$1" '(.loading | index("approvals")) == null and (.unavailable | index("approvals")) != null
+    and (.approvals_as_of != null) == $t and ([.prs[] | select(.number == 9) | .review] == ["REVIEW_REQUIRED"])' >/dev/null
+}
+_v2_unread_says() { _v2_get "$(_v2_url 'home?ws=all')" | jq -c '{loading, unavailable, approvals_as_of, review: [.prs[] | select(.number == 9) | .review]}'; }
+_v2_unread_cold() { # <one|all> <has a time>
+  export CEL_DASH_APPROVALS_TTL_MS=4000 CEL_DASH_FEED_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture; _v2_unread_fixture "$1"; touch "$T/approvals-unread"
+  _v2_wait_for 40 _v2_unread_not_approved "$2" || { echo "unread from the start: $(_v2_unread_says)"; _v2_down; return 1; }
+  _v2_down
+}
+test_v2_approvals_an_unread_repo_with_no_kept_row_is_not_approved_by_the_forge() { _v2_unread_cold one true; }
+test_v2_approvals_a_run_that_read_nothing_is_not_approved_by_the_forge() { _v2_unread_cold all false; }
+test_v2_approvals_an_unread_row_past_its_age_is_not_approved_by_the_forge() {
+  export CEL_DASH_APPROVALS_TTL_MS=1 CEL_DASH_FEED_TTL_MS=1 CEL_DASH_APPROVALS_MAX_AGE_MS=4000
+  _v2_boot; _v2_approvals_fixture; _v2_unread_fixture one
+  _v2_wait_for 40 _v2_has_as_of || { echo "no approvals answer"; _v2_down; return 1; }
+  touch "$T/approvals-unread"
+  _v2_wait_for 40 _v2_unread_not_approved true || { echo "past its age: $(_v2_unread_says)"; _v2_down; return 1; }
+  _v2_down
+}
+
 # Past their age limit the rows are no answer: none is used, and the home still names approvals unavailable.
 _v2_approvals_aged() {
   _v2_get "$(_v2_url 'home?ws=all')" | jq -e \

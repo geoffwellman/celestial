@@ -960,24 +960,24 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       note(`approvals:${ws.name}`, young && !k.failing ? got : null);
       if (!young || k.failing) out.unavailable = true;
       if (!young) return;
-      ats.push(k.at);
-      for (const a of got.rows || []) {
-        if (!a || !a.ref) continue;
+      const rows = (got.rows || []).filter((a) => a && a.ref);
+      if (!rows.length || rows.some((a) => a.unread !== true)) ats.push(k.at); // a run that read nothing has no time to give
+      for (const a of rows) {
         if (a.unread !== true) { out.set(`${ws.name}:${a.ref}`, a); continue; }
-        // the last good row of a repo cel could not read this time, for as long as any kept answer is one
+        // a repo cel could not read this time: its last good row, for as long as any kept answer is one; else its own
+        // `unknown`, never no row, which would let the forge's review decision stand for a solo PR (fleetOf)
         out.unavailable = true;
-        if (!isObj(a.last) || Date.now() - a.at > APPROVALS_MAX_MS()) continue;
-        ats.push(a.at);
-        out.set(`${ws.name}:${a.ref}`, a.last);
+        const held = isObj(a.last) && Date.now() - a.at <= APPROVALS_MAX_MS();
+        if (held) ats.push(a.at);
+        out.set(`${ws.name}:${a.ref}`, held ? a.last : a);
       }
     }));
     out.asOf = ats.length ? Math.min(...ats) : null;
     return out;
   };
   // A repo whose one read failed has its PRs answered `unread` (lib/solo.sh, b236). Each keeps the last good row, with the
-  // time it was read; a run that read no repo at all is a failed run. Either way the next run is on the usual timer.
+  // time it was read, also when no repo could be read. The next run is on the usual timer.
   const heldRows = (e, rows) => {
-    if (rows.length && rows.every((a) => isObj(a) && a.unread === true)) return null;
     const had = new Map((e?.v?.rows || []).filter((a) => isObj(a) && isStr(a.ref)).map((a) => [a.ref, a]));
     return { rows: rows.map((a) => {
       if (!isObj(a) || a.unread !== true) return a;
