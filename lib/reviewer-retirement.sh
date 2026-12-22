@@ -3,12 +3,13 @@
 [ -z "${_CEL_REVIEWER_RETIREMENT:-}" ] || return 0
 _CEL_REVIEWER_RETIREMENT=1
 
-rex_reviewer_retire() ( # repo pr pane agent dry [repodir]
-  local repo="${1:-}" pr="${2:-}" pane="${3:-}" agent="${4:-}" dry="${5:-}" repodir="${6:-}"
+rex_reviewer_retire() ( # repo pr pane agent dry [repodir] [mode: open-pr|wedged, or none for the plain retirement]
+  local repo="${1:-}" pr="${2:-}" pane="${3:-}" agent="${4:-}" dry="${5:-}" repodir="${6:-}" mode="${7:-}"
   local file fd workspace wsname slug forge desc helpers user="" resolved=1 ghbin toolpath
   _rr_unknown() { printf '{"status":"unknown","reason":"%s"}\n' "$1"; exit 2; }
   [[ "$agent" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && [[ "$pr" =~ ^[1-9][0-9]*$ ]] \
     && [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && [[ "$dry" =~ ^[01]$ ]] || _rr_unknown invalid_arguments
+  case "$mode" in ''|open-pr|wedged) ;; *) _rr_unknown invalid_arguments ;; esac
   file="$(_rex_file "$agent")" || _rr_unknown receipt_path_unavailable
   [ ! -L "$file" ] && [ ! -L "$file.lock" ] || _rr_unknown receipt_unavailable
   exec {fd}>"$file.lock" || _rr_unknown receipt_lock_unavailable
@@ -52,7 +53,7 @@ rex_reviewer_retire() ( # repo pr pane agent dry [repodir]
     fi
     rsession=""
     [ ! -f "$file" ] || rsession="$(jq -r '.rex_session // empty' "$file" 2>/dev/null)" || rsession=""
-    rc=0; node "$CEL_ROOT/tools/reviewers/retire.mjs" "$repo" "$pr" "$pane" "$agent" "$dry" "$file" "$wsname" "$slug" "$helpers" "$user" "$repodir" "$ghbin" "$toolpath" "$forge" || rc=$?
+    rc=0; node "$CEL_ROOT/tools/reviewers/retire.mjs" "$repo" "$pr" "$pane" "$agent" "$dry" "$file" "$wsname" "$slug" "$helpers" "$user" "$repodir" "$ghbin" "$toolpath" "$forge" "$mode" || rc=$?
     # The window or session this retirement closed leaves its product session to
     # the settle (lib/rex.sh _rex_product_settle); a dry run closes nothing.
     [ "$dry" != 0 ] || [ -z "$rsession" ] || _rex_product_settle "$rsession"

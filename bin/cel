@@ -191,12 +191,19 @@ cel - the celestial plane
                                 move each product's running agents into its one Rex
                                 session, window by window, with no restart; a dry run
                                 changes nothing; --undo puts them back (core and the owner)
-  cel agent stop reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run]
+  cel agent stop reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run] [--open-pr | --wedged]
                                 retire a PR's reviewer (or its --focus/--qa
                                 extra) and drop its registry row; a QA agent's
                                 preview goes with it; --dry-run says if it may;
                                 one whose runtime already ended is reconciled
-                                (its row only; its evidence is kept)
+                                (its row only; its evidence is kept); --open-pr
+                                retires an idle reviewer of a still-open PR on
+                                purpose, once its own verdict is on record (its
+                                transcript, verdicts and worktree are kept); --wedged
+                                ends a reviewer stuck working on a merged or closed
+                                PR once it has made no progress for
+                                CEL_REVIEWER_WEDGED_MIN minutes (default 30), closing
+                                only its Rex block, with its evidence saved first
   cel agent note <pid> <state> <native-session>
                                 internal (a Rex-managed agent's session hooks):
                                 record its state and native session id

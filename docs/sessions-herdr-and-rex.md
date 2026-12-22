@@ -720,6 +720,47 @@ record, a Rex that does not answer, a receipt that cannot be read, or a
 process the runtime started that still runs keeps the retirement's own
 answer, and `cel agent start reviewer` starts no second reviewer beside it.
 
+## Retire a reviewer on purpose: an open PR, or a wedged runtime
+
+`cel agent stop reviewer` takes two flags beyond the plain retirement, for
+the owner, the product's own orchestrator and core - `cel gc` and `cel pr
+land` never pass them. They are mutually exclusive, and `--dry-run` works
+for both and changes nothing.
+
+`--open-pr` retires an **idle** reviewer whose PR is still open. The basis
+is the reviewer's own last verdict on record, for any head (reason
+`pull_request_open_deliberate`, the dry run's too), and the native proof is
+the plain one otherwise: a reviewer recording no verdict of its own is refused
+(`no_recorded_verdict`), and so is anything the plain retirement refuses
+(working, unread mail, a draft in its composer, background work). On success
+its transcript, the verdicts in `.cel/solo-reviews.json` and its checkout,
+uncommitted files included, are kept; the row and receipt go; the command
+names where each is. A later `cel gc` sweep keeps that checkout while the PR
+is open, and `cel agent start reviewer` for the PR starts a fresh reviewer in
+that same worktree, on the workspace's current review model, whose brief names
+the earlier verdicts. A worktree with nothing uncommitted is moved to the PR's
+head first; one with files stays where it is, and the brief names its commit
+and the files. The start is refused while another agent stands in it. Of
+several kept worktrees (a review's own and its rounds), the last kept is used.
+A QA agent's preview and checkout are left as they are.
+Without the flag an open PR is refused, and the refusal names the option.
+
+`--wedged` ends a reviewer stuck `working` that cannot answer the native
+protocol - its session log has not moved for `CEL_REVIEWER_WEDGED_MIN` minutes
+(digits; default 30) - on a PR that has merged or closed. The reviewer must be
+its receipt's own live generation, the only terminal in its Rex container and
+not idle; an idle reviewer is refused (`reviewer_idle_not_wedged`), as is an
+open PR. The last progress is the newer of the session log's modification time
+and its last entry or tool result. The receipt's own rewrite is not progress: a
+spinner rewrites it. If the log is no longer where the receipt names, the log
+under the sessions root with the same session id is read, and the command says
+the log is unwritable. Before anything is closed, owner-only evidence is written
+to `retirements/wedged-<alias>-<pid>-<pid start>-<uuid>.json` (the PR's state
+and head, the last progress and its source, the receipt). The proofs are taken
+again immediately before the Rex block is closed, and the command then waits,
+bounded, for the exact generation to exit; the reconcile above drops only the
+row. cel signals no process: Rex closes the terminal.
+
 After a successful merge, `cel pr land` retires that PR's Rex reviewer the
 same way. A reviewer it has to keep (still mid-turn, mail owed, proof
 unavailable) is named and left for the next `cel gc` sweep; retirement never

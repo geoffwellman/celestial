@@ -733,7 +733,11 @@ function currentRoundHash(proof) {
 // and for whatever head, or none. An open PR without an approved round of its
 // head has nothing to rest on.
 const PULL_REQUEST_ENDED = 'pull_request_ended';
-export function retirementBasis(r, pr) {
+// A DELIBERATE retirement of a reviewer whose PR is still open (--open-pr): an idle reviewer, its
+// own last verdict on record for any head, and the open PR's state and head as the forge gave them.
+export const PULL_REQUEST_OPEN_DELIBERATE = 'pull_request_open_deliberate';
+const isPullRequestBasis = basis => basis.kind === PULL_REQUEST_ENDED || basis.kind === PULL_REQUEST_OPEN_DELIBERATE;
+export function retirementBasis(r, pr, { openPr = false } = {}) {
   const solo = path.join(r.workspace, '.cel', 'solo-reviews.json');
   const own = [];
   if (fs.existsSync(solo)) {
@@ -746,6 +750,10 @@ export function retirementBasis(r, pr) {
     }
   }
   const latest = rounds => rounds.sort((a, b) => timestamp(b.round.at) - timestamp(a.round.at))[0];
+  if (openPr && pr.state === 'OPEN') {
+    requireProof(own.length > 0, 'no_recorded_verdict', 'protected');
+    return { kind: PULL_REQUEST_OPEN_DELIBERATE, state: pr.state, headRefOid: pr.headRefOid, lastVerdict: latest(own) };
+  }
   const approved = own.filter(c => c.round.verdict === 'approved' && c.round.head === pr.headRefOid);
   if (approved.length > 0) return latest(approved);
   requireProof(pr.state === 'MERGED' || pr.state === 'CLOSED', 'no_completed_current_head_round', 'protected');
@@ -753,7 +761,7 @@ export function retirementBasis(r, pr) {
 }
 // This reviewer's verdict a retirement rests on: the approved round, or an
 // ended PR's own last verdict (none when it recorded none).
-const ownVerdict = basis => basis.kind === PULL_REQUEST_ENDED ? basis.lastVerdict : basis;
+const ownVerdict = basis => isPullRequestBasis(basis) ? basis.lastVerdict : basis;
 const verdictFile = basis => ownVerdict(basis)?.path ?? null;
 // The time parseNative's final stop must not precede: a reviewer records its
 // verdict in a turn of its own, which then stops, so a stop older than the
@@ -798,7 +806,10 @@ const archivedRound = verdict => object(verdict?.round) && sha(JSON.stringify(ve
 export function archivedInstructionsPreserved(evidence) {
   validateArchivedRole(evidence.role);
   const basis = evidence.round;
-  requireProof(basis?.kind === PULL_REQUEST_ENDED
+  requireProof(basis?.kind === PULL_REQUEST_OPEN_DELIBERATE
+    ? basis.state === 'OPEN' && basis.state === evidence.remote?.state && /^[a-f0-9]{40}$/.test(basis.headRefOid)
+      && basis.headRefOid === evidence.remote.headRefOid && archivedRound(basis.lastVerdict)
+    : basis?.kind === PULL_REQUEST_ENDED
     ? (basis.state === 'MERGED' || basis.state === 'CLOSED') && basis.state === evidence.remote?.state
       && /^[a-f0-9]{40}$/.test(basis.headRefOid) && basis.headRefOid === evidence.remote.headRefOid
       && (basis.lastVerdict === null || archivedRound(basis.lastVerdict))
@@ -1071,8 +1082,61 @@ export function githubEnv(toolPath, token, base = process.env) {
   return env;
 }
 
+// THE --wedged THRESHOLD: CEL_REVIEWER_WEDGED_MIN, digits of minutes; unset or empty is 30.
+export function wedgedMinutes(value) {
+  if (value === undefined || value === '') return 30;
+  requireProof(/^\d+$/.test(value), 'wedged_threshold_invalid');
+  return Number(value);
+}
+// WEDGED PROGRESS: the newer of a native session log's mtime and its last recorded entry or tool
+// result. The receipt's own mtime is never progress - a spinner rewrites it. A log whose file or
+// folder is gone is read where the sessions root keeps it: the newest file there whose name carries
+// the same session id (a pi log is <stamp>_<id>.jsonl). `unwritable` says it was not at the place the
+// receipt records. Nothing found is session_log_unreadable.
+export function wedgedProgress(nativePath, sessionsRoot) {
+  requireProof(path.isAbsolute(nativePath) && path.isAbsolute(sessionsRoot), 'session_log_unreadable');
+  const unwritable = !fs.existsSync(nativePath);
+  const file = unwritable ? findSessionLog(sessionsRoot, sessionIdOf(nativePath)) : nativePath;
+  requireProof(file, 'session_log_unreadable');
+  const mtime = fs.statSync(file).mtimeMs;
+  let lastEntry = -Infinity, lastKind = '';
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (!line) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (!object(entry)) continue;
+    const when = timestamp(entry.timestamp);
+    if (when > lastEntry) { lastEntry = when; lastKind = 'entry'; }
+    if (object(entry.message) && entry.message.role === 'toolResult' && Number.isFinite(entry.message.timestamp) && entry.message.timestamp > lastEntry) {
+      lastEntry = entry.message.timestamp; lastKind = 'tool result';
+    }
+  }
+  const entryNewer = lastEntry > mtime;
+  return {
+    at: entryNewer ? lastEntry : mtime,
+    source: entryNewer ? `last ${lastKind} at ${new Date(lastEntry).toISOString()}` : `session log mtime ${new Date(mtime).toISOString()}`,
+    path: file, unwritable, mtime, lastEntry: Number.isFinite(lastEntry) ? lastEntry : null,
+  };
+}
+const sessionIdOf = file => { const base = path.basename(file, '.jsonl'); return base.slice(base.lastIndexOf('_') + 1); };
+function findSessionLog(root, id) {
+  if (!id || !fs.existsSync(root)) return null;
+  const found = [], queue = [root];
+  let looked = 0;
+  while (queue.length) {
+    const dir = queue.shift();
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      requireProof(++looked <= MAX_ENTRIES, 'session_log_unreadable');
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) queue.push(full);
+      else if (entry.isFile() && entry.name.endsWith('.jsonl') && entry.name.includes(id)) found.push(full);
+    }
+  }
+  return found.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] ?? null;
+}
 export async function retire(options) {
-  const { repo, pr: number, pane, agent, dry, receipt, wsname, slug, forge = '', declared = [], githubUser = '', repodir = '', ghBin = '', toolPath = '' } = options;
+  const { repo, pr: number, pane, agent, dry, receipt, wsname, slug, forge = '', declared = [], githubUser = '', repodir = '', ghBin = '', toolPath = '', mode = '' } = options;
+  const openPr = mode === 'open-pr', wedged = mode === 'wedged';
   let proofPath;
   const rex = (args, opts) => command(process.env.CEL_REX_BIN || 'rex', ['--autostart=false', ...args], opts);
   // the pane the receipt names: the row's, unless the receipt followed its block (followReceipt)
@@ -1102,18 +1166,82 @@ export async function retire(options) {
     return { state: value.state.toUpperCase(), headRefOid: value.head_sha, headRefName: value.head_ref };
   };
   const remotePullRequest = () => forge === 'forgejo' ? forgejo() : gh();
+  // b230 `--wedged`: a reviewer stuck 'working' cannot answer the native protocol, so its runtime is
+  // ended by closing its own Rex block - with the proofs taken immediately before that close - and the
+  // cel-gc reconcile then drops only its row: receipt, checkout, native session and verdicts stay. The
+  // evidence is saved first, owner-only, beside the retirement proofs.
+  const wedgedRetirement = async () => {
+    const minutes = wedgedMinutes(process.env.CEL_REVIEWER_WEDGED_MIN);
+    const saved = jsonFile(receipt, true);
+    const r = followed ?? saved.value;
+    requireProof(object(r) && r.name === agent && r.repo === repo && String(r.pr) === number && r.pane_id === receiptPane && r.pane_id === `rex/${r.rex_session}/${r.rex_block}` && r.backend === 'rex' && r.role === 'reviewer', 'receipt_identity_mismatch');
+    receiptScope(r);
+    requireProof(r.agent === 'pi', 'unsupported_native_runtime', 'protected');
+    requireProof(Number.isInteger(r.pid) && r.pid > 1 && typeof r.pid_start === 'string' && path.isAbsolute(r.agent_session?.value || ''), 'incomplete_runtime_receipt');
+    requireProof(!['idle', 'done'].includes(r.agent_status), 'reviewer_idle_not_wedged', 'protected');
+    requireProof(r.agent_status === 'working', 'reviewer_not_working', 'protected');
+    requireProof(liveGeneration({ pid: r.pid, start: r.pid_start }), 'runtime_generation_exited');
+    const remote = pullRequestNow({ open: true });
+    requireProof(remote.state !== 'OPEN', 'pull_request_open', 'protected');
+    const tree = descendants(r.pid), root = tree[0];
+    requireProof(root.start === r.pid_start && ['pi', 'pi-coding-agent'].includes(root.argv[0]) && ['node', 'pi', 'bun'].some(name => path.basename(root.exe).startsWith(name)), 'runtime_generation_mismatch');
+    const env = root.env;
+    requireProof(env.CEL_AGENT_NAME === agent && env.CEL_ROLE === 'reviewer' && env.CEL_REX_RECORD === receipt && path.isAbsolute(env.PI_CODING_AGENT_DIR || ''), 'runtime_launch_identity_mismatch');
+    const topology = containerTopology(rex, r);
+    requireProof(holdsOnlyItsTerminal(topology, r), 'extra_or_unknown_rex_terminals', 'protected');
+    const nativePath = r.agent_session.value;
+    requireProof(nativePath.startsWith(`${env.PI_CODING_AGENT_DIR}/sessions/`), 'native_path_outside_launch_root');
+    // what is known of it, or a refusal when its session log moved within the threshold
+    const stalled = () => {
+      const progress = wedgedProgress(nativePath, path.join(env.PI_CODING_AGENT_DIR, 'sessions'));
+      const seen = {
+        pullRequest: { state: remote.state, headRefOid: remote.headRefOid, headRefName: remote.headRefName },
+        progress: { at: new Date(progress.at).toISOString(), source: progress.source, path: progress.path, unwritableSessionLog: progress.unwritable, thresholdMinutes: minutes },
+        receiptRewritten: new Date(fs.statSync(receipt).mtimeMs).toISOString(),
+      };
+      if (Date.now() - progress.at < minutes * 60000) throw Object.assign(new Refusal('recent_progress', 'protected'), { wedged: seen });
+      return seen;
+    };
+    const detail = stalled();
+    if (dry) return { status: 'eligible', reason: 'wedged_runtime', receipt, wedged: detail };
+    const evidence = { version: 1, type: 'cel-reviewer-wedged-evidence', at: new Date().toISOString(), identity: { name: agent, repo, pr: Number(number), pane_id: receiptPane, pid: r.pid, pid_start: r.pid_start, rex_session: r.rex_session, rex_window: r.rex_window ?? null, rex_block: r.rex_block }, receipt: { path: receipt, hash: saved.hash, copy: saved.value }, ...detail, rule: 'the receipt\'s own rewrite is not progress' };
+    const proofDir = path.join(path.dirname(receipt), 'retirements');
+    if (!fs.existsSync(proofDir)) fs.mkdirSync(proofDir, { mode: 0o700 });
+    noSymlinks(proofDir);
+    const proofStat = fs.lstatSync(proofDir);
+    requireProof(proofStat.isDirectory() && proofStat.uid === uid && (proofStat.mode & 0o077) === 0, 'unsafe_retirement_proof_directory');
+    const evidencePath = path.join(proofDir, `wedged-${agent}-${r.pid}-${r.pid_start}-${crypto.randomUUID()}.json`);
+    saveProof(evidencePath, evidence);
+    // The same proofs once more, immediately before the close: nothing may have moved since.
+    requireProof(jsonFile(receipt, true).hash === saved.hash, 'identity_or_native_tail_changed', 'protected');
+    requireProof(liveGeneration({ pid: r.pid, start: r.pid_start }) && descendants(r.pid)[0].start === r.pid_start, 'runtime_generation_exited');
+    const now = containerTopology(rex, r);
+    requireProof(JSON.stringify(now) === JSON.stringify(topology) && holdsOnlyItsTerminal(now, r), 'rex_terminal_changed', 'protected');
+    const again = pullRequestNow({ open: true });
+    requireProof(again.state === remote.state && again.headRefOid === remote.headRefOid, 'pull_request_changed', 'protected');
+    const window = receiptScope(r) === 'window' ? r.rex_window : topology.windows[0].id;
+    // Last of all: a reviewer that resumed while the forge answered moves its log, not its receipt.
+    stalled();
+    try { rex(['block', 'close', '-s', r.rex_session, '-w', window, r.rex_block], { json: false }); }
+    catch { throw new Refusal('wedged_close_failed'); }
+    // Only the exact generation's exit is awaited, bounded; nothing here signals a process.
+    const deadline = Date.now() + PROTOCOL_TTL;
+    while (Date.now() < deadline && liveGeneration({ pid: r.pid, start: r.pid_start })) await new Promise(resolve => setTimeout(resolve, 100));
+    requireProof(!liveGeneration({ pid: r.pid, start: r.pid_start }), 'wedged_generation_still_live');
+    return { status: 'unknown', reason: 'wedged_runtime_closed', receipt, wedged: { ...detail, evidence: evidencePath } };
+  };
   // A reviewer exists for one pull request. While it is open, a new push or
   // a re-review request can still arrive: only a merged or closed PR ends it.
-  const endedPullRequest = () => {
+  const pullRequestNow = ({ open = false } = {}) => {
     const remote = remotePullRequest();
-    requireProof(remote.state !== 'OPEN', 'pull_request_open', 'protected');
+    requireProof(remote.state !== 'OPEN' || open, 'pull_request_open', 'protected');
     return remote;
   };
   // The basis read again once the mail and API calls are done: the round's
   // own ledger entry, or - for an ended PR - the forge again (still not open,
   // the same state and head) and this reviewer's own rounds.
-  const basisCurrent = (r, basis) => basis.kind === PULL_REQUEST_ENDED
-    ? JSON.stringify(retirementBasis(r, endedPullRequest())) === JSON.stringify(basis)
+  const basisCurrent = (r, basis) => isPullRequestBasis(basis)
+    ? JSON.stringify(retirementBasis(r, pullRequestNow({ open: basis.kind === PULL_REQUEST_OPEN_DELIBERATE }), { openPr: basis.kind === PULL_REQUEST_OPEN_DELIBERATE })) === JSON.stringify(basis)
     : currentRoundHash(basis) === basis.hash;
   const snapshot = inspect => {
     const saved = jsonFile(receipt, true), r = followed ?? saved.value;
@@ -1127,7 +1255,7 @@ export async function retire(options) {
     requireProof(!repodir || path.resolve(repodir) === path.join(r.workspace, 'repos', repo), 'requested_workspace_repository_mismatch');
     // An exited generation has nothing to retire; it is never asked of its forge.
     requireProof(liveGeneration({ pid: r.pid, start: r.pid_start }), 'runtime_generation_exited');
-    const remote = endedPullRequest();
+    const remote = pullRequestNow({ open: openPr });
     const tree = descendants(r.pid), root = tree[0];
     requireProof(root.start === r.pid_start && ['pi', 'pi-coding-agent'].includes(root.argv[0]) && ['node', 'pi', 'bun'].some(name => path.basename(root.exe).startsWith(name)), 'runtime_generation_mismatch');
     const env = root.env;
@@ -1149,7 +1277,7 @@ export async function retire(options) {
     const capture = rex(['block', 'call', 'format', '{"format":"text","trim":true,"unwrap":true,"max_bytes":983040}', ...blockTarget(r)]);
     const idleProof = inspect ? inspect.response : NATIVE_INSPECT_FOLLOWS;
     emptyComposer(capture, r.cwd, idleProof);
-    const round = retirementBasis(r, remote);
+    const round = retirementBasis(r, remote, { openPr });
     const nativePath = r.agent_session.value;
     requireProof(nativePath.startsWith(`${env.PI_CODING_AGENT_DIR}/sessions/`), 'native_path_outside_launch_root');
     const native = ownedFile(nativePath);
@@ -1175,11 +1303,15 @@ export async function retire(options) {
     requireProof(JSON.stringify(containerTopology(rex, r)) === JSON.stringify(topology), 'rex_terminal_changed', 'protected');
     return evidence;
   };
+  // What a completed retirement says of an open PR's kept checkout: `cel agent start reviewer` finds it by this.
+  const keptOpen = packet => ({ openPr: packet.round.kind === PULL_REQUEST_OPEN_DELIBERATE, repo, pr: Number(number), checkout: packet.checkout.path });
   try {
     requireProof(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) && /^[1-9][0-9]*$/.test(number) && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(agent) && /^rex\/[^/]+\/[^/]+$/.test(pane), 'invalid_arguments');
+    requireProof(['', 'open-pr', 'wedged'].includes(mode), 'invalid_arguments');
     const following = followReceipt(rex, receipt, pane);
     receiptPane = following.pane;
     followed = following.record;
+    if (wedged) return await wedgedRetirement();
     const proofDir = path.join(path.dirname(receipt), 'retirements');
     const completed = path.join(proofDir, `${agent}-${sha(JSON.stringify([repo, number, pane, agent]))}.retired.json`);
     let completion;
@@ -1235,7 +1367,7 @@ export async function retire(options) {
         artifactsPreserved = true;
       }
       if (completion.recoveredFromPrepared && !dry && !fs.existsSync(completed)) {
-        saveProof(completed, { version: 1, stage: 'retired', at: new Date().toISOString(), prepared: proofPath, preparedHash: prepared.hash, nativeExit: nativeExit.path, nativeExitHash: nativeExit.hash, processesExited: true, ...containerAbsence(original.identity), nativePrefixPreserved: true, artifactsPreserved, containerRemovalFinished: containerVisible, recoveredFromPrepared: true, nativeLengthAfter });
+        saveProof(completed, { version: 1, stage: 'retired', at: new Date().toISOString(), prepared: proofPath, preparedHash: prepared.hash, nativeExit: nativeExit.path, nativeExitHash: nativeExit.hash, processesExited: true, ...containerAbsence(original.identity), nativePrefixPreserved: true, artifactsPreserved, containerRemovalFinished: containerVisible, recoveredFromPrepared: true, nativeLengthAfter, ...keptOpen(original) });
       }
       // This is settlement of an ALREADY stopped exact pane, not a new round
       // grant. New verdicts/mail/native suffixes must not strand the old row.
@@ -1250,7 +1382,7 @@ export async function retire(options) {
         }
       }
       if (!dry && original.handshake?.inspect?.request?.nonce) clearSettledRequest(receipt, original.handshake.inspect.request.nonce);
-      return { status: 'retired', reason: containerVisible ? 'admitted_empty_rex_container_debt_retired' : completion.recoveredFromPrepared ? 'prepared_retirement_physically_reverified' : 'retirement_reverified', receipt, receiptState, proof: completion.recoveredFromPrepared && dry ? proofPath : completed, prepared: proofPath, native: original.native.path, nativePrefixPreserved: true, nativeLengthAfter, checkout: original.checkout.path, verdict: verdictFile(original.round) };
+      return { status: 'retired', reason: containerVisible ? 'admitted_empty_rex_container_debt_retired' : completion.recoveredFromPrepared ? 'prepared_retirement_physically_reverified' : 'retirement_reverified', receipt, receiptState, proof: completion.recoveredFromPrepared && dry ? proofPath : completed, prepared: proofPath, native: original.native.path, nativePrefixPreserved: true, nativeLengthAfter, checkout: original.checkout.path, verdict: verdictFile(original.round), openPr: keptOpen(original).openPr };
     }
     requireProof(!proofPath, 'native_exit_commitment_unavailable');
     requireProof(fs.existsSync(receipt), 'receipt_and_retirement_proof_unavailable');
@@ -1263,7 +1395,7 @@ export async function retire(options) {
     // The inventory comes before a dry run answers: one the real run would
     // refuse (too many files, too many bytes) is refused here too.
     const inventory = artifacts(first.checkout.path);
-    if (dry) return { status: 'eligible', reason: first.round.kind === PULL_REQUEST_ENDED ? PULL_REQUEST_ENDED : 'completed_settled_round', receipt, native: first.native.path, checkout: first.checkout.path, verdict: verdictFile(first.round) };
+    if (dry) return { status: 'eligible', reason: first.round.kind === PULL_REQUEST_OPEN_DELIBERATE ? PULL_REQUEST_OPEN_DELIBERATE : first.round.kind === PULL_REQUEST_ENDED ? PULL_REQUEST_ENDED : 'completed_settled_round', receipt, native: first.native.path, checkout: first.checkout.path, verdict: verdictFile(first.round) };
     // The prepared immutable packet is durable BEFORE any irreversible close.
     if (!fs.existsSync(proofDir)) fs.mkdirSync(proofDir, { mode: 0o700 });
     noSymlinks(proofDir);
@@ -1292,13 +1424,13 @@ export async function retire(options) {
     const nativeLengthAfter = preservedEvidence(first, inventory);
     const current = jsonFile(receipt, true);
     requireProof(current.hash === first.receipt.hash && current.dev === first.receipt.dev && current.ino === first.receipt.ino, 'receipt_rebound_during_close');
-    saveProof(completed, { version: 1, stage: 'retired', at: new Date().toISOString(), prepared: proofPath, preparedHash: ownedFile(proofPath, MAX_NATIVE, true).hash, nativeExit: exitProof, nativeExitHash: ownedFile(exitProof, MAX_NATIVE, true).hash, processesExited: true, ...containerAbsence(first.identity), nativePrefixPreserved: true, nativeLengthAfter, artifactsPreserved: true });
+    saveProof(completed, { version: 1, stage: 'retired', at: new Date().toISOString(), prepared: proofPath, preparedHash: ownedFile(proofPath, MAX_NATIVE, true).hash, nativeExit: exitProof, nativeExitHash: ownedFile(exitProof, MAX_NATIVE, true).hash, processesExited: true, ...containerAbsence(first.identity), nativePrefixPreserved: true, nativeLengthAfter, artifactsPreserved: true, ...keptOpen(first) });
     // No broad receipt cleanup: only this exact still-owned generation expires.
     fs.unlinkSync(receipt);
     clearSettledRequest(receipt, nonce);
-    return { status: 'retired', reason: 'runtime_exited_session_absent_evidence_preserved', receipt, proof: completed, prepared: proofPath, native: first.native.path, checkout: first.checkout.path, verdict: verdictFile(first.round) };
+    return { status: 'retired', reason: first.round.kind === PULL_REQUEST_OPEN_DELIBERATE ? PULL_REQUEST_OPEN_DELIBERATE : 'runtime_exited_session_absent_evidence_preserved', receipt, proof: completed, prepared: proofPath, native: first.native.path, checkout: first.checkout.path, verdict: verdictFile(first.round), openPr: keptOpen(first).openPr };
   } catch (error) {
-    if (error instanceof Refusal) return { status: error.status, reason: error.message, receipt, ...(proofPath ? { proof: proofPath } : {}) };
+    if (error instanceof Refusal) return { status: error.status, reason: error.message, receipt, ...(error.wedged ? { wedged: error.wedged } : {}), ...(proofPath ? { proof: proofPath } : {}) };
     // Name the failure: an unexplained "malformed" verdict cannot be told
     // apart from a race when it is seen once, in CI, after the fact.
     const detail = [error?.code || error?.name, String(error?.stack || '').split('\n')[1]?.trim()].filter(Boolean).join(' ');
@@ -1686,8 +1818,8 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   } else if (process.argv[2] === '--settle-completed') {
     process.stdout.write(`${JSON.stringify(settleCompleted(process.argv[3], { dry: process.argv[4] === '--dry' }))}\n`);
   } else {
-    const [repo, pr, pane, agent, dry, receipt, wsname, slug, helpers = '', githubUser = '', repodir = '', ghBin = '', toolPath = '', forge = ''] = process.argv.slice(2);
-    const result = await retire({ repo, pr, pane, agent, dry: dry === '1', receipt, wsname, slug, forge, declared: helpers.split('\n').filter(Boolean).map(line => line.split('\t')), githubUser, repodir, ghBin, toolPath });
+    const [repo, pr, pane, agent, dry, receipt, wsname, slug, helpers = '', githubUser = '', repodir = '', ghBin = '', toolPath = '', forge = '', mode = ''] = process.argv.slice(2);
+    const result = await retire({ repo, pr, pane, agent, dry: dry === '1', receipt, wsname, slug, forge, declared: helpers.split('\n').filter(Boolean).map(line => line.split('\t')), githubUser, repodir, ghBin, toolPath, mode });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     process.exitCode = result.status === 'retired' || (dry === '1' && result.status === 'eligible') ? 0 : result.status === 'protected' ? 3 : 2;
   }
