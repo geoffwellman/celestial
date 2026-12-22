@@ -26,6 +26,18 @@
 //!     rex_reviewer_checkouts_preserved, and the one checkout asked again
 //!     before its removal, rex_reviewer_checkout_preserved).
 //!
+//! A CHECKOUT WHOSE GIT ENTRY IS LOST (its .git names a git record that is
+//! gone: lib/common.sh _worktree_entry_lost) has no git to name it or read its
+//! status. cel's own retirement record does instead: a retained reviewer packet
+//! that names its folder, for one declared repo's PR, whose retirement
+//! completed (rex_reviewer_retired_checkout). Its files must then be exactly
+//! those of the commit that retirement recorded, in the repo's main checkout,
+//! ignoring only the regenerable folders gc ignores
+//! (rex_reviewer_checkout_matches_head). Anything else is kept and named:
+//! unrecorded (no packet names it), unfinished (its retirement did not
+//! complete), differs (a file changed, is extra or is missing), no-commit
+//! (the commit is not in the repo), unresolved (the records disagree).
+//!
 //! The pass reads all this once to choose; then, under the agent launch lock
 //! a reviewer's start holds, [`Gc::rc_final`] asks every question again right
 //! before the remove. A linked worktree goes by a plain `git worktree
@@ -50,7 +62,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Why a checkout was kept, in the order the summary lists them.
-const REASONS: [&str; 12] = [
+const REASONS: [&str; 17] = [
     "reviewer",
     "live",
     "busy",
@@ -62,6 +74,11 @@ const REASONS: [&str; 12] = [
     "evidence",
     "deferred",
     "refused",
+    "link",
+    "unrecorded",
+    "unfinished",
+    "differs",
+    "no-commit",
     "unresolved",
 ];
 
@@ -75,6 +92,17 @@ struct Ident {
     repo: String,
     pr: String,
     common: String,
+    /// Set for a checkout whose git entry is lost ([`Gc::lost_ident`]): the
+    /// head its retirement recorded, and the repo's main checkout it is looked
+    /// for in.
+    lost: Option<Lost>,
+}
+
+/// What cel's retirement record says of a lost-entry checkout's commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Lost {
+    head: String,
+    repodir: String,
 }
 
 /// A keep the final check or [`Gc::rc_holds`] gives: its reason and, when
@@ -172,12 +200,23 @@ impl Gc {
         let items = items(&dir);
         for d in &items {
             let d = d.as_str();
-            if !Path::new(d).is_dir() || is_symlink(d) {
+            if !Path::new(d).is_dir() {
                 continue;
             }
-            let Some(id) = identify(d, clones) else {
-                t.keep(d, "unresolved");
+            // a link in the folder is never a checkout gc removes, and the summary says so
+            if is_symlink(d) {
+                t.keep(d, "link");
                 continue;
+            }
+            let id = match identify(d, clones) {
+                Some(id) => id,
+                None => match self.lost_ident(d, clones)? {
+                    Ok(id) => id,
+                    Err(v) => {
+                        t.note(d, v);
+                        continue;
+                    }
+                },
             };
             if recorded(&rows, &id.repo, &id.pr) {
                 t.keep(d, "reviewer");
@@ -206,7 +245,7 @@ impl Gc {
             // is asked again, so a checkout kept for its own files spends no
             // lookup per pass.
             if old {
-                if let Some(v) = self.rc_holds(d, Cited::Pass(&mut cited))? {
+                if let Some(v) = self.rc_holds(d, &id, Cited::Pass(&mut cited))? {
                     t.note(d, v);
                     continue;
                 }
@@ -358,20 +397,29 @@ impl Gc {
     /// modified file (ignored build output is not its own), or a retained Rex
     /// retirement packet citing it. An unreadable status is a veto too.
     /// GIT_OPTIONAL_LOCKS=0: reading the status must not write the index.
-    fn rc_holds(&mut self, d: &str, cited: Cited) -> R<Option<Veto>> {
-        let st = Command::new("git")
-            .args(["-C", d, "status", "--porcelain", "--untracked-files=all"])
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        let st = match st {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-            _ => return Ok(Some(("unknown", String::new()))),
-        };
-        let st = st.trim_end_matches('\n');
-        if !st.is_empty() {
-            return Ok(Some(("unique", unique_detail(d, st))));
+    fn rc_holds(&mut self, d: &str, id: &Ident, cited: Cited) -> R<Option<Veto>> {
+        match &id.lost {
+            Some(lost) => {
+                if let Some(v) = self.lost_differences(d, lost)? {
+                    return Ok(Some(v));
+                }
+            }
+            None => {
+                let st = Command::new("git")
+                    .args(["-C", d, "status", "--porcelain", "--untracked-files=all"])
+                    .env("GIT_OPTIONAL_LOCKS", "0")
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output();
+                let st = match st {
+                    Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+                    _ => return Ok(Some(("unknown", String::new()))),
+                };
+                let st = st.trim_end_matches('\n');
+                if !st.is_empty() {
+                    return Ok(Some(("unique", unique_detail(d, st))));
+                }
+            }
         }
         let mut preserved = match cited {
             Cited::Fresh if self.o.dry => {
@@ -410,6 +458,149 @@ impl Gc {
             return Ok(Some(("evidence", String::new())));
         }
         Ok(None)
+    }
+
+    /// The identity of a checkout whose git entry is lost (see the module doc):
+    /// cel's own retirement record must name it as one declared repo's PR's
+    /// review, every packet that names it must agree, and the retirement must
+    /// have completed. Otherwise it is kept and says why: no record
+    /// (`unrecorded`), a retirement not completed (`unfinished`), anything that
+    /// does not agree (`unresolved`), a head that is no commit name
+    /// (`no-commit`), or packets that cannot be read in full (`evidence`, said
+    /// once by rc_unknown).
+    fn lost_ident(&mut self, d: &str, clones: &str) -> R<Result<Ident, Veto>> {
+        let unresolved = || -> R<Result<Ident, Veto>> { Ok(Err(("unresolved", String::new()))) };
+        if !entry_lost(d) {
+            return unresolved();
+        }
+        let b = d.rsplit('/').next().unwrap_or(d);
+        if !clone_lines(clones).any(|(_, _, repo)| pr_named(b, &repo).is_some()) {
+            return unresolved();
+        }
+        let mut argv = vec!["rex_reviewer_retired_checkout", d];
+        if self.o.dry {
+            argv.push("--dry");
+        }
+        let r = self.b.call(&argv)?;
+        let parsed = if r.ok() {
+            json::parse(&r.out).ok()
+        } else {
+            None
+        };
+        let Some(v) = parsed else {
+            self.rc_unknown("the retirement records could not be read".into());
+            return Ok(Err(("evidence", String::new())));
+        };
+        if let Some(why) = v.get_str("unknown") {
+            self.rc_unknown(why.to_string());
+            return Ok(Err(("evidence", String::new())));
+        }
+        let Some(Value::Arr(records)) = v.get("records") else {
+            return unresolved();
+        };
+        if records.is_empty() {
+            return Ok(Err(("unrecorded", String::new())));
+        }
+        let mut who: Option<(String, String, String, String, String)> = None;
+        let mut finished = true;
+        for rec in records {
+            let (Some(ws), Some(repo), Some(pr), Some(head)) = (
+                rec.get_str("workspace"),
+                rec.get_str("repo"),
+                rec.get_str("pr"),
+                rec.get_str("head"),
+            ) else {
+                return unresolved();
+            };
+            let Some(repodir) = clone_of(clones, ws, repo) else {
+                return unresolved();
+            };
+            if pr_named(b, repo).as_deref() != Some(pr) {
+                return unresolved();
+            }
+            let here: (String, String, String, String, String) =
+                (ws.into(), repo.into(), pr.into(), repodir, head.into());
+            let same = who.as_ref().map(|first| *first == here);
+            match same {
+                Some(false) => return unresolved(),
+                Some(true) => {}
+                None => who = Some(here),
+            }
+            finished &= matches!(rec.get("completed"), Some(Value::Bool(true)));
+        }
+        let Some((wsdir, repo, pr, repodir, head)) = who else {
+            return unresolved();
+        };
+        if !finished {
+            return Ok(Err(("unfinished", String::new())));
+        }
+        if !full_sha(&head) {
+            return Ok(Err(("no-commit", String::new())));
+        }
+        Ok(Ok(Ident {
+            wsdir,
+            repo,
+            pr,
+            common: String::new(),
+            lost: Some(Lost { head, repodir }),
+        }))
+    }
+
+    /// What a lost-entry checkout holds, against the commit its retirement
+    /// recorded (rex_reviewer_checkout_matches_head): None when it holds exactly
+    /// that commit's files and nothing else, else the veto naming what differs.
+    /// Nothing is written.
+    fn lost_differences(&mut self, d: &str, lost: &Lost) -> R<Option<Veto>> {
+        let r = self.b.call(&[
+            "rex_reviewer_checkout_matches_head",
+            d,
+            lost.repodir.as_str(),
+            lost.head.as_str(),
+        ])?;
+        let v = if r.ok() {
+            json::parse(&r.out).ok()
+        } else {
+            None
+        };
+        let status = v.as_ref().and_then(|v| v.get_str("status")).unwrap_or("");
+        let short = &lost.head[..12];
+        Ok(match status {
+            "match" => None,
+            "no-commit" => Some((
+                "no-commit",
+                format!("{d} (commit {} is not in {})", lost.head, lost.repodir),
+            )),
+            "differs" => {
+                let diffs: &[Value] = match v.as_ref().and_then(|v| v.get("differences")) {
+                    Some(Value::Arr(a)) => a.as_slice(),
+                    _ => &[],
+                };
+                let named: Vec<String> = diffs
+                    .iter()
+                    .take(3)
+                    .map(|x| {
+                        format!(
+                            "{} ({})",
+                            x.get_str("path").unwrap_or("?"),
+                            x.get_str("kind").unwrap_or("?")
+                        )
+                    })
+                    .collect();
+                Some((
+                    "differs",
+                    format!(
+                        "{d} ({} differ from {short}: {}{})",
+                        diffs.len(),
+                        named.join(", "),
+                        if diffs.len() > 3 { ", ..." } else { "" }
+                    ),
+                ))
+            }
+            _ => Some((
+                "unresolved",
+                format!("{d} (its files could not be compared with {short})"),
+            )),
+        })
     }
 
     /// Every checkout a retained Rex retirement packet cites, from one read
@@ -501,7 +692,11 @@ impl Gc {
         if !Path::new(d).is_dir() || is_symlink(d) || readlink_f(d).as_deref() != Some(d) {
             return v("unresolved");
         }
-        if identify(d, clones).as_ref() != Some(id) {
+        let same = match &id.lost {
+            None => identify(d, clones).as_ref() == Some(id),
+            Some(_) => matches!(&self.lost_ident(d, clones)?, Ok(again) if again == id),
+        };
+        if !same {
             return v("unresolved");
         }
         let rows = self.b.call_quiet(&["reviewers_rows"])?;
@@ -522,27 +717,31 @@ impl Gc {
             Some(o) if o.paths.is_empty() && o.shares.is_empty() => {}
             _ => return v("live"),
         }
-        if let Some(h) = self.rc_holds(d, Cited::Fresh)? {
+        // a lost entry's files were compared with the commit it recorded (rc_holds); git can say
+        // nothing more of it - no commit of its own, no private clone to prove - so those are skipped
+        if let Some(h) = self.rc_holds(d, id, Cited::Fresh)? {
             return Ok(Err(h));
         }
-        match own_commits(d, head, &id.common) {
-            Some(true) => {
-                return Ok(Err((
-                    "unique",
-                    format!("{d} (commits no branch, tag or remote has)"),
-                )))
+        if id.lost.is_none() {
+            match own_commits(d, head, &id.common) {
+                Some(true) => {
+                    return Ok(Err((
+                        "unique",
+                        format!("{d} (commits no branch, tag or remote has)"),
+                    )))
+                }
+                None => return v("unknown"),
+                Some(false) => {}
             }
-            None => return v("unknown"),
-            Some(false) => {}
-        }
-        if id.common.is_empty() && !self.rc_clone_is_pr(d, id, head)? {
-            return Ok(Err((
-                "unproven",
-                format!(
-                    "{d} (a private clone neither at {}#{}'s head nor cloned from {})",
-                    id.repo, id.pr, id.repo
-                ),
-            )));
+            if id.common.is_empty() && !self.rc_clone_is_pr(d, id, head)? {
+                return Ok(Err((
+                    "unproven",
+                    format!(
+                        "{d} (a private clone neither at {}#{}'s head nor cloned from {})",
+                        id.repo, id.pr, id.repo
+                    ),
+                )));
+            }
         }
         if self.o.dry {
             return Ok(Ok(()));
@@ -619,6 +818,58 @@ impl Gc {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
+}
+
+/// A checkout whose git entry is lost (lib/common.sh `_worktree_entry_lost`):
+/// its `.git` is a file naming a git record folder that is no longer there.
+/// Only the `.git` file is read.
+fn entry_lost(d: &str) -> bool {
+    let git = Path::new(d).join(".git");
+    if !git.is_file() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&git) else {
+        return false;
+    };
+    let Some(gd) = text.lines().find_map(|l| l.strip_prefix("gitdir: ")) else {
+        return false;
+    };
+    // Path::join keeps an absolute record and reads a relative one from the checkout, as git does
+    !Path::new(d).join(gd).is_dir()
+}
+
+/// Each declared clone as (its real path, its workspace, its repo): the lines
+/// `rc_clones` gives.
+fn clone_lines(clones: &str) -> impl Iterator<Item = (String, String, String)> + '_ {
+    lines(clones).filter_map(|line| {
+        let (cl, rest) = sys::read2(line, '\t');
+        let (ws, repo) = sys::read2(&rest, '\t');
+        (!repo.is_empty()).then_some((cl, ws, repo))
+    })
+}
+
+/// The real clone path of repo `repo` in workspace `ws`: the same folder,
+/// however it is spelled.
+fn clone_of(clones: &str, ws: &str, repo: &str) -> Option<String> {
+    clone_lines(clones)
+        .find(|(_, w, r)| {
+            r.as_str() == repo && (w.as_str() == ws || readlink_f(w) == readlink_f(ws))
+        })
+        .map(|(cl, _, _)| cl)
+}
+
+/// The PR number a checkout's folder name gives for `repo` (`<repo>-pr-<n>`,
+/// as `pr_of` reads it).
+fn pr_named(folder: &str, repo: &str) -> Option<String> {
+    folder
+        .strip_prefix(&format!("{repo}-pr-"))
+        .and_then(pr_of)
+        .map(str::to_string)
+}
+
+/// A full commit id: 40 lowercase hex digits, as git writes one.
+fn full_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `[[ $s =~ ^[0-9]+$ ]]`.
@@ -858,6 +1109,7 @@ fn identify(d: &str, clones: &str) -> Option<Ident> {
             } else {
                 common.to_string()
             },
+            lost: None,
         });
     }
     (n == 1).then_some(hit).flatten()

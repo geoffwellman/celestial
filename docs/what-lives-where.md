@@ -150,8 +150,16 @@ All of it is asked again right before the remove, under the lock `cel agent star
 holds while it starts a reviewer. At most `CEL_GC_REVIEW_CHECKOUT_CAP`
 (default 30) are asked of the forge per pass, oldest first. A checkout whose git
 entry is lost (its folder and files are there, the record its `.git` names is gone)
-is not rebuilt: `cel review sync` names the loss and moves nothing, the folder is
-kept until someone removes it, and `cel doctor` and the sweep name it (below).
+is not rebuilt: `cel review sync` names the loss and moves nothing. Git cannot read
+such a checkout, so the sweep asks cel's own retirement record instead: a retained
+packet naming its folder, for a PR of one declared repo, whose retirement completed.
+It goes only when every other rule above holds, its PR ended and its window passed,
+and its files are exactly those of the commit that retirement recorded, in the repo's
+main checkout, ignoring only the regenerable folders gc ignores (a cargo target dir,
+a dependency folder beside its lockfile). Anything else is kept and named: `unrecorded`
+(no packet names it), `unfinished` (its retirement did not complete), `differs` (a file
+changed, is extra or is missing; the summary names them), `no-commit` (the commit is not
+in the repo). `cel doctor` names it too (below).
 A retirement packet of a finished review (its retirement completed and its PR
 ended) stops citing its checkout once gc has copied the task files the packet
 lists beside it and written a `.settled.json` record; where the checkout or the
