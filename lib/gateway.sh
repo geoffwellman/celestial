@@ -405,12 +405,17 @@ gateway_models_catalog() {
     /*) [ -f "$v" ] && [ -r "$v" ] || { printf 'gateway.models_catalog: %s is not a readable file - not written\n' "$v" >&2; return 1; } ;;
     *) printf 'gateway.models_catalog: %s is neither an absolute file path nor an http(s) URL - not written\n' "$v" >&2; return 1 ;;
   esac
-  case "$v" in *'"'*|*\\*|*$'\n'*) printf 'gateway.models_catalog: %s holds a quote, backslash or newline - not written\n' "$v" >&2; return 1 ;; esac
+  case "$v" in *'"'*|*\\*|*$'\n'*|*$'\r'*) printf 'gateway.models_catalog: %s holds a quote, backslash or line break - not written\n' "$v" >&2; return 1 ;; esac
   printf '%s' "$v"
 }
 _gateway_models_catalog_lines() {
-  # stdout is the config file being written: the warning goes to stderr
-  local v; v="$(gateway_models_catalog)" || { c_warn "$(gateway_models_catalog 2>&1 >/dev/null)" >&2; return 0; }
+  # stdout is the config file being written: the warning goes to stderr, once
+  local v why
+  if ! v="$(gateway_models_catalog 2>/dev/null)"; then
+    why="$(gateway_models_catalog 2>&1 >/dev/null)" || true
+    c_warn "$why" >&2
+    return 0
+  fi
   [ -n "$v" ] || return 0
   cat <<EOS
 
@@ -644,8 +649,50 @@ _gateway_catalog_new_ids_say() { # <newly served ids, one a line>
   printf 'notice\t%s\t%s\n' "A newly published model has no capability data" "The model gateway newly publishes it: $line."
 }
 
+# WHILE THE OWNER'S CATALOG IS SET (gateway.models_catalog), once a day: the gateway takes no new model
+# from upstream, so the steward says so; and the day upstream's catalog lists every model the owner's adds,
+# it says the key can come off. State in <state>/models-catalog.json ({said: epoch}); the upstream catalog
+# is read from CEL_GATEWAY_UPSTREAM_CATALOG_URL (default upstream's raw models.json; a file path also
+# works), a URL bounded to 20 s.
+_GATEWAY_UPSTREAM_CATALOG_URL=https://raw.githubusercontent.com/router-for-me/models/refs/heads/main/models.json
+_gateway_catalog_ids() { jq -r '[.. | objects | .id? | strings] | unique[]' 2>/dev/null; }
+_gateway_catalog_read_ids() { # <file or http(s) URL>
+  case "$1" in
+    http://*|https://*) curl -fsS -m 20 "$1" 2>/dev/null | _gateway_catalog_ids ;;
+    *) _gateway_catalog_ids < "$1" 2>/dev/null ;;
+  esac
+}
+gateway_models_catalog_tick() {
+  local v f now="$EPOCHSECONDS" said ours up extra title="The model gateway reads the owner's catalog, not upstream's"
+  v="$(gateway_models_catalog 2>/dev/null)" || return 0
+  [ -n "$v" ] || { rm -f "$(gateway_state_dir)/models-catalog.json"; return 0; }
+  f="$(gateway_state_dir)/models-catalog.json"
+  local tried
+  read -r said tried < <(jq -r '[.said // 0, .tried // 0] | map(floor) | @tsv' "$f" 2>/dev/null) || true
+  [ $((now - ${said:-0})) -ge "${CEL_GATEWAY_CATALOG_SAY_S:-86400}" ] || return 0
+  # a read that failed (no network) is tried again an hour later, not on every tick
+  [ $((now - ${tried:-0})) -ge "${CEL_GATEWAY_CATALOG_RETRY_S:-3600}" ] || return 0
+  ours="$(_gateway_catalog_read_ids "$v")"
+  up="$(_gateway_catalog_read_ids "${CEL_GATEWAY_UPSTREAM_CATALOG_URL:-$_GATEWAY_UPSTREAM_CATALOG_URL}")"
+  if [ -z "$ours" ] || [ -z "$up" ]; then
+    jq -n --argjson s "${said:-0}" --argjson t "$now" '{said: $s, tried: $t}' > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f"
+    printf 'say\twarn\tcould not read %s to compare gateway.models_catalog with upstream'"'"'s catalog - trying again in an hour\n' "$([ -z "$ours" ] && printf '%s' "$v" || printf "upstream's catalog")"
+    return 0
+  fi
+  extra="$(LC_ALL=C comm -23 <(printf '%s\n' "$ours" | LC_ALL=C sort -u) <(printf '%s\n' "$up" | LC_ALL=C sort -u) | paste -sd, | sed 's/,/, /g')"
+  if [ -z "$extra" ]; then
+    printf 'say\tok\tupstream'"'"'s model catalog now lists every model in %s - gateway.models_catalog can come off\n' "$v"
+    printf 'notice\t%s\t%s\n' "$title" "Upstream's model catalog now lists every model the owner's catalog ($v) adds. Remove gateway.models_catalog from $(cel_config_file) and run cel gateway refresh, so the gateway takes upstream's catalog again (and the models it adds from now on)."
+  else
+    printf 'say\twarn\tthe model gateway reads %s (gateway.models_catalog), not upstream'"'"'s catalog; upstream does not list %s yet\n' "$v" "$extra"
+    printf 'notice\t%s\t%s\n' "$title" "The model gateway reads $v (gateway.models_catalog), so it takes no new model from upstream while that is set. Upstream does not list $extra yet; the steward says so once a day, and tells you the day it does, when the key can come off."
+  fi
+  jq -n --argjson s "$now" '{said: $s}' > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f"
+}
+
 gateway_catalog_tick() {
   gateway_installed && gateway_ready || return 0
+  gateway_models_catalog_tick
   local served; served="$(_gateway_served_ids)" || return 0
   [ -n "$served" ] || return 0
   local st kept missing now="$EPOCHSECONDS" since restarted dns_said still_said looked
@@ -2477,7 +2524,7 @@ gateway_doctor_line() {
 gateway_models_catalog_doctor_line() {
   local v why
   if ! v="$(gateway_models_catalog 2>/dev/null)"; then
-    why="$(gateway_models_catalog 2>&1 >/dev/null)"
+    why="$(gateway_models_catalog 2>&1 >/dev/null)" || true
     printf '  gateway: %s (%s)\n' "$why" "$(cel_config_file)"
     return 0
   fi
