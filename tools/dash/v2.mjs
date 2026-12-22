@@ -1263,6 +1263,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // out before it counts (--exclude-repo), so a withheld repo's calls are in no number of the page
   // One run at a time for a set of files, and once in the re-read floor: a busy record is written every second, and every
   // page with a risk card on it asks. Meanwhile the last pages are given and the newer ones are owed (`ckBehind`: whose).
+  // A run that failed holds nothing: the next ask runs it again.
   const ckLast = new Map();
   const ckBehind = new Set();
   const ckPages = async (files, now, hidden = []) => {
@@ -1274,11 +1275,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (l) {
       const free = l.began + REREAD_FLOOR();
       if (l.p && l.key === key) return l.p;
-      if (l.p || Date.now() < free) {
+      if (l.p || (l.out && Date.now() < free)) {
         ckBehind.add(id);
-        const owe = () => { if (l.out) owed(`gate:${id}`, free); };
-        if (!l.p) { owe(); return l.out; }
-        l.p.then(owe);
+        if (!l.p) { owed(`gate:${id}`, free); return l.out; }
+        l.p.then((out) => { if (out) owed(`gate:${id}`, free); });
         return l.had ?? l.p;
       }
     }
