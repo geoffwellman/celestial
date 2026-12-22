@@ -9,8 +9,9 @@
 #
 # Every file is sourced first in the run's shared XDG homes, several at once,
 # so this runs concurrently on the same folder. `ln -sfn` is unlink-then-
-# symlink and two of them race ("Already exists"); each link is made under a
-# name of this process's own and renamed into place, which is atomic.
+# symlink and two of them race ("Already exists"); each link is made in a
+# folder of its own and renamed into place, which is atomic. A pid does not
+# make the name: each file has its own pid namespace, so several are pid 3.
 [ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 rt_fixture_install() {
   local head dir src b
@@ -28,6 +29,9 @@ rt_fixture_install() {
   _rt_fixture_link "$head" "$XDG_DATA_HOME/cel/bin/current"
 }
 _rt_fixture_link() { # <target> <link>
-  local tmp="${2%/*}/.${2##*/}.$BASHPID"
-  ln -sfn "$1" "$tmp" && mv -fT "$tmp" "$2" || { rm -f "$tmp"; return 1; }
+  local tmp rc=0
+  tmp="$(mktemp -d "${2%/*}/.${2##*/}.XXXXXX")" || return 1
+  ln -s "$1" "$tmp/link" && mv -fT "$tmp/link" "$2" || rc=1
+  rm -rf "$tmp"
+  return "$rc"
 }
