@@ -145,6 +145,7 @@ export function Rail({
   home,
   shell,
   onAction,
+  onDefer,
   workspaces,
   onWorkspace,
   unseen = null,
@@ -156,6 +157,8 @@ export function Rail({
   home: Home | null
   shell: ShellData | null
   onAction: (action: "give" | "land") => void
+  // the palette's Defer all for a product: its workspace and name
+  onDefer: (ws: string, product: string) => void
   // the workspace picker: "all" and each workspace, and what choosing one does
   workspaces: { value: string; label: string }[]
   onWorkspace: (value: string) => void
@@ -215,7 +218,7 @@ export function Rail({
         <i aria-hidden="true" />
         Celestial
       </div>
-      <Palette ws={ws} home={home} onAction={onAction} />
+      <Palette ws={ws} home={home} onAction={onAction} onDefer={onDefer} />
       <Collapsible open={!phone || menu} onOpenChange={setMenu} aria-label="Screens">
         {phone && <CollapsibleTrigger className="menu-toggle">Menu · {here}</CollapsibleTrigger>}
         <CollapsiblePanel className="rail-panel">

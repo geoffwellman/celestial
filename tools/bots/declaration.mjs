@@ -9,13 +9,17 @@ import { validateBot, explain } from './config.mjs';
 
 const parse = input => JSON.parse(execFileSync('yq', ['-c', '.', '-'], { input, encoding: 'utf8', stdio: 'pipe' }));
 
-export function declaration(text, enabled, override) {
+// `workspace`, when given, is the workspace the bot bills (cel bot add --workspace): it replaces the file's own, and is checked
+// the way any bot's scope.workspace is.
+export function declaration(text, enabled, override, workspace) {
   const original = parse(text);
-  const bot = { ...original, enabled, id: override ?? original?.id };
+  let bot = { ...original, enabled, id: override ?? original?.id };
+  if (workspace !== undefined) bot = { ...bot, scope: { ...bot.scope, workspace } };
   const bad = validateBot(bot);
   if (bad.length) throw new Error(`not a valid bot: ${explain(bad).join('; ')}`);
   let next = text;
   if (override !== undefined) next = next.replace(/^id:.*$/m, `id: ${bot.id}`);
+  if (workspace !== undefined) next = next.replace(/workspace:[ \t]*[^,}\s#]+/, `workspace: ${workspace}`);
   next = /^enabled:.*$/m.test(next) ? next.replace(/^enabled:.*$/m, `enabled: ${enabled}`)
     : next.replace(/^(id:.*)$/m, `$1\nenabled: ${enabled}`);
   // Preserve comments for ordinary block YAML. For flow mappings or aliases

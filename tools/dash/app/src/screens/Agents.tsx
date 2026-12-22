@@ -7,7 +7,7 @@ import { Attach, type Open } from "../attach"
 import { sendControl, type Agent, type Home } from "../api"
 import { ago, resetAt } from "../format"
 import { ListDetail, type Row } from "../listDetail"
-import { Link, hrefFor, navigate } from "../router"
+import { Link, hrefFor, navigate, useLocation } from "../router"
 
 const ROLE: Record<Agent["role"], string> = {
   "product agent": "orchestrator",
@@ -338,12 +338,27 @@ function Detail({ a }: { a: Agent }) {
 }
 
 // The agents of one list, each row its state, role, runtime and model; the selected one's detail beside it.
-export function AgentsPanel({ agents, reading, unavailable, scope }: { agents: Agent[]; reading: boolean; unavailable: boolean; scope: string }) {
+// `asked` is the agent a link named (its key): it is the one shown until he picks another, which onPick is told.
+export function AgentsPanel({
+  agents,
+  reading,
+  unavailable,
+  scope,
+  asked = null,
+  onPick,
+}: {
+  agents: Agent[]
+  reading: boolean
+  unavailable: boolean
+  scope: string
+  asked?: string | null
+  onPick?: () => void
+}) {
   const [picked, setPicked] = useState<string | null>(null)
   if (reading) return <p className="empty">Reading the agent roster.</p>
   if (unavailable) return <p className="empty">The agent roster could not be read, so these agents are unknown.</p>
   if (!agents.length) return <p className="empty">No agents {scope} right now.</p>
-  const chosen = agents.find((a) => keyOf(a) === picked) ?? agents[0]
+  const chosen = agents.find((a) => keyOf(a) === (asked ?? picked)) ?? agents[0]
   const rows: Row[] = agents.map((a) => {
     const state = stateOf(a)
     return {
@@ -369,7 +384,10 @@ export function AgentsPanel({ agents, reading, unavailable, scope }: { agents: A
       label={`Agents ${scope}`}
       rows={rows}
       value={keyOf(chosen)}
-      onValueChange={setPicked}
+      onValueChange={(value) => {
+        setPicked(value)
+        onPick?.()
+      }}
       detailLabel={`${chosen.name}, detail`}
       detail={<Detail key={keyOf(chosen)} a={chosen} />}
     />
@@ -378,7 +396,13 @@ export function AgentsPanel({ agents, reading, unavailable, scope }: { agents: A
 
 // THE AGENTS SCREEN: every agent on the box across workspaces, narrowed by the workspace filter and by product.
 export function Agents({ ws, home }: { ws: string; home: Home | null }) {
-  const [filter, setFilter] = useState("all")
+  const [chip, setFilter] = useState("all")
+  // a link to one agent (the palette) opens it among all of them, whichever product was chosen before
+  const asked = useLocation().query.get("agent")
+  const filter = asked ? "all" : chip
+  const forget = () => {
+    if (asked) navigate(hrefFor("/agents", ws), true)
+  }
   if (!home) {
     return (
       <div className="screen agents">
@@ -401,7 +425,9 @@ export function Agents({ ws, home }: { ws: string; home: Home | null }) {
         value={[filter]}
         deselectable={false}
         onValueChange={(next) => {
-          if (next[0]) setFilter(next[0])
+          if (!next[0]) return
+          setFilter(next[0])
+          forget()
         }}
       >
         <Toggle value="all">All {home.agents.length}</Toggle>
@@ -416,6 +442,11 @@ export function Agents({ ws, home }: { ws: string; home: Home | null }) {
         reading={home.loading.includes("agents")}
         unavailable={home.unavailable.includes("agents")}
         scope={ws === "all" ? (filter === "all" ? "on this box" : `in ${filter}`) : `in ${ws}`}
+        asked={asked}
+        onPick={() => {
+          setFilter(filter)
+          forget()
+        }}
       />
     </div>
   )

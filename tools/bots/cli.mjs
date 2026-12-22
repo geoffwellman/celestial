@@ -2,7 +2,7 @@
 //   validate [<file>...] [--templates] [--json]   no file: every bot declared in the bots folder
 //   templates [--json]                            the templates that ship, all disabled
 //   list [--json]                                 the bots declared on this box
-//   enable <id> | disable <id> | run <id> | add <template|file> [--id <id>]   the owner's (lib/bot.sh refuses an agent)
+//   enable <id> | disable <id> | run <id> | add <template|file> [--id <id>] [--workspace <ws>]   the owner's (lib/bot.sh refuses an agent)
 //   tick                                          one pass: run every bot that is due (the steward runs it each minute)
 //   event <name> [--repo r] [--pr n]              a PR opened, updated or merged... a triggered bot may wait for it
 //   guard <id>                                    an action as JSON on stdin: exit 0 allowed, 1 refused, with why
@@ -46,6 +46,21 @@ const check = (files) => files.map((file) => {
 });
 
 const fail = (m) => { process.stderr.write(`cel bot: ${m}\n`); process.exit(1); };
+// the workspaces cel's registry names, as cel's own host reader lists them (tools/bots/host.sh workspaces)
+const registeredWorkspaces = () => {
+  try { return JSON.parse(execFileSync('/bin/bash', [join(here, 'host.sh'), 'workspaces'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })); }
+  catch { return fail('could not read the registered workspaces; nothing was added'); }
+};
+// add's flags, each a name and its value once: --id <id> and --workspace <ws>
+const addFlags = (pairs) => {
+  const got = {};
+  for (let i = 0; i < pairs.length; i += 2) {
+    const key = pairs[i]; const value = pairs[i + 1];
+    if (!['--id', '--workspace'].includes(key) || value === undefined || value.startsWith('--') || Object.hasOwn(got, key.slice(2))) fail('usage: cel bot add <template|file> [--id <id>] [--workspace <ws>]');
+    got[key.slice(2)] = value;
+  }
+  return got;
+};
 const file = id => {
   const yaml = join(BOTS, `${id}.yaml`); const yml = join(BOTS, `${id}.yml`);
   if (existsSync(yaml) && existsSync(yml)) fail(`duplicate declarations for ${id}`);
@@ -92,13 +107,20 @@ async function owned(v) {
     say(`${bot.id}: ${row.outcome}${row.said ? ` - ${row.said}` : ''}${row.spent ? ` (spent $${row.spent.toFixed(4)})` : ''}`);
     if (!['reported', 'unchanged'].includes(row.outcome)) process.exitCode = 1;
   } else if (v === 'add') {
-    const from = rest[0]; if (!from) fail('name a template (cel bot templates) or a file');
+    const from = args[0]; if (!from || from.startsWith('--')) fail('name a template (cel bot templates) or a file');
     // a bare name is a shipped template, whatever is in the working directory; a path is a file, and a folder is neither
     const named = join(TEMPLATES, `${from}.yaml`);
-    const src = !from.includes('/') && existsSync(named) ? named : from;
+    const template = !from.includes('/') && existsSync(named);
+    const src = template ? named : from;
     if (!existsSync(src) || statSync(src).isDirectory()) fail(`no template or file '${from}' (cel bot templates)`);
-    if (!(args.length === 1 || (args.length === 3 && args[1] === '--id'))) fail('usage: cel bot add <template|file> [--id <id>]');
-    const { bot, text } = declaration(readFileSync(src, 'utf8'), false, args[2]);
+    const flags = addFlags(args.slice(1));
+    // a shipped template bills a placeholder workspace: the owner names the one this bot belongs to
+    if (template && flags.workspace === undefined) fail(`${from} bills a placeholder workspace: name the workspace this bot belongs to with --workspace <ws> (registered here: ${registeredWorkspaces().join(', ')}); nothing was added`);
+    // the name is checked as a bot's scope.workspace is, then the workspace must be one the registry names
+    let made;
+    try { made = declaration(readFileSync(src, 'utf8'), false, flags.id, flags.workspace); } catch (e) { fail(`${e.message}; nothing was added`); }
+    if (flags.workspace !== undefined && !registeredWorkspaces().includes(flags.workspace)) fail(`no workspace '${flags.workspace}' is registered here (registered: ${registeredWorkspaces().join(', ')}); nothing was added`);
+    const { bot, text } = made;
     const id = bot.id; const dest = file(id);
     if (existsSync(dest) || existsSync(join(BOTS, `${id}.yml`))) fail(`not added: ${dest} already exists`);
     publish(dest, text, true);

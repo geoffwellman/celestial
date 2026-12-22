@@ -7,6 +7,7 @@ import { App } from "../App"
 import { resetAt } from "../format"
 import { accountsFeed, checkpointFeed, decisionList, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
+import { card as prCard, pulls } from "./pulls-fixture"
 
 afterEach(() => {
   vi.useRealTimers()
@@ -41,6 +42,7 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/accounts")) return Response.json(accounts)
       if (String(url).startsWith("/api/v2/news")) return newsHeld ? new Promise<Response>(() => {}) : Response.json(news)
       if (String(url).startsWith("/api/v2/runs")) return Response.json(runs)
+      if (String(url).startsWith("/api/v2/pulls")) return Response.json(pulls([prCard({ ws: "alpha", repo: "widget", number: 7, title: "Add the widget" })]))
       if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(String(url))
       if (feed instanceof Error) throw feed
@@ -612,4 +614,29 @@ test("At risk shows the disk line under the floor, linking to Hosts, and no line
   cleanup()
   await ready()
   expect(within(card("At risk")).queryByRole("link", { name: /^Disk:/ })).toBeNull()
+})
+
+test("g then p opens Pull requests from any page", async () => {
+  const user = userEvent.setup()
+  await ready()
+  await user.keyboard("gp")
+  expect(location.pathname).toBe("/pulls")
+  expect(await screen.findByRole("heading", { name: "Pull requests" })).toBeInTheDocument()
+})
+
+test("an agent in the palette opens its entry on Agents, and a PR opens our own PR page, never the forge", async () => {
+  const user = userEvent.setup()
+  const open = vi.spyOn(window, "open")
+  await ready()
+  await openFromPalette(user, "widget-orch")
+  expect(location.pathname).toBe("/agents")
+  expect(new URLSearchParams(location.search).get("agent")).toBe("alpha/widget-orch")
+  expect(await screen.findByRole("region", { name: "widget-orch, detail" })).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: /Search or do/ }))
+  await user.type(await screen.findByRole("combobox", { name: /Search pages/ }), "widget#7")
+  await user.click(await screen.findByRole("option", { name: /^widget#7/ }))
+  expect(location.pathname).toBe("/pr")
+  expect(new URLSearchParams(location.search).get("pr")).toBe("alpha/widget#7")
+  expect(open).not.toHaveBeenCalled()
+  open.mockRestore()
 })

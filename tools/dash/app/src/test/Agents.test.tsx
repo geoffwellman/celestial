@@ -67,6 +67,16 @@ test("the Agents screen lists every agent on the box, and a product chip narrows
   expect(within(narrowed).getByRole("option", { name: /^widget-lead/ })).toBeInTheDocument()
 })
 
+test("a link to one agent opens that agent, not the first in the list, and picking another lets go of the link", async () => {
+  const user = userEvent.setup()
+  history.replaceState(null, "", "/agents?agent=alpha/widget-lead")
+  const list = await openAgents()
+  expect(screen.getByRole("region", { name: "widget-lead, detail" })).toBeInTheDocument()
+  await user.click(within(list).getByRole("option", { name: /core/ }))
+  expect(screen.getByRole("region", { name: "core, detail" })).toBeInTheDocument()
+  expect(location.search).toBe("")
+})
+
 test("each row says the agent's role, runtime, model and state, and a blocked reviewer is waiting on the owner", async () => {
   await openAgents()
   const lead = screen.getByRole("option", { name: /^widget-lead/ })

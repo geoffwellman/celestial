@@ -77,6 +77,8 @@ export interface BotsFeed {
   at: string
   bots: Bot[]
   templates: BotTemplate[]
+  // the gateway pools as the Accounts page reads them: set, and applied. A bot starts only once they are applied.
+  gateway_pools: { set: boolean | null; applied: boolean | null }
   // why the templates could not be read: the page shows this in place of the templates, never an empty list
   unavailable: string | null
   error: string | null
@@ -155,9 +157,11 @@ export interface BotSaid {
 }
 
 // The owner's enable, disable, run or add of one bot or template: cel's words back, or the refusal in the server's words.
-export async function botAction(verb: "enable" | "disable" | "run" | "add", id: string): Promise<BotSaid> {
+// An add names the workspace the bot belongs to: a template bills a placeholder until the owner names one.
+export async function botAction(verb: "enable" | "disable" | "run" | "add", id: string, workspace?: string): Promise<BotSaid> {
   try {
-    const sent = await sendControl(`/api/v2/bots/${verb}`, JSON.stringify({ id }))
+    const body = workspace === undefined ? { id } : { id, workspace }
+    const sent = await sendControl(`/api/v2/bots/${verb}`, JSON.stringify(body))
     return { ok: sent.ok, text: sent.text || (sent.ok ? "" : `Refused (${sent.status})`) }
   } catch (error) {
     return { ok: false, text: error instanceof Error ? error.message : String(error) }

@@ -1,6 +1,6 @@
 import { Button } from "@ui-sdk/react/button"
 import { useEffect, useRef, useState } from "react"
-import { entriesWaiting, useDecisions } from "./decisions"
+import { deferProduct, entriesWaiting, useDecisions, type DecisionsFeed } from "./decisions"
 import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
 import { Link, PR_PATH, PRODUCT_PATH, SCREENS, hrefFor, navigate, useLocation } from "./router"
@@ -110,7 +110,28 @@ function Shell() {
   const moved = useRef(false)
   const give = useRef<HTMLInputElement>(null)
   const [landing, setLanding] = useState(false)
+  // the words of the last Defer all for a product, shown above the page until the next move
+  const [deferred, setDeferred] = useState("")
   useGoKeys(ws)
+  // Defer all for a product, from the palette: the Inbox's own read of what waits on him, then its bulk defer for that product
+  const deferAll = async (productWs: string, product: string) => {
+    setDeferred(`Putting off ${product}…`)
+    let words: string
+    try {
+      const response = await fetch(`/api/v2/decisions?ws=${encodeURIComponent(productWs)}`, { headers: { accept: "application/json" } })
+      if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
+      const read = (await response.json()) as DecisionsFeed
+      if (!read.items) words = `${product}'s asks are still being read; try Defer all again in a moment.`
+      else {
+        const names = (feed.data?.products ?? []).filter((p) => p.ws === productWs).map((p) => p.name)
+        words = await deferProduct(read.items, productWs, product, names)
+      }
+    } catch (error) {
+      words = `Could not put off ${product}: ${error instanceof Error ? error.message : String(error)}`
+    }
+    setDeferred(words)
+    inbox.refresh()
+  }
   // the Inbox's old address: its query carries over, replaced not pushed
   const search = query.toString()
   useEffect(() => {
@@ -153,6 +174,7 @@ function Shell() {
           home={feed.data}
           shell={shell.data}
           onAction={action}
+          onDefer={(productWs, product) => void deferAll(productWs, product)}
           workspaces={workspaces}
           onWorkspace={(value) => {
             // on a product's page the filter keeps that page (its key names the product's own workspace)
@@ -170,6 +192,11 @@ function Shell() {
             {update && <span className="update">{update}</span>}
           </header>
           <TalkBar ws={ws} onTalk={path === "/talk"} />
+          {deferred && (
+            <p className="meta" role="status">
+              {deferred}
+            </p>
+          )}
           <main id="main" ref={main}>
             {path === "/decisions" ? null : path === "/pipelines" ? (
               <PipelinesRedirect ws={ws} />

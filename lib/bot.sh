@@ -4,7 +4,7 @@
 #   cel bot validate [<file>...] [--templates] [--json]
 #   cel bot templates [--json]
 #   cel bot list [--json]
-#   cel bot enable|disable|run <id> | add <template|file> [--id <id>]   the owner's alone
+#   cel bot enable|disable|run <id> | add <template|file> [--id <id>] [--workspace <ws>]   the owner's alone
 #   cel bot tick | event <name> | guard <id>                          the box's: a pass, an event, a session's guard
 #
 # The check, the guard and the round are tools/bots/*.mjs; this only runs them.
@@ -34,7 +34,7 @@ cmd_bot() {
       command -v yq >/dev/null 2>&1 || die "cel bot: yq is not installed"
       exec node "$CEL_ROOT/tools/bots/cli.mjs" "$@" ;;
     help|-h|--help)
-      printf 'usage: cel bot validate [<file>...] [--templates] [--json] | templates | list (each [--json]) | enable|disable|run <id> | add <template|file> [--id <id>] | tick | event <name> | guard <id>\n' ;;
+      printf 'usage: cel bot validate [<file>...] [--templates] [--json] | templates | list (each [--json]) | enable|disable|run <id> | add <template|file> [--id <id>] [--workspace <ws>] | tick | event <name> | guard <id>\n' ;;
     *) printf 'cel bot: unknown argument %s\nusage: cel bot validate [<file>...] [--templates] [--json] | cel bot templates | cel bot list\n' "'$1'" >&2; exit 2 ;;
   esac
 }

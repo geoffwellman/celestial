@@ -208,7 +208,8 @@ test("the search for a product's name lists its groups in order, the product fir
   const dialog = screen.getByRole("dialog")
   await waitFor(() => expect(within(dialog).getAllByRole("option").some((o) => o.textContent?.startsWith("b2 "))).toBe(true))
   const groups = [...dialog.querySelectorAll("[data-slot=command-group-label]")].map((g) => g.textContent)
-  expect(groups.slice(0, 2)).toEqual(["Products", "Items"])
+  // "Defer all for widget" is an action the product's name finds, so Actions leads; the products and items keep their order
+  expect(groups.slice(0, 3)).toEqual(["Actions", "Products", "Items"])
   const items = within(within(dialog).getByRole("group", { name: "Items" })).getAllByRole("option").map((o) => o.textContent)
   expect(items).toEqual(["b1 Sign-in remembers the last workspace", "b3 Dark mode for the settings page", "b2 Export the report as CSV"])
   await user.keyboard("{Escape}{Escape}")

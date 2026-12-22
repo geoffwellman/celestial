@@ -15,7 +15,7 @@ import { useMemo, useState } from "react"
 import type { Home } from "./api"
 import type { BacklogFeed } from "./backlog"
 import { DONE_STATUSES, itemKey } from "./backlog"
-import { PRODUCT_PATH, SCREENS, hrefFor, navigate } from "./router"
+import { PRODUCT_PATH, PR_PATH, SCREENS, hrefFor, navigate } from "./router"
 import { usePoll } from "./runs"
 
 // words a screen answers to besides its name, so the rail's and the palette's names meet
@@ -45,8 +45,14 @@ export function rank(closed: ReadonlySet<string>) {
 }
 
 // Runs the palette's value for the page it is in: `page:<path>`, `product:<ws>/<name>`,
-// `item:<ws>/<product>/<id>`, `pr:<url>`, `agent:<ws>/<name>`, `action:<name>`.
-function run(value: string, ws: string, onAction: (action: "give" | "land") => void) {
+// `item:<ws>/<product>/<id>`, `pr:<ws>/<repo>#<number>`, `agent:<ws>/<name>`, `action:<name>`, and
+// `action:defer:<ws>/<product>` for that product's Defer all.
+function run(
+  value: string,
+  ws: string,
+  onAction: (action: "give" | "land") => void,
+  onDefer: (ws: string, product: string) => void,
+) {
   const cut = value.indexOf(":")
   const kind = value.slice(0, cut)
   const rest = value.slice(cut + 1)
@@ -54,11 +60,18 @@ function run(value: string, ws: string, onAction: (action: "give" | "land") => v
   if (kind === "page") navigate(hrefFor(rest, ws))
   else if (kind === "product") navigate(hrefFor(PRODUCT_PATH, ws, { product: rest }))
   else if (kind === "item") navigate(hrefFor("/backlog", rest.slice(0, slash), { item: rest }))
-  else if (kind === "agent") navigate(hrefFor("/", rest.slice(0, slash)))
-  else if (kind === "pr") window.open(rest, "_blank", "noopener")
+  // core and the box's other agents are in no workspace, so they open under every one
+  else if (kind === "agent") navigate(hrefFor("/agents", rest.startsWith("box/") ? "all" : rest.slice(0, slash), { agent: rest }))
+  // a PR opens its own page, on its workspace, never the forge
+  else if (kind === "pr") navigate(hrefFor(PR_PATH, rest.slice(0, slash), { pr: rest }))
   else if (kind === "action" && rest === "give") onAction("give")
   else if (kind === "action" && rest === "land") onAction("land")
   else if (kind === "action" && rest === "talk") navigate(hrefFor("/talk", ws))
+  else if (kind === "action" && rest.startsWith("defer:")) {
+    const key = rest.slice("defer:".length)
+    const at = key.indexOf("/")
+    onDefer(key.slice(0, at), key.slice(at + 1))
+  }
 }
 
 function Commands({ items }: { items: CommandData }) {
@@ -84,7 +97,17 @@ function Commands({ items }: { items: CommandData }) {
 // Search and actions, opened with ⌘K from the rail's search field. Pages,
 // products, PRs and agents come from the home feed the page already reads;
 // backlog items are read when the palette opens.
-export function Palette({ ws, home, onAction }: { ws: string; home: Home | null; onAction: (action: "give" | "land") => void }) {
+export function Palette({
+  ws,
+  home,
+  onAction,
+  onDefer,
+}: {
+  ws: string
+  home: Home | null
+  onAction: (action: "give" | "land") => void
+  onDefer: (ws: string, product: string) => void
+}) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   // Closing empties the search first and closes a moment later, so the list draws once with no search
@@ -108,13 +131,19 @@ export function Palette({ ws, home, onAction }: { ws: string; home: Home | null;
       label: `${p.name} (${p.ws})`,
       keywords: [p.ws, "product"],
     }))
+    // one Defer all per product: its asks and to-dos, put off until tomorrow, as the Inbox's picked cards are
+    const defers = (home?.products ?? []).map((p) => ({
+      value: `action:defer:${p.ws}/${p.name}`,
+      label: `Defer all for ${p.name}`,
+      keywords: ["defer", "put off", "later", "tomorrow", p.ws, p.name],
+    }))
     const items = (backlog.data?.items ?? []).map((i) => ({
       value: `item:${itemKey(i)}`,
       label: `${i.id} ${i.title}`,
       keywords: [i.product, i.ws, i.status],
     }))
     const prs = (home?.prs ?? []).map((p) => ({
-      value: `pr:${p.url}`,
+      value: `pr:${p.ws}/${p.repo}#${p.number}`,
       label: `${p.repo}#${p.number} ${p.title}`,
       keywords: [p.repo, p.product ?? p.ws, p.review],
     }))
@@ -127,6 +156,7 @@ export function Palette({ ws, home, onAction }: { ws: string; home: Home | null;
       { value: "action:give", label: "Give work", keywords: ["give", "work", "start", "run", "task", "pipeline"] },
       { value: "action:land", label: "Land all approved", keywords: ["land", "merge", "approved", "pr"] },
       { value: "action:talk", label: "Talk to an agent", keywords: ["talk", "voice", "agent"] },
+      ...defers,
     ]
     return [
       { type: "group", label: "Pages", items: pages },
@@ -154,7 +184,7 @@ export function Palette({ ws, home, onAction }: { ws: string; home: Home | null;
           onQueryChange={setQuery}
           onAction={(value) => {
             close()
-            run(value, ws, onAction)
+            run(value, ws, onAction, onDefer)
           }}
         >
           <CommandInput aria-label="Search pages, products, items, PRs and agents" placeholder="Go to, search, or do…" />

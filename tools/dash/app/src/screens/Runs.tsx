@@ -888,6 +888,8 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
           ))}
         {!empty && !shown.length && <p className="empty">None of the runs matches these filters.</p>}
         {shown.length > 0 && (
+          // the eight columns keep their width: at a phone's width the table scrolls inside its own box, not the page
+          <div className="table-scroll">
           <table className="run-table" aria-label="Runs">
             <thead>
               <tr>
@@ -922,6 +924,7 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
               ))}
             </tbody>
           </table>
+          </div>
         )}
         {!empty && <p className="meta">Live runs first, then each product's {data.latest} latest finished ones.</p>}
       </>

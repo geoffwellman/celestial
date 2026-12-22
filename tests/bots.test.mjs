@@ -361,3 +361,61 @@ test('round: when the findings clear, the report says so', async () => {
   assert.equal(row.outcome, 'reported');
   assert.equal(r2.reports.at(-1), 'nothing to report');
 });
+
+// ---- the owner's add names the workspace the bot belongs to ----
+// a registry of two workspaces, a bots folder and a state folder of the test's own: nothing of the box is read or written
+const addRig = () => {
+  const dir = tmp();
+  const registry = join(dir, 'registry.yaml');
+  writeFileSync(registry, 'workspaces:\n  alpha: {path: /tmp/alpha}\n  beta: {path: /tmp/beta}\n');
+  // the owner's terminal: no agent's marks inherited from the box these tests run on
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CEL_')));
+  const env = { ...inherited, HOME: dir, CEL_REGISTRY: registry, CEL_BOTS_DIR: join(dir, 'bots'), CEL_BOTS_STATE_DIR: join(dir, 'state'), CEL_ROLE: '', CEL_ROLE_FILE: '' };
+  const add = (args) => spawnSync(process.execPath, [join(root, 'tools', 'bots', 'cli.mjs'), 'add', ...args], { encoding: 'utf8', env });
+  const declared = (id) => JSON.parse(execFileSync('yq', ['-c', '.', join(dir, 'bots', `${id}.yaml`)], { encoding: 'utf8' }));
+  return { dir, add, declared };
+};
+test('add: a template with no --workspace is refused, the flag is named, and nothing is written', () => {
+  const rig = addRig();
+  const r = rig.add(['housekeeper']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /--workspace/);
+  assert.equal(existsSync(join(rig.dir, 'bots', 'housekeeper.yaml')), false);
+});
+test('add: a template with --workspace is added off, billing that workspace', () => {
+  const rig = addRig();
+  const r = rig.add(['housekeeper', '--workspace', 'beta']);
+  assert.equal(r.status, 0, r.stderr);
+  const bot = rig.declared('housekeeper');
+  assert.equal(bot.enabled, false);
+  assert.deepEqual(bot.scope, { kind: 'box', workspace: 'beta' });
+});
+test('add: an unregistered workspace is refused with the registered ones listed, and nothing is written', () => {
+  const rig = addRig();
+  const r = rig.add(['housekeeper', '--workspace', 'gamma']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /gamma/);
+  assert.match(r.stderr, /alpha, beta|beta, alpha/);
+  assert.equal(existsSync(join(rig.dir, 'bots', 'housekeeper.yaml')), false);
+});
+test('add: a bad workspace name is refused by the same check that refuses a bot\'s scope workspace', () => {
+  const rig = addRig();
+  const r = rig.add(['housekeeper', '--workspace', 'bad name']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /scope\.workspace/);
+});
+test('add: a file that already names a real workspace adds without the flag', () => {
+  const rig = addRig();
+  const text = readFileSync(join(root, 'templates', 'bots', 'housekeeper.yaml'), 'utf8').replace('workspace: my-workspace', 'workspace: beta');
+  const path = join(rig.dir, 'mine.yaml');
+  writeFileSync(path, text);
+  const r = rig.add([path]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(rig.declared('housekeeper').scope.workspace, 'beta');
+});
+test('add: the flag overrides the workspace a file names', () => {
+  const rig = addRig();
+  const r = rig.add([join(root, 'templates', 'bots', 'housekeeper.yaml'), '--workspace', 'alpha']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(rig.declared('housekeeper').scope.workspace, 'alpha');
+});
