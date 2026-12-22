@@ -462,6 +462,61 @@ _live_two_landings() { # <url path> <jq: the numbers of the open PRs it shows>
 test_live_a_second_landing_close_behind_the_first_shows_on_home() { _live_two_landings 'home?ws=alpha' '([.prs[].number] | sort)'; }
 test_live_a_second_landing_close_behind_the_first_shows_on_pulls() { _live_two_landings 'pulls?ws=alpha' '([.. | objects | select(has("number") and has("repo")) | .number] | unique)'; }
 
+# A VERDICT RECORDED ON THIS BOX (b233): two workspaces, each with PR 9; `cel pr approvals` answers from the workspace's
+# review file, as it was when asked, 0.6 s later, and each run is logged with its workspace.
+_live_verdict() { # <workspace> <approved|changes>
+  jq -nc --arg v "$2" '{"widget#9": {verdict:$v, head:"abc123", at:(now | todate)}}' > "$T/state/next.json"
+  mv "$T/state/next.json" "$T/$1/.cel/solo-reviews.json"
+}
+_live_reviews_boot() {
+  local W i; W="$(mktemp -d)"
+  cat > "$W/cel" <<EOF
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "pr approvals" ]; then
+  ws=""; refs=(); shift 2
+  while [ \$# -gt 0 ]; do case "\$1" in --workspace) ws="\$2"; shift 2 ;; --json) shift ;; *) refs+=("\$1"); shift ;; esac; done
+  echo "\$ws" >> "$W/approvals"
+  v="\$(jq -r '."widget#9".verdict // "pending"' "\$T/\$ws/.cel/solo-reviews.json" 2>/dev/null || echo pending)"; sleep 0.6
+  jq -nc --arg v "\$v" '[\$ARGS.positional[] | {ref:., head:"abc123", reason:null, reviewers:[], state:\$v}]' --args "\${refs[@]}"; exit 0
+fi
+exec "$CEL_ROOT/bin/cel" "\$@"
+EOF
+  chmod +x "$W/cel"; REVIEW_LOG="$W/approvals"; : > "$REVIEW_LOG"
+  export T; _live_boot "$W/cel"
+  mkdir -p "$T/alpha/.cel" "$T/beta/.cel"
+  sed 's/^name: alpha/name: beta/' "$T/alpha/workspace.yaml" > "$T/beta/workspace.yaml"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  beta: {path: "%s/beta"}\n' "$T" "$T" > "$CEL_REGISTRY"
+  _live_verdict alpha pending; _live_verdict beta pending
+  for i in {1..60}; do curl -fsS "$base/home?ws=all" | jq -e '([.prs[].ws] | sort) == ["alpha","beta"] and .loading == [] and .approvals_as_of != null' >/dev/null && break; sleep 0.3; done
+  [ "$i" -lt 60 ] || { echo "Home never settled: $(curl -fsS "$base/home?ws=all" | jq -c '{loading, unavailable, prs}')"; return 1; }
+  sleep 4 # past the re-read floor, and past any second look at the first files
+}
+_live_reviewed() { printf '([.. | objects | select(.ws == "alpha" and .number == 9) | .review // empty] | length > 0 and all(. == "%s"))' "$1"; }
+_live_verdict_shows() { # <url path>
+  _live_reviews_boot || return 1
+  _live_open "w=/api/v2/$(jq -rn --arg p "$1" '$p | @uri')"
+  local start; start="$(date +%s%3N)"; _live_verdict alpha approved
+  _live_follow "$1" "$(_live_reviewed APPROVED)" 5000 "$start" || return 1
+  # and one that replaces it, close behind
+  local seen; seen="$(grep -Fc "\"url\":\"/api/v2/$1\"" "$T/events" || true)"
+  start="$(date +%s%3N)"; _live_verdict alpha changes
+  _live_follow "$1" "$(_live_reviewed CHANGES_REQUESTED)" 5000 "$start" "$seen"
+}
+test_live_a_verdict_shows_on_home() { _live_verdict_shows 'home?ws=all'; }
+test_live_a_verdict_shows_on_a_products_overview() { _live_verdict_shows 'home?ws=alpha'; }
+test_live_a_verdict_shows_on_pulls() { _live_verdict_shows 'pulls?ws=all'; }
+test_live_a_verdict_reads_only_its_own_workspace_once() {
+  _live_reviews_boot || return 1
+  _live_open 'w=/api/v2/home%3Fws%3Dall&w=/api/v2/pulls%3Fws%3Dall'
+  : > "$REVIEW_LOG"
+  local i
+  for i in 1 2 3 4 5; do curl -fsS "$base/home?ws=all" >/dev/null; curl -fsS "$base/pulls?ws=all" >/dev/null; sleep 0.5; done
+  assert_eq "$(wc -l < "$REVIEW_LOG")" 0 || { echo "unchanged files were read again: $(sort "$REVIEW_LOG" | uniq -c)"; return 1; }
+  _live_verdict alpha approved
+  for i in {1..12}; do curl -fsS "$base/home?ws=all" >/dev/null & curl -fsS "$base/pulls?ws=all" >/dev/null; sleep 0.2; done
+  assert_eq "$(sort "$REVIEW_LOG" | uniq -c | tr -s ' ')" " 1 alpha"
+}
+
 # A real page asks for several feeds at once, and whichever comes first starts the roster's read. Home, asking while it
 # runs, is answered with the roster from before: when the read is done the page is told, whoever started it.
 test_live_an_agent_change_read_for_another_feed_still_reaches_home() {
