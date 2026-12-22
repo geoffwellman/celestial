@@ -44,7 +44,10 @@ const logFailure = (cmd, args, timeout, err, out, errOut) => {
   if (typeof err.code === 'number' && !said.trim() && String(out ?? '').trim()) return;
   const how = typeof err.code === 'number' ? `exit ${err.code}`
     : err.killed ? `stopped after ${timeout} ms` : err.signal ? `ended by ${err.signal}` : `not run: ${err.code || 'unknown'}`;
-  const name = nameOf(cmd, args);
+  logSaid(nameOf(cmd, args), how, said);
+};
+// one failure to the log, its secrets removed; also for a command that answered, and said in the answer what it could not read
+export const logSaid = (name, how, said) => {
   const body = cut(redact(said).trim().replace(/\r?\n/g, '\\n'), LOG_MAX) || '(nothing on stderr)';
   const key = `${name}|${how}|${sameAs(errorLine(said))}`;
   const now = Date.now();

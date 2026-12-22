@@ -1081,7 +1081,7 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
   while read -r c g; do
     [ "$c" -ge 2 ] || continue
     ( rc=0; _solo_forge forge_prefetch_open "${gw[g]}" "${gr[g]}" "$tmp/pf$g" || rc=$?
-      [ "$rc" != 3 ] || printf '%s\n' "$g" > "$tmp/unread$g" ) &
+      [ "$rc" != 3 ] || jq -nc --argjson g "$g" --rawfile why "$tmp/pf$g.why" '{g: $g, why: $why}' > "$tmp/unread$g" ) &
   done < <(jq -r 'select(.ok) | .g' "$tmp/refs.ndjson" | sort -n | uniq -c)
   # 3. Each repo's review policy once, and each workspace's verdict file once (a
   # file that does not parse is named, and no verdict is read from it).
@@ -1113,7 +1113,7 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
   # a repo whose read failed.
   jq -r --slurpfile pfs "$tmp/pfs.ndjson" --slurpfile unread "$tmp/unread.ndjson" '
     def pfget($g; $n): ([$pfs[] | select(.g == $g) | .prs[$n] // empty] | first) // null;
-    select(.ok) | select(.g as $g | $unread | index($g) == null) | select((pfget(.g; .n) | .view) == null) | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' \
+    select(.ok) | select(.g as $g | any($unread[]; .g == $g) | not) | select((pfget(.g; .n) | .view) == null) | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' \
     "$tmp/refs.ndjson" > "$tmp/fetchv.tsv"
   while IFS=$'\t' read -r i wd rp n; do
     while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
@@ -1134,8 +1134,8 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     def ent($g): ([$ents[] | select(.g == $g)] | first) // {ok: false, err: "the review policy was not read"};
     [ $refs[] | . as $r
       | try (if $r.ok != true then {i: $r.i, ref: $r.ref, stage: "na", reason: "not a pull request of a solo product in this workspace"}
-        elif ($unread | index($r.g)) != null then {i: $r.i, ref: $r.ref, stage: "unknown", rref: $r.rref, head: null, unread: true,
-          reason: "the one read of the open pull requests of \($r.repo) failed - \($r.rref) was not read"}
+        elif any($unread[]; .g == $r.g) then {i: $r.i, ref: $r.ref, stage: "unknown", rref: $r.rref, head: null, unread: true,
+          reason: "the one read of the open pull requests of \($r.repo) failed - \($r.rref) was not read: \(first($unread[] | select(.g == $r.g) | .why))"}
         else
           (pfget($r.g; $r.n)) as $pf
           | (if $pf != null and $pf.view != null then $pf.view else fvrec($r.i) end) as $view

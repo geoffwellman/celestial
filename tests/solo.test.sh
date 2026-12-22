@@ -1447,6 +1447,10 @@ test_solo_approvals_a_failed_one_read_is_not_read_pr_by_pr() {
   assert_eq "$(jq -c '[.[] | select(.ref | startswith("gadget#")) | [.ref, .state, has("unread")]]' <<<"$out")" '[["gadget#2","approved",false],["gadget#3","changes",false]]' \
     || { rm -rf "$T"; return 1; }
   assert_contains "$(<"$T/err")" "the one read of widget open pull requests failed" || { rm -rf "$T"; return 1; }
+  # the forge's own words, and how long it took, are in the answer and on stderr
+  assert_contains "$(<"$T/err")" "HTTP 502, after " || { rm -rf "$T"; return 1; }
+  jq -e 'all(.[] | select(.unread == true); .reason | test("widget#[0-9]+ was not read: HTTP 502, after [0-9]+ s$"))' <<<"$out" >/dev/null \
+    || { jq -c '.[0]' <<<"$out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # THE LOCAL WORK DOES NOT GROW WITH THE REFS EITHER. Each jq a run starts is

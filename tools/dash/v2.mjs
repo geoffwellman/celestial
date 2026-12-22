@@ -13,7 +13,7 @@ import { join, dirname, resolve, basename } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { crashed, errorLine, execFile } from './childerr.mjs';
+import { crashed, errorLine, execFile, logSaid } from './childerr.mjs';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs';
@@ -949,6 +949,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           let rows;
           try { rows = JSON.parse(raw || ''); } catch { return null; }
           if (!Array.isArray(rows)) return null;
+          // cel exits 0 with a repo it could not read: why goes to the log, once for the repo
+          const unread = rows.filter((a) => isObj(a) && a.unread === true && isStr(a.ref));
+          for (const repo of new Set(unread.map((a) => a.ref.split('#')[0]))) {
+            const its = unread.filter((a) => a.ref.startsWith(`${repo}#`));
+            logSaid('cel pr approvals', `${ws.name}/${repo} unread, ${its.length} asked`, isStr(its[0].reason) ? its[0].reason : '');
+          }
           await within(listAgain(ws, rows), FAST_WAIT()); // a slower one ends behind the answer, and says so itself
           return heldRows(keptOf[`approvals:${ws.name}`], rows);
         },
