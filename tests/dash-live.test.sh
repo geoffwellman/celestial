@@ -335,6 +335,44 @@ test_live_a_second_ask_shows_while_the_reads_are_slow() {
   _live_ask_row 1000000000000000041 'Pick a colour'
   _live_two_changes 'decisions?ws=alpha' '.items | length == 1' '.items | length == 2' _live_ask_row 1000000000000000042 'Pick a shape'
 }
+# Mail keeps arriving and each read outlasts the window: the page keeps the list it has, and the last ask still shows.
+test_live_asks_stay_listed_while_a_long_read_runs() {
+  _live_slow_decide 3.4
+  _live_ask_row 1000000000000000041 'Pick a colour'
+  _live_follow 'decisions?ws=alpha' '.items | length == 1' 12000 "$(date +%s%3N)"
+  local start seen=0 n body k=1 blank=0 asked=0; start="$(date +%s%3N)"
+  while [ $(( $(date +%s%3N) - start )) -lt 20000 ]; do
+    if [ "$k" -lt 4 ] && [ $(( $(date +%s%3N) - start )) -gt $(( k * 1500 )) ]; then k=$((k + 1)); _live_ask_row "100000000000000005$k" "Pick a shape $k"; fi
+    n="$(grep -Fc '"url":"/api/v2/decisions?ws=alpha"' "$T/events" || true)"
+    if [ "$n" -gt "$seen" ]; then
+      seen="$n"; asked=$((asked + 1)); body="$(curl -fsS "$base/decisions?ws=alpha")"
+      jq -e '(.items | type) == "array" and (.items | length) >= 1' <<<"$body" >/dev/null || blank=$((blank + 1))
+      jq -e '(.items | length) == 4 and .loading == []' <<<"$body" >/dev/null && break
+    fi
+    sleep 0.05
+  done
+  echo "$asked asks, $blank of them without the list; at the end $(jq -c '[(.items | length), .loading]' <<<"$body")"
+  [ "$blank" = 0 ] && jq -e '(.items | length) == 4' <<<"$body" >/dev/null
+}
+# A risk card is open and its record is written all the time: the gate that counts it runs once in the window, however
+# many pages ask, and the page still ends on the last record.
+test_live_a_busy_risk_record_runs_its_gate_once_in_the_window() {
+  _live_boot
+  mkdir -p "$T/alpha/.cel/checkpoint"; : > "$T/alpha/.cel/checkpoint/widget.jsonl"
+  printf '#!/bin/bash\ncase "$*" in *"gate.py page "*) echo x >> "%s/gates" ;; esac\nPATH="${PATH#*:}" exec python3 "$@"\n' "$T" > "$T/bin/python3"; chmod +x "$T/bin/python3"
+  printf '{"id":"1000000000000000061","ts":"%s","kind":"decision","to":"owner","asker":"checkpoint","group_key":"checkpoint-labels:widget","prs":[{"ref":"widget#9"}],"title":"Risk check: widget#9","options":[{"label":"Land","tradeoff":"ship it"},{"label":"Block","tradeoff":"hold it"}],"context":"The checkpoint rated this change and asks which way it should go before it can land on main."}\n' "$(date -Is)" > "$T/inbox/alpha.jsonl"
+  local i; for i in {1..40}; do curl -fsS "$base/decisions?ws=alpha" | jq -e '(.items | length) == 1' >/dev/null && break; sleep 0.2; done
+  [ -s "$T/gates" ] || { echo 'the gate never ran, so this proves nothing'; return 1; }
+  sleep 3.2; : > "$T/gates"
+  local start end; start="$(date +%s)"
+  while [ $(( $(date +%s) - start )) -lt 9 ]; do
+    printf '\n' >> "$T/alpha/.cel/checkpoint/widget.jsonl"
+    curl -fsS "$base/decisions?ws=alpha" >/dev/null & curl -fsS "$base/checkpoint?ws=alpha" >/dev/null & curl -fsS "$base/decisions?ws=alpha&filter=all" >/dev/null
+    sleep 0.3
+  done
+  end="$(wc -l < "$T/gates")"; echo "$end gate runs in 9 s"
+  [ "$end" -ge 2 ] && [ "$end" -le 4 ]
+}
 _live_event() { printf '%s\n' "$1" >> "$T/alpha/.cel/runs/widget/261207-100000-a1b2/events.jsonl"; }
 _live_cost_1='{"seq":2,"at":"2026-12-07T10:01:00Z","by":"steward","event":"cost","note":"the first","step":"intake","usd":0.25}'
 _live_run_record() {
