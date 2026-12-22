@@ -860,8 +860,32 @@ test_read_shows_an_update_as_one_line_not_a_second_item() {
   assert_eq "$(_cel_inbox count --for root --workspace demo)" "2"
   local out; out="$(_cel_inbox read --for root --workspace demo)"
   assert_eq "$(printf '%s\n' "$out" | wc -l)" "2"
-  assert_contains "$out" "↻ steward (×2)"
+  assert_contains "$out" "↻ steward (1 new, 2 since "
   assert_eq "$(_cel_inbox count --for root --workspace demo)" "0"
+  rm -rf "$CEL_INBOX_DIR"
+}
+
+# The number beside a repeat is what is NEW to its reader (b232); the total says when it began. One notice after
+# weeks of old ones was read as 52 in 17 minutes.
+_inbox_update() { # <id> <ts> <message>: a repeat of item 100
+  jq -nc --arg id "$1" --arg ts "$2" --arg m "$3" \
+    '{id:$id, ts:$ts, to:"root", from:"steward", kind:"update", ref:"100", message:$m}' >> "$CEL_INBOX_DIR/demo.jsonl"
+}
+test_a_repeat_counts_what_is_new_and_dates_its_total() {
+  _inbox_sandbox
+  local i out
+  _inbox_raw demo 100 2026-11-15T09:00:00+11:00 steward blocked "a server"
+  for i in $(seq 101 152); do _inbox_update "$i" 2026-12-01T09:00:00+11:00 "old $i"; done
+  _cel_inbox read --for root --workspace demo >/dev/null 2>&1
+  _inbox_update 153 2026-12-22T13:54:00+11:00 "one more"
+  out="$(_cel_inbox read --for root --workspace demo)"
+  assert_eq "$out" "↻ steward (1 new, 54 since 15 Nov): one more" || return
+  for i in 1 2 3 4 5; do _inbox_update "20$i" 2026-12-22T14:00:00+11:00 "again $i"; done
+  out="$(_cel_inbox read --for root --workspace demo)"
+  assert_eq "$(printf '%s\n' "$out" | wc -l)" 5 || return
+  assert_eq "$(printf '%s\n' "$out" | tail -1)" "↻ steward (5 of 5 new, 59 since 15 Nov): again 5" || return
+  # a look has nothing new to count
+  assert_contains "$(_cel_inbox read --all --for root --workspace demo)" "↻ steward (59 since 15 Nov): again 5" || return
   rm -rf "$CEL_INBOX_DIR"
 }
 

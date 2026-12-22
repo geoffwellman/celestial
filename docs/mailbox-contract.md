@@ -78,7 +78,10 @@ listed by `cel inbox open`.
 **Roll-up.** A send with `--fp K`, while an item from the same sender to the
 same recipient with `fp == K` (not an update, not a resolution) is open,
 appends an `update` whose `ref` is the newest such item. The lookup and the
-append hold one mailbox lock.
+append hold one mailbox lock. A read says of an update how many are new to that
+reader, then the total and the day the item began: `(1 new, 54 since 15 Nov)`,
+or `(2 of 5 new, ...)` when several came. `read --json` carries the same words
+in `said`, which the wake text prints, and the running total in `count`.
 
 ## Ids: fixed-width `%s%N`
 

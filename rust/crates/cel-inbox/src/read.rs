@@ -187,6 +187,7 @@ fn read_one(
         }
         items.push(item);
     }
+    say_repeats(&mut items, &all_recs, all);
     if items.is_empty() {
         drop(locked);
         if quiet {
@@ -202,9 +203,9 @@ fn read_one(
         } else if m.get_str("kind") == Some("update") {
             out.extend_from_slice(
                 format!(
-                    "\u{21bb} {} (\u{d7}{}): {}",
+                    "\u{21bb} {} ({}): {}",
                     field(m, "from"),
-                    field(m, "count"),
+                    field(m, "said"),
                     field(m, "message")
                 )
                 .as_bytes(),
@@ -254,6 +255,57 @@ fn read_one(
     }
     drop(locked);
     0
+}
+
+/// What each update in this read says of its repeats, in `said`: how many are new to the reader, then the total
+/// with the day it began ("1 new, 54 since 15 Nov"; "2 of 5 new, ..." when several came). A bare lifetime total
+/// beside a fresh notice read as a burst (b232). The omp hook prints `said` as it is, so both say the same.
+/// A look (`--all`) has no "new".
+fn say_repeats(items: &mut [Value], all_recs: &[&Value], look: bool) {
+    let refs: Vec<Option<Value>> = items
+        .iter()
+        .map(|m| {
+            (m.get_str("kind") == Some("update"))
+                .then(|| m.get("ref").cloned().unwrap_or(Value::Null))
+        })
+        .collect();
+    for (i, m) in items.iter_mut().enumerate() {
+        let Some(r) = &refs[i] else { continue };
+        let same = |x: &&Option<Value>| x.as_ref() == Some(r);
+        let new = refs.iter().filter(same).count();
+        let nth = refs[..=i].iter().filter(same).count();
+        let began = all_recs
+            .iter()
+            .find(|x| x.get("id") == Some(r))
+            .or_else(|| {
+                all_recs.iter().find(|x| {
+                    x.get_str("kind") == Some("update") && x.get("ref").unwrap_or(&Value::Null) == r
+                })
+            })
+            .and_then(|x| x.get_str("ts"))
+            .and_then(day);
+        let total = field(m, "count");
+        let total = match began {
+            Some(d) => format!("{total} since {d}"),
+            None => format!("{total} in all"),
+        };
+        let said = match (look, new) {
+            (true, _) => total,
+            (false, 1) => format!("1 new, {total}"),
+            (false, _) => format!("{nth} of {new} new, {total}"),
+        };
+        m.set("said", Value::str(said));
+    }
+}
+
+/// `2026-11-15T..` as `15 Nov`.
+fn day(ts: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month: usize = ts.get(5..7)?.parse().ok()?;
+    let date: u8 = ts.get(8..10)?.parse().ok()?;
+    Some(format!("{date} {}", MONTHS.get(month.checked_sub(1)?)?))
 }
 
 /// `cel inbox count`: the number on stdout, the state behind a 0 on stderr.
