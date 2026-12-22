@@ -1,26 +1,30 @@
 //! `unledgered_report` (was lib/serve.sh `_serve_unledgered_report` and its
 //! `_SERVE_UNLEDGERED_JQ` plan).
 //!
-//! ONCE PER CHANGE OF THE SET. Memory and age differ every tick, so a report
-//! of them is a report every tick; what root needs is which servers came and
-//! went. A server counts only once it has been up CEL_UNLEDGERED_MIN_AGE_MIN
+//! ONCE PER SERVER, NOT PER TICK. Memory and age differ every tick, so a report
+//! of them is a report every tick; what root needs is which servers came,
+//! changed or went. A server counts only once it has been up CEL_UNLEDGERED_MIN_AGE_MIN
 //! minutes (default 15): a worker's dev server restarting every few minutes,
 //! a test server, is never New, and so never Gone - Gone is said only of
 //! servers once said New. The adopt, fleet and dashboard views still list
 //! young servers.
 //!
-//! The state file holds the set last reported (key -> name, and the owner
-//! still owed its new line). A change - a server new since then, or one
-//! gone - is one message to the first workspace's root, as the orphan line goes:
-//! what is new, what is gone, and the full current list. An unchanged set
-//! says nothing, and a server that goes and comes back is new again, from its
-//! new age. Each new server's line also goes to the agent whose directory it
-//! runs in, one message per agent, and root's summary says after that server
-//! who was told; when that is root, the summary already told it. A server in
-//! no workspace is root's of the first workspace in registry order, and the
-//! summary says so, naming it. A send that fails is not a report: root's
-//! leaves the state as it was, so the change is offered again next tick, and
-//! an owner's stays owed until it arrives.
+//! The state file (unledgered-reported.json) holds each server last said, by
+//! key: its name, the command and owner it was said under, the epoch it was
+//! said at, and the owner still owed its new line. A server is said when first
+//! seen; again when its command or owner changes (a new port is a new key: new,
+//! and gone for the old one), or once it has gone CEL_UNLEDGERED_REMIND_HOURS
+//! hours (default 24; 0 never) unchanged. All of it is one message to the first
+//! workspace's root, as the orphan line goes: what is new, changed, gone and
+//! still here, and the full current list. A server that goes and comes back is
+//! new again, from its new age, and one no longer counted is pruned. A new or
+//! changed server's line also goes to the agent whose directory it runs in, one
+//! message per agent, and root's summary says after that server who was told;
+//! when that is root, the summary already told it. A server in no workspace is
+//! root's of the first workspace in registry order, and the summary says so,
+//! naming it. A send that fails is not a report: root's leaves the state as it
+//! was, so the change is offered again next tick, and an owner's stays owed
+//! until it arrives.
 //!
 //! A server's identity drifts with nothing a tick sees: a unit by its name; a
 //! bare pid by its directory, command name and what tells two servers of one
@@ -56,6 +60,9 @@ struct Srv {
     key: String,
     name: String,
     dir: String,
+    /// The command line the scan read: a reported server whose command is no
+    /// longer one of the counted servers' under its key has changed.
+    cmd: String,
     line: String,
 }
 
@@ -69,11 +76,17 @@ struct Plan {
     new: Vec<Srv>,
     /// Reported names whose key is not counted now.
     gone: Vec<Value>,
+    /// Every counted server's (key, command), in row order.
+    cmds: Vec<(String, String)>,
 }
 
 impl Plan {
     fn now(&self, key: &str) -> Option<&Srv> {
         self.now.iter().find(|s| s.key == key)
+    }
+
+    fn has_cmd(&self, key: &str, cmd: &str) -> bool {
+        self.cmds.iter().any(|(k, c)| k == key && c == cmd)
     }
 }
 
@@ -98,6 +111,7 @@ fn report(t: &mut Tick) -> Step<()> {
         return Ok(());
     }
     let min = min_age(std::env::var("CEL_UNLEDGERED_MIN_AGE_MIN").ok().as_deref());
+    let remind = remind_secs(std::env::var("CEL_UNLEDGERED_REMIND_HOURS").ok().as_deref());
     let dir = t.ask(&["_serve_state"])?.out;
     let state_file = format!("{dir}/unledgered-reported.json");
     let prev = read_prev(Path::new(&state_file));
@@ -111,8 +125,36 @@ fn report(t: &mut Tick) -> Step<()> {
     // gone="$(jq -r '.gone | map(.name) | join("; ")')": a name jq cannot
     // join fails that unguarded assignment.
     let gone = join(&plan.gone).ok_or(End::Fail(5))?;
-    let mut next = prev.clone();
-    if !plan.new.is_empty() || !gone.is_empty() {
+    let now = cel_format::time::epoch_secs();
+    // Each counted server's owner, read once: a new server's is who is told,
+    // and a reported one's is compared with the owner it was reported under.
+    // A reported server whose owner cannot be read is judged on its command.
+    if !plan.now.is_empty() {
+        t.b.run_env(&[], &["_serve_owner_preload"])
+            .map_err(|e| End::Fail(died(e)))?;
+    }
+    let mut judged: Vec<Judged> = Vec::new();
+    for s in &plan.now {
+        let o = t.ask(&["_serve_dir_owner", &s.dir])?;
+        if !o.ok() && plan.new.iter().any(|n| n.key == s.key) {
+            return Err(End::Fail(o.status));
+        }
+        let owner = o.ok().then_some(o.out);
+        let verdict = judge(&prev, &plan, s, owner.as_deref(), now, remind);
+        judged.push(Judged {
+            srv: s.clone(),
+            owner,
+            verdict,
+        });
+    }
+    let said = !gone.is_empty()
+        || judged
+            .iter()
+            .any(|j| matches!(j.verdict, Verdict::New | Verdict::Changed(_)));
+    let quiet = judged.iter().any(|j| j.verdict == Verdict::Quiet);
+    // (key, owner) for each owner told of a new or changed server
+    let mut owed_for: Vec<(String, String)> = Vec::new();
+    if said || quiet {
         // root_ws="$(registry_names 2>/dev/null | head -n1)"
         let names = t.ask_quiet(&["registry_names"])?;
         if !names.ok() {
@@ -122,33 +164,55 @@ fn report(t: &mut Tick) -> Step<()> {
         if root_ws.is_empty() {
             return Ok(());
         }
-        t.b.run_env(&[], &["_serve_owner_preload"])
-            .map_err(|e| End::Fail(died(e)))?;
         let root_self = format!("{root_ws} root");
-        let mut owners: Vec<(String, String)> = Vec::new();
         let mut outside: Vec<&str> = Vec::new();
         let mut new: Vec<String> = Vec::new();
-        for s in &plan.new {
-            let o = t.ask(&["_serve_dir_owner", &s.dir])?;
-            if !o.ok() {
-                return Err(End::Fail(o.status));
+        let mut changed: Vec<String> = Vec::new();
+        let mut again: Vec<String> = Vec::new();
+        for j in &judged {
+            let owner = j.owner.as_deref().unwrap_or_default();
+            match j.verdict {
+                Verdict::New | Verdict::Changed(_) => {
+                    let mut line = j.srv.line.clone();
+                    if let Verdict::Changed(why) = j.verdict {
+                        line.push_str(&format!(", {why}"));
+                    }
+                    if owner.ends_with(" outside") {
+                        outside.push(&j.srv.name);
+                    } else if !owner.is_empty() && owner != root_self {
+                        line.push_str(&format!(", told {} ({})", mbox_of(owner), ws_of(owner)));
+                        owed_for.push((j.srv.key.clone(), owner.to_string()));
+                    }
+                    if j.verdict == Verdict::New {
+                        new.push(line);
+                    } else {
+                        changed.push(line);
+                    }
+                }
+                Verdict::Quiet => again.push(j.srv.line.clone()),
+                Verdict::Same => {}
             }
-            let owner = o.out;
-            let mut line = s.line.clone();
-            if owner.ends_with(" outside") {
-                outside.push(&s.name);
-            } else if !owner.is_empty() && owner != root_self {
-                line.push_str(&format!(", told {} ({})", mbox_of(&owner), ws_of(&owner)));
-                owners.push((s.key.clone(), owner));
-            }
-            new.push(line);
         }
-        let mut msg = String::from("steward: unledgered preview/dev servers changed.");
+        let mut msg = String::from(if said {
+            "steward: unledgered preview/dev servers changed."
+        } else {
+            "steward: unledgered preview/dev servers still here."
+        });
         if !new.is_empty() {
             msg.push_str(&format!(" New: {}.", new.join("; ")));
         }
+        if !changed.is_empty() {
+            msg.push_str(&format!(" Changed: {}.", changed.join("; ")));
+        }
         if !gone.is_empty() {
             msg.push_str(&format!(" Gone: {gone}."));
+        }
+        if !again.is_empty() {
+            msg.push_str(&format!(
+                " Unchanged for {}h, said again: {}.",
+                remind / 3600,
+                again.join("; ")
+            ));
         }
         msg.push_str(&format!(" Now {}", plan.all.len()));
         if !plan.all.is_empty() {
@@ -170,8 +234,8 @@ fn report(t: &mut Tick) -> Step<()> {
             ));
             return Ok(());
         }
-        next = advance(&prev, &plan, &owners);
     }
+    let mut next = advance(&prev, &judged, &owed_for, now);
     for (owner, keys, lines) in owed(&next, &plan) {
         let mbox = mbox_of(&owner).to_string();
         let ws = ws_of(&owner).to_string();
@@ -303,8 +367,10 @@ fn plan(rows: &Value, prev: &Value, min: i64) -> Option<Plan> {
             });
         }
     }
+    let cmds = cur.iter().map(|s| (s.key.clone(), s.cmd.clone())).collect();
     Some(Plan {
         all: cur.into_iter().map(|s| s.line).collect(),
+        cmds,
         now,
         new,
         gone,
@@ -359,6 +425,7 @@ fn ident(r: &Value) -> Option<Srv> {
         Some(_) => return None,
         None => pid_ident(r, &d)?,
     };
+    let cmd = str_or_empty(r.get("command")).unwrap_or_default();
     let pid = alt(r.get("pid"));
     let mut line = format!("{name} (");
     if positive(&pid) {
@@ -373,6 +440,7 @@ fn ident(r: &Value) -> Option<Srv> {
         key,
         name,
         dir: d,
+        cmd,
         line,
     })
 }
@@ -424,24 +492,135 @@ fn join(vs: &[Value]) -> Option<String> {
     Some(parts.join("; "))
 }
 
-/// The set reported now: what was reported and is still here, then each new
-/// server - `{name}`, and `{owed}` when another agent was told of it.
-fn advance(prev: &Value, plan: &Plan, owners: &[(String, String)]) -> Value {
+/// What a counted server is against the report that last said it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verdict {
+    /// Not said yet.
+    New,
+    /// Said, and its command or owner is no longer what it was said as.
+    Changed(&'static str),
+    /// Said, and unchanged for the quiet interval: said again.
+    Quiet,
+    /// Said, and unchanged: says nothing.
+    Same,
+}
+
+/// A counted server with the owner read for it this tick and its verdict.
+struct Judged {
+    srv: Srv,
+    owner: Option<String>,
+    verdict: Verdict,
+}
+
+/// `CEL_UNLEDGERED_REMIND_HOURS` (default 24; 0 never says an unchanged server
+/// again) in seconds: digits only, anything else is the default.
+fn remind_secs(v: Option<&str>) -> i64 {
+    let hours: i64 = match v {
+        Some(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse().unwrap_or(24)
+        }
+        _ => 24,
+    };
+    hours.saturating_mul(3600)
+}
+
+/// A stored whole number (an epoch), when it is one.
+fn int(v: Option<&Value>) -> Option<i64> {
+    match v {
+        Some(Value::Num(n)) => n.parse().ok(),
+        _ => None,
+    }
+}
+
+/// The verdict on one counted server against the state as it was: new when
+/// not said before; changed when its command is none of the counted servers'
+/// under its key (two processes may share a key) or its owner is not the one
+/// it was said under; quiet once unchanged for the remind interval.
+fn judge(
+    prev: &Value,
+    plan: &Plan,
+    s: &Srv,
+    owner: Option<&str>,
+    now: i64,
+    remind: i64,
+) -> Verdict {
+    if plan.new.iter().any(|n| n.key == s.key) {
+        return Verdict::New;
+    }
+    let Some(entry) = prev.get(&s.key) else {
+        return Verdict::New;
+    };
+    if entry
+        .get_str("cmd")
+        .is_some_and(|c| !plan.has_cmd(&s.key, c))
+    {
+        return Verdict::Changed("command changed");
+    }
+    if owner
+        .zip(entry.get_str("owner"))
+        .is_some_and(|(o, was)| o != was)
+    {
+        return Verdict::Changed("owner changed");
+    }
+    match int(entry.get("at")) {
+        Some(at) if remind > 0 && now - at >= remind => Verdict::Quiet,
+        _ => Verdict::Same,
+    }
+}
+
+/// The state after this tick: the servers still counted; each new or changed
+/// one as it is now said (its owner, and the owner it is owed to); a quiet one
+/// with its clock started again; an unchanged one with whatever an older report
+/// did not record. A server no longer counted is pruned.
+fn advance(prev: &Value, judged: &[Judged], owed_for: &[(String, String)], now: i64) -> Value {
     let mut next = match prev {
         Value::Obj(p) => Value::Obj(
             p.iter()
-                .filter(|(k, _)| plan.now(k).is_some())
+                .filter(|(k, _)| judged.iter().any(|j| j.srv.key == *k))
                 .cloned()
                 .collect(),
         ),
         _ => Value::Obj(Vec::new()),
     };
-    for s in &plan.new {
-        let mut v = Value::obj([("name", Value::str(s.name.clone()))]);
-        if let Some((_, o)) = owners.iter().find(|(k, _)| *k == s.key) {
-            v.set("owed", Value::str(o.clone()));
+    let at = Value::Num(now.to_string());
+    for j in judged {
+        let s = &j.srv;
+        match j.verdict {
+            Verdict::New | Verdict::Changed(_) => {
+                let mut v = Value::obj([
+                    ("name", Value::str(s.name.clone())),
+                    ("cmd", Value::str(s.cmd.clone())),
+                    ("at", at.clone()),
+                ]);
+                if let Some(o) = j.owner.as_deref() {
+                    v.set("owner", Value::str(o));
+                }
+                if let Some((_, o)) = owed_for.iter().find(|(k, _)| *k == s.key) {
+                    v.set("owed", Value::str(o.clone()));
+                }
+                next.set(&s.key, v);
+            }
+            Verdict::Quiet | Verdict::Same => {
+                let Some(mut v) = next.get(&s.key).cloned() else {
+                    continue;
+                };
+                if !matches!(v, Value::Obj(_)) {
+                    continue;
+                }
+                if v.get("cmd").is_none() {
+                    v.set("cmd", Value::str(s.cmd.clone()));
+                }
+                if v.get("owner").is_none() {
+                    if let Some(o) = j.owner.as_deref() {
+                        v.set("owner", Value::str(o));
+                    }
+                }
+                if j.verdict == Verdict::Quiet || v.get("at").is_none() {
+                    v.set("at", at.clone());
+                }
+                next.set(&s.key, v);
+            }
         }
-        next.set(&s.key, v);
     }
     next
 }
@@ -696,14 +875,24 @@ mod tests {
             ["dir:/a node port 1"]
         );
         assert_eq!(join(&pl.gone).unwrap(), "z; ");
+        let judged: Vec<Judged> = pl
+            .now
+            .iter()
+            .map(|s| Judged {
+                srv: s.clone(),
+                owner: None,
+                verdict: judge(&prev, &pl, s, None, 100, 0),
+            })
+            .collect();
         let next = advance(
             &prev,
-            &pl,
+            &judged,
             &[("dir:/a node port 1".into(), "w x-orch".into())],
+            100,
         );
         assert_eq!(
             next.compact(),
-            r#"{"dir:/b node port 2":{"name":"b"},"dir:/a node port 1":{"name":"node on port 1 in /a","owed":"w x-orch"}}"#
+            r#"{"dir:/b node port 2":{"name":"b","cmd":"node","at":100},"dir:/a node port 1":{"name":"node on port 1 in /a","cmd":"node","at":100,"owed":"w x-orch"}}"#
         );
         assert!(plan(&rows, &p(r#"{"k":"s"}"#), 0).is_none());
     }
