@@ -60,12 +60,21 @@ _conf_box() { # [mailbox-file] -> T, and CEL_INBOX_DIR holding the fixture
   cp "${1:-$FX/demo.jsonl}" "$CEL_INBOX_DIR/demo.jsonl"
 }
 
+# What a repeat says of itself is meant to differ since b232: what is new and a dated total, where the bash
+# said (×N). Only that is put back, total and all, so every other byte is still compared.
+_conf_repeat_as_before() { # <file>
+  sed -i -E \
+    -e 's/(↻ [^ ]+) \((([0-9]+ of )?[0-9]+ new, )?([0-9]+) (since [0-9]+ [A-Z][a-z][a-z]|in all)\): /\1 (×\4): /' \
+    -e '/"kind":"update"/s/,"said":"(([0-9]+ of )?[0-9]+ new, )?[0-9]+ (since [0-9]+ [A-Z][a-z][a-z]|in all)"\}$/}/' "$1"
+}
+
 # The Rust command answers <name> as the bash command did: the same stdout,
 # the same stderr, the same status.
 _conf_expect() { # <name> <cel inbox args...>
   local n="$1" rc=0 s; shift
   _cel_inbox "$@" >"$T/out" 2>"$T/err" || rc=$?
   sed -i "s#$CEL_INBOX_DIR#@INBOX@#g" "$T/out" "$T/err"
+  _conf_repeat_as_before "$T/out"
   for s in out err; do
     cmp -s "$FX/expect/$n.$s" "$T/$s" || {
       echo "$n: $s differs from the bash command's"; diff "$FX/expect/$n.$s" "$T/$s" | head -20; return 1; }

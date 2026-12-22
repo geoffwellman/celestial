@@ -76,6 +76,24 @@ test_omp_inbox_hook_notifies_drains_once_and_cleans_up() {
   rm -rf "$d"
 }
 
+# A repeat reads the same in the text an agent is woken with and in `cel inbox read` (b232): what is new, then the
+# dated total.
+test_omp_inbox_hook_says_a_repeat_as_the_read_does() {
+  command -v node >/dev/null || return 0
+  local d said out i; d="$(mktemp -d)"
+  jq -nc '{id:"100",ts:"2026-11-15T09:00:00+11:00",to:"widget-orch",from:"steward",kind:"blocked",message:"a server"}' > "$d/demo.jsonl"
+  for i in 101 102 103; do
+    [ "$i" != 103 ] || CEL_INBOX_DIR="$d" CEL_INBOX_ME=widget-orch "$CEL_ROOT/bin/cel" inbox read --workspace demo >/dev/null 2>&1
+    jq -nc --arg i "$i" '{id:$i,ts:"2026-12-22T09:00:00+11:00",to:"widget-orch",from:"steward",kind:"update",ref:"100",message:("again " + $i)}' >> "$d/demo.jsonl"
+  done
+  cp -r "$d" "$d.read"
+  said="$(CEL_INBOX_DIR="$d.read" CEL_INBOX_ME=widget-orch "$CEL_ROOT/bin/cel" inbox read --workspace demo 2>/dev/null)"
+  assert_eq "$said" "↻ steward (1 new, 4 since 15 Nov): again 103" || { rm -rf "$d" "$d.read"; return 1; }
+  out="$(_omp_inbox_harness "$d")"
+  assert_contains "$(jq -r '.turn1.message.content' <<<"$out")" "[103] [demo] $said" || { rm -rf "$d" "$d.read"; return 1; }
+  rm -rf "$d" "$d.read"
+}
+
 # The guard's contract is unchanged by the inbox hook living beside it.
 test_omp_guard_is_still_a_separate_fail_open_adapter() {
   ! grep -q "inbox" "$CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts" || { echo "guard grew inbox logic"; return 1; }

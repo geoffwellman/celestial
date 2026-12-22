@@ -370,7 +370,7 @@ export default function celestialInbox(pi): void {
     let o; try { o = JSON.parse(m[2]); } catch { return line; }
     if (!o || !o.id) return o && o.state === "corrupt" ? corruptNotice(m[1] || "", String(o.file || "")) : ""; // an empty-mailbox report, not mail
     const ws = m[1] || "";
-    if (o.kind === "update") return `[${o.id}] ${ws}\u21bb ${o.from} (\u00d7${o.count || 2}): ${o.message}`;
+    if (o.kind === "update") return `[${o.id}] ${ws}\u21bb ${o.from} (${o.said || `\u00d7${o.count || 2}`}): ${o.message}`;
     return `[${o.id}] ${ws}[${String(o.ts || "").slice(11, 16)} ${o.kind} from ${o.from}] ${o.message}`;
   }
   function drain(ctx): string {
