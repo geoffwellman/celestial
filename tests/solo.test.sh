@@ -1430,6 +1430,25 @@ test_solo_approvals_forty_refs_of_one_repo_cost_a_constant_number_of_forge_calls
   [ "$calls" -le 3 ] || { echo "$calls forge calls for 40 refs (want at most 3):"; sort "$GH_LOG" | uniq -c | head; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# WHEN THE ONE READ FAILS, IT STOPS THERE (b236). widget's list fails and gadget's answers: no widget PR is read on its
+# own, each is unknown and says why, and gadget's keep their answers. One failed call used to cost a read per PR.
+test_solo_approvals_a_failed_one_read_is_not_read_pr_by_pr() {
+  _batch_fixture 0
+  local n; for n in $(seq 45 120); do _batch_pr "$n" "$H" "" '["README.md"]'; done
+  mv "$T/gh" "$T/gh.ok"
+  printf '#!/usr/bin/env bash\ncase "$*" in "pr list --repo someone/widget "*) echo "$@" >> "%s"; echo "HTTP 502" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$GH_LOG" "$T/gh.ok" > "$T/gh"; chmod +x "$T/gh"
+  local -a refs; mapfile -t refs < <(for n in $(seq 9 120); do printf 'widget#%s\n' "$n"; done; printf 'gadget#2\ngadget#3\n')
+  : > "$GH_LOG"
+  local out; out="$(cd "$T" && cmd_solo_approvals "${refs[@]}" --json 2>"$T/err")" || { cat "$T/err"; rm -rf "$T"; return 1; }
+  local calls; calls="$(grep -vc '^api user' "$GH_LOG")"
+  [ "$calls" -le 4 ] || { echo "$calls forge calls after a failed read of 112 PRs:"; cut -d' ' -f1,2 "$GH_LOG" | sort | uniq -c; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.[] | select(.ref | startswith("widget#")) | [.state, .unread, .head]] | unique' <<<"$out")" '[["unknown",true,null]]' || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq length <<<"$out")" 114 || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.[] | select(.ref | startswith("gadget#")) | [.ref, .state, has("unread")]]' <<<"$out")" '[["gadget#2","approved",false],["gadget#3","changes",false]]' \
+    || { rm -rf "$T"; return 1; }
+  assert_contains "$(<"$T/err")" "the one read of widget open pull requests failed" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # THE LOCAL WORK DOES NOT GROW WITH THE REFS EITHER. Each jq a run starts is
 # counted by a PATH shim (the suite's tools come from the caller's PATH), and
 # 3 refs of one repo start as many as 60 of it: the per-ref decision is one jq

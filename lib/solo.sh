@@ -1012,7 +1012,9 @@ _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
 # of refs (for a repo with no extra reviewers declared; see below). Each distinct
 # key (a repo, or none for a bare number) is resolved once; each repo's review
 # policy is read once and each workspace's verdict file once; a repo with several
-# refs has its open PRs read in ONE forge query (forge_prefetch_open), and the
+# refs has its open PRs read in ONE forge query (forge_prefetch_open; when that
+# fails, each ref of the repo is `unknown` with `unread: true`, and none is read
+# on its own), and the
 # views and reviews that read holds are taken from its file in jq. A PR the read
 # does not hold (a closed one, one past the read's limit, every PR of a forge
 # with no such read) is read on its own, eight at a time (CEL_APPROVALS_JOBS); a
@@ -1078,7 +1080,8 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
   # 2. The open PRs of each repo with several refs, read once, the repos at once.
   while read -r c g; do
     [ "$c" -ge 2 ] || continue
-    _solo_forge forge_prefetch_open "${gw[g]}" "${gr[g]}" "$tmp/pf$g" &
+    ( rc=0; _solo_forge forge_prefetch_open "${gw[g]}" "${gr[g]}" "$tmp/pf$g" || rc=$?
+      [ "$rc" != 3 ] || printf '%s\n' "$g" > "$tmp/unread$g" ) &
   done < <(jq -r 'select(.ok) | .g' "$tmp/refs.ndjson" | sort -n | uniq -c)
   # 3. Each repo's review policy once, and each workspace's verdict file once (a
   # file that does not parse is named, and no verdict is read from it).
@@ -1104,10 +1107,13 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     f="$tmp/pf$g/${gr[g]//\//_}.json"
     [ -s "$f" ] && jq -c --argjson g "$g" '{g: $g, prs: .}' "$f" >> "$tmp/pfs.ndjson"
   done
-  # 4. The views the open-PR read does not hold, read one by one.
-  jq -r --slurpfile pfs "$tmp/pfs.ndjson" '
+  : > "$tmp/unread.ndjson"
+  cat "$tmp"/unread[0-9]* >> "$tmp/unread.ndjson" 2>/dev/null || true
+  # 4. The views the open-PR read does not hold, read one by one; never those of
+  # a repo whose read failed.
+  jq -r --slurpfile pfs "$tmp/pfs.ndjson" --slurpfile unread "$tmp/unread.ndjson" '
     def pfget($g; $n): ([$pfs[] | select(.g == $g) | .prs[$n] // empty] | first) // null;
-    select(.ok) | select((pfget(.g; .n) | .view) == null) | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' \
+    select(.ok) | select(.g as $g | $unread | index($g) == null) | select((pfget(.g; .n) | .view) == null) | "\(.i)\t\(.wsdir)\t\(.repo)\t\(.n)"' \
     "$tmp/refs.ndjson" > "$tmp/fetchv.tsv"
   while IFS=$'\t' read -r i wd rp n; do
     while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
@@ -1121,13 +1127,15 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
   # policy declares extra reviewers. Every ref is one object: stage na or unknown
   # (said, with its reason), or check (its head, and the reads it needs).
   jq -c -n --slurpfile refs "$tmp/refs.ndjson" --slurpfile pfs "$tmp/pfs.ndjson" --slurpfile fv "$tmp/fv.ndjson" \
-    --slurpfile ws "$tmp/ws.ndjson" --slurpfile ents "$tmp/ents.ndjson" '
+    --slurpfile ws "$tmp/ws.ndjson" --slurpfile ents "$tmp/ents.ndjson" --slurpfile unread "$tmp/unread.ndjson" '
     def pfget($g; $n): ([$pfs[] | select(.g == $g) | .prs[$n] // empty] | first) // null;
     def fvrec($i): ([$fv[] | select(.i == $i and .ok == true) | .d] | first) // null;
     def vrec($w): ([$ws[] | select(.w == $w)] | first) // {ok: false, err: "no verdict file was read", v: {}};
     def ent($g): ([$ents[] | select(.g == $g)] | first) // {ok: false, err: "the review policy was not read"};
     [ $refs[] | . as $r
       | try (if $r.ok != true then {i: $r.i, ref: $r.ref, stage: "na", reason: "not a pull request of a solo product in this workspace"}
+        elif ($unread | index($r.g)) != null then {i: $r.i, ref: $r.ref, stage: "unknown", rref: $r.rref, head: null, unread: true,
+          reason: "the one read of the open pull requests of \($r.repo) failed - \($r.rref) was not read"}
         else
           (pfget($r.g; $r.n)) as $pf
           | (if $pf != null and $pf.view != null then $pf.view else fvrec($r.i) end) as $view
@@ -1226,7 +1234,7 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     def unk($ref; $why; $h; $st): {ref: $ref, head: (if $h == null or $h == "" then null else $h end), state: $st, reason: $why, reviewers: []};
     [ $p3[] | . as $p
       | {i: $p.i} + (try (if $p.stage == "na" then {ref: $p.ref, head: null, state: "n/a", reason: $p.reason, reviewers: []}
-        elif $p.stage == "unknown" then unk($p.rref; $p.reason; $p.head; "unknown")
+        elif $p.stage == "unknown" then unk($p.rref; $p.reason; $p.head; "unknown") + (if $p.unread == true then {unread: true} else {} end)
         else ($p.head) as $h
           | ($p.rref) as $ref
           | (pfget($p.g; $p.n)) as $pf

@@ -1,0 +1,2 @@
+### Fixed
+- One failed call to GitHub no longer makes `cel pr approvals` read every open PR of the repo on its own (226 calls for 112 PRs in the test, and minutes at about 180% CPU on a box with a 122-PR repo). The repo's PRs are answered `unknown`, with `unread: true` and the reason; other repos in the same call still answer. The dashboard keeps that repo's last good approvals with their time, names approvals unavailable, and asks again on its usual timer.

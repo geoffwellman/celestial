@@ -1678,6 +1678,27 @@ test_v2_approvals_a_failed_run_keeps_the_last_good_answer_with_its_time() {
   _v2_down
 }
 
+# One repo of a workspace could not be read (its rows come `unread`): the last good row stands, approvals are named
+# unavailable with the time of that row, nothing is run again before the timer, and a good read clears it.
+test_v2_approvals_an_unread_repo_keeps_its_last_rows_and_their_time() {
+  export CEL_DASH_APPROVALS_TTL_MS=4000 CEL_DASH_FEED_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture
+  sed -i "s|^if \[ -f \"$T/approvals-fail\" \].*|if [ -f \"$T/approvals-unread\" ]; then echo unread >> \"$T/approvals.outcome\"; printf '[{\"ref\":\"widget#9\",\"state\":\"unknown\",\"head\":null,\"unread\":true},{\"ref\":\"other#1\",\"state\":\"pending\",\"head\":\"abc\"}]'; exit 0; fi|" "$T/approvals"
+  _v2_wait_for 40 _v2_review_is APPROVED || { echo "no approvals answer"; _v2_down; return 1; }
+  touch "$T/approvals-unread"
+  _v2_wait_for 60 _v2_approvals_held || { echo "not held: $(_v2_get "$(_v2_url 'home?ws=all')" | jq -c '{unavailable, approvals_as_of, review: [.prs[] | select(.number == 9) | .review]}')"; _v2_down; return 1; }
+  local good runs; good="$(_v2_as_of)"; runs="$(_v2_approval_runs)"
+  sleep 1; _v2_approvals_held "$good" || { echo "not held 1 s later: $(_v2_as_of) vs $good"; _v2_down; return 1; }
+  assert_eq "$(_v2_approval_runs)" "$runs" || { _v2_down; return 1; }
+  # a second unread run in a row still shows the time of the last good row
+  local i; for i in $(seq 1 60); do _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; [ "$(_v2_approval_runs)" -gt "$runs" ] && break; sleep 0.3; done
+  sleep 1; _v2_approvals_held "$good" || { echo "the second unread run moved the time: $(_v2_as_of) vs $good"; _v2_down; return 1; }
+  rm -f "$T/approvals-unread"
+  _v2_approvals_clear() { _v2_get "$(_v2_url 'home?ws=all')" | jq -e '(.unavailable | index("approvals")) == null and ([.prs[] | select(.number == 9) | .review] == ["APPROVED"])' >/dev/null; }
+  _v2_wait_for 60 _v2_approvals_clear || { echo "still unavailable after a good read"; _v2_down; return 1; }
+  _v2_down
+}
+
 # Past their age limit the rows are no answer: none is used, and the home still names approvals unavailable.
 _v2_approvals_aged() {
   _v2_get "$(_v2_url 'home?ws=all')" | jq -e \

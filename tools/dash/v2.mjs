@@ -950,7 +950,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           try { rows = JSON.parse(raw || ''); } catch { return null; }
           if (!Array.isArray(rows)) return null;
           await within(listAgain(ws, rows), FAST_WAIT()); // a slower one ends behind the answer, and says so itself
-          return { rows };
+          return heldRows(keptOf[`approvals:${ws.name}`], rows);
         },
       });
       const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
@@ -961,10 +961,30 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!young || k.failing) out.unavailable = true;
       if (!young) return;
       ats.push(k.at);
-      for (const a of got.rows || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
+      for (const a of got.rows || []) {
+        if (!a || !a.ref) continue;
+        if (a.unread !== true) { out.set(`${ws.name}:${a.ref}`, a); continue; }
+        // the last good row of a repo cel could not read this time, for as long as any kept answer is one
+        out.unavailable = true;
+        if (!isObj(a.last) || Date.now() - a.at > APPROVALS_MAX_MS()) continue;
+        ats.push(a.at);
+        out.set(`${ws.name}:${a.ref}`, a.last);
+      }
     }));
     out.asOf = ats.length ? Math.min(...ats) : null;
     return out;
+  };
+  // A repo whose one read failed has its PRs answered `unread` (lib/solo.sh, b236). Each keeps the last good row, with the
+  // time it was read; a run that read no repo at all is a failed run. Either way the next run is on the usual timer.
+  const heldRows = (e, rows) => {
+    if (rows.length && rows.every((a) => isObj(a) && a.unread === true)) return null;
+    const had = new Map((e?.v?.rows || []).filter((a) => isObj(a) && isStr(a.ref)).map((a) => [a.ref, a]));
+    return { rows: rows.map((a) => {
+      if (!isObj(a) || a.unread !== true) return a;
+      const b = had.get(a.ref);
+      if (!b) return a;
+      return b.unread === true ? { ...a, last: b.last, at: b.at } : { ...a, last: b, at: e.at };
+    }) };
   };
   // cel asks the forge for each PR's head; the list here is kept for minutes. After a push the two differ, and an approval
   // of the new head is not shown on the old one (fleetOf). So the list of that repo is read again, once for each approvals
