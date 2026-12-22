@@ -1031,15 +1031,6 @@ export TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/cel-tests.XXXXXX")"
 # records folder trust in ${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json (lib/run.sh);
 # a test launch must land in this run's directory, never the real file.
 export CLAUDE_CONFIG_DIR="$TMPDIR/claude-config"
-# The git identity every test's HOME starts from (_suite_home): written once here, as the five settings it always had.
-_SUITE_GIT_TMPL="$TMPDIR/.git-identity.tmpl"
-: > "$_SUITE_GIT_TMPL"
-[ -z "$_suite_name" ] || git config --file "$_SUITE_GIT_TMPL" user.name "$_suite_name"
-[ -z "$_suite_mail" ] || git config --file "$_SUITE_GIT_TMPL" user.email "$_suite_mail"
-[ -z "$_suite_branch" ] || git config --file "$_SUITE_GIT_TMPL" init.defaultBranch "$_suite_branch"
-# no fixture repo runs background maintenance: git 2.56 detaches a repack after a commit or a fetch, and it
-# deletes packs under a `git clone <path>` of the same repo (b175, b181)
-git config --file "$_SUITE_GIT_TMPL" maintenance.auto false; git config --file "$_SUITE_GIT_TMPL" gc.auto 0
 
 # NO TEST REACHES A LIVE AGENT HOST. A fixture that missed one fake once ran
 # the box's own rex: a gate started eight real agents (team members, with
@@ -1246,9 +1237,17 @@ export CEL_SUB_ANTHROPIC_URL="$_SUITE_DEAD_URL/api/oauth/usage" \
 # them from HOME); and the headless Chrome that tests/lib/dash-browser.mjs finds
 # under CEL_TEST_TOOLS_HOME, the real home. mise is pinned above.
 export CEL_TEST_TOOLS_HOME="$_suite_real_home"
+# The git identity every test's HOME starts from (_suite_home): written once here, as the five settings it always had.
+_SUITE_GIT_TMPL="$TMPDIR/.git-identity.tmpl"
+: > "$_SUITE_GIT_TMPL"
+[ -z "$_suite_name" ] || git config --file "$_SUITE_GIT_TMPL" user.name "$_suite_name"
+[ -z "$_suite_mail" ] || git config --file "$_SUITE_GIT_TMPL" user.email "$_suite_mail"
+[ -z "$_suite_branch" ] || git config --file "$_SUITE_GIT_TMPL" init.defaultBranch "$_suite_branch"
+# no fixture repo runs background maintenance: git 2.56 detaches a repack after a commit or a fetch, and it
+# deletes packs under a `git clone <path>` of the same repo (b175, b181)
+git config --file "$_SUITE_GIT_TMPL" maintenance.auto false; git config --file "$_SUITE_GIT_TMPL" gc.auto 0
 # THE GIT IDENTITY IS WRITTEN ONCE PER RUN. Every test's global git config is the same five settings, and writing
-# it with git config cost five git processes per test; the run writes the file once (_SUITE_GIT_TMPL, below, once
-# the run's directory exists) and each test's HOME gets a copy of it. The copy is byte for byte what git config wrote.
+# it with git config cost five git processes per test; the run writes the file once (_SUITE_GIT_TMPL, above) and each test's HOME gets a copy of it. The copy is byte for byte what git config wrote.
 _suite_home() { # <dir> - this process's HOME is <dir>, a scratch directory of this run's
   mkdir -p "$1"
   local g="$1/git-identity.config"
