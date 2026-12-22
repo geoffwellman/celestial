@@ -313,14 +313,18 @@ test_live_a_second_ask_close_behind_the_first_shows_on_home() {
   _live_two_changes 'home?ws=alpha' '.needsYou.total == 1' '.needsYou.total == 2' _live_ask_row 1000000000000000042 'Pick a shape'
 }
 _live_event() { printf '%s\n' "$1" >> "$T/alpha/.cel/runs/widget/261207-100000-a1b2/events.jsonl"; }
-test_live_a_second_run_step_close_behind_the_first_shows() {
-  _live_boot
+_live_cost_1='{"seq":2,"at":"2026-12-07T10:01:00Z","by":"steward","event":"cost","note":"the first","step":"intake","usd":0.25}'
+_live_run_record() {
   mkdir -p "$T/alpha/.cel/runs/widget/261207-100000-a1b2" "$T/alpha/.cel/pipelines"
   awk '/^```yaml$/ && !seen {seen=on=1; next} on && /^```$/ {exit} on {sub(/^pipeline: celestial$/, "pipeline: widget"); print}' "$CEL_ROOT/docs/pipelines.md" > "$T/alpha/.cel/pipelines/widget.yaml"
   _live_event "$(yq -c '{seq:1,at:"2026-12-07T10:00:00Z",by:"owner",event:"run_created",pipeline:.,start:"owner",input:{}}' "$T/alpha/.cel/pipelines/widget.yaml")"
+}
+test_live_a_second_run_step_close_behind_the_first_shows() {
+  _live_boot
+  _live_run_record
   curl -fsS "$base/runs?ws=alpha" >/dev/null; sleep 3.2
   _live_open 'w=/api/v2/runs%3Fws%3Dalpha'
-  _live_event '{"seq":2,"at":"2026-12-07T10:01:00Z","by":"steward","event":"cost","note":"the first","step":"intake","usd":0.25}'
+  _live_event "$_live_cost_1"
   _live_two_changes 'runs?ws=alpha' 'any(.runs[]; .cost_usd == 0.25)' 'any(.runs[]; .cost_usd == 0.75)' \
     _live_event '{"seq":3,"at":"2026-12-07T10:02:00Z","by":"steward","event":"cost","note":"the second","step":"intake","usd":0.5}'
 }
@@ -343,6 +347,59 @@ test_live_a_second_backlog_edit_close_behind_the_first_shows() {
   _live_items 'A small widget' 'A red widget'
   _live_two_changes 'backlog?ws=alpha' '.items | length == 2' '.items | length == 3' _live_items 'A small widget' 'A red widget' 'A blue widget'
 }
+
+# A source that changed and then cannot be read: the page is not kept asking for it. A failure's hold is 4 s here, not a
+# minute: longer than live.mjs's second look, 3 s after a change, so that look asks inside the hold.
+test_live_a_changed_source_that_fails_to_read_does_not_drive_the_page() {
+  local W; W="$(mktemp -d)"
+  export CEL_DASH_KEYED_TTL_MS=4000 CEL_DASH_REREAD_FLOOR_MS=500
+  printf '#!/usr/bin/env bash\nif [ -f "%s/fail" ]; then case "$1" in backlog|pipeline) echo "$1" >> "%s/runs"; exit 1 ;; esac; fi\nexec "%s/bin/cel" "$@"\n' "$W" "$W" "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
+  printf '#!/bin/bash\nif [ -f "%s/fail" ]; then case "$*" in *"/bin/cel decide list "*) echo decide >> "%s/runs"; exit 1 ;; esac; fi\nexec /bin/bash "$@"\n' "$W" "$W" > "$W/bash"; chmod +x "$W/bash"
+  PATH="$W:$PATH" _live_boot "$W/cel"
+  mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget'
+  : > "$T/inbox/alpha.jsonl"
+  _live_run_record
+  local f; for f in decisions backlog runs; do curl -fsS "$base/$f?ws=alpha" >/dev/null; done; sleep 1.2
+  _live_open 'w=/api/v2/decisions%3Fws%3Dalpha&w=/api/v2/backlog%3Fws%3Dalpha&w=/api/v2/runs%3Fws%3Dalpha'
+  touch "$W/fail"
+  _live_ask_row 1000000000000000041 'Pick a colour'; _live_items 'A small widget' 'A red widget'; _live_event "$_live_cost_1"
+  local start n; declare -A seen=(); local asks=0; start="$(date +%s)"
+  while [ $(( $(date +%s) - start )) -lt 24 ]; do
+    for f in decisions backlog runs; do
+      n="$(grep -Fc "\"url\":\"/api/v2/$f?ws=alpha\"" "$T/events" || true)"
+      if [ "$n" -gt "${seen[$f]:-0}" ]; then seen[$f]="$n"; asks=$((asks + 1)); curl -fsS "$base/$f?ws=alpha" >/dev/null || true; fi
+    done
+    sleep 0.1
+  done
+  local decide backlog pipeline; decide="$(grep -c decide "$W/runs" || true)"; backlog="$(grep -c backlog "$W/runs" || true)"; pipeline="$(grep -c pipeline "$W/runs" || true)"
+  rm -rf "$W"
+  echo "in 24 s: $asks pushed asks, $decide decide, $backlog backlog and $pipeline pipeline runs"
+  [ "$decide" -ge 1 ] && [ "$backlog" -ge 1 ] && [ "$pipeline" -ge 1 ] || { echo 'a failing read never ran, so this proved nothing'; return 1; }
+  [ "$asks" -le 9 ] # two for each page; said after failures, it was 33
+}
+
+# TWO PRS LAND A SECOND APART, as a queue of approved ones does. The list is read from the forge, slower than the page waits.
+_live_open_pr() { jq -c --argjson n "$1" '.[0] + {number:$n, title:"widget \($n)", url:"https://example.invalid/pr/\($n)", headRefName:"demo-\($n)"}' <<<"$_live_pr"; }
+_live_landed() { # <the PRs still open...>: what cel pr land leaves (forge_pr_mark_changed)
+  local n; { for n in "$@"; do _live_open_pr "$n"; done; } | jq -sc . > "$T/state/next.json"; mv "$T/state/next.json" "$PRS_FILE"
+  mkdir -p "$XDG_STATE_HOME/cel/pr-changed.d"; touch "$XDG_STATE_HOME/cel/pr-changed.d/alpha__widget" "$XDG_STATE_HOME/cel/pr-changed"
+}
+_live_two_landings() { # <url path> <jq: the numbers of the open PRs it shows>
+  _live_boot
+  local _live_pr start i; _live_pr="$(<"$PRS_FILE")"
+  _live_landed 9 10 11
+  for i in {1..50}; do curl -fsS "$base/$1" | jq -e "$2 == [9,10,11]" >/dev/null && break; sleep 0.2; done
+  [ "$i" -lt 50 ] || { echo "the open PRs never showed: $(curl -fsS "$base/$1" | cut -c1-600)" >&2; return 1; }
+  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")"; sleep 1.2; printf "%%s" "$l" ;; *) printf "[]" ;; esac\n' > "$T/bin/gh"
+  sleep 3.2
+  _live_open "w=/api/v2/$(jq -rn --arg p "$1" '$p | @uri')"
+  # the page is asking for the first landing when the second comes, a second on: five seconds from that one
+  start="$(date +%s%3N)"; _live_landed 10 11
+  ( sleep 1; _live_landed 11 ) &
+  _live_follow "$1" "$2 == [11]" 6000 "$start"
+}
+test_live_a_second_landing_close_behind_the_first_shows_on_home() { _live_two_landings 'home?ws=alpha' '([.prs[].number] | sort)'; }
+test_live_a_second_landing_close_behind_the_first_shows_on_pulls() { _live_two_landings 'pulls?ws=alpha' '([.. | objects | select(has("number") and has("repo")) | .number] | unique)'; }
 
 # A real page asks for several feeds at once, and whichever comes first starts the roster's read. Home, asking while it
 # runs, is answered with the roster from before: when the read is done the page is told, whoever started it.
