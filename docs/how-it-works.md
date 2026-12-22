@@ -53,7 +53,7 @@ It runs the role in `core/roles/core.md` with no workspace policy block, in
 `~/.local/share/cel/core` (`CEL_CORE_DIR`), as `CEL_ROLE=core`; its alias is
 `core` and mail sent to `core` lands in `root`. Its runtime, model and effort
 come from `agents.yaml` `defaults.core` - out of the box omp,
-`anthropic/claude-opus-5-5`, `medium`, through the gateway. One box can run
+`anthropic/claude-opus-5-6`, `medium`, through the gateway. One box can run
 its own core differently without changing any other: a `core:` block in the
 box config (`~/.local/share/cel/config.yaml`) overrides `defaults.core` key by
 key (`runtime`, `model`, `thinking`, `via`):

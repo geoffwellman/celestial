@@ -7,7 +7,7 @@ review: { model: sonnet }
 ```
 
 `sonnet` resolves to the highest versioned Claude Sonnet ID in the live gateway
-catalog; `opus` maps to `claude-opus-5-5`. Explicit advertised Claude IDs and
+catalog; `opus` maps to `claude-opus-5-6`. Explicit advertised Claude IDs and
 `ompgw-claude/<model>` IDs are preserved. `cel agent start reviewer` checks that the
 gateway is installed, ready, has a Claude account, and advertises the selected
 model before opening a pane. Missing gateway/model data refuses launch; pi's

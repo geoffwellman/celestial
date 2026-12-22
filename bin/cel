@@ -458,7 +458,7 @@ cel - the celestial plane
                                 --profile p / --model m / --thinking l:
                                 launch on a different CLI, model or effort
                                 (--model sonnet|opus: the gateway's newest
-                                Claude Sonnet id / Opus 5.5; needs cel gateway)
+                                Claude Sonnet id / Opus 5.6; needs cel gateway)
                                 a NEW reviewer starts only inside the box
                                 agent budget (cel box budget)
   cel agent start member --workspace w --team f --member a

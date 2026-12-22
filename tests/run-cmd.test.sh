@@ -226,7 +226,7 @@ test_run_reviewer_takes_its_level_from_review_thinking() {
   printf 'thinking: high\nreview:\n  runtime: pi\n  model: opus\n  thinking: low\n' >> "$T/workspace.yaml"
   local out
   out="$(cd "$T" && cmd_run reviewer --repo widget --pr 12 --dry-run 2>&1)" || { printf '%s\n' "$out" >&2; _ws_gateway_clean; return 1; }
-  assert_contains "$out" "--model ompgw-claude/claude-opus-5-5 --thinking low" || { _ws_gateway_clean; return 1; }
+  assert_contains "$out" "--model ompgw-claude/claude-opus-5-6 --thinking low" || { _ws_gateway_clean; return 1; }
   out="$(cd "$T" && cmd_run reviewer --repo widget --pr 12 --thinking medium --dry-run 2>&1)" || { _ws_gateway_clean; return 1; }
   assert_contains "$out" "--thinking medium" || { _ws_gateway_clean; return 1; }
   _ws_gateway_clean
@@ -240,7 +240,7 @@ test_run_pi_reviewer_resolves_opus_alias_to_gateway_model() {
     _ws_gateway_clean
     return 1
   fi
-  assert_contains "$out" "--model ompgw-claude/claude-opus-5-5"
+  assert_contains "$out" "--model ompgw-claude/claude-opus-5-6"
   _ws_gateway_clean
 }
 test_run_pi_reviewer_preserves_explicit_gateway_model_id() {
@@ -637,7 +637,7 @@ _core() {
 # Core runs on omp through the gateway, on Opus.
 test_the_shipped_core_default_is_omp_on_gateway_opus() {
   assert_eq "$(yq -r '.defaults.core.runtime' "$CEL_ROOT/agents.yaml")" omp
-  assert_eq "$(yq -r '.defaults.core.model' "$CEL_ROOT/agents.yaml")" anthropic/claude-opus-5-5
+  assert_eq "$(yq -r '.defaults.core.model' "$CEL_ROOT/agents.yaml")" anthropic/claude-opus-5-6
   assert_eq "$(yq -r '.defaults.core.via' "$CEL_ROOT/agents.yaml")" gateway
 }
 test_run_core_needs_no_workspace_and_has_a_dir_of_its_own() {
@@ -761,7 +761,7 @@ test_run_core_box_runtime_alone_keeps_the_shipped_model_and_thinking() {
   out="$(cd /tmp && CEL_CORE_DIR="$CORE" cmd_run core --dry-run 2>&1)" \
     || { printf 'core refused: %s\n' "$out" >&2; _core_box_clean; return 1; }
   assert_contains "$out" "agent start core --kind pi" || { _core_box_clean; return 1; }
-  assert_contains "$out" "--model ompgw-claude/claude-opus-5-5 --thinking medium" || { _core_box_clean; return 1; }
+  assert_contains "$out" "--model ompgw-claude/claude-opus-5-6 --thinking medium" || { _core_box_clean; return 1; }
   _core_box_clean
 }
 # No override: the shipped default, omp through the omp gateway route.
@@ -772,7 +772,7 @@ test_run_core_without_a_box_override_launches_the_shipped_omp_default() {
   out="$(cd /tmp && CEL_CORE_DIR="$CORE" cmd_run core --dry-run 2>&1)" \
     || { printf 'core refused: %s\n' "$out" >&2; _core_box_clean; return 1; }
   assert_contains "$out" "agent start core --kind omp" || { _core_box_clean; return 1; }
-  assert_contains "$out" "--model celgw/omp/claude-opus-5-5 --thinking medium" || { _core_box_clean; return 1; }
+  assert_contains "$out" "--model celgw/omp/claude-opus-5-6 --thinking medium" || { _core_box_clean; return 1; }
   assert_contains "$out" "--hook $CEL_ROOT/tools/hooks/inbox.omp.ts" || { _core_box_clean; return 1; }
   _core_box_clean
 }
@@ -812,7 +812,7 @@ test_run_core_settings_line_names_each_settings_source() {
   _core_box ''
   local line
   line="$(run_core_settings_line)" || { echo "$line"; _core_box_clean; return 1; }
-  assert_contains "$line" "runtime omp, model anthropic/claude-opus-5-5, thinking medium, via gateway" || { _core_box_clean; return 1; }
+  assert_contains "$line" "runtime omp, model anthropic/claude-opus-5-6, thinking medium, via gateway" || { _core_box_clean; return 1; }
   assert_contains "$line" "runtime, model, thinking, via from agents.yaml defaults.core" || { _core_box_clean; return 1; }
   printf 'core:\n  runtime: pi\n  model: ompgw-claude/claude-opus-5-5\n' >> "$CEL_CONFIG_FILE"
   line="$(run_core_settings_line)" || { echo "$line"; _core_box_clean; return 1; }
@@ -900,7 +900,7 @@ _reviewer_gateway_stub() {
 #!/usr/bin/env bash
 case "$1" in
   ready) exit 0 ;;
-  models) printf '%s\n' '{"data":[{"id":"claude-opus-5-5"},{"id":"claude-sonnet-4-5-20250929"},{"id":"claude-sonnet-5-5"},{"id":"claude-sonnet-4-6"}]}' ;;
+  models) printf '%s\n' '{"data":[{"id":"claude-opus-5-6"},{"id":"claude-opus-5-5"},{"id":"claude-sonnet-4-5-20250929"},{"id":"claude-sonnet-5-5"},{"id":"claude-sonnet-4-6"}]}' ;;
 esac
 EOS
   chmod +x "$GWT/gwstub"
@@ -961,9 +961,9 @@ case "$1" in
   ready) exit 0 ;;
   models)
     if [ -e "$CEL_GATEWAY_STATE/pools-applied.json" ]; then
-      printf '%s\n' '{"data":[{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"},{"id":"work/claude-sonnet-5-5"},{"id":"personal/claude-sonnet-5-5"},{"id":"work/claude-haiku-5-5"},{"id":"personal/claude-haiku-5-5"},{"id":"work/claude-fable-5"},{"id":"personal/claude-fable-5"}]}'
+      printf '%s\n' '{"data":[{"id":"work/claude-opus-5-6"},{"id":"personal/claude-opus-5-6"},{"id":"work/claude-opus-5-5"},{"id":"personal/claude-opus-5-5"},{"id":"work/claude-sonnet-5-5"},{"id":"personal/claude-sonnet-5-5"},{"id":"work/claude-haiku-5-5"},{"id":"personal/claude-haiku-5-5"},{"id":"work/claude-fable-5"},{"id":"personal/claude-fable-5"}]}'
     else
-      printf '%s\n' '{"data":[{"id":"claude-opus-5-5"},{"id":"omp/claude-opus-5-5"},{"id":"claude-sonnet-5-5"},{"id":"omp/claude-sonnet-5-5"}]}'
+      printf '%s\n' '{"data":[{"id":"claude-opus-5-6"},{"id":"omp/claude-opus-5-6"},{"id":"claude-opus-5-5"},{"id":"omp/claude-opus-5-5"},{"id":"claude-sonnet-5-5"},{"id":"omp/claude-sonnet-5-5"}]}'
     fi ;;
 esac
 EOS
@@ -998,6 +998,7 @@ test_without_pools_applied_every_launch_line_is_byte_identical_to_todays() {
     before="$(_pools_launch "$what")"
     case "$what" in
       gpi|reviewer) assert_contains "$before" "--model ompgw-claude/claude-" || { _pools_clean; return 1; } ;;
+      core) assert_contains "$before" "--model celgw/omp/claude-opus-5-6" || { _pools_clean; return 1; } ;;
       *) assert_contains "$before" "--model celgw/omp/claude-opus-5-5" || { _pools_clean; return 1; } ;;
     esac
     _pools_config
@@ -1047,7 +1048,7 @@ test_gateway_claude_launch_lines_name_their_pool_once_pools_apply() {
   out="$(_pools_launch gpi)"; assert_contains "$out" "--model ompgw-claude/work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   out="$(_pools_launch gomp)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   out="$(_pools_launch reviewer)"; assert_contains "$out" "--model ompgw-claude/work/claude-sonnet-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
-  out="$(_pools_launch core)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  out="$(_pools_launch core)"; assert_contains "$out" "--model celgw/work/claude-opus-5-6" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   out="$(_pools_launch gomp --model celgw/personal/claude-opus-5-5)"
   assert_contains "$out" "--model celgw/personal/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   # review.pool wins over the box default for reviewers
@@ -4307,7 +4308,7 @@ test_claude_gateway_settings_keep_the_three_hooks_and_carry_the_route_env() {
     assert_contains "$out" "$hook" || { _pools_clean; return 1; }
   done
   assert_contains "$out" "ANTHROPIC_DEFAULT_OPUS_MODEL" || { printf '%s\n' "$out"; _pools_clean; return 1; }
-  assert_contains "$out" "work/claude-opus-5-5" || { _pools_clean; return 1; }
+  assert_contains "$out" "work/claude-opus-5-6" || { _pools_clean; return 1; }
   assert_contains "$out" "ANTHROPIC_DEFAULT_HAIKU_MODEL" || { _pools_clean; return 1; }
   assert_contains "$out" "work/claude-haiku-5-5" || { _pools_clean; return 1; }
   assert_contains "$out" "ANTHROPIC_DEFAULT_FABLE_MODEL" || { _pools_clean; return 1; }
@@ -4381,7 +4382,7 @@ test_mapped_workspaces_bill_their_mapped_pool_and_core_the_box_default() {
   out="$(_pools_launch gomp)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { _pools_clean; return 1; }
   out="$(_pools_launch gpi)"; assert_contains "$out" "--model ompgw-claude/work/claude-opus-5-5" || { _pools_clean; return 1; }
   out="$(_pools_launch reviewer)"; assert_contains "$out" "--model ompgw-claude/work/claude-sonnet-5-5" || { _pools_clean; return 1; }
-  out="$(_pools_launch core)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { _pools_clean; return 1; }
+  out="$(_pools_launch core)"; assert_contains "$out" "--model celgw/work/claude-opus-5-6" || { _pools_clean; return 1; }
   out="$(_pools_launch_in "$beta" gomp)"; assert_contains "$out" "--model celgw/personal/claude-opus-5-5" || { _pools_clean; return 1; }
   out="$(_pools_launch_in "$beta" reviewer)"; assert_contains "$out" "--model ompgw-claude/personal/claude-sonnet-5-5" || { _pools_clean; return 1; }
   out="$(_pools_launch_in "$gamma" gomp)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { _pools_clean; return 1; }
