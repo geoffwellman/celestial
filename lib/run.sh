@@ -503,15 +503,21 @@ _run_launch_env() { # <role> <wsdir> [rolefile] [inbox-me] [runtime] -> `env K=V
   # is removed after the PATH step (`env -u`), so neither omp nor its children
   # carry one. Only a custom CEL_OMP_AGENT_DIR (omp has no flag for it) is
   # still pinned by value, and its children inherit that root.
-  local omp_unset=""
+  # NOR IS PI'S (b229). omp started from a pi agent's shell took pi's root from
+  # it and renamed 1,852 of pi's session folders under live agents (2026-12-22).
+  # CEL_PI_ROOT, which neither harness reads, says which root the agent was
+  # given (tools/reviewers/retire.mjs proves a reviewer's session by it).
+  local root_unset=""
   case "$runtime" in
-    pi)  printf -v out '%s PI_CODING_AGENT_DIR=%q' "$out" "$(gateway_pi_dir)" ;;
+    pi)  printf -v out '%s CEL_PI_ROOT=%q' "$out" "$(gateway_pi_dir)"
+         if [ "$(gateway_pi_dir)" = "$HOME/.pi/agent" ]; then root_unset=" env -u PI_CODING_AGENT_DIR"
+         else printf -v out '%s PI_CODING_AGENT_DIR=%q' "$out" "$(gateway_pi_dir)"; fi ;;
     # ITS BUILT-IN `timeout` IS OFF: omp reads PI_DISABLE_TIMEOUT_BUILTIN once,
     # from the environment it starts with (no config key sets it), and with
     # it `timeout N bash x` starts the real timeout and a real bash instead of
     # running the script inside the agent (_run_omp_shell_brief).
     omp) printf -v out '%s PI_DISABLE_TIMEOUT_BUILTIN=1' "$out"
-         if [ "$(gateway_omp_dir)" = "$HOME/.omp/agent" ]; then omp_unset=" env -u PI_CODING_AGENT_DIR"
+         if [ "$(gateway_omp_dir)" = "$HOME/.omp/agent" ]; then root_unset=" env -u PI_CODING_AGENT_DIR"
          else printf -v out '%s PI_CODING_AGENT_DIR=%q' "$out" "$(gateway_omp_dir)"; fi ;;
   esac
   # Gateway credentials and the per-agent session key (_run_profile_gateway_setup
@@ -540,7 +546,7 @@ _run_launch_env() { # <role> <wsdir> [rolefile] [inbox-me] [runtime] -> `env K=V
     out="$(opencode_launch_guard "$CEL_OPENCODE_CONFIG_FILE")$out $(opencode_launch_env)"
     [ "${session_backend:-herdr}" = rex ] || oc_cmd="$(opencode_launch_command)"
   fi
-  out="$out $(_run_launch_path "$role")$omp_unset"
+  out="$out $(_run_launch_path "$role")$root_unset"
   case "$role" in
     reviewer)
       # shellcheck disable=SC2086  # $sets is a word list on purpose

@@ -1027,6 +1027,25 @@ doctor_agent_roots_lines() { # -> 1 when the pi and omp roots overlap
   return 1
 }
 
+# A LIVE AGENT WHOSE SHELLS CARRY PI'S ROOT (b229), one launched before cel
+# stopped exporting it: omp started from its shell takes that root for its own
+# and renames pi's session folders under every live pi agent.
+doctor_pi_root_carriers_lines() {
+  local root f pid name names=""
+  root="$(gateway_pi_dir)"
+  while IFS= read -r f; do
+    pid="${f#/proc/}"; pid="${pid%%/*}"
+    # a process may name neither, or end between the two reads
+    name="$(grep -azs -m1 '^CEL_AGENT_NAME=' "$f" | tr -d '\0')" || true
+    [ -n "$name" ] || name="$(grep -azs -m1 '^CEL_INBOX_ME=' "$f" | tr -d '\0')" || true
+    name="${name#*=}"
+    names="$names${name:-pid $pid}"$'\n'
+  done < <(grep -lazsxF -- "PI_CODING_AGENT_DIR=$root" /proc/[0-9]*/environ 2>/dev/null)
+  [ -n "$names" ] || return 0
+  names="$(printf '%s' "$names" | LC_ALL=C sort -u | paste -sd, | sed 's/,/, /g')"
+  c_warn "pi's root $root is in the shells of: $names - omp started from one renames pi's session folders under every live pi agent. Restart each; until then run omp there as: env -u PI_CODING_AGENT_DIR omp"
+}
+
 # TWO LIVE PROCESSES ON ONE SESSION FILE. Each answers the same
 # mail separately and the owner gets contradicting replies. A failure.
 doctor_shared_session_lines() { # -> 1 when any session file has two resumers
@@ -1590,6 +1609,7 @@ cmd_doctor() {
   doctor_rex_owed_lines || fail=1
   doctor_rex_extra_listen_lines || fail=1
   doctor_agent_roots_lines || fail=1
+  doctor_pi_root_carriers_lines
   # One line, never a failure: most boxes have no gateway, and a red doctor
   # for an optional door teaches people to ignore a red doctor.
   c_hd "Gateway"

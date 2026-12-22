@@ -122,10 +122,12 @@ function launchAgentDir(r, receipt, uid) {
     for (const entry of fs.readFileSync(`/proc/${r.pid}/environ`, 'utf8').split('\0')) {
       const equal = entry.indexOf('=');
       const key = entry.slice(0, equal);
-      if (['CEL_ROLE', 'CEL_REX_RECORD', 'PI_CODING_AGENT_DIR'].includes(key)) env[key] = entry.slice(equal + 1);
+      if (['CEL_ROLE', 'CEL_REX_RECORD', 'CEL_PI_ROOT', 'PI_CODING_AGENT_DIR'].includes(key)) env[key] = entry.slice(equal + 1);
     }
-    if (env.CEL_ROLE !== 'reviewer' || env.CEL_REX_RECORD !== receipt || !path.isAbsolute(env.PI_CODING_AGENT_DIR || '')) return '';
-    return env.PI_CODING_AGENT_DIR;
+    // Pi on its default root carries only CEL_PI_ROOT (lib/run.sh _run_launch_env)
+    const root = env.PI_CODING_AGENT_DIR || env.CEL_PI_ROOT || '';
+    if (env.CEL_ROLE !== 'reviewer' || env.CEL_REX_RECORD !== receipt || !path.isAbsolute(root)) return '';
+    return root;
   } catch { return ''; }
 }
 
