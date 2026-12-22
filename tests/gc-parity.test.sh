@@ -1156,6 +1156,8 @@ test_gc_bash_parity_stop_reviewer() {
       if [ "$side" = old ]; then (cd "$dir" && exec /bin/bash "$T/old-run.sh" stop "${args[@]}") > "$o/out" 2> "$o/err" || rc=$?
       else (cd "$dir" && CEL_BRIDGE_TEST_STUBS="$GPB_STUBS" exec "$CEL_ROOT/bin/cel" agent stop reviewer "${args[@]}") > "$o/out" 2> "$o/err" || rc=$?; fi
       [ "$side" = old ] || _gpb_without_reconcile_record "$o/out"
+      # the two flags the bash never had (b230, b231) are the usage line's only new words
+      [ "$side" = old ] || sed -i '/usage: cel agent stop reviewer/s/ \[--open-pr | --wedged\]$//' "$o/out" "$o/err"
       printf '%s\n' "$rc" > "$o/rc"; _gpb_left "$o"
     done
     _gpb_same "$T/stop/$n" || { _gpb_teardown; return 1; }

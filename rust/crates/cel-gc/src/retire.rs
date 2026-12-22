@@ -804,16 +804,21 @@ pub(crate) fn target(b: &mut Bridge, ask: Ask) -> R<Answer> {
     if agent.is_empty() {
         unknown!("reviewer_identity_missing");
     }
-    let r = b.call(&[
+    let repodir = format!("{wsdir}/repos/{repo}");
+    let mut call = vec![
         "rex_reviewer_retire",
         repo,
         pr,
-        &pane,
-        &agent,
+        pane.as_str(),
+        agent.as_str(),
         if dry { "1" } else { "0" },
-        &format!("{wsdir}/repos/{repo}"),
-        stop.arg(),
-    ])?;
+        repodir.as_str(),
+    ];
+    // the plain retirement is asked for exactly as it always was
+    if stop != Stop::Plain {
+        call.push(stop.arg());
+    }
+    let r = b.call(&call)?;
     let (result, rc) = (r.out, r.status);
     let parsed = jq::parse(&result);
     let Some(status) = parsed.as_ref().and_then(|v| match jq::idx(v, "status") {
