@@ -264,11 +264,27 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // start: what a saved snapshot is weighed by (saved.mjs)
   const failing = new Set();
   const note = (key, v) => { if (v === null || v === undefined) failing.add(key); else failing.delete(key); return v; };
-  const compute = (f) => {
-    const before = upstreamFailures;
-    f.tried = Date.now();
-    return Promise.resolve().then(f.fn).then((v) => { f.v = v; f.t = upstreamFailures === before ? Date.now() : 0; f.at = Date.now(); return f; });
+  // WHAT ARRIVES AFTER THE PAGE WAS ANSWERED IS SAID (b131). A page is answered within its wait, with a slower part as it
+  // was; when that part is read the live feed says so once (liveSnapshot's keys hold `arrivals`), and the page asks again
+  // for what is now kept. Without it a change the page was told of showed only on some later poll, 9 to 15 s on.
+  let arrivals = 0;
+  const arrived = () => {
+    arrivals++;
+    for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
   };
+  // `moved`: a feed whose source was seen to change (feedMoved). The next ask reads it again behind the old answer, and its
+  // new answer is said as an arrival. A read that began before the change does not count as that answer.
+  const compute = (f) => {
+    const before = upstreamFailures; const moved = f.moved;
+    f.tried = Date.now();
+    return Promise.resolve().then(f.fn).then((v) => {
+      f.v = v; f.t = upstreamFailures === before ? Date.now() : 0; f.at = Date.now();
+      if (f.moved !== moved) f.t = 1;
+      else if (moved) { f.moved = 0; arrived(); }
+      return f;
+    });
+  };
+  const feedMoved = (f) => { f.moved = (f.moved || 0) + 1; if (f.v !== undefined) f.t = 1; };
   const DEGRADED_RETRY = () => Number(process.env.CEL_DASH_DEGRADED_RETRY_MS) || 60000;
   // the cheap feeds follow the page; the ones that spawn (services: `cel
   // services` per workspace, usage: `cel quota`) or chew the sample ring
@@ -964,7 +980,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const loading = []; const unavailable = [];
     const read = async (name, p) => {
       const r = await within(p, wait);
-      if (!r) { loading.push(name); return null; }
+      if (!r) { loading.push(name); Promise.resolve(p).then(arrived, () => {}); return null; }
       if (r.v === null || r.v === undefined) { unavailable.push(name); return null; }
       return r.v;
     };
@@ -980,6 +996,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const had = homeIds.get(k);
       const r = await within(idP, wait);
       if (!r) {
+        idP.then(arrived, () => {});
         if (had && Date.now() - had.at <= HOME_IDS_MAX) return had.v;
         loading.push('agents');
         return null;
@@ -3868,7 +3885,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         else if (k.startsWith('prs:') && (!repos.size || repos.has(listOfKey(k)))) delete flights[k];
       }
       for (const k of Object.keys(cache)) if (k.startsWith('prs:')) delete cache[k];
-      for (const k of feeds.keys()) if (/^(pulls|merges|cycle|heat):/.test(k)) feeds.delete(k);
+      for (const [k, f] of [...feeds]) {
+        if (/^(pulls|merges|cycle|heat):/.test(k)) feeds.delete(k);
+        // Activity stays on the page while the landed PR is read
+        else if (k.startsWith('activity:')) feedMoved(f);
+      }
     }
     return next;
   }
@@ -3914,7 +3935,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       roster = next;
       for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
     }
-    const home = `${pr}|${inbox}|${roster}|${stampOf([join(afkDir(), 'state.json')])}`;
+    const home = `${pr}|${inbox}|${roster}|${arrivals}|${stampOf([join(afkDir(), 'state.json')])}`;
     return { skills: checkSkills(), home, decisions: inbox, checkpoint: inbox, backlog,
       runs, run: runs, pipelines, pulls: pr, news: home + backlog + runs, shell: home, teams: roster };
   }

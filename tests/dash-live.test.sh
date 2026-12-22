@@ -156,6 +156,51 @@ test_live_unchanged_roster_starts_no_children_then_rex_receipt_wakes_home() {
   assert_eq "$(grep -c 'agent list' "$CEL_SPAWN_LOG")" "$((before+1))"
 }
 
+# THE READS ARE AS SLOW AS THE BOX'S (b131): slower than the page waits. What a browser does, and nothing more: ask when
+# the live feed names the url, never on a timer of its own.
+_live_follow() { # <url path> <jq test> <budget ms> <start ms>: asks once per push, until the test holds
+  local seen=0 n body
+  while [ $(( $(date +%s%3N) - $4 )) -lt "$3" ]; do
+    n="$(grep -Fc "\"url\":\"/api/v2/$1\"" "$T/events" || true)"
+    if [ "$n" -gt "$seen" ]; then
+      seen="$n"; body="$(curl -fsS "$base/$1")"
+      jq -e "$2" <<<"$body" >/dev/null && { echo "shown after $(( $(date +%s%3N) - $4 )) ms, $n pushes"; return 0; }
+    fi
+    sleep 0.05
+  done
+  echo "not shown within $3 ms after $seen pushes: $(jq -c '{loading, agents: [.agents[]?.name], items: [.items[]?.text]}' <<<"${body:-null}")" >&2
+  return 1
+}
+
+test_live_an_agent_change_shows_when_its_slow_read_is_done() {
+  _live_boot
+  local ps; ps="$(source "$CEL_ROOT/lib/rex.sh"; _rex_pid_start "$$")"
+  mkdir -p "$CEL_REX_STATE"
+  jq -n --argjson pid "$$" --arg ps "$ps" --arg cwd "$T/alpha" \
+    '{name:"widget-orch",agent:"pi",agent_status:"idle",cwd:$cwd,workspace:$cwd,role:"orchestrator",backend:"rex",rex_session:"session:widget",rex_block:"block:1",pane_id:"rex/session:widget/block:1",pid:$pid,pid_start:$ps}' > "$CEL_REX_STATE/widget.json"
+  local i; for i in {1..30}; do curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="idle")' >/dev/null && break; sleep 0.2; done
+  sleep 3.2 # past the re-read floor, as an agent that has been idle is
+  mv "$T/bin/herdr" "$T/bin/herdr.base"
+  printf '#!/bin/sh\nsleep 1.8\nexec "%s/bin/herdr.base" "$@"\n' "$T" > "$T/bin/herdr"; chmod +x "$T/bin/herdr"
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  local start; start="$(date +%s%3N)"
+  jq '.agent_status="working"' "$CEL_REX_STATE/widget.json" > "$T/next" && mv "$T/next" "$CEL_REX_STATE/widget.json"
+  _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
+}
+
+test_live_a_landed_pr_shows_in_the_news_when_its_slow_read_is_done() {
+  _live_boot
+  printf '[]' > "$T/state/merged.json"
+  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) cat "$PRS_FILE" ;; *--state\\ merged*|*merged:*) [ ! -f "%s/state/slow" ] || sleep 1.8; cat "%s/state/merged.json" ;; *) printf "[]" ;; esac\n' "$T" "$T" > "$T/bin/gh"
+  local i; for i in {1..30}; do curl -fsS "$base/news?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
+  touch "$T/state/slow"
+  _live_open 'w=/api/v2/news%3Fws%3Dalpha'
+  jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'map(. + {mergedAt:$at, state:"MERGED"})' "$PRS_FILE" > "$T/state/merged.json"
+  local start; start="$(date +%s%3N)"
+  touch "$XDG_STATE_HOME/cel/pr-changed"
+  _live_follow 'news?ws=alpha' 'any(.items[]; .kind=="landed" and .number==9)' 5000 "$start"
+}
+
 test_live_landed_pr_invalidates_home_before_its_ttl() {
   _live_boot
   local i
