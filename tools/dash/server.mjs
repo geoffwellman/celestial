@@ -13,7 +13,7 @@
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { errorLine, execFile } from './childerr.mjs';
 import { readdirSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
@@ -539,9 +539,7 @@ const runSaid = (cmd, args, timeout) => new Promise((resolve) =>
     if (!err) return resolve({ ok: true });
     // cel's `die` and its refusals print to stdout, in colour and with a mark; a
     // label refusal prints to stderr: the last line of either is its words
-    const lines = `${out}\n${errOut}`.split('\n')
-      .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\s*✗\s*/, '').trim()).filter(Boolean);
-    resolve({ ok: false, said: lines.length ? lines[lines.length - 1].replace(/^cel decide [a-z-]+: /, '') : '' });
+    resolve({ ok: false, said: errorLine(`${out}\n${errOut}`).replace(/^cel decide [a-z-]+: /, '') });
   }));
 
 // Grouped by workspace, and inside a group: urgent first, then what blocks

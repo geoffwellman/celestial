@@ -31,6 +31,11 @@ const PATTERNS = [
   [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, () => R],
   [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, () => R],
   [/\bAKIA[0-9A-Z]{16}\b/g, () => R],
+  // a header or a YAML line: x-api-key: v, auth_token: v
+  [/\b([A-Za-z0-9_-]{0,40}(?:api[-_]?key|access[-_]?key|[-_]token|[-_]secret))([ \t]*:[ \t]*)("[^"]*"|'[^']*'|[^\s"',;]+)/gi, (_m, n, sep) => `${n}${sep}${R}`],
+  [/\b(Authorization:\s*Basic)\s+[A-Za-z0-9+\/=]{4,}/gi, (_m, n) => `${n} ${R}`],
+  // what stands before the @ of an address: a user with a password, or a long token; a plain name (ssh://git@host) stays
+  [/\b([a-z][a-z0-9+.-]{0,20}:\/\/)([^\s\/?#@"'<>]{1,400})@/gi, (m, scheme, who) => (who.includes(':') || who.length >= 16 ? `${scheme}${R}@` : m)],
 ];
 export function redact(s) {
   if (typeof s !== "string" || !s) return s;

@@ -8,7 +8,7 @@
 // no account the workspace declares can read answers `denied` with why, so a
 // card says "no account with access" rather than a bare failure; any other
 // failure is null - a blip, retried, never cached.
-import { execFile } from 'node:child_process';
+import { execFile } from './childerr.mjs';
 import { accessSync, constants, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';

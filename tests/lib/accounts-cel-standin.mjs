@@ -8,7 +8,7 @@
 // the marks a launch puts in its environment - and writes nothing when it
 // refuses. The accounts carry secret-looking fields on purpose: the dashboard
 // must pass none of them on.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 
 // the state lives under the dashboard's HOME (the test's own folder), the fixture beside it
@@ -24,10 +24,15 @@ const claudeIds = () => new Set(FX.accounts.filter((a) => a.provider === 'claude
 if (!existsSync(STATE)) {
   const pools = Object.fromEntries(FX.pools.map((p) => [p.name, p.accounts.map((a) => a.id)]));
   const workspace_pools = Object.fromEntries(FX.workspaces.filter((w) => w.mapped).map((w) => [w.name, w.mapped]));
-  writeFileSync(STATE, JSON.stringify({ config: { pools, default_pool: FX.default_pool, default_overflow: null, workspace_pools }, applied: false }));
+  // the Accounts page starts two of these at once: written aside and linked whole, so the other never reads half a file
+  // (that was the crash of b234), and never over a state the other has already saved
+  const mine = `${STATE}.${process.pid}`;
+  writeFileSync(mine, JSON.stringify({ config: { pools, default_pool: FX.default_pool, default_overflow: null, workspace_pools }, applied: false }));
+  try { linkSync(mine, STATE); } catch (err) { if (err.code !== 'EEXIST') throw err; }
+  rmSync(mine);
 }
 const state = () => JSON.parse(readFileSync(STATE, 'utf8'));
-const store = (s) => writeFileSync(STATE, JSON.stringify(s));
+const store = (s) => { const next = `${STATE}.${process.pid}`; writeFileSync(next, JSON.stringify(s)); renameSync(next, STATE); };
 
 function status(s) {
   const c = s.config;
