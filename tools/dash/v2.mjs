@@ -267,22 +267,25 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // WHAT ARRIVES AFTER THE PAGE WAS ANSWERED IS SAID (b131). A page is answered within its wait, with a slower part as it
   // was; when that part is read the live feed says so once (liveSnapshot's keys hold `arrivals`), and the page asks again
   // for what is now kept. Without it a change the page was told of showed only on some later poll, 9 to 15 s on.
+  // ONLY A READ THAT BROUGHT SOMETHING IS SAID: a failed one is not kept, so the ask it caused would start it again, and
+  // one slow failing command would run for as long as a page is open.
   let arrivals = 0;
   const arrived = () => {
     arrivals++;
     for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
   };
   // `moved`: a feed whose source was seen to change (feedMoved). The next ask reads it again behind the old answer, and its
-  // new answer is said as an arrival. A read that began before the change does not count as that answer.
+  // new answer is said as an arrival. A read that began before the change does not count as that answer: its end is said
+  // too, so the page's next ask starts the one that does. After a failure the mark stays for the degraded retry.
   const compute = (f) => {
     const before = upstreamFailures; const moved = f.moved;
     f.tried = Date.now();
     return Promise.resolve().then(f.fn).then((v) => {
-      f.v = v; f.t = upstreamFailures === before ? Date.now() : 0; f.at = Date.now();
-      if (f.moved !== moved) f.t = 1;
-      else if (moved) { f.moved = 0; arrived(); }
+      const whole = upstreamFailures === before;
+      f.v = v; f.t = whole ? Date.now() : 0; f.at = Date.now();
+      if (f.moved !== moved) { f.t = 1; arrived(); } else if (moved) { if (whole) f.moved = 0; arrived(); }
       return f;
-    });
+    }, (err) => { if (moved) f.t = 0; throw err; });
   };
   const feedMoved = (f) => { f.moved = (f.moved || 0) + 1; if (f.v !== undefined) f.t = 1; };
   const DEGRADED_RETRY = () => Number(process.env.CEL_DASH_DEGRADED_RETRY_MS) || 60000;
@@ -980,7 +983,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const loading = []; const unavailable = [];
     const read = async (name, p) => {
       const r = await within(p, wait);
-      if (!r) { loading.push(name); Promise.resolve(p).then(arrived, () => {}); return null; }
+      if (!r) {
+        loading.push(name);
+        // usage and approvals answer with an object even when their command failed
+        Promise.resolve(p).then((v) => {
+          if (v === null || v === undefined || v.unavailable || (name === 'usage' && failing.has('quota'))) return;
+          arrived();
+        }, () => {});
+        return null;
+      }
       if (r.v === null || r.v === undefined) { unavailable.push(name); return null; }
       return r.v;
     };
@@ -996,7 +1007,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const had = homeIds.get(k);
       const r = await within(idP, wait);
       if (!r) {
-        idP.then(arrived, () => {});
+        // a roster that failed answers with the last one, or none
+        idP.then(() => { if (cache.agents && cache.agents.v !== undefined && !cache.agents.bad) arrived(); }, () => {});
         if (had && Date.now() - had.at <= HOME_IDS_MAX) return had.v;
         loading.push('agents');
         return null;

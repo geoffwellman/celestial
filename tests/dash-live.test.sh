@@ -8,13 +8,13 @@ _live_down() {
   _dash_stop_group "${DASH_PID:-}"
   rm -rf -- "$T"
 }
-_live_boot() {
+_live_boot() { # [the cel the dashboard runs]
   T=$(mktemp -d)
   trap _live_down EXIT
   mkdir -p "$T"/{bin,alpha,state,home,inbox,xdg/cel}
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" XDG_STATE_HOME="$T/xdg"
   export CEL_REX_STATE="$T/rex" CEL_SAMPLES_FILE="$T/state/samples.jsonl"
-  export CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="$CEL_ROOT/bin/cel" PRS_FILE="$T/state/prs.json"
+  export CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="${1:-$CEL_ROOT/bin/cel}" PRS_FILE="$T/state/prs.json"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
   printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$T/alpha/workspace.yaml"
   printf '[{"number":9,"title":"clash","url":"https://example.invalid/pr/9","headRefName":"demo","headRefOid":"abc123","reviewDecision":"","updatedAt":"2026-12-17T00:00:00Z","isDraft":false,"statusCheckRollup":[],"author":{"login":"widget-bot"}}]' > "$PRS_FILE"
@@ -188,17 +188,66 @@ test_live_an_agent_change_shows_when_its_slow_read_is_done() {
   _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
 }
 
+_live_slow_merged() { # a merged list that takes as long as $T/state/slow says, and answers as it was when asked
+  printf '[]' > "$T/state/merged.json"
+  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) cat "$PRS_FILE" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json")"; echo x >> "%s/state/merged.asks"; [ ! -f "%s/state/slow" ] || sleep "$(cat "%s/state/slow")"; printf "%%s" "$l" ;; *) printf "[]" ;; esac\n' "$T" "$T" "$T" "$T" > "$T/bin/gh"
+  local i; for i in {1..30}; do curl -fsS "$base/news?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
+}
+_live_land_9() {
+  jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'map(. + {mergedAt:$at, state:"MERGED"})' "$PRS_FILE" > "$T/state/next.json"
+  mv "$T/state/next.json" "$T/state/merged.json"
+  touch "$XDG_STATE_HOME/cel/pr-changed"
+}
+
 test_live_a_landed_pr_shows_in_the_news_when_its_slow_read_is_done() {
   _live_boot
-  printf '[]' > "$T/state/merged.json"
-  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) cat "$PRS_FILE" ;; *--state\\ merged*|*merged:*) [ ! -f "%s/state/slow" ] || sleep 1.8; cat "%s/state/merged.json" ;; *) printf "[]" ;; esac\n' "$T" "$T" > "$T/bin/gh"
-  local i; for i in {1..30}; do curl -fsS "$base/news?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
-  touch "$T/state/slow"
+  _live_slow_merged
+  echo 1.8 > "$T/state/slow"
   _live_open 'w=/api/v2/news%3Fws%3Dalpha'
-  jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'map(. + {mergedAt:$at, state:"MERGED"})' "$PRS_FILE" > "$T/state/merged.json"
   local start; start="$(date +%s%3N)"
-  touch "$XDG_STATE_HOME/cel/pr-changed"
+  _live_land_9
   _live_follow 'news?ws=alpha' 'any(.items[]; .kind=="landed" and .number==9)' 5000 "$start"
+}
+
+# It lands while the list from before it is still being read: that read's end is not the answer, and the page is told to
+# ask for the one that is. The warm pass is off, so nothing else reads it.
+test_live_a_pr_landing_during_a_slow_read_still_shows() {
+  export CEL_DASH_FEED_WARM_MS=60000 CEL_DASH_REPO_TTL_MS=2 CEL_DASH_FEED_TTL_MS=500
+  _live_boot
+  _live_slow_merged
+  echo 1.2 > "$T/state/slow"
+  _live_open 'w=/api/v2/news%3Fws%3Dalpha'
+  local n0 i; n0="$(wc -l < "$T/state/merged.asks")"
+  for i in {1..30}; do
+    curl -fsS "$base/news?ws=alpha" >/dev/null
+    [ "$(wc -l < "$T/state/merged.asks")" -gt "$n0" ] && break
+    sleep 0.1
+  done
+  [ "$(wc -l < "$T/state/merged.asks")" -gt "$n0" ] || { echo 'no read in flight'; return 1; }
+  local start; start="$(date +%s%3N)"
+  _live_land_9
+  _live_follow 'news?ws=alpha' 'any(.items[]; .kind=="landed" and .number==9)' 5000 "$start"
+}
+
+# A SLOW READ THAT FAILS IS NOT SAID: said, the page would ask, the ask would run it again, and so on for as long as the
+# page is open (b167 allows one page 20 spawns a minute).
+test_live_slow_failing_reads_do_not_drive_the_page() {
+  local W; W="$(mktemp -d)"
+  printf '#!/usr/bin/env bash\ncase "$1" in fleet|quota) echo "$1" >> "%s/runs"; sleep 1.3; exit 1 ;; agent) exit 1 ;; esac\nexec "%s/bin/cel" "$@"\n' "$W" "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
+  _live_boot "$W/cel"
+  printf '#!/bin/sh\nsleep 1.3\nexit 1\n' > "$T/bin/herdr"; chmod +x "$T/bin/herdr"
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  curl -fsS "$base/home?ws=alpha" >/dev/null
+  local start seen=0 n asks=0; start="$(date +%s)"
+  while [ $(( $(date +%s) - start )) -lt 12 ]; do
+    n="$(grep -Fc '"url":"/api/v2/home?ws=alpha"' "$T/events" || true)"
+    if [ "$n" -gt "$seen" ]; then seen="$n"; asks=$((asks + 1)); curl -fsS "$base/home?ws=alpha" >/dev/null; fi
+    sleep 0.1
+  done
+  local fleet quota; fleet="$(grep -c fleet "$W/runs" || true)"; quota="$(grep -c quota "$W/runs" || true)"
+  rm -rf "$W"
+  [ "$fleet" -ge 1 ] || { echo 'the failing read never ran, so this proved nothing'; return 1; }
+  [ "$fleet" -le 3 ] && [ "$quota" -le 3 ] && [ "$asks" -le 3 ] || { echo "in 12 s: $asks pushed asks, $fleet fleet and $quota quota runs"; return 1; }
 }
 
 test_live_landed_pr_invalidates_home_before_its_ttl() {
