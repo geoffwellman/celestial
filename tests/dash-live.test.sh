@@ -490,9 +490,10 @@ test_live_runs_keep_their_rows_during_a_slow_read() {
 }
 test_live_pipelines_keep_their_rows_during_a_slow_read() {
   _live_slow_boot; _live_run_record
+  # gadget is no product of the workspace, so its file is not valid; widget's stops being so
   local p="$T/alpha/.cel/pipelines"; sed 's/^pipeline: widget$/pipeline: gadget/' "$p/widget.yaml" > "$p/gadget.yaml"
-  _live_break() { printf 'pipeline: gadget\n' > "$T/next"; mv "$T/next" "$p/gadget.yaml"; }
-  _live_keeps 'pipelines?ws=alpha' '[.products[] | "\(.name) \(.pipeline)" | select(endswith("valid"))] | sort' '["gadget valid","widget valid"]' '["gadget invalid","widget valid"]' _live_break
+  _live_break() { printf 'pipeline: widget\n' > "$T/next"; mv "$T/next" "$p/widget.yaml"; }
+  _live_keeps 'pipelines?ws=alpha' '[.products[] | "\(.name) \(.pipeline)" | select(endswith("valid"))] | sort' '["gadget invalid","widget valid"]' '["gadget invalid","widget invalid"]' _live_break
 }
 test_live_skills_keep_their_rows_during_a_slow_read() {
   export CEL_DASH_SKILLS_WRITE_WAIT_MS=1000
