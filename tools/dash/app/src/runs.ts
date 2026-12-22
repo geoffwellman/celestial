@@ -38,6 +38,8 @@ export interface RunsProduct {
   state: "read" | "loading" | "unavailable"
   pipeline: "valid" | "invalid" | "none" | null
   problems: number
+  // false when the product's file exists but no pipeline could be read from it: its recurring jobs are not known
+  jobs_read?: boolean
 }
 
 export interface RunsFeed {

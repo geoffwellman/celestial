@@ -2048,6 +2048,8 @@ _v2_home_world() {
   mkdir -p "$T/sandbox/.cel"
   printf '  sandbox: {path: "%s/sandbox"}\n' "$T" >> "$T/registry.yaml"
   printf 'name: sandbox\nrepos: []\n' > "$T/sandbox/workspace.yaml"
+  # the world's pipelines are the documented example, which names the box's reviewer and QA agent
+  mkdir -p "$XDG_DATA_HOME/cel/shared" && printf '%s\n' 'version: 1' 'agents:' '  - name: reviewer' '    kind: reviewer' '  - name: qa' '    kind: qa' '    focus: browser' > "$XDG_DATA_HOME/cel/shared/agents.yaml"
   for w in alpha bundle; do
     printf 'products:\n' >> "$T/$w/workspace.yaml"
     printf 'me: owner\n' > "$T/$w/workspace.local.yaml"

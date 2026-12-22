@@ -1100,7 +1100,7 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
                     {
                         ck.bad(
                             &join(at, "owner"),
-                            job_owned(d, label, job, &returns),
+                            job_owned(d, label, job, &returns, ctx.reviewer_job),
                         );
                     }
                     if !ok {
@@ -1358,13 +1358,27 @@ fn shared_owner(
 /// the box: the engine does not run such a step yet, so the message names
 /// what to use instead - a shared agent of the box whose kind fits what the
 /// step returns, when it declares one.
-fn job_owned(d: &Declared, label: &str, job: &str, returns: &[Field]) -> String {
+fn job_owned(
+    d: &Declared,
+    label: &str,
+    job: &str,
+    returns: &[Field],
+    reviewer_job: Option<&str>,
+) -> String {
     let judges = judgement_of(returns).map(|(_, j)| j);
     let instead = match &d.agents {
         Ok(agents) => match agents
             .iter()
             .find(|a| shared::kind_fits(a, label, judges).is_ok())
         {
+            // A shared reviewer is refused beside the product's repo reviewer
+            // (shared_owner), so following the advice there means taking the
+            // reviewer role off that job too.
+            Some(a) if a.kind == SharedKind::Reviewer && reviewer_job.is_some() => format!(
+                "use owner: product-agent, or take role: reviewer off {} (the box's shared reviewer then reviews this product's PRs) and use owner: shared:{}",
+                reviewer_job.unwrap_or_default(),
+                a.name
+            ),
             Some(a) => format!(
                 "use owner: shared:{} (the box's shared {}, which fits what the step returns), or owner: product-agent",
                 a.name,

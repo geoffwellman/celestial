@@ -820,7 +820,7 @@ fn adopt_refuses_a_pipeline_naming_a_shared_agent_the_box_does_not_declare() {
     let out = go(&ws.0, &mut forge, &doc, None, t0(), false);
     assert_eq!(
         why_not(&out, "widget#1"),
-        "widget's pipeline file is not valid (1 problem, the first: steps.review.owner: \"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none)): see cel pipeline validate widget"
+        "widget's pipeline file is not valid (1 problem, the first: steps.review.owner: \"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none): declare it in that file (docs/shared-agents.md), or use owner: product-agent): see cel pipeline validate widget"
     );
     assert_eq!(tree(&ws.0), BTreeMap::new());
     let out = go_declared(

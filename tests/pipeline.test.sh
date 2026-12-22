@@ -259,6 +259,21 @@ test_pipeline_save_and_run_start_refuse_a_step_a_recurring_job_owns() {
   assert_eq "$(jq -r '.problems[0].field' <<<"$out")" "steps.review.owner"
 }
 
+# validate --json gives the pipeline its own rules read for a file the box
+# refuses (the dashboard lists its steps and jobs), and says why it is not valid.
+test_pipeline_validate_json_gives_a_box_refused_file_the_pipeline_its_own_rules_read() {
+  _pl_ws || return 1
+  rm "$XDG_DATA_HOME/cel/shared/agents.yaml"
+  local j
+  j="$(_pl celestial --json)" || true
+  assert_eq "$(jq -c '[.[0].valid, (.[0].pipeline | type), (.[0].problems | map(.field) | sort)]' <<<"$j")" \
+    '[false,"object",["steps.qa.owner","steps.review.owner"]]' || return 1
+  assert_eq "$(jq -c '[.[0].pipeline.steps[] | .owner]' <<<"$j")" '["product-agent",null,"shared:reviewer","shared:qa",null,null]' || return 1
+  _pl_recurring_review
+  j="$(_pl celestial --json)" || true
+  assert_eq "$(jq -c '[.[0].valid, (.[0].pipeline.recurring | map(.id))]' <<<"$j")" '[false,["reviewer"]]'
+}
+
 test_pipeline_a_run_made_before_the_rule_still_shows() {
   _pl_ws || return 1
   _pl_recurring_review

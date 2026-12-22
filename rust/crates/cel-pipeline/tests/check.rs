@@ -1110,6 +1110,33 @@ fn a_step_a_recurring_job_owns_is_refused_when_checked_and_still_read() {
     );
 }
 
+/// The product's repo reviewer (role: reviewer) takes the product's PRs, so a
+/// shared reviewer beside it is refused: the advice names taking that role
+/// off, and following it - the role off, owner shared:reviewer - gives a valid
+/// file, as does the product's agent.
+#[test]
+fn a_recurring_reviewer_job_owned_step_advises_what_checks_clean() {
+    let mut d = shared("widget");
+    step(&mut d, "review")["owner"] = json!("reviewer");
+    d["recurring"] = json!([{"id": "reviewer", "trigger": "pr_head", "role": "reviewer"}]);
+    refused_by(
+        &d,
+        &the_box(),
+        "steps.review.owner",
+        &["take role: reviewer off reviewer (the box's shared reviewer then reviews this product's PRs) and use owner: shared:reviewer"],
+    );
+    let mut taken = d.clone();
+    step(&mut taken, "review")["owner"] = json!("shared:reviewer");
+    taken["recurring"] = json!([{"id": "reviewer", "trigger": "pr_head", "role": "solo"}]);
+    assert!(
+        check_declared(&taken, Some("widget"), &the_box()).is_ok(),
+        "the advice's file is refused"
+    );
+    let mut agent = d.clone();
+    step(&mut agent, "review")["owner"] = json!("product-agent");
+    assert!(check_declared(&agent, Some("widget"), &the_box()).is_ok());
+}
+
 /// With no shared agent of the box that fits the step, the message says what
 /// to use instead: the product's agent, or a shared agent whose kind fits.
 #[test]

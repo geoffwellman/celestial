@@ -249,9 +249,12 @@ A run keeps its own copy of its pipeline and is read by the file's own rules
 the recurring job itself still runs while the file says so.
 
 With `--json`, each file's object also holds the file as written (`text`,
-null when there is none) and, for a valid file, the pipeline as it is read
-(`pipeline`): each step's kind, lifespan, owner, where it runs (a default
-filled in), its typed handover in and out, its rules by target name, the
+null when there is none) and the pipeline as it is read (`pipeline`): for a
+valid file, the pipeline the box's rules read; for a file the box refuses,
+the pipeline its own rules read (a run follows those, so its steps and jobs
+still show), and null when its own rules refuse it too. Each step's kind,
+lifespan, owner, where it runs (a default filled in), its typed handover in
+and out, its rules by target name, the
 run-wide limits and the recurring jobs. The dashboard's Pipelines screen
 draws from it.
 
@@ -1751,7 +1754,7 @@ any other, by where it is:
 
 | The adopted run is | The run engine's next pass |
 |---|---|
-| at the review step, not started (or a step before it) | Starts that step by its kind ([Running steps](#running-steps)): its agent is given its step key and mailed its task, with `pr`, `head` and whatever else it takes from the adopted steps' handovers. A review step owned by a recurring job fails, as in any run, until recurring jobs have agents. |
+| at the review step, not started (or a step before it) | Starts that step by its kind ([Running steps](#running-steps)): its agent is given its step key and mailed its task, with `pr`, `head` and whatever else it takes from the adopted steps' handovers. A review step owned by a recurring job is refused by adopt's check, so the file must name a shared agent or the product's agent first ([Recurring jobs](#recurring-jobs)). |
 | back at the step that makes the PR, after changes | Starts its next round as after any review that asked for changes: a one-time agent for round 2, handed what the step takes. |
 | at the step after review | Starts it by its kind: a step with `when` paths is skipped or run by the PR's files, a command runs, the checkpoint makes its call. A land step runs its own command, and `cel pr land` proves the approval and the checks at the head itself; a PR whose checks are still running or have since failed makes that step fail, and the run goes to its `unmatched`, with its card. |
 | at the review step, ended, with a limit or a rule to `ask`, `park` or `done` ahead | Moves it as the rule says, or parks it at the limit, with one card ([Limits park a run](#limits-park-a-run)). |
@@ -1781,7 +1784,8 @@ The schema already has a place for each of these; none is built here.
   triage job starts one yet.
 - **Steps owned by a recurring job** (P6, the repo reviewer): a recurring
   job's agent runs on its own triggers today ([Recurring jobs](#recurring-jobs));
-  a long-lived step it owns (`owner: reviewer`) fails, saying so.
+  a long-lived step it owns (`owner: reviewer`) is refused by validate, save,
+  `run start` and adopt, naming the step and what to use instead.
 - **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode
   makes its `next` rules count.
 - **Images** (P6, P7): a one-time agent step on `local-docker` starts from
