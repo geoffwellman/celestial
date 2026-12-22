@@ -416,6 +416,19 @@ test_live_a_backlog_edit_is_one_list() {
   curl -fsS "$base/backlog?ws=alpha" >/dev/null; sleep 2
   assert_eq "$(grep -c -- --archived "$W/runs")" 1 || { cat "$W/runs"; return 1; }
 }
+# an archive move writes the archive, then the working file: a page that asked between the two still has the item after
+test_live_an_item_archived_while_the_page_asks_is_not_lost() {
+  _live_boot
+  local d="$T/alpha/.cel/products/widget" i; mkdir -p "$d"; _live_items 'A small widget' 'A red widget'
+  jq -c '.items |= map(.status = "accepted")' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
+  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '.items | length == 2 and all(.status == "accepted")' >/dev/null && break; sleep 0.2; done
+  sleep 3.2
+  jq -c '.items |= map(select(.id == "b2") | .rank = null)' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.archive.yaml"
+  for i in {1..12}; do curl -fsS "$base/backlog?ws=alpha" >/dev/null; sleep 0.3; done
+  jq -c '.items |= map(select(.id == "b1"))' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
+  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '[.items[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
+  echo "after the move: $(curl -fsS "$base/backlog?ws=alpha" | jq -c '[.items[] | [.id, .archived]]')"; return 1
+}
 test_live_a_second_backlog_edit_close_behind_the_first_shows() {
   _live_boot
   mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget'

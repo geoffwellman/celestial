@@ -949,7 +949,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           let rows;
           try { rows = JSON.parse(raw || ''); } catch { return null; }
           if (!Array.isArray(rows)) return null;
-          await listAgain(ws, rows);
+          await within(listAgain(ws, rows), FAST_WAIT()); // a slower one ends behind the answer, and says so itself
           return { rows };
         },
       });
@@ -1461,17 +1461,27 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const archProbe = stampOf(files.filter((f) => !f.endsWith('/backlog.yaml')));
       const edited = c.goodProbe !== null && c.goodProbe !== probe;
       const archKept = edited && fileBacked(ws) && !!c.v && c.v.archiveFailed !== true && c.archProbe === archProbe;
-      return Promise.all([
-        run(CEL(), ['backlog', 'list', '--all', '--status', BL_STATUSES.join(','), '--json', '--workspace', ws.name], 20000),
-        // the archive: the done items that moved out of the working list, read for the Archived filter
-        archKept ? null : run(CEL(), ['backlog', 'list', '--all', '--archived', '--json', '--workspace', ws.name], 20000),
-      ]).then(([working, archived]) => {
+      // the archive: the done items that moved out of the working list, read for the Archived filter
+      const archiveList = () => run(CEL(), ['backlog', 'list', '--all', '--archived', '--json', '--workspace', ws.name], 20000);
+      // cel's archive list leaves out an item still in the working file, and an archive move writes the archive first: one
+      // read between the two writes lacks the item with the archive's stamp already the new one. So an item gone from the
+      // working list has the archive read, whatever its stamp says.
+      const gone = (working) => {
+        let all; try { all = JSON.parse(working || ''); } catch { return false; }
+        if (!Array.isArray(all)) return false;
+        const id = (it) => `${it?.product}/${it?.id}`;
+        const now = new Set(all.map(id));
+        return [...c.v.open, ...c.v.done].some((it) => !now.has(id(it)));
+      };
+      const list = run(CEL(), ['backlog', 'list', '--all', '--status', BL_STATUSES.join(','), '--json', '--workspace', ws.name], 20000);
+      const archive = archKept ? list.then((w) => (gone(w) ? archiveList() : undefined)) : archiveList();
+      return Promise.all([list, archive]).then(([working, archived]) => {
         let v = null;
         try {
           const all = JSON.parse(working || '');
           // an archive that cannot be read keeps the last one read, and the feed names it
           let arch = null;
-          if (archKept) arch = c.v.archived || [];
+          if (archived === undefined) arch = c.v.archived || [];
           else try { const x = JSON.parse(archived || ''); if (Array.isArray(x)) arch = x; } catch { /* no archive read */ }
           const isDone = (it) => isObj(it) && DONE_STATUS.has(it.status);
           if (Array.isArray(all)) v = { open: all.filter((it) => !isDone(it)), done: all.filter(isDone), archived: arch ?? (c.v ? c.v.archived || [] : []), archiveFailed: arch === null };
