@@ -112,7 +112,7 @@ const run = (cmd, args, timeout = 15000) =>
       resolve(err ? null : out)));
 
 // Per-key upstream caches, served stale-while-revalidate: tools/dash/cached.mjs.
-const { cache, cached } = createCached();
+const { cache, cached } = createCached({ owed: (key, at) => v2.owed(key, at) });
 
 // WHO IS RUNNING, whichever terminal holds it: `cel agent list --json`, which
 // is lib/rex.sh's cel_agent_list - Herdr's agents plus every managed Rex

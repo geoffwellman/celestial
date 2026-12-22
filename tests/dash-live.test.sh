@@ -2,6 +2,8 @@
 # A real CLI writing in the fixture HOME, and an open page following its SSE invalidations.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install # `cel decide` is the Rust runtime (lib/rt.sh)
 
 _live_down() {
   if [ -n "${stream_pid:-}" ]; then kill "$stream_pid" 2>/dev/null || true; fi
@@ -156,8 +158,8 @@ test_live_unchanged_roster_starts_no_children_then_rex_receipt_wakes_home() {
 
 # THE READS ARE AS SLOW AS THE BOX'S (b131): slower than the page waits. What a browser does, and nothing more: ask when
 # the live feed names the url, never on a timer of its own.
-_live_follow() { # <url path> <jq test> <budget ms> <start ms>: asks once per push, until the test holds
-  local seen=0 n body
+_live_follow() { # <url path> <jq test> <budget ms> <start ms> [pushes already seen]: asks once per push, until the test holds
+  local seen="${5:-0}" n body
   while [ $(( $(date +%s%3N) - $4 )) -lt "$3" ]; do
     n="$(grep -Fc "\"url\":\"/api/v2/$1\"" "$T/events" || true)"
     if [ "$n" -gt "$seen" ]; then
@@ -275,6 +277,71 @@ test_live_landed_pr_invalidates_home_before_its_ttl() {
   printf '[]' > "$PRS_FILE"
   touch "$XDG_STATE_HOME/cel/pr-changed"
   _live_follow 'home?ws=alpha' '.prs == [] and (.loading | index("prs") | not)' 5000 "$(date +%s%3N)"
+}
+
+# TWO CHANGES CLOSE TOGETHER. A source is read again at most once in three seconds, so the page's ask for the second
+# change is answered with the list from before it: the page is told again when that change can be read.
+_live_ask_row() { # <id> <title>
+  printf '{"id":"%s","ts":"%s","kind":"decision","to":"owner","asker":"widget-orch","title":"%s","options":[{"label":"red","tradeoff":"loud"},{"label":"blue","tradeoff":"calm"}],"context":"The launch page needs a colour before the beta goes out and the beta waits on it."}\n' "$1" "$(date -Is)" "$2" >> "$T/inbox/alpha.jsonl"
+}
+_live_items() { # <title>...: the product's whole backlog
+  jq -nc '{product:"widget", next:9, items:[$ARGS.positional | to_entries[] | {id:"b\(.key+1)", rank:(.key+1), title:.value, status:"ready", rev:1,
+    acceptance:[], prs:[], created_at:"2026-12-01T00:00:00Z", updated_at:"2026-12-07T00:00:00Z"}]}' --args "$@" > "$T/next"
+  mv "$T/next" "$T/alpha/.cel/products/widget/backlog.yaml"
+}
+_live_two_changes() { # <url path> <jq test of the first> <jq test of the second> <the second change...>
+  local path="$1" one="$2" two="$3" start seen; shift 3
+  _live_follow "$path" "$one" 8000 "$(date +%s%3N)" || { echo "the first change never showed: $(curl -fsS "$base/$path" | cut -c1-600)" >&2; return 1; }
+  seen="$(grep -Fc "\"url\":\"/api/v2/$path\"" "$T/events" || true)"
+  start="$(date +%s%3N)"; "$@"
+  _live_follow "$path" "$two" 5000 "$start" "$seen"
+}
+test_live_a_second_ask_close_behind_the_first_shows() {
+  _live_boot
+  : > "$T/inbox/alpha.jsonl"
+  curl -fsS "$base/decisions?ws=alpha" >/dev/null; sleep 3.2
+  _live_open 'w=/api/v2/decisions%3Fws%3Dalpha'
+  _live_ask_row 1000000000000000041 'Pick a colour'
+  _live_two_changes 'decisions?ws=alpha' '[.items[].title] == ["Pick a colour"]' '.items | length == 2' _live_ask_row 1000000000000000042 'Pick a shape'
+}
+test_live_a_second_ask_close_behind_the_first_shows_on_home() {
+  _live_boot
+  : > "$T/inbox/alpha.jsonl"
+  curl -fsS "$base/home?ws=alpha" >/dev/null; sleep 3.2
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  _live_ask_row 1000000000000000041 'Pick a colour'
+  _live_two_changes 'home?ws=alpha' '.needsYou.total == 1' '.needsYou.total == 2' _live_ask_row 1000000000000000042 'Pick a shape'
+}
+_live_event() { printf '%s\n' "$1" >> "$T/alpha/.cel/runs/widget/261207-100000-a1b2/events.jsonl"; }
+test_live_a_second_run_step_close_behind_the_first_shows() {
+  _live_boot
+  mkdir -p "$T/alpha/.cel/runs/widget/261207-100000-a1b2" "$T/alpha/.cel/pipelines"
+  awk '/^```yaml$/ && !seen {seen=on=1; next} on && /^```$/ {exit} on {sub(/^pipeline: celestial$/, "pipeline: widget"); print}' "$CEL_ROOT/docs/pipelines.md" > "$T/alpha/.cel/pipelines/widget.yaml"
+  _live_event "$(yq -c '{seq:1,at:"2026-12-07T10:00:00Z",by:"owner",event:"run_created",pipeline:.,start:"owner",input:{}}' "$T/alpha/.cel/pipelines/widget.yaml")"
+  curl -fsS "$base/runs?ws=alpha" >/dev/null; sleep 3.2
+  _live_open 'w=/api/v2/runs%3Fws%3Dalpha'
+  _live_event '{"seq":2,"at":"2026-12-07T10:01:00Z","by":"steward","event":"cost","note":"the first","step":"intake","usd":0.25}'
+  _live_two_changes 'runs?ws=alpha' 'any(.runs[]; .cost_usd == 0.25)' 'any(.runs[]; .cost_usd == 0.75)' \
+    _live_event '{"seq":3,"at":"2026-12-07T10:02:00Z","by":"steward","event":"cost","note":"the second","step":"intake","usd":0.5}'
+}
+_live_skill() { # <name>
+  printf -- '---\nname: %s\ndescription: Notes on a gadget.\n---\nfresh body\n' "$1" > "$T/$1.md"
+  CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" skills add --file "$T/$1.md" --scope box
+}
+test_live_a_second_skill_close_behind_the_first_shows() {
+  _live_boot
+  _live_skills "" "" 30000 >/dev/null; sleep 3.2
+  _live_open 'w=/api/v2/skills'
+  _live_skill gadget-notes
+  _live_two_changes skills 'any(.skills[]; .name == "gadget-notes")' 'any(.skills[]; .name == "widget-notes")' _live_skill widget-notes
+}
+test_live_a_second_backlog_edit_close_behind_the_first_shows() {
+  _live_boot
+  mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget'
+  curl -fsS "$base/backlog?ws=alpha" >/dev/null; sleep 3.2
+  _live_open 'w=/api/v2/backlog%3Fws%3Dalpha'
+  _live_items 'A small widget' 'A red widget'
+  _live_two_changes 'backlog?ws=alpha' '.items | length == 2' '.items | length == 3' _live_items 'A small widget' 'A red widget' 'A blue widget'
 }
 
 # A real page asks for several feeds at once, and whichever comes first starts the roster's read. Home, asking while it

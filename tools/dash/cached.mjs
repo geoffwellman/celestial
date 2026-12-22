@@ -25,7 +25,9 @@ export const stampOf = (paths) => paths.map((p) => {
   return `${p}:-`;
 }).join('|');
 
-export const createCached = () => {
+// `owed(key, at)` is told when an ask is answered with the last good value though its source has moved: a read is
+// running, or the re-read floor or a failure's hold is not over. `at` is when asking again can give the change.
+export const createCached = ({ owed = () => {} } = {}) => {
   const cache = {};
   // `changedAt` (b167): a stamp of the files the read comes from, stat only, taken BEFORE each read and kept
   // with it. An ask whose stamp differs finds the answer stale whatever its age (not more than once in the
@@ -48,9 +50,11 @@ export const createCached = () => {
     };
     const due = Date.now() - e.t >= e.hold;
     if (e.v === undefined) return refresh();
-    if (changedAt && !e.p && changedAt() !== e.probe) {
+    if (changedAt && changedAt() !== e.probe) {
       const floor = e.bad ? e.hold : Number(process.env.CEL_DASH_REREAD_FLOOR_MS) || 3000;
-      if (Date.now() - e.t >= floor) return refresh().catch(() => answer());
+      if (e.p) e.p.catch(() => {}).then(() => owed(key, Date.now()));
+      else if (Date.now() - e.t >= floor) return refresh().catch(() => answer());
+      else owed(key, e.t + floor);
     }
     if (!due) return Promise.resolve(e.v);
     if (Date.now() - e.good >= 10 * ttlMs) return refresh().catch(() => answer());
