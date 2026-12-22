@@ -274,6 +274,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     arrivals++;
     for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
   };
+  // the server's own kept reads (cached.mjs): there is a value, and the last read did not fail
+  const goodRead = (key) => { const e = cache[key]; return !!e && e.v !== undefined && !e.bad; };
   // `moved`: a feed whose source was seen to change (feedMoved). The next ask reads it again behind the old answer, and its
   // new answer is said as an arrival. A read that began before the change does not count as that answer: its end is said
   // too, so the page's next ask starts the one that does. After a failure the mark stays for the degraded retry.
@@ -985,9 +987,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const r = await within(p, wait);
       if (!r) {
         loading.push(name);
-        // usage and approvals answer with an object even when their command failed
+        // some answer when their command failed too: usage and approvals with an object, decisions with an empty list
+        // (a failed PR list is held back by its own back-off)
         Promise.resolve(p).then((v) => {
           if (v === null || v === undefined || v.unavailable || (name === 'usage' && failing.has('quota'))) return;
+          if (name === 'decisions' && !goodRead('decisions')) return;
           arrived();
         }, () => {});
         return null;
@@ -1008,7 +1012,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const r = await within(idP, wait);
       if (!r) {
         // a roster that failed answers with the last one, or none
-        idP.then(() => { if (cache.agents && cache.agents.v !== undefined && !cache.agents.bad) arrived(); }, () => {});
+        idP.then(() => { if (goodRead('agents')) arrived(); }, () => {});
         if (had && Date.now() - had.at <= HOME_IDS_MAX) return had.v;
         loading.push('agents');
         return null;

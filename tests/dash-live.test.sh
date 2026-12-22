@@ -234,7 +234,9 @@ test_live_a_pr_landing_during_a_slow_read_still_shows() {
 test_live_slow_failing_reads_do_not_drive_the_page() {
   local W; W="$(mktemp -d)"
   printf '#!/usr/bin/env bash\ncase "$1" in fleet|quota) echo "$1" >> "%s/runs"; sleep 1.3; exit 1 ;; agent) exit 1 ;; esac\nexec "%s/bin/cel" "$@"\n' "$W" "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
-  _live_boot "$W/cel"
+  # decisions are read by the plane's own cel, which finds its bash on the PATH
+  printf '#!/bin/bash\ncase "$*" in *"/bin/cel decide list "*) echo decide >> "%s/runs"; sleep 1.3; exit 1 ;; esac\nexec /bin/bash "$@"\n' "$W" > "$W/bash"; chmod +x "$W/bash"
+  PATH="$W:$PATH" _live_boot "$W/cel"
   printf '#!/bin/sh\nsleep 1.3\nexit 1\n' > "$T/bin/herdr"; chmod +x "$T/bin/herdr"
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   curl -fsS "$base/home?ws=alpha" >/dev/null
@@ -244,10 +246,12 @@ test_live_slow_failing_reads_do_not_drive_the_page() {
     if [ "$n" -gt "$seen" ]; then seen="$n"; asks=$((asks + 1)); curl -fsS "$base/home?ws=alpha" >/dev/null; fi
     sleep 0.1
   done
-  local fleet quota; fleet="$(grep -c fleet "$W/runs" || true)"; quota="$(grep -c quota "$W/runs" || true)"
+  local fleet quota decide; fleet="$(grep -c fleet "$W/runs" || true)"; quota="$(grep -c quota "$W/runs" || true)"
+  decide="$(grep -c decide "$W/runs" || true)" # two commands a read
   rm -rf "$W"
-  [ "$fleet" -ge 1 ] || { echo 'the failing read never ran, so this proved nothing'; return 1; }
-  [ "$fleet" -le 3 ] && [ "$quota" -le 3 ] && [ "$asks" -le 3 ] || { echo "in 12 s: $asks pushed asks, $fleet fleet and $quota quota runs"; return 1; }
+  echo "in 12 s: $asks pushed asks, $fleet fleet, $quota quota and $decide decide runs"
+  [ "$fleet" -ge 1 ] && [ "$decide" -ge 1 ] || { echo 'a failing read never ran, so this proved nothing'; return 1; }
+  [ "$fleet" -le 3 ] && [ "$quota" -le 3 ] && [ "$decide" -le 6 ] && [ "$asks" -le 3 ]
 }
 
 test_live_landed_pr_invalidates_home_before_its_ttl() {
