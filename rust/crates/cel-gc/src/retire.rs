@@ -912,8 +912,10 @@ pub(crate) fn target(b: &mut Bridge, ask: Ask) -> R<Answer> {
     let mut parsed = parsed.unwrap_or(Value::Null);
     if rc == 0 && !dry && status == "retired" {
         // A QA agent's preview and checkout go with it, released while its
-        // row still names them.
-        if kind == "qa" && stop != Stop::OpenPr {
+        // row still names them - unless its PR is still open: those are kept,
+        // by what the retirement rested on, not by the flag that was given.
+        let kept = parsed.get("openPr") == Some(&Value::Bool(true));
+        if kind == "qa" && !kept {
             let r = b.call(&["reviewer_checkout_release", repo, pr, &pane])?;
             if !r.out.is_empty() {
                 sys::err(&format!("{}\n", r.out));

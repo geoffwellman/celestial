@@ -1191,13 +1191,18 @@ export async function retire(options) {
     requireProof(holdsOnlyItsTerminal(topology, r), 'extra_or_unknown_rex_terminals', 'protected');
     const nativePath = r.agent_session.value;
     requireProof(nativePath.startsWith(`${env.PI_CODING_AGENT_DIR}/sessions/`), 'native_path_outside_launch_root');
-    const progress = wedgedProgress(nativePath, path.join(env.PI_CODING_AGENT_DIR, 'sessions'));
-    const detail = {
-      pullRequest: { state: remote.state, headRefOid: remote.headRefOid, headRefName: remote.headRefName },
-      progress: { at: new Date(progress.at).toISOString(), source: progress.source, path: progress.path, unwritableSessionLog: progress.unwritable, thresholdMinutes: minutes },
-      receiptRewritten: new Date(fs.statSync(receipt).mtimeMs).toISOString(),
+    // what is known of it, or a refusal when its session log moved within the threshold
+    const stalled = () => {
+      const progress = wedgedProgress(nativePath, path.join(env.PI_CODING_AGENT_DIR, 'sessions'));
+      const seen = {
+        pullRequest: { state: remote.state, headRefOid: remote.headRefOid, headRefName: remote.headRefName },
+        progress: { at: new Date(progress.at).toISOString(), source: progress.source, path: progress.path, unwritableSessionLog: progress.unwritable, thresholdMinutes: minutes },
+        receiptRewritten: new Date(fs.statSync(receipt).mtimeMs).toISOString(),
+      };
+      if (Date.now() - progress.at < minutes * 60000) throw Object.assign(new Refusal('recent_progress', 'protected'), { wedged: seen });
+      return seen;
     };
-    if (Date.now() - progress.at < minutes * 60000) throw Object.assign(new Refusal('recent_progress', 'protected'), { wedged: detail });
+    const detail = stalled();
     if (dry) return { status: 'eligible', reason: 'wedged_runtime', receipt, wedged: detail };
     const evidence = { version: 1, type: 'cel-reviewer-wedged-evidence', at: new Date().toISOString(), identity: { name: agent, repo, pr: Number(number), pane_id: receiptPane, pid: r.pid, pid_start: r.pid_start, rex_session: r.rex_session, rex_window: r.rex_window ?? null, rex_block: r.rex_block }, receipt: { path: receipt, hash: saved.hash, copy: saved.value }, ...detail, rule: 'the receipt\'s own rewrite is not progress' };
     const proofDir = path.join(path.dirname(receipt), 'retirements');
@@ -1215,6 +1220,8 @@ export async function retire(options) {
     const again = pullRequestNow({ open: true });
     requireProof(again.state === remote.state && again.headRefOid === remote.headRefOid, 'pull_request_changed', 'protected');
     const window = receiptScope(r) === 'window' ? r.rex_window : topology.windows[0].id;
+    // Last of all: a reviewer that resumed while the forge answered moves its log, not its receipt.
+    stalled();
     try { rex(['block', 'close', '-s', r.rex_session, '-w', window, r.rex_block], { json: false }); }
     catch { throw new Refusal('wedged_close_failed'); }
     // Only the exact generation's exit is awaited, bounded; nothing here signals a process.
@@ -1296,6 +1303,8 @@ export async function retire(options) {
     requireProof(JSON.stringify(containerTopology(rex, r)) === JSON.stringify(topology), 'rex_terminal_changed', 'protected');
     return evidence;
   };
+  // What a completed retirement says of an open PR's kept checkout: `cel agent start reviewer` finds it by this.
+  const keptOpen = packet => ({ openPr: packet.round.kind === PULL_REQUEST_OPEN_DELIBERATE, repo, pr: Number(number), checkout: packet.checkout.path });
   try {
     requireProof(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) && /^[1-9][0-9]*$/.test(number) && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(agent) && /^rex\/[^/]+\/[^/]+$/.test(pane), 'invalid_arguments');
     requireProof(['', 'open-pr', 'wedged'].includes(mode), 'invalid_arguments');
@@ -1358,7 +1367,7 @@ export async function retire(options) {
         artifactsPreserved = true;
       }
       if (completion.recoveredFromPrepared && !dry && !fs.existsSync(completed)) {
-        saveProof(completed, { version: 1, stage: 'retired', at: new Date().toISOString(), prepared: proofPath, preparedHash: prepared.hash, nativeExit: nativeExit.path, nativeExitHash: nativeExit.hash, processesExited: true, ...containerAbsence(original.identity), nativePrefixPreserved: true, artifactsPreserved, containerRemovalFinished: containerVisible, recoveredFromPrepared: true, nativeLengthAfter });
+        saveProof(completed, { version: 1, stage: 'retired', at: new Date().toISOString(), prepared: proofPath, preparedHash: prepared.hash, nativeExit: nativeExit.path, nativeExitHash: nativeExit.hash, processesExited: true, ...containerAbsence(original.identity), nativePrefixPreserved: true, artifactsPreserved, containerRemovalFinished: containerVisible, recoveredFromPrepared: true, nativeLengthAfter, ...keptOpen(original) });
       }
       // This is settlement of an ALREADY stopped exact pane, not a new round
       // grant. New verdicts/mail/native suffixes must not strand the old row.
@@ -1373,7 +1382,7 @@ export async function retire(options) {
         }
       }
       if (!dry && original.handshake?.inspect?.request?.nonce) clearSettledRequest(receipt, original.handshake.inspect.request.nonce);
-      return { status: 'retired', reason: containerVisible ? 'admitted_empty_rex_container_debt_retired' : completion.recoveredFromPrepared ? 'prepared_retirement_physically_reverified' : 'retirement_reverified', receipt, receiptState, proof: completion.recoveredFromPrepared && dry ? proofPath : completed, prepared: proofPath, native: original.native.path, nativePrefixPreserved: true, nativeLengthAfter, checkout: original.checkout.path, verdict: verdictFile(original.round) };
+      return { status: 'retired', reason: containerVisible ? 'admitted_empty_rex_container_debt_retired' : completion.recoveredFromPrepared ? 'prepared_retirement_physically_reverified' : 'retirement_reverified', receipt, receiptState, proof: completion.recoveredFromPrepared && dry ? proofPath : completed, prepared: proofPath, native: original.native.path, nativePrefixPreserved: true, nativeLengthAfter, checkout: original.checkout.path, verdict: verdictFile(original.round), openPr: keptOpen(original).openPr };
     }
     requireProof(!proofPath, 'native_exit_commitment_unavailable');
     requireProof(fs.existsSync(receipt), 'receipt_and_retirement_proof_unavailable');
@@ -1415,11 +1424,11 @@ export async function retire(options) {
     const nativeLengthAfter = preservedEvidence(first, inventory);
     const current = jsonFile(receipt, true);
     requireProof(current.hash === first.receipt.hash && current.dev === first.receipt.dev && current.ino === first.receipt.ino, 'receipt_rebound_during_close');
-    saveProof(completed, { version: 1, stage: 'retired', at: new Date().toISOString(), prepared: proofPath, preparedHash: ownedFile(proofPath, MAX_NATIVE, true).hash, nativeExit: exitProof, nativeExitHash: ownedFile(exitProof, MAX_NATIVE, true).hash, processesExited: true, ...containerAbsence(first.identity), nativePrefixPreserved: true, nativeLengthAfter, artifactsPreserved: true, openPr: first.round.kind === PULL_REQUEST_OPEN_DELIBERATE, repo, pr: Number(number), checkout: first.checkout.path });
+    saveProof(completed, { version: 1, stage: 'retired', at: new Date().toISOString(), prepared: proofPath, preparedHash: ownedFile(proofPath, MAX_NATIVE, true).hash, nativeExit: exitProof, nativeExitHash: ownedFile(exitProof, MAX_NATIVE, true).hash, processesExited: true, ...containerAbsence(first.identity), nativePrefixPreserved: true, nativeLengthAfter, artifactsPreserved: true, ...keptOpen(first) });
     // No broad receipt cleanup: only this exact still-owned generation expires.
     fs.unlinkSync(receipt);
     clearSettledRequest(receipt, nonce);
-    return { status: 'retired', reason: first.round.kind === PULL_REQUEST_OPEN_DELIBERATE ? PULL_REQUEST_OPEN_DELIBERATE : 'runtime_exited_session_absent_evidence_preserved', receipt, proof: completed, prepared: proofPath, native: first.native.path, checkout: first.checkout.path, verdict: verdictFile(first.round) };
+    return { status: 'retired', reason: first.round.kind === PULL_REQUEST_OPEN_DELIBERATE ? PULL_REQUEST_OPEN_DELIBERATE : 'runtime_exited_session_absent_evidence_preserved', receipt, proof: completed, prepared: proofPath, native: first.native.path, checkout: first.checkout.path, verdict: verdictFile(first.round), openPr: keptOpen(first).openPr };
   } catch (error) {
     if (error instanceof Refusal) return { status: error.status, reason: error.message, receipt, ...(error.wedged ? { wedged: error.wedged } : {}), ...(proofPath ? { proof: proofPath } : {}) };
     // Name the failure: an unexplained "malformed" verdict cannot be told

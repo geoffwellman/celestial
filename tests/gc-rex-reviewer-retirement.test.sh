@@ -24,7 +24,8 @@ _rr_fixture() {
   RR_WS="$RR_T/workspace" RR_CO="$RR_T/workspace/.cel/reviewers/widget/71"
   # RR_KEPT=1: the reviewer's checkout is the canonical review path, a git worktree (see _rr_kept_worktree),
   # so the receipt, the runtime's cwd and the retirement's proof all name the path a fresh start looks in.
-  [ "${RR_KEPT:-0}" = 1 ] && RR_CO="$RR_T/state/cel/reviews/widget-pr-71"
+  # RR_ROUND=.round.<x>: a round checkout beside that path.
+  [ "${RR_KEPT:-0}" = 1 ] && RR_CO="$RR_T/state/cel/reviews/widget-pr-71${RR_ROUND:-}"
   RR_ALIAS=widget-pr-71-review RR_PANE=rex/widget-review/terminal
   RR_HEAD=1111111111111111111111111111111111111111
   export RR_NATIVE="$RR_T/pi/sessions/widget/native.jsonl"
@@ -131,6 +132,9 @@ if (cmd === 'rex') args = args.filter(arg => arg !== '--autostart=false');
 const emit = x => console.log(JSON.stringify(x));
 const save = () => fs.writeFileSync(root + '/boundary.json', JSON.stringify(state));
 if (cmd === 'gh') {
+  // the reviewer resumes while the forge answers its second read
+  if (state.resumesAtSecondRead && fs.readFileSync(root + '/calls.jsonl', 'utf8').split('\n').filter(line => line.startsWith('{"cmd":"gh"')).length === 2)
+    fs.appendFileSync(process.env.RR_NATIVE, JSON.stringify({type:'message',id:'fresh',parentId:'final',timestamp:new Date().toISOString(),message:{role:'assistant',content:[{type:'text',text:'still reading'}],stopReason:'toolUse'}}) + '\n');
   if (state.ghFailure) process.exit(1);
   if (state.ghMalformed) { console.log('{}'); process.exit(0); }
   emit({state:state.prState,headRefOid:state.head,headRefName:'review-widget',number:71,url:'https://github.com/acme/widget/pull/71'});
@@ -1820,14 +1824,7 @@ test_open_pr_kept_checkout_survives_a_later_sweep_while_its_pr_is_open() {
 # `cel agent start reviewer` for that PR after it: a fresh reviewer, on the
 # review model the workspace names now, in the SAME kept checkout (no sibling
 # round checkout is cut beside it), whose brief names the earlier verdicts.
-test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_checkout() {
-  RR_KEPT=1 _rr_fixture
-  cel_agent_list() { _rr_agents; }
-  _rr_set '.prState="OPEN"'
-  local rc=0
-  _rr_stop --open-pr || rc=$?
-  assert_eq "$rc" 0 || return
-  _rr_exited || return
+_rr_start_stubs() {
   printf 'review:\n  runtime: pi\n  model: claude-opus-5-6\nprofiles:\n  reviewer-now: { runtime: pi, via: gateway, model: claude-opus-5-6 }\nrole_profiles: { reviewer: reviewer-now }\n' >> "$RR_WS/workspace.yaml"
   cel_agent_list() { printf '%s' '{"result":{"agents":[]}}'; }
   source "$CEL_ROOT/lib/run.sh"
@@ -1844,6 +1841,16 @@ test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_che
   _run_reviewer_catalog_model() { printf 'claude-opus-5-6'; }
   _run_reviewer_pr_facts() { printf '%s\t%s\n' "$RR_HEAD" main; }
   _rex_launch() { printf '%s\n' "$*" >> "$RR_T/launch.txt"; }
+}
+test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_checkout() {
+  RR_KEPT=1 _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  local rc=0
+  _rr_stop --open-pr || rc=$?
+  assert_eq "$rc" 0 || return
+  _rr_exited || return
+  _rr_start_stubs
   rc=0; cmd_run reviewer --repo widget --pr 71 --workspace bundle --session-backend rex >"$RR_T/start.out" 2>&1 || rc=$?
   assert_contains "$(cat "$RR_T/launch.txt" 2>/dev/null)" 'claude-opus-5-6' || { echo "start rc $rc: $(cat "$RR_T/start.out")"; return 1; }
   assert_contains "$(cat "$RR_T/launch.txt")" "$RR_CO" || return
@@ -1860,6 +1867,50 @@ test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_che
   : > "$RR_T/launch.txt"; rc=0
   ( cmd_run reviewer --repo widget --pr 71 --workspace bundle --session-backend rex ) >"$RR_T/start2.out" 2>&1 || rc=$?
   [ "$rc" != 0 ] && [ ! -s "$RR_T/launch.txt" ] || { echo "started in an occupied checkout: $(cat "$RR_T/start2.out")"; return 1; }
+  _rr_cleanup
+}
+
+# The retired reviewer read a ROUND checkout, and an older retirement kept the plain path: the start goes
+# to the round, the one kept last, with its files and the earlier verdicts.
+test_start_after_an_open_pr_retirement_goes_to_the_round_checkout_kept_last() {
+  RR_KEPT=1 RR_ROUND=.round.Ab12Cd _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  local rc=0 base="${RR_CO%.round.*}"
+  _rr_stop --open-pr || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  _rr_exited || return
+  git -C "$RR_WS/repos/widget" worktree add -q --detach "$base" HEAD
+  jq -n --arg c "$base" '{at:"2026-01-01T00:00:00.000Z",openPr:true,repo:"widget",pr:71,checkout:$c}' > "$CEL_REX_STATE/retirements/older.retired.json"
+  _rr_start_stubs
+  assert_eq "$(_run_reviewer_kept_checkout widget 71 "" review)" "$RR_CO" || return
+  rc=0; cmd_run reviewer --repo widget --pr 71 --workspace bundle --session-backend rex >"$RR_T/start.out" 2>&1 || rc=$?
+  assert_contains "$(cat "$RR_T/launch.txt" 2>/dev/null)" "$RR_CO" || { echo "start rc $rc: $(cat "$RR_T/start.out")"; return 1; }
+  assert_eq "$(find "$RR_T/state/cel/reviews" -mindepth 1 -maxdepth 1 | wc -l)" 2 || { echo 'another round checkout was cut'; return 1; }
+  assert_contains "$(cat "$RR_WS/.cel/reviews/pr-71/role-reviewer.md")" 'Earlier verdicts on this PR' || return
+  # the round gone, the older one is what is left
+  rm -rf "$RR_CO"
+  assert_eq "$(_run_reviewer_kept_checkout widget 71 "" review)" "$base" || return
+  _rr_cleanup
+}
+
+# An --open-pr retirement interrupted before its last proof, and finished by a second run, is still found
+# as a kept checkout.
+test_stop_open_pr_finished_on_a_rerun_still_names_the_kept_checkout() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN"'
+  cp -p "$RR_RECEIPT" "$RR_T/receipt.kept"; cp -p "$CEL_REVIEWERS_STATE" "$RR_T/rows.kept"
+  local rc=0 f
+  _rr_stop --open-pr || rc=$?
+  assert_eq "$rc" 0 || return
+  _rr_exited || return
+  f="$(ls "$CEL_REX_STATE"/retirements/*.retired.json)"
+  rm "$f"; cp -p "$RR_T/receipt.kept" "$RR_RECEIPT"; cp -p "$RR_T/rows.kept" "$CEL_REVIEWERS_STATE"
+  rc=0; _rr_stop --open-pr || rc=$?
+  assert_eq "$rc" 0 || { cat "$RR_T/stop.out" "$RR_T/stop.err"; return 1; }
+  assert_eq "$(jq -c '[.recoveredFromPrepared, .openPr, .repo, .pr, .checkout]' "$f")" "[true,true,\"widget\",71,\"$RR_CO\"]" || return
+  assert_eq "$(jq -r .openPr "$RR_T/stop.out")" true || return
   _rr_cleanup
 }
 
@@ -1923,6 +1974,20 @@ test_stop_wedged_refuses_recent_progress_and_closes_nothing() {
   assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'protected recent_progress' || return
   _rr_no_close || return
   _rr_kept || return
+  _rr_cleanup
+}
+
+# It resumes after the first look, while the forge is asked again: its log moved, its receipt did not.
+test_stop_wedged_refuses_a_reviewer_that_resumed_just_before_the_close() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_wedge MERGED
+  _rr_set '.resumesAtSecondRead=true'
+  local rc=0
+  _rr_stop --wedged || rc=$?
+  assert_eq "$rc" 3 || { cat "$RR_T/stop.out"; return 1; }
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'protected recent_progress' || return
+  _rr_no_close || return
   _rr_cleanup
 }
 

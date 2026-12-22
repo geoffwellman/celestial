@@ -757,19 +757,24 @@ _run_reviewer_pr_facts() { # <wsdir> <repo> <pr> -> head<TAB>base
 
 # THE KEPT CHECKOUT OF A DELIBERATE RETIREMENT. `cel agent stop reviewer --open-pr` keeps the checkout
 # of an idle reviewer whose PR is still open, uncommitted files included, and its retirement proof names
-# that checkout. A fresh start for the PR starts its reviewer in that same worktree (no sibling round
-# checkout is cut beside it) while the path is still a git worktree.
-_run_reviewer_kept_checkout() { # <repo> <pr> <focus> <kind> -> 0 when a deliberate retirement kept this review's checkout
-  local path proofs p
-  path="$(reviewer_checkout_path "$1" "$2" "$3" "$4")"
-  [ -d "$path" ] && [ ! -L "$path" ] || return 1
-  git -C "$path" rev-parse --git-dir >/dev/null 2>&1 || return 1
+# that checkout: the review's own path, or a round checkout beside it (<path>.round.*). A fresh start for
+# the PR starts its reviewer in that same worktree (no other round is cut beside it) while it is still a git
+# worktree; with several on record, in the one kept last.
+_run_reviewer_kept_checkout() { # <repo> <pr> <focus> <kind> -> the checkout a deliberate retirement kept, or 1
+  local base path proofs p
+  base="$(reviewer_checkout_path "$1" "$2" "$3" "$4")"
   proofs="$(_rex_state)/retirements"
   [ -d "$proofs" ] || return 1
-  while IFS= read -r p; do
-    jq -e --arg c "$path" --arg r "$1" --argjson n "$2" \
-      '.openPr == true and .repo == $r and .pr == $n and .checkout == $c' "$p" >/dev/null 2>&1 && return 0
-  done < <(grep -lE '"openPr": ?true' "$proofs"/*.retired.json 2>/dev/null)
+  while IFS=$'\t' read -r _ path; do
+    [ -d "$path" ] && [ ! -L "$path" ] && git -C "$path" rev-parse --git-dir >/dev/null 2>&1 || continue
+    printf '%s' "$path"
+    return 0
+  done < <(grep -lE '"openPr": ?true' "$proofs"/*.retired.json 2>/dev/null | while IFS= read -r p; do
+    jq -r --arg c "$base" --arg r "$1" --argjson n "$2" \
+      'select(.openPr == true and .repo == $r and .pr == $n and (.checkout | type == "string")
+        and (.checkout == $c or ((.checkout | startswith($c + ".round.")) and (.checkout | ltrimstr($c + ".round.") | test("^[A-Za-z0-9]+$")))))
+        | [.at, .checkout] | @tsv' "$p" 2>/dev/null
+  done | sort -r)
   return 1
 }
 
@@ -4632,9 +4637,10 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         IFS=$'\t' read -r review_head review_base <<< "$facts"
         [ -n "$review_head" ] \
           || die "cel agent start reviewer: the forge returned no head SHA for $repo#$pr"
-        if _run_reviewer_kept_checkout "$repo" "$pr" "$review_focus" "$review_kind"; then
+        local kept_path
+        if kept_path="$(_run_reviewer_kept_checkout "$repo" "$pr" "$review_focus" "$review_kind")"; then
           # THE KEPT WORKTREE, uncommitted files included: this start's checkout, not a round beside it.
-          review_path="$(reviewer_checkout_path "$repo" "$pr" "$review_focus" "$review_kind")"
+          review_path="$kept_path"
           local kept_by
           ! kept_by="$(_reviewer_checkout_occupant "$review_path")" \
             || die "cel agent start reviewer: the kept checkout $review_path is in use (pane ${kept_by%%$'\t'*}) - nothing was launched"

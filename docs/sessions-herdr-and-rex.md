@@ -740,7 +740,8 @@ is open, and `cel agent start reviewer` for the PR starts a fresh reviewer in
 that same worktree, on the workspace's current review model, whose brief names
 the earlier verdicts. A worktree with nothing uncommitted is moved to the PR's
 head first; one with files stays where it is, and the brief names its commit
-and the files. The start is refused while another agent stands in it.
+and the files. The start is refused while another agent stands in it. Of
+several kept worktrees (a review's own and its rounds), the last kept is used.
 A QA agent's preview and checkout are left as they are.
 Without the flag an open PR is refused, and the refusal names the option.
 
