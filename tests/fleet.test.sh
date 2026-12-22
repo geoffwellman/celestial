@@ -706,6 +706,17 @@ test_fleet_orchestrator_row_reads_the_cut_mailbox_and_its_cursor_holes() {
   orch_stub_teardown
 }
 
+# A document says when its read BEGAN (b221): what changes during a build may not be in it, so a reader that
+# saw the change must find the document older than it.
+test_fleet_generated_at_is_when_the_build_began() {
+  _fleet_setup
+  _fleet_roster() { date -u +%Y-%m-%dT%H:%M:%SZ > "$T/roster-read"; sleep 2; printf '{"result":{"agents":[]}}'; }
+  local gen; gen="$(_fleet_doc "" | jq -r .generated_at)"
+  [[ -n "$gen" && ! "$gen" > "$(cat "$T/roster-read")" ]] \
+    || { echo "generated_at $gen is after the roster was read at $(cat "$T/roster-read")"; _fleet_teardown; return 1; }
+  _fleet_teardown
+}
+
 # SERVE STALE, REFILL IN THE BACKGROUND. An expired cache is served at once
 # and rebuilt in a detached session: a rebuild run inline by a caller that
 # times out never writes the cache, so every refresh would find it expired

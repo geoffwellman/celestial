@@ -44,8 +44,10 @@ const stamped = (filesOf, read) => {
 
 // sandboxes not destroyed or failed: the doctor's count, from the same receipts
 const RECEIPTS = join(SANDBOX_DIR, 'receipts');
+// no folder yet is no sandbox; one that cannot be read fails the ask, as it always has: never zero
 const receiptFiles = () => {
-  try { return readdirSync(RECEIPTS).filter((f) => f.endsWith('.json')).map((f) => join(RECEIPTS, f)); } catch { return []; }
+  try { return readdirSync(RECEIPTS).filter((f) => f.endsWith('.json')).map((f) => join(RECEIPTS, f)); }
+  catch (err) { if (err.code === 'ENOENT') return []; throw err; }
 };
 const sandboxCount = stamped(receiptFiles, (files) => {
   let live = 0;
