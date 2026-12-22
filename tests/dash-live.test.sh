@@ -265,7 +265,8 @@ test_live_slow_failing_reads_do_not_drive_the_page() {
   rm -rf "$W"
   echo "in 12 s: $asks pushed asks, $fleet fleet, $quota quota and $decide decide runs"
   [ "$fleet" -ge 1 ] && [ "$decide" -ge 1 ] || { echo 'a failing read never ran, so this proved nothing'; return 1; }
-  [ "$fleet" -le 3 ] && [ "$quota" -le 3 ] && [ "$decide" -le 6 ] && [ "$asks" -le 3 ]
+  # as it should be: 3 asks, 2 fleet, 2 quota, 4 decide, and one more ask now and then; driven by failures: 9, 7, 7, 14
+  [ "$fleet" -le 4 ] && [ "$quota" -le 4 ] && [ "$decide" -le 8 ] && [ "$asks" -le 5 ]
 }
 
 test_live_landed_pr_invalidates_home_before_its_ttl() {
@@ -311,6 +312,28 @@ test_live_a_second_ask_close_behind_the_first_shows_on_home() {
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   _live_ask_row 1000000000000000041 'Pick a colour'
   _live_two_changes 'home?ws=alpha' '.needsYou.total == 1' '.needsYou.total == 2' _live_ask_row 1000000000000000042 'Pick a shape'
+}
+# On a busy box the read of the asks is slower than the page waits (1 s). The page is told when it is done, and the
+# re-read window does not begin again at its end.
+_live_slow_decide() { # <seconds>: boots with `cel decide list` that slow, answering as it was when asked
+  local W; W="$(mktemp -d)"
+  printf '#!/bin/bash\ncase "$*" in *"/bin/cel decide list "*) o="$(/bin/bash "$@")"; sleep %s; [ -z "$o" ] || printf "%%s\\n" "$o"; exit 0 ;; esac\nexec /bin/bash "$@"\n' "$1" > "$W/bash"; chmod +x "$W/bash"
+  PATH="$W:$PATH" _live_boot
+  : > "$T/inbox/alpha.jsonl"
+  local i; for i in {1..40}; do curl -fsS "$base/decisions?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
+  sleep 3.2
+  _live_open 'w=/api/v2/decisions%3Fws%3Dalpha'
+}
+test_live_an_ask_shows_when_its_slow_read_is_done() {
+  _live_slow_decide 1.6
+  local start; start="$(date +%s%3N)"
+  _live_ask_row 1000000000000000041 'Pick a colour'
+  _live_follow 'decisions?ws=alpha' '.items | length == 1' 5000 "$start"
+}
+test_live_a_second_ask_shows_while_the_reads_are_slow() {
+  _live_slow_decide 1.6
+  _live_ask_row 1000000000000000041 'Pick a colour'
+  _live_two_changes 'decisions?ws=alpha' '.items | length == 1' '.items | length == 2' _live_ask_row 1000000000000000042 'Pick a shape'
 }
 _live_event() { printf '%s\n' "$1" >> "$T/alpha/.cel/runs/widget/261207-100000-a1b2/events.jsonl"; }
 _live_cost_1='{"seq":2,"at":"2026-12-07T10:01:00Z","by":"steward","event":"cost","note":"the first","step":"intake","usd":0.25}'

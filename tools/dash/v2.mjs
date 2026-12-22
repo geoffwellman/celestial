@@ -205,7 +205,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     setTimeout(() => { owing.delete(key); arrived(); }, Math.max(0, at - Date.now()) + 5).unref();
   };
   const flights = {};
-  const slow = (key, ttlMs, fn, changedAt = null) => {
+  const slow = (key, ttlMs, fn, changedAt = null, floor = REREAD_FLOOR()) => {
     const f = flights[key] || (flights[key] = { v: undefined, t: 0, p: null, probe: null, tried: 0, hold: 0 });
     const refresh = () => {
       if (!f.p) {
@@ -220,7 +220,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return f.p;
     };
     if (f.v !== undefined) {
-      const free = Math.max(f.hold || 0, (f.tried || 0) + REREAD_FLOOR());
+      const free = Math.max(f.hold || 0, (f.tried || 0) + floor);
       const moved = changedAt !== null && changedAt() !== f.probe;
       if (moved && Date.now() >= free) return refresh().then((v) => (v === null || v === undefined ? f.v : v));
       if (moved && !f.hold) owed(key, free);
@@ -1000,6 +1000,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return kept || p; // the page never waits on a re-read
   };
   const within = (p, ms) => Promise.race([Promise.resolve(p).then((v) => ({ v }), () => ({ v: null })), sleep(ms).then(() => null)]);
+  // the same for a page of its own: one answered "loading" is told when that read is done, if it brought something (`good`)
+  const withinSaid = async (p, good) => {
+    const r = await within(p, FAST_WAIT());
+    if (!r) Promise.resolve(p).then((v) => { if (good(v)) arrived(); }, () => {});
+    return r;
+  };
   // Who is running, as Home last had it, per scope: an agent's change makes the roster be read again, and one slower
   // than the page's wait must not blank the agents the page shows (b131). A minute at most, then it says it is reading.
   const homeIds = new Map();
@@ -1205,7 +1211,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // The reader answers its `empty` [] when no read has ever succeeded: that is
   // no answer, never "nothing waiting", so it is unavailable here.
   const decisionsFeed = async (wss, all) => {
-    const r = await within(decisions(), FAST_WAIT());
+    const r = await withinSaid(decisions(), () => goodRead('decisions'));
     const read = !!cache && !!cache.decisions && cache.decisions.v !== undefined;
     const list = r && read && Array.isArray(r.v) ? await visibleCards(r.v) : null;
     return {
@@ -1471,7 +1477,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const backlogFeed = async (wss) => {
     const now = Date.now();
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await within(backlogRead(ws), FAST_WAIT());
+      const r = await withinSaid(backlogRead(ws), (c) => !!c?.v && !c.failed);
       const c = r && r.v;
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
         : c.saved ? (now - c.good > BL_STALE() ? (c.failed ? 'unavailable' : 'loading') : c.failed ? 'stale' : 'read') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
@@ -1657,7 +1663,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const LIVE = (r) => r.status !== 'done';
   const runsFeed = async (wss) => {
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await within(runsOf(ws), FAST_WAIT());
+      const r = await withinSaid(runsOf(ws), (v) => !!v);
       return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
     }));
     const products = []; const runs = []; const recurring = [];
@@ -1835,7 +1841,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   });
   const pipelinesFeed = async (wss) => {
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await within(filesRead(ws), FAST_WAIT());
+      const r = await withinSaid(filesRead(ws), (v) => !!v);
       return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
     }));
     return {
@@ -2874,7 +2880,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, decisionFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: decisionsFresh, kept: DECISIONS_KEPT() }), at: Date.now() };
       // the files themselves, read each ask (store.mjs keeps them parsed); the
       // gate is gate.py's, kept while no record changes
-      case 'checkpoint': return { v: await sharedOf('checkpoint', wss, 15000, (w) => filesUnder(w, 'checkpoint', /\.jsonl$/), () => checkpointFeed(wss), { kept: 60000, fresh: checkpointFresh }), at: Date.now() };
+      case 'checkpoint': return { v: await sharedOf('checkpoint', wss, 15000, (w) => filesUnder(w, 'checkpoint', /\.jsonl$/), () => checkpointFeed(wss), { kept: 60000, fresh: checkpointFresh, floor: REREAD_FLOOR() }), at: Date.now() };
       // each workspace's `cel backlog list`: kept while its files are unchanged on the file backend (15 s on any other)
       case 'backlog': return { v: await sharedOf('backlog', wss, 15000, productBacklogFiles, () => backlogFeed(wss), { env: 'CEL_DASH_BACKLOG_TTL_MS', fresh: backlogFresh, keyed: (wss) => wss.every(fileBacked) }), at: Date.now() };
       // the Hosts & spend screen: the sandboxes and the week per host (one cached feed); the box's figures as they are now
@@ -3465,7 +3471,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // next ask composes again, the inner caches re-reading once their own floors allow.
   const partial = {};
   const failedRead = {};
-  const sharedOf = (name, wss, ttlMs, srcOf, fn, { env = '', kept = KEYED_TTL(), fresh = () => true, keyed = () => true } = {}) => {
+  const sharedOf = (name, wss, ttlMs, srcOf, fn, { env = '', kept = KEYED_TTL(), fresh = () => true, keyed = () => true, floor = 0 } = {}) => {
+    // `floor` 0: the reads a feed is composed from hold the re-read floor; a second one here, begun at each compose, would
+    // keep a change back for up to two of them. A feed that starts a command of its own (checkpoint) keeps the floor.
     // `feed:` apart from the keys the feed's own reads use (runs:<ws>, pfiles:<ws>): one key is one flight
     const key = `feed:${name}:${wsKey(wss)}`;
     // a feed whose answer moves with nothing on disk (keyed false: a backlog on a tracker) keeps no answer of its own: its inner
@@ -3481,7 +3489,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!keep) { partial[key] = v; delete flights[key]; return null; }
       delete partial[key];
       return v;
-    }, () => stampOf(srcOf(wss))).then((v) => {
+    }, () => stampOf(srcOf(wss)), floor).then((v) => {
       if (partial[key]) return partial[key];
       // a read that threw is not made a second time here: with a kept answer slow served it, with none the ask fails as the read did
       if (v === null || v === undefined) { if (failedRead[key]) throw failedRead[key]; return fn(); }
@@ -3973,7 +3981,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const next = rosterStamp();
     const e = cache.agents;
     roster ??= e?.probe ?? next;
-    const early = next !== roster && e && e.probe !== next ? REREAD_FLOOR() - (Date.now() - e.t) : 0;
+    const early = next !== roster && e && e.probe !== next ? REREAD_FLOOR() - (Date.now() - (e.bad ? e.t : e.began)) : 0;
     // seen inside the re-read floor: looked at again as it ends, not up to a second after
     if (early > 0) lookIn(early + 5);
     if (next !== roster && early <= 0) roster = next;
