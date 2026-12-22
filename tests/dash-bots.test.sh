@@ -11,7 +11,7 @@ source "$CEL_ROOT/tests/lib/dash-boot.sh"
 _dbt_boot() { # [env assignments for the server...]
   T="$(mktemp -d)"
   mkdir -p "$T/bin" "$T/alpha" "$T/home" "$T/state" "$T/bots" "$T/state/bots"
-  local today; today="$(date -u +%F)"
+  local today; today="$(date +%F)" # the bots' days are the box's own (tools/bots/store.mjs dayOf)
   local now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   cat >"$T/bin/cel" <<'STUB'
 #!/usr/bin/env bash

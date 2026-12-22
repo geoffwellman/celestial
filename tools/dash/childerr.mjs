@@ -16,13 +16,15 @@ const FRAME = /^\s*at (?:.*\(.*:\d+(?::\d+)?\)|(?:async )?\S*:\d+(?::\d+)?|.*<an
 const NODE_VERSION = /^Node\.js v\d+\.\d+/;
 const NAMED = /^(?:Uncaught )?(?:[A-Za-z_$][\w$.]*)?(?:Error|Exception)(?: \[[\w-]+\])?(?::|$)/;
 
-// The line that names the error: of a crash in node, its `TypeError: ...`; of anything else the last line it wrote (cel's
-// refusal, bash's or python's error). Never node's version, a stack frame or a blank line; '' when it wrote none.
+// The line that names the error: cel's last refusal (its ✗ line) when there is one; of a crash in node, its
+// `TypeError: ...`; of anything else the last line it wrote. Never node's version, a stack frame or a blank line; '' when
+// it wrote none.
 export const errorLine = (text) => {
   const all = plain(redact(plain(text))).split('\n').map((l) => l.trimEnd()).filter((l) => l.trim());
   const crashed = all.some((l) => NODE_VERSION.test(l) || FRAME.test(l));
-  const lines = all.filter((l) => !NODE_VERSION.test(l) && !FRAME.test(l)).map((l) => l.trim().replace(/^✗\s*/, ''));
-  const named = crashed ? lines.find((l) => NAMED.test(l)) : null;
+  const lines = all.filter((l) => !NODE_VERSION.test(l) && !FRAME.test(l)).map((l) => l.trim());
+  const refused = lines.findLast((l) => l.startsWith('✗'))?.replace(/^✗\s*/, '');
+  const named = refused || (crashed ? lines.find((l) => NAMED.test(l)) : null);
   return cut(named ?? lines.at(-1) ?? '', LINE_MAX);
 };
 export const crashed = (text) => plain(text).split('\n').some((l) => NODE_VERSION.test(l) || FRAME.test(l));
@@ -33,6 +35,8 @@ const nameOf = (cmd, args) => {
   for (const a of args) { if (words.length === 3 || !/^[a-z][a-z-]*$/.test(a)) break; words.push(a); }
   return [basename(String(cmd)), ...words].join(' ');
 };
+// two failures are the same one when they differ only in a number, an id or a temporary path
+const sameAs = (line) => line.replace(/\/tmp\/\S+|\b(?=[0-9a-f-]*\d)[0-9a-f-]{7,}\b|\d+/gi, '#');
 const seen = new Map();
 const logFailure = (cmd, args, timeout, err, out, errOut) => {
   const said = plain(errOut);
@@ -42,7 +46,7 @@ const logFailure = (cmd, args, timeout, err, out, errOut) => {
     : err.killed ? `stopped after ${timeout} ms` : err.signal ? `ended by ${err.signal}` : `not run: ${err.code || 'unknown'}`;
   const name = nameOf(cmd, args);
   const body = cut(redact(said).trim().replace(/\r?\n/g, '\\n'), LOG_MAX) || '(nothing on stderr)';
-  const key = `${name}|${how}|${errorLine(said)}`;
+  const key = `${name}|${how}|${sameAs(errorLine(said))}`;
   const now = Date.now();
   for (const [k, s] of seen) if (now - s.at >= REPEAT_MS && k !== key) seen.delete(k);
   const s = seen.get(key);

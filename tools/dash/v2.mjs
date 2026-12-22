@@ -1686,7 +1686,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const lines = String(r.err || '').split('\n').map((l) => l.trim()).filter(Boolean);
     const skew = lines.map((l) => /runtime is (\S+), checkout is (\S+)/.exec(l)).find(Boolean);
     if (skew) return `cel needs updating: runtime is ${skew[1]}, checkout is ${skew[2]}. Run cel update.`;
-    return (crashed(r.err) ? errorLine(r.err) : lines[0] || '').replace(/^cel: /, '').slice(0, 200);
+    return errorLine(crashed(r.err) ? r.err : lines[0]).replace(/^cel: /, '').slice(0, 200);
   };
   // Each CLI read follows its own files. A run event is not a pipeline
   // edit, and changing a pipeline must not require another run event.
