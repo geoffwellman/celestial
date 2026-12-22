@@ -3520,8 +3520,8 @@ _run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS
   [ "$n" = 1 ] || die "cel agent start: claude's launch carries $n --settings flags, not one - nothing was launched"
   case "$model" in */*) pool_prefix="${model%/*}/" ;; esac
   env_json="$(jq -nc --arg p "$pool_prefix" --arg s "$_GATEWAY_SESSION_ID" '{
-    ANTHROPIC_DEFAULT_OPUS_MODEL: ($p + "claude-opus-5-5"),
-    ANTHROPIC_DEFAULT_SONNET_MODEL: ($p + "claude-sonnet-5-5"),
+    ANTHROPIC_DEFAULT_OPUS_MODEL: ($p + "claude-opus-5-6"),
+    ANTHROPIC_DEFAULT_SONNET_MODEL: ($p + "claude-sonnet-5-6"),
     ANTHROPIC_DEFAULT_HAIKU_MODEL: ($p + "claude-haiku-5-5"),
     ANTHROPIC_DEFAULT_FABLE_MODEL: ($p + "claude-fable-5"),
     ANTHROPIC_CUSTOM_HEADERS: ("x-session-id: " + $s)}')" \
@@ -3606,7 +3606,7 @@ _run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-mod
 # configured pool's segment is dropped - never any other prefix.
 _run_reviewer_catalog_model() { # <sonnet|opus> <gateway model catalog JSON>
   case "$1" in
-    opus) printf 'claude-opus-5-5' ;;
+    opus) printf 'claude-opus-5-6' ;;
     sonnet)
       local pools='[]'
       ! gateway_pools_applied || pools="$(_gateway_pool_names_json)"

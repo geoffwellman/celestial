@@ -9,7 +9,7 @@
 #   subagents:
 #     scout: claude-haiku-5-5          the box default for a class
 #     plan: claude-fable-5:auto
-#     alpha.scout: claude-sonnet-5-5     a workspace's own override: <workspace>.<class>
+#     alpha.scout: claude-sonnet-5-6     a workspace's own override: <workspace>.<class>
 #
 # A model is a Claude id (a thinking suffix such as :auto is kept). Every launch
 # writes the workspace's class models into the runtime's own subagent setting

@@ -491,7 +491,7 @@ defaults:
   # orchestrator's `via: gateway` profile does (a veto refuses the launch).
   # Every box's default: one box changes its own core with a `core:` block
   # (the same keys) in its box config, ~/.local/share/cel/config.yaml.
-  core: { runtime: omp, model: anthropic/claude-opus-5-5, thinking: medium, via: gateway }
+  core: { runtime: omp, model: anthropic/claude-opus-5-6, thinking: medium, via: gateway }
 
 # Missing application tools install these exact releases (node alone follows
 # mise's lts alias). Existing executables

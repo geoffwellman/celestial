@@ -225,7 +225,7 @@ Keys: `runtime`, `model`, `thinking`, `via`, `pool`, `overflow`. Anything else u
 | Key path | What it does | Type / allowed | Default | Scope | Who changes it, how | Restart / takes effect | Secret | Reader |
 |---|---|---|---|---|---|---|---|---|
 | `core.runtime` | Agent CLI core runs on | agent name | `omp` (agents.yaml) | box | owner, hand edit (core cannot: `lib/guard.sh:2716`) | next core launch (restart core) | no | `lib/run.sh:1712-1720`, `1714` |
-| `core.model` | Model core runs on | provider/model text | `anthropic/claude-opus-5-5` | box | owner, hand edit | next core launch | no | `lib/run.sh:1714` |
+| `core.model` | Model core runs on | provider/model text | `anthropic/claude-opus-5-6` | box | owner, hand edit | next core launch | no | `lib/run.sh:1714` |
 | `core.thinking` | Thinking level for core | level | `medium` | box | owner, hand edit | next core launch | no | `lib/run.sh:1714` |
 | `core.via` | Route core through the gateway | `gateway` (omp and pi only) | `gateway` | box | owner, hand edit | next core launch | no | `lib/run.sh:1749-1762` |
 | `core.pool` | Gateway pool core bills, once pools are applied | pool name | none | box | owner, hand edit | next core launch | no | `lib/run.sh:1714`; `lib/gateway.sh:1264-1268` |
@@ -334,7 +334,7 @@ Path and name: `rust/crates/cel-pipeline/src/load.rs:88-90`. The file must be na
 | Key path | What it does | Default | Scope | Who changes it, how | Restart / takes effect | Secret | Reader |
 |---|---|---|---|---|---|---|---|
 | `defaults.thinking` (agents.yaml:484) | Default reasoning level for profiles with none | `high` | plane | a plane PR; a workspace or profile `thinking:` overrides | launch | no | `lib/profiles.sh:101`; `lib/manifest.sh:130-131` |
-| `defaults.core` (agents.yaml:494) | Core's launch settings: `runtime` `omp`, `model` `anthropic/claude-opus-5-5`, `thinking` `medium`, `via` `gateway` | as listed | plane | a plane PR; a box `core:` block overrides each key | next core launch | no | `lib/run.sh:1712-1720` |
+| `defaults.core` (agents.yaml:494) | Core's launch settings: `runtime` `omp`, `model` `anthropic/claude-opus-5-6`, `thinking` `medium`, `via` `gateway` | as listed | plane | a plane PR; a box `core:` block overrides each key | next core launch | no | `lib/run.sh:1712-1720` |
 
 ### 5c. Checked: these `<ws>/.cel/` and host folders hold state, not settings
 
