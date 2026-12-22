@@ -166,6 +166,9 @@ jobs:
     env:
       PART: ${{ matrix.shard }}/${{ needs.plan.outputs.count }}
     steps:
+      # The shard's own clock, from the job's first step, for the slow-shard report at the end (warning only).
+      - name: Start the shard clock
+        run: echo "SHARD_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
@@ -287,6 +290,14 @@ jobs:
           [ -s "$RUNNER_TEMP/test-times" ] || exit 0
           awk '{ s[$2] += $1 } END { for (f in s) printf "%d\t%s\n", (s[f] + 500) / 1000, f }' \
             "$RUNNER_TEMP/test-times" | LC_ALL=C sort -k2
+      # A shard past 10 minutes on main says so, naming the files that grew against tests/shard-times.txt. A warning
+      # only: it never fails the shard, so a slow run cannot turn main red. Main only: a PR's shard is not the record.
+      - name: Report a shard past 10 minutes on main (warning only)
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: ${{ runner.temp }}/celestial-layout
+        run: |
+          elapsed=$(( $(date +%s) - SHARD_START ))
+          bash tools/ci/shard-report.sh "$elapsed" "$RUNNER_TEMP/test-times" tests/shard-times.txt
 
   suite:
     name: Regression suite
