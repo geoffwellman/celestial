@@ -169,7 +169,9 @@ forge_run_resolve() { _forge_call run_resolve "$@"; }
 forge_pr_mark_changed() { # [wsdir repo]
   local dir="${XDG_STATE_HOME:-$HOME/.local/state}/cel" ws
   mkdir -p "$dir" 2>/dev/null || return 0
-  if [ -n "${2:-}" ] && ws="$(ws_name "$1" 2>/dev/null)" && [[ "$ws" =~ ^[A-Za-z0-9._-]+$ ]] && [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  # a name holding "__" cannot be split back one way: only the bare marker, which drops every list
+  if [ -n "${2:-}" ] && ws="$(ws_name "$1" 2>/dev/null)" && [[ "$ws" =~ ^[A-Za-z0-9._-]+$ ]] && [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] \
+     && [[ "$ws/$2" != *__* ]]; then
     mkdir -p "$dir/pr-changed.d" 2>/dev/null && touch "$dir/pr-changed.d/${ws}__$2" 2>/dev/null || true
   fi
   touch "$dir/pr-changed" 2>/dev/null || true

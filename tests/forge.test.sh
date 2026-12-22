@@ -1028,6 +1028,11 @@ test_github_pr_open_and_close_touch_the_pr_change_marker() {
     || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   [ -f "$T/state/cel/pr-changed" ] || { echo "cel pr close left no pr-changed marker"; rm -rf "$T"; return 1; }
   [ "$(ls "$T/state/cel/pr-changed.d")" = "$(ws_name "$T")__widget" ] || { echo "cel pr close named no repo"; rm -rf "$T"; return 1; }
+  # a name holding "__" cannot be split back one way: no repo marker, only the bare one (drops every list)
+  rm -rf "$T/state/cel/pr-changed" "$T/state/cel/pr-changed.d"
+  forge_pr_mark_changed "$T" "wid__get"
+  [ -f "$T/state/cel/pr-changed" ] || { echo "no bare marker for an ambiguous repo name"; rm -rf "$T"; return 1; }
+  [ -z "$(ls -A "$T/state/cel/pr-changed.d" 2>/dev/null)" ] || { echo "an ambiguous repo name got a repo marker"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

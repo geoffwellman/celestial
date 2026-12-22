@@ -23,15 +23,19 @@ export const prChangedAt = () => {
 };
 // WHICH REPOS CHANGED (b167): beside it, forge_pr_mark_changed touches pr-changed.d/<workspace>__<repo>.
 // The `<workspace>/<repo>` of each marker changed after `since` (ms); [] when there is none, so a marker
-// from a cel that names no repo still drops every list.
+// from a cel that names no repo still drops every list, and so does a moved marker whose name cannot be
+// split one way (cel writes none). A marker touched up to 2 s before `since` still counts: a slow change's
+// repo marker can land just before another change's bare one.
 export const prChangedRepos = (since) => {
   const dir = join(stateCel(), 'pr-changed.d');
   let names; try { names = readdirSync(dir); } catch { return []; }
   const out = [];
   for (const n of names) {
+    let moved; try { moved = statSync(join(dir, n)).mtimeMs > since - 2000; } catch { continue; }
+    if (!moved) continue;
     const at = n.indexOf('__');
-    if (at <= 0 || at + 2 >= n.length) continue;
-    try { if (statSync(join(dir, n)).mtimeMs > since) out.push(`${n.slice(0, at)}/${n.slice(at + 2)}`); } catch { /* gone */ }
+    if (at <= 0 || at + 2 >= n.length || n.indexOf('__', at + 2) >= 0) return [];
+    out.push(`${n.slice(0, at)}/${n.slice(at + 2)}`);
   }
   return out;
 };
