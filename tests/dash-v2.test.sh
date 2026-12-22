@@ -2114,6 +2114,140 @@ test_v2_a_feed_asked_again_with_no_change_starts_no_child_and_a_change_is_picked
   _v2_down
 }
 
+# asks each feed until <seconds> have passed
+_v2_ask_for() { # <seconds> <feed>...
+  local end=$(( $(date +%s) + $1 )) f; shift
+  while [ "$(date +%s)" -lt "$end" ]; do for f in "$@"; do _v2_get "$(_v2_url "$f")" >/dev/null || true; done; sleep 0.3; done
+}
+# asks <feed> until <jq filter> is true, for up to 10 s
+_v2_until() { # <feed> <jq filter>
+  local i; for i in $(seq 1 30); do _v2_get "$(_v2_url "$1")" 2>/dev/null | jq -e "$2" >/dev/null 2>&1 && return 0; sleep 0.3; done; return 1
+}
+# HOME'S FLEET AND AGENT RESOURCES ARE KEYED ON THE ROSTER (b221), not on a 30 s timer: with no receipt, mail or
+# workspace file moved, neither is read again; a moved receipt or a new message reads them. `cel fleet` can answer a
+# change with the document from before it (its own cache, refilled behind), so that one is read again until a newer one.
+test_v2_homes_fleet_and_agent_resources_are_read_again_only_when_the_roster_moves() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200 CEL_DASH_HELD_STAMP_MS=700
+  _v2_boot || return 1
+  mv "$T/bin/cel" "$T/bin/cel.base"
+  cat > "$T/bin/cel" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  "fleet --json") cat "$T/fleet.json"; exit 0 ;;
+  "agent list --json --resources") printf '%s\n' "\$*" >> "$T/cel.log"; printf '{"result":{"agents":[]}}'; exit 0 ;;
+esac
+exec "$T/bin/cel.base" "\$@"
+EOF
+  chmod +x "$T/bin/cel"
+  _fleet() { # <worktrees> <generated_at>
+    printf '{"generated_at":"%s","workspaces":[{"name":"alpha","units":[{"name":"widget","mode":"solo","repos":["widget"],"solo_worktrees":%s}],"orchestrators":[]}]}' "$2" "$1" > "$T/fleet.n" && mv "$T/fleet.n" "$T/fleet.json"
+  }
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\nproducts:\n  - name: widget\n    mode: solo\n    repos: [widget]\n' > "$T/alpha/workspace.yaml"
+  _fleet 3 2099-01-01T00:00:00Z
+  _v2_until 'home?ws=alpha' '.products[0].worktrees == 3' || _v2_fail "Home never showed the fleet's worktrees: $(_v2_get "$(_v2_url 'home?ws=alpha')" | jq -c '.products')"
+  _v2_ask_for 4 'home?ws=alpha'
+  local f0 r0 res0; f0="$(_v2_spawned 'fleet --json')"; r0="$(_v2_spawned 'agent list --json')"
+  res0="$(grep -c -- '^agent list --json --resources' "$T/cel.log")"
+  _v2_ask_for 4 'home?ws=alpha'
+  [ "$(_v2_spawned 'fleet --json')" = "$f0" ] || _v2_fail "with nothing changed cel fleet ran again: $f0 -> $(_v2_spawned 'fleet --json')"
+  [ "$(_v2_spawned 'agent list --json')" = "$r0" ] || _v2_fail "with nothing changed cel agent list ran again: $r0 -> $(_v2_spawned 'agent list --json')"
+  # a launch receipt appears: both are read again, and the fleet's new answer shows
+  _fleet 4 2099-01-01T00:00:00Z
+  mkdir -p "$T/rex"; printf '{"pid":1}' > "$T/rex/widget-orch.json"
+  _v2_until 'home?ws=alpha' '.products[0].worktrees == 4' || _v2_fail "a moved receipt did not make Home read the fleet again"
+  # (the page never waits on the resources read, so it is started by an ask after the change)
+  _v2_ask_for 3 'home?ws=alpha'
+  [ "$(grep -c -- '^agent list --json --resources' "$T/cel.log")" -gt "$res0" ] || _v2_fail "a moved receipt did not make the resources read run again: still $res0"
+  # a message arrives, and cel fleet first answers with the document from before it: it is read again until the newer one
+  _fleet 5 2020-01-01T00:00:00Z
+  printf '{"id":"1000000000000000005","ts":"%s","to":"widget-orch","from":"alpha-orch","kind":"status","message":"hello"}\n' "$(_v2_ago 1)" >> "$T/inbox/alpha.jsonl"
+  _v2_until 'home?ws=alpha' '.products[0].worktrees == 5' || _v2_fail "new mail did not make Home read the fleet again"
+  _fleet 6 2099-01-01T00:00:00Z
+  _v2_until 'home?ws=alpha' '.products[0].worktrees == 6' || _v2_fail "a fleet document from before the change was kept"
+  _v2_ask_for 2 'home?ws=alpha'; f0="$(_v2_spawned 'fleet --json')"
+  _v2_ask_for 3 'home?ws=alpha'
+  [ "$(_v2_spawned 'fleet --json')" = "$f0" ] || _v2_fail "once the newer document was read cel fleet kept running"
+  rm -f "$CEL_SPAWN_LOG"
+  _v2_down
+}
+
+# THE FEEDS WITH NO CHANGE TEST BEFORE b221. Usage and Accounts read the providers, which no file shows: nothing is
+# spawned within the timer, and its end picks the change up. News and the shell read files: a change shows at once.
+test_v2_usage_accounts_news_and_shell_start_nothing_until_their_source_changes() {
+  export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs"
+  export CEL_DASH_REREAD_FLOOR_MS=200 CEL_DASH_SLOW_FEED_TTL_MS=500 CEL_DASH_QUOTA_TTL_MS=12000 CEL_DASH_POOLS_TTL_MS=12000
+  _v2_boot || return 1
+  # where the server looks for the sandboxes (its HOME is the fixture's)
+  local sb="${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox" month; month="$(date -u +%Y-%m)"
+  rm -rf "$sb"; mkdir -p "$sb/receipts"
+  printf '{"state":"started"}' > "$sb/receipts/sb-1.json"
+  printf '{"month":"%s","usd":1.5}\n' "$month" > "$sb/spend.jsonl"
+  _v2_backlog_fixture
+  mkdir -p "$T/alpha/.cel/products/widget"; : > "$T/alpha/.cel/products/widget/backlog.yaml"
+  _pools() { printf '#!/usr/bin/env bash\nprintf %%s %q\n' '{"set":true,"ok":true,"applied":true,"faults":[],"warnings":[],"default_pool":"'"$1"'","default_overflow":null,"pools":[],"accounts":[],"workspaces":[]}' > "$T/pools.n"; chmod +x "$T/pools.n"; mv "$T/pools.n" "$T/pools"; }
+  _quota() { printf '{"subscriptions":[{"provider":"claude","label":"%s","windows":[]}]}' "$1" > "$T/quota.json"; }
+  _pools one; _quota one@example.invalid
+  local feeds="usage accounts news?ws=alpha shell?ws=alpha"
+  # warm, until the timed reads have just been made
+  _v2_until usage '[.. | .who? // empty] | index("one@example.invalid") != null' || _v2_fail "usage never showed the account: $(_v2_get "$(_v2_url usage)")"
+  _v2_until accounts '[.. | .default_pool? // empty] | index("one") != null' || _v2_fail "accounts never showed the pool: $(_v2_get "$(_v2_url accounts)")"
+  assert_eq "$(_v2_get "$(_v2_url 'shell?ws=alpha')" | jq -c '[.box.sandboxes, .box.spend_usd]')" '[1,1.5]'
+  # shellcheck disable=SC2086
+  _v2_ask_for 3 $feeds
+  local before q0; before="$(_v2_total_spawned)"; q0="$(_v2_spawned 'quota --json')"
+  # shellcheck disable=SC2086
+  _v2_ask_for 4 $feeds
+  [ "$(_v2_total_spawned)" = "$before" ] || _v2_fail "with nothing changed the feeds started: $(tail -n +$((before + 1)) "$CEL_SPAWN_LOG" | awk '{print $2, $3, $4}' | sort | uniq -c)"
+  # the shell's files move: its next answer has them, and still starts nothing
+  printf '{"state":"started"}' > "$sb/receipts/sb-2.json"
+  printf '{"month":"%s","usd":2}\n' "$month" >> "$sb/spend.jsonl"
+  assert_eq "$(_v2_get "$(_v2_url 'shell?ws=alpha')" | jq -c '[.box.sandboxes, .box.spend_usd]')" '[2,3.5]'
+  printf '{"state":"destroyed"}' > "$sb/receipts/sb-1.json"
+  assert_eq "$(_v2_get "$(_v2_url 'shell?ws=alpha')" | jq -c '.box.sandboxes')" 1
+  # news: a routine notice arrives in the inbox and shows
+  printf '{"id":"1000000000000000021","ts":"%s","kind":"decision","routine":true,"to":"owner","asker":"widget-orch","title":"Landed widget#7","options":[],"context":"A routine notice for the news list, long enough to be a valid card for the reader of the list, with nothing to decide and nothing that waits on it."}\n' "$(_v2_ago 5)" >> "$T/inbox/alpha.jsonl"
+  _v2_until 'news?ws=alpha' '[.items[].text] | index("Landed widget#7") != null' || _v2_fail "a new notice did not reach the news: $(_v2_get "$(_v2_url 'news?ws=alpha')" | jq -c '[.items[].text]')"
+  # the providers change: the timer's end picks it up
+  _pools two; _quota two@example.invalid
+  sleep 6
+  _v2_until usage '[.. | .who? // empty] | index("two@example.invalid") != null' || _v2_fail "usage did not follow its source past the timer"
+  _v2_until accounts '[.. | .default_pool? // empty] | index("two") != null' || _v2_fail "accounts did not follow its source past the timer"
+  [ "$(_v2_spawned 'quota --json')" -gt "$q0" ] || _v2_fail "cel quota was not read again"
+  rm -rf "$CEL_SPAWN_LOG" "$sb"
+  _v2_down
+}
+
+# The shell opens the sandbox receipts and the spend ledger only when one of them moved.
+test_shell_opens_its_files_only_when_one_moves() {
+  local d; d="$(mktemp -d)"; mkdir -p "$d/cel/sandbox/receipts"
+  printf '{"state":"started"}' > "$d/cel/sandbox/receipts/a.json"
+  printf '{"month":"2026-12","usd":1}\n' > "$d/cel/sandbox/spend.jsonl"
+  cat > "$d/t.mjs" <<'EOF'
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const real = fs.readFileSync; let opened = 0;
+fs.readFileSync = (p, ...a) => { if (String(p).includes('/cel/sandbox/')) opened += 1; return real(p, ...a); };
+syncBuiltinESMExports();
+const { createShell } = await import(`${process.env.CEL_ROOT}/tools/dash/shell.mjs`);
+let now = new Date('2026-12-31T23:59:00Z');
+const box = () => ({ host: 'h', load: { one: 0 }, cores: 1, memory: null, disk: null });
+const shell = createShell({ v2: async (q, res) => { res.writeHead(500).end(''); }, now: () => now, box });
+const ask = async () => {
+  let body; const res = { writeHead() { return this; }, end(t) { body = t; } };
+  const was = opened; await shell.handle({ method: 'GET', url: '/api/v2/shell' }, res);
+  const b = JSON.parse(body).box; return `${b.sandboxes},${b.spend_usd},${opened - was}`;
+};
+const out = [await ask(), await ask()];
+fs.appendFileSync(`${process.env.XDG_DATA_HOME}/cel/sandbox/spend.jsonl`, '{"month":"2026-12","usd":2}\n'); out.push(await ask());
+fs.rmSync(`${process.env.XDG_DATA_HOME}/cel/sandbox/receipts/a.json`); out.push(await ask(), await ask());
+now = new Date('2027-01-01T00:01:00Z'); out.push(await ask());
+console.log(out.join(' '));
+EOF
+  # opened: both files, none, the ledger, none left to open, none, and the ledger again for a new month
+  assert_eq "$(CEL_ROOT="$CEL_ROOT" XDG_DATA_HOME="$d" node "$d/t.mjs")" "1,1,2 1,1,0 1,3,1 0,3,0 0,3,0 0,0,1"
+  rm -rf "$d"
+}
+
 # HOW A REPO IS READ IS ASKED AGAIN ONLY WHEN ITS FILES MOVE (b167, measured live: a shell per repo, every repo
 # at once, every ten minutes, made one minute in ten cost 70 children). With the PR lists read again every
 # second, the access read runs once per repo while the lists keep being read; when workspace.yaml moves, the
