@@ -24,3 +24,16 @@ test_rt_fixture_install_is_safe_to_run_concurrently_on_one_folder() {
   assert_eq "$(find "$t/data" -name '.*' | wc -l)" 0 || { echo "stray temporary links"; rm -rf "$t"; return 1; }
   rm -rf "$t"
 }
+
+# Each test file is sourced in its own pid namespace, so two installing at once can have the same pid: a
+# neighbour that takes away the file named after our pid must not fail this install.
+test_rt_fixture_link_does_not_share_a_pid_named_file() {
+  local T; T="$(mktemp -d)"
+  ln() { command ln "$@" && command rm -f "$T/.cel.$BASHPID"; }
+  local out rc=0; out="$(_rt_fixture_link target "$T/cel" 2>&1)" || rc=$?
+  unset -f ln
+  assert_eq "$rc $out" "0 " || { rm -rf "$T"; return 1; }
+  assert_eq "$(readlink "$T/cel")" "target" || { rm -rf "$T"; return 1; }
+  assert_eq "$(ls -A "$T")" "cel" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
