@@ -678,6 +678,15 @@ impl Gc {
         Ok(want.ok && !want.out.is_empty() && u.out == want.out)
     }
 
+    /// Whether a pane's agent stands in `d`, or a process of this user has its cwd or an open file in it
+    /// (the live checks of rc_final).
+    fn rc_live(&mut self, d: &str) -> R<bool> {
+        if self.b.call(&["_reviewer_checkout_occupant", d])?.ok() {
+            return Ok(true);
+        }
+        Ok(!matches!(self.open_at(d)?, Some(o) if o.paths.is_empty() && o.shares.is_empty()))
+    }
+
     /// THE LAST WORD (`_gc_rc_final`), run right before the removal and
     /// adjacent to it - nothing else runs between these checks and the
     /// remove. Every veto of the pass is taken again here: the directory is
@@ -710,17 +719,18 @@ impl Gc {
         ) {
             return v("reviewer");
         }
-        if self.b.call(&["_reviewer_checkout_occupant", d])?.ok() {
+        if self.rc_live(d)? {
             return v("live");
-        }
-        match self.open_at(d)? {
-            Some(o) if o.paths.is_empty() && o.shares.is_empty() => {}
-            _ => return v("live"),
         }
         // a lost entry's files were compared with the commit it recorded (rc_holds); git can say
         // nothing more of it - no commit of its own, no private clone to prove - so those are skipped
         if let Some(h) = self.rc_holds(d, id, Cited::Fresh)? {
             return Ok(Err(h));
+        }
+        // the comparison took time, and a process may have come into the folder during it: the live
+        // checks are asked again, right before the remove
+        if id.lost.is_some() && self.rc_live(d)? {
+            return v("live");
         }
         if id.lost.is_none() {
             match own_commits(d, head, &id.common) {
