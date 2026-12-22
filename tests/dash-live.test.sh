@@ -429,6 +429,31 @@ test_live_an_item_archived_while_the_page_asks_is_not_lost() {
   for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '[.items[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
   echo "after the move: $(curl -fsS "$base/backlog?ws=alpha" | jq -c '[.items[] | [.id, .archived]]')"; return 1
 }
+# the same move while one read runs: `--archived` is quick and `--status` slow here, and the working file is written
+# between them, so lists made side by side would each miss the item
+test_live_an_item_archived_between_the_two_lists_is_not_lost() {
+  local W i; W="$(mktemp -d)"
+  cat > "$W/cel" <<EOF
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "backlog list" ] && [ -f "$W/slow" ]; then case " \$* " in *" --status "*) echo x >> "$W/started"; sleep 2 ;; esac; fi
+exec "$CEL_ROOT/bin/cel" "\$@"
+EOF
+  chmod +x "$W/cel"
+  _live_boot "$W/cel"
+  local d="$T/alpha/.cel/products/widget"; mkdir -p "$d"; _live_items 'A small widget' 'A red widget'
+  jq -c '.items |= map(.status = "accepted")' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
+  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '.items | length == 2 and all(.status == "accepted")' >/dev/null && break; sleep 0.2; done
+  sleep 3.2
+  touch "$W/slow"
+  jq -c '.items |= map(select(.id == "b2") | .rank = null)' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.archive.yaml"
+  curl -fsS "$base/backlog?ws=alpha" >/dev/null &
+  for i in {1..50}; do [ -s "$W/started" ] && break; sleep 0.1; done
+  sleep 1.2 # --archived, had it been started too, has read the old working file by now
+  jq -c '.items |= map(select(.id == "b1"))' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
+  rm -f "$W/slow"
+  for i in {1..50}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '[.items[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
+  echo "after the move: $(curl -fsS "$base/backlog?ws=alpha" | jq -c '[.items[] | [.id, .archived]]')"; return 1
+}
 test_live_a_second_backlog_edit_close_behind_the_first_shows() {
   _live_boot
   mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget'

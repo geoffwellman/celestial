@@ -1474,7 +1474,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         return [...c.v.open, ...c.v.done].some((it) => !now.has(id(it)));
       };
       const list = run(CEL(), ['backlog', 'list', '--all', '--status', BL_STATUSES.join(','), '--json', '--workspace', ws.name], 20000);
-      const archive = archKept ? list.then((w) => (gone(w) ? archiveList() : undefined)) : archiveList();
+      // after the working list, never beside it: an archive move writes the archive, then the working file, so an item that
+      // list no longer has is in the archive by then. Side by side, each could miss it (the stamp would say all was read).
+      const archive = list.then((w) => (!archKept || gone(w) ? archiveList() : undefined));
       return Promise.all([list, archive]).then(([working, archived]) => {
         let v = null;
         try {
