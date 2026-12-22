@@ -1207,9 +1207,11 @@ def evaluate(inp):
 
 # THE PREVIEW (cel checkpoint preview): the same call, judged from a PR's changed files at its head and the base branch, for the
 # dashboard's open PR cards. It reads only what the local checkout holds (the shell fetched the heads and bases first), and it
-# records nothing. The forge's checks, reviews and QA are not read, so the answer says so.
-PREVIEW_UNREAD = ["checks", "reviews and approvals", "QA results"]
-PREVIEW_NOTE = "Preview from the changed files only. Checks, reviews and QA are not included, and nothing is recorded."
+# records nothing. The forge's checks, reviews and QA, and who wrote the PR, are not read, so the answer says so; a PR that
+# changes a screen says that the real call also asks for a QA result, rather than being called as though it had none.
+PREVIEW_UNREAD = ["checks", "reviews and approvals", "QA results", "who wrote it"]
+PREVIEW_NOTE = "Preview from the changed files only. Checks, reviews, QA and who wrote it are not included, and nothing is recorded."
+PREVIEW_UI_NOTE = " It changes a screen, so the real check will also want a QA result."
 PREVIEW_MAX = 2097152
 
 
@@ -1238,7 +1240,7 @@ def _preview_base(repo_dir, overlay, base_sha):
                                        "--format=", "--name-only").decode("utf-8", "replace").splitlines() if p})
     paths = Paths(_extra(overlay, rules))
     symbols = tuple(frozenset(part) for part in base_test_symbols(repo_dir, base_sha, base_files, paths))
-    return {"base_files": base_files, "repo_rules": rules, "facts": {"reverted_files": reverted}, "base_symbols": symbols}
+    return {"base_files": base_files, "repo_rules": rules, "facts": {"reverted_files": reverted, "qa": "unread"}, "base_symbols": symbols}
 
 
 def _preview_one(repo_dir, overlay, item, base):
@@ -1258,7 +1260,7 @@ def _preview_one(repo_dir, overlay, item, base):
     return {"head": head, "call": out.get("call"), "score": out.get("score"),
             "floors": [{"case": f.get("case"), "title": f.get("title"), "floor": f.get("floor")} for f in out.get("floors") or []],
             "ui_paths": seen["ui_paths"], "ui_files": seen["ui_files"], "truncated": seen["truncated"],
-            "unread": PREVIEW_UNREAD, "note": PREVIEW_NOTE}
+            "unread": PREVIEW_UNREAD, "note": PREVIEW_NOTE + (PREVIEW_UI_NOTE if seen["ui_files"] else "")}
 
 
 def preview_batch(inp):
@@ -1342,7 +1344,8 @@ def decide(seen, rules=None):
         floor(cid, ev)
     # A QA result for the UI floor: an approval from a QA agent, or a QA recording of this head that came out ok
     # (lib/qa-record.sh). A recording is evidence to look at, not a verdict, so it does not lift any other gate.
-    if seen.get("ui_files") and gates.get("qa") != "approved" and gates.get("recording") != "ok":
+    # `unread` is the preview's alone: nobody looked for a result, which is not the same as there being none.
+    if seen.get("ui_files") and gates.get("qa") not in ("approved", "unread") and gates.get("recording") != "ok":
         floor("ui-no-qa", [{"file": p, "what": "UI file"} for p in seen.get("ui_paths") or []])
     if seen.get("truncated"):
         floor("unscanned", [])

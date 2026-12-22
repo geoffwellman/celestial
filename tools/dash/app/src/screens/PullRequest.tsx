@@ -3,7 +3,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { CI, REVIEW, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
+import { CI, REVIEW, callShown, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
 
 // THE PR PAGE: one PR as the Pull requests screen opened it, open or merged or closed (the list's state and period are in
@@ -55,6 +55,7 @@ export function PullRequest({ ws }: { ws: string }) {
     )
   }
   const open = card.state === "open"
+  const shown = callShown(card)
   const to = orchestratorOf(card.product)
   const held = landHeld(card)
   const send = async (prefix: string, ask: boolean) => {
@@ -134,13 +135,14 @@ export function PullRequest({ ws }: { ws: string }) {
           <section className="card" aria-labelledby="pr-risk-h">
             <h2 id="pr-risk-h">
               Risk check{" "}
-              {card.risk && (
-                <span className="ck-tag" data-call={card.risk.call}>
-                  {card.risk.call}
+              {shown?.from === "risk" && (
+                <span className="ck-tag" data-call={shown.call ?? undefined}>
+                  {shown.call}
+                  {shown.older && " (older version)"}
                 </span>
               )}
             </h2>
-            {card.risk ? <RiskCall risk={card.risk} /> : card.preview ? <PreviewCall preview={card.preview} /> : <p className="meta">No risk call has been made on this PR yet.</p>}
+            {shown?.from === "risk" && card.risk ? <RiskCall risk={card.risk} /> : card.preview ? <PreviewCall preview={card.preview} /> : <p className="meta">No risk call has been made on this PR yet.</p>}
           </section>
         </div>
       </div>

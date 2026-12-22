@@ -269,9 +269,10 @@ checkpoint_preview_repo() { # <wsdir> <repo> <items JSON> -> the batch's answer 
       refs+=("+refs/heads/$base:refs/cel/checkpoint/preview/base-$base")
     fi
   done < <(jq -r '.[] | [(.number | tostring), (.head // ""), (.base // "")] | @tsv' <<<"$items")
-  if [ "${#refs[@]}" -gt 0 ] && ! _ck_git "$repodir" fetch -q --no-tags origin "${refs[@]}" 2>/dev/null; then
+  # --refmap= : only the refs named here. Without it git also moves refs/remotes/origin/<base>, which a landing reads.
+  if [ "${#refs[@]}" -gt 0 ] && ! _ck_git "$repodir" fetch -q --no-tags --refmap= origin "${refs[@]}" 2>/dev/null; then
     # one head the forge cannot give must not fail the others: each ref is fetched alone, and one that still fails is left out
-    for ref in "${refs[@]}"; do _ck_git "$repodir" fetch -q --no-tags origin "$ref" 2>/dev/null || true; done
+    for ref in "${refs[@]}"; do _ck_git "$repodir" fetch -q --no-tags --refmap= origin "$ref" 2>/dev/null || true; done
   fi
   for b in "${bases[@]}"; do
     bsha="$(_ck_git "$repodir" rev-parse -q --verify "refs/cel/checkpoint/preview/base-$b^{commit}" 2>/dev/null)" && base_sha["$b"]="$bsha"

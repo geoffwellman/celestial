@@ -36,7 +36,19 @@ test_preview_calls_a_screen_pr_from_its_changed_files_and_says_what_it_left_out(
   local out; out="$(checkpoint_preview_repo "$T" widget "$ITEMS")" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '.prs["7"].ui_paths | join(",")' <<<"$out")" "src/screens/Page.tsx" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '.prs["7"].call | test("^(land|ask|block)$")' <<<"$out")" true || { rm -rf "$T"; return 1; }
-  jq -r '.prs["7"].note' <<<"$out" | grep -q "Checks, reviews and QA are not included" || { echo "$out"; rm -rf "$T"; return 1; }
+  jq -r '.prs["7"].note' <<<"$out" | grep -q "Checks, reviews, QA and who wrote it are not included" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# QA was not looked for, which is not the same as there being none: the preview asks for no QA result as though it were
+# missing, and says the real check will want one. The real call on the same change keeps its floor.
+test_preview_of_a_screen_pr_says_qa_was_not_read_and_floors_nothing_for_it() {
+  _pv_ws
+  local out; out="$(checkpoint_preview_repo "$T" widget "$ITEMS")" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '[.prs["7"].floors[].case] | index("ui-no-qa")' <<<"$out")" null || { rm -rf "$T"; return 1; }
+  jq -r '.prs["7"].note' <<<"$out" | grep -q "the real check will also want a QA result" || { echo "$out"; rm -rf "$T"; return 1; }
+  jq -r '.prs["8"].note' <<<"$out" | grep -q "QA result" && { echo "a PR with no screen speaks of a QA result: $out"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.prs["7"].unread | index("who wrote it") != null' <<<"$out")" true || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -50,6 +62,8 @@ test_preview_of_a_pr_that_changes_no_screen_has_no_ui_files() {
 test_preview_writes_no_record_and_moves_no_branch() {
   _pv_ws
   local before after refs_before refs_after
+  # main moves on the forge meanwhile: the preview reads the new main, and leaves this checkout's own view of it as it was
+  git -C "$T/work" checkout -q main; git -C "$T/work" commit -q --allow-empty -m "main moves"; git -C "$T/work" push -q "$T/origin.git" main
   before="$(find "$T/.cel" -type f | sort)"
   refs_before="$(git -C "$T/repos/widget" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes)"
   checkpoint_preview_repo "$T" widget "$ITEMS" >/dev/null || { rm -rf "$T"; return 1; }

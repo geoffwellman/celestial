@@ -192,6 +192,16 @@ export function visualRank(v: Visual): number {
   return v.source === "builder" ? 2 : 3
 }
 
+// THE CALL A PR SHOWS: the recorded one when it is for the head the PR is at, else the preview of that head. With neither, the
+// last recorded call or preview stands, marked as an older version's: it never passes for the head being decided on.
+export function callShown(card: Pick<PullCard, "risk" | "preview">): { from: "risk" | "preview"; call: Call | null; older: boolean } | null {
+  const { risk, preview } = card
+  if (risk?.current) return { from: "risk", call: risk.call, older: false }
+  if (preview?.current) return { from: "preview", call: preview.call, older: false }
+  if (risk) return { from: "risk", call: risk.call, older: true }
+  return preview ? { from: "preview", call: preview.call, older: true } : null
+}
+
 // whether a visual shows the PR's current head: one with no head is the PR's own (a solo lane's shots); an older or unknown
 // head's is not, so it never completes a before and after pair nor counts as a picture of the current head
 export const isCurrentVisual = (v: Visual): boolean => !v.headStatus || v.headStatus === "current"

@@ -4,7 +4,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, coverOf, isCurrentVisual, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, type Group, type PullCard, type PullState } from "../prs"
+import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, callShown, coverOf, isCurrentVisual, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, type Group, type PullCard, type PullState } from "../prs"
 import type { Product } from "../api"
 import { productKey } from "../backlog"
 import { Link, PR_PATH, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
@@ -360,6 +360,7 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
   const id = `pr-${prKey(card).replace(/[^A-Za-z0-9_-]/g, "-")}`
   const hasVideo = fits.some((v) => v.kind === "video" && isCurrentVisual(v))
   // a UI PR whose pictures are all of an older head has none of this head: it says so, as it says a UI PR has none at all
+  const shown = callShown(card)
   const olderOnly = card.ui === true && card.visuals.length > 0 && !card.visuals.some(isCurrentVisual)
   return (
     <li className="pr-card" data-group={card.state === "open" ? groupOf(card) : card.state}>
@@ -386,13 +387,14 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
           <ul className="pr-tags" aria-label="State">
             <StateTags card={card} />
             <li>
-              {card.risk ? (
-                <span className="ck-tag" data-call={card.risk.call}>
-                  risk: {card.risk.call}
-                </span>
-              ) : card.preview ? (
-                <span className="pr-tag" data-call={card.preview.call ?? undefined} title={card.preview.note ?? undefined}>
-                  preview: {card.preview.call ?? "unknown"}
+              {shown ? (
+                <span
+                  className={shown.from === "risk" ? "ck-tag" : "pr-tag"}
+                  data-call={shown.call ?? undefined}
+                  title={shown.from === "preview" ? (card.preview?.note ?? undefined) : undefined}
+                >
+                  {shown.from}: {shown.call ?? "unknown"}
+                  {shown.older && " (older version)"}
                 </span>
               ) : (
                 <span className="pr-tag">no risk call yet</span>

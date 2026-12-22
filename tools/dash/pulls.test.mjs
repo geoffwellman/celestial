@@ -261,6 +261,34 @@ test('a failed batch keeps the last answers and waits before asking again; a PR 
   assert.equal(asked, asks + 1, 'after the wait it is asked again');
 });
 
+test('a new head nobody has read is unknown: an older no-screen answer is not carried over, an older screen one is', async () => {
+  const { ws } = fixture();
+  const rows = openRows(2, 'widget', 1);
+  let down = false;
+  const batchOf = async (w, repo, items) => {
+    if (down) throw new Error('forge down');
+    return { prs: Object.fromEntries(items.map((it) => [String(it.number), { ...answerFor(it.head), ui_files: it.number === 100 ? 1 : 0 }])) };
+  };
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: rows }), checkpointOf: async () => null, backlogOf: async () => null, batchOf });
+  const uis = async () => { await pulls.feed([ws], { state: 'open' }); await pulls.settle(); const { prs } = await pulls.feed([ws], { state: 'open' }); return [100, 101].map((n) => prs.find((p) => p.number === n).ui); };
+  assert.deepEqual(await uis(), [true, false]);
+  rows[0].head = hex(901); rows[1].head = hex(902); down = true;
+  assert.deepEqual(await uis(), [true, null]);
+});
+
+test('an answer for an unchanged head is asked again after a day, never sooner', async (t) => {
+  const { ws } = fixture();
+  const b = batchFake();
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: openRows(2, 'widget', 1) }), checkpointOf: async () => null, backlogOf: async () => null, batchOf: b.batchOf });
+  const pass = async () => { await pulls.feed([ws], { state: 'open' }); await pulls.settle(); return b.calls.length; };
+  const start = Date.now();
+  assert.equal(await pass(), 1);
+  const clock = t.mock.method(Date, 'now', () => start + 23 * 3600e3);
+  assert.equal(await pass(), 1);
+  clock.mock.mockImplementation(() => start + 25 * 3600e3);
+  assert.equal(await pass(), 2);
+});
+
 test('a preview shows with no checkpoint record, and writes none', async () => {
   const { ws } = fixture();
   const ckdir = join(ws.path, '.cel', 'checkpoint');

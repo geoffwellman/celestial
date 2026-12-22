@@ -184,6 +184,8 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
   // keeps the last answer and waits PREVIEW_RETRY_MS before it is asked again. A feed never waits for a batch.
   const PREVIEW_RETRY_MS = 600e3;
   const PREVIEW_KEEP = 2000;
+  // an answer for an unchanged head is asked again after a day: the base branch's rules, or cel's own, may have changed
+  const PREVIEW_FRESH_MS = 86400e3;
   // one batch's size: a repo with hundreds of open PRs is answered in parts, so each part ends inside the command's time limit
   // and its answers are kept even when a later part fails
   const PREVIEW_BATCH = 40;
@@ -214,7 +216,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
     for (const p of openWanted) {
       if (!p.head || !p.base) continue;
       const e = previews.get(keyOf(p.ws, p.repo, p.number));
-      if (e && e.head === p.head && (!e.error || now - e.failedAt < PREVIEW_RETRY_MS)) continue;
+      if (e && e.head === p.head && (e.error ? now - e.failedAt < PREVIEW_RETRY_MS : now - e.at < PREVIEW_FRESH_MS)) continue;
       const g = `${p.ws}\u0000${p.repo}`;
       if (!groups.has(g)) groups.set(g, { ws: p.ws, repo: p.repo, items: [] });
       if (groups.get(g).items.length < PREVIEW_BATCH) groups.get(g).items.push({ number: p.number, head: p.head, base: p.base });
@@ -495,8 +497,11 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         ui_paths: ckArr(answer.ui_paths), ui_files: Number(answer.ui_files) || 0, head: answer.head ?? null,
         current: !!head && answer.head === head, failed: !!pv?.error, unread: ckArr(answer.unread), note: typeof answer.note === 'string' ? answer.note : null,
       } : null;
-      // the record's call decides it when it is for this head; otherwise the preview does, then the last record call
-      const ui = call0 && current ? uiOf(ev) : preview ? preview.ui_files > 0 : call0 ? uiOf(ev) : null;
+      // Whether it changes what users see: the record's call decides it when it is for this head, else the preview when that
+      // is. What an open PR's older head did still stands when it changed a screen, but "it does not" is never carried over
+      // to a head nobody has read: that is unknown (null).
+      const older = preview ? preview.ui_files > 0 : call0 ? uiOf(ev) : null;
+      const ui = call0 && current ? uiOf(ev) : preview?.current ? older : listed || older === true ? older : null;
       const pr = { ...p, head, product: p.product ?? null, branch: p.branch ?? '' };
       const dm = head && rec ? rec.media.get(`${p.repo}#${p.number}@${head}`) || null : null;
       const endedAt = listed ? Date.parse(state === 'merged' ? p.merged_at : p.closed_at) : null;
