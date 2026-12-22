@@ -195,6 +195,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // nothing is spawned. A read that fails is not tried again for min(ttl, 60 s).
   // A change is read again at once, but not more than once in REREAD_FLOOR: a busy run writes its record every second
   const REREAD_FLOOR = () => Number(process.env.CEL_DASH_REREAD_FLOOR_MS) || 3000;
+  // AN ANSWER FROM BEFORE A CHANGE IS OWED A NEWER ONE (b131). The page asks when it is told of a change; an ask inside the
+  // floor is answered with the kept value, and nothing else would tell the page once that change can be read. So it is
+  // told then: one push for each key at a time, and no read is started here. After a read that failed nothing is owed.
+  const owing = new Set();
+  const owed = (key, at) => {
+    if (owing.has(key)) return;
+    owing.add(key);
+    setTimeout(() => { owing.delete(key); arrived(); }, Math.max(0, at - Date.now()) + 5).unref();
+  };
   const flights = {};
   const slow = (key, ttlMs, fn, changedAt = null) => {
     const f = flights[key] || (flights[key] = { v: undefined, t: 0, p: null, probe: null, tried: 0, hold: 0 });
@@ -211,10 +220,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return f.p;
     };
     if (f.v !== undefined) {
-      if (Date.now() >= (f.hold || 0)) {
-        if (changedAt !== null && changedAt() !== f.probe && Date.now() - (f.tried || 0) >= REREAD_FLOOR()) return refresh().then((v) => (v === null || v === undefined ? f.v : v));
-        if (Date.now() - f.t >= ttlMs) refresh();
-      }
+      const free = Math.max(f.hold || 0, (f.tried || 0) + REREAD_FLOOR());
+      const moved = changedAt !== null && changedAt() !== f.probe;
+      if (moved && Date.now() >= free) return refresh().then((v) => (v === null || v === undefined ? f.v : v));
+      if (moved && !f.hold) owed(key, free);
+      if (Date.now() >= (f.hold || 0) && Date.now() - f.t >= ttlMs) refresh();
       return Promise.resolve(f.v);
     }
     return refresh();
@@ -269,7 +279,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // for what is now kept. Without it a change the page was told of showed only on some later poll, 9 to 15 s on.
   // ONLY A READ THAT BROUGHT SOMETHING IS SAID: a failed one is not kept, so the ask it caused would start it again, and
   // one slow failing command would run for as long as a page is open.
-  let arrivals = 0;
+  let arrivals = 0, pullsLate = 0;
   // the live feed looks once a second; it is asked to look now, or in `ms`, when there is something to say. One look for
   // several, and never a later one in place of an earlier.
   let look = () => {}; let lookAt = 0; let lookTimer = null;
@@ -284,7 +294,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const arrived = () => {
     arrivals++;
     lookIn(200); // parts that arrive together are said together
-    for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
+    for (const k of Object.keys(flights)) if (/^(homefeed:|pulls:home:)/.test(k)) delete flights[k];
+    // the Pull requests page is told too when its answer lacked a part, or is being made without it
+    for (const [k, f] of [...feeds]) if (k.startsWith('pulls:') && (f.p || f.v?.loading?.length)) { feeds.delete(k); pullsLate++; }
   };
   // the server's own kept reads (cached.mjs): there is a value, and the last read did not fail
   const goodRead = (key) => { const e = cache[key]; return !!e && e.v !== undefined && !e.bad; };
@@ -1383,8 +1395,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (changed) return afterChange();
     // The stamp covers the inputs of list, not review badges added by backlogFeed.
     const files = productFilesOf(ws);
-    const moved = c.tried > 0 && stampOf(files) !== c.probe && (c.p || Date.now() - c.tried >= REREAD_FLOOR());
-    if (moved) return afterChange().then(() => c, () => c);
+    if (c.tried > 0 && stampOf(files) !== c.probe) {
+      if (c.p || Date.now() - c.tried >= REREAD_FLOOR()) return afterChange().then(() => c, () => c);
+      if (!c.failed) owed(`backlog:${ws.name}`, c.tried + REREAD_FLOOR());
+    }
     // a failed read is held off for min(ttl, 60 s), as slow() holds a failed read off, then read again: a change
     // whose read failed shows at the first ask past the hold, not after the keyed TTL
     if (c.failed && Date.now() < c.hold) return Promise.resolve(c);
@@ -3946,7 +3960,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const panes = readJsonl(SAMPLES()).at(-1)?.panes || [];
     return `${current}|${pids.map((p) => existsSync(p) ? 1 : 0).join('')}|${stampOf(sandboxes)}|${JSON.stringify(panes)}`;
   }
-  let roster;
+  let roster, homeSaid;
   function liveSnapshot() {
     const wss = flights.v2ws?.v || [];
     const pr = checkPrs();
@@ -3962,13 +3976,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const early = next !== roster && e && e.probe !== next ? REREAD_FLOOR() - (Date.now() - e.t) : 0;
     // seen inside the re-read floor: looked at again as it ends, not up to a second after
     if (early > 0) lookIn(early + 5);
-    if (next !== roster && early <= 0) {
-      roster = next;
-      for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k];
-    }
+    if (next !== roster && early <= 0) roster = next;
     const home = `${pr}|${inbox}|${roster}|${arrivals}|${stampOf([join(afkDir(), 'state.json')])}`;
-    return { skills: checkSkills(), home, decisions: inbox, checkpoint: inbox, backlog,
-      runs, run: runs, pipelines, pulls: pr, news: home + backlog + runs, shell: home, teams: roster };
+    // the ask this push brings is not answered with the Home composed before it
+    if (home !== homeSaid) { homeSaid = home; for (const k of Object.keys(flights)) if (k.startsWith('homefeed:')) delete flights[k]; }
+    const late = `|${arrivals}`;
+    return { skills: checkSkills(), home, decisions: inbox + late, checkpoint: inbox + late, backlog: backlog + late,
+      runs: runs + late, run: runs + late, pipelines: pipelines + late, pulls: `${pr}|${pullsLate}`, news: home + backlog + runs, shell: home, teams: roster };
   }
-  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot, onLiveNews, arrived, rosterStamp };
+  return { handle, openFor, pipelineStart, ownerStarts, dropFeeds: feedDrop, visibleCards, withheldPr, liveSnapshot, onLiveNews, arrived, owed, rosterStamp };
 };
