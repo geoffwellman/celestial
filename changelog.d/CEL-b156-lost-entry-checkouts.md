@@ -1,0 +1,2 @@
+### Fixed
+- `cel gc` removes a finished reviewer's checkout whose git record was lost, once cel's own retirement record for it is complete, its PR has ended, its window has passed, and its files are exactly the recorded commit's. Such checkouts were kept as "unresolved" on every pass. The summary now names why each kept checkout stays: `unrecorded`, `unfinished`, `differs`, `no-commit`, and `link` for a symlink in the reviews folder.

@@ -169,3 +169,15 @@ rex_reviewer_checkouts_preserved() ( # [--dry]: --dry writes nothing
   { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --dry ]; }; } || return 1
   exec node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkouts-preserved "$(_rex_state)" ${1:+"$1"}
 )
+
+# A CHECKOUT WHOSE GIT ENTRY IS LOST has no git to say whose it is: its retained packets do. Prints the packets that
+# name <checkout> as JSON - {"records": [...]} with each one's workspace, repo, PR, retired head and whether its retirement
+# completed - or {"unknown": <why>} when the packets cannot be read in full. --dry writes nothing (retire.mjs retiredCheckout).
+rex_reviewer_retired_checkout() ( # <checkout> [--dry]
+  exec node "$CEL_ROOT/tools/reviewers/retire.mjs" --retired-checkout "$(_rex_state)" "$1" ${2:+"$2"}
+)
+# What the commit a lost-entry checkout's retirement recorded holds, against that checkout's files: JSON {"status": ...}
+# (match, differs, no-commit or unreadable). Nothing is written (retire.mjs checkoutMatchesHead).
+rex_reviewer_checkout_matches_head() ( # <checkout> <repodir> <head>
+  exec node "$CEL_ROOT/tools/reviewers/retire.mjs" --checkout-matches-head "$1" "$2" "$3"
+)

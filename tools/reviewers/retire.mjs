@@ -650,9 +650,11 @@ function lockedDependencies(cwd, rel) {
   const beside = path.join(cwd, path.dirname(rel));
   return kind.manifests.some(name => regularFile(path.join(beside, name))) && kind.locks.some(name => regularFile(path.join(beside, name)));
 }
-function cacheDirectory(cwd, rel, version) {
+// The ignore rules are read with `gitArgs`: the checkout's own repository by default, or, for a checkout whose git entry
+// is lost (checkoutMatchesHead), the repository's git dir and the checkout as its work tree.
+function cacheDirectory(cwd, rel, version, gitArgs = ['-C', cwd]) {
   if (!cargoTarget(cwd, rel) && !(version >= 3 && lockedDependencies(cwd, rel))) return false;
-  const git = spawnSync('git', ['-C', cwd, 'check-ignore', '-q', '--no-index', '--', rel], { stdio: 'ignore', timeout: 5000, env: fixedGitEnv() });
+  const git = spawnSync('git', [...gitArgs, 'check-ignore', '-q', '--no-index', '--', rel], { cwd, stdio: 'ignore', timeout: 5000, env: fixedGitEnv() });
   return !git.error && git.status === 0;
 }
 // The entry count is bounded; the byte total is not, on purpose: the bytes are
@@ -1800,6 +1802,109 @@ export function lookupScan(state, dry = false, { racyMs } = {}) {
 }
 export const lookupCited = (state, dry = false) => lookupScan(state, dry).cited;
 
+// A CHECKOUT WHOSE GIT ENTRY IS LOST. Git cannot say whose it is (its record is gone), so the retained reviewer packets
+// that name its path do. retiredCheckout answers for that one path with each such packet's identity (workspace, repo,
+// PR), the head its retirement recorded, and whether that retirement completed: a .retired.json that names the packet by
+// its path and its hash. Only the packets that name the path are read in full. {unknown: <why>} when the folder cannot be
+// read in full, so the caller keeps the checkout. A dry run writes nothing.
+const retirementCompleted = (directory, files, prepared, preparedHash) => files.some(filename => {
+  if (!filename.endsWith('.retired.json')) return false;
+  try {
+    const c = jsonFile(path.join(directory, filename), true).value;
+    return object(c) && c.version === 1 && c.stage === 'retired' && c.processesExited === true && typeof c.prepared === 'string'
+      && path.resolve(c.prepared) === path.resolve(prepared) && c.preparedHash === preparedHash;
+  } catch { return false; } // an unreadable completion completes nothing
+});
+export function retiredCheckout(state, checkout, { readOnly = false, racyMs } = {}) {
+  try {
+    requireProof(path.isAbsolute(state) && path.isAbsolute(checkout), 'invalid_preservation_lookup');
+    try { fs.lstatSync(path.join(state, 'retirements')); } catch (error) {
+      if (error.code === 'ENOENT') return { records: [] }; // no packets yet, so none names it
+      throw error;
+    }
+    const { directory, files } = safeDirectory(state);
+    const index = new CiteIndex(directory, state, { readOnly, racyMs });
+    const records = [];
+    for (const filename of files) {
+      if (!isPacketName(filename)) continue;
+      let facts;
+      try { facts = packetFacts(directory, filename, state, index); } catch (error) {
+        // a packet mid-rewrite could be one of ours: it was not read, so the answer is not whole
+        if (error instanceof Refusal && error.message === 'evidence_changed_during_read') throw error;
+        if (error instanceof Refusal || error instanceof SyntaxError) continue; // not a packet of ours
+        throw error;
+      }
+      if (facts.skip || !facts.reviewer || facts.checkout !== checkout) continue;
+      const prepared = path.join(directory, filename), saved = jsonFile(prepared, true), packet = saved.value;
+      records.push({
+        prepared, workspace: packet.identity.workspace, repo: packet.identity.repo, pr: String(packet.identity.pr),
+        head: packet.remote?.headRefOid ?? '', completed: retirementCompleted(directory, files, prepared, saved.hash),
+      });
+    }
+    if (!readOnly) index.save();
+    return { records };
+  } catch (error) {
+    return { unknown: error?.message || error?.code || 'unreadable' };
+  }
+}
+
+// WHETHER A CHECKOUT WHOSE GIT ENTRY IS LOST HOLDS EXACTLY A COMMIT'S FILES, AND NOTHING ELSE. Its files are compared with
+// that commit's tree in the repository (the repo's main checkout), by git's own object ids: a regular file's mode and
+// content, a link's target. The regenerable folders gc already ignores (cacheDirectory) are not compared. Each file that
+// differs, is extra or is missing is named. A commit the repository does not have is 'no-commit'. Nothing is written.
+const BLOB_LIMIT = 1024 * 1024 * 1024;
+const ENTRY_LIMIT = 200000;
+const gitBlobId = bytes => crypto.createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+export function checkoutMatchesHead(checkout, repodir, head) {
+  try {
+    requireProof(path.isAbsolute(checkout) && path.isAbsolute(repodir), 'invalid_checkout_comparison');
+    if (!/^[0-9a-f]{40}$/.test(head)) return { status: 'no-commit' };
+    const git = args => spawnSync('git', ['-C', repodir, ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, maxBuffer: BLOB_LIMIT, env: fixedGitEnv() });
+    const commit = git(['rev-parse', '--verify', '--quiet', `${head}^{commit}`]);
+    if (commit.error || commit.status !== 0) return { status: 'no-commit' };
+    const gitdir = git(['rev-parse', '--absolute-git-dir']), listed = git(['ls-tree', '-r', '-z', '--full-tree', head]);
+    requireProof(!gitdir.error && gitdir.status === 0 && !listed.error && listed.status === 0, 'commit_tree_unreadable');
+    const tree = new Map();
+    for (const entry of listed.stdout.toString('utf8').split('\0')) {
+      const match = /^(\d{6}) (\w+) ([0-9a-f]{40})\t([\s\S]+)$/.exec(entry);
+      if (match) tree.set(match[4], { mode: match[1], type: match[2], oid: match[3] });
+    }
+    const gitIgnoring = ['--git-dir', gitdir.stdout.toString('utf8').trim(), '--work-tree', checkout];
+    const differences = [];
+    const compare = (rel, mode, content) => {
+      const want = tree.get(rel);
+      if (!want) { differences.push({ path: rel, kind: 'extra' }); return; }
+      tree.delete(rel);
+      if (want.type !== 'blob' || want.mode !== mode || want.oid !== gitBlobId(content)) differences.push({ path: rel, kind: 'changed' });
+    };
+    let entries = 0, bytes = 0;
+    const queue = [''];
+    while (queue.length) {
+      const dir = queue.pop();
+      for (const name of fs.readdirSync(path.join(checkout, dir)).sort()) {
+        const rel = dir ? `${dir}/${name}` : name;
+        if (rel === '.git') continue; // the checkout's own git entry, the one that is lost
+        requireProof(++entries <= ENTRY_LIMIT, 'checkout_too_large');
+        const filename = path.join(checkout, rel), stat = fs.lstatSync(filename);
+        if (stat.isDirectory()) {
+          if (!cacheDirectory(checkout, rel, PREPARED_VERSION, gitIgnoring)) queue.push(rel);
+        } else if (stat.isSymbolicLink()) {
+          compare(rel, '120000', Buffer.from(fs.readlinkSync(filename)));
+        } else if (stat.isFile()) {
+          requireProof((bytes += stat.size) <= BLOB_LIMIT, 'checkout_too_large');
+          compare(rel, (stat.mode & 0o111) ? '100755' : '100644', fs.readFileSync(filename));
+        } else {
+          differences.push({ path: rel, kind: 'special' });
+        }
+      }
+    }
+    for (const rel of tree.keys()) differences.push({ path: rel, kind: 'missing' });
+    return differences.length ? { status: 'differs', differences } : { status: 'match' };
+  } catch (error) {
+    return { status: 'unreadable', reason: error?.message || error?.code || 'unreadable' };
+  }
+}
+
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--checkout-preserved') {
     // "NOT CITED" IS A POSITIVE ANSWER. Only a complete scan that does not cite the checkout
@@ -1815,6 +1920,12 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     // a JSON array of the cited checkouts; an object {"unknown": <why>} when it could not read in full
     const scan = lookupScan(process.argv[3], process.argv[4] === '--dry');
     process.stdout.write(`${JSON.stringify(scan.complete ? [...scan.cited] : { unknown: scan.reason })}\n`);
+  } else if (process.argv[2] === '--retired-checkout') {
+    // {"records": [...]} for the retained reviewer packets that name this checkout, or {"unknown": <why>}; a dry run writes nothing
+    process.stdout.write(`${JSON.stringify(retiredCheckout(process.argv[3], process.argv[4], { readOnly: process.argv[5] === '--dry' }))}\n`);
+  } else if (process.argv[2] === '--checkout-matches-head') {
+    // {"status": "match"|"differs"|"no-commit"|"unreadable", ...} for a checkout whose git entry is lost; writes nothing
+    process.stdout.write(`${JSON.stringify(checkoutMatchesHead(process.argv[3], process.argv[4], process.argv[5]))}\n`);
   } else if (process.argv[2] === '--settle-completed') {
     process.stdout.write(`${JSON.stringify(settleCompleted(process.argv[3], { dry: process.argv[4] === '--dry' }))}\n`);
   } else {

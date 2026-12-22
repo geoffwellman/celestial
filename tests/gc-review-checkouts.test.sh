@@ -638,3 +638,153 @@ test_rc_a_drop_with_no_repo_folder_clears_the_checkouts_own_record() {
     && { echo "its record was left behind"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A CHECKOUT WHOSE GIT ENTRY IS LOST (lib/common.sh _worktree_entry_lost): its folder and files are there, and the admin
+# folder its .git names is gone. Git can no longer say whose it is or what it holds, so cel's own retirement record
+# says whose, and what it holds is compared with the commit that record names. The repo's lockfile is committed beside
+# node_modules, so that folder is regenerable and not compared; everything else is.
+_rc_lost_base() { # -> the repo's HEAD after a commit of that lockfile
+  local r="$T/ws/repos/widget"
+  printf '{}\n' > "$r/package.json"; printf 'lock\n' > "$r/bun.lock"
+  git -C "$r" add package.json bun.lock
+  git -C "$r" -c user.email=t@t -c user.name=t commit -q -m 'lockfile beside node_modules'
+  git -C "$r" rev-parse HEAD
+}
+_rc_lost_checkout() { # <name> -> path: a checkout as reviewer_checkout_make makes it, its git record then removed
+  local p gd
+  p="$(_rc_checkout "$1")"
+  gd="$(sed -n 's/^gitdir: //p' "$p/.git")"
+  rm -rf "$gd"
+  printf '%s' "$p"
+}
+_rc_retired_packet() { # <checkout> <reviewer alias> <head> [done]: the reviewer's retained packet for <checkout>, its retirement completed when a 4th argument is given
+  (umask 077 && mkdir -p "$T/rex/retirements")
+  local f="$T/rex/retirements/$2.json" h
+  jq -n --arg c "$1" --arg n "$2" --arg r "$T/rex/$2.json" --arg ws "$T/ws" --arg head "$3" \
+    '{version:3, stage:"prepared", identity:{backend:"rex", role:"reviewer", agent:"pi", name:$n, workspace:$ws, repo:"widget", pr:71, cwd:$c},
+      checkout:{path:$c}, artifacts:{cwd:$c}, receipt:{path:$r}, remote:{state:"MERGED", headRefOid:$head}, tasks:{files:[]}}' > "$f"
+  chmod 600 "$f"
+  [ -z "${4:-}" ] || {
+    h="$(sha256sum "$f" | cut -d' ' -f1)"
+    jq -n --arg p "$f" --arg h "$h" \
+      '{version:1, stage:"retired", prepared:$p, preparedHash:$h, processesExited:true, sessionAbsent:true, nativePrefixPreserved:true, artifactsPreserved:true}' \
+      > "$T/rex/retirements/$2.retired.json"
+    chmod 600 "$T/rex/retirements/$2.retired.json"
+  }
+}
+_rc_expect_kept() { # <checkout> <reason>: the pass kept it, for that reason, and removed nothing
+  _rc_run 0
+  [ -e "$1" ] || { echo "removed, expected kept for $2"; cat "$T/out"; return 1; }
+  assert_eq "$(_rc_removed)" 0 || { cat "$T/out"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 $2" || { cat "$T/out"; return 1; }
+}
+_rc_snap() { # every name, and every file's hash, under the retirement state and the reviews folder
+  { find "$T/rex" "$T/reviews" "$T/ws" -print | sort; find "$T/rex" "$T/reviews" -type f -exec sha256sum {} + | sort; } | sha256sum
+}
+
+# A SETTLED LOST-ENTRY CHECKOUT THAT MATCHES ITS COMMIT GOES, like a healthy one: its folder is removed, its
+# retirement evidence stays, and the summary says what it freed.
+test_rc_removes_a_settled_lost_entry_checkout_matching_its_commit() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  _rc_run 0
+  _rc_gone "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_removed)" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "removed review checkout $co (widget#71 MERGED " || { cat "$T/out"; rm -rf "$T"; return 1; }
+  [ -f "$T/rex/retirements/widget-pr-71-review.json" ] && [ -f "$T/rex/retirements/widget-pr-71-review.retired.json" ] \
+    || { echo "the retirement evidence was removed"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE SAME LOST-ENTRY CHECKOUT IS KEPT, AND SAYS WHY, when any one of these holds.
+test_rc_keeps_a_lost_entry_checkout_whose_file_changed() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  printf 'changed\n' > "$co/README"
+  _rc_expect_kept "$co" differs || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "README (changed)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rc_keeps_a_lost_entry_checkout_with_an_extra_file() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  printf 'my notes\n' > "$co/notes.txt"
+  _rc_expect_kept "$co" differs || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "notes.txt (extra)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rc_keeps_a_lost_entry_checkout_whose_retirement_did_not_complete() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head"
+  _rc_expect_kept "$co" unfinished || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rc_keeps_a_lost_entry_checkout_no_retirement_record_names() {
+  _rc_fixture
+  local co; _rc_lost_base >/dev/null; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_expect_kept "$co" unrecorded || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rc_keeps_a_lost_entry_checkout_whose_pr_is_open() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  GC_PR_STATE=OPEN
+  _rc_expect_kept "$co" open-pr || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rc_keeps_a_lost_entry_checkout_a_process_stands_in() {
+  _rc_fixture
+  local head co p rc=0; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  ( cd "$co" && exec sleep 30 ) >/dev/null 2>&1 & p=$!
+  sleep 0.3
+  _rc_expect_kept "$co" live || rc=1
+  kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true
+  [ "$rc" -eq 0 ] || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rc_keeps_a_lost_entry_checkout_that_is_a_symlink() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  mv "$co" "$co.real" && ln -s "$co.real" "$co"
+  _rc_run 0
+  [ -d "$co.real" ] && [ -L "$co" ] || { echo "the link or its target moved"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_removed)" 0 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 link" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rc_keeps_a_lost_entry_checkout_whose_recorded_commit_is_not_found() {
+  _rc_fixture
+  local co; _rc_lost_base >/dev/null; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review 0123456789abcdef0123456789abcdef01234567 done
+  _rc_expect_kept "$co" no-commit || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rc_keeps_a_lost_entry_checkout_inside_the_keep_window() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  GC_CLOSED_DAYS=1
+  _rc_expect_kept "$co" recent || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A DRY RUN OF A LOST-ENTRY CHECKOUT SAYS WHAT WOULD GO AND WRITES NOTHING: no folder, no evidence, no index.
+test_rc_lost_entry_dry_run_removes_nothing_and_writes_nothing() {
+  _rc_fixture
+  local head co before; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  before="$(_rc_snap)"
+  _rc_run 1
+  [ -d "$co" ] || { echo "a dry run removed a lost-entry checkout"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_removed)" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "would remove review checkout $co (widget#71 MERGED " || { cat "$T/out"; rm -rf "$T"; return 1; }
+  [ "$before" = "$(_rc_snap)" ] || { echo "a dry run changed the state"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
