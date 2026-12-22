@@ -454,6 +454,67 @@ EOF
   for i in {1..50}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '[.items[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
   echo "after the move: $(curl -fsS "$base/backlog?ws=alpha" | jq -c '[.items[] | [.id, .archived]]')"; return 1
 }
+# A PAGE KEEPS ITS LIST WHILE THE NEW ONE LOADS (b238). Each feed holds two rows; its read then takes 3 s, past the page's
+# wait of 1 s, and one change is made. Every ask until the new list is in answers two rows or more and names what it is
+# still reading, and the last one is the new list.
+_live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is there; gh answers as it was when asked
+  local W; W="$(mktemp -d)"
+  printf '#!/usr/bin/env bash\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
+  _live_boot "$W/cel"
+  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json" 2>/dev/null || echo "[]")" ;; *) l="[]" ;; esac\n[ ! -f "%s/state/slow" ] || sleep 3\nprintf "%%s" "$l"\n' "$T" "$T" > "$T/bin/gh"
+}
+_live_keeps() { # <url path> <jq: the rows' names, sorted> <the names before> <the names after> <the change...>
+  local path="$1" names="$2" before="$3" after="$4" i body got asks=0 behind=0; shift 4
+  for i in {1..60}; do curl -fsS "$base/$path" | jq -e "(.loading == []) and ($names) == $before" >/dev/null && break; sleep 0.2; done
+  [ "$i" -lt 60 ] || { echo "$path never held $before: $(curl -fsS "$base/$path" | cut -c1-600)"; return 1; }
+  sleep 3.2; touch "$T/state/slow"
+  "$@" || return 1
+  local end=$((SECONDS + 15))
+  while [ "$SECONDS" -lt "$end" ]; do
+    body="$(curl -fsS "$base/$path")"; asks=$((asks + 1)); got="$(jq -c "$names" <<<"$body")"
+    [ "$(jq length <<<"$got")" -ge 2 ] || { echo "$path, ask $asks: $got, loading $(jq -c .loading <<<"$body")"; return 1; }
+    if jq -e '.loading != []' <<<"$body" >/dev/null; then behind=$((behind + 1)); elif [ "$got" = "$after" ]; then break; fi
+    sleep 0.2
+  done
+  assert_eq "$got" "$after" || return 1
+  [ "$behind" -gt 0 ] || { echo "$path never said it was still reading"; return 1; }
+}
+test_live_the_backlog_keeps_its_items_during_a_slow_read() {
+  _live_slow_boot; mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget' 'A red widget'
+  _live_keeps 'backlog?ws=alpha' '[.items[].title] | sort' '["A red widget","A small widget"]' '["A blue widget","A small widget"]' _live_items 'A small widget' 'A blue widget'
+}
+test_live_runs_keep_their_rows_during_a_slow_read() {
+  _live_slow_boot; _live_run_record
+  local d="$T/alpha/.cel/runs/widget"; mkdir -p "$d/261207-100001-a1b3"; cp "$d/261207-100000-a1b2/events.jsonl" "$d/261207-100001-a1b3/events.jsonl"
+  _live_keeps 'runs?ws=alpha' '[.runs[].cost_usd // 0] | sort' '[0,0]' '[0,0.25]' _live_event "$_live_cost_1"
+}
+test_live_pipelines_keep_their_rows_during_a_slow_read() {
+  _live_slow_boot; _live_run_record
+  local p="$T/alpha/.cel/pipelines"; sed 's/^pipeline: widget$/pipeline: gadget/' "$p/widget.yaml" > "$p/gadget.yaml"
+  _live_break() { printf 'pipeline: gadget\n' > "$T/next"; mv "$T/next" "$p/gadget.yaml"; }
+  _live_keeps 'pipelines?ws=alpha' '[.products[] | "\(.name) \(.pipeline)" | select(endswith("valid"))] | sort' '["gadget valid","widget valid"]' '["gadget invalid","widget valid"]' _live_break
+}
+test_live_skills_keep_their_rows_during_a_slow_read() {
+  export CEL_DASH_SKILLS_WRITE_WAIT_MS=1000
+  _live_slow_boot; _live_skill gadget-notes; _live_skill widget-notes
+  _live_keeps skills '[.skills[].name | select(endswith("et-notes") or . == "gizmo-notes")] | sort' '["gadget-notes","widget-notes"]' '["gadget-notes","gizmo-notes","widget-notes"]' _live_skill gizmo-notes
+}
+_live_keeps_prs() { # <url path>: PRs 9 and 10 are open, then 11 is as well
+  _live_slow_boot
+  local _live_pr; _live_pr="$(<"$PRS_FILE")"; _live_landed 9 10
+  _live_keeps "$1" '[.prs[].number] | sort' '[9,10]' '[9,10,11]' _live_landed 9 10 11
+}
+test_live_home_keeps_the_open_prs_during_a_slow_read() { _live_keeps_prs 'home?ws=alpha'; }
+test_live_pulls_keep_the_open_prs_during_a_slow_read() { _live_keeps_prs 'pulls?ws=alpha'; }
+_live_merged() { # <the numbers of the merged PRs>
+  jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson ns "$1" '.[0] as $p | [$ns[] | . as $n | $p + {number: $n, mergedAt: $at, state: "MERGED"}]' "$PRS_FILE" > "$T/state/next.json"
+  mv "$T/state/next.json" "$T/state/merged.json"; mkdir -p "$XDG_STATE_HOME/cel"; touch "$XDG_STATE_HOME/cel/pr-changed"
+}
+test_live_pulls_keep_the_merged_prs_during_a_slow_read() {
+  export CEL_DASH_REPO_BUDGET_MS=1000
+  _live_slow_boot; _live_merged '[7,8]'
+  _live_keeps 'pulls?ws=alpha&state=merged' '[.prs[].number] | sort' '[7,8]' '[6,7,8]' _live_merged '[6,7,8]'
+}
 test_live_a_second_backlog_edit_close_behind_the_first_shows() {
   _live_boot
   mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget'

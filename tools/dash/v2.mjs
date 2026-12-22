@@ -490,8 +490,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!v) upstreamFailures++;
     return note(key, v);
   };
+  // A landing drops a repo's lists so that they are read again; the last one read is held here meanwhile (b238), for at
+  // most HELD_MAX since it was last served, while the repo is still named as being read, or as unavailable. A repo that is
+  // denied holds nothing.
+  const HELD_MAX = 300000;
+  const repoHeld = new Map();
+  const heldList = (key) => { const h = repoHeld.get(key); return h && Date.now() - h.at <= HELD_MAX ? h.v : null; };
   const readRepos = async (kind, ps, keyOf, fn) => {
-    const got = await readAll(ps, ([ws, r]) => repoRead(keyOf(ws, r), repoTtl(keyOf(ws, r)), () => fn(ws, r)));
+    const got = await readAll(ps, ([ws, r]) => repoRead(keyOf(ws, r), repoTtl(keyOf(ws, r)), () => fn(ws, r)).then((v) => {
+      const key = keyOf(ws, r);
+      if (v && v.rows && flights[key]?.v === v) repoHeld.set(key, { v, at: Date.now() }); else if (v && v.denied) repoHeld.delete(key);
+      return v;
+    }));
     return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
   };
   // the fields the fleet, the home and the classic page's list all read
@@ -535,7 +545,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!v) unavailable.push(r.name);
       else if (v.pending) reading.push(r.name);
       else if (v.denied) access.push({ repo: r.name, why: v.denied });
-      else for (const p of v.rows) list.push({ ...p, ws: ws.name, repo: r.name });
+      const rows = v && v.rows ? v.rows : v && v.denied ? [] : heldList(listedKey(kind, window)(ws, r))?.rows || [];
+      for (const p of rows) list.push({ ...p, ws: ws.name, repo: r.name });
     });
     return { list, access, unavailable, reading };
   };
@@ -549,7 +560,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const open = async (wss) => {
     const ps = pairs(wss);
     const got = await readRepos('open', ps, openKey, openRead);
-    return ps.flatMap(([ws, r], i) => ((got[i] && got[i].rows) || []).map((p) => ({ ...p, ws: ws.name, repo: r.name })));
+    return ps.flatMap(([ws, r], i) => {
+      const v = got[i];
+      const rows = v && v.rows ? v.rows : v && v.denied ? [] : heldList(openKey(ws, r))?.rows || [];
+      return rows.map((p) => ({ ...p, ws: ws.name, repo: r.name }));
+    });
+  };
+  // the open PRs as last read, or null when no repo has a list held: for a page whose wait is over before `open` answers
+  const openHeld = (wss) => {
+    const had = pairs(wss).map(([ws, r]) => [ws, r, heldList(openKey(ws, r))]).filter(([, , h]) => h);
+    return had.length ? had.flatMap(([ws, r, h]) => h.rows.map((p) => ({ ...p, ws: ws.name, repo: r.name }))) : null;
   };
   // the repos `open` could not list: [{ws, repo, reason}], reason the
   // denial's why, or 'unavailable' for a failed read
@@ -1074,11 +1094,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return kept || p; // the page never waits on a re-read
   };
   const within = (p, ms) => Promise.race([Promise.resolve(p).then((v) => ({ v }), () => ({ v: null })), sleep(ms).then(() => null)]);
-  // the same for a page of its own: one answered "loading" is told when that read is done, if it brought something (`good`)
-  const withinSaid = async (p, good) => {
+  // the same for a page of its own: one answered "loading" is told when that read is done, if it brought something (`good`).
+  // A PAGE KEEPS ITS LIST WHILE THE NEW ONE LOADS (b238): `held` gives what the read before this one brought, or null. It is
+  // the answer meanwhile, marked `behind`, and the feed still names the read in `loading`, so the page asks again.
+  const withinSaid = async (p, good, held = () => null) => {
     const r = await within(p, FAST_WAIT());
-    if (!r) Promise.resolve(p).then((v) => { if (good(v)) arrived(); }, () => {});
-    return r;
+    if (r) return r;
+    Promise.resolve(p).then((v) => { if (good(v)) arrived(); }, () => {});
+    const had = held();
+    return had === null || had === undefined ? null : { v: had, behind: true };
   };
   // Who is running, as Home last had it, per scope: an agent's change makes the roster be read again, and one slower
   // than the page's wait must not blank the agents the page shows (b131). A minute at most, then it says it is reading.
@@ -1124,10 +1148,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!r.v) unavailable.push('agents');
       return r.v;
     };
-    const [who, doc, needsRead, pulls, use, appr] = await Promise.all([
+    const [who, doc, needsRead, pullsRead, use, apprRead] = await Promise.all([
       readIds(), read('fleet', boxFleet()), read('decisions', Promise.resolve(decisions()).then(visibleCards)),
       read('prs', prsP), read('usage', usage(wss)), read('approvals', apprP),
     ]);
+    // open PRs read slower than the wait: the ones from before, with the approvals held for them, both still in `loading`
+    const pulls = pullsRead ?? openHeld(wss);
+    const appr = apprRead ?? (pulls && !pullsRead ? (await within(approvals(wss, pulls), wait))?.v ?? null : null);
     // asks read slower than the wait: the ones from before, still named in `loading`
     const needs = needsRead ?? (loading.includes('decisions') ? await visibleCards(cache?.decisions?.v ?? null) : null);
     // a repo whose PRs could not be listed is named, not drawn as no PRs,
@@ -1608,7 +1635,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const backlogFeed = async (wss) => {
     const now = Date.now();
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await withinSaid(backlogRead(ws), (c) => !!c?.v && !c.failed);
+      const r = await withinSaid(backlogRead(ws), (c) => !!c?.v && !c.failed, () => (blReads[ws.name]?.v ? blReads[ws.name] : null));
       const c = r && r.v;
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
         : c.saved ? (now - c.good > BL_STALE() ? (c.failed ? 'unavailable' : 'loading') : c.failed ? 'stale' : 'read') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
@@ -1629,7 +1656,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const order = (it) => names.indexOf(it.product);
       list.sort((a, b) => order(a) - order(b) || (Number.isFinite(a.rank) ? a.rank : Infinity) - (Number.isFinite(b.rank) ? b.rank : Infinity));
       const links = await prLinks(ws, list);
-      return { ws, state, as_of: state === 'stale' ? new Date(c.good).toISOString() : null, reviews: reviews !== null, names, done, archived,
+      return { ws, state, behind: r?.behind === true, as_of: state === 'stale' ? new Date(c.good).toISOString() : null, reviews: reviews !== null, names, done, archived,
         known: c && c.v ? { open: openCount(c.v), at: new Date(c.good).toISOString() } : null,
         archiveFailed: read.archiveFailed === true,
         items: list.map((it) => ({ ...blItem(ws, it, reviews, links), ...(it.archived === true ? { archived: true } : {}) })) };
@@ -1645,7 +1672,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       workspaces: wss.map((w) => w.name),
       products: per.flatMap((p) => p.names.map((name) => ({ ws: p.ws.name, name, state: p.state, as_of: p.as_of, done: p.done[name] || 0, archived: p.archived[name] || 0 }))),
       items: per.flatMap((p) => p.items),
-      loading: per.filter((p) => p.state === 'loading').map((p) => `backlog:${p.ws.name}`),
+      loading: per.filter((p) => p.state === 'loading' || p.behind).map((p) => `backlog:${p.ws.name}`),
       // an archive that could not be read is named; the last one read stays shown (backlogRead)
       unavailable: [...per.filter((p) => p.state === 'unavailable').map((p) => `backlog:${p.ws.name}`),
         ...per.filter((p) => !p.reviews).map((p) => `reviews:${p.ws.name}`),
@@ -1783,6 +1810,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     ]);
     return runs && files ? { runs, files } : null;
   };
+  // what the reads before these brought, while a change has them made again; `readDrop` keeps it over the owner's own write,
+  // after which the read starts anew and never joins one begun before the write
+  const dropped = {};
+  const readDrop = (key) => { const v = flights[key]?.v; if (v !== undefined) dropped[key] = v; delete flights[key]; };
+  const readHeld = (key) => flights[key]?.v ?? dropped[key];
+  const filesHeld = (ws) => readHeld(`pfiles:${ws.name}`);
+  const runsHeld = (ws) => { const runs = readHeld(`runs:${ws.name}`); const files = filesHeld(ws); return runs && files ? { runs, files } : null; };
   // each product of the workspace (and each with a file or a run), with its
   // pipeline: valid, invalid, none - or null while the files are not read
   const productsOf = (ws, state, files, more = []) =>
@@ -1793,8 +1827,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const LIVE = (r) => r.status !== 'done';
   const runsFeed = async (wss) => {
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await withinSaid(runsOf(ws), (v) => !!v && !flights[`runs:${ws.name}`]?.hold && !flights[`pfiles:${ws.name}`]?.hold);
-      return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
+      const r = await withinSaid(runsOf(ws), (v) => !!v && !flights[`runs:${ws.name}`]?.hold && !flights[`pfiles:${ws.name}`]?.hold, () => runsHeld(ws));
+      return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v, behind: r?.behind === true };
     }));
     const products = []; const runs = []; const recurring = [];
     for (const p of per) {
@@ -1814,7 +1848,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const why = per.filter((p) => p.state === 'unavailable').map((p) => runWhy.get(p.ws.name) || '');
     return {
       at: new Date().toISOString(), workspaces: wss.map((w) => w.name), latest: RUNS_LATEST, products, runs,
-      loading: per.filter((p) => p.state === 'loading').map((p) => `runs:${p.ws.name}`),
+      loading: per.filter((p) => p.state === 'loading' || p.behind).map((p) => `runs:${p.ws.name}`),
       unavailable: per.filter((p) => p.state === 'unavailable').map((p) => `runs:${p.ws.name}`),
       refusal: why.length && why[0] && why.every((w) => w === why[0]) ? why[0] : null,
       recurring,
@@ -1971,13 +2005,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   });
   const pipelinesFeed = async (wss) => {
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await withinSaid(filesRead(ws), (v) => !!v && !flights[`pfiles:${ws.name}`]?.hold);
-      return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
+      const r = await withinSaid(filesRead(ws), (v) => !!v && !flights[`pfiles:${ws.name}`]?.hold, () => filesHeld(ws));
+      return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v, behind: r?.behind === true };
     }));
     return {
       at: new Date().toISOString(), workspaces: wss.map((w) => w.name),
       products: per.flatMap((p) => productsOf(p.ws, p.state, p.v || [])),
-      loading: per.filter((p) => p.state === 'loading').map((p) => `pipelines:${p.ws.name}`),
+      loading: per.filter((p) => p.state === 'loading' || p.behind).map((p) => `pipelines:${p.ws.name}`),
       unavailable: per.filter((p) => p.state === 'unavailable').map((p) => `pipelines:${p.ws.name}`),
     };
   };
@@ -2033,7 +2067,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const out = { ws: q.ws.name, product: q.product, file: String(v.file || ''), valid: v.valid === true, saved: v.saved === true,
       problems: ckArr(v.problems).filter(isObj), pipeline: isObj(v.pipeline) ? v.pipeline : null };
     if (write && out.saved) {
-      delete flights[`pfiles:${q.ws.name}`];
+      readDrop(`pfiles:${q.ws.name}`);
       logAct(q.ws.name, `dashboard: saved ${q.product}'s pipeline`);
     }
     return [out.valid ? 200 : 409, JSON.stringify(out)];
@@ -2057,7 +2091,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (isStr(v.refused)) return [403, v.refused];
     if (isStr(v.error)) return [503, v.error];
     if (v.started !== true || !isStr(v.id)) return [502, 'cel pipeline run start did not answer'];
-    delete flights[`runs:${q.ws.name}`];
+    readDrop(`runs:${q.ws.name}`);
     feedDrop();
     logAct(q.ws.name, `dashboard: started ${q.product} run ${v.id}, asked by the owner`);
     return [200, JSON.stringify({ ws: q.ws.name, product: q.product, id: v.id, at: isStr(v.at) ? v.at : null })];
@@ -2077,7 +2111,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (isStr(v.refused)) return [403, v.refused];
     if (isStr(v.error)) return [409, v.error];
     if (v.stopped !== true) return [502, 'cel pipeline run stop did not answer'];
-    delete flights[`runs:${q.ws.name}`];
+    readDrop(`runs:${q.ws.name}`);
     feedDrop();
     logAct(q.ws.name, `dashboard: stopped ${q.product} run ${id}`);
     return [200, JSON.stringify({ ws: q.ws.name, product: q.product, id, said: isStr(v.said) ? v.said : '' })];
@@ -3679,14 +3713,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       fresh ? within(skillsFresh(), SKILLS_WRITE_WAIT()) : within(slow('skills', SKILLS_TTL(), skillsRead), FAST_WAIT()),
       warmWs || !copyPlaces ? within(wsCall, FAST_WAIT()) : null,
     ]);
-    const read = got && got.v;
+    // slower than the wait: the skills from before it, still named in `loading`
+    const read = got ? got.v : flights.skills?.v;
     const ws = places && places.v;
     return {
       at: new Date().toISOString(),
       skills: read ? read.skills : [],
       sets: read ? read.sets : [],
       audit: read ? read.audit ?? null : null,
-      error: got ? (read ? read.error : 'the skills could not be read') : null,
+      error: read ? read.error : got ? 'the skills could not be read' : null,
       workspaces: ws ? ws.map(placeOf) : copyPlaces || [],
       loading: [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])],
     };
