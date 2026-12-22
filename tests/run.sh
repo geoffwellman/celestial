@@ -132,7 +132,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
   # with --ro-bind (remounted read-only on the unshare path). ro_paths is ":path:" for each one.
   ro_paths=":"
   is_ro() { [[ "$ro_paths" == *":$1:"* ]]; }
-  case "$mode" in net|keepnet) [ "$#" -ge 1 ] || fail "no command" ;; plan) ;; *) fail "unknown mode $mode" ;; esac
+  case "$mode" in net|keepnet) [ "$#" -ge 1 ] || fail "no command" ;; plan|static) ;; *) fail "unknown mode $mode" ;; esac
 
   # Which tool makes the namespaces: bubblewrap where it is installed and works (this box's
   # AppArmor allows it while it restricts a bare `unshare`), else unshare. The runner's
@@ -141,13 +141,36 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
   if [ -z "$tool" ]; then
     if command -v bwrap >/dev/null 2>&1; then tool=bwrap; else tool=unshare; fi
   fi
-  [ "$mode" != plan ] || tool=bwrap
+  case "$mode" in plan|static) tool=bwrap ;; esac
   case "$tool" in bwrap|unshare) ;; *) fail "unknown tool $tool" ;; esac
 
   # A swept folder is covered WHOLE by an empty tmpfs and what is allowed inside it is bound
   # back: a handful of mounts or arguments whatever the folder holds (a real home holds
   # thousands of entries; bwrap takes at most 9000 arguments).
   declare -a allowed=() bargs=() roots=() links=()
+  # THE STATIC ANSWERS, ASKED ONCE PER RUN. Every test's fence used to ask realpath about each allowed and swept folder
+  # (about eighty processes a test) for answers that cannot change within a run: the folders are the box's, the checkout's
+  # and the run's, fixed when it starts. The runner records them once (`--fence-ns static`, with _CEL_FENCE_RECORD) and
+  # each test's fence reads them back (_CEL_FENCE_STATIC). Only those static inputs are read from the record; the links
+  # in the swept folders are still looked at fresh for every test, as before. With no record, every answer is asked.
+  declare -A _fs_m=() _fs_p=() _fs_g=()
+  if [ -n "${_CEL_FENCE_STATIC:-}" ] && [ -z "${_CEL_FENCE_RECORD:-}" ] && [ -r "$_CEL_FENCE_STATIC" ]; then
+    local _fk _fa _fb
+    while IFS=$'\t' read -r _fk _fa _fb; do
+      [ -n "$_fa" ] || continue
+      case "$_fk" in m) _fs_m["$_fa"]="$_fb" ;; p) _fs_p["$_fa"]="$_fb" ;; g) _fs_g["$_fa"]="$_fb" ;; esac
+    done < "$_CEL_FENCE_STATIC"
+  fi
+  _fence_record() { [ -z "${_CEL_FENCE_RECORD:-}" ] || printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$_CEL_FENCE_RECORD"; }
+  _RP=""
+  rp_m() { # <path> -> _RP: realpath -m -- <path>, a static answer
+    if [ -n "${_fs_m[$1]+x}" ]; then _RP="${_fs_m[$1]}"; return 0; fi
+    _RP="$(realpath -m -- "$1")"; _fence_record m "$1" "$_RP"
+  }
+  rp_p() { # <path> -> _RP: realpath -- <path>, a static answer
+    if [ -n "${_fs_p[$1]+x}" ]; then _RP="${_fs_p[$1]}"; return 0; fi
+    _RP="$(realpath -- "$1")"; _fence_record p "$1" "$_RP"
+  }
   is_allowed() { local a; for a in "${allowed[@]}"; do [ "$1" = "$a" ] && return 0; done; return 1; }
   leads_to_allowed() { local a; for a in "${allowed[@]}"; do case "$a" in "$1"/*) return 0 ;; esac; done; return 1; }
   cover_dir() { # <dir>: an empty read-only folder over it
@@ -159,14 +182,14 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     else mount -n --bind /dev/null "$1" 2>/dev/null || fail "cannot hide $1"; fi
   }
   keeps_under() { # <root> -> the allowed paths inside it that exist and sit inside no other kept one
-    local a b skip
+    local a b skip ra
     for a in "${allowed[@]}"; do
       case "$a" in "$1"/*) ;; *) continue ;; esac
       [ -e "$a" ] || continue
       skip=0
       for b in "${allowed[@]}"; do
         [ "$b" != "$a" ] || continue
-        case "$b" in "$1"/*) case "$a" in "$b"/*) [ "$(realpath -- "$a")" != "$(realpath -- "$b")${a#"$b"}" ] || skip=1 ;; esac ;; esac
+        case "$b" in "$1"/*) case "$a" in "$b"/*) rp_p "$a"; ra="$_RP"; rp_p "$b"; [ "$ra" != "$_RP${a#"$b"}" ] || skip=1 ;; esac ;; esac
       done
       [ "$skip" = 1 ] || printf '%s\0' "$a"
     done
@@ -178,7 +201,8 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     if [ "$tool" = bwrap ]; then
       bargs+=(--perms 0555 --tmpfs "$root")
       for a in "${keep[@]}"; do
-        if is_ro "$a"; then bargs+=(--ro-bind "$(realpath -- "$a")" "$a"); else bargs+=(--bind "$(realpath -- "$a")" "$a"); fi
+        rp_p "$a"
+        if is_ro "$a"; then bargs+=(--ro-bind "$_RP" "$a"); else bargs+=(--bind "$_RP" "$a"); fi
       done
       return 0
     fi
@@ -214,9 +238,17 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
   # A main checkout's git folder IS its own record (no other checkout keeps records in it), so nothing is covered there.
   cover_records() {
     local common own
-    common="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
-    common="$(realpath -- "$common")"
-    own="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && own="$(realpath -- "$own")" || own=""
+    # the checkout's git folders do not move within a run: their answers are the run's record (_fs_g), asked once
+    if [ -n "${_fs_g[common]+x}" ]; then common="${_fs_g[common]}"
+    else
+      common="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+      rp_p "$common"; common="$_RP"; _fence_record g common "$common"
+    fi
+    if [ -n "${_fs_g[own]+x}" ]; then own="${_fs_g[own]}"
+    else
+      own="$(git -C "$CEL_ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && rp_p "$own" && own="$_RP" || own=""
+      [ -z "$own" ] || _fence_record g own "$own"
+    fi
     [ -n "$own" ] && [ "$own" != "$common" ] || return 0
     if [ "$tool" = bwrap ]; then
       bargs+=(--ro-bind "$common" "$common" --bind "$own" "$own")
@@ -237,7 +269,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     for p in "${_a[@]}"; do
       [ -n "$p" ] && [[ "$p" == /* ]] || continue
       allowed+=("${p%/}")
-      r="$(realpath -m -- "$p")"
+      rp_m "$p"; r="$_RP"
       [ "$r" = "${p%/}" ] || allowed+=("$r")
     done
     # The tool installs the runner keeps read only: allowed as a path, and recorded as read only.
@@ -245,7 +277,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     for p in "${_ro[@]}"; do
       [ -n "$p" ] && [[ "$p" == /* ]] || continue
       allowed+=("${p%/}"); ro_paths+="${p%/}:"
-      r="$(realpath -m -- "$p")"
+      rp_m "$p"; r="$_RP"
       [ "$r" = "${p%/}" ] || { allowed+=("$r"); ro_paths+="$r:"; }
     done
     # a path named twice (a tool linked from several PATH folders is named once per link) is one
@@ -258,7 +290,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     IFS=: read -r -a _s <<< "$sweep"
     for d in "${_s[@]}"; do
       [ -n "$d" ] && [[ "$d" == /* ]] && [ -d "$d" ] || continue
-      cand+=("$(realpath -- "$d")")
+      rp_p "$d"; cand+=("$_RP")
     done
     for d in "${cand[@]}"; do
       skip=0
@@ -273,7 +305,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     IFS=: read -r -a _hd <<< "${_CEL_FENCE_HIDE:-}"
     for d in "${_hd[@]}"; do
       [ -n "$d" ] && [[ "$d" == /* ]] && [ -d "$d" ] || continue
-      r="$(realpath -- "$d")"
+      rp_p "$d"; r="$_RP"
       skip=0
       for a in "${roots[@]}"; do [ "$r" != "$a" ] || skip=1; done
       [ "$skip" = 1 ] || roots+=("$r")
@@ -318,7 +350,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     if [ "${_CEL_FENCE_DOCKER:-}" != 1 ]; then
       for s in /var/run/docker.sock /run/docker.sock; do
         [ -S "$s" ] || continue
-        rs="$(realpath -- "$s")"
+        rp_p "$s"; rs="$_RP"
         [[ " ${docks[*]} " == *" $rs "* ]] || docks+=("$rs")
       done
     fi
@@ -327,12 +359,13 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     for t in "${links[@]}"; do cover_dir "$t"; done
   }
 
-  if [ "$mode" = plan ]; then
+  if [ "$mode" = plan ] || [ "$mode" = static ]; then
     # `plan`: what the covers would be, as bubblewrap's arguments, one per line. Nothing is
     # made or run: it is how a fence is checked from inside another (none can be nested).
+    # `static`: the same asked once, so that their answers are recorded (_CEL_FENCE_RECORD); nothing printed.
     plan_covers
     cover_records
-    [ "${#bargs[@]}" -eq 0 ] || printf '%s\n' "${bargs[@]}"
+    if [ "$mode" = plan ]; then [ "${#bargs[@]}" -eq 0 ] || printf '%s\n' "${bargs[@]}"; fi
     exit 0
   fi
   # The marker that says the command is fenced is the suite grant: it goes in the ENVIRONMENT
@@ -350,7 +383,7 @@ _suite_fence_main() { # --fence-ns was shifted off: <net|keepnet> <allowed> <swe
     # bwrap's own init is pid 1; the command is not its direct child (a test's $PPID is a real
     # process above 1, as under the runner's `timeout`: tests build proc fixtures around it).
     # The uid stays the caller's; --unshare-net brings the namespace's own loopback up.
-    unset _CEL_FENCE_DOCKER _CEL_FENCE_RO _CEL_FENCE_HIDE
+    unset _CEL_FENCE_DOCKER _CEL_FENCE_RO _CEL_FENCE_HIDE _CEL_FENCE_STATIC _CEL_FENCE_RECORD
     exec bwrap --unshare-user --unshare-pid "${net[@]}" --die-with-parent \
       --bind / / --dev-bind /dev /dev --proc /proc "${bargs[@]}" \
       -- /bin/bash -c "$_FENCE_CMD_WRAP" _ "$@"
@@ -379,7 +412,7 @@ fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))' || fail "cannot b
   fi
   plan_covers
   cover_records
-  unset _CEL_FENCE_DOCKER _CEL_FENCE_RO _CEL_FENCE_HIDE
+  unset _CEL_FENCE_DOCKER _CEL_FENCE_RO _CEL_FENCE_HIDE _CEL_FENCE_STATIC _CEL_FENCE_RECORD
 
   # This process is the namespace's init (pid 1, whose parent is nothing). The command is
   # not it, nor its direct child: a test's $PPID is a real process above 1, as it was under
@@ -1204,16 +1237,23 @@ export CEL_SUB_ANTHROPIC_URL="$_SUITE_DEAD_URL/api/oauth/usage" \
 # them from HOME); and the headless Chrome that tests/lib/dash-browser.mjs finds
 # under CEL_TEST_TOOLS_HOME, the real home. mise is pinned above.
 export CEL_TEST_TOOLS_HOME="$_suite_real_home"
+# The git identity every test's HOME starts from (_suite_home): written once here, as the five settings it always had.
+_SUITE_GIT_TMPL="$TMPDIR/.git-identity.tmpl"
+: > "$_SUITE_GIT_TMPL"
+[ -z "$_suite_name" ] || git config --file "$_SUITE_GIT_TMPL" user.name "$_suite_name"
+[ -z "$_suite_mail" ] || git config --file "$_SUITE_GIT_TMPL" user.email "$_suite_mail"
+[ -z "$_suite_branch" ] || git config --file "$_SUITE_GIT_TMPL" init.defaultBranch "$_suite_branch"
+# no fixture repo runs background maintenance: git 2.56 detaches a repack after a commit or a fetch, and it
+# deletes packs under a `git clone <path>` of the same repo (b175, b181)
+git config --file "$_SUITE_GIT_TMPL" maintenance.auto false; git config --file "$_SUITE_GIT_TMPL" gc.auto 0
+# THE GIT IDENTITY IS WRITTEN ONCE PER RUN. Every test's global git config is the same five settings, and writing
+# it with git config cost five git processes per test; the run writes the file once (_SUITE_GIT_TMPL, above) and each test's HOME gets a copy of it. The copy is byte for byte what git config wrote.
 _suite_home() { # <dir> - this process's HOME is <dir>, a scratch directory of this run's
   mkdir -p "$1"
   local g="$1/git-identity.config"
-  : > "$g"
-  [ -z "$_suite_name" ] || git config --file "$g" user.name "$_suite_name"
-  [ -z "$_suite_mail" ] || git config --file "$g" user.email "$_suite_mail"
-  [ -z "$_suite_branch" ] || git config --file "$g" init.defaultBranch "$_suite_branch"
+  cp -- "$_SUITE_GIT_TMPL" "$g"
   # no fixture repo runs background maintenance: git 2.56 detaches a repack after a commit or a fetch, and it
   # deletes packs under a `git clone <path>` of the same repo (b175, b181)
-  git config --file "$g" maintenance.auto false; git config --file "$g" gc.auto 0
   export HOME="$1" GIT_CONFIG_GLOBAL="$g" CARGO_HOME="$_suite_cargo_home" RUSTUP_HOME="$_suite_rustup_home"
 }
 
@@ -1350,7 +1390,7 @@ _suite_ns() { # <net|keepnet> [<proxy socket>] -> NSCMD, the words that run a co
   # every namespace hides the whole .px folder it sits in (_CEL_FENCE_HIDE). A test with no proxy keeps none of it.
   local allow="$_SUITE_NS_ALLOW"
   [ -z "${2:-}" ] || allow="$allow:${2%/*}"
-  NSCMD=(/usr/bin/env _CEL_FENCE_RO="$_SUITE_NS_RO" _CEL_FENCE_HIDE="$CEL_SUITE_FENCE/.px" _CEL_FENCE_BRIDGE="$CEL_ROOT/tests/lib/fence-proxy.py" ${2:+_CEL_FENCE_PROXY="$2"} /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$allow" "$_SUITE_NS_SWEEP" --)
+  NSCMD=(/usr/bin/env _CEL_FENCE_RO="$_SUITE_NS_RO" _CEL_FENCE_HIDE="$CEL_SUITE_FENCE/.px" _CEL_FENCE_BRIDGE="$CEL_ROOT/tests/lib/fence-proxy.py" ${2:+_CEL_FENCE_PROXY="$2"} ${_SUITE_FENCE_STATIC:+_CEL_FENCE_STATIC="$_SUITE_FENCE_STATIC"} /bin/bash "$CEL_ROOT/tests/run.sh" --fence-ns "$1" "$allow" "$_SUITE_NS_SWEEP" --)
 }
 _suite_ns_preflight() { # the first tool that makes both fences works and is used for the whole run
   local m t out="" errs=""
@@ -1593,6 +1633,18 @@ for i in "${!FILES[@]}"; do
 done
 
 _suite_ns_preflight
+# THE FENCE'S STATIC ANSWERS, asked once for the run (the fence's rp_m and rp_p, in its own header): the same
+# command as a test's fence in `static` mode, which records each answer it asks as it asks it. A run that cannot make
+# the record goes on without one, and every test's fence asks as it did before.
+_SUITE_FENCE_STATIC=""
+if [ "$_suite_already_fenced" != 1 ]; then
+  _suite_ns static
+  if [ "${#NSCMD[@]}" -gt 0 ] && _CEL_FENCE_RECORD="$CEL_SUITE_FENCE/.px/fence-static.rec" "${NSCMD[@]}" >/dev/null 2>&1 \
+     && [ -s "$CEL_SUITE_FENCE/.px/fence-static.rec" ]; then
+    mv -f -- "$CEL_SUITE_FENCE/.px/fence-static.rec" "$CEL_SUITE_FENCE/.px/fence-static" && _SUITE_FENCE_STATIC="$CEL_SUITE_FENCE/.px/fence-static"
+  fi
+  rm -f -- "$CEL_SUITE_FENCE/.px/fence-static.rec"
+fi
 pass=0; fail=0
 
 # THE SANDBOX TEST IMAGE IS BUILT HERE, OUTSIDE THE FENCE, before any test (CONTRIBUTING.md, "Network and home"). The
