@@ -659,7 +659,13 @@ if [ "$1 $2" = 'backlog list' ] && [ -f "${0%/*}/fail" ]; then
 fi
 printf '[]'
 SH
-  assert_eq "$(curl -fsS -m 20 "$url" | jq -c '[.products[].state]')" '["read","read"]' || return 1
+  # the server may have read the workspace file as it was at boot: ask until it has this one
+  local first; for i in {1..40}; do
+    first="$(curl -fsS -m 20 "$url" | jq -c '[.products[].state]')"
+    [ "$first" != '["read","read"]' ] || break
+    sleep 0.25
+  done
+  assert_eq "$first" '["read","read"]' || return 1
   touch "$T/bin/fail"
   curl -fsS -m 20 "$url" >/dev/null
   for i in {1..100}; do [ ! -f "$T/bin/reading" ] || break; sleep 0.02; done

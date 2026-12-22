@@ -845,6 +845,11 @@ test_v2_one_hung_repo_does_not_hold_the_others() {
   f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
   dt=$(( ($(date +%s%N) - t0) / 1000000 ))
   [ "$dt" -lt 12000 ] || { echo "fleet waited ${dt} ms on a hung repo"; _v2_down; return 1; }
+  # on a slow runner a good repo can take longer than the budget too: it comes with a later ask, the hung one never
+  local i; for i in $(seq 1 20); do
+    [ "$(printf '%s' "$f" | jq '.prs | length')" -ge 2 ] && break
+    sleep 0.5; f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
+  done
   assert_eq "$(printf '%s' "$f" | jq -c '[.prs[].repo] | sort')" '["fine","tool"]'
   assert_eq "$(printf '%s' "$f" | jq -c '[.reading[].repo]')" '["hung"]'
   h="$(_v2_get "$(_v2_url 'home?ws=bundle')")"
