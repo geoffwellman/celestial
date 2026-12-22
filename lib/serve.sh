@@ -603,8 +603,28 @@ _serve_build_daemon_class() { # <pid> <command> -> the daemon's main class
   esac
   return 1
 }
+# THE SUITE'S OWN CANARY IS NOT A SERVER. tests/run.sh starts one loopback
+# listener in a fork of its own, so its parent is the runner, and its argv names
+# the canary file under the runner's cel-tests.* temp dir (the runner reads its
+# port from there to refuse it). It lives as long as that run; reported, it was
+# a new report on every run. Exact: the argv names <dir>/cel-tests.<x>/.canary-port,
+# or the listener's direct parent's argv names tests/run.sh. Nothing else
+# (another python3, a canary-named file outside a cel-tests dir, a server a
+# test starts from its own subprocess) is skipped on that account.
+_serve_suite_canary() { # <pid> <command> -> 0 when it is the suite's canary
+  local pid="$1" cmd="$2" proc="${CEL_SERVE_PROC_ROOT:-/proc}" line rest ppid parent
+  local -a f=()
+  [[ "$cmd" =~ (^|[[:space:]])[^[:space:]]*/cel-tests\.[^/[:space:]]+/\.canary-port([[:space:]]|$) ]] && return 0
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  line=''; { IFS= read -r line < "$proc/$pid/stat"; } 2>/dev/null || true
+  rest="${line##*)}"; read -ra f <<<"$rest"; ppid="${f[1]:-}"
+  [[ "$ppid" =~ ^[1-9][0-9]*$ ]] || return 1
+  parent="$(tr '\0' ' ' < "$proc/$ppid/cmdline" 2>/dev/null || true)"
+  [[ "$parent" =~ (^|[[:space:]])[^[:space:]]*tests/run\.sh([[:space:]]|$) ]]
+}
 _serve_not_a_preview() { # <pid> <command> [port]
   local pid="$1" cmd="$2" cg unit exe proc="${CEL_SERVE_PROC_ROOT:-/proc}"
+  _serve_suite_canary "$pid" "$cmd" && return 0
   _serve_agent_argv "$cmd" && return 0
   _serve_build_daemon "$pid" "$cmd" && return 0
   _serve_box_service_cmd "$cmd" && return 0

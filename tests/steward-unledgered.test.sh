@@ -6,7 +6,8 @@ source "$CEL_ROOT/tests/lib/serve-fixture.sh"
 
 # THE UNLEDGERED REPORT (rust/crates/cel-steward/src/steps/unledgered.rs), run
 # as `cel steward --step unledgered_report` against a fixture box: unledgered
-# preview/dev servers are reported once per change of the SET. A server is
+# preview/dev servers are said once, and again only when one changes (its command
+# or owner) or has gone a quiet day unchanged (CEL_UNLEDGERED_REMIND_HOURS). A server is
 # known by its unit, or a bare pid by its directory, command name and port
 # (else script) - never the pid, memory or age - so a restarted dev server in
 # the same directory on the same port is the same server. The summary goes to
@@ -263,7 +264,10 @@ test_unledgered_server_outside_every_workspace_names_the_root_told() {
   _ul_tick "$(_ul_pid 3900001 /srv/demo),$(_ul_pid 3900002 /srv/shop 100)"
   assert_eq "$(_ul_sent_to root)" 1 || { _ul_sent; _ul_down; return 1; }
   assert_contains "$(_ul_sent)" "root zeta" || { _ul_down; return 1; }
-  assert_contains "$(_ul_sent)" "Outside every workspace, so reported to workspace zeta's root (the first in the registry): node on port 5173 in /srv/shop." || { _ul_down; return 1; }
+  # zeta is now the first registered workspace, so the outside server that was
+  # reported to alpha's root has a new owner: a change, said again as changed
+  assert_contains "$(_ul_sent)" "Changed: node on port 5173 in /srv/demo (pid 3900001, 240MB, 4000s), owner changed." || { _ul_sent; _ul_down; return 1; }
+  assert_contains "$(_ul_sent)" "Outside every workspace, so reported to workspace zeta's root (the first in the registry): node on port 5173 in /srv/demo; node on port 5173 in /srv/shop." || { _ul_sent; _ul_down; return 1; }
   _ul_down
 }
 
@@ -409,88 +413,172 @@ EOS
   _ul_down
 }
 
-# The same box through the bash `_serve_unledgered_report` and the native
-# step: what each said, mailed and recorded is the same, case by case.
-test_unledgered_report_rust_matches_the_bash() {
+# THE PARITY PIN IS RETIRED (tests/lib/steward-parity.sh: retire a step's parity
+# test when its rules change on purpose). The rules now say when a reported
+# server is said again, and what state records that, which the bash step never did.
+
+_ul_backdate() { # <seconds> - every reported server's clock set that far back
+  local f="$CEL_SERVE_STATE/unledgered-reported.json" t
+  t=$(( $(date +%s) - $1 ))
+  jq --argjson t "$t" 'with_entries(.value |= (.at = $t))' "$f" > "$f.new" && mv "$f.new" "$f"
+}
+
+test_unledgered_unchanged_server_is_said_once_and_a_changed_one_again() {
   _ul_box || { _ul_down; return 1; }
-  local X="$SP_FX" W O R Y L WK LK OK
-  export CEL_UNLEDGERED_MIN_AGE_MIN=15
-  W="$(_ul_pid 3900002 "$X/alpha/repos/widget/web" 300)"      # bundle-orch's repo
-  O="$(_ul_pid 3900001 /srv/demo 240)"                         # outside every workspace
-  R="$(_ul_pid 3900003 "$X/alpha/notes" 100)"                  # root's own directory
-  Y="$(_ul_pid 3900004 /srv/young 50 60)"                      # young: not counted
-  L="$(_ul_pid 3900005 "$X/alpha/.cel/solo/bundle/CEL-x/app" 70)"   # the lane's
-  WK="dir:$X/alpha/repos/widget/web node port 5173"
-  LK="dir:$X/alpha/.cel/solo/bundle/CEL-x/app node port 5173"
-  OK="dir:/srv/demo node port 5173"
-  # first: three new - told its owner, outside, root's own - and a young one
-  export CEL_SERVE_ADOPT_DATA="[$W,$O,$R,$Y]"
-  sp_save; sp_case first unledgered_report
-  # unchanged: from what first left, the same set says nothing
-  sp_restore; _ul_step >/dev/null 2>&1
-  sp_save; sp_case unchanged unledgered_report
-  # gone: root's own left; the widget server restarted young under its key is
-  # still counted (in the list, not new), the young one still is not
-  export CEL_SERVE_ADOPT_DATA="[$(_ul_pid 3900042 "$X/alpha/repos/widget/web" 90 5),$O,$Y]"
-  sp_save; sp_case gone unledgered_report
-  # units: by name, with and without a directory, one in a product's dir
-  sp_restore; rm -f "$CEL_SERVE_STATE/unledgered-reported.json"; _ul_forget
-  export CEL_SERVE_ADOPT_DATA='[{"unit":"vite-old","pid":3900006,"memory_mb":240,"age_seconds":4000,"worktree":"/srv/old","command":"vite"},{"unit":"api-dev","memory_mb":20,"age_seconds":4000,"worktree":"","command":"x"},{"unit":"bundle-preview","pid":3900007,"port":4000,"memory_mb":30,"age_seconds":4000,"worktree":"'"$X"'/alpha/products/bundle","command":"wrangler dev"}]'
-  sp_save; sp_case units unledgered_report
-  # identity: a port, else the script, tells node servers in one dir apart
-  sp_restore; rm -f "$CEL_SERVE_STATE/unledgered-reported.json"; _ul_forget
-  export CEL_SERVE_ADOPT_DATA='[{"pid":3900010,"port":5173,"memory_mb":240,"age_seconds":4000,"worktree":"/srv/app","command":"node /srv/app/node_modules/.bin/vite --port 5173"},{"pid":3900011,"memory_mb":90,"age_seconds":4000,"worktree":"/srv/app","command":"node --inspect /srv/app/a.js"},{"pid":3900012,"memory_mb":80,"age_seconds":4000,"worktree":"/srv/app","command":"node b.js"},{"pid":3900013,"memory_mb":60,"age_seconds":4000,"worktree":"/srv/app","command":"python3 -m http.server 8000"}]'
-  sp_save; sp_case ident unledgered_report
-  # rootfail: root's mailbox refuses - said, and the state is left as it was
-  sp_restore; rm -f "$CEL_SERVE_STATE/unledgered-reported.json"; _ul_forget; _ul_down_box alpha
-  export CEL_SERVE_ADOPT_DATA="[$W,$O]"
-  sp_save; sp_case rootfail unledgered_report
-  # owed: the set unchanged, two owners still owed their lines (sorted by owner)
-  sp_restore; _ul_up_box alpha
-  export CEL_SERVE_ADOPT_DATA="[$W,$O,$L]"
-  printf '{"%s":{"name":"o"},"%s":{"name":"w","owed":"alpha bundle-orch"},"%s":{"name":"l","owed":"alpha bundle-builder"}}\n' "$OK" "$WK" "$LK" \
-    > "$CEL_SERVE_STATE/unledgered-reported.json"
-  sp_save; sp_case owed unledgered_report
-  # owedfail: the same, the mailbox refusing: still owed, state untouched
-  sp_restore; _ul_down_box alpha
-  sp_save; sp_case owedfail unledgered_report
-  # junk: a state file not an object, a min age not digits (the default 15)
-  sp_restore; _ul_up_box alpha; _ul_forget
-  printf '[1]\n' > "$CEL_SERVE_STATE/unledgered-reported.json"
-  export CEL_UNLEDGERED_MIN_AGE_MIN=abc CEL_SERVE_ADOPT_DATA="[$O,$Y,$(_ul_pid 3900008 /srv/mid 10 899)]"
-  sp_save; sp_case junk unledgered_report
-  # noadopt: serve_adopt_json failing says nothing
-  printf 'serve_adopt_json() { return 3; }\n' > "$SP_STUBS"
-  sp_save; sp_case noadopt unledgered_report
-  # noroot: a change, but no workspace to tell
-  : > "$SP_STUBS"; printf 'workspaces: {}\n' > "$CEL_REGISTRY"; rm -f "$CEL_SERVE_STATE/unledgered-reported.json"
-  sp_save; sp_case noroot unledgered_report
-  local c
-  for c in first unchanged gone units ident rootfail owed owedfail junk noadopt noroot; do sp_same "$c" || { _ul_down; return 1; }; done
-  assert_contains "$(sp_got first mail)" "told bundle-orch (alpha)" || { _ul_down; return 1; }
-  assert_contains "$(sp_got first mail)" "Outside every workspace, so reported to workspace alpha's root (the first in the registry): node on port 5173 in /srv/demo." || { _ul_down; return 1; }
-  assert_contains "$(sp_got first mail)" "steward: new unledgered preview/dev server(s) in your directory: node on port 5173 in $X/alpha/repos/widget/web" || { _ul_down; return 1; }
-  assert_contains "$(sp_got first mail)" "node on port 5173 in $X/alpha/notes (pid 3900003, 100MB, 4000s). Now 3, biggest first:" || { _ul_down; return 1; }
-  case "$(sp_got first mail)" in *young*) echo "a young server was reported"; _ul_down; return 1 ;; esac
-  assert_contains "$(sp_got first out)" "steward: unledgered preview/dev servers changed." || { _ul_down; return 1; }
-  assert_eq "$(sp_got unchanged out)" "" || { _ul_down; return 1; }
-  [ "$(grep -c '"from":"steward"' "$T/new.r/unchanged/mail")" = "$(grep -c '"from":"steward"' "$T/new.r/first/mail")" ] \
-    || { echo "an unchanged set was reported"; _ul_down; return 1; }
-  assert_contains "$(sp_got gone mail)" "Gone: node on port 5173 in $X/alpha/notes. Now 2, biggest first: node on port 5173 in /srv/demo (pid 3900001, 240MB, 4000s); node on port 5173 in $X/alpha/repos/widget/web (pid 3900042, 90MB, 5s)." || { _ul_down; return 1; }
-  assert_contains "$(sp_got units mail)" "New: vite-old in /srv/old (pid 3900006, 240MB, 4000s); bundle-preview in $X/alpha/products/bundle (pid 3900007, 30MB, 4000s), told bundle-orch (alpha); api-dev (20MB, 4000s)." || { _ul_down; return 1; }
-  assert_contains "$(sp_got ident mail)" "node on port 5173 in /srv/app (pid 3900010, 240MB, 4000s); node a.js in /srv/app (pid 3900011, 90MB, 4000s); node b.js in /srv/app (pid 3900012, 80MB, 4000s); python3 http.server in /srv/app" || { _ul_down; return 1; }
-  assert_contains "$(sp_got rootfail out)" "unledgered-server change not delivered to root (alpha) - retried next tick" || { _ul_down; return 1; }
-  case "$(sp_got rootfail state)" in *unledgered-reported*) echo "a failed send was recorded"; _ul_down; return 1 ;; esac
-  assert_contains "$(sp_got owed mail)" "steward: new unledgered preview/dev server(s) in your directory: node on port 5173 in $X/alpha/.cel/solo/bundle/CEL-x/app" || { _ul_down; return 1; }
-  case "$(sp_got owed state)" in *owed*) echo "owed lines delivered but still owed"; _ul_down; return 1 ;; esac
-  [ "$(grep -n '"to":"bundle-builder"' "$T/new.r/owed/mail" | head -n1 | cut -d: -f1)" -lt "$(grep -n '"to":"bundle-orch"' "$T/new.r/owed/mail" | head -n1 | cut -d: -f1)" ] \
-    || { echo "owners not told in owner order"; _ul_down; return 1; }
-  assert_contains "$(sp_got owedfail out)" "unledgered-server note not delivered to bundle-builder (alpha) - retried next tick" || { _ul_down; return 1; }
-  assert_contains "$(sp_got owedfail state)" '"owed":"alpha bundle-orch"' || { _ul_down; return 1; }
-  assert_contains "$(sp_got junk mail)" "New: node on port 5173 in /srv/demo" || { _ul_down; return 1; }
-  case "$(sp_got junk mail)" in *srv/mid*|*srv/young*) echo "the junk min age was not 15"; _ul_down; return 1 ;; esac
-  assert_eq "$(sp_got noadopt out)" "" || { _ul_down; return 1; }
-  assert_eq "$(sp_got noroot out)" "" || { _ul_down; return 1; }
-  case "$(sp_got noroot state)" in *unledgered-reported*) echo "noroot recorded a report"; _ul_down; return 1 ;; esac
+  local t X="$SP_FX"
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4000),$(_ul_pid 3900002 /srv/shop 120 4000)"
+  assert_eq "$(_ul_count)" 1 || { _ul_sent; _ul_down; return 1; }
+  # five more ticks, memory and age moving: the same two servers, said once
+  for t in 1 2 3 4 5; do
+    _ul_tick "$(_ul_pid 3900001 /srv/demo $((240 + t)) $((4000 + 60 * t))),$(_ul_pid 3900002 /srv/shop $((120 + t)) $((4000 + 60 * t)))"
+  done
+  assert_eq "$(_ul_count)" 1 || { _ul_sent; _ul_down; return 1; }
+  # the shop server's command changes (same port, so the same server): said again, as changed
+  local shop='{"pid":3900002,"port":5173,"memory_mb":125,"age_seconds":4400,"worktree":"/srv/shop","command":"/usr/bin/node /x/vite --port 5173 --host"}'
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4500),$shop"
+  assert_eq "$(_ul_count)" 2 || { _ul_sent; _ul_down; return 1; }
+  assert_contains "$(_ul_sent | sed -n 2p)" "Changed: node on port 5173 in /srv/shop (pid 3900002, 125MB, 4400s), command changed. Now 2" || { _ul_sent; _ul_down; return 1; }
+  case "$(_ul_sent | sed -n 2p)" in *"New: "*|*"Gone: "*) echo "the change said more than the change: $(_ul_sent | sed -n 2p)"; _ul_down; return 1 ;; esac
+  # unchanged from then on: nothing more, whatever moves
+  for t in 1 2 3; do
+    _ul_tick "$(_ul_pid 3900001 /srv/demo 240 $((4500 + t))),$(printf '%s' "$shop" | sed "s/4400/$((4400 + t))/")"
+  done
+  assert_eq "$(_ul_count)" 2 || { _ul_sent; _ul_down; return 1; }
+  _ul_down
+}
+
+test_unledgered_owner_change_is_said_again_once() {
+  _ul_box || { _ul_down; return 1; }
+  local X="$SP_FX" d="$SP_FX/alpha/notes"
+  _ul_tick "$(_ul_pid 3900001 "$d" 240 4000)"
+  _ul_tick "$(_ul_pid 3900001 "$d" 240 4100)"
+  assert_eq "$(_ul_count)" 1 || { _ul_sent; _ul_down; return 1; }
+  # the registry now gives that directory to widget, a repo of product bundle: same dir, same server, new owner
+  sleep 1
+  printf 'name: alpha\nrepos: [{name: widget, owns_paths: ["%s"]}, {name: slots, lane: builder}]\nproducts:\n  - {name: bundle, repos: [widget, slots]}\n' "$d" > "$X/alpha/workspace.yaml"
+  _ul_tick "$(_ul_pid 3900001 "$d" 240 4200)"
+  assert_eq "$(_ul_sent_to root)" 2 || { _ul_sent; _ul_down; return 1; }
+  assert_contains "$(_ul_sent | grep '^root ' | tail -n1)" "Changed: node on port 5173 in $d (pid 3900001, 240MB, 4200s), owner changed, told bundle-orch (alpha)." || { _ul_sent; _ul_down; return 1; }
+  assert_eq "$(_ul_sent_to bundle-orch)" 1 || { _ul_sent; _ul_down; return 1; }
+  _ul_tick "$(_ul_pid 3900001 "$d" 240 4300)"
+  _ul_tick "$(_ul_pid 3900001 "$d" 240 4400)"
+  assert_eq "$(_ul_sent_to root)" 2 || { _ul_sent; _ul_down; return 1; }
+  assert_eq "$(_ul_sent_to bundle-orch)" 1 || { _ul_sent; _ul_down; return 1; }
+  _ul_down
+}
+
+test_unledgered_unchanged_server_is_said_again_after_the_quiet_interval() {
+  _ul_box || { _ul_down; return 1; }; export CEL_UNLEDGERED_REMIND_HOURS=1
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4000)"
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4100)"
+  assert_eq "$(_ul_count)" 1 || { _ul_sent; _ul_down; return 1; }
+  _ul_backdate 3000
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4200)"
+  assert_eq "$(_ul_count)" 1 || { _ul_sent; _ul_down; return 1; }
+  _ul_backdate 7200
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 11300)"
+  assert_eq "$(_ul_count)" 2 || { _ul_sent; _ul_down; return 1; }
+  assert_contains "$(_ul_sent | sed -n 2p)" "still here. Unchanged for 1h, said again: node on port 5173 in /srv/demo (pid 3900001, 240MB, 11300s)." || { _ul_sent; _ul_down; return 1; }
+  # its clock started again at that report: the next tick says nothing
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 11400)"
+  assert_eq "$(_ul_count)" 2 || { _ul_sent; _ul_down; return 1; }
+  unset CEL_UNLEDGERED_REMIND_HOURS
+  _ul_down
+}
+
+test_unledgered_quiet_interval_defaults_to_a_day() {
+  _ul_box || { _ul_down; return 1; }; unset CEL_UNLEDGERED_REMIND_HOURS
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4000)"
+  _ul_backdate $((23 * 3600))
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4100)"
+  assert_eq "$(_ul_count)" 1 || { _ul_sent; _ul_down; return 1; }
+  _ul_backdate $((25 * 3600))
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4200)"
+  assert_eq "$(_ul_count)" 2 || { _ul_sent; _ul_down; return 1; }
+  assert_contains "$(_ul_sent | sed -n 2p)" "Unchanged for 24h, said again:" || { _ul_sent; _ul_down; return 1; }
+  _ul_down
+}
+
+# A state file from before the command and owner were recorded: its servers
+# are adopted silently (no report), and the fields are filled in.
+test_unledgered_state_from_before_is_adopted_without_a_report() {
+  _ul_box || { _ul_down; return 1; }
+  printf '{"dir:/srv/demo node port 5173":{"name":"node on port 5173 in /srv/demo"}}\n' > "$CEL_SERVE_STATE/unledgered-reported.json"
+  _ul_tick "$(_ul_pid 3900001 /srv/demo 240 4000)"
+  assert_eq "$(_ul_count)" 0 || { _ul_sent; _ul_down; return 1; }
+  assert_eq "$(jq -r '.["dir:/srv/demo node port 5173"].cmd' "$CEL_SERVE_STATE/unledgered-reported.json")" "/usr/bin/node /x/vite --port 5173" || { _ul_state; _ul_down; return 1; }
+  assert_eq "$(jq -r '.["dir:/srv/demo node port 5173"].owner' "$CEL_SERVE_STATE/unledgered-reported.json")" "alpha root outside" || { _ul_state; _ul_down; return 1; }
+  jq -e '.["dir:/srv/demo node port 5173"].at | numbers' "$CEL_SERVE_STATE/unledgered-reported.json" >/dev/null || { _ul_state; _ul_down; return 1; }
+  _ul_down
+}
+
+# THE SUITE'S OWN CANARY IS NEVER A SERVER (lib/serve.sh _serve_suite_canary).
+# tests/run.sh starts one loopback listener, forked from the runner, whose argv
+# names <dir>/cel-tests.<x>/.canary-port. Reported, it was a new report every
+# run. A listener is the suite's when its argv names such a file, or its direct
+# parent's argv names tests/run.sh - nothing else is skipped on that account.
+_ul_canary_row() { # <pid> <argv> -> one bare-pid row for a listener
+  printf '{"pid":%s,"port":41234,"memory_mb":9,"age_seconds":400,"worktree":"%s","command":"%s"}' \
+    "$1" "$SP_FX/suite" "$2"
+}
+_ul_proc_with_parent() { # <pid> <parent-pid> [parent-argv] - a fake /proc process and its parent
+  local X="$SP_FX"
+  serve_fixture_alive "$1" "$2"
+  printf '%s (python3) S %s 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n' "$1" "$2" > "$X/proc/$1/stat"
+  if [ -n "${3:-}" ]; then
+    mkdir -p "$X/proc/$2"
+    printf '%s' "$3" | tr ' ' '\0' > "$X/proc/$2/cmdline"
+  fi
+}
+
+test_unledgered_suite_canary_is_never_reported() {
+  _ul_box || { _ul_down; return 1; }
+  local X="$SP_FX" runner=3900031 argv
+  _ul_proc_with_parent 3900030 "$runner" "/bin/bash tests/run.sh run-cmd.test.sh"
+  argv="python3 - $X/suite/cel-tests.Ab12Cd/.canary-port $runner"
+  _ul_tick "$(_ul_canary_row 3900030 "$argv")"
+  _ul_tick "$(_ul_canary_row 3900030 "$argv")"
+  _ul_tick "$(_ul_canary_row 3900030 "$argv")"
+  assert_eq "$(_ul_count)" 0 || { _ul_sent; _ul_down; return 1; }
+  # not offered to `cel serve adopt` (what doctor counts) either
+  assert_eq "$(CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$CEL_ROOT/bin/cel" serve adopt --json | jq length)" 0 || { _ul_down; return 1; }
+  _ul_down
+}
+
+test_unledgered_canary_named_by_argv_alone_is_never_reported() {
+  _ul_box || { _ul_down; return 1; }
+  local X="$SP_FX"
+  _ul_proc_with_parent 3900030 1
+  _ul_tick "$(_ul_canary_row 3900030 "python3 - $X/suite/cel-tests.Ab12Cd/.canary-port 3900031")"
+  _ul_tick "$(_ul_canary_row 3900030 "python3 - $X/suite/cel-tests.Ab12Cd/.canary-port 3900031")"
+  assert_eq "$(_ul_count)" 0 || { _ul_sent; _ul_down; return 1; }
+  _ul_down
+}
+
+test_unledgered_listener_of_the_suite_runner_is_never_reported() {
+  _ul_box || { _ul_down; return 1; }
+  _ul_proc_with_parent 3900040 3900041 "/bin/bash tests/run.sh run-cmd.test.sh"
+  _ul_tick "$(_ul_canary_row 3900040 "python3 -m http.server 8000")"
+  _ul_tick "$(_ul_canary_row 3900040 "python3 -m http.server 8000")"
+  assert_eq "$(_ul_count)" 0 || { _ul_sent; _ul_down; return 1; }
+  _ul_down
+}
+
+# The look-alikes are still reported: a canary-named file outside any cel-tests
+# dir, a cel-tests dir without the canary file, and a listener whose parent is
+# some other script.
+test_unledgered_canary_look_alikes_are_still_reported() {
+  _ul_box || { _ul_down; return 1; }
+  _ul_proc_with_parent 3900050 1
+  _ul_proc_with_parent 3900051 1
+  _ul_proc_with_parent 3900052 3900053 "/bin/bash /srv/build.sh"
+  local a b c
+  a='{"pid":3900050,"port":41231,"memory_mb":90,"age_seconds":400,"worktree":"/srv/one","command":"python3 - /srv/one/.canary-port 1"}'
+  b='{"pid":3900051,"port":41232,"memory_mb":60,"age_seconds":400,"worktree":"/srv/two","command":"python3 - /tmp/cel-tests.Ab12Cd/notes.txt 1"}'
+  c='{"pid":3900052,"port":41233,"memory_mb":30,"age_seconds":400,"worktree":"/srv/three","command":"python3 -m http.server 8000"}'
+  _ul_tick "$a,$b,$c"
+  assert_eq "$(_ul_sent_to root)" 1 || { _ul_sent; _ul_down; return 1; }
+  assert_contains "$(_ul_sent)" "New: python3 on port 41231 in /srv/one (pid 3900050, 90MB, 400s); python3 on port 41232 in /srv/two (pid 3900051, 60MB, 400s); python3 on port 41233 in /srv/three (pid 3900052, 30MB, 400s)" \
+    || { _ul_sent; _ul_down; return 1; }
   _ul_down
 }
