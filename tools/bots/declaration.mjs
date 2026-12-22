@@ -19,7 +19,8 @@ export function declaration(text, enabled, override, workspace) {
   if (bad.length) throw new Error(`not a valid bot: ${explain(bad).join('; ')}`);
   let next = text;
   if (override !== undefined) next = next.replace(/^id:.*$/m, `id: ${bot.id}`);
-  if (workspace !== undefined) next = next.replace(/workspace:[ \t]*[^,}\s#]+/, `workspace: ${workspace}`);
+  // the scope's own workspace, on its line or in its block: the same word in a comment above it is not the setting
+  if (workspace !== undefined) next = next.replace(/^(scope:(?:[^\n#]|\n[ \t])*?\bworkspace:[ \t]*)[^,}\s#]+/m, `$1${workspace}`);
   next = /^enabled:.*$/m.test(next) ? next.replace(/^enabled:.*$/m, `enabled: ${enabled}`)
     : next.replace(/^(id:.*)$/m, `$1\nenabled: ${enabled}`);
   // Preserve comments for ordinary block YAML. For flow mappings or aliases

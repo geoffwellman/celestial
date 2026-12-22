@@ -413,6 +413,25 @@ test('add: a file that already names a real workspace adds without the flag', ()
   assert.equal(r.status, 0, r.stderr);
   assert.equal(rig.declared('housekeeper').scope.workspace, 'beta');
 });
+test('add: a file that names an unregistered workspace, a template by its path included, is refused without the flag', () => {
+  const rig = addRig();
+  const r = rig.add([join(root, 'templates', 'bots', 'housekeeper.yaml')]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /my-workspace/);
+  assert.match(r.stderr, /--workspace/);
+  assert.equal(existsSync(join(rig.dir, 'bots', 'housekeeper.yaml')), false);
+});
+test('add: a comment that says workspace: above the scope is left alone, and the file keeps its comments', () => {
+  const rig = addRig();
+  const path = join(rig.dir, 'mine.yaml');
+  const text = readFileSync(join(root, 'templates', 'bots', 'housekeeper.yaml'), 'utf8');
+  writeFileSync(path, `# set workspace: below\n${text}`);
+  const r = rig.add([path, '--workspace', 'beta']);
+  assert.equal(r.status, 0, r.stderr);
+  const saved = readFileSync(join(rig.dir, 'bots', 'housekeeper.yaml'), 'utf8');
+  assert.match(saved, /^# set workspace: below$/m);
+  assert.equal(rig.declared('housekeeper').scope.workspace, 'beta');
+});
 test('add: the flag overrides the workspace a file names', () => {
   const rig = addRig();
   const r = rig.add([join(root, 'templates', 'bots', 'housekeeper.yaml'), '--workspace', 'alpha']);

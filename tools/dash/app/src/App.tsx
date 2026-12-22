@@ -112,6 +112,7 @@ function Shell() {
   const [landing, setLanding] = useState(false)
   // the words of the last Defer all for a product, shown above the page until the next move
   const [deferred, setDeferred] = useState("")
+  useEffect(() => setDeferred(""), [path, ws])
   useGoKeys(ws)
   // Defer all for a product, from the palette: the Inbox's own read of what waits on him, then its bulk defer for that product
   const deferAll = async (productWs: string, product: string) => {
@@ -121,7 +122,10 @@ function Shell() {
       const response = await fetch(`/api/v2/decisions?ws=${encodeURIComponent(productWs)}`, { headers: { accept: "application/json" } })
       if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
       const read = (await response.json()) as DecisionsFeed
-      if (!read.items) words = `${product}'s asks are still being read; try Defer all again in a moment.`
+      if (!read.items)
+        words = read.unavailable?.includes("decisions")
+          ? `${product}'s asks could not be read, so nothing was put off.`
+          : `${product}'s asks are still being read; try Defer all again in a moment.`
       else {
         const names = (feed.data?.products ?? []).filter((p) => p.ws === productWs).map((p) => p.name)
         words = await deferProduct(read.items, productWs, product, names)

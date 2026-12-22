@@ -119,8 +119,10 @@ async function owned(v) {
     // the name is checked as a bot's scope.workspace is, then the workspace must be one the registry names
     let made;
     try { made = declaration(readFileSync(src, 'utf8'), false, flags.id, flags.workspace); } catch (e) { fail(`${e.message}; nothing was added`); }
-    if (flags.workspace !== undefined && !registeredWorkspaces().includes(flags.workspace)) fail(`no workspace '${flags.workspace}' is registered here (registered: ${registeredWorkspaces().join(', ')}); nothing was added`);
     const { bot, text } = made;
+    // a file's own workspace is held to the same: a template added by its path still names the placeholder
+    const known = registeredWorkspaces();
+    if (!known.includes(bot.scope.workspace)) fail(`no workspace '${bot.scope.workspace}' is registered here (registered: ${known.join(', ')}): name one with --workspace <ws>; nothing was added`);
     const id = bot.id; const dest = file(id);
     if (existsSync(dest) || existsSync(join(BOTS, `${id}.yml`))) fail(`not added: ${dest} already exists`);
     publish(dest, text, true);

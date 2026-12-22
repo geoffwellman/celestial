@@ -252,4 +252,7 @@ test("the palette's Defer all for a product puts off that product's waiting asks
   expect(sent.map((i) => i.id)).toEqual(waiting)
   expect(sent.every((i) => i.action === "defer" && i.value === "tomorrow")).toBe(true)
   expect(await screen.findByText(`Put off ${waiting.length} of widget until tomorrow.`)).toBeInTheDocument()
+  // the words go with the next move, never following him from page to page
+  await user.keyboard("gb")
+  await waitFor(() => expect(screen.queryByText(/^Put off/)).toBeNull())
 })
