@@ -979,7 +979,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const readIds = async () => {
       const had = homeIds.get(k);
       const r = await within(idP, wait);
-      return !r && had && Date.now() - had.at <= HOME_IDS_MAX ? had.v : read('agents', idP);
+      if (!r) {
+        if (had && Date.now() - had.at <= HOME_IDS_MAX) return had.v;
+        loading.push('agents');
+        return null;
+      }
+      if (!r.v) unavailable.push('agents');
+      return r.v;
     };
     const [who, doc, needs, pulls, use, appr] = await Promise.all([
       readIds(), read('fleet', boxFleet()), read('decisions', Promise.resolve(decisions()).then(visibleCards)),
