@@ -15,7 +15,7 @@ import { connect } from 'node:net';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
-import { checksOf, createForge, prChangedAt } from './forge.mjs';
+import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs';
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
@@ -3808,13 +3808,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // test seam: drop the slow caches so a test can watch a cold start
   if (process.env.CEL_TESTING) process.on('SIGUSR2', () => { for (const k of Object.keys(flights)) delete flights[k]; backoff.clear(); feedDrop(); });
-  // Drop only the layers that compose PRs, including Classic's per-workspace copy.
+  // Drop only the layers that compose PRs, including Classic's per-workspace copy. A PR change re-reads
+  // only its own repo's lists (b167: one PR landed anywhere re-read every repo's, 60 children in a minute);
+  // the composed layers are rebuilt from the kept lists at no cost. A marker naming no repo drops them all.
   let prVersion = prChangedAt();
   function checkPrs() {
     const next = prChangedAt();
     if (next !== prVersion) {
+      const repos = new Set(prChangedRepos(prVersion));
       prVersion = next;
-      for (const k of Object.keys(flights)) if (/^(prs:|home:open:|homefeed:|pulls:home:)/.test(k)) delete flights[k];
+      const listOfKey = (k) => k.split(':')[2];
+      for (const k of Object.keys(flights)) {
+        if (/^(home:open:|homefeed:|pulls:home:)/.test(k)) delete flights[k];
+        else if (k.startsWith('prs:') && (!repos.size || repos.has(listOfKey(k)))) delete flights[k];
+      }
       for (const k of Object.keys(cache)) if (k.startsWith('prs:')) delete cache[k];
       for (const k of feeds.keys()) if (/^(pulls|merges|cycle|heat):/.test(k)) feeds.delete(k);
     }
