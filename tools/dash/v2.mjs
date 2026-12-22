@@ -955,6 +955,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return kept || p; // the page never waits on a re-read
   };
   const within = (p, ms) => Promise.race([Promise.resolve(p).then((v) => ({ v }), () => ({ v: null })), sleep(ms).then(() => null)]);
+  // Who is running, as Home last had it, per scope: an agent's change makes the roster be read again, and one slower
+  // than the page's wait must not blank the agents the page shows (b131). A minute at most, then it says it is reading.
+  const homeIds = new Map();
+  const HOME_IDS_MAX = 60000;
   const home = async (wss, all) => {
     const wait = FAST_WAIT();
     const loading = []; const unavailable = [];
@@ -967,8 +971,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const k = wsKey(wss);
     const prsP = slow(`home:open:${k}`, 60000, () => open(wss));
     const apprP = prsP.then((p) => (p ? approvals(wss, p) : new Map()));
-    const [id, doc, needs, pulls, use, appr] = await Promise.all([
-      read('agents', identities(wss)), read('fleet', boxFleet()), read('decisions', Promise.resolve(decisions()).then(visibleCards)),
+    const idP = Promise.all([identities(wss), agents()]).then(([v, list]) => {
+      const got = { id: v, roster: list || [] };
+      homeIds.set(k, { v: got, at: Date.now() });
+      return got;
+    });
+    const readIds = async () => {
+      const had = homeIds.get(k);
+      const r = await within(idP, wait);
+      return !r && had && Date.now() - had.at <= HOME_IDS_MAX ? had.v : read('agents', idP);
+    };
+    const [who, doc, needs, pulls, use, appr] = await Promise.all([
+      readIds(), read('fleet', boxFleet()), read('decisions', Promise.resolve(decisions()).then(visibleCards)),
       read('prs', prsP), read('usage', usage(wss)), read('approvals', apprP),
     ]);
     // a repo whose PRs could not be listed is named, not drawn as no PRs,
@@ -981,12 +995,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     for (const u of openReading(wss)) loading.push(`prs:${u.repo}`);
     if (use && failing.has('quota')) unavailable.push('usage');
     if (appr && appr.unavailable) unavailable.push('approvals');
-    const f = fleetOf(id || { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
+    const f = fleetOf(who ? who.id : { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
     const docWs = (n) => ((doc && doc.workspaces) || []).find((x) => x.name === n) || {};
     const agentsOut = [];
     // every agent on the box, not only those identity places in a workspace: the core, the leads and team
     // members as cel names them, each in its workspace (or the box, for core); the box-wide view takes them all
-    const roster = (await agents()) || [];
+    const roster = who ? who.roster : [];
     const allWs = await workspaces();
     const placed = new Set([...f.orchestrators, ...f.reviewers].map((a) => a.name));
     for (const a of roster) {
@@ -1034,7 +1048,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         products.push({ ws: ws.name, name: p.name, mode: p.mode, repos,
           // `down` only when the roster was read and it is not on it
           agent: main ? { name: main.name, status: main.status, model: main.model, since: main.since, unread: main.unread, ...(main.error ? { error: main.error } : {}) }
-            : d ? { name: d.name, status: id ? 'down' : 'unknown', model: d.model && d.model !== '-' ? d.model : null, since: null, unread: Number(d.unread) || 0 } : null,
+            : d ? { name: d.name, status: who ? 'down' : 'unknown', model: d.model && d.model !== '-' ? d.model : null, since: null, unread: Number(d.unread) || 0 } : null,
           lanes: mine.filter((a) => a.role === 'lane').map((a) => ({ name: a.name, lane: a.lane, status: a.status, ...(a.error ? { error: a.error } : {}) })),
           worktrees: u && Number.isFinite(Number(u.solo_worktrees)) ? Number(u.solo_worktrees) : null,
           agents: { total: mine.length, working: mine.filter((a) => a.status === 'working').length, blocked: mine.filter((a) => a.status === 'blocked').length },
