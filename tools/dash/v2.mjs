@@ -946,7 +946,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         changedAt: () => stampOf([reviewsFile(ws)]), drop: dropPulls,
         fn: async () => {
           const raw = await run(CEL(), ['pr', 'approvals', '--workspace', ws.name, '--json', ...refs], APPROVALS_RUN_MS());
-          try { const j = JSON.parse(raw || ''); return Array.isArray(j) ? { rows: j } : null; } catch { return null; }
+          let rows;
+          try { rows = JSON.parse(raw || ''); } catch { return null; }
+          if (!Array.isArray(rows)) return null;
+          await listAgain(ws, rows);
+          return { rows };
         },
       });
       const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
@@ -961,6 +965,28 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }));
     out.asOf = ats.length ? Math.min(...ats) : null;
     return out;
+  };
+  // cel asks the forge for each PR's head; the list here is kept for minutes. After a push the two differ, and an approval
+  // of the new head is not shown on the old one (fleetOf). So the list of that repo is read again, once for each approvals
+  // read, before the answer is given (b233).
+  const listAgain = async (ws, rows) => {
+    const headOf = new Map(rows.filter((a) => isObj(a) && isStr(a.ref) && isStr(a.head)).map((a) => [a.ref, a.head]));
+    const behind = (r) => (flights[openKey(ws, r)]?.v?.rows || []).some((p) => {
+      const head = headOf.get(`${r.name}#${p.number}`);
+      return !!head && isStr(p.headRefOid) && head !== p.headRefOid;
+    });
+    const again = await Promise.all(ws.repos.filter((r) => r && r.name && behind(r)).map(async (r) => {
+      const key = openKey(ws, r); const f = flights[key];
+      if (f.p) await f.p; // one already being read may have begun before the push
+      if (!behind(r)) return true;
+      f.t = 0;
+      await repoRead(key, repoTtl(key), () => openRead(ws, r));
+      if (f.p) await f.p;
+      return !behind(r);
+    }));
+    if (!again.some(Boolean)) return;
+    for (const k of Object.keys(flights)) if (k.startsWith('home:open:')) delete flights[k]; // composed from the old list
+    dropPulls(); arrived();
   };
   const REVIEW_OF = { approved: 'APPROVED', changes: 'CHANGES_REQUESTED' };
   // who is running and what is open, from the reads already made: a roster
@@ -1402,6 +1428,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const fileTtl = (override) => Number(process.env[override]) || Number(process.env.CEL_DASH_KEYED_TTL_MS) || Infinity;
   const fileBacked = (ws) => ws.products.every((p) => p.backend === 'file');
   const blTtl = (ws) => fileBacked(ws) ? fileTtl('CEL_DASH_BACKLOG_TTL_MS') : BL_TTL();
+  // every status an item of the working list can have (lib/backlog.sh BACKLOG_STATUSES; tests/dash-v2.test.sh holds them equal)
+  const BL_STATUSES = ['proposed', 'ready', 'building', 'built', 'accepted', 'rejected', 'landed', 'dropped'];
   const blReads = {};
   // the workspace's read: { v: last good list or null, good: its time, failed: whether the last refresh failed, probe: the product files' stamp the last read began at, goodProbe: the same for the last GOOD read (the answer's own stamp) }
   const backlogRead = (ws, changed = false) => {
@@ -1421,26 +1449,34 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       p.then(done, done);
       return p;
     };
+    // ONE LIST FOR A CHANGE (b131): the open and the done items come from one read of the working files, and an edit that
+    // left the archive's files alone does not read the archive. Three lists for each edit kept the edit off the page for
+    // seconds on a busy box. A read no moved file asked for (the ttl's, a retry) reads the archive too.
     const read = () => {
       c.queued = false;
       c.tried = Date.now();
-      const probe = stampOf(productFilesOf(ws));  // before the read: what it saw, or a change made as it ran, shows as a difference
+      const files = productFilesOf(ws);
+      const probe = stampOf(files);  // before the read: what it saw, or a change made as it ran, shows as a difference
       c.probe = probe;
+      const archProbe = stampOf(files.filter((f) => !f.endsWith('/backlog.yaml')));
+      const edited = c.goodProbe !== null && c.goodProbe !== probe;
+      const archKept = edited && fileBacked(ws) && !!c.v && c.v.archiveFailed !== true && c.archProbe === archProbe;
       return Promise.all([
-        run(CEL(), ['backlog', 'list', '--all', '--json', '--workspace', ws.name], 20000),
-        run(CEL(), ['backlog', 'list', '--all', '--done', '--json', '--workspace', ws.name], 20000),
+        run(CEL(), ['backlog', 'list', '--all', '--status', BL_STATUSES.join(','), '--json', '--workspace', ws.name], 20000),
         // the archive: the done items that moved out of the working list, read for the Archived filter
-        run(CEL(), ['backlog', 'list', '--all', '--archived', '--json', '--workspace', ws.name], 20000),
-      ]).then(([open, done, archived]) => {
+        archKept ? null : run(CEL(), ['backlog', 'list', '--all', '--archived', '--json', '--workspace', ws.name], 20000),
+      ]).then(([working, archived]) => {
         let v = null;
         try {
-          const a = JSON.parse(open || ''), d = JSON.parse(done || '');
+          const all = JSON.parse(working || '');
           // an archive that cannot be read keeps the last one read, and the feed names it
           let arch = null;
-          try { const x = JSON.parse(archived || ''); if (Array.isArray(x)) arch = x; } catch { /* no archive read */ }
-          if (Array.isArray(a) && Array.isArray(d)) v = { open: a, done: d, archived: arch ?? (c.v ? c.v.archived || [] : []), archiveFailed: arch === null };
+          if (archKept) arch = c.v.archived || [];
+          else try { const x = JSON.parse(archived || ''); if (Array.isArray(x)) arch = x; } catch { /* no archive read */ }
+          const isDone = (it) => isObj(it) && DONE_STATUS.has(it.status);
+          if (Array.isArray(all)) v = { open: all.filter((it) => !isDone(it)), done: all.filter(isDone), archived: arch ?? (c.v ? c.v.archived || [] : []), archiveFailed: arch === null };
         } catch { /* a failed read */ }
-        if (v) { c.v = v; c.good = Date.now(); c.goodProbe = probe; c.failed = false; c.hold = 0; c.saved = false; saved.write('backlog', ws.name, v, c.good); }
+        if (v) { c.v = v; c.good = Date.now(); c.goodProbe = probe; c.archProbe = v.archiveFailed ? null : archProbe; c.failed = false; c.hold = 0; c.saved = false; saved.write('backlog', ws.name, v, c.good); }
         else { c.failed = true; c.hold = Date.now() + Math.min(blTtl(ws), 60000); }
         return c;
       });
@@ -3551,8 +3587,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return v;
     });
   };
-  // Recompose the review badges on a review write without starting three
-  // backlog list processes. News and the live stream use the same sources.
+  // Recompose the review badges on a review write without starting a
+  // backlog list. News and the live stream use the same sources.
   const productBacklogFiles = (wss) => wss.flatMap((ws) => ws.path ? [...productFilesOf(ws), join(ws.path, '.cel', 'solo-reviews.json')] : []);
   const runEventFiles = (wss) => wss.flatMap((ws) => ws.path ? listOf(join(ws.path, '.cel', 'runs'), /^/)
     .flatMap((p) => listOf(p, /^/).flatMap((r) => [join(r, 'events.jsonl'), join(r, 'halt.json')])) : []);
