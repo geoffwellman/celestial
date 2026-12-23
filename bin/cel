@@ -585,7 +585,7 @@ cel - the celestial plane
                                 no-op until its url and token are in its own folder)
   cel skills list|show|sets [--json]  the Skills screen's reads: every skill and where it loads,
                                 one skill's text, the vendored skill sets (docs/skills.md)
-  cel skills edit|rm|restore|scope|add|set-on|set-off  owner only: change skills, moved or
+  cel skills edit|rm|restore|scope|add|set-on|set-off|off|on  owner only: change skills, moved or
                                 removed in trash, with an audit line (docs/skills.md)
   cel settings list|unused [--json]  the Settings screen's read: every setting, where it is set,
                                 its value and default, who reads it (secrets: set or not)

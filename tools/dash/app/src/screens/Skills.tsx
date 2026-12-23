@@ -318,6 +318,13 @@ export function Skills() {
     refresh()
   }
 
+  // a skill left out of one workspace or one product (cel skills off|on): its agents pick it up at their next start
+  const toggleOff = async (name: string, ws: string, product: string | null, on: boolean) => {
+    const out = await change(on ? "on" : "off", product ? { name, ws, product } : { name, ws })
+    setNotice({ tone: out.ok ? "ok" : "bad", text: out.message })
+    refresh()
+  }
+
   const addDone = (name: string, to: string, path: string) => {
     setAddOpen(false)
     setNotice({ tone: "ok", text: `Added ${name} to ${scopeWord(to)}. Agents pick this up at their next start.` })
@@ -530,6 +537,8 @@ export function Skills() {
               onDelete={() => setAskDelete([openSkill])}
               onMove={(to) => void move([openSkill], to)}
               onSaved={savedEdit}
+              places={places}
+              onSwitch={(name, ws, product, on) => void toggleOff(name, ws, product, on)}
             />
           )}
         </aside>
@@ -627,7 +636,7 @@ const SkillRow = memo(function SkillRow({
           </span>
         </Button>
         <span className="meta sk-meta" title={when(s.changed_at)}>
-          {`${KIND_WORD[kindOf(s)]} · ${ago(s.changed_at) || "unknown"}${read ? ` · ${read}` : ""}`}
+          {`${KIND_WORD[kindOf(s)]} · ${ago(s.changed_at) || "unknown"}${read ? ` · ${read}` : ""}${(s.off_in ?? []).length ? ` · Off in ${(s.off_in ?? []).length} ${(s.off_in ?? []).length === 1 ? "place" : "places"}` : ""}`}
         </span>
       </div>
       <p className="sk-clamp" title={s.description}>
@@ -700,6 +709,51 @@ function TrashList({ rows, busy, onRestore }: { rows: TrashRow[]; busy: boolean;
   )
 }
 
+// A switch for each place a skill can be left out of, as cel reaches it (lib/skills.sh _skills_switch): a workspace's own
+// skill reaches its workspace and that workspace's products, a product's own skill reaches that product alone, and a box,
+// plane, vendored or set skill reaches every place. Each switch shows its effective state: off when its own list or its
+// workspace's list holds the skill, and it says so when the workspace is the one holding it.
+function OffSwitches({ skill, places, onSwitch }: { skill: Skill; places: Place[]; onSwitch: PaneProps["onSwitch"] }) {
+  if (!skill.offable) return null
+  const offIn = new Set(skill.off_in ?? [])
+  const owner = skill.scope.startsWith("workspace:") ? skill.scope.slice("workspace:".length) : null
+  const ownerProduct = skill.scope.startsWith("product:") ? skill.scope.slice("product:".length) : null
+  const rows = places.flatMap((p) => {
+    if (ownerProduct !== null) return p.products.filter((n) => `${p.name}/${n}` === ownerProduct).map((n) => ({ ws: p.name, product: n as string | null }))
+    if (owner !== null && owner !== p.name) return []
+    return [{ ws: p.name, product: null as string | null }, ...p.products.map((n) => ({ ws: p.name, product: n as string | null }))]
+  })
+  if (rows.length === 0) return null
+  const label = (r: { ws: string; product: string | null }) => (r.product ? `${r.ws}/${r.product}` : r.ws)
+  return (
+    <section className="sk-off" aria-labelledby="sk-off-h">
+      <h3 id="sk-off-h">Switched off</h3>
+      <p className="meta">Off in a workspace or a product, its agents leave the skill out at their next start. The skill stays where it is.</p>
+      {(skill.off_not_honoured_by ?? []).length > 0 && (
+        <p className="meta">
+          When off, it is still loaded by {(skill.off_not_honoured_by ?? []).join(", ").replace(/, ([^,]*)$/, " and $1")} agents, where the switch is not proven or absent.
+        </p>
+      )}
+      <ul className="sk-set-ws">
+        {rows.map((r) => {
+          const own = r.product ? `product:${r.ws}/${r.product}` : `workspace:${r.ws}`
+          const throughWs = r.product !== null && offIn.has(`workspace:${r.ws}`)
+          const on = !offIn.has(own) && !throughWs
+          return (
+            <li key={label(r)}>
+              <Switch aria-label={`${skill.name} in ${label(r)}`} checked={on} onCheckedChange={(v) => onSwitch(skill.name, r.ws, r.product, v === true)}>
+                <SwitchThumb />
+              </Switch>
+              <span>{label(r)}</span>
+              <span className="meta">{on ? "on" : throughWs ? `off through ${r.ws}` : "off"}</span>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
 interface PaneProps {
   skill: Skill
   detail: Detail | null
@@ -710,9 +764,11 @@ interface PaneProps {
   onDelete: () => void
   onMove: (to: string) => void
   onSaved: (name: string) => void
+  places: Place[]
+  onSwitch: (name: string, ws: string, product: string | null, on: boolean) => void
 }
 
-function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelete, onMove, onSaved }: PaneProps) {
+function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelete, onMove, onSaved, places, onSwitch }: PaneProps) {
   const [editing, setEditing] = useState<Edit | null>(null)
   const data = detail?.data ?? null
   const save = async () => {
@@ -738,6 +794,12 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
         <dd>{KIND_WORD[kindOf(skill)]}</dd>
         <dt>Loaded by</dt>
         <dd>{skill.loaded_by.length ? skill.loaded_by.join(", ") : "nobody"}</dd>
+        {skill.offable && (
+          <>
+            <dt>Off in</dt>
+            <dd>{(skill.off_in ?? []).length ? (skill.off_in ?? []).map((scope) => scope.replace(/^(workspace|product):/, "")).join(", ") : "nowhere"}</dd>
+          </>
+        )}
         <dt>Where it is</dt>
         <dd>{scopeWord(skill.scope)}</dd>
         {skill.set && (
@@ -768,6 +830,7 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
         )}
       </dl>
       {why && <p className="meta">{why}</p>}
+      <OffSwitches skill={skill} places={places} onSwitch={onSwitch} />
       {detail?.error && (
         <p role="alert" className="sk-error">
           Couldn't read {skill.name}: {detail.error}

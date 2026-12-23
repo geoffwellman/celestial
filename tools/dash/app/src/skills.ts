@@ -41,6 +41,12 @@ export interface Skill {
   set: string | null
   // when an agent (omp, Claude or Pi) last read it, from their session logs; null when none was seen
   last_read?: string | null
+  // the places it is switched off in ("workspace:<ws>", "product:<ws>/<product>"), whether cel can switch it
+  // off at all, and the runtimes that leave it out when it is off or keep loading it anyway
+  off_in?: string[]
+  offable?: boolean
+  off_honoured_by?: string[]
+  off_not_honoured_by?: string[]
 }
 
 export interface SkillDetail extends Skill {

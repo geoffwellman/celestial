@@ -1721,7 +1721,7 @@ _guard_pipeline_owner() { # <role> <normalised command> <raw command> -> 0 and d
 }
 
 # SKILLS ARE THE OWNER'S TO CHANGE (docs/skills.md): `cel skills edit|rm|restore|
-# scope|add|set-on|set-off` writes them, and each refuses an agent itself (lib/skills.sh
+# scope|add|set-on|set-off|off|on` writes them, and each refuses an agent itself (lib/skills.sh
 # _skills_person). This is the tripwire in front of them, for every agent role (a
 # person's own shell is untouched): a line that runs one of those verbs, however the
 # segmenter reads it, and a request to the dashboard's Skills doors for a write
@@ -1731,12 +1731,12 @@ _GUARD_SKILLS_DENY='deny changing skills is the owner'"'"'s, from his own shell 
 _guard_skills_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
   [[ "$3" == *skills* ]] || return 1
   [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
-  if _guard_sends_request "$3" && [[ "$3" =~ api/v2/skills/(edit|rm|restore|scope|add|set-on|set-off)([^a-z-]|$) ]]; then
+  if _guard_sends_request "$3" && [[ "$3" =~ api/v2/skills/(edit|rm|restore|scope|add|set-on|set-off|off|on)([^a-z-]|$) ]]; then
     printf '%s' "$_GUARD_SKILLS_DENY"; return 0
   fi
   local seg
   while IFS= read -r seg || [ -n "$seg" ]; do
-    if [[ "$seg" =~ ^cel\ skills\ (edit|rm|restore|scope|add|set-on|set-off)(\ |$) ]] \
+    if [[ "$seg" =~ ^cel\ skills\ (edit|rm|restore|scope|add|set-on|set-off|off|on)(\ |$) ]] \
       && [[ " $seg " != *" --check "* ]]; then
       printf '%s' "$_GUARD_SKILLS_DENY"; return 0
     fi

@@ -153,6 +153,14 @@ test_each_change_runs_its_own_cel_verb_with_json() {
   assert_contains "$(_sk_calls)" "skills set-on tidy-set --ws beta --json"
   assert_eq "$(_sk_post set-off '{"set":"tidy-set","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200"
   assert_contains "$(_sk_calls)" "skills set-off tidy-set --ws alpha --json"
+  assert_eq "$(_sk_post off '{"name":"box-one","ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills off box-one --ws alpha --json"
+  assert_eq "$(_sk_post on '{"name":"box-one","ws":"alpha","product":"widget"}' -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(_sk_calls)" "skills on box-one --ws alpha --product widget --json"
+  # a switch names one skill and one workspace, and a product only with its workspace's name shape
+  assert_eq "$(_sk_post off '{"ws":"alpha"}' -H "x-cel-csrf: $TOKEN")" "400" || return 1
+  assert_eq "$(_sk_post off '{"name":"box-one"}' -H "x-cel-csrf: $TOKEN")" "400" || return 1
+  assert_eq "$(_sk_post on '{"name":"box-one","ws":"alpha","product":"a b"}' -H "x-cel-csrf: $TOKEN")" "400" || return 1
   _sk_down
 }
 
@@ -199,7 +207,7 @@ test_a_change_with_a_bad_shape_is_refused_before_cel_writes() {
 test_every_skills_post_needs_the_csrf_token() {
   _sk_boot
   local verb
-  for verb in edit rm restore scope add add-check set-on set-off; do
+  for verb in edit rm restore scope add add-check set-on set-off off on; do
     assert_eq "$(_sk_post "$verb" '{"name":"widget-review","path":"/x/widget-review/SKILL.md","rows":[{"name":"widget-review","path":"/x/widget-review/SKILL.md"}],"set":"tidy-set","ws":"alpha","scope":"box","url":"https://github.com/a/b/SKILL.md","text":"x"}')" "403"
     assert_eq "$(_sk_post "$verb" '{"name":"widget-review","path":"/x/widget-review/SKILL.md","rows":[{"name":"widget-review","path":"/x/widget-review/SKILL.md"}],"set":"tidy-set","ws":"alpha","scope":"box","url":"https://github.com/a/b/SKILL.md","text":"x"}' -H 'x-cel-csrf: wrong-token-wrong-token-wrong-token')" "403"
   done

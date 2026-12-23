@@ -131,34 +131,148 @@ _run_keep_model_args() { # <runtime>
 # workspace's. Ahead of every other arg, so claude's variadic --add-dir ends at
 # the next flag. Nothing when none are linked; a launch that cannot scope the
 # ones that are is REFUSED, never started without them.
-_run_workspace_skills() { # <runtime> <wsdir> [product] -> AGENT_ARGS, LAUNCH_ENV_EXTRA
-  local rt="$1" d s n names=() strategy path list="" p
+_run_workspace_skills() { # <runtime> <wsdir> [product] [dry 0|1] [sandbox 1|""] -> AGENT_ARGS, LAUNCH_ENV_EXTRA
+  local rt="$1" d s n names=() strategy path list="" p off offs sb="${5:-}"
   d="$(ws_launch_skills_dir "$2" "${3:-}")"
   for s in "$d"/skills/*/; do
     [ -f "$s/SKILL.md" ] || continue
     n="${s%/}"; names+=("${n##*/}")
   done
-  [ "${#names[@]}" -gt 0 ] || return 0
+  # The skills this place switched off (docs/skills.md "Switching a skill off"). A list that is not a list of
+  # skill names refuses the launch: nothing is started that would load what the owner switched off.
+  off="$(ws_skills_off "$2" "${3:-}")" \
+    || die "cel agent start: $2/workspace.yaml's skills_off is not a list of skill names - nothing was launched"
+  offs=" ${off//$'\n'/ } "
+  [ "${#names[@]}" -gt 0 ] || [ -n "$off" ] || return 0
   strategy="$(agent_workspace_skills "$rt" strategy)"
   path="$(agent_workspace_skills "$rt" path)"
   case "$path" in .|"") path="$d" ;; *) path="$d/$path" ;; esac
   case "$strategy" in
-    flag) AGENT_ARGS=("$(agent_workspace_skills "$rt" flag)" "$path" "${AGENT_ARGS[@]}") ;;
-    env) LAUNCH_ENV_EXTRA+=("$(agent_workspace_skills "$rt" env)=$(printf '%q' "$path")") ;;
+    flag) [ "${#names[@]}" -eq 0 ] || AGENT_ARGS=("$(agent_workspace_skills "$rt" flag)" "$path" "${AGENT_ARGS[@]}") ;;
+    env) [ "${#names[@]}" -eq 0 ] || LAUNCH_ENV_EXTRA+=("$(agent_workspace_skills "$rt" env)=$(printf '%q' "$path")") ;;
     codex_config)
-      # The resolved SKILL.md, as lib/link.sh writes the disabled entry:
-      # codex matches an entry by the skill's resolved path.
+      # The resolved SKILL.md, as lib/link.sh writes the disabled entry: codex matches an entry by the
+      # skill's resolved path. A switched-off skill is listed disabled, never enabled.
       for n in "${names[@]}"; do
+        case "$offs" in *" $n "*) continue ;; esac
         p="$(readlink -f -- "$d/skills/$n/SKILL.md")"; p="${p//\\/\\\\}"; p="${p//\"/\\\"}"
         list+="${list:+,}{path=\"$p\",enabled=true}"
       done
-      AGENT_ARGS=(-c "skills.config=[$list]" "${AGENT_ARGS[@]}") ;;
+      # a sandbox has no host folder for codex's skill paths: the switch is left out there, and says so
+      if [ -n "$sb" ] && [ -n "$off" ]; then
+        _run_sandbox_left_out "codex's skills.config entries that switch off $(printf '%s\n' "$off" | paste -sd, - | sed 's/,/, /g') (host paths)"
+      else
+        for n in $off; do
+          p="$(_run_codex_skill_path "$d" "$n")" || continue
+          list+="${list:+,}{path=\"$p\",enabled=false}"
+        done
+      fi
+      [ -z "$list" ] || AGENT_ARGS=(-c "skills.config=[$list]" "${AGENT_ARGS[@]}") ;;
     # The role's agent file already lists them (_run_agent_args); proved here.
     agent_file)
-      [ "${AGENT_FILE_SKILLS-}" = "${names[*]}" ] \
+      [ "${#names[@]}" -eq 0 ] || [ "${AGENT_FILE_SKILLS-}" = "${names[*]}" ] \
         || die "cel agent start: $rt's agent file does not carry this workspace's skills (${names[*]}) - nothing was launched" ;;
-    *) die "cel agent start: runtime $rt cannot scope this workspace's skills (${names[*]}; agents.yaml workspace_skills) - nothing was launched" ;;
+    *) [ "${#names[@]}" -eq 0 ] || die "cel agent start: runtime $rt cannot scope this workspace's skills (${names[*]}; agents.yaml workspace_skills) - nothing was launched" ;;
   esac
+  _run_skills_off_args "$rt" "$2" "${3:-}" "${4:-0}" "$d" "$off" "${5:-}"
+}
+
+# codex's resolved SKILL.md for one skill, as its skills.config entry names it: the launch view's copy when the
+# view holds the skill, else codex's own folder's link to it. Nothing when codex does not carry the skill.
+_run_codex_skill_path() { # <view dir> <name> -> the resolved path, escaped for a TOML string
+  local f p
+  if [ -f "$1/skills/$2/SKILL.md" ]; then f="$1/skills/$2/SKILL.md"; else f="$(agent_skills_dir codex)/$2/SKILL.md"; fi
+  [ -f "$f" ] || return 1
+  p="$(readlink -f -- "$f")"; p="${p//\\/\\\\}"; p="${p//\"/\\\"}"
+  printf '%s' "$p"
+}
+
+# THE SWITCH OFF, RUNTIME BY RUNTIME (docs/skills.md "Switching a skill off"). Each runtime that can leave one
+# skill out of a launch gets it here, for this place's launch only:
+#   claude    skillOverrides {name: "off"} in its --settings. claude reads only the last --settings it is
+#             given, so the switch joins the one a launch carries (its hooks), or is the one when none is.
+#   omp       skills.ignoredSkills in a --config overlay written for the place: omp leaves those names out.
+#   opencode  a skill permission deny per name, in the config OPENCODE_CONFIG names (the launch view's skills
+#             stay in it).
+# codex is done in _run_workspace_skills, in its skills.config list. pi and agy have no switch for a skill they
+# load: nothing is passed to them, and `cel skills list` says which runtimes keep loading a switched-off skill.
+_run_skills_off_args() { # <runtime> <wsdir> <product> <dry 0|1> <view dir> <off names, one per line> [sandbox 1|""]
+  local rt="$1" wsdir="$2" product="$3" dry="$4" view="$5" off="$6" sandbox="${7:-}" f names_json yaml json has e
+  local -a kept=()
+  [ -n "$off" ] || return 0
+  names_json="$(printf '%s\n' "$off" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  case "$rt" in
+    claude) _run_claude_skill_overrides "$names_json" ;;
+    omp)
+      # a sandbox has no host folder for this overlay: the launch leaves the switch out and says so
+      if [ -n "$sandbox" ]; then _run_sandbox_left_out "--config $(_run_skills_off_file "$wsdir" "$product" omp.yml) (skills.ignoredSkills: the switched-off skills)"; return 0; fi
+      # omp's --config REPLACES skills.ignoredSkills of its own config, not merges with it (probed: a switch of
+      # box-one in the overlay brought box-two, ignored in config.yml, back on). So the overlay carries the union
+      # of omp's own list and this place's switch; a list the config cannot be read for refuses the launch.
+      # the config the launch reads, as _run_subagent_overlay_args does (gateway_omp_dir); an empty or comment-only
+      # file has no skills key, which is an empty list
+      local omp_user="$(gateway_omp_dir)/config.yml" own='[]'
+      if [ -f "$omp_user" ]; then
+        own="$(yq -c '.skills.ignoredSkills // []' "$omp_user" 2>/dev/null)" \
+          || die "cel agent start: $omp_user cannot be read for skills.ignoredSkills - nothing was launched"
+        [ -n "$own" ] || own='[]'
+        jq -e 'type == "array"' <<< "$own" >/dev/null \
+          || die "cel agent start: $omp_user's skills.ignoredSkills is not a list - nothing was launched"
+      fi
+      names_json="$(jq -c --argjson own "$own" '(. + $own) | unique' <<< "$names_json")"
+      f="$(_run_skills_off_file "$wsdir" "$product" omp.yml)"
+      yaml="$(printf 'skills:\n  ignoredSkills:\n'; jq -r '.[] | "    - " + tojson' <<< "$names_json")"
+      _run_skills_off_write "$dry" "$f" "$yaml"
+      AGENT_ARGS=("--config=$f" "${AGENT_ARGS[@]}") ;;
+    opencode)
+      # a sandbox has no host config or host skills folder: the launch leaves the switch out and says so
+      if [ -n "$sandbox" ]; then _run_sandbox_left_out "OPENCODE_CONFIG $(_run_skills_off_file "$wsdir" "$product" opencode.json) (its skill deny rules for the switched-off skills)"; return 0; fi
+      f="$(_run_skills_off_file "$wsdir" "$product" opencode.json)"
+      has=false; [ -d "$view/skills" ] && has=true
+      json="$(jq -n --argjson n "$names_json" --arg s "$view/skills" --argjson has "$has" '
+        (if $has then {skills: [$s]} else {} end)
+        + {permissions: ($n | map({action: "skill", resource: ., effect: "deny"}))}')"
+      _run_skills_off_write "$dry" "$f" "$json"
+      for e in "${LAUNCH_ENV_EXTRA[@]+"${LAUNCH_ENV_EXTRA[@]}"}"; do
+        case "$e" in OPENCODE_CONFIG=*) ;; *) kept+=("$e") ;; esac
+      done
+      LAUNCH_ENV_EXTRA=(${kept[@]+"${kept[@]}"} "OPENCODE_CONFIG=$(printf '%q' "$f")") ;;
+  esac
+}
+
+# claude's skillOverrides, in the one --settings the launch carries (a sandbox strips the hooks' --settings, so
+# then the switch is the only one).
+_run_claude_skill_overrides() { # <names as a JSON array>
+  local names_json="$1" i n=0 at=-1 overrides cur new
+  for i in "${!AGENT_ARGS[@]}"; do
+    if [ "${AGENT_ARGS[$i]}" = --settings ]; then n=$((n + 1)); at=$i; fi
+  done
+  [ "$n" -le 1 ] || die "cel agent start: claude's launch carries $n --settings flags, not one - nothing was launched"
+  overrides="$(jq -nc --argjson n "$names_json" '$n | map({(.): "off"}) | add')"
+  if [ "$n" = 1 ]; then
+    cur="${AGENT_ARGS[$((at + 1))]}"
+    new="$(jq -c --argjson o "$overrides" '. + {skillOverrides: ((.skillOverrides // {}) + $o)}' <<< "$cur")" \
+      || die "cel agent start: claude's --settings is not JSON, so the skills switched off cannot go in it - nothing was launched"
+    AGENT_ARGS[$((at + 1))]="$new"
+  else
+    AGENT_ARGS=(--settings "$(jq -nc --argjson o "$overrides" '{skillOverrides: $o}')" "${AGENT_ARGS[@]}")
+  fi
+}
+
+# The per-place files a switch needs (omp's overlay, opencode's config) live under the state folder, one per
+# place: ws.<ext> for a workspace, product-<p>.<ext> for a product. A dry run names them and writes none.
+_run_skills_off_file() { # <wsdir> <product> <file name> -> the file
+  local ws; ws="$(ws_name "$1")"
+  local leaf="ws"; [ -z "$2" ] || leaf="product-$2"
+  printf '%s/.local/state/cel/skills-off/%s/%s.%s' "$HOME" "${ws//[^A-Za-z0-9._-]/_}" "${leaf//[^A-Za-z0-9._-]/_}" "$3"
+}
+_run_skills_off_write() { # <dry 0|1> <file> <content>
+  [ "$1" = 0 ] || return 0
+  mkdir -p "$(dirname "$2")" || die "cel agent start: cannot make $(dirname "$2") - nothing was launched"
+  local tmp; tmp="$(mktemp "$(dirname "$2")/.skills-off.XXXXXX")" \
+    || die "cel agent start: cannot write the skills switch beside $2 - nothing was launched"
+  printf '%s\n' "$3" > "$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$2" \
+    || { rm -f -- "$tmp"; die "cel agent start: could not write $2 - nothing was launched"; }
 }
 
 # WAIT OUT A SPENT BUDGET: a pool-wide 429 asks for a retry longer than omp's
@@ -5152,7 +5266,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   esac
   # agy updates itself at start unless told not to, off the pinned release.
   [ "$runtime" != agy ] || LAUNCH_ENV_EXTRA+=(AGY_CLI_DISABLE_AUTO_UPDATE=true)
-  _run_workspace_skills "$runtime" "$wsdir" "$product"
+  _run_workspace_skills "$runtime" "$wsdir" "$product" "$dry_run" "${sandbox:+1}"
   # A scrubbed helper (_run_launch_scrub) still needs the provider key its
   # profile authenticates with when it reaches a provider directly.
   local -a LAUNCH_ENV_KEEP=()

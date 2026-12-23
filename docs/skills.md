@@ -97,6 +97,7 @@ cel skills scope <name> box|workspace:<ws>|product:<ws>/<product>|off [--json]
 cel skills add --file <SKILL.md> [--scope <scope>] [--check] [--json]
 cel skills add --url <https GitHub blob, tree or raw URL> [--scope <scope>] [--check] [--json]
 cel skills set-on|set-off <set> --ws <ws> [--json]
+cel skills off|on <name> --ws <ws> [--product <p>] [--json]
 ```
 
 `--check` reads or fetches and validates, and prints the name, description and
@@ -106,6 +107,45 @@ scope, cel's own included) is refused. Every write runs under one lock, writes
 atomically, and appends one line to `~/.local/share/cel/skills/audit.jsonl`
 (`at`, `by`, `verb`, `name`, and the scopes or source URL it moved between); a
 refusal appends nothing. Trash is kept 30 days and pruned by the next write.
+
+### Switching a skill off, per workspace or product
+
+`cel skills off <name> --ws <ws> [--product <p>]` leaves a skill out of one workspace's agents, or
+one product's, without moving or deleting it. `cel skills on` brings it back. The switch is the
+owner's (an agent is refused, as for every write), and it is kept in `workspace.yaml`:
+
+```yaml
+skills_off: [frontend-design]        # every agent of the workspace
+products:
+  - name: widget
+    repos: [app]
+    skills_off: [linear]             # the product's agents only, on top of the workspace's list
+```
+
+A workspace's switch reaches its products' agents too; a product's switch is that product's alone.
+A product's own `on` does not lift a workspace's switch: the product's agents stay off until the
+workspace's list lets the skill go. Refused, with nothing written: a name no skill has, a workspace
+or product that does not exist, a skill that reaches no agent of the place named (another
+workspace's or product's own skill), a skill cel does not own (listed only), and a skill kept in
+the off folder (loaded by no agent already). A malformed `skills_off` (anything but a list of skill
+names) refuses the launch, rather than starting agents with the switch read as "none".
+
+Each runtime leaves the skill out only where it has a real switch, for that launch only:
+
+| Runtime | How the switch reaches it | Proven |
+|---|---|---|
+| claude | `skillOverrides: {name: off}` in its `--settings` | yes: the init event of a scratch-HOME run lists the skills without the switched-off one |
+| codex | `skills.config` entry `enabled = false`, by the skill's path | yes: `codex debug prompt-input` drops the skill |
+| omp | `skills.ignoredSkills` (a YAML list of quoted names) in a `--config` overlay the launch names | yes: with the overlay the system prompt names the other skill and not the switched-off one, checked with a before-agent-start extension and no key |
+| opencode | a `skill` permission `deny` rule, in the config `OPENCODE_CONFIG` names | not proven: no listing reachable without a model call |
+| pi | none: a skill in its launch view or its folder stays loaded | no switch |
+| agy | none: its skills stay loaded | no switch |
+
+So a switched-off skill is listed as "not proven" or "no switch" for opencode, pi and agy, and
+`cel skills list` and the Skills screen say so (`off_not_honoured_by`). A learned box skill is read by
+omp alone, and omp honours its switch too. Each switch takes effect at the agent's next start. `cel skills list
+--json` gives each skill `off_in` (`workspace:<ws>` and `product:<ws>/<p>`), `offable`,
+`off_honoured_by` and `off_not_honoured_by`.
 
 ### When a skill was last read, and the monthly clear-out
 

@@ -1082,6 +1082,39 @@ ws_launch_skills_dir() { # <wsdir> [product]
   ws_skills_dir "$1"
 }
 
+# THE SKILLS SWITCHED OFF for a launch of <wsdir> [product]: the workspace's skills_off list, and for a
+# product that names it, the product's own skills_off list (docs/skills.md "Switching a skill off"). One
+# name per line. A list that is not a list of skill names FAILS (status 1, the reason on stderr): a glob or
+# a stray entry would switch off more, or less, than it names, so nothing is read as "none". A workspace
+# with no workspace.yaml has none.
+ws_skills_off() { # <wsdir> [product] -> the names, one per line
+  local r bad
+  [ -f "$1/workspace.yaml" ] || return 0
+  r="$(_yqr -c --arg p "${2:-}" '
+    def ok: type == "string" and test("^[a-z0-9]+(-[a-z0-9]+)*$") and length <= 64;
+    def listed($where):
+      if . == null then {names: [], bad: null}
+      elif type != "array" then {names: [], bad: "\($where) must be a list of skill names"}
+      elif all(.[]; ok) then {names: ., bad: null}
+      else {names: [], bad: "\($where) names \(([.[] | select(ok | not)][0]) | tojson), which is not a skill name (lowercase letters, digits and hyphens)"} end;
+    (.skills_off | listed("skills_off")) as $w
+    | ((.products // []) | map(select(type == "object" and .name == $p)) | length) as $nprod
+    | (if ($p == "") then {names: [], bad: null}
+       elif $nprod > 0 then
+         ((((.products // []) | map(select(type == "object" and .name == $p)))[0]) | .skills_off
+          | listed("products[\($p)].skills_off"))
+       else
+         # a bare repo: no declared product is named $p, so its switch is on its repos[] entry
+         ((((.repos // []) | map(select(type == "object" and .name == $p)))[0] // {}) | .skills_off
+          | listed("repos[\($p)].skills_off"))
+       end) as $d
+    | {names: ($w.names + $d.names | unique), bad: ($w.bad // $d.bad)}' "$1/workspace.yaml")" \
+    || { echo "workspace.yaml in $1 cannot be read for skills_off" >&2; return 1; }
+  bad="$(jq -r '.bad // empty' <<< "$r")"
+  [ -z "$bad" ] || { printf 'workspace.yaml %s\n' "$bad" >&2; return 1; }
+  jq -r '.names[]' <<< "$r"
+}
+
 # "<name><TAB><folder>" for each skill folder (one with a SKILL.md) under <base>.
 _ws_skill_lines() { # <base>
   local d

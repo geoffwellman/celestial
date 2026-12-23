@@ -180,6 +180,18 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
   fi
   printf '%s' "$out"
 }
+# THE LIST EDITORS (tools/yaml/listedit.py). workspace.yaml is hand-written and commented, so a key's list is
+# changed on its lines, never through a YAML round-trip (which deletes every comment). The helper reads the
+# list the file holds, refuses what it cannot prove (CRLF, multi-line flow, flow items, quoted keys), and
+# writes only after it has proved the result: the data with only that key changed, every comment kept, every
+# changed line inside the key. Exit 0 written or unchanged, 1 refused (the reason is on stderr), 3 not found.
+_YAML_LISTEDIT="${BASH_SOURCE[0]%/*}/../tools/yaml/listedit.py"
+_yaml_set_item_key() { # <file> <section> <item> <key> <json list>
+  python3 "$_YAML_LISTEDIT" "$1" "$2" "$3" "$4" "$5"
+}
+_yaml_set_top_key() { # <file> <key> <json list>
+  python3 "$_YAML_LISTEDIT" "$1" - - "$2" "$3"
+}
 _yqr_ws() { # <jq args...> <wsdir>   - _yqr, but over the merged local view
   local -a args=("$@"); local wsdir="${args[-1]}"; unset 'args[-1]'
   local j; j="$(_ws_effective_json "$wsdir")" || return 1
