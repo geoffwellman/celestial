@@ -2,6 +2,7 @@
 # Exercise the real retirement policy and GC integration. Only external Rex,
 # GitHub and inbox boundaries are fixtures; native history, /proc generations,
 # descendants, receipts, verdicts and registry updates are real private files.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/registry.sh"
 for _l in registry solo manifest orphans box run memory; do source "$CEL_ROOT/lib/$_l.sh"; done # the libraries cel gc's bridge loads

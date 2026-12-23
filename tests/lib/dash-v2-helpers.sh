@@ -3,6 +3,7 @@
 # (/api/v2/act). Every feed is read against a fixture inbox, sample
 # ring and a stub gh that logs its argv - so "one gh pass serves three cards"
 # is a line count, not a hope.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"

@@ -4,6 +4,7 @@
 # the classic page at /classic. The browser test answers every /api/ call
 # from tests/fixtures/dash-v2 (tests/lib/dash-app-browser.mjs), so nothing
 # here reads a real inbox, decision or agent.
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
 source "$CEL_ROOT/tests/lib/checkpoint-card.sh"
