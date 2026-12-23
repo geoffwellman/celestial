@@ -1619,7 +1619,11 @@ test_gateway_pools_workspace_map_faults_an_unknown_pool_and_warns_on_an_unknown_
   _gw_setup
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
-  _gw_ws alpha hustle >/dev/null
+  local bind="worker_profiles:
+  gw: { runtime: claude, model: claude-opus-5-5, via: gateway }
+role_profiles:
+  orchestrator: gw"
+  _gw_ws alpha hustle "$bind" >/dev/null
   _gw_pools_config "  pools:
     work: { accounts: [$SEAT1, $SEAT2] }
     personal: { accounts: [$SOLO] }
@@ -1656,8 +1660,14 @@ test_gateway_pools_json_gives_accounts_workspaces_and_applied_for_a_dashboard() 
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
   _gw_door_bin_stub
-  _gw_ws alpha hustle >/dev/null
-  _gw_ws beta personal >/dev/null
+  # the fixture's claude orchestrator binds no profile, so each would warn (its bare repo):
+  # bind a gateway profile, so these assertions are about the pools and not the warning
+  local bind="worker_profiles:
+  gw: { runtime: claude, model: claude-opus-5-5, via: gateway }
+role_profiles:
+  orchestrator: gw"
+  _gw_ws alpha hustle "$bind" >/dev/null
+  _gw_ws beta personal "$bind" >/dev/null
   _gw_pools_config "  pools:
     work: { accounts: [$SEAT1, $SEAT2] }
     personal: { accounts: [$SOLO] }
@@ -2001,6 +2011,136 @@ test_gateway_pools_check_faults_a_workspace_profile_that_contradicts_its_mapped_
   assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[false,false]'
   assert_contains "$(jq -r '[.faults[].line] | join(" ")' <<<"$js")" "profile gpers names pool personal"
   assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before"
+  _gw_teardown
+}
+
+# A claude profile that a workspace uses (a role binding, a pipeline step or
+# recurring job, a lane's launch-profile) with no `via: gateway` is a fault of the
+# pools: once they apply, every launch of it is refused, so --check names it, and
+# --apply refuses until it is fixed. Nothing named by no one is in use, and a
+# reviewer's binding is none (a reviewer runs on pi through the gateway).
+test_gateway_pools_check_names_a_claude_profile_in_use_without_via_gateway() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  local d; d="$(_gw_ws alpha hustle "worker_profiles:
+  gcl: { runtime: claude, model: claude-opus-5-5 }
+role_profiles:
+  orchestrator: gcl")"
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.faults[].field]')" '[]' || { _gw_teardown; return 1; }
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha.profiles.gcl: profile gcl runs claude on the box's own login (no via: gateway), and alpha uses it (role_profiles.orchestrator) - once pools apply its launches are refused; add via: gateway to profile gcl - stops --apply until fixed" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --json | jq -c '[[.faults[].field], [.unbilled[].field]]')" '[[],["workspace.alpha.profiles.gcl"]]' || { _gw_teardown; return 1; }
+  # a save is not blocked by it: the warning is said and the settings are written
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\"],\"personal\":[\"$SOLO\"]},\"default_pool\":\"work\"}" >"$T/keep.json"
+  local js rc=0
+  js="$(cmd_gateway pools set --file "$T/keep.json" --json)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$js"; _gw_teardown; return 1; }
+  assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[true,true]' || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '[.warnings[].field] | join(" ")' <<<"$js")" "workspace.alpha.profiles.gcl" || { _gw_teardown; return 1; }
+  # apply refuses, and changes nothing
+  local before; before="$(sha256sum <"$CEL_CONFIG_FILE")"
+  local out rc=0
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { _gw_teardown; return 1; }
+  assert_contains "$out" "workspace.alpha.profiles.gcl" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_eq "$(sha256sum <"$CEL_CONFIG_FILE")" "$before" || { _gw_teardown; return 1; }
+  rc=0
+  out="$(cmd_gateway pools --apply --dry-run 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { _gw_teardown; return 1; }
+  assert_contains "$out" "workspace.alpha.profiles.gcl" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  # the dashboard's Apply shows one line, so that line names the profile
+  assert_contains "$(cmd_gateway pools --apply --json 2>/dev/null | jq -r .refused)" "profile gcl runs claude" || { echo "the refusal names no profile"; _gw_teardown; return 1; }
+  ! gateway_pools_applied || { echo "the apply went through with the fault"; _gw_teardown; return 1; }
+  sed -i 's/model: claude-opus-5-5 }/model: claude-opus-5-5, via: gateway }/' "$d/workspace.yaml"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  case "$POOLS_OUT" in *"stops --apply"*) echo "a fixed profile still stops the apply"; _gw_teardown; return 1 ;; esac
+  _gw_teardown
+}
+test_gateway_pools_check_names_no_claude_profile_nothing_uses_or_a_reviewer_binds() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle "worker_profiles:
+  gdecl: { runtime: claude, model: claude-opus-5-5 }
+  grev: { runtime: claude, model: claude-opus-5-5 }
+role_profiles:
+  reviewer: grev" >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.faults[].field]')" '[]' || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+# A product agent with no profile bound on claude runs on the box's own login
+# once pools apply, so --check warns before the apply (a warning only: the apply
+# goes through, and the owner binds the profile when he is ready).
+test_gateway_pools_check_names_a_product_agent_on_claude_with_no_profile_bound() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  local d; d="$(_gw_ws alpha hustle "products:
+  - name: beta")"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools: { alpha: work, nowhere: work }
+  default_pool: work"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha.products[beta]: product beta would launch on claude with no profile bound" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  case "$POOLS_OUT" in *"stops --apply"*) echo "an unbound product stopped the apply"; _gw_teardown; return 1 ;; esac
+  # a bare repo is a product too, and is named; its own binding, on its repos[] entry, counts
+  assert_contains "$POOLS_OUT" "workspace.alpha.products[widget]: product widget would launch" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --json | jq '[.warnings[].line | select(test("no profile bound.*no profile bound|on this box.*no profile bound"))] | length')" 0 || { echo "two warnings ran together"; _gw_teardown; return 1; }
+  cp "$d/workspace.yaml" "$T/was.yaml"
+  yq -y '.repos[0].role_profiles = {solo: "gbound"} | .worker_profiles.gbound = {runtime: "claude", model: "claude-opus-5-5", via: "gateway"}' "$T/was.yaml" >"$d/workspace.yaml"
+  _gw_pools_check
+  case "$POOLS_OUT" in *"products[widget]"*) echo "a bound bare repo still warns"; _gw_teardown; return 1 ;; esac
+  assert_contains "$POOLS_OUT" "workspace.alpha.products[beta]" || { _gw_teardown; return 1; }
+  cp "$T/was.yaml" "$d/workspace.yaml"
+  printf '%s\n' "worker_profiles:" "  gbound: { runtime: claude, model: claude-opus-5-5, via: gateway }" "role_profiles:" "  solo: gbound" >>"$d/workspace.yaml"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  case "$POOLS_OUT" in *"would launch on claude"*) echo "a bound product still warns"; _gw_teardown; return 1 ;; esac
+  _gw_teardown
+}
+test_gateway_pools_check_names_a_claude_profile_a_pipeline_or_a_lane_names() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  local d; d="$(_gw_ws alpha hustle "worker_profiles:
+  gpipe: { runtime: claude, model: claude-opus-5-5 }
+  glane: { runtime: claude, model: claude-opus-5-5 }")"
+  mkdir -p "$d/.cel/pipelines" "$d/.cel/solo/alpha/lane-ui"
+  cat >"$d/.cel/pipelines/alpha.yaml" <<'YAML'
+pipeline: alpha
+version: 1
+steps:
+  - id: build
+    kind: agent
+    lifespan: one-time
+    profile: gpipe
+YAML
+  printf 'glane\n' >"$d/.cel/solo/alpha/lane-ui/launch-profile"
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.unbilled[].field] | sort')" '["workspace.alpha.profiles.glane","workspace.alpha.profiles.gpipe"]' || { _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "uses it (a step of pipeline alpha)" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "uses it (a lane (alpha/ui) launch-profile)" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
   _gw_teardown
 }
 

@@ -152,6 +152,16 @@ _steward_pr_nudge() { # <wsdir> <ws> <repo> <pr> <head> <agents-json> <key> <mes
   [ -z "$note" ] || _STEWARD_WINDOW=999999999 _steward_due "$note" || true
 }
 
+# A failed steward launch says its LAST LINE on the tick's stderr and nothing
+# else: a refusal ends with its reason and its fix (lib/run.sh
+# _run_box_login_refuse), so the tick says why an agent did not start or restart.
+_steward_launch_quiet() { # <cel agent start arguments...>
+  local out rc=0
+  out="$(cel agent start "$@" 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || [ -z "$out" ] || printf '%s\n' "$(tail -n 1 <<<"$out")" >&2
+  return "$rc"
+}
+
 # Starting an orchestrator is MECHANICAL, so the steward does it rather than
 # root. Root started them by hand and produced duplicate panes bound to
 # hand-made workspaces nobody could tell apart; a product declaring
@@ -161,7 +171,7 @@ _steward_pr_nudge() { # <wsdir> <ws> <repo> <pr> <head> <agents-json> <key> <mes
 # The launch is its own function so tests can replace it: calling `cel agent start`
 # for real would open a pane on the live box.
 _steward_launch_orch() { # <product> <workspace>
-  cel agent start orchestrator --product "$1" --workspace "$2" >/dev/null 2>&1
+  _steward_launch_quiet orchestrator --product "$1" --workspace "$2"
 }
 
 # AN ALERT THE OWNER ALREADY HOLDS A CARD FOR IS NOT AN ALERT. An orchestrator
@@ -196,7 +206,7 @@ _steward_owner_card() { # <ws> <agent> <product> -> "<id>\t<title>" or nothing
 # orchestrators step (rust/crates/cel-steward/src/steps/orch.rs). Its launch
 # is its own function so tests can replace it.
 _steward_launch_lead() { # <product> <workspace>
-  cel agent start lead --product "$1" --workspace "$2" >/dev/null 2>&1
+  _steward_launch_quiet lead --product "$1" --workspace "$2"
 }
 
 # A resumed orchestrator or solo lane without the canonical launch contract (a
@@ -209,9 +219,9 @@ _steward_launch_lead() { # <product> <workspace>
 # Its own functions so tests can replace them: a real restart opens a pane.
 _steward_restart_orch() { # <product> <workspace> [lane]
   if [ -n "${3:-}" ]; then
-    cel agent start solo --product "$1" --lane "$3" --workspace "$2" --restart >/dev/null 2>&1
+    _steward_launch_quiet solo --product "$1" --lane "$3" --workspace "$2" --restart
   else
-    cel agent start orchestrator --product "$1" --workspace "$2" --restart >/dev/null 2>&1
+    _steward_launch_quiet orchestrator --product "$1" --workspace "$2" --restart
   fi
 }
 

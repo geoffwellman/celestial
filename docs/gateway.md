@@ -286,7 +286,18 @@ on `gateway.default_pool`. A pool spelled in an explicit `--model` wins, a
 sandbox's `--sandbox-models` names `<pool>/<id>`, and `cel profiles` says which
 pool, where it came from, the overflow and how many of its accounts are usable.
 A gateway Claude launch that resolves to no pool - or names one the box does not
-have, a stale `celgw/omp/<id>` included - is refused before a pane spawns. The
+have, a stale `celgw/omp/<id>` included - is refused before a pane spawns. So is
+a claude launch with no `via: gateway`: it runs on the box's own Claude login,
+which no pool holds, and it is refused before anything moves (its profile gets
+`via: gateway`, and the refusal says so). `--check` names each such profile
+that a workspace uses - a role binding, a pipeline step's or recurring job's
+profile, or a lane's launch-profile; a reviewer's binding is none, since a
+reviewer runs on pi through the gateway - so the owner sees it before he applies
+the pools. Such a profile does not block a save: `pools set` says it as a warning,
+and the dashboard's Check shows it, but `pools --apply` refuses until it is fixed.
+Solo and orchestrator product agents with no profile bound (on the workspace or
+the product) warn in `--check` when their workspace runs claude, and name the key
+to bind; the apply still goes through. A profile nothing names is declared, not in use, and is no fault. The
 pi and OMP model files register each pool's ids with the bare id's metadata,
 OpenCode's catalog lists them under `ompgw-claude`, and the steward's catalog
 watch counts `<pool>/<id>` as `<id>`, so applying is not read as lost models. A
@@ -375,7 +386,8 @@ the route's model env (`ANTHROPIC_DEFAULT_OPUS_MODEL`, `_SONNET_`, `_HAIKU_`,
 `x-session-id`, the gateway's balancing key. Claude Code reads only the last
 `--settings`, so there is never a second one. A claude profile without
 `via: gateway` launches exactly as it always did. A claude gateway route cannot
-run in a sandbox yet; give that profile no `via: gateway`.
+run in a sandbox yet, so a sandboxed claude launch is refused once pools apply,
+because billing outside the pools is ruled out.
 
 **The Accounts screen.** The dashboard's Accounts screen (`/accounts`) shows the
 accounts, the pools and each pool's usage in cel's words, and builds the pools from

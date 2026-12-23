@@ -71,7 +71,14 @@ or `<pool>/<id>` (`work/claude-opus-5-5`) after. The launch's one `--settings`
 keeps the runtime's hooks and adds the route's model env: the aliases
 `opus`, `sonnet`, `haiku` and `fable` name the same pool, so no alias leaves it.
 A claude profile without `via: gateway` launches exactly as before, on the box's
-own Claude login.
+own Claude login, until the gateway pools are applied. From then on that login
+belongs to no pool, so every launch on it is refused before anything moves - no
+role file, session claim, stop or pane, a dry run included - and the refusal
+names the agent, the profile, the workspace and its pool, and the fix: add
+`via: gateway` to the profile. A launch with no profile on a claude runtime is
+refused the same way, and says which role-profile keys to bind. `cel gateway
+pools --check` names each such profile in use before the owner applies the pools
+([gateway](gateway.md)).
 
 ```yaml
 profiles:

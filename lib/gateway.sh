@@ -1729,6 +1729,78 @@ _gateway_pools_contradictions() { # <workspace> <wsdir> <mapped pool>
     (("pool", "overflow") as $k | line("review.\($k)"; "review names \($k)"; val($r[0].review; $k)))' "$wj"
 }
 
+# A PROFILE IN USE ON CLAUDE WITH NO `via: gateway` STOPS AN APPLY. Once
+# the pools apply, every launch of such a profile is refused (lib/run.sh
+# _run_box_login_refuse), so the owner is told here before he applies them. In
+# use is what a launch of the workspace would name: a role binding (role_profiles
+# at the top, or on a repos[] or products[] entry - a reviewer's or QA agent's is
+# none, it runs on pi through the gateway whatever it names), a pipeline step's
+# or recurring job's profile, or a lane's launch-profile. A profile that nothing
+# names is declared, not in use, and is not listed. Prints one "field<TAB>line" per
+# profile, for gateway_pools_json's unbilled list: it does not block a save, but
+# `pools --apply` refuses until it is fixed. Reads only: the merged workspace, its
+# pipelines and its lanes' files.
+_gateway_claude_profile_unbilled() { # <workspace> <wsdir>
+  local name="$1" wsdir="$2" wj extra="" f d p prod pj pn
+  wj="$(_ws_effective_json "$wsdir")" || return 0
+  for f in "$wsdir"/.cel/pipelines/*.yaml; do
+    [ -f "$f" ] || continue
+    pj="$(_yaml_json "$f")" || continue
+    pn="${f##*/}"; pn="${pn%.yaml}"
+    extra+="$(jq -r --arg p "$pn" '
+      ((.steps // [])[]? | select(.profile) | [.profile, "a step of pipeline \($p)"]),
+      ((.recurring // [])[]? | select(.profile) | [.profile, "a recurring job of pipeline \($p)"])
+      | @tsv' "$pj" 2>/dev/null)"$'\n'
+  done
+  for d in "$wsdir"/.cel/solo/*/lane-*; do
+    [ -s "$d/launch-profile" ] || continue
+    IFS= read -r p < "$d/launch-profile" || true
+    prod="${d%/lane-*}"; prod="${prod##*/}"
+    extra+="$p"$'\t'"a lane ($prod/${d##*/lane-}) launch-profile"$'\n'
+  done
+  # A binding's profile with no runtime: of its own runs on the runtime its launch
+  # defaults to, which is ws_runtime orchestrator for every binding a launch takes
+  # (run.sh: solo, orchestrator, lead, member and lane each take it, and
+  # profile_resolve fills an empty runtime from it). A reviewer's binding is
+  # excluded above, since it runs on pi. A profile nothing defines is no profile.
+  jq -r --arg w "$name" --arg extra "$extra" --arg dr "$(ws_runtime "$wsdir" orchestrator)" --slurpfile c "$wj" '
+    def binds($scope; $rp):
+      ($rp // {}) | to_entries[] | select(.key != "reviewer" and .key != "qa") | [.value, "\($scope).\(.key)"];
+    $c[0] as $ws
+    | ($ws | ((.worker_profiles // {}) + (.profiles // {}))) as $P
+    | [ binds("role_profiles"; $ws.role_profiles),
+        (($ws.repos // [])[]? as $r | binds("repos[\($r.name)].role_profiles"; $r.role_profiles)),
+        (($ws.products // [])[]? as $q | binds("products[\($q.name)].role_profiles"; $q.role_profiles)),
+        ($extra | split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1]]) ]
+    | group_by(.[0])[]
+    | (.[0][0]) as $pn
+    | select($P[$pn] != null and ((($P[$pn].runtime // "") | if . == "" then $dr else . end) == "claude") and (($P[$pn].via // "") != "gateway"))
+    | "workspace.\($w).profiles.\($pn)\tworkspace.\($w).profiles.\($pn): profile \($pn) runs claude on the box\u0027s own login (no via: gateway), and \($w) uses it (\(map(.[1]) | unique | join(", "))) - once pools apply its launches are refused; add via: gateway to profile \($pn)"' "$wj" 2>/dev/null
+}
+
+# A product agent that would launch on claude with no profile bound runs on the
+# box's own login: profile resolution finds nothing, so the runtime is the
+# workspace's orchestrator runtime (claude by default). Once pools apply, its
+# launch is refused, so --check warns now and names the key to bind. It mirrors
+# the launch: the bindings are read from the merged workspace in the order a
+# product agent takes them (solo, then orchestrator; the product's own before the
+# workspace's), and the runtime with ws_runtime, as cel_run_role does. A product is any
+# ws_product_names lists: a declared one, or a bare repo, whose bindings are its repos[] entry's.
+# A warning only - it does not stop an apply.
+_gateway_product_unbound_warnings() { # <workspace> <wsdir>
+  local name="$1" wsdir="$2" wj names
+  [ "$(ws_runtime "$wsdir" orchestrator)" = claude ] || return 0
+  names="$(ws_product_names "$wsdir" | jq -Rnc '[inputs | select(length > 0)]')" || return 0
+  wj="$(_ws_effective_json "$wsdir")" || return 0
+  jq -nr --arg w "$name" --argjson names "$names" --slurpfile c "$wj" '
+    $c[0] as $ws
+    | $names[] as $n
+    | ([($ws.products // [])[]?, ($ws.repos // [])[]?] | map(select(.name == $n) | .role_profiles // {})) as $own
+    | select(([$own[].solo, $own[].orchestrator, $ws.role_profiles.solo, $ws.role_profiles.orchestrator]
+        | map(select(. != null and . != "")) | length) == 0)
+    | "workspace.\($w).products[\($n)]\tworkspace.\($w).products[\($n)]: product \($n) would launch on claude with no profile bound, so it runs on the box\u0027s own login (outside every pool) - bind role_profiles.solo (or role_profiles.orchestrator) to a profile with via: gateway"' "$wj" 2>/dev/null
+}
+
 # The whole picture, read only, for `cel gateway pools --json` and the
 # dashboard: the base check, every gateway account (claude and codex) with its
 # pool and whether it is usable, every workspace on this box with the pool it
@@ -1738,7 +1810,7 @@ _gateway_pools_contradictions() { # <workspace> <wsdir> <mapped pool>
 # one is a fault, as the launch would refuse it. rc 1 when the config is
 # unreadable.
 gateway_pools_json() {
-  local base names wmap dp dov set_on applied accounts login corepool ws_rows="" contra="" warns="" unp=""
+  local base names wmap dp dov set_on applied accounts login corepool ws_rows="" contra="" warns="" unp="" cunb="" pwarn=""
   local name path kind mapped pool from p pp po
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
@@ -1767,6 +1839,10 @@ gateway_pools_json() {
     if [ -n "$mapped" ] && [ -f "$path/workspace.yaml" ]; then
       contra="$contra$(_gateway_pools_contradictions "$name" "$path" "$mapped")"$'\n'
     fi
+    if [ "$set_on" = true ] && [ -f "$path/workspace.yaml" ]; then
+      cunb="$cunb$(_gateway_claude_profile_unbilled "$name" "$path")"$'\n'
+      pwarn="$pwarn$(_gateway_product_unbound_warnings "$name" "$path")"$'\n'
+    fi
   done < <(jq -r '.[]' <<<"$names")
   # core launches on core.pool, else gateway.default_pool (run.sh _run_core_default): with neither, it would get no pool
   # core.pool is the box config's, else agents.yaml defaults.core.pool - the same two places a launch reads
@@ -1779,6 +1855,8 @@ gateway_pools_json() {
   # warning, since the owner may map before creating one.
   warns="$(jq -r --argjson n "$names" 'keys[] | select(. as $k | ($n | index($k)) == null)
     | "gateway.workspace_pools.\(.)\tgateway.workspace_pools.\(.): no workspace named \(.) on this box - it maps nothing until one is registered (cel ws list)"' <<<"$wmap")"
+  [ -z "$warns" ] || warns+=$'\n'
+  warns+="$pwarn"
   if [ "$set_on" = true ] && [ -n "$dov" ] && [ "$(jq 'length' <<<"$wmap")" -gt 0 ]; then
     warns="$warns$(printf 'gateway.default_overflow\tgateway.default_overflow: %s does not reach a workspace on gateway.workspace_pools - a mapped workspace never overflows (strict pools)' "$dov")"$'\n'
   fi
@@ -1796,13 +1874,14 @@ gateway_pools_json() {
       --argjson ws "$(printf '%s' "$ws_rows" | jq -sc '.')" \
       --argjson wf "$(printf '%s' "$contra" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson wv "$(printf '%s' "$warns" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
+      --argjson cu "$(printf '%s' "$cunb" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson up "$(printf '%s' "$unp" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" '
     $base
     | .applied = $applied | .workspaces = ($ws | sort_by(.name))
     | .accounts = ($accounts | map(if .provider == "claude" and (.id | IN($login[].id)) then .usable = false else . end))
     | .pools |= map(.accounts |= map(if (.id | IN($login[].id)) then .usable = false else . end))
     | .warnings |= map(select(.line | test("no usable account") | not))
-    | .faults += $wf | .warnings += $wv
+    | .faults += $wf | .unbilled = $cu | .warnings += $wv
     | .unpooled = $up
     | . as $all
     # A pool some workspace maps to (or defaults to) with no usable account refuses every request from those workspaces:
@@ -1842,6 +1921,7 @@ gateway_pools_check() {
     jq -r '.workspaces[] | select(.pool != null)
       | "  workspace \(.name): pool \(.pool) (\(if .from == "map" then "gateway.workspace_pools, strict" else .from end))"' <<<"$js"
     local w; while IFS= read -r w; do [ -z "$w" ] || c_warn "$w"; done < <(jq -r '.warnings[].line' <<<"$js")
+    local u; while IFS= read -r u; do [ -z "$u" ] || c_warn "$u - stops --apply until fixed"; done < <(jq -r '.unbilled[].line' <<<"$js")
   fi
   local line; while IFS= read -r line; do [ -z "$line" ] || c_err "$line" >&2; done < <(jq -r '.faults[].line' <<<"$js")
   [ "$(jq -r .ok <<<"$js")" = true ] || return 1
@@ -2172,6 +2252,17 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
     fi
     return 1
   fi
+  # A profile in use on claude with no via: gateway stops the apply: once the
+  # pools apply, its launches would be refused, so none of the pools change.
+  if [ "$(jq '.unbilled | length' <<<"$js")" -gt 0 ]; then
+    if [ "$_GWP_JSON" != 1 ]; then
+      while IFS= read -r line; do c_err "$line"; done < <(jq -r '.unbilled[].line' <<<"$js")
+    fi
+    line="cel gateway pools --check names it"   # said above; the dashboard shows only this one line, so it names the profile
+    [ "$_GWP_JSON" != 1 ] || line="$(jq -r '[.unbilled[].line] | join("; ")' <<<"$js")"
+    _gwp_err "a profile in use runs claude on the box's own login - nothing applied: $line"
+    return 1
+  fi
   plan="$(_gateway_pools_plan "$js")" || return 1
   [ "$(jq length <<<"$plan")" -gt 0 ] || { _gwp_err "no claude account in the vault - nothing to apply"; return 1; }
   unpooled="$(jq -r '[.[] | select(.pool == null) | .id] | join(", ")' <<<"$plan")"
@@ -2333,7 +2424,7 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
   # the candidate is checked exactly as --check checks the real file
   js="$(CEL_CONFIG_FILE="$cand" gateway_pools_json)" \
     || { rm -f "$cand"; _gwp_err "the candidate settings could not be read - nothing saved"; _gwp_set_done 1 false; return 1; }
-  _GWP_WARNINGS="$(jq -c '.unpooled + .warnings' <<<"$js")"
+  _GWP_WARNINGS="$(jq -c '.unpooled + .warnings + .unbilled' <<<"$js")"
   # Before apply a save may leave a workspace or core on no pool: the owner maps it
   # next, and apply stays refused. Once applied, a save re-applies, and that refuses it.
   local blockers
@@ -2367,8 +2458,14 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
   fi
   flock -u "$fd"; exec {fd}>&-
   if [ "$rc" = 0 ] && gateway_pools_applied; then
-    _gwp_say "pools are applied, so the gateway's prefixes follow the new membership - re-applying"
-    _gateway_pools_apply_run 0 || rc=1
+    # A profile in use on claude with no via: gateway stops the apply, so the
+    # applied pools keep their old membership until it is fixed - say so.
+    if [ "$(jq '.unbilled | length' <<<"$js")" -gt 0 ]; then
+      _gwp_say "pools stay applied on their old membership: a profile in use runs claude on the box's own login, so the apply stops - fix it, then cel gateway pools --apply"
+    else
+      _gwp_say "pools are applied, so the gateway's prefixes follow the new membership - re-applying"
+      _gateway_pools_apply_run 0 || rc=1
+    fi
   fi
   _gwp_set_done "$rc" "$saved"
   return "$rc"
