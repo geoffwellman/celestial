@@ -15,7 +15,12 @@ import { findChrome, launchChrome } from './dash-browser.mjs';
 const [base, ...fixDirs] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIDTHS = [360, 375];
-const SHOT_ROUTES = ['/runs', '/accounts', '/skills', '/hosts'];
+const SHOT_ROUTES = ['/runs', '/accounts', '/skills', '/hosts', '/talk'];
+// what a route is judged on must be there: an empty page is never too wide
+const DRAWN = {
+  '/runs': '.run-table tbody tr', '/accounts': 'table[aria-label="Accounts"] tbody tr', '/hosts': '#hosts-week-h ~ table tbody tr',
+  '/skills': '.sk-kinds [role="radio"]', '/talk': '.tk-voice [data-slot="segmented-control-item"]',
+};
 const SETTINGS_PAGES = ['All settings', 'Unused settings', 'Shortcuts', 'Skills', 'Appearance', 'Models & roles', 'Shared agents', 'Bots'];
 const PRODUCT = encodeURIComponent('alpha/widget');
 const ROUTES = [
@@ -88,6 +93,7 @@ async function main() {
         await send('Page.navigate', { url: base + route });
         if (!(await until(`document.querySelector('main')`))) { out.results.push({ route, width, error: 'never drawn' }); continue; }
         await until(`document.querySelector('main h1, main h2')`);
+        if (DRAWN[route] && !(await until(`document.querySelector(${JSON.stringify(DRAWN[route])})`))) { out.results.push({ route, width, error: `nothing at ${DRAWN[route]}` }); continue; }
         await sleep(900);
         const m = await ev(WIDEST);
         out.results.push({ route, width, doc: m.doc, over: m.doc > width || m.cut.length > 0, cut: m.cut, right: m.right, widest: m.widest });
