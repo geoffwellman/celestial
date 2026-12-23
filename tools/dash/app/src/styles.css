@@ -5056,6 +5056,50 @@ main a:not([data-slot]) {
   min-width: 0;
 }
 
+/* A table that stacks on a phone (720 wide and under): each row is a block of its cells, each cell under its column's name
+   (data-label), long text wrapping. The Bots table and the PR rows stack the same way. */
+@media (max-width: 720px) {
+  .phone-stack thead { display: none; }
+  .phone-stack,
+  .phone-stack tbody,
+  .phone-stack tr,
+  .phone-stack th,
+  .phone-stack td { display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .phone-stack tbody tr { border-bottom: 1px solid var(--ui-border); padding: 8px 0; }
+  .phone-stack th,
+  .phone-stack td { border: 0; padding: 3px 0; overflow-wrap: anywhere; text-align: start; }
+  .phone-stack td[data-label]::before { content: attr(data-label); display: block; color: var(--ui-muted-foreground); font-size: 0.75rem; }
+  /* a stacked cell's note wraps like its own text: a no-wrap note ran past the phone's edge */
+  .phone-stack td .meta { white-space: normal; overflow-wrap: anywhere; }
+  /* a run: its state and what it waits on read in full; who, cost and time are one line each, name then value */
+  .run-table.phone-stack th:nth-child(n),
+  .run-table.phone-stack td:nth-child(n) { width: 100%; white-space: normal; text-align: start; }
+  .run-table.phone-stack .said,
+  .run-table.phone-stack .status { white-space: normal; overflow-wrap: anywhere; }
+  .run-table.phone-stack .run-ask [data-slot="button"],
+  .run-table.phone-stack .run-ask .ro { white-space: normal; overflow-wrap: anywhere; }
+  .run-table.phone-stack td[data-label]::before { display: inline; margin-inline-end: 0.5rem; }
+  .sk-kinds { flex-wrap: wrap; max-width: 100%; height: auto; }
+  /* a scroll box takes its column's width, never its table's: the table scrolls inside the box, and the page stays put */
+  .table-scroll { contain: inline-size; }
+  /* the recurring jobs grid stretches its table to the column; start-aligned, the table took its longest job's width */
+  .recurring { justify-items: stretch; }
+  .recurring > * { min-width: 0; max-width: 100%; }
+  /* a pipeline's step rows stack their parts in one column: their auto columns sized the strip past the phone's edge */
+  .pipe-steps [data-slot="listbox-item"].pipe-step-row { grid-template-columns: minmax(0, 1fr); }
+  .pipe-left,
+  .pipe-steps { min-width: 0; max-width: 100%; }
+  /* the run-wide limits stack one to a row: three columns of a phone's width cut the longest value */
+  .pipe-limits dl { grid-template-columns: minmax(0, 1fr); }
+  /* the product's tab row wraps: its seven tabs are buttons, and none is cut off */
+  .product-tabs { flex-wrap: wrap; max-width: 100%; }
+  /* a key and its value stack at a phone's width: the value's bar or meter shrinks to the column, never past it */
+  .hosts-facts.kv { grid-template-columns: minmax(0, 1fr); }
+  .kv dd { min-width: 0; }
+  .kv [data-slot="meter"] { max-width: 100%; min-width: 0; }
+  .sk-kinds [role="radio"] { flex: 0 0 auto; }
+}
+
 /* At a phone's width the Agents list and its detail stack, and the Activity filters wrap: nothing widens the page. */
 @media (max-width: 720px) {
   .agents .ld {

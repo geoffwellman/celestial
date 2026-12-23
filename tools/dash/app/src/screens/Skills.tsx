@@ -367,6 +367,7 @@ export function Skills() {
           />
         </Field>
         <SegmentedControl
+          className="sk-kinds"
           aria-label="Kind"
           value={kind}
           onValueChange={(v) => {

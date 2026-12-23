@@ -1,0 +1,129 @@
+{
+  "at": "2026-12-17T00:00:00.000Z",
+  "box": {
+    "host": "box",
+    "at": "2026-12-17T00:00:00.000Z",
+    "load": {
+      "one": 1.5,
+      "five": 1.2,
+      "fifteen": 1
+    },
+    "cores": 8,
+    "memory": {
+      "total": 17179869184,
+      "available": 8589934592,
+      "used": 8589934592,
+      "used_pct": 50
+    },
+    "swap": {
+      "total": 4294967296,
+      "used": 0,
+      "used_pct": 0
+    },
+    "disks": [
+      {
+        "label": "/",
+        "path": "/",
+        "free": 85899345920,
+        "total": 214748364800,
+        "used_pct": 60
+      },
+      {
+        "label": "/a-long-mount-point-label-for-the-phone-check/with/a/deep/path/that/wraps",
+        "path": "/a-long-mount-point-label",
+        "free": 1000000000,
+        "total": 10000000000,
+        "used_pct": 90
+      },
+      {
+        "label": "/data",
+        "path": "/data",
+        "free": 5000000000,
+        "total": 10000000000,
+        "used_pct": 50
+      }
+    ],
+    "disk": {
+      "free": 85899345920,
+      "total": 214748364800,
+      "used_pct": 60,
+      "floor_gib": 20,
+      "level": "ok"
+    },
+    "monitor": {
+      "receipts": "ok",
+      "last_pass": {
+        "at": 1797400000,
+        "age_s": 120,
+        "status": "target-met"
+      },
+      "stale": false,
+      "fall": {
+        "at": 1797400000,
+        "age_s": 120,
+        "span_s": 3000,
+        "gib_per_h": 0.4
+      },
+      "target_gib": 20,
+      "writers": [
+        {
+          "name": "Images",
+          "size": 4000000000,
+          "reclaimable": 3000000000,
+          "count": 3
+        }
+      ],
+      "writers_at": 1797400000,
+      "writers_age_s": 120
+    }
+  },
+  "sandboxes": {
+    "running": [
+      {
+        "id": "sbx-1",
+        "provider": "daytona",
+        "owner": "lane-a",
+        "workspace": "plane",
+        "purpose": "agent",
+        "since_s": 1797399000
+      },
+      {
+        "id": "sbx-2-with-a-very-long-identifier-for-the-phone-check",
+        "provider": "daytona",
+        "owner": "a-lane-with-a-long-owner-name-for-the-phone",
+        "workspace": "a-workspace-with-a-long-name",
+        "purpose": "agent",
+        "since_s": 1797399000
+      }
+    ],
+    "kept": 2,
+    "month_usd": 4.1,
+    "ceiling_usd": 100,
+    "offloads_today": {
+      "count": 1,
+      "why": "memory pressure"
+    }
+  },
+  "week": {
+    "since": "2026-12-10T00:00:00.000Z",
+    "rows": [
+      {
+        "host": "dev",
+        "kind": "this box",
+        "steps": 12,
+        "agent_hours": 8.5,
+        "spend_usd": null
+      },
+      {
+        "host": "daytona",
+        "kind": "sandbox provider",
+        "steps": 3,
+        "agent_hours": 2,
+        "spend_usd": 4.1
+      }
+    ],
+    "runs_read": 2,
+    "runs_unread": 0
+  },
+  "loading": []
+}

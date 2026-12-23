@@ -366,7 +366,7 @@ function Week({ feed, reading }: { feed: HostsFeed | null; reading: boolean }) {
       <h2 id="hosts-week-h">Where work ran this week</h2>
       {week ? (
         <>
-          <table>
+          <table className="phone-stack">
             <thead>
               <tr>
                 <th scope="col">Host</th>
@@ -379,11 +379,11 @@ function Week({ feed, reading }: { feed: HostsFeed | null; reading: boolean }) {
             <tbody>
               {week.rows.map((r: HostRow) => (
                 <tr key={r.host}>
-                  <td>{r.host}</td>
-                  <td>{r.kind}</td>
-                  <td>{r.steps}</td>
-                  <td>{r.agent_hours}</td>
-                  <td>{r.kind === "this box" ? "—" : usdText(r.spend_usd)}</td>
+                  <td data-label="Host">{r.host}</td>
+                  <td data-label="Kind">{r.kind}</td>
+                  <td data-label="Steps">{r.steps}</td>
+                  <td data-label="Agent hours">{r.agent_hours}</td>
+                  <td data-label="Step spend">{r.kind === "this box" ? "—" : usdText(r.spend_usd)}</td>
                 </tr>
               ))}
             </tbody>
