@@ -872,8 +872,8 @@ how many the box declares and how many are healthy.
 
 ## Previews (`cel serve preview`)
 
-`cel serve preview <repo>#<pr>` runs any open pull request, from any
-agent or shell: it checks out the PR head under
+`cel serve preview <repo>#<pr>` runs an open pull request of this workspace, from any
+agent or shell, on GitHub or Forgejo: it checks out the PR head under
 `.cel/previews/`, runs the block's optional `setup:` (install) and `seed:`
 (fill `{data}`, the preview's own data directory) and then `cmd:`, and prints
 the url - the tailnet address and, when the app listens there, a
@@ -907,6 +907,14 @@ a QA agent's own preview (`preview-<repo>-pr<n>-qa-<focus>`) beside anyone's
 plain one, stopped and removed when that agent is retired
 ([QA agents](review-loop.md#qa-agents-the-change-run-not-read)).
 
+On Forgejo, whose PR runs here is the rule `cel pr land` applies (`solo_pr_author_ok`, `lib/workspace.sh`): a PR opened by
+the workspace's account, or by a login `repos[].pr_authors` lists, and a stranger's PR is refused. On GitHub nothing changes:
+a colleague's PR, by another account with write access, is previewed and recorded as it always was. A closed or merged PR,
+or one whose head moved past `--head`, is refused on both, each before any of its code is fetched. The PR is read through the
+forge (`forge_pr_view`, `lib/forge.sh`), and its head is fetched from the workspace's own remote as `refs/pull/<n>/head` and
+must be exactly the head the forge named. A key the `preview:` block does not read (a typo such as `page:` for `pages:`, or
+any unknown key in a page) is refused by name before any forge call.
+
 A repo's `preview:` block may also declare `pages:`, the screens `cel qa record`
 shoots for a UI pull request (lib/qa-record.sh). Each page is `{name, path}` with
 optional `when:` (globs over the PR's changed paths) and `default: true`. A page
@@ -915,6 +923,10 @@ with `when` is shot when a changed path matches; when none matches, the defaults
 order. A recording's `setup:` runs through `cel box build-slot`, so an install is one
 build at a time on the box.
 
+A page's `path` may carry one `#` for a hash-routed screen (`/admin#tune/x`): the recorder visits it as any other URL,
+since each side's preview is its own origin. A path with a host, a space, a control character, `..` (or `%2e`), a leading
+`//`, or a second `#` is refused, and so is a `preview:` block with a key cel does not read. A recording of a Forgejo PR is
+the same as a GitHub one: the PR's head is fetched from the workspace's own remote and checked against the forge's head.
 A UI pull request in a repo with no `preview:` block gets a comment on the PR, "no preview declared for <repo>", at its
 head - not silence. An ok recording proves only that each page loaded (a 2xx or 3xx document) and drew something; nobody
 judged the pages, and the PR comment says so. A recording that is killed (its timeout, a unit stop) stops its Chrome,

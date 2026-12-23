@@ -1116,7 +1116,8 @@ test_preview_sweep_rust_matches_the_bash() {
   printf '{"name":"p-starting"}\n' > "$p/p-starting.json"
   printf 'MERGED\n' > "$SP_FX/pr-7"; printf 'CLOSED\n' > "$SP_FX/pr-11"
   cat > "$SP_STUBS" <<'EOF'
-_preview_gh() { cat "$SP_FX/pr-$3" 2>/dev/null || echo OPEN; }
+_preview_pr_state() { cat "$SP_FX/pr-$3" 2>/dev/null || echo OPEN; }
+_preview_gh() { cat "$SP_FX/pr-$3" 2>/dev/null || echo OPEN; }   # the kept old side asks this one
 _preview_teardown() { rm -f "$CEL_SERVE_STATE/previews/$1.json" "$CEL_SERVE_STATE/$1.json"; echo "tore down $1"; }
 EOF
   sp_save; sp_case nobody preview_sweep

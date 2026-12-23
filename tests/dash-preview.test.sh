@@ -170,12 +170,16 @@ test_dash_preview_runs_through_cel_serve_preview_with_the_documented_block() {
   mkdir -p "$T/ws/repos"
   git clone -q "$o" "$T/ws/repos/celestial"
   { printf 'name: alpha\n'; awk '{print} /^  - name: celestial$/{print "    url: git@github.com:acme/celestial.git"}' <<<"$block"; } > "$T/ws/workspace.yaml"
-  printf '#!/bin/sh\nprintf %s\n' "'{\"state\":\"OPEN\",\"headRefOid\":\"$(git -C "$seed" rev-parse HEAD)\"}'" > "$T/gh"
+  head7="$(git -C "$seed" rev-parse HEAD)"
+  cat > "$T/gh" <<SH
+#!/bin/sh
+case "\$*" in "api user --jq .login") echo geoff ;; *) printf '%s' '{"number":7,"state":"OPEN","headRefOid":"$head7","author":{"login":"geoff"}}' ;; esac
+SH
   printf '#!/bin/sh\nexit 0\n' > "$T/systemd-run"
   printf '#!/bin/sh\ncase "$*" in *is-active*) exit 3 ;; esac\nexit 0\n' > "$T/systemctl"
   chmod +x "$T/gh" "$T/systemd-run" "$T/systemctl"
   port_reserve DP_PORT || { _dp_down; return 1; }
-  out="$(cd "$T/ws" && PATH="$(_dp_path)" HOME="$T/live/home" CEL_SERVE_STATE="$T/state" CEL_PREVIEW_GH="$T/gh" \
+  out="$(cd "$T/ws" && PATH="$(_dp_path)" HOME="$T/live/home" CEL_SERVE_STATE="$T/state" CEL_FORGE_GH="$T/gh" \
     CEL_SERVE_SYSTEMD_RUN="$T/systemd-run" CEL_SERVE_SYSTEMCTL="$T/systemctl" CEL_PREVIEW_HOST=127.0.0.1 \
     cmd_preview "celestial#7" --port "$DP_PORT" --no-wait 2>&1)" || { echo "$out"; _dp_down; return 1; }
   assert_eq "$(printf '%s' "$out" | tail -1)" "http://127.0.0.1:$DP_PORT" || { _dp_down; return 1; }

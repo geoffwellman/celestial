@@ -530,6 +530,22 @@ ws_repo_preview_env() { # <wsdir> <repo> - one KEY=VALUE per line, raw
     | to_entries[] | "\(.key)=\(.value)"' "$1/workspace.yaml"
 }
 
+# THE PREVIEW BLOCK'S KEYS, read by `cel serve preview` and `cel qa record`: setup, seed, cmd, env, url and pages (a page
+# takes name, path, when and default). Any other key is a typo that would drop the block without a word (`page:` for
+# `pages:`), so each is named here and refused by its caller. One line each - `preview.<key>` or `preview.pages[].<key>`;
+# nothing when the block is clean or absent; `preview` alone when the block is not a map.
+ws_repo_preview_unknown() { # <wsdir> <repo>
+  _yqr -r --arg n "$2" '
+    .repos // [] | map(select(.name == $n))[0].preview as $p
+    | if $p == null then []
+      elif ($p | type) != "object" then ["preview"]
+      else
+        [(($p | keys) - ["cmd", "env", "pages", "seed", "setup", "url"])[] | "preview.\(.)"]
+        + [(if ($p.pages | type) == "array" then $p.pages[] else empty end)
+           | select(type == "object") | (keys - ["default", "name", "path", "when"])[] | "preview.pages[].\(.)"]
+      end | .[]' "$1/workspace.yaml"
+}
+
 # PRODUCTS. A product is one or more repos with one orchestrator, so work that
 # crosses repos of one system needs no extra hop. A repo named in no declared
 # product is its own IMPLICIT product, in place, so a workspace without a
@@ -629,6 +645,26 @@ _WS_LOGIN_RE='^(app/)?[A-Za-z0-9][A-Za-z0-9._-]{0,38}$'
 ws_repo_pr_authors() { # <wsdir> <repo> -> each listed login, one a line
   _yqr -r --arg n "$2" --arg re "$_WS_LOGIN_RE" '.repos // [] | map(select(.name == $n))[0].pr_authors // []
     | if type == "array" then .[] | strings | select(test($re)) else empty end' "$1/workspace.yaml"
+}
+
+# WHOSE PR THIS IS: the one answer to "is it ours to review, land, preview and record". `own` when the workspace's
+# account on the forge (<me>) opened it, `listed` when its author is one repos[].pr_authors names for <repo> (committed
+# workspace.yaml only, ws_repo_pr_authors); else nothing and status 1. EXACT MATCH, never normalised: GitHub reports an
+# App's PRs as `app/<name>`, and a human whose login is `<name>` must not pass as the App. `cel pr review`, `cel pr
+# land`, the steward's PR lists (solo_owned_prs), the risk checkpoint, and the preview and QA recorder (lib/preview.sh,
+# lib/qa-record.sh) ask this on Forgejo, so the two forges' review, land and preview cannot disagree there: a stranger's PR
+# is not ours. On GitHub the preview and the recorder do not ask.
+solo_pr_author_ok() { # <wsdir> <repo> <author> <me> -> own|listed, or status 1
+  [ -n "$3" ] || return 1
+  if [ -n "$4" ] && [ "$3" = "$4" ]; then printf own; return 0; fi
+  local listed; listed="$(ws_repo_pr_authors "$1" "$2" 2>/dev/null)" || return 1
+  grep -qxF -- "$3" <<<"$listed" || return 1
+  printf listed
+}
+# What an unlisted author's refusal says to do about it.
+solo_pr_author_hint() { # <repo> <author>
+  printf "if this workspace should review and land %s's PRs, list it in workspace.yaml under the repo: repos: [{name: %s, pr_authors: [%s]}]" \
+    "${2:-that author}" "$1" "${2:-<login>}"
 }
 
 # WHAT ELSE A REPO'S OWNER RUNS (lib/serve.sh _serve_dir_owner, the

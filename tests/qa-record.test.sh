@@ -5,6 +5,7 @@
 # session of its own and stop by process group, so the previews are real servers.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/qa-record.sh"
+source "$CEL_ROOT/tests/lib/forgejo-stub.sh"
 
 # THE RECORDER'S TOOLS: headless Chrome, ffmpeg and ffprobe. 0 when all are here. Missing on a box, a skip (2) said
 # plainly; missing under CI (CI=true), a failure (1): the shard that runs this file installs them (.github/workflows/ci.yml).
@@ -58,9 +59,10 @@ _qa_gh_stub() {
   cat > "$T/gh" <<SH
 #!/usr/bin/env bash
 T='$T'; FX='$fx'
-view() { jq -c --argjson n "\$1" --arg h "\$(cat "\$T/heads/\$1")" '.number = \$n | .headRefOid = \$h | .state = "OPEN" | .isDraft = false' "\$FX"; }
+view() { jq -c --argjson n "\$1" --arg h "\$(cat "\$T/heads/\$1")" --arg a "\$(cat "\$T/author" 2>/dev/null || echo geoff)" '.number = \$n | .headRefOid = \$h | .state = "OPEN" | .isDraft = false | .author = {login: \$a}' "\$FX"; }
 case "\$1 \$2" in
   "pr view") view "\$3" ;;
+  "api user") echo geoff ;;
   "pr list") for n in \$(ls "\$T/heads"); do view "\$n"; done | jq -s '.' ;;
   "pr comment")
     n="\$3"; shift 3; body=""
@@ -381,6 +383,142 @@ _qa_killed_down() { # <folder> <server pid>: this test's own server, Chrome and 
   pkill -KILL -f -- "$1/tmp/" 2>/dev/null || true
   rm -rf -- "$1"
 }
+# ---- Forgejo: gizmo's PR 7 through the forge stub (tests/lib/forgejo-stub.sh) ----
+# The same two heads as the GitHub tests, in a clone named gizmo, on the stub's geoff/gizmo over plain http. gh is a
+# stub that logs and fails: a Forgejo PR that reaches GitHub is named in the log.
+_qa_fj_setup() {
+  _qa_setup
+  mv "$T/ws/repos/widget" "$T/ws/repos/gizmo"
+  cat > "$T/ws/workspace.yaml" <<YAML
+name: alpha
+repos:
+  - name: gizmo
+    url: git@forgejo-ct.internal:geoff/gizmo.git
+    forge: forgejo
+    host: http://forgejo.internal
+    preview:
+      cmd: "python3 -m http.server {port} --bind {host}"
+      url: "http://{host}:{port}"
+      setup: "echo ran >> $T/setup-ran"
+      pages:
+        - name: home
+          path: /
+          when: [index.html]
+          default: true
+YAML
+  _forgejo_stub "$T/fj"
+  printf '#!/usr/bin/env bash\necho "gh was called: $*" >> "%s/gh.log"\nexit 9\n' "$T" > "$T/no-gh"
+  chmod +x "$T/no-gh"
+  export CEL_FORGE_GH="$T/no-gh" STUB_FJ_HEAD="$QA_HEAD" \
+    STUB_FJ_FILES='[{"filename":"index.html","previous_filename":"","status":"modified"}]'
+}
+_qa_fj_down() {
+  unset STUB_FJ_HEAD STUB_FJ_FILES STUB_FJ_LOGIN CEL_FORGE_CURL CEL_TESTING FJ_TOKEN
+  _qa_down
+}
+
+test_a_forgejo_ui_pr_is_recorded_at_its_exact_head_and_its_token_stays_out_of_argv_logs_and_env() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  _qa_fj_setup
+  local out rc=0 shots h12 r hit
+  out="$(qa_record_pr "$T/ws" gizmo 7 "$QA_HEAD" 2>&1)" || rc=$?
+  shots="$T/ws/.cel/reviews/pr-7/qa-auto-gizmo.shots"; h12="${QA_HEAD:0:12}"
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$out"; tail -n 20 "$T/ws/.cel/qa-record/gizmo-pr-7.log" 2>/dev/null; _qa_fj_down; return 1; }
+  for r in "home-before-$h12.png" "home-after-$h12.png" "home-$h12.webm"; do
+    [ -s "$shots/$r" ] || { echo "missing $r in $shots: $(ls "$shots" 2>&1 | tr '\n' ' ')"; _qa_fj_down; return 1; }
+  done
+  _qa_video_ok "$shots/home-$h12.webm" || { echo "the video is shorter than a second"; _qa_fj_down; return 1; }
+  assert_eq "$(jq -r .status "$(_qa_status_file "$T/ws" gizmo 7)")" ok || { _qa_fj_down; return 1; }
+  assert_eq "$(jq -r .head "$(_qa_status_file "$T/ws" gizmo 7)")" "$QA_HEAD" || { _qa_fj_down; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "POST http://forgejo.internal/api/v1/repos/geoff/gizmo/issues/7/comments" || { _qa_fj_down; return 1; }
+  [ ! -s "$T/gh.log" ] || { echo "a Forgejo PR reached gh: $(cat "$T/gh.log")"; _qa_fj_down; return 1; }
+  # THE TOKEN: in no argv, no log, no status and no unit's output. It went to curl on stdin, and only there.
+  printf '%s\n' "$out" > "$T/out.txt"
+  hit="$(grep -rlF -- "$FJ_TOKEN" "$FJ_ARGV_LOG" "$T/out.txt" "$T/ws/.cel/qa-record" "$T/ws/.cel/reviews" "$T/units" "$T/state" "$T/state-home" "$T/setup-ran" 2>/dev/null || true)"
+  [ -z "$hit" ] || { echo "the forge token reached: $hit"; _qa_fj_down; return 1; }
+  assert_contains "$(cat "$FJ_STDIN_LOG")" "$FJ_TOKEN" || { _qa_fj_down; return 1; }
+  _qa_fj_down
+}
+
+test_a_forgejo_pr_by_a_stranger_is_not_recorded_and_nothing_is_said_on_it() {
+  _qa_fj_setup
+  local out rc=0
+  out="$(STUB_FJ_LOGIN=stranger qa_record_pr "$T/ws" gizmo 7 "$QA_HEAD" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { _qa_fj_down; return 1; }
+  assert_contains "$out" "opened by 'stranger'" || { printf '%s\n' "$out"; _qa_fj_down; return 1; }
+  [ ! -e "$T/ws/.cel/reviews/pr-7" ] || { echo "a stranger's PR got visuals"; _qa_fj_down; return 1; }
+  [ ! -e "$(_qa_status_file "$T/ws" gizmo 7)" ] || { echo "a stranger's PR got a QA status"; _qa_fj_down; return 1; }
+  [ ! -e "$T/units" ] || { echo "a stranger's PR started a preview"; _qa_fj_down; return 1; }
+  if grep -q 'issues/7/comments' "$FJ_LOG"; then echo "a stranger's PR was commented on"; _qa_fj_down; return 1; fi
+  _qa_fj_down
+}
+
+test_a_hash_route_page_is_recorded_like_any_other_page() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  _qa_setup
+  _qa_write_ws "        - name: top
+          path: /index.html#top
+          default: true"
+  local out rc=0 h12="${QA_HEAD:0:12}"
+  out="$(qa_record_pr "$T/ws" widget 7 "$QA_HEAD" 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$out"; tail -n 20 "$T/ws/.cel/qa-record/widget-pr-7.log" 2>/dev/null; _qa_down; return 1; }
+  [ -s "$(_qa_shots7)/top-after-$h12.png" ] || { echo "no after shot of the hash-route page: $(ls "$(_qa_shots7)" 2>&1 | tr '\n' ' ')"; _qa_down; return 1; }
+  assert_eq "$(jq -r '[.pages[].name] | join(",")' "$(_qa_status7)")" top || { _qa_down; return 1; }
+  _qa_down
+}
+
+test_qa_pages_takes_a_hash_route_and_refuses_dot_dot_hosts_spaces_and_control_characters() {
+  T="$(mktemp -d)"; mkdir -p "$T/ws"
+  local p out rc=0
+  local -a good=("'/admin#tune/one'" "'/index.html#top'" "'/a_b~c.d?x=1&y=2#z'")
+  local -a bad=("'/a/../b'" "'/a/%2e%2e/b'" "'//evil.example/x'" "'http://evil.example/x'" "'/a b'" "\"/a\\u0001b\"" "'/a#b#c'" "'/x#y z'" "'/x#%2e%2e'")
+  for p in "${good[@]}"; do
+    _qa_write_ws "        - name: home
+          path: $p
+          default: true"
+    _qa_pages "$T/ws" widget >/dev/null 2>&1 || { echo "a valid page path was refused: $p"; rc=1; }
+  done
+  for p in "${bad[@]}"; do
+    _qa_write_ws "        - name: home
+          path: $p
+          default: true"
+    out="$(_qa_pages "$T/ws" widget 2>/dev/null)" && { echo "a page path was accepted: $p -> $out"; rc=1; }
+  done
+  rm -rf "$T"
+  return "$rc"
+}
+
+# On Forgejo the tick skips a stranger's UI PR: nothing is launched for it, and nothing is marked checked.
+test_the_steward_tick_never_starts_a_recording_of_a_stranger_forgejo_pr() {
+  _qa_fj_setup
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/launched"\n' "$T" > "$T/record-bin"
+  chmod +x "$T/record-bin"
+  _qa_workspaces() { printf 'alpha\n'; }
+  _qa_wsdir() { printf '%s\n' "$T/ws"; }
+  forge_pr_list() { printf '[{"number":7,"head_sha":"%s","draft":false,"author":"stranger"}]\n' "$QA_HEAD"; }
+  CEL_QA_RECORD_BIN="$T/record-bin" qa_record_tick
+  sleep 1
+  unset -f forge_pr_list
+  [ ! -s "$T/launched" ] || { echo "the tick started a recording of a stranger's Forgejo PR: $(cat "$T/launched")"; _qa_fj_down; return 1; }
+  [ ! -e "$T/ws/.cel/qa-record/gizmo-pr-7.checked" ] || { echo "a stranger's PR was marked checked"; _qa_fj_down; return 1; }
+  _qa_fj_down
+}
+
+# On GitHub nothing changes: a colleague's PR with a UI change is picked up by the tick, as it always was.
+test_the_steward_tick_picks_up_a_github_pr_by_another_account_with_write_access() {
+  _qa_setup
+  printf 'colleague\n' > "$T/author"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/launched"\n' "$T" > "$T/record-bin"
+  chmod +x "$T/record-bin"
+  _qa_workspaces() { printf 'alpha\n'; }
+  _qa_wsdir() { printf '%s\n' "$T/ws"; }
+  CEL_QA_RECORD_BIN="$T/record-bin" qa_record_tick
+  local i
+  for i in $(seq 1 50); do [ -s "$T/launched" ] && break; sleep 0.2; done
+  assert_eq "$(cat "$T/launched" 2>/dev/null)" "qa record widget#7 --workspace alpha --head $QA_HEAD" || { _qa_down; return 1; }
+  _qa_down
+}
+
 test_a_recorder_killed_mid_capture_leaves_no_chrome_profile_or_lock() {
   _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
   local W port srv cfg cap i p rc=0 holders=""
