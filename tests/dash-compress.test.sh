@@ -36,6 +36,23 @@ test_v2_feed_falls_back_to_gzip_and_stays_plain_when_asked_for_neither() {
   _v2_down
 }
 
+# The skills answer is the same bytes from one ask to the next while its read is unchanged (b108): the envelope's time is the
+# time it was made, not the time it was asked for, so an unchanged list is not a new body to compress.
+test_v2_skills_answer_is_the_same_bytes_from_one_ask_to_the_next() {
+  # the list is re-read every SKILLS_TTL: a longer one here, so the two asks below are asks of one read
+  CEL_DASH_SKILLS_TTL_MS=600000 _v2_boot
+  local i a b
+  for i in $(seq 1 40); do
+    [ "$(_v2_get "$(_v2_url skills)" | jq '.loading | length')" = 0 ] && break
+    sleep 0.25
+  done
+  a="$(_v2_get "$(_v2_url skills)")"
+  sleep 0.05
+  b="$(_v2_get "$(_v2_url skills)")"
+  assert_eq "$a" "$b"
+  _v2_down
+}
+
 test_v2_app_files_are_compressed_and_hashed_files_cache_forever() {
   _v2_boot
   local js name

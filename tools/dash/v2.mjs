@@ -20,6 +20,7 @@ import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs'
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
 import { stampOf } from './cached.mjs';
+import { keepBody } from './compress.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 import { reviewOf } from './review.mjs';
@@ -3585,7 +3586,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const SKILLS_TTL = () => Number(process.env.CEL_DASH_SKILLS_TTL_MS) || 5000;
   // the row the feed keeps: the fields the page reads from it (the list, and the detail
   // it opens from a row); the row's bytes and learned.updated are not shown, so they are left out
-  const skillRow = ({ bytes: _bytes, learned, ...s }) => ({ ...s, learned: isObj(learned) ? { created: learned.created ?? null, projects: Array.isArray(learned.projects) ? learned.projects : [] } : null });
+  // the list's row: nothing the page never reads (off_honoured_by is read by no part of it, so it is not sent)
+  const skillRow = ({ bytes: _bytes, learned, off_honoured_by: _honoured, ...s }) => ({ ...s, learned: isObj(learned) ? { created: learned.created ?? null, projects: Array.isArray(learned.projects) ? learned.projects : [] } : null });
   // `cel skills <args>` with argv, no shell: { code, out, err }. The timeout outlasts
   // the write lock's own wait (lib/skills.sh flock -w 20), so a busy lock is an answer.
   const skillCel = (args, timeout = 45000) => new Promise((done) => {
@@ -3807,6 +3809,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a read still running is named in `loading`, never drawn as none. The registry's last answer
   // serves at once; with none yet, the saved list does, and the ask waits for the registry only
   // when there is neither.
+  // THE SKILLS ANSWER IS ONE OBJECT FOR AS LONG AS ITS READ, ITS WORKSPACES AND ITS LOADING ARE THE SAME. The page polls it, so
+  // an answer built per ask would be a new body each time (its `at` moved) and a new compressed copy each time. `at` is when
+  // this answer was made, which is when its read was made or when the workspaces last moved. The compressed copy is kept by
+  // this object (keepBody), so an unchanged list is neither compressed nor hashed again.
+  let skillsEnv = null;
   const skillsFeed = async () => {
     skillsAskedAt = Date.now();
     checkSkills();
@@ -3820,15 +3827,21 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // slower than the wait: the skills from before it, still named in `loading`
     const read = got ? got.v : flights.skills?.v;
     const ws = places && places.v;
-    return {
+    const src = ws || copyPlaces;
+    const loading = [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])].join(',');
+    const error = read ? read.error : got ? 'the skills could not be read' : null;
+    if (skillsEnv && skillsEnv.read === read && skillsEnv.src === src && skillsEnv.loading === loading && skillsEnv.error === error) return skillsEnv.out;
+    const out = {
       at: new Date().toISOString(),
       skills: read ? read.skills : [],
       sets: read ? read.sets : [],
       audit: read ? read.audit ?? null : null,
-      error: read ? read.error : got ? 'the skills could not be read' : null,
+      error,
       workspaces: ws ? ws.map(placeOf) : copyPlaces || [],
-      loading: [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])],
+      loading: loading ? loading.split(',') : [],
     };
+    skillsEnv = { read, src, loading, error, out };
+    return out;
   };
   // a skill's folder path, which a page names it by when several places hold its name
   const SKILL_PATH = (v) => (typeof v === 'string' && v.length <= 4096 && /^\/[^\u0000\n]*$/.test(v) ? v : null);
@@ -4120,7 +4133,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // the task classes and their models, for the Subagent models screen: box-wide, whatever ?ws=
     if (name === 'subagents') { json(res, 200, await subFeed()); return true; }
     // the box's skills and their sets, for the Skills screen: box-wide, whatever ?ws=
-    if (name === 'skills') { json(res, 200, await skillsFeed()); return true; }
+    if (name === 'skills') { const env = await skillsFeed(); keepBody(res, env); json(res, 200, env); return true; }
     // one skill's text and files (cel skills show --json), for the Skills screen
     if (name === 'skill') {
       const pathQ = url.searchParams.get('path');

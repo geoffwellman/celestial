@@ -23,7 +23,7 @@ import { controlSecurity, internalError } from '../http-security.mjs';
 import { listenPort } from '../under-suite.mjs';
 import { createLive } from './live.mjs';
 import { createV2 } from './v2.mjs';
-import { compressing } from './compress.mjs';
+import { compressing, feedRoute } from './compress.mjs';
 import { createShell } from './shell.mjs';
 import { agentMarkOf, createActions } from './actions.mjs';
 import { store } from './store.mjs';
@@ -930,8 +930,8 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (await shell.handle(req, res)) return;
-    // the feeds are text and compressed when the client asks; the live stream and a picture (pr-media) are not
-    if (await v2.handle(req, req.method === 'GET' && /^\/api\/v2\/(?!live|pr-media)/.test(req.url || '') ? compressing(req, res) : res, readBody)) return;
+    // the feeds are text and compressed when the client asks; the live stream and a picture (pr-media) are not, by the path the router reads
+    if (await v2.handle(req, req.method === 'GET' && feedRoute(req.url) ? compressing(req, res) : res, readBody)) return;
     if (await talk.handle(req, res, readBody)) return;
     if (await actions.handle(req, res, readBody)) return;
     if (req.method === 'GET' && req.url === '/api/session') {

@@ -1,13 +1,18 @@
 // The rules of tools/dash/compress.mjs, on fake requests and responses. Prints "ok" and exits 0 when they all hold.
 import { gunzipSync, brotliDecompressSync } from 'node:zlib';
-import { compressing, stats } from '../../tools/dash/compress.mjs';
+import { compressing, feedRoute, keepBody, stats } from '../../tools/dash/compress.mjs';
 
 const fail = (what) => { console.error(`FAIL: ${what}`); process.exit(1); };
 const check = (cond, what) => { if (!cond) fail(what); };
 
 // a response that records what the server writes to it (writeHead, end)
 const sink = () => {
-  const r = { status: null, headers: null, body: null, writeHead(s, h) { this.status = s; this.headers = h; return this; }, end(b) { this.body = b; return this; } };
+  const r = {
+    status: null, headers: null, body: null, written: '',
+    writeHead(s, h) { this.status = s; this.headers = h; return this; },
+    write(c) { this.written += String(c); return true; },
+    end(b) { this.body = b; return this; },
+  };
   return r;
 };
 const waitFor = async (pred) => { for (let i = 0; i < 400 && !pred(); i++) await new Promise((r) => setTimeout(r, 5)); };
@@ -73,5 +78,50 @@ const json = JSON.stringify({ rows: Array.from({ length: 200 }, (_, i) => ({ i, 
   const r = await send({ accept: undefined, type: 'application/json', body: json });
   check(r.headers['content-encoding'] === undefined, 'nothing is compressed when the client accepts neither');
   check(r.body === json, 'the plain body is sent unchanged');
+}
+// a kept body is compressed once for the object it is kept by, however many asks it answers, and not hashed on the way
+{
+  const kept = { n: 1 };
+  const body = JSON.stringify({ rows: Array.from({ length: 300 }, (_, i) => ({ i, text: `kept row ${i} with words` })) });
+  const before = stats().compressions;
+  for (let i = 0; i < 4; i++) {
+    const req = { method: 'GET', headers: { 'accept-encoding': 'br' } };
+    const res = compressing(req, keepBody(sink(), kept));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(body);
+    await waitFor(() => res.body !== null);
+  }
+  check(stats().compressions === before + 1, `a kept body is compressed once per kept object (got ${stats().compressions - before})`);
+  const other = { n: 2 };
+  const res = compressing({ method: 'GET', headers: { 'accept-encoding': 'br' } }, keepBody(sink(), other));
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(body);
+  await waitFor(() => res.body !== null);
+  check(stats().compressions === before + 2, 'another kept object is compressed on its own');
+}
+// the routes a copy is made for are the router's own reading of the path: a dotted or a percent-encoded picture or stream
+// route is not a feed, whatever the raw URL looks like
+{
+  check(feedRoute('/api/v2/decisions?ws=alpha') === true, 'a feed is compressed');
+  check(feedRoute('/api/v2/x/../decisions?ws=alpha') === true, 'a dotted path to a feed is compressed (the router reads it as the feed)');
+  check(feedRoute('/api/v2/x/../pr-media?src=a') === false, 'a dotted path to a picture is not compressed');
+  check(feedRoute('/api/v2/pr-media?src=a') === false, 'a picture is not compressed');
+  check(feedRoute('/api/v2/%70r-media?src=a') === false, 'a percent-encoded picture is not compressed');
+  check(feedRoute('/api/v2/x/../live?ws=alpha') === false, 'a dotted path to the live stream is not compressed');
+  check(feedRoute('/api/v2/live?ws=alpha') === false, 'the live stream is not compressed');
+  check(feedRoute('/api/talk/status') === false, 'talk is not compressed here');
+}
+// a write() before end(): the held headers go first, plain, and the chunk follows; end() then only ends the response
+{
+  const r = sink();
+  const res = compressing({ method: 'GET', headers: { 'accept-encoding': 'br' } }, r);
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.write('part one');
+  check(r.status === 200, 'write() sends the held status first');
+  check(r.headers['content-encoding'] === undefined, 'write() sends the held headers plain');
+  check(r.written === 'part one', 'write() passes its chunk on');
+  res.end(' part two');
+  check(r.written === 'part one part two' || r.body === ' part two', 'end() after write() ends the response');
+  check(r.body === ' part two', 'end() after write() sends its own body');
 }
 console.log('ok');
