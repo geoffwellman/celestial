@@ -9,6 +9,8 @@ _CEL_RUN=1
 . "${BASH_SOURCE[0]%/*}/workspace.sh"
 # shellcheck source=lib/forge.sh
 . "${BASH_SOURCE[0]%/*}/forge.sh"   # forge_pr_view: a reviewer's PR facts, on either forge
+# shellcheck source=lib/rustenv.sh
+. "${BASH_SOURCE[0]%/*}/rustenv.sh"   # rust_cargo_home: a reviewer's PATH names the cargo home its launch runs with
 # shellcheck source=lib/manifest.sh
 . "${BASH_SOURCE[0]%/*}/manifest.sh"
 # shellcheck source=lib/profiles.sh
@@ -576,7 +578,7 @@ _run_reviewer_cargo_target() { # <repo>
 _run_launch_path_lead() { # [role]
   [ "${1:-}" != reviewer ] || printf '%s/tools/reviewers/bin:' "$CEL_ROOT"
   printf '%s/bin:%s/core/skills/linear/bin' "$CEL_ROOT" "$CEL_ROOT"
-  [ "${1:-}" != reviewer ] || printf ':%s/bin' "${CARGO_HOME:-$HOME/.cargo}"
+  [ "${1:-}" != reviewer ] || printf ':%s/bin' "$(rust_cargo_home)"
 }
 _run_launch_path_tail() {
   [ ! -d "$HOME/.local/share/mise/shims" ] || printf '%s/.local/share/mise/shims:' "$HOME"

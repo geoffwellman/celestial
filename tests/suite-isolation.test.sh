@@ -174,7 +174,7 @@ test_e_the_runner_fails_a_real_host_and_honours_the_opt_in() {
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
   cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/tests/lib/suite-only.sh"
-  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/lib/"
+  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$CEL_ROOT/lib/rustenv.sh" "$T/lib/"
   cat > "$T/tests/probe.test.sh" <<PROBE
 test_reaches_a_real_host() {
   curl -sS --max-time 8 "http://$_ISO_HOST/" >/dev/null
@@ -247,6 +247,7 @@ test_h_a_marker_that_names_no_host_is_refused_before_any_test_runs() {
   mkdir -p "$T/tests/lib"
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
+  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/rustenv.sh" "$T/lib/"
   cat > "$T/tests/nohost.test.sh" <<PROBE
 test_runs_anyway() {
   touch "$T/ran"
@@ -271,7 +272,7 @@ test_i_a_named_host_that_does_not_resolve_fails_its_test() {
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
   cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/tests/lib/suite-only.sh"
-  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/lib/"
+  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$CEL_ROOT/lib/rustenv.sh" "$T/lib/"
   cat > "$T/tests/unresolved.test.sh" <<PROBE
 test_names_a_host_that_is_not_there() {
   touch "$T/ran"

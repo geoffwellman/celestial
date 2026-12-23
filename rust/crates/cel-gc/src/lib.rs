@@ -40,6 +40,7 @@ pub mod procs;
 mod retire;
 mod reviewers;
 mod samba;
+mod scratch;
 mod state;
 pub mod sys;
 
@@ -471,6 +472,23 @@ impl Gc {
         }
         // The Rust build cache needs nothing the worktree pass needs.
         self.b.run(&["rt_gc_target", dry])?;
+        // THE SCRATCH FOLDER cel's own tests and probes leave (scratch.rs). It needs none of the
+        // worktree pass's tools or locks, so it runs here, before their checks. An empty HOME has
+        // no folder to name: nothing is swept rather than a folder of the working directory.
+        if !self.home.is_empty() {
+            let swept = scratch::sweep_here(
+                Path::new(&self.home),
+                &self.proc,
+                cel_proc::procfs::euid(),
+                std::time::SystemTime::now(),
+                self.o.dry,
+                &mut samba::System,
+            );
+            let root = format!("{}/{}", self.home, scratch::ROOT);
+            for l in scratch::lines(&swept, &root, self.o.dry) {
+                out(&format!("{l}\n"));
+            }
+        }
         if !["herdr", "jq", "gh", "flock"].iter().all(|t| sys::have(t)) {
             out(&cel_format::term::err(
                 "cel gc: herdr, jq, gh and flock are required",

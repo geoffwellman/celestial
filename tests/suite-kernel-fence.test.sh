@@ -259,7 +259,7 @@ _kf_mini() { # <dir> <probe body> -> $1/out
   mkdir -p "$1/tests/lib" "$1/lib"
   cp "$CEL_ROOT/tests/run.sh" "$1/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$CEL_ROOT/tests/lib/suite-only.sh" "$1/tests/lib/"
-  cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$1/lib/"
+  cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$CEL_ROOT/lib/rustenv.sh" "$1/lib/"
   printf '%s\n' "$2" > "$1/tests/probe.test.sh"
 }
 # The run took the FRESH-fence path: it does not say it reuses a fence, and it goes on to make its own. (Inside a fence
@@ -815,7 +815,8 @@ test_a17_a_run_from_a_main_checkout_with_worktrees_says_its_git_folder_is_not_pr
   local T r out
   T="$(mktemp -d)" || return 1
   for r in plain main; do
-    mkdir -p "$T/$r/tests" && cp -r "$CEL_ROOT/tests/run.sh" "$CEL_ROOT/tests/lib" "$T/$r/tests/" \
+    mkdir -p "$T/$r/tests" "$T/$r/lib" && cp -r "$CEL_ROOT/tests/run.sh" "$CEL_ROOT/tests/lib" "$T/$r/tests/" \
+      && cp "$CEL_ROOT/lib/rustenv.sh" "$T/$r/lib/" \
       && printf 'test_nothing() { :; }\n' > "$T/$r/tests/a.test.sh" \
       && git -C "$T/$r" init -q -b main && git -C "$T/$r" add -A \
       && git -C "$T/$r" -c user.email=t@t -c user.name=t commit -q -m x || { rm -rf "$T"; return 1; }

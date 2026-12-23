@@ -1,9 +1,9 @@
 // Bots that RUN (b163): when a bot is due (schedule, heartbeat, events), one pass over the
 // bots with a fake runtime, the owner's verbs through the real `cel bot`, and the guard a
 // session is handed. Stand-in names throughout.
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +16,10 @@ import { runBot } from '../tools/bots/run.mjs';
 import { tick } from '../tools/bots/tick.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = () => mkdtempSync(join(tmpdir(), 'botsrun-'));
+// THE SCRATCH FOLDERS THIS FILE MAKES ARE REMOVED WHEN IT ENDS (see tests/bots.test.mjs).
+const made = [];
+after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'cel-test-botsrun-')); made.push(d); return d; };
 const MIN = 60000;
 const at = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi).getTime();
 const base = {

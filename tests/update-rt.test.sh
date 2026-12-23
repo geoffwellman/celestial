@@ -533,6 +533,7 @@ test_update_rt_keeps_five_folders_and_gc_prunes_the_cache_behind_them() {
 # A box without cargo must still update while nothing is ported: the code it
 # updates to is what `cel setup` uses to install the toolchain.
 _urt_no_cargo() { # -> a PATH and HOME under which no cargo can be found
+  export CARGO_HOME="$T/no-cargo-home" # explicit, so the passwd home's cargo (lib/rustenv.sh) is not what is found
   rm -f "$T/bin/cargo"
   mkdir -p "$T/home"
   export HOME="$T/home" PATH="/usr/bin:/bin"

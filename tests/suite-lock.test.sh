@@ -19,7 +19,7 @@ _suite_fixture() {
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
   cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/tests/lib/suite-only.sh"
   # the runner asks the kernel who holds the lock through lib/common.sh
-  cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/lib/"
+  cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$CEL_ROOT/lib/rustenv.sh" "$T/lib/"
   printf 'test_slow_thing() { sleep 2; }\n' > "$T/tests/slow.test.sh"
   export CEL_SUITE_LOCK="$T/suite.lock"
   # The suite that runs THIS test is itself holding a lock and says so in the

@@ -1,8 +1,8 @@
 // Bots: the config check, the guard, a round with a fake runtime and gateway,
 // the housekeeper over fixture repos, and the templates that ship.
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,11 @@ const base = {
   results: { to: 'report' }, instructions: 'look',
 };
 const fields = (bot) => validateBot(bot).map((b) => b.field);
-const tmp = () => mkdtempSync(join(tmpdir(), 'bots-'));
+// THE SCRATCH FOLDERS THIS FILE MAKES ARE REMOVED WHEN IT ENDS: under tests/run.sh they sit in the run's own
+// folder, and run on their own they would be left in ~/.cache/cel-tmp for cel gc (lib/..., rust/crates/cel-gc/src/scratch.rs).
+const made = [];
+after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'cel-test-bots-')); made.push(d); return d; };
 
 // ---- a1: the config check, one per way of running ----
 test('a1 a good bot of each way of running passes', () => {

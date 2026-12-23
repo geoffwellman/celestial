@@ -52,7 +52,8 @@ const cleanup = () => {
     live.chrome = live.prof = live.scratch = live.child = null;
     if (child) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
     if (chrome) await stopChrome(chrome);
-    if (prof) rmSync(prof, { recursive: true, force: true });
+    // Chrome may still be writing into its profile (ENOTEMPTY): the exit handler in chrome.mjs takes what is left.
+    if (prof) { try { rmSync(prof, { recursive: true, force: true }); } catch { /* left for cel gc */ } }
     if (scratch) rmSync(scratch, { recursive: true, force: true });
   })();
   return stopping;
