@@ -1082,6 +1082,18 @@ ws_launch_skills_dir() { # <wsdir> [product]
   ws_skills_dir "$1"
 }
 
+# ONE PLACE'S OWN skills_off LIST, not the effective one ws_skills_off gives a launch: the workspace's top-level list,
+# a product's products[] entry, or a repo's repos[] entry (the place the owner edits with cel skills off|on). One name
+# per line; nothing when the place has none. The effective list adds the workspace's to a product's.
+ws_skills_own() { # <wsdir> <workspace|product|repo> [name] -> the names, one per line
+  [ -f "$1/workspace.yaml" ] || return 0
+  _yqr -r --arg kind "$2" --arg n "${3:-}" '
+    (if $kind == "workspace" then .skills_off
+     elif $kind == "product" then ((.products // []) | map(select(type == "object" and .name == $n))[0].skills_off)
+     else ((.repos // []) | map(select(type == "object" and .name == $n))[0].skills_off) end)
+    // [] | .[]' "$1/workspace.yaml"
+}
+
 # THE SKILLS SWITCHED OFF for a launch of <wsdir> [product]: the workspace's skills_off list, and for a
 # product that names it, the product's own skills_off list (docs/skills.md "Switching a skill off"). One
 # name per line. A list that is not a list of skill names FAILS (status 1, the reason on stderr): a glob or

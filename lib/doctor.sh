@@ -7,6 +7,8 @@ _CEL_DOCTOR=1
 . "${BASH_SOURCE[0]%/*}/common.sh"
 # shellcheck source=lib/manifest.sh
 . "${BASH_SOURCE[0]%/*}/manifest.sh"
+# shellcheck source=lib/daytona-keys.sh
+. "${BASH_SOURCE[0]%/*}/daytona-keys.sh"
 # shellcheck source=lib/externals.sh
 . "${BASH_SOURCE[0]%/*}/externals.sh"
 # shellcheck source=lib/registry.sh
@@ -1369,22 +1371,8 @@ _doctor_daytona_keys() { # <sandbox dir>
     return 0
   fi
   # As systemd reads the unit's EnvironmentFile, and the runtime with it
-  # (daytona.rs key_in): the last line setting the key wins, one pair of
-  # quotes comes off, and an empty value leaves no key.
-  _dk_src() { # <var> -> where its key is, or nothing
-    local v
-    if [ -n "${!1:-}" ]; then printf 'the environment'; return 0; fi
-    [ -f "$kf" ] || return 0
-    v="$(grep -E "^[[:space:]]*$1=" "$kf" | tail -n 1 || true)"
-    [ -n "$v" ] || return 0
-    v="${v#*=}"
-    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
-    case "$v" in
-      \"*\") v="${v#\"}"; v="${v%\"}" ;;
-      \'*\') v="${v#\'}"; v="${v%\'}" ;;
-    esac
-    [ -z "$v" ] || printf '%s' "$kf"
-  }
+  # (daytona.rs key_in): lib/daytona-keys.sh, the one check the Settings screen shares.
+  _dk_src() { daytona_key_source "$1" "$kf"; } # <var> -> where its key is, or nothing
   src0="$(_dk_src DAYTONA_API_KEY)"; src2="$(_dk_src DAYTONA_V2_API_KEY)"
   [ -z "$src0" ] || v0=1
   [ -z "$src2" ] || own2=1

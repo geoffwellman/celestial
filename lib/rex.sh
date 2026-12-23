@@ -720,6 +720,14 @@ _rex_user_manager() { # <systemctl> <args...>
     exec timeout -k 1 "${CEL_AGENT_MANAGER_TIMEOUT:-5}" "$@" ) </dev/null >/dev/null 2>&1
 }
 
+# The OOM policy a Rex agent's scope is launched with: the box's agent_memory.oom_policy, and continue when it names none of
+# the three. Its own function so the settings screen reads the same answer the launch uses.
+_rex_oom_policy() {
+  local pol
+  pol="$(cel_config_get agent_memory oom_policy 2>/dev/null || true)"
+  case "$pol" in continue|kill|stop) ;; *) pol=continue ;; esac
+  printf '%s' "$pol"
+}
 # Sets _REX_SCOPE: the words that go before a terminal's command, or none.
 _rex_agent_scope() { # <agent name>
   _REX_SCOPE=()
@@ -752,8 +760,7 @@ _rex_agent_scope() { # <agent name>
     c_warn "Rex: $1 runs inside the Rex server's own cgroup ($why) - an out-of-memory kill there can stop the server and end every Rex agent" >&2
     return 0
   fi
-  pol="$(cel_config_get agent_memory oom_policy 2>/dev/null || true)"
-  case "$pol" in continue|kill|stop) ;; *) pol=continue ;; esac
+  pol="$(_rex_oom_policy)"
   max="$(_rex_agent_memory max_mb 1 40 MemTotal)"
   swap="$(_rex_agent_memory swap_max_mb 0 25 SwapTotal)"
   unit="cel-agent-${1//[^A-Za-z0-9_.-]/_}-$(date +%s)-$$"

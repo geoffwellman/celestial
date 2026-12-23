@@ -2,6 +2,11 @@
 
 Read-only inventory for the dashboard's settings screen. Nothing in the repo was changed.
 
+**Values (revised for b104).** The screen's one jq program reads the files; a test runs cel's own reader for every row (`lib/settings-registry.json` `reader`) and fails when the two differ. Three meanings changed:
+- A repo's `lead: true` (in a product that is the repo itself, undeclared) makes the product's lead row on. The row's source is the workspace file, the repo entry's `lead`.
+- `worker_profiles:` counts as the workspace's profiles, so `profiles` reads set (source: workspace file), whichever spelling the file uses.
+- `DAYTONA_API_KEY` is set when the environment or the lifecycle key file (`~/.local/share/cel/sandbox/keys/lifecycle.env`) holds a non-empty value, checked by `lib/daytona-keys.sh`. The value is never shown; the row's source is `env` when the environment holds it, `file` when only the key file does.
+
 - **Source checkout:** `<plane checkout>`, HEAD `6c5360f`, read 2026-12-12.
 - **Method:** each key is taken from the code that reads it (`cel_config_get`, the `_yqr` / `_wsy` / `ws_*` helpers, Rust `boxconfig::get` and the steward's `cel_config_get` asks, the pipeline checker's key lists). Docs were used only to cross-check.
 - **Not inventoried:** the session cwd checkout `<another checkout>` is a different tree. It has readers this checkout lacks (`gc.reviewer_stop_minutes`, `gc.idle_stop_minutes`, `work.cache_secs`, `liveness.*`, `console.router.*` reads in `liveness.sh`). They are out of scope here. Plane-shipped manifests (`agents.yaml`, `externals.yaml`, `optional-plugins.yaml`, `vendored-skills.yaml`) are referenced only where a reader uses their defaults.
@@ -92,7 +97,7 @@ Live example for names only: `~/ws/plane/workspace.yaml`.
 | `repos[].owns_paths[]` | Folder globs the repo's owner runs; serve reports them | glob list; `~` and relative allowed | none | repo | owner commits | per serve scan | no | `lib/workspace.sh:599-603`; `lib/doctor.sh:394` |
 | `repos[].mode` | Build mode of an implicit product (one with no `products:` entry) | `solo` (the only accepted value) | `solo` | repo | `cel mode` (agent or owner); owner hand edit | launch | no | `lib/workspace.sh:673-681`; `lib/mode.sh:69` |
 | `repos[].home` | People id whose login runs this implicit product | people id | none (any login) | repo | owner commits | launch | no | `lib/workspace.sh:724-748` |
-| `repos[].lead` | Opt in to a product lead agent (implicit product) | `true` / `false` | `false` | repo | owner commits | next `cel ws up` or launch | no | `lib/workspace.sh:757-762` |
+| `repos[].lead` | Opt in to a product lead agent (implicit product). The product's own `products[].lead` row reads on from this entry when the product is not declared | `true` / `false` | `false` | repo | owner commits | next `cel ws up` or launch | no | `lib/workspace.sh:757-762` |
 | `repos[].role_profiles` | Role to profile binding for an implicit product | map `role: profile` | workspace `role_profiles` | repo | owner commits; local overlay may set | launch | no | `lib/profiles.sh:78-80`; `lib/yaml.sh:168-170` |
 | `repos[].review.extra[]` | Repo-level extra reviewers; same shape as `review.extra` | list of `{kind, focus, paths}` | none | repo | owner commits | per PR | no | `lib/review-policy.sh:151`, `157-195` |
 
