@@ -3,7 +3,7 @@ import { sendControl } from "./api"
 
 // The Bots page's feed and actions: GET /api/v2/bots (`cel bot list --json`, with each bot's own folder read and never
 // written, and the shipped templates not yet declared from `cel bot templates --json`), GET /api/v2/bots/detail?id= (its
-// recent runs and report texts), and the owner's POST /api/v2/bots/enable, disable, run and add, each one cel's own verb.
+// recent runs and report texts), and the owner's POST /api/v2/bots/enable, disable, run, add and set-workspace, each one cel's own verb.
 // Every name, state word and refusal is the server's, shown as it comes.
 
 export type BotState = "on" | "off" | "stopped" | "daily cap" | "invalid" | "unreadable"
@@ -47,6 +47,9 @@ export interface Bot {
   enabled: boolean
   stopped: boolean
   scope: BotScope | null
+  // whether cel's registry names the bot's workspace: false is a workspace it cannot run or bill from until the owner chooses one;
+  // null, or absent from a feed that predates the field, when cel did not say
+  workspace_known?: boolean | null
   run: BotRunSpec | null
   may: "read" | "propose" | "pr" | null
   outside: string[]
@@ -157,9 +160,9 @@ export interface BotSaid {
   text: string
 }
 
-// The owner's enable, disable, run or add of one bot or template: cel's words back, or the refusal in the server's words.
-// An add names the workspace the bot belongs to: a template bills a placeholder until the owner names one.
-export async function botAction(verb: "enable" | "disable" | "run" | "add", id: string, workspace?: string): Promise<BotSaid> {
+// The owner's enable, disable, run, add or set-workspace of one bot or template: cel's words back, or the refusal in the server's words.
+// An add, and a set-workspace, names the workspace the bot belongs to: a template bills a placeholder until the owner names one.
+export async function botAction(verb: "enable" | "disable" | "run" | "add" | "set-workspace", id: string, workspace?: string): Promise<BotSaid> {
   try {
     const body = workspace === undefined ? { id } : { id, workspace }
     const sent = await sendControl(`/api/v2/bots/${verb}`, JSON.stringify(body))

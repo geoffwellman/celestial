@@ -3461,11 +3461,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const day = dayOf(now);
     if (row.valid !== true || id === null) {
       return { id, file, valid: false, state: 'invalid', error: `not valid: cel bot validate ${file ?? ''} names the field`.trim(), about: null,
-        enabled: false, stopped: false, scope: null, run: null, next: NO_NEXT, may: null, outside: [], cap: null, spent_today: null, day,
+        enabled: false, stopped: false, scope: null, run: null, next: NO_NEXT, may: null, outside: [], cap: null, spent_today: null, day, workspace_known: null,
         last_run: null, latest_report: null, reports_count: 0 };
     }
+    // cel's registry names the bot's workspace or it does not (null: cel did not say); a bot whose workspace it does not know cannot run
+    const workspace_known = row.workspace_known === true ? true : row.workspace_known === false ? false : null;
     const base = { id, file, valid: true, about: typeof row.about === 'string' ? row.about : null, enabled: row.enabled === true,
-      scope: row.scope, run: row.run, may: row.may, outside: Array.isArray(row.outside) ? row.outside : [], cap: row.cap, day };
+      scope: row.scope, run: row.run, may: row.may, outside: Array.isArray(row.outside) ? row.outside : [], cap: row.cap, day, workspace_known };
     const st = stores[id];
     if (!st || !st.state) {
       return { ...base, stopped: false, state: 'unreadable', error: st?.error ?? 'its folder was not read', spent_today: null, last_run: null,
@@ -3476,7 +3478,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const spent = Number(st.state.days?.[day]?.spent) || 0;
     const word = !base.enabled ? 'off' : stopped ? 'stopped' : spent >= Number(row.cap?.per_day_usd) ? 'daily cap' : 'on';
     let next = NO_NEXT;
-    if (word === 'on') {
+    if (word === 'on' && base.workspace_known !== false) {
       const n = nextOf({ bot: { run: row.run }, state: { runs }, now });
       next = { at: n.at ? new Date(n.at).toISOString() : null, waits_for: n.waitsFor ?? null };
     }
@@ -3544,6 +3546,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (r.code === 0) return [200, botLastLine(r.out) || `${id}: added`];
     if (r.code === null) return [502, `cel bot add did not answer: ${errorLine(r.err) || 'no answer in time'}`];
     return [409, errorLine(r.out) || errorLine(r.err) || 'cel bot add refused it'];
+  };
+  // the owner's change of the workspace one declared bot belongs to (the Bots page's row): cel's own verb, which checks the
+  // name and the registry and changes that one value. The id is checked against the declared bots first, as an enable's is.
+  const botSetWorkspace = async (body) => {
+    const id = isObj(body) ? body.id : undefined;
+    if (typeof id !== 'string' || !BOT_ID.test(id)) return [400, 'a bot is named by its id (lower case, letters, digits and dashes); nothing changed'];
+    const workspace = isObj(body) ? body.workspace : undefined;
+    if (typeof workspace !== 'string' || !BOT_WS.test(workspace)) return [400, 'name the workspace this bot belongs to; nothing changed'];
+    const raw = await botsRead();
+    if (!raw) return [502, 'cel bot list did not answer; nothing changed'];
+    if (!raw.rows.some((r) => r.id === id && r.valid === true)) return [400, `no valid bot '${id}' is declared here; nothing changed`];
+    const r = await botCel(['set-workspace', id, workspace]);
+    delete flights['bots:read'];
+    if (r.code === 0) return [200, botLastLine(r.out) || `${id} belongs to ${workspace}`];
+    if (r.code === null) return [502, `cel bot set-workspace did not answer: ${errorLine(r.err) || 'no answer in time'}`];
+    return [409, errorLine(r.out) || errorLine(r.err) || 'cel bot set-workspace refused it'];
   };
 
   // ---- skills (tools/dash/app's Skills screen) ----------------------------
@@ -4028,13 +4046,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }
-      // the owner's enable, disable, run and add of a bot (the Bots page): cel's own verb; a dashboard an agent started refuses each
-      if (name === 'bots/enable' || name === 'bots/disable' || name === 'bots/run' || name === 'bots/add') {
+      // the owner's enable, disable, run, add and set-workspace of a bot (the Bots page): cel's own verb; a dashboard an agent started refuses each
+      if (name === 'bots/enable' || name === 'bots/disable' || name === 'bots/run' || name === 'bots/add' || name === 'bots/set-workspace') {
         const mark = agentMarkOf(process.env);
         if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(`a bot is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
         let body;
         try { body = await readBody(req, 4000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = name === 'bots/add' ? await botAdd(body) : await botAct(name.slice('bots/'.length), body);
+        const [code, text] = name === 'bots/add' ? await botAdd(body) : name === 'bots/set-workspace' ? await botSetWorkspace(body) : await botAct(name.slice('bots/'.length), body);
         res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }

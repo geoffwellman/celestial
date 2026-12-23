@@ -2,7 +2,7 @@
 // the housekeeper over fixture repos, and the templates that ship.
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { authorize } from '../tools/bots/guard.mjs';
 import { openStore } from '../tools/bots/store.mjs';
 import { runBot, heartbeat } from '../tools/bots/run.mjs';
 import { housekeeperCheck } from '../tools/bots/housekeeper.mjs';
+import { tryLock } from '../tools/bots/lock.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const base = {
@@ -377,7 +378,7 @@ const addRig = () => {
   const env = { ...inherited, HOME: dir, CEL_REGISTRY: registry, CEL_BOTS_DIR: join(dir, 'bots'), CEL_BOTS_STATE_DIR: join(dir, 'state'), CEL_ROLE: '', CEL_ROLE_FILE: '' };
   const add = (args) => spawnSync(process.execPath, [join(root, 'tools', 'bots', 'cli.mjs'), 'add', ...args], { encoding: 'utf8', env });
   const declared = (id) => JSON.parse(execFileSync('yq', ['-c', '.', join(dir, 'bots', `${id}.yaml`)], { encoding: 'utf8' }));
-  return { dir, add, declared };
+  return { dir, add, declared, env };
 };
 test('add: a template with no --workspace is refused, the flag is named, and nothing is written', () => {
   const rig = addRig();
@@ -441,4 +442,102 @@ test('add: the flag overrides the workspace a file names', () => {
   const r = rig.add([join(root, 'templates', 'bots', 'housekeeper.yaml'), '--workspace', 'alpha']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(rig.declared('housekeeper').scope.workspace, 'alpha');
+});
+
+// ---- b163: the owner's set-workspace: one value changes, the file is checked before it is written ----
+// the registry names alpha and beta; the bot's own folder is the test's; a refusal writes nothing
+const withBot = (text) => {
+  const rig = addRig();
+  mkdirSync(join(rig.dir, 'bots'), { recursive: true });
+  writeFileSync(join(rig.dir, 'bots', 'housekeeper.yaml'), text);
+  const set = (args) => spawnSync(process.execPath, [join(root, 'tools', 'bots', 'cli.mjs'), 'set-workspace', ...args], { encoding: 'utf8', env: rig.env });
+  return { ...rig, set, file: join(rig.dir, 'bots', 'housekeeper.yaml') };
+};
+const DECLARED = `# the housekeeper, kept by hand
+id: housekeeper
+about: Reads every repo
+enabled: true # on since the spring
+scope:
+  kind: box
+  # the workspace is the one it bills
+  workspace: alpha   # billed here
+watches: {repos: [all]}
+run: {mode: heartbeat, every_minutes: 30}
+may: read
+cap: {per_run_usd: 0.1, per_day_usd: 0.3}
+results: {to: report}
+instructions: look at every repo
+`;
+test('set-workspace: changes only the workspace value, comments and the enabled line stay byte for byte', () => {
+  const w = withBot(DECLARED);
+  const r = w.set(['housekeeper', 'beta']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(w.file, 'utf8'), DECLARED.replace('  workspace: alpha   # billed here', '  workspace: beta   # billed here'));
+});
+test('set-workspace: a bot that is off stays off, and a JSON-style declaration keeps its quotes', () => {
+  const off = DECLARED.replace('enabled: true', 'enabled: false');
+  const w = withBot(off);
+  assert.equal(w.set(['housekeeper', 'beta']).status, 0);
+  const text = readFileSync(w.file, 'utf8');
+  assert.match(text, /^enabled: false/m);
+  assert.equal(JSON.parse(execFileSync('yq', ['-c', '.', w.file], { encoding: 'utf8' })).scope.workspace, 'beta');
+  const json = JSON.stringify({ id: 'housekeeper', about: 'x', enabled: true, scope: { kind: 'box', workspace: 'alpha' }, watches: { repos: ['all'] }, run: { mode: 'heartbeat', every_minutes: 30 }, may: 'read', cap: { per_run_usd: 0.1, per_day_usd: 0.3 }, results: { to: 'report' }, instructions: 'look' }, null, 2) + '\n';
+  const j = withBot(json);
+  assert.equal(j.set(['housekeeper', 'beta']).status, 0);
+  assert.equal(readFileSync(j.file, 'utf8'), json.replace('"workspace": "alpha"', '"workspace": "beta"'));
+});
+test('set-workspace: an unregistered workspace is refused, the registered ones named, and the file is untouched', () => {
+  const w = withBot(DECLARED);
+  const r = w.set(['housekeeper', 'gamma']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /gamma/);
+  assert.match(r.stderr, /alpha, beta|beta, alpha/);
+  assert.equal(readFileSync(w.file, 'utf8'), DECLARED);
+});
+test('set-workspace: a bad workspace name is refused by the same check add applies', () => {
+  const w = withBot(DECLARED);
+  const r = w.set(['housekeeper', 'bad name']);
+  assert.equal(r.status, 1);
+  assert.equal(readFileSync(w.file, 'utf8'), DECLARED);
+});
+test('set-workspace: an unknown bot is refused, and nothing is created', () => {
+  const w = withBot(DECLARED);
+  const r = w.set(['no-such-bot', 'beta']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no bot 'no-such-bot'/);
+  assert.equal(existsSync(join(w.dir, 'bots', 'no-such-bot.yaml')), false);
+});
+test('set-workspace: a bot whose run is in progress is refused until the run ends', () => {
+  const w = withBot(DECLARED);
+  const stateDir = join(w.dir, 'state', 'housekeeper');
+  mkdirSync(stateDir, { recursive: true });
+  const release = tryLock(join(stateDir, '.round.lock'));
+  assert.ok(release, 'the test holds the round lock as a run would');
+  try {
+    const r = w.set(['housekeeper', 'beta']);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /running|in progress/);
+    assert.equal(readFileSync(w.file, 'utf8'), DECLARED);
+  } finally { release(); }
+  assert.equal(w.set(['housekeeper', 'beta']).status, 0);
+});
+test('set-workspace: the shipped template\'s own scope line, flow style with its comment, changes its one value', () => {
+  const template = readFileSync(join(root, 'templates', 'bots', 'housekeeper.yaml'), 'utf8');
+  const w = withBot(template);
+  assert.equal(w.set(['housekeeper', 'beta']).status, 0);
+  assert.equal(readFileSync(w.file, 'utf8'), template.replace('workspace: my-workspace}', 'workspace: beta}'));
+});
+test('set-workspace: wrong arguments are refused with the usage', () => {
+  const w = withBot(DECLARED);
+  assert.equal(w.set(['housekeeper']).status, 1);
+  assert.equal(w.set(['housekeeper', 'beta', 'extra']).status, 1);
+  assert.equal(readFileSync(w.file, 'utf8'), DECLARED);
+});
+test('list: a bot whose workspace the registry does not name is said so, and one it names is not', () => {
+  const unknown = withBot(DECLARED.replace('workspace: alpha   # billed here', 'workspace: gamma   # billed here'));
+  const row = (w) => JSON.parse(spawnSync(process.execPath, [join(root, 'tools', 'bots', 'cli.mjs'), 'list', '--json'], { encoding: 'utf8', env: w.env }).stdout)
+    .find((r) => r.id === 'housekeeper');
+  assert.equal(row(unknown).workspace_known, false);
+  const known = withBot(DECLARED);
+  assert.equal(row(known).workspace_known, true);
 });

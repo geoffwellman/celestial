@@ -285,7 +285,7 @@ test('a5 an agent is refused every owner verb, before anything is read or writte
   const w = world();
   assert.equal(w.cel(['add', 'housekeeper', '--workspace', 'alpha']).status, 0);
   const f = join(w.bots, 'housekeeper.yaml'); const before = readFileSync(f, 'utf8');
-  for (const verb of [['enable', 'housekeeper'], ['disable', 'housekeeper'], ['run', 'housekeeper'], ['add', 'docs', '--workspace', 'alpha'], ['tick'], ['event', 'release']]) {
+  for (const verb of [['enable', 'housekeeper'], ['disable', 'housekeeper'], ['run', 'housekeeper'], ['add', 'docs', '--workspace', 'alpha'], ['set-workspace', 'housekeeper', 'alpha'], ['tick'], ['event', 'release']]) {
     const r = w.cel(verb, { CEL_ROLE: 'solo' });
     assert.equal(r.status, 1, verb.join(' ')); assert.match(r.stdout + r.stderr, /only the owner/, verb.join(' '));
   }

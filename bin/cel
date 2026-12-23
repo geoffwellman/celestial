@@ -309,9 +309,12 @@ cel - the celestial plane
                                 check a standing bot's config (no file: every
                                 bot declared in the bots folder); each problem
                                 names its field and why; exit 1 if any
-  cel bot enable|disable|run <id> | add <template|file> [--id <id>]
+  cel bot enable|disable|run <id> | add <template|file> [--id <id>] [--workspace <ws>]
                                 the owner's alone (an agent is refused): turn a
                                 bot on or off, run it once now, or add one off
+  cel bot set-workspace <id> <ws>
+                                the owner's alone: the workspace a bot belongs
+                                to, one the registry names
   cel bot tick | event <name> | guard <id>
                                 the box's: run what is due, note an event a
                                 triggered bot waits for, check a session's action

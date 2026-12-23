@@ -31,6 +31,39 @@ export function declaration(text, enabled, override, workspace) {
   return { bot, text: canonical };
 }
 
+// cel bot set-workspace: the scope's workspace value and nothing else. The scope block is read line by line (a comment line is
+// not part of it, and the block ends at the first line indented no deeper than the scope's own, which covers YAML and JSON alike);
+// the one workspace value in it is replaced in place, its quotes kept. The new text is parsed and checked against the bot with
+// that one value changed, and only then does the caller write it. A file that cannot be changed so is refused, never rewritten.
+export function setWorkspace(text, workspace) {
+  const original = parse(text);
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => /^[ \t]*"?scope"?[ \t]*:/.test(l));
+  if (at < 0) throw new Error('the file has no scope to change');
+  const indent = lines[at].match(/^[ \t]*/)[0].length;
+  const hits = [];
+  for (let i = at; i < lines.length; i++) {
+    const line = lines[i];
+    if (i > at && /^[ \t]*(#|$)/.test(line)) continue;
+    if (i > at && line.match(/^[ \t]*/)[0].length <= indent) break;
+    const code = line.replace(/(^|\s)#.*$/, '');
+    const m = /(?<![\w-])("?)workspace\1[ \t]*:[ \t]*("[^"\n]*"|'[^'\n]*'|[^,}\]\s]+)/.exec(code);
+    if (m) hits.push({ i, token: m[2], start: m.index + m[0].length - m[2].length });
+  }
+  if (hits.length !== 1) throw new Error(`the scope names its workspace ${hits.length ? 'more than once' : 'nowhere'}, so it cannot be changed by hand`);
+  const { i, token, start } = hits[0];
+  const quote = /^["']/.test(token) ? token[0] : '';
+  lines[i] = lines[i].slice(0, start) + quote + workspace + quote + lines[i].slice(start + token.length);
+  const next = lines.join('\n');
+  const bot = { ...original, scope: { ...original.scope, workspace } };
+  const bad = validateBot(bot);
+  if (bad.length) throw new Error(`not a valid bot: ${explain(bad).join('; ')}`);
+  let same = false;
+  try { same = isDeepStrictEqual(parse(next), bot); } catch { /* not read back: refused below */ }
+  if (!same) throw new Error('cannot change this file\'s workspace without rewriting it: edit scope.workspace by hand');
+  return { bot, text: next };
+}
+
 export function publish(path, text, create = false) {
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${randomUUID()}.tmp`;

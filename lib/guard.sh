@@ -1836,6 +1836,26 @@ _guard_shared_owner() { # <role> <normalised command> <raw command> -> 0 and den
   return 1
 }
 
+# THE BOTS ARE THE OWNER'S, AS SHARED AGENTS ARE (cel bot enable|disable|run|add|set-workspace, lib/bot.sh): no agent runs one,
+# however it is wrapped, nor posts to the dashboard's bot write doors (/api/v2/bots/enable|disable|run|add|set-workspace). The
+# verb refuses an agent by its launch; this is the tripwire in front of it for the shell and the dashboard's doors. `cel bot list`,
+# `validate`, `templates` and `guard` stay open, and so does reading the code.
+_GUARD_BOTS_DENY='deny changing bots is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - read them with cel bot list, check one with cel bot validate, and tell the owner what to change'
+_guard_bots_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
+  [[ "$3" == *bot* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
+  if _guard_sends_request "$3" && [[ "$3" =~ api/v2/bots/(enable|disable|run|add|set-workspace)([^a-z-]|$) ]]; then
+    printf '%s' "$_GUARD_BOTS_DENY"; return 0
+  fi
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    if [[ "$seg" =~ ^cel\ bot\ (enable|disable|run|add|set-workspace)(\ |$) ]]; then
+      printf '%s' "$_GUARD_BOTS_DENY"; return 0
+    fi
+  done < <(_guard_segments "$2")
+  return 1
+}
+
 # AN AGENT READS ITS OWN MAIL. `cel inbox read --for <someone else>` moves
 # their cursor, so their mail is gone before they see it; watch prints it,
 # wait holds their one waiter's lock, count reports their backlog. The
@@ -5363,6 +5383,7 @@ guard_classify() { # <role> <command>
   if _guard_subagents_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_accounts_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_shared_owner "$role" "$cmd" "$raw"; then return 0; fi
+  if _guard_bots_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
   if _guard_rex_upgrade_force "$role" "$cmd"; then printf '%s' "$_GUARD_REX_FORCE_DENY"; return 0; fi
   # A REGROUP MOVES EVERY PRODUCT'S AGENTS BETWEEN REX SESSIONS (cel agent regroup,

@@ -30,18 +30,38 @@ const scopeWord = (scope: BotScope) => {
   return `product · ${scope.product ?? ""}`
 }
 
-type Verb = "enable" | "disable" | "run" | "add"
+type Verb = "enable" | "disable" | "run" | "add" | "set-workspace"
 interface LineProps {
   bot: Bot
   ws: string
   busy: boolean
   // the row a successful Add has just made a declared bot: its switch takes the focus, so the keyboard is not left nowhere
   focus: boolean
-  onAct: (verb: Verb, id: string) => Promise<void>
+  workspaces: string[]
+  onAct: (verb: Verb, id: string, workspace?: string) => Promise<void>
+}
+
+// The owner's pick of a registered workspace: the one picker a template's Add and a bot's own workspace both use.
+function WorkspacePick({ id, value, busy, workspaces, onChange }: { id: string; value: string; busy: boolean; workspaces: string[]; onChange: (ws: string) => void }) {
+  return (
+    <label>
+      <span className="bots-note">Belongs to workspace</span>{" "}
+      <select aria-label={`Workspace for ${id}`} value={value} disabled={busy} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Choose a workspace</option>
+        {workspaces.map((ws) => (
+          <option key={ws} value={ws}>
+            {ws}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
 }
 
 // A bot's facts across one row, its switch, Run now and Details in the last column; its latest report on the line under it.
-function BotLine({ bot, ws, busy, focus, onAct }: LineProps) {
+function BotLine({ bot, ws, busy, focus, workspaces, onAct }: LineProps) {
+  // the workspace the owner has picked for the bot and not yet saved; none is picked while cel does not know the one it names
+  const [pick, setPick] = useState<string | null>(null)
   if (!bot.valid || bot.id === null || bot.scope === null || bot.run === null || bot.cap === null || bot.may === null) {
     return (
       <tr>
@@ -55,6 +75,12 @@ function BotLine({ bot, ws, busy, focus, onAct }: LineProps) {
   const id = bot.id
   const spent = bot.spent_today ?? 0
   const lastRun = bot.last_run
+  const current = bot.workspace_known === false ? "" : bot.scope.workspace
+  const chosen = pick ?? current
+  const save = async () => {
+    await onAct("set-workspace", id, chosen)
+    setPick(null)
+  }
   return (
     <>
       <tr className="bots-main">
@@ -62,6 +88,11 @@ function BotLine({ bot, ws, busy, focus, onAct }: LineProps) {
           <span className="bots-name">{id}</span>
           {bot.about && <span className="bots-note">{bot.about}</span>}
           <span className="bots-note">{scopeWord(bot.scope)}</span>
+          {bot.workspace_known === false && (
+            <span className="bots-note bots-unknown">
+              This bot names workspace {bot.scope.workspace}, which cel does not know: it is not registered on this box. It cannot run or bill until one is chosen.
+            </span>
+          )}
         </th>
         <td data-label="Runs">
           <span>{runWords(bot.run)}</span>
@@ -100,6 +131,10 @@ function BotLine({ bot, ws, busy, focus, onAct }: LineProps) {
             <Link href={hrefFor("/settings", ws, { page: BOTS, bot: id })} aria-label={`Details for ${id}`}>
               Details
             </Link>
+            <WorkspacePick id={id} value={chosen} busy={busy} workspaces={workspaces} onChange={setPick} />
+            <Button aria-label={`Set workspace ${id}`} disabled={busy || chosen === "" || chosen === current} onClick={save}>
+              Set workspace
+            </Button>
           </div>
         </td>
       </tr>
@@ -166,17 +201,7 @@ function TemplateLine({ tpl, busy, workspaces, onAdd }: { tpl: BotTemplate; busy
           <Switch checked={false} disabled aria-label={`Enable ${id}`}>
             <SwitchThumb />
           </Switch>
-          <label>
-            <span className="bots-note">Belongs to workspace</span>{" "}
-            <select aria-label={`Workspace for ${id}`} value={workspace} disabled={busy} onChange={(e) => setWorkspace(e.target.value)}>
-              <option value="">Choose a workspace</option>
-              {workspaces.map((ws) => (
-                <option key={ws} value={ws}>
-                  {ws}
-                </option>
-              ))}
-            </select>
-          </label>
+          <WorkspacePick id={id} value={workspace} busy={busy} workspaces={workspaces} onChange={setWorkspace} />
           <Button aria-label={`Add from template ${id}`} disabled={busy || workspace === ""} onClick={() => onAdd(id, workspace)}>
             Add from template
           </Button>
@@ -353,7 +378,7 @@ export function Bots({ ws }: { ws: string }) {
             </thead>
             <tbody>
               {bots.map((bot) => (
-                <BotLine key={bot.file ?? bot.id ?? ""} bot={bot} ws={ws} busy={pending === bot.id} focus={focus === bot.id} onAct={act} />
+                <BotLine key={bot.file ?? bot.id ?? ""} bot={bot} ws={ws} busy={pending === bot.id} focus={focus === bot.id} workspaces={workspaces} onAct={act} />
               ))}
               {templates.map((tpl) => (
                 <TemplateLine key={tpl.file ?? tpl.id ?? ""} tpl={tpl} busy={pending === tpl.id} workspaces={workspaces} onAdd={(id, workspace) => act("add", id, workspace)} />
