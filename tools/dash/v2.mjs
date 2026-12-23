@@ -3875,6 +3875,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         if (!url) return bad('a check is an https link to a SKILL.md or its folder');
         return changeAnswer(await skillCel(['add', '--url', url, '--check', '--json']));
       }
+      // a skill off (or on) in one workspace, or in one of its products: cel's own switch (lib/skills.sh _skills_switch)
+      case 'off':
+      case 'on': {
+        const name = skill(body.name);
+        const ws = typeof body.ws === 'string' && SKILL_WS.test(body.ws) ? body.ws : null;
+        const product = body.product === undefined ? null : (typeof body.product === 'string' && SKILL_WS.test(body.product) ? body.product : undefined);
+        if (!name || !ws || product === undefined) return bad('a switch is one skill in one workspace, and one of its products when it names one');
+        return changeAnswer(await skillCel([verb, name, '--ws', ws, ...(product ? ['--product', product] : []), '--json']));
+      }
       case 'set-on':
       case 'set-off': {
         const set = typeof body.set === 'string' && SKILL_SET.test(body.set) ? body.set : null;

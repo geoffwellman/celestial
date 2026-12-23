@@ -416,6 +416,43 @@ test("each set's switch turns it on or off in one workspace through set-on or se
   expect(await screen.findByText("tidy-set is off in alpha. Agents pick this up at their next start.")).toBeInTheDocument()
 })
 
+test("a skill's switches say where it is off and post off or on for that workspace or product", async () => {
+  feed = skillsFeed({ skills: skills().map((s) => (s.name === "widget-review" ? { ...s, off_in: ["workspace:alpha"] } : s)) })
+  await open()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  const alpha = await screen.findByRole("switch", { name: "widget-review in alpha" })
+  expect(alpha).toHaveAttribute("aria-checked", "false")
+  expect(screen.getByRole("switch", { name: "widget-review in beta" })).toHaveAttribute("aria-checked", "true")
+  // widget inherits alpha's switch: its own list is empty, but its workspace holds the skill off
+  const product = screen.getByRole("switch", { name: "widget-review in alpha/widget" })
+  expect(product).toHaveAttribute("aria-checked", "false")
+  expect(screen.getByText("off through alpha")).toBeInTheDocument()
+  await user.click(alpha)
+  expect(posts("on").map((p) => p.body)).toEqual([{ name: "widget-review", ws: "alpha" }])
+  await user.click(screen.getByRole("switch", { name: "widget-review in beta" }))
+  expect(posts("off").map((p) => p.body)).toEqual([{ name: "widget-review", ws: "beta" }])
+})
+
+test("a switched-off learned skill is honoured by omp, so no runtime is named as still loading it", async () => {
+  feed = skillsFeed({ skills: skills().map((s) => (s.name === "widget-review" ? { ...s, off_in: ["workspace:beta"] } : s)) })
+  await open()
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Learned" }))
+  await userEvent.setup().click(screen.getByRole("button", { name: "widget-review" }))
+  await screen.findByRole("heading", { name: "widget-review" })
+  expect(screen.getByText("Off in")).toBeInTheDocument()
+  expect(screen.queryByText(/still loaded by/)).toBeNull()
+})
+
+test("a skill switched off in some places says so on its list row", async () => {
+  feed = skillsFeed({ skills: skills().map((s) => (s.name === "widget-review" ? { ...s, off_in: ["workspace:alpha", "product:alpha/widget"] } : s)) })
+  await open()
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Learned" }))
+  const row = screen.getByRole("button", { name: "widget-review" }).closest("li")
+  expect(row).toHaveTextContent("Off in 2 places")
+})
+
 test("a loading feed is not an empty list of skills or sets", async () => {
   feed = skillsFeed({ skills: [], sets: [], loading: ["skills"] })
   history.replaceState(null, "", "/skills")

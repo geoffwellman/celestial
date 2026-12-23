@@ -2,7 +2,11 @@ import type { Audit, Skill, SkillDetail, SkillsFeed, SkillSet } from "../skills"
 
 // One skill row as `cel skills list --json` gives it; the fields a test does not
 // care about keep their plain values.
-export const skill = (over: Partial<Skill> & Pick<Skill, "name">): Skill => ({
+export const skill = (over: Partial<Skill> & Pick<Skill, "name">): Skill => {
+  const scope = over.scope ?? "box"
+  const kind = over.kind ?? "learned"
+  const inert = kind === "other" || scope === "off"
+  return {
   description: `${over.name} does its one job`,
   kind: "learned",
   scope: "box",
@@ -15,8 +19,13 @@ export const skill = (over: Partial<Skill> & Pick<Skill, "name">): Skill => ({
   changed_at: "2026-12-12T09:00:00.000Z",
   learned: { created: "2026-12-01T10:00:00.000Z", projects: [] },
   set: null,
+  off_in: [],
+  offable: !inert,
+  off_honoured_by: inert ? [] : scope === "box" ? ["omp"] : ["claude", "codex", "omp"],
+  off_not_honoured_by: inert ? [] : scope === "box" ? [] : ["pi", "agy", "opencode"],
   ...over,
-})
+  }
+}
 
 // Every kind and every place a skill can be loaded: box, a workspace, a product,
 // off, a set turned on in one workspace, plane and vendored (refreshed by

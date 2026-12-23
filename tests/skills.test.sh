@@ -50,6 +50,20 @@ _sk_launch() {
   )
 }
 
+# The args one SANDBOXED launch of <runtime> in <wsdir> gets: the skills views, then the sandbox's own argument
+# filter (lib/run.sh _run_sandbox_launch_args), and the sandbox's stderr notes about what was left out.
+_sk_launch_sandbox() {
+  (
+    source "$CEL_ROOT/lib/common.sh"
+    source "$CEL_ROOT/lib/run.sh"
+    AGENT_ARGS=(); LAUNCH_ENV_EXTRA=()
+    _run_workspace_skills "$1" "$2" "${3:-}" 0 1
+    local -a launch_args=()
+    _run_sandbox_launch_args
+    printf '%s\n' "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}" "${LAUNCH_ENV_EXTRA[@]+"${LAUNCH_ENV_EXTRA[@]}"}"
+  )
+}
+
 # Whether the view a launch names carries <name>, as a skill folder with a SKILL.md.
 _sk_in_view() { # <view dir> <name>
   [ -f "$1/skills/$2/SKILL.md" ]
@@ -59,7 +73,7 @@ test_list_covers_every_kind_with_the_contract_fields() {
   _sk_fixture
   local rows k
   rows="$(_sk list --json)" || { echo "list --json failed"; return 1; }
-  jq -e --argjson f '["name","description","kind","scope","path","editable","deletable","scopable","loaded_by","workspaces","changed_at","bytes","learned","set","last_read"]' \
+  jq -e --argjson f '["name","description","kind","scope","path","editable","deletable","scopable","loaded_by","workspaces","changed_at","bytes","learned","set","last_read","off_in","offable","off_honoured_by","off_not_honoured_by"]' \
     'all(.[]; (keys_unsorted | sort) == ($f | sort))' <<< "$rows" >/dev/null \
     || { echo "a row lacks the contract fields"; return 1; }
   for k in learned workspace set plane vendored other; do
@@ -673,4 +687,246 @@ test_the_audit_lists_the_learned_skills_not_read_in_sixty_days_and_their_token_c
   [ "$(jq -r '.cost.agent.after' <<< "$a")" -lt "$(jq -r '.cost.agent.now' <<< "$a")" ] || { echo "a clear-out does not lower the agent's tokens"; return 1; }
   # the day count is the owner's to change
   assert_eq "$(CEL_SKILLS_UNREAD_DAYS=30 _sk audit --json | jq -r '.days')" "30" || return 1
+}
+
+# A skill switched OFF in a workspace (or one of its products) is left out of the launches of exactly
+# those agents, by each runtime that can leave one skill out (docs/skills.md "Switching a skill off").
+# The verbs write workspace.yaml's skills_off lists; a launch's args carry the switch.
+test_off_and_on_write_the_workspace_and_product_lists() {
+  _sk_fixture
+  _sk off box-one --ws alpha >/dev/null || { echo "off box-one in alpha refused"; return 1; }
+  assert_eq "$(yq -r '.skills_off | join(",")' "$T/alpha/workspace.yaml")" "box-one" || return 1
+  assert_eq "$(yq -r '.skills_off // [] | length' "$T/beta/workspace.yaml")" "0" || return 1
+  _sk off prod-one --ws alpha --product widget >/dev/null || { echo "off prod-one in widget refused"; return 1; }
+  assert_eq "$(yq -r '.products[] | select(.name == "widget") | .skills_off | join(",")' "$T/alpha/workspace.yaml")" "prod-one" || return 1
+  local out
+  out="$(_sk off box-one --ws alpha 2>&1)" || { echo "a repeat off was refused: $out"; return 1; }
+  assert_contains "$out" "already off" || return 1
+  _sk on box-one --ws alpha >/dev/null || { echo "on box-one in alpha refused"; return 1; }
+  assert_eq "$(yq -r '.skills_off // [] | length' "$T/alpha/workspace.yaml")" "0" || return 1
+  # a write is audited; a repeat that changes nothing is not
+  assert_eq "$(jq -r '.verb' "$HOME/.local/share/cel/skills/audit.jsonl" | paste -sd' ' -)" "off off on" || return 1
+}
+
+# Each refusal names what is wrong and writes nothing: an unknown skill, workspace or product, a skill
+# that reaches no agent of the place named, a skill cel does not own, and an off skill (kept, loaded by no one).
+test_off_refuses_an_unknown_skill_place_or_unreachable_skill_and_writes_nothing() {
+  _sk_fixture
+  local before c out
+  before="$(cat "$T/alpha/workspace.yaml" "$T/beta/workspace.yaml")"
+  for c in "off nosuch-skill --ws alpha" "off box-one --ws nowhere" "off box-one --ws alpha --product nope" \
+           "off their-one --ws alpha" "off ws-one --ws beta" "off prod-one --ws alpha" "off off-one --ws alpha" \
+           "off box-one" "off box-one --ws"; do
+    out="$(_sk $c 2>&1)" && { echo "was allowed: skills $c"; return 1; }
+  done
+  assert_eq "$(cat "$T/alpha/workspace.yaml" "$T/beta/workspace.yaml")" "$before" || return 1
+  [ ! -e "$HOME/.local/share/cel/skills/audit.jsonl" ] || { echo "a refused off was audited"; return 1; }
+}
+
+# An agent changes no skill switch, by any mark of its launch (the same test as every other write).
+test_an_agent_is_refused_skills_off_and_on() {
+  _sk_fixture
+  local role c out cel="$CEL_ROOT/bin/cel"
+  for role in solo orchestrator core; do
+    for c in "off box-one --ws alpha" "on box-one --ws alpha"; do
+      out="$(CEL_ROLE=$role "$cel" skills $c 2>&1)" && { echo "$role was allowed: skills $c"; return 1; }
+      assert_contains "$out" "an agent does not change skills" || return 1
+    done
+  done
+  assert_eq "$(yq -r '.skills_off // [] | length' "$T/alpha/workspace.yaml")" "0" || return 1
+}
+
+# The switch reaches each runtime that can leave one skill out, in alpha's launches only: claude's
+# skillOverrides in its one --settings, omp's skills.ignoredSkills in a --config overlay, codex's
+# skills.config entry disabled by path, opencode's skill permission deny in its config file.
+test_an_off_skill_is_left_out_of_its_workspaces_launches_and_kept_in_the_others() {
+  _sk_fixture
+  mkdir -p "$HOME/.codex/skills" && ln -sfn "$CEL_ROOT/core/skills/frontend-design" "$HOME/.codex/skills/frontend-design"
+  _sk off box-one --ws alpha >/dev/null || return 1
+  _sk off frontend-design --ws alpha >/dev/null || return 1
+  local a cfg
+  a="$(_sk_launch claude "$T/alpha")"
+  assert_contains "$a" '"box-one":"off"' || { echo "claude's alpha launch does not switch box-one off"; return 1; }
+  assert_contains "$a" '"frontend-design":"off"' || return 1
+  case "$(_sk_launch claude "$T/beta")" in *skillOverrides*) echo "beta's claude launch switches alpha's skills off"; return 1;; esac
+  a="$(_sk_launch omp "$T/alpha")"
+  cfg="$(printf '%s\n' "$a" | sed -n 's/^--config=//p')"
+  [ -n "$cfg" ] && [ -f "$cfg" ] || { echo "omp's alpha launch names no overlay"; return 1; }
+  assert_contains "$(cat "$cfg")" "box-one" || { echo "omp's overlay does not ignore box-one"; return 1; }
+  case "$(_sk_launch omp "$T/beta")" in *--config=*) echo "beta's omp launch gets an overlay"; return 1;; esac
+  a="$(_sk_launch codex "$T/alpha")"
+  assert_contains "$a" "frontend-design/SKILL.md" || { echo "codex's alpha launch names no frontend-design entry"; return 1; }
+  assert_contains "$a" "enabled=false" || { echo "codex's alpha launch does not disable frontend-design"; return 1; }
+  a="$(_sk_launch opencode "$T/alpha")"
+  cfg="$(printf '%s\n' "$a" | sed -n 's/^OPENCODE_CONFIG=//p')"
+  [ -n "$cfg" ] && [ -f "$cfg" ] || { echo "opencode's alpha launch names no config"; return 1; }
+  jq -e '[.permissions[] | select(.action == "skill" and .effect == "deny") | .resource] | index("box-one") != null' "$cfg" >/dev/null \
+    || { echo "opencode's config does not deny box-one"; cat "$cfg"; return 1; }
+  return 0
+}
+
+# A product's switch leaves out that product's launch only: alpha's own launch and the other workspace keep it.
+test_a_product_off_leaves_out_only_that_products_launch() {
+  _sk_fixture
+  _sk off box-one --ws alpha --product widget >/dev/null || return 1
+  assert_contains "$(_sk_launch claude "$T/alpha" widget)" '"box-one":"off"' || { echo "widget's launch keeps box-one"; return 1; }
+  case "$(_sk_launch claude "$T/alpha")" in *box-one*) echo "alpha's own launch switched box-one off"; return 1;; esac
+  case "$(_sk_launch omp "$T/beta")" in *--config=*) echo "beta's launch got an overlay"; return 1;; esac
+  return 0
+}
+
+# A SKILL SET'S SWITCH IS THE SAME EDIT: only skill_sets moves, and every comment stays.
+test_set_on_and_set_off_keep_every_comment_and_line_outside_the_key() {
+  _sk_fixture
+  local f="$T/alpha/workspace.yaml" set other
+  set="$(_sk sets --json | jq -r '.[0].set')"; other=zz-other
+  printf '# top comment\nname: alpha   # beside name\n# above the sets\nskill_sets: [%s]   # beside the sets\n# before repos\nrepos:\n  - name: app   # beside app\n' "$other" > "$f"
+  cp "$f" "$T/was"
+  _sk set-on "$set" --ws alpha >/dev/null || { echo "set-on refused"; return 1; }
+  assert_eq "$(yq -c .skill_sets "$f")" "[\"$other\",\"$set\"]" || return 1
+  assert_eq "$(diff "$T/was" "$f" | grep '^<' | grep -cv 'skill_sets:')" 0 || { echo "a line outside skill_sets went"; diff "$T/was" "$f"; return 1; }
+  assert_eq "$(grep -c '#' "$f")" 6 || return 1
+  _sk set-off "$set" --ws alpha >/dev/null || { echo "set-off refused"; return 1; }
+  assert_eq "$(yq -c .skill_sets "$f")" "[\"$other\"]" || return 1
+  assert_eq "$(grep -c '#' "$f")" 6
+}
+
+# THE WRITE CHECKS THE VALUE IT WROTE, not only that nothing else moved: a key the text edit does not see (its name in
+# quotes) would get a second copy beside it, and the old one would still be the one read. That is refused, the file as it was.
+test_an_edit_whose_value_does_not_take_is_refused_and_writes_nothing() {
+  local d f; d="$(mktemp -d)"; f="$d/workspace.yaml"
+  printf 'name: a\nrepos:\n  - name: app\n    "skills_off": [old-one]\n"skill_sets": [old-set]\n' > "$f"; cp "$f" "$d/was"
+  ! ( _yaml_set_item_key "$f" repos app skills_off '["new-one"]' ) || { echo "the item edit passed"; cat "$f"; rm -rf "$d"; return 1; }
+  cmp "$f" "$d/was" || { rm -rf "$d"; return 1; }
+  ! ( _yaml_set_top_key "$f" skill_sets '["new-set"]' ) || { echo "the top-level edit passed"; cat "$f"; rm -rf "$d"; return 1; }
+  cmp "$f" "$d/was" || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}
+
+# The verbs write workspace.yaml in place: every comment, the flow and block styles, and every line outside
+# the edited key stay byte for byte. The result must equal the old document with only that key changed.
+test_off_and_on_keep_every_comment_and_line_outside_the_key() {
+  _sk_fixture
+  cat > "$T/alpha/workspace.yaml" <<'YAML'
+# top comment
+name: alpha   # trailing on name
+skill_sets: [cloudflare]
+# above the list
+skills_off: [box-one]  # beside the list
+# before products
+products:
+  # beside widget's dash
+  - name: widget   # beside name
+    repos: [app]
+    # inside widget
+    mode: solo
+  - { name: gadget, repos: [gizmo] }   # flow-style item
+repos:
+  - name: app
+YAML
+  local before after
+  before="$(cat "$T/alpha/workspace.yaml")"
+  _sk off ws-one --ws alpha >/dev/null || { echo "off ws-one refused"; return 1; }
+  after="$(cat "$T/alpha/workspace.yaml")"
+  # only the one skills_off line may change: every other line of the old file is still in the new one, in order
+  local removed
+  removed="$(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | { grep '^<' || true; } | { grep -v 'skills_off:' || true; } | wc -l)"
+  assert_eq "$removed" "0" || { echo "lines outside skills_off were removed"; return 1; }
+  assert_contains "$after" "# top comment" || return 1
+  assert_contains "$after" "# beside the list" || return 1
+  assert_contains "$after" "# inside widget" || return 1
+  assert_contains "$after" "# flow-style item" || return 1
+  _sk off prod-one --ws alpha --product widget >/dev/null || { echo "off prod-one refused"; return 1; }
+  _sk on box-one --ws alpha >/dev/null || { echo "on refused"; return 1; }
+  assert_contains "$(cat "$T/alpha/workspace.yaml")" "# beside widget's dash" || return 1
+  assert_contains "$(cat "$T/alpha/workspace.yaml")" "# beside name" || return 1
+  return 0
+}
+
+# A bare repo is its own product: its skills_off lives on its repos[] entry, the place its mode, home and lead
+# already live, so it is switched off and on for its own launch alone, with or without a products: block.
+test_a_bare_repo_product_is_switched_off_on_its_repos_entry_with_or_without_products() {
+  _sk_fixture
+  printf 'name: alpha\nrepos:\n  - name: app\n' > "$T/alpha/workspace.yaml"
+  local out
+  out="$(_sk off box-one --ws alpha --product app 2>&1)" || { echo "off on a bare repo with no products refused: $out"; return 1; }
+  assert_eq "$(yq -r '.repos[] | select(.name == "app") | .skills_off | join(",")' "$T/alpha/workspace.yaml")" "box-one" || return 1
+  assert_eq "$(yq -r '.products // [] | length' "$T/alpha/workspace.yaml")" "0" || return 1
+  assert_contains "$(_sk_launch claude "$T/alpha" app)" '"box-one":"off"' || { echo "the bare repo's launch keeps box-one"; return 1; }
+  case "$(_sk_launch claude "$T/alpha")" in *box-one*) echo "alpha's own launch switched box-one off"; return 1;; esac
+  assert_eq "$(_sk list --json | jq -c '.[] | select(.name == "box-one") | .off_in')" '["product:alpha/app"]' || return 1
+  _sk on box-one --ws alpha --product app >/dev/null || { echo "on for a bare repo refused"; return 1; }
+  assert_eq "$(yq -r '.repos[] | select(.name == "app") | .skills_off // [] | length' "$T/alpha/workspace.yaml")" "0" || return 1
+  printf 'name: alpha\nproducts:\n  - name: widget\n    repos: [widgetrepo]\nrepos:\n  - name: app\n  - name: widgetrepo\n' > "$T/alpha/workspace.yaml"
+  out="$(_sk off box-one --ws alpha --product app 2>&1)" || { echo "off on a bare repo beside products refused: $out"; return 1; }
+  assert_eq "$(yq -r '.repos[] | select(.name == "app") | .skills_off | join(",")' "$T/alpha/workspace.yaml")" "box-one" || return 1
+  assert_eq "$(yq -r '.products | length' "$T/alpha/workspace.yaml")" "1" || { echo "the products block was dropped"; return 1; }
+  assert_contains "$out" "is off" || { echo "the bare repo's off says nothing: $out"; return 1; }
+  return 0
+}
+
+# A write that changes nothing says so and leaves the file byte for byte: a repeat off is "already off", nothing written.
+test_a_repeat_switch_changes_nothing_and_writes_nothing() {
+  _sk_fixture
+  _sk off box-one --ws alpha >/dev/null || return 1
+  local before out
+  before="$(cat "$T/alpha/workspace.yaml")"
+  out="$(_sk off box-one --ws alpha 2>&1)" || { echo "a repeat off was refused: $out"; return 1; }
+  assert_contains "$out" "already off" || return 1
+  assert_eq "$(cat "$T/alpha/workspace.yaml")" "$before" || { echo "a repeat off rewrote the file"; return 1; }
+  return 0
+}
+
+# A sandboxed omp launch names no host overlay (the sandbox does not have it) and says the switch was left out.
+test_a_sandboxed_omp_launch_names_no_host_overlay_and_says_so() {
+  _sk_fixture
+  _sk off box-one --ws alpha >/dev/null || return 1
+  local a
+  a="$(_sk_launch_sandbox omp "$T/alpha" 2>&1)"
+  case "$a" in *--config=*) echo "a sandboxed omp launch names a host overlay"; return 1;; esac
+  assert_contains "$a" "skills.ignoredSkills" || { echo "the sandboxed launch does not say the switch was left out: $a"; return 1; }
+  # claude keeps its switch in a sandbox: skillOverrides rides the one --settings the sandbox launch carries
+  assert_contains "$(_sk_launch_sandbox claude "$T/alpha")" '"box-one":"off"' || { echo "a sandboxed claude launch lost its switch"; return 1; }
+  return 0
+}
+
+# On brings it back in the place named; a place whose other list still holds it keeps it off, and says so.
+test_on_brings_the_skill_back_in_the_place_named() {
+  _sk_fixture
+  _sk off box-one --ws alpha >/dev/null && _sk off box-one --ws alpha --product widget >/dev/null || return 1
+  local out
+  out="$(_sk on box-one --ws alpha --product widget 2>&1)" || { echo "on in widget refused: $out"; return 1; }
+  assert_contains "$out" "alpha" || { echo "the widget on does not say alpha still holds it off: $out"; return 1; }
+  # widget inherits alpha's switch, so its launch stays off until alpha's own list lets it go
+  assert_contains "$(_sk_launch claude "$T/alpha" widget)" '"box-one":"off"' || { echo "widget's launch lost alpha's switch"; return 1; }
+  _sk on box-one --ws alpha >/dev/null || return 1
+  case "$(_sk_launch claude "$T/alpha" widget)" in *box-one*) echo "widget's launch is still off after both ons"; return 1;; esac
+  case "$(_sk_launch claude "$T/alpha")" in *box-one*) echo "alpha's launch is still off after on in alpha"; return 1;; esac
+  case "$(_sk_launch omp "$T/alpha")" in *--config=*) echo "alpha's omp launch still names an overlay after on"; return 1;; esac
+  return 0
+}
+
+# The list says where each skill is off, and which runtimes keep loading it anyway: pi and agy have no
+# switch for a skill in their launch view or their global folder (the verb says so too).
+test_the_list_says_where_each_skill_is_off_and_which_runtimes_keep_it() {
+  _sk_fixture
+  _sk off box-one --ws alpha >/dev/null || return 1
+  _sk off frontend-design --ws alpha --product widget >/dev/null || return 1
+  local rows; rows="$(_sk list --json)" || { echo "list --json failed"; return 1; }
+  assert_eq "$(jq -c '.[] | select(.name == "box-one") | [.off_in, .off_honoured_by, .off_not_honoured_by]' <<< "$rows")" \
+    '[["workspace:alpha"],["omp"],[]]' || return 1
+  assert_eq "$(jq -c '.[] | select(.name == "frontend-design") | [.off_in, .off_honoured_by, .off_not_honoured_by]' <<< "$rows")" \
+    '[["product:alpha/widget"],["claude","codex","omp"],["pi","agy","opencode"]]' || return 1
+  assert_eq "$(jq -c '.[] | select(.name == "ws-one") | .off_in' <<< "$rows")" '[]' || return 1
+  assert_eq "$(jq -c '.[] | select(.name == "their-one") | .offable' <<< "$rows")" 'false' || return 1
+  assert_eq "$(jq -c '.[] | select(.name == "box-one") | .offable' <<< "$rows")" 'true' || return 1
+}
+
+# A malformed skills_off fails the launch closed: a glob or a non-name would switch off more than it names.
+test_a_malformed_skills_off_refuses_the_launch_and_names_the_key() {
+  _sk_fixture
+  printf 'name: alpha\nskill_sets: [cloudflare]\nskills_off: [box-one, "box*"]\nproducts:\n  - name: widget\n    repos: [app]\nrepos:\n  - name: app\n' > "$T/alpha/workspace.yaml"
+  local out
+  out="$(_sk_launch omp "$T/alpha" 2>&1)" && { echo "a launch with a glob in skills_off started"; return 1; }
+  assert_contains "$out" "skills_off" || return 1
 }

@@ -331,6 +331,42 @@ def locations(wss, only):
     return recs, manifest
 
 
+# WHERE EACH SKILL IS SWITCHED OFF: the workspace's skills_off list (scope workspace:<ws>) and each
+# product's own (product:<ws>/<p>), from every workspace.yaml. A name that is not a skill name is
+# left out here; the launch refuses such a list (lib/workspace.sh ws_skills_off).
+SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+OFF = {}
+
+
+def off_map(wss):
+    off = {}
+
+    def names(v):
+        return [n for n in (v if isinstance(v, list) else []) if isinstance(n, str) and SKILL_NAME.match(n)]
+    for ws, wp in wss:
+        data = load_yaml(os.path.join(wp, "workspace.yaml"))
+        for n in names(data.get("skills_off")):
+            off.setdefault(n, set()).add("workspace:" + ws)
+        for p in data.get("products") or []:
+            if isinstance(p, dict) and isinstance(p.get("name"), str):
+                for n in names(p.get("skills_off")):
+                    off.setdefault(n, set()).add("product:%s/%s" % (ws, p["name"]))
+        # a bare repo is its own product: its switch is on its repos[] entry, for a repo that no declared product
+        # lists and that no declared product is named for (the rule ws_product_of_repo applies)
+        declared = [p for p in (data.get("products") or []) if isinstance(p, dict)]
+        listed = {r for p in declared for r in (p.get("repos") or []) if isinstance(r, str)}
+        # ws_product_of_repo: a repo no declared product lists is its own product when no declared product has its
+        # name, or when the one of its name lists no repos; a declared product that lists others does not own it
+        bare = {p.get("name") for p in declared if not (p.get("repos") or [])}
+        named = {p.get("name") for p in declared}
+        for r in data.get("repos") or []:
+            if isinstance(r, dict) and isinstance(r.get("name"), str) and r["name"] not in listed \
+                    and (r["name"] not in named or r["name"] in bare):
+                for n in names(r.get("skills_off")):
+                    off.setdefault(n, set()).add("product:%s/%s" % (ws, r["name"]))
+    return off
+
+
 def sets_on(wss):
     on = {}
     for ws, wp in wss:
@@ -478,10 +514,23 @@ def row(rec, sets, created):
     if movable:
         learned = {"created": prov["created"] or created.get(rec["name"]) or changed,
                    "updated": prov["updated"] or changed, "projects": prov["projects"]}
+    # WHICH RUNTIMES A SWITCH OFF REACHES (docs/skills.md "Switching a skill off"). Only a switch proven against the
+    # installed runtime is listed as honoured: claude (skillOverrides, in its init event), codex (its skills.config entry,
+    # in codex debug prompt-input) and omp (skills.ignoredSkills in its --config overlay, in its system prompt). opencode
+    # is NOT PROVEN, and pi and agy have no switch. A learned box skill is read by omp alone. Any other skill (another
+    # tool's, or one off the box) has no switch at all.
+    if scope == "box":
+        honoured, kept_on = ["omp"], []
+    elif kind in ("plane", "vendored", "set", "workspace"):
+        honoured, kept_on = ["claude", "codex", "omp"], ["pi", "agy", "opencode"]
+    else:
+        honoured, kept_on = [], []
     return {"name": rec["name"], "description": desc, "kind": kind, "scope": scope,
             "path": rec["folder"], "editable": movable, "deletable": movable, "scopable": movable,
             "loaded_by": loaded, "workspaces": wsl, "changed_at": changed, "bytes": st.st_size,
-            "learned": learned, "set": rec["set"], "last_read": READS.get(rec["name"])}
+            "learned": learned, "set": rec["set"], "last_read": READS.get(rec["name"]),
+            "off_in": sorted(OFF.get(rec["name"], ())), "offable": bool(honoured or kept_on),
+            "off_honoured_by": honoured, "off_not_honoured_by": kept_on}
 
 
 def set_groups(manifest):
@@ -502,6 +551,7 @@ def main():
         print(json.dumps([{"set": s, "skills": sorted(v), "workspaces_on": sorted(on.get(s, []))}
                           for s, v in sorted(set_groups(manifest).items())]))
         return 0
+    OFF.update(off_map(wss))
     recs, _ = locations(wss, arg if mode in ("find", "show") else None)
     on = sets_on(wss)
     created = created_map()
@@ -1035,7 +1085,7 @@ _skills_set() { # on|off <set> --ws <ws>
 }
 
 _skills_set_locked() { # <on|off> <set> <ws> <wsdir>
-  local onoff="$1" set="$2" ws="$3" wsdir="$4" cur new has tmp
+  local onoff="$1" set="$2" ws="$3" wsdir="$4" cur new has
   cur="$(_yqr -c '.skill_sets // []' "$wsdir/workspace.yaml")" \
     || _skills_die "$set" "cel skills set-$onoff: could not read $ws's workspace.yaml - nothing written"
   has="$(jq --arg s "$set" 'index($s) != null' <<< "$cur")"
@@ -1047,13 +1097,9 @@ _skills_set_locked() { # <on|off> <set> <ws> <wsdir>
     new="$(jq -c --arg s "$set" 'map(select(. != $s))' <<< "$cur")"
   fi
   _skills_prune_trash
-  tmp="$(mktemp "$wsdir/.workspace.yaml.XXXXXX")" \
-    || _skills_die "$set" "cel skills set-$onoff: could not write $ws's workspace.yaml - nothing written"
-  if ! yq -y --argjson s "$new" '.skill_sets = $s' "$wsdir/workspace.yaml" > "$tmp" \
-    || ! chmod --reference="$wsdir/workspace.yaml" "$tmp" \
-    || ! mv -f -- "$tmp" "$wsdir/workspace.yaml"; then
-    rm -f -- "$tmp"; _skills_die "$set" "cel skills set-$onoff: could not write $ws's workspace.yaml - nothing written"
-  fi
+  # in place, as a skill's own switch is written: a YAML round-trip would delete every comment in the file
+  _yaml_set_top_key "$wsdir/workspace.yaml" skill_sets "$new" \
+    || _skills_die "$set" "cel skills set-$onoff: could not write $ws's workspace.yaml (the edit would have changed more than skill_sets) - nothing written"
   _skills_audit "set-$onoff" "$set" "" "workspace:$ws"
   _skills_refresh "$ws"
   if [ "$onoff" = on ]; then
@@ -1061,6 +1107,125 @@ _skills_set_locked() { # <on|off> <set> <ws> <wsdir>
   else
     _skills_done "$set" "workspace:$ws" "$wsdir" "$set is off in $ws; its agents lose it at their next start"
   fi
+}
+
+# ------------------------------------------------- a skill switched off, per place
+# `cel skills off|on <name> --ws <ws> [--product <p>]` leaves a skill out of one workspace's agents, or
+# one product's: the place's skills_off list in workspace.yaml holds the name, and the launch reads that
+# list (lib/workspace.sh ws_skills_off, lib/run.sh _run_skills_off_args). A workspace's switch reaches its
+# products' launches too; a product's switch is that product's alone. Nothing is linked or moved.
+_skills_switch() { # off|on <name> --ws <ws> [--product <p>] [--json]
+  local onoff="$1" name="" ws="" product="" json=0 wsdir row scope kind rws rp
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1 ;;
+      --ws) ws="${2:?cel skills $onoff --ws needs a workspace}"; shift ;;
+      --ws=*) ws="${1#--ws=}" ;;
+      --product) product="${2:?cel skills $onoff --product needs a product}"; shift ;;
+      --product=*) product="${1#--product=}" ;;
+      -*) _SKILLS_JSON=$json; _skills_die "" "cel skills $onoff: unknown argument $1" ;;
+      *) name="$1" ;;
+    esac
+    shift
+  done
+  _SKILLS_JSON=$json
+  _skills_person "$onoff"
+  [ -n "$name" ] && [ -n "$ws" ] || _skills_die "" "usage: cel skills $onoff <name> --ws <workspace> [--product <product>] [--json]"
+  wsdir="$(_skills_wsdir "$ws")" || exit 1
+  if [ -n "$product" ] && ! ws_product_names "$wsdir" | grep -qxF -- "$product"; then
+    _skills_die "$name" "cel skills $onoff: no product $product in workspace $ws (cel ws status lists them)"
+  fi
+  row="$(_skills_one "$name")" || exit 1
+  scope="$(jq -r .scope <<< "$row")"; kind="$(jq -r .kind <<< "$row")"
+  [ "$scope" != off ] || _skills_die "$name" "cel skills $onoff: $name is kept in the off folder and loaded by no agent, so there is no launch to switch off - nothing changed"
+  [ "$kind" != other ] || _skills_die "$name" "cel skills $onoff: $name is not cel's - it is listed only - nothing changed"
+  case "$scope" in
+    workspace:*)
+      rws="${scope#workspace:}"
+      [ "$rws" = "$ws" ] || _skills_die "$name" "cel skills $onoff: $name is workspace $rws's own skill and reaches that workspace's agents only - nothing changed" ;;
+    product:*)
+      rws="${scope#product:}"; rp="${rws#*/}"; rws="${rws%%/*}"
+      [ "$rws" = "$ws" ] && [ "$rp" = "$product" ] \
+        || _skills_die "$name" "cel skills $onoff: $name is product $rws/$rp's own skill and reaches that product's agents only (--ws $rws --product $rp) - nothing changed" ;;
+  esac
+  _skills_lock _skills_switch_locked "$onoff" "$name" "$ws" "$product" "$wsdir" "$row"
+}
+
+# The words of a space-separated list, as a sentence list: "a", "a and b", "a, b and c".
+_skills_words() { # <"a b c"> -> "a, b and c"
+  # shellcheck disable=SC2206 # the names are single words
+  local -a w=($1)
+  local n="${#w[@]}" i out=""
+  for ((i = 0; i < n; i++)); do
+    if [ "$i" -eq 0 ]; then out="${w[i]}"
+    elif [ "$i" -eq $((n - 1)) ]; then out+=" and ${w[i]}"
+    else out+=", ${w[i]}"; fi
+  done
+  printf '%s' "$out"
+}
+
+_skills_switch_locked() { # <off|on> <name> <ws> <product or ""> <wsdir> <row JSON>
+  local onoff="$1" name="$2" ws="$3" product="$4" wsdir="$5" row="$6" where cur new has ws_has tmp inherited honoured kept msg
+  where="workspace:$ws"; [ -z "$product" ] || where="product:$ws/$product"
+  cur="$(_yqr -c '.skills_off // []' "$wsdir/workspace.yaml")" \
+    || _skills_die "$name" "cel skills $onoff: could not read $ws's workspace.yaml - nothing written"
+  ws_has="$(jq --arg s "$name" 'index($s) != null' <<< "$cur")"
+  if [ -n "$product" ]; then
+    # the product's own list, read from the same entry the write edits: products[] when declared, else the bare
+    # repo's repos[] entry
+    local key=products
+    ws_product_declared "$wsdir" "$product" || key=repos
+    cur="$(_yqr -c --arg p "$product" --arg k "$key" '((.[$k] // []) | map(select(.name == $p)))[0].skills_off // []' "$wsdir/workspace.yaml")" \
+      || _skills_die "$name" "cel skills $onoff: could not read $product's entry in $ws's workspace.yaml - nothing written"
+  fi
+  has="$(jq --arg s "$name" 'index($s) != null' <<< "$cur")"
+  # a product's agents also leave out what their workspace holds off
+  inherited=false; [ -z "$product" ] || inherited="$ws_has"
+  honoured="$(jq -r '.off_honoured_by | join(" ")' <<< "$row")"; kept="$(jq -r '.off_not_honoured_by | join(" ")' <<< "$row")"
+  if [ "$onoff" = off ]; then
+    if [ "$has" = true ]; then _skills_done "$name" "$where" "$wsdir" "$name is already off in $where - nothing changed"; return 0; fi
+    new="$(jq -c --arg s "$name" '. + [$s]' <<< "$cur")"
+    if [ -n "$honoured" ]; then
+      msg="$name is off in $where: $(_skills_words "$honoured") agents leave it out at their next start"
+    else
+      msg="$name is off in $where, but no switch for it is proven on any runtime yet"
+    fi
+    [ -z "$kept" ] || msg+=". Still loaded by $(_skills_words "$kept") agents, where the switch is not proven or absent"
+    msg+="."
+  else
+    if [ "$has" = false ]; then
+      if [ "$inherited" = true ]; then
+        _skills_done "$name" "$where" "$wsdir" "$name is already on in $where, but it is off in $ws, so $where's agents still leave it out - nothing changed"
+      else
+        _skills_done "$name" "$where" "$wsdir" "$name is already on in $where - nothing changed"
+      fi
+      return 0
+    fi
+    new="$(jq -c --arg s "$name" 'map(select(. != $s))' <<< "$cur")"
+    msg="$name is on in $where; its agents get it back at their next start"
+    [ "$inherited" != true ] || msg+=". It stays off in $ws, so $where's agents still leave it out"
+    msg+="."
+  fi
+  _skills_prune_trash
+  # THE WRITE IS IN PLACE. workspace.yaml is hand-written and commented: a YAML round-trip would delete every
+  # comment, so the one list is edited in the text (lib/yaml.sh _yaml_set_item_key / _yaml_set_top_key), and a
+  # write whose proof fails - the data or any other line changed - is refused, writing nothing.
+  local wrc=0
+  if [ -n "$product" ]; then
+    # a declared product keeps its list on products[]; a bare repo (an implicit product) on repos[], where its
+    # mode, home and lead already are (lib/mode.sh _mode_write chooses the same place)
+    if ws_product_declared "$wsdir" "$product"; then
+      _yaml_set_item_key "$wsdir/workspace.yaml" products "$product" skills_off "$new" || wrc=$?
+    else
+      _yaml_set_item_key "$wsdir/workspace.yaml" repos "$product" skills_off "$new" || wrc=$?
+    fi
+  else
+    _yaml_set_top_key "$wsdir/workspace.yaml" skills_off "$new" || wrc=$?
+  fi
+  [ "$wrc" -eq 0 ] || _skills_die "$name" "cel skills $onoff: could not write $ws's workspace.yaml (the edit would have changed more than $where's skills_off, or the place is not in the file) - nothing written"
+  _skills_audit "$onoff" "$name" "" "$where"
+  _skills_done "$name" "$where" "$wsdir" "$msg"
 }
 
 # ------------------------------------------------- reads, and the monthly clear-out
@@ -1291,6 +1456,7 @@ _skills_usage() {
   cel skills audit [--days N] [--json]     the learned skills nobody read for N days (60), what the learned list costs, the trash
   cel skills audit --tick|--ask|--apply    the monthly card: --ask files it, --apply (owner) moves the answered card's skills to trash, --tick does both when due
   cel skills set-on|set-off <set> --ws <ws> [--json]   owner: a vendored set for one workspace
+  cel skills off|on <name> --ws <ws> [--product <p>] [--json]   owner: leave a skill out of one workspace's (or one product's) agents
   cel skills show|edit|rm|scope ... --kind <kind> or --path <path>   picks one place when a name is in several
 USAGE
 }
@@ -1313,7 +1479,9 @@ cmd_skills() { # <verb> [args] - see _skills_usage
     add) _skills_add "$@" ;;
     set-on) _skills_set on "$@" ;;
     set-off) _skills_set off "$@" ;;
+    off) _skills_switch off "$@" ;;
+    on) _skills_switch on "$@" ;;
     ""|help|-h|--help) _skills_usage ;;
-    *) _skills_die "" "unknown: cel skills $sub (list|show|sets|edit|rm|restore|scope|reads|audit|add|set-on|set-off)" ;;
+    *) _skills_die "" "unknown: cel skills $sub (list|show|sets|edit|rm|restore|scope|reads|audit|add|set-on|set-off|off|on)" ;;
   esac
 }

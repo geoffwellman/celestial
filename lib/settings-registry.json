@@ -1717,6 +1717,45 @@
    "hand": "workspace.yaml"
   },
   {
+   "k": "skills_off",
+   "scope": "workspace",
+   "page": "Agents",
+   "label": "Skills switched off",
+   "help": "Skill names left out of this workspace's agents (cel skills off|on); a product's own list adds to it.",
+   "type": "list",
+   "def": null,
+   "by": "ws_skills_off (lib/workspace.sh)",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "products[].skills_off",
+   "scope": "product",
+   "page": "Agents",
+   "label": "Skills switched off for the product",
+   "help": "Skill names left out of this product's agents only (cel skills off|on --product).",
+   "type": "list",
+   "def": null,
+   "by": "ws_skills_off (lib/workspace.sh)",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
+   "k": "repos[].skills_off",
+   "scope": "product",
+   "page": "Agents",
+   "label": "Skills switched off for a bare repo",
+   "help": "Skill names left out of this bare repo's agents only (cel skills off|on --product, for a repo with no products block entry).",
+   "type": "list",
+   "def": null,
+   "by": "ws_skills_off (lib/workspace.sh)",
+   "eff": "next launch",
+   "file": "ws",
+   "hand": "workspace.yaml"
+  },
+  {
    "k": "sandbox.providers",
    "scope": "workspace",
    "page": "Agents",

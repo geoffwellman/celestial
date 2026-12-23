@@ -13,6 +13,8 @@ test_skills_writes_are_the_owners_alone() {
              'cel skills scope ws-one box' 'cel skills add --file /tmp/x' \
              'cel skills add --url https://github.com/a/b/blob/main/x/SKILL.md' \
              'cel skills set-on expo --ws alpha' 'cel skills set-off expo --ws alpha' \
+             'cel skills off box-one --ws alpha' 'cel skills on box-one --ws alpha --product widget' \
+             "curl -s -X POST -H 'x-cel-csrf: t' -d @/tmp/d http://127.0.0.1:7770/api/v2/skills/off" \
              "env -u $v cel skills rm ws-one" "bash -c 'cel skills rm ws-one'" \
              'cat /tmp/x | cel skills add --file -' \
              "curl -s -X POST -H 'x-cel-csrf: t' -d @/tmp/d http://127.0.0.1:7770/api/v2/skills/rm" \

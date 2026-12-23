@@ -180,6 +180,238 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
   fi
   printf '%s' "$out"
 }
+# SET ONE KEY OF ONE ITEM, IN PLACE. workspace.yaml is hand-written and commented, and a round-trip through a
+# YAML writer loses every comment and the flow style. So one key is edited in the text: the `- name: <item>`
+# line inside the top-level <section> is found, the item's own block is its lines down to the next line at or
+# left of its dash, and only that key's lines inside it are replaced (or one is inserted after the name line).
+# A list value is written as a block list; an empty list removes the key. A flow-style item (`- { ... }`) is
+# refused rather than rewritten. The result must equal the original as data with exactly that one key changed,
+# and every line outside the key's own lines must be byte for byte the same, or nothing is written.
+# The file is replaced through a temp beside it; a symlink is followed, never replaced. Returns 0 written,
+# 3 when the item is not found or is a flow-style item, 1 when the write is refused.
+_yaml_set_item_key() { # <file> <section> <item name> <key> <json value> -> 0 written, 3 not found, 1 refused
+  local f="$1" sect="$2" name="$3" key="$4" value="$5" tmp snap rc=0
+  # an empty item name edits a TOP-LEVEL key of <section>'s own document (the workspace's skills_off)
+  [ -n "$name" ] || { _yaml_set_top_key "$f" "$key" "$value"; return; }
+  f="$(readlink -f -- "$f")" || return 1
+  snap="$(mktemp)" || return 1
+  tmp="$(mktemp "$f.cel-set.XXXXXX")" || { rm -f -- "$snap"; return 1; }
+  cat -- "$f" > "$snap" || { rm -f -- "$snap" "$tmp"; return 1; }
+  local lines
+  lines="$(jq -rn --argjson v "$value" '
+    if $v == null or $v == [] then "" 
+    elif ($v | type) == "array" then ($v | map("- " + tojson) | join("\n"))
+    else ($v | tojson) end')" || { rm -f -- "$snap" "$tmp"; return 1; }
+  if awk -v sect="$sect" -v name="$name" -v key="$key" -v value="$lines" '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    function noise(s) { return s ~ /^[ \t]*$/ || s ~ /^[ \t]*#/ }
+    function strip(v) { sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v)
+                        if (v ~ /^".*"$/ || v ~ /^\x27.*\x27$/) v = substr(v, 2, length(v) - 2)
+                        return v }
+    { L[NR] = $0 }
+    END {
+      insect = 0; s = 0
+      for (i = 1; i <= NR; i++) {
+        if (!noise(L[i]) && ind(L[i]) == 0 && L[i] !~ /^-/) insect = (L[i] ~ ("^" sect ":[ \t]*(#.*)?$"))
+        if (!insect) continue
+        if (L[i] ~ /^[ \t]*-[ \t]*\{/ && L[i] ~ ("name:[ \t]*[\"\x27]?" name "[\"\x27]?[ \t]*[,}]")) exit 3
+        if (L[i] ~ /^[ \t]*-[ \t]+name:/) {
+          v = L[i]; sub(/^[ \t]*-[ \t]+name:[ \t]*/, "", v)
+          if (strip(v) == name) { s = i; break }
+        }
+      }
+      if (!s) exit 3
+      # the dash prefix first: ind() runs its own match and would reset RLENGTH
+      match(L[s], /^[ \t]*-[ \t]+/); pad = sprintf("%" RLENGTH "s", ""); dash = ind(L[s])
+      e = NR + 1
+      for (i = s + 1; i <= NR; i++) if (!noise(L[i]) && ind(L[i]) <= dash) { e = i; break }
+      # the key line, and the block lines under it (a list is its dash lines, deeper than the key)
+      m = 0; mend = 0
+      for (i = s + 1; i < e; i++) if (L[i] ~ ("^" pad "" key ":")) { m = i; break }
+      if (m) {
+        mend = m
+        for (i = m + 1; i < e; i++) {
+          if (noise(L[i])) { if (ind(L[i]) > 0 || L[i] ~ /^[ \t]*$/) { } ; continue }
+          if (ind(L[i]) > ind(L[m]) || L[i] ~ ("^" pad "[ \t]*-")) mend = i; else break
+        }
+      }
+      n = split(value, vl, "\n"); if (value == "") n = 0
+      for (i = 1; i <= NR; i++) {
+        if (m && i == m) {
+          if (n) {
+            c = ""; if (match(L[m], /[ \t]+#.*$/)) c = substr(L[m], RSTART)
+            if (vl[1] ~ /^- /) print pad key ":" c
+            else print pad key ": " value c
+            if (vl[1] ~ /^- /) for (k = 1; k <= n; k++) print pad "  " vl[k]
+          }
+          continue
+        }
+        if (m && i > m && i <= mend) continue
+        print L[i]
+        if (i == s && !m && n) {
+          if (vl[1] ~ /^- /) { print pad key ":"; for (k = 1; k <= n; k++) print pad "  " vl[k] }
+          else print pad key ": " value
+        }
+      }
+    }' "$snap" > "$tmp"; then :; else rc=3; fi
+  if [ "$rc" = 3 ]; then rm -f -- "$snap" "$tmp"; return 3; fi
+  # the file must end as it began, and the data must be the old data with exactly this key changed
+  [ -z "$(tail -c1 "$snap")" ] || truncate -s -1 "$tmp" 2>/dev/null || true
+  if ! _yaml_only_key_changed "$snap" "$tmp" "$sect" "$name" "$key" "$value"; then
+    rm -f -- "$snap" "$tmp"; return 1
+  fi
+  chmod --reference="$f" "$tmp" 2>/dev/null || true
+  if cmp -s -- "$snap" "$f"; then mv -f -- "$tmp" "$f" || rc=1
+  else rc=1; fi
+  rm -f -- "$tmp" "$snap"
+  return "$rc"
+}
+
+# SET ONE TOP-LEVEL KEY, IN PLACE: the same edit as _yaml_set_item_key, for a key that sits directly in the
+# document (workspace.yaml's own skills_off). The key's line and its own deeper lines are replaced, or the key
+# is inserted at the end of the document. The proof compares the data with only that key changed, and the rest
+# of the text byte for byte.
+_yaml_set_top_key() { # <file> <key> <json value> -> 0 written, 1 refused
+  local f="$1" key="$2" value="$3" tmp snap rc=0 lines
+  f="$(readlink -f -- "$f")" || return 1
+  # the key with its name in quotes is one this edit does not see: a second copy beside it is never written
+  ! grep -qE "^[\"']$key[\"'][[:space:]]*:" "$f" || return 1
+  snap="$(mktemp)" || return 1
+  tmp="$(mktemp "$f.cel-set.XXXXXX")" || { rm -f -- "$snap"; return 1; }
+  cat -- "$f" > "$snap" || { rm -f -- "$snap" "$tmp"; return 1; }
+  lines="$(jq -rn --argjson v "$value" '
+    if $v == null or $v == [] then ""
+    elif ($v | type) == "array" then ($v | map("  - " + tojson) | join("\n"))
+    else ($v | tojson) end')" || { rm -f -- "$snap" "$tmp"; return 1; }
+  awk -v key="$key" -v value="$lines" '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    function noise(s) { return s ~ /^[ \t]*$/ || s ~ /^[ \t]*#/ }
+    { L[NR] = $0 }
+    END {
+      m = 0
+      for (i = 1; i <= NR; i++) if (!noise(L[i]) && ind(L[i]) == 0 && L[i] ~ ("^" key ":")) { m = i; break }
+      mend = m
+      if (m) {
+        for (j = m + 1; j <= NR; j++) {
+          if (noise(L[j])) continue
+          if (ind(L[j]) > 0 || L[j] ~ /^-/) mend = j; else break
+        }
+      }
+      n = split(value, vl, "\n"); if (value == "") n = 0
+      for (i = 1; i <= NR; i++) {
+        if (m && i == m) {
+          if (n) {
+            c = ""; if (match(L[m], /[ \t]+#.*$/)) c = substr(L[m], RSTART)
+            if (vl[1] ~ /^  - /) { print key ":" c; for (k = 1; k <= n; k++) print vl[k] }
+            else print key ": " value c
+          }
+          continue
+        }
+        if (m && i > m && i <= mend) continue
+        print L[i]
+      }
+      if (!m && n) {
+        if (vl[1] ~ /^  - /) { print key ":"; for (k = 1; k <= n; k++) print vl[k] }
+        else print key ": " value
+      }
+    }' "$snap" > "$tmp" || { rm -f -- "$snap" "$tmp"; return 1; }
+  [ -z "$(tail -c1 "$snap")" ] || truncate -s -1 "$tmp" 2>/dev/null || true
+  if ! _yaml_top_only_key_changed "$snap" "$tmp" "$key" "$value"; then rm -f -- "$snap" "$tmp"; return 1; fi
+  chmod --reference="$f" "$tmp" 2>/dev/null || true
+  if cmp -s -- "$snap" "$f"; then mv -f -- "$tmp" "$f" || rc=1; else rc=1; fi
+  rm -f -- "$tmp" "$snap"
+  return "$rc"
+}
+
+# The proof for _yaml_set_top_key: the data with <key> removed is the same, and the text with that key's block
+# removed is the same, byte for byte - and the key now reads as the value written (an empty list as no key).
+_yaml_top_only_key_changed() { # <old> <new> <key> <value>
+  local a b so sn
+  a="$(yq -cS --arg k "$3" 'del(.[$k])' "$1" 2>/dev/null)" || return 1
+  b="$(yq -cS --arg k "$3" 'del(.[$k])' "$2" 2>/dev/null)" || return 1
+  [ -n "$a" ] && [ "$a" = "$b" ] || return 1
+  yq -e --arg k "$3" --argjson v "$4" '(.[$k] // []) == ($v // [])' "$2" >/dev/null 2>&1 || return 1
+  so="$(_yaml_drop_top_block "$1" "$3")" || return 1
+  sn="$(_yaml_drop_top_block "$2" "$3")" || return 1
+  [ "$so" = "$sn" ]
+}
+_yaml_drop_top_block() { # <file> <key> -> the text without the top-level key's own lines
+  awk -v key="$2" '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    function noise(s) { return s ~ /^[ \t]*$/ || s ~ /^[ \t]*#/ }
+    { L[NR] = $0; p[NR] = 1 }
+    END {
+      m = 0
+      for (i = 1; i <= NR; i++) if (!noise(L[i]) && ind(L[i]) == 0 && L[i] ~ ("^" key ":")) { m = i; break }
+      if (m) { mend = m
+        for (j = m + 1; j <= NR; j++) { if (noise(L[j])) continue
+          if (ind(L[j]) > 0 || L[j] ~ /^-/) mend = j; else break }
+        for (j = m; j <= mend; j++) p[j] = 0 }
+      for (i = 1; i <= NR; i++) if (p[i]) print L[i]
+    }' "$1"
+}
+
+# THE PROOF FOR _yaml_set_item_key: the new file must equal the old one as data with ONLY <key> of <item>
+# changed, that key must now read as the value written (an empty list as no key), and its lines must be the
+# old lines with that key's own block swapped out. A failing proof
+# returns 1, and the caller writes nothing.
+_yaml_only_key_changed() { # <old> <new> <section> <item> <key> <value>
+  local old="$1" new="$2" sect="$3" name="$4" key="$5" a b
+  a="$(yq -cS --arg s "$sect" --arg n "$name" --arg k "$key" \
+        'del(.[$s][]? | select(.name == $n) | .[$k])' "$old" 2>/dev/null)" || return 1
+  b="$(yq -cS --arg s "$sect" --arg n "$name" --arg k "$key" \
+        'del(.[$s][]? | select(.name == $n) | .[$k])' "$new" 2>/dev/null)" || return 1
+  [ -n "$a" ] && [ "$a" = "$b" ] || return 1
+  yq -e --arg s "$sect" --arg n "$name" --arg k "$key" --argjson v "$6" \
+    '([.[$s][]? | select(.name == $n)][0][$k] // []) == ($v // [])' "$new" >/dev/null 2>&1 || return 1
+  # Outside the key's own lines the text is unchanged: drop the key's block from each file and the two must match
+  # byte for byte. The block is found as the same awk-free rule the writer uses: the key line and the lines
+  # deeper than it (or its block-list dashes), up to the next line at or left of the key.
+  # The key's block is removed from BOTH files (it may be absent from the old one, present in the new one after an
+  # insert), and what is left must be the same text, byte for byte.
+  local so sn
+  so="$(_yaml_drop_key_block "$old" "$sect" "$name" "$key")" || return 1
+  sn="$(_yaml_drop_key_block "$new" "$sect" "$name" "$key")" || return 1
+  [ "$so" = "$sn" ]
+}
+
+# The file's text with one item's key block removed (the key line and its own deeper lines), so two files can be
+# compared outside that block. Prints the rest.
+_yaml_drop_key_block() { # <file> <section> <item> <key>
+  awk -v sect="$2" -v name="$3" -v key="$4" '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    function noise(s) { return s ~ /^[ \t]*$/ || s ~ /^[ \t]*#/ }
+    function strip(v) { sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v)
+                        if (v ~ /^".*"$/ || v ~ /^\x27.*\x27$/) v = substr(v, 2, length(v) - 2)
+                        return v }
+    { L[NR] = $0 }
+    END {
+      insect = 0; s = 0
+      for (i = 1; i <= NR; i++) {
+        if (!noise(L[i]) && ind(L[i]) == 0 && L[i] !~ /^-/) insect = (L[i] ~ ("^" sect ":[ \t]*(#.*)?$"))
+        if (!insect) continue
+        if (L[i] ~ /^[ \t]*-[ \t]+name:/) { v = L[i]; sub(/^[ \t]*-[ \t]+name:[ \t]*/, "", v)
+          if (strip(v) == name) { s = i; break } }
+      }
+      for (i = 1; i <= NR; i++) print_it[i] = 1
+      if (s) {
+        # the dash prefix first: ind() runs its own match and would reset RLENGTH
+        match(L[s], /^[ \t]*-[ \t]+/); pad = sprintf("%" RLENGTH "s", ""); dash = ind(L[s])
+        e = NR + 1
+        for (i = s + 1; i <= NR; i++) if (!noise(L[i]) && ind(L[i]) <= dash) { e = i; break }
+        for (i = s + 1; i < e; i++) if (L[i] ~ ("^" pad key ":")) {
+          m = i; mend = m
+          for (j = m + 1; j < e; j++) {
+            if (noise(L[j])) continue
+            if (ind(L[j]) > ind(L[m]) || L[j] ~ ("^" pad "[ \t]*-")) mend = j; else break
+          }
+          for (j = m; j <= mend; j++) print_it[j] = 0
+          break
+        }
+      }
+      for (i = 1; i <= NR; i++) if (print_it[i]) print L[i]
+    }' "$1"
+}
 _yqr_ws() { # <jq args...> <wsdir>   - _yqr, but over the merged local view
   local -a args=("$@"); local wsdir="${args[-1]}"; unset 'args[-1]'
   local j; j="$(_ws_effective_json "$wsdir")" || return 1
