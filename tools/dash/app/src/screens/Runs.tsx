@@ -823,6 +823,7 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
   const byProduct = scoped.filter((run) => pick === "any" || productKey(run) === pick)
   const shown = byProduct.filter((run) => !shows.length || shows.some((c) => CHIP[c].holds(run.status)))
   const jobs = (data?.recurring ?? []).filter((j) => (!product || productKey(j) === product) && (pick === "any" || productKey(j) === pick))
+  const unread = (data?.products ?? []).filter((p) => p.jobs_read === false && (!product || productKey(p) === product) && (pick === "any" || productKey(p) === pick)).map((p) => p.name)
   const hrefOf = (key: string) =>
     product ? hrefFor(PRODUCT_PATH, ws, { product, tab: "runs", run: key }) : hrefFor("/runs", ws, { run: key })
   // the J and K keys walk the rows, on the list and on a run's page alike
@@ -986,7 +987,7 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
         )}
       </div>
       {body()}
-      <RecurringJobs jobs={jobs} ws={ws} loading={!data} />
+      <RecurringJobs jobs={jobs} ws={ws} loading={!data} unread={unread} />
       {!product && <SharedAgents ws={ws} />}
     </div>
   )
@@ -1027,7 +1028,7 @@ function RunDots({ steps }: { steps: string[] }) {
 
 // The pipelines' recurring jobs as cel's validate gives them. cel has no verb to switch one on or off, nor one that reads
 // its last job, so the list is read-only and its Last column waits for cel.
-function RecurringJobs({ jobs, ws, loading }: { jobs: RecurringJob[]; ws: string; loading: boolean }) {
+function RecurringJobs({ jobs, ws, loading, unread }: { jobs: RecurringJob[]; ws: string; loading: boolean; unread: string[] }) {
   return (
     <section className="recurring" aria-labelledby="recurring-h">
       <h2 id="recurring-h">Recurring jobs</h2>
@@ -1060,6 +1061,8 @@ function RecurringJobs({ jobs, ws, loading }: { jobs: RecurringJob[]; ws: string
           </table>
           <p className="meta">Read-only: cel has no verb to switch a recurring job on or off, and none that reads its last job.</p>
         </>
+      ) : unread.length ? (
+        <p className="empty">The recurring jobs of {unread.join(", ")} are not known: their pipeline file does not read (see Pipelines).</p>
       ) : (
         <p className="empty">No recurring jobs: every step's agent is the product agent's or made for the step.</p>
       )}

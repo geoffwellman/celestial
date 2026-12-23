@@ -377,6 +377,8 @@ _live_event() { printf '%s\n' "$1" >> "$T/alpha/.cel/runs/widget/261207-100000-a
 _live_cost_1='{"seq":2,"at":"2026-12-07T10:01:00Z","by":"steward","event":"cost","note":"the first","step":"intake","usd":0.25}'
 _live_run_record() {
   mkdir -p "$T/alpha/.cel/runs/widget/261207-100000-a1b2" "$T/alpha/.cel/pipelines"
+  # the example names the box's reviewer and QA agent: the box declares them, as a box that runs it does
+  mkdir -p "$XDG_DATA_HOME/cel/shared" && printf '%s\n' 'version: 1' 'agents:' '  - name: reviewer' '    kind: reviewer' '  - name: qa' '    kind: qa' '    focus: browser' > "$XDG_DATA_HOME/cel/shared/agents.yaml"
   awk '/^```yaml$/ && !seen {seen=on=1; next} on && /^```$/ {exit} on {sub(/^pipeline: celestial$/, "pipeline: widget"); print}' "$CEL_ROOT/docs/pipelines.md" > "$T/alpha/.cel/pipelines/widget.yaml"
   _live_event "$(yq -c '{seq:1,at:"2026-12-07T10:00:00Z",by:"owner",event:"run_created",pipeline:.,start:"owner",input:{}}' "$T/alpha/.cel/pipelines/widget.yaml")"
 }

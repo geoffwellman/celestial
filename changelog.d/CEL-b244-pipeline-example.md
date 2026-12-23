@@ -1,0 +1,2 @@
+### Fixed
+- The documented pipeline example runs to its end: its review is owned by the box's shared reviewer and its QA by the shared QA agent, not by a recurring job, which the run engine never ran. `cel pipeline validate`, `save` (and `--check`), `run start` and `adopt` refuse a step a recurring job owns, naming the step and the shared agent to use instead. A run already made from such a file still shows.

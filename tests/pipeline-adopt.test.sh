@@ -394,6 +394,7 @@ test_pipeline_adopt_the_documented_example_pipeline_takes_open_prs_as_the_page_s
   awk '/^```yaml$/ && !seen { seen = 1; on = 1; next } on && /^```$/ { exit } on' \
     "$CEL_ROOT/docs/pipelines.md" >"$T/.cel/pipelines/celestial.yaml"
   grep -qx 'pipeline: celestial' "$T/.cel/pipelines/celestial.yaml" || { echo "the example was not found in docs/pipelines.md"; return 1; }
+  mkdir -p "$XDG_DATA_HOME/cel/shared" && printf '%s\n' 'version: 1' 'agents:' '  - name: reviewer' '    kind: reviewer' '  - name: qa' '    kind: qa' '    focus: browser' > "$XDG_DATA_HOME/cel/shared/agents.yaml"
   local h=4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182
   {
     _pa_pr celestial 461

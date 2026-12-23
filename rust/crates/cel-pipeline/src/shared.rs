@@ -365,7 +365,7 @@ pub fn find<'a>(d: &'a Declared, name: &str) -> Result<&'a SharedAgent, String> 
         } else {
             names.join(", ")
         };
-        format!("\"{owner}\" is not a shared agent of this box (declared in {file}: {names})")
+        format!("\"{owner}\" is not a shared agent of this box (declared in {file}: {names}): declare it in that file (docs/shared-agents.md), or use owner: product-agent")
     })
 }
 

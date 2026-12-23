@@ -488,7 +488,7 @@ fn a_run_starts_only_from_a_pipeline_whose_shared_agents_the_box_declares() {
     match start(&ws.0, &owners(&doc, &products, "Add a widget")) {
         Err(NotStarted::Refused(why)) => assert_eq!(
             why,
-            "widget's pipeline file is not valid (1 problem, the first: steps.review.owner: \"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none)): see cel pipeline validate widget"
+            "widget's pipeline file is not valid (1 problem, the first: steps.review.owner: \"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none): declare it in that file (docs/shared-agents.md), or use owner: product-agent): see cel pipeline validate widget"
         ),
         other => panic!("{:?}", other.map(|r| r.id().to_string())),
     }

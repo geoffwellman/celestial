@@ -631,6 +631,16 @@ test("the pipelines' recurring jobs show read-only, with their trigger in cel's 
   expect(within(jobs).queryByRole("switch")).toBeNull()
 })
 
+test("a product whose pipeline file does not read is named, not shown as having no recurring jobs", async () => {
+  feed = runsFeed({
+    recurring: [],
+    products: [{ ws: "alpha", name: "widget", state: "read", pipeline: "invalid", problems: 1, jobs_read: false }],
+  })
+  await openList()
+  expect(await screen.findByText("The recurring jobs of widget are not known: their pipeline file does not read (see Pipelines).")).toBeInTheDocument()
+  expect(screen.queryByText(/No recurring jobs/)).toBeNull()
+})
+
 test("Start a run takes the owner to the Give work box", async () => {
   const user = userEvent.setup()
   await openList()

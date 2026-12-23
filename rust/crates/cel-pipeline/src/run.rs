@@ -1384,7 +1384,10 @@ impl RunState {
         match lifespan {
             Lifespan::OneTime if round == 0 => None,
             Lifespan::LongLived
-                if owner != "product-agent" && !owner.starts_with(crate::shared::PREFIX) =>
+                if matches!(
+                    crate::steps::long_lived_owner(owner),
+                    crate::steps::LongLivedOwner::RecurringJob(_)
+                ) =>
             {
                 None
             }

@@ -16,7 +16,7 @@ use cel_format::time;
 use serde_json::{json, Value};
 
 use crate::cards::Decide;
-use crate::check::{check_declared, Problem};
+use crate::check::{check, check_declared, Problem};
 use crate::engine;
 use crate::hands::{BoxHost, Host};
 use crate::jobs;
@@ -238,14 +238,14 @@ fn validate(args: &[String]) -> i32 {
     let mut valid = true;
     let mut report = Vec::new();
     for (shown, path) in &files {
-        let r = one(path, &declared);
-        valid &= r.is_ok();
+        let j = one(path, &declared);
+        valid &= j.result.is_ok();
         if json_out {
             let text = std::fs::read_to_string(path).ok();
-            report.push(as_json(shown, &r, text.as_deref()));
+            report.push(as_json(shown, &j, text.as_deref()));
             continue;
         }
-        say(shown, &r);
+        say(shown, &j.result);
     }
     if json_out {
         println!("{}", Value::Array(report));
@@ -255,17 +255,25 @@ fn validate(args: &[String]) -> i32 {
 
 /// One file's object in validate's --json: file, valid, problems, the file
 /// as written (`text`, null when it could not be read) and the pipeline as
-/// read (null unless valid).
-fn as_json(shown: &str, r: &Result<Pipeline, Vec<Problem>>, text: Option<&str>) -> Value {
-    let problems: Vec<Value> = r
+/// read: a valid file's, or for an invalid one the pipeline its own rules
+/// read (null when they refuse it too). A run follows the file by its own
+/// rules, so the dashboard can list the steps and jobs of a file the box
+/// refuses; its problems say why it is not valid.
+fn as_json(shown: &str, j: &Judged, text: Option<&str>) -> Value {
+    let problems: Vec<Value> = j
+        .result
         .as_ref()
         .err()
         .into_iter()
         .flatten()
         .map(|p| json!({"field": p.field, "reason": p.reason}))
         .collect();
-    json!({"file": shown, "valid": r.is_ok(), "problems": problems, "text": text,
-        "pipeline": r.as_ref().ok().map(Pipeline::to_json)})
+    let pipeline = match &j.result {
+        Ok(p) => Some(p.to_json()),
+        Err(_) => j.own.as_ref().map(Pipeline::to_json),
+    };
+    json!({"file": shown, "valid": j.result.is_ok(), "problems": problems, "text": text,
+        "pipeline": pipeline})
 }
 
 /// One file's lines in validate's words: one for a valid file, on stdout;
@@ -305,14 +313,14 @@ fn whole(reason: impl Into<String>) -> Vec<Problem> {
 /// One file: its pipeline, or every problem with it - those of the schema,
 /// those against the box's shared agents, and, for a file in a workspace's
 /// .cel/pipelines/, a product that workspace does not have.
-fn one(path: &Path, declared: &Declared) -> Result<Pipeline, Vec<Problem>> {
+fn one(path: &Path, declared: &Declared) -> Judged {
     if !path.is_file() {
-        return Err(whole(
+        return Judged::refused(whole(
             "does not exist: a product without a pipeline file has no pipeline",
         ));
     }
     if path.extension().and_then(|x| x.to_str()) != Some("yaml") {
-        return Err(whole("is not named <product>.yaml, as a pipeline file is"));
+        return Judged::refused(whole("is not named <product>.yaml, as a pipeline file is"));
     }
     let stem = path
         .file_stem()
@@ -330,13 +338,11 @@ fn one(path: &Path, declared: &Declared) -> Result<Pipeline, Vec<Problem>> {
 /// file `<stem>.yaml` is: the schema, against the box's shared agents
 /// `declared`, and, in the workspace at `ws`, that the product it names is
 /// one of the workspace's.
-fn judge(
-    doc: Result<Value, String>,
-    stem: &str,
-    ws: Option<&Path>,
-    declared: &Declared,
-) -> Result<Pipeline, Vec<Problem>> {
-    let doc = doc.map_err(|e| whole(format!("is not YAML that can be read: {e}")))?;
+fn judge(doc: Result<Value, String>, stem: &str, ws: Option<&Path>, declared: &Declared) -> Judged {
+    let doc = match doc {
+        Ok(d) => d,
+        Err(e) => return Judged::refused(whole(format!("is not YAML that can be read: {e}"))),
+    };
     let mut extra = Vec::new();
     if let (Some(ws), Some(p)) = (ws, doc.get("pipeline").and_then(Value::as_str)) {
         match load::products(ws) {
@@ -355,14 +361,19 @@ fn judge(
             }),
         }
     }
-    match check_declared(&doc, Some(stem), declared) {
+    let result = match check_declared(&doc, Some(stem), declared) {
         Ok(p) if extra.is_empty() => Ok(p),
         Ok(_) => Err(extra),
         Err(mut ps) => {
             ps.extend(extra);
             Err(ps)
         }
-    }
+    };
+    let own = match &result {
+        Err(_) => check(&doc, Some(stem)).ok(),
+        Ok(_) => None,
+    };
+    Judged { result, own }
 }
 
 /// The most a pipeline file save takes: more is not a pipeline.
@@ -372,8 +383,27 @@ const SAVE_MAX_BYTES: u64 = 1 << 20;
 /// file, and whether it was written.
 pub struct Saved {
     pub file: PathBuf,
-    pub result: Result<Pipeline, Vec<Problem>>,
+    pub judged: Judged,
     pub saved: bool,
+}
+
+/// A file judged: its result against the box (what validate says, and what
+/// a run follows), and `own`, the pipeline its own rules read when the box
+/// refuses it - so a dashboard can still show its steps and jobs. None when
+/// its own rules refuse it too, or when the box accepts it (then `result`
+/// holds the pipeline).
+pub struct Judged {
+    pub result: Result<Pipeline, Vec<Problem>>,
+    pub own: Option<Pipeline>,
+}
+
+impl Judged {
+    fn refused(problems: Vec<Problem>) -> Judged {
+        Judged {
+            result: Err(problems),
+            own: None,
+        }
+    }
 }
 
 /// `<ws>/.cel/pipelines/<product>.yaml` from `text`: judged as that file is
@@ -420,12 +450,12 @@ pub fn save_draft(
     }
     let (tmp_s, file_s) = (tmp.display().to_string(), file.display().to_string());
     let doc = load::yaml_json(&tmp).map_err(|e| e.replace(&tmp_s, &file_s));
-    let result = judge(doc, product, Some(ws), declared);
-    if !write || result.is_err() {
+    let judged = judge(doc, product, Some(ws), declared);
+    if !write || judged.result.is_err() {
         let _ = std::fs::remove_file(&tmp);
         return Ok(Saved {
             file,
-            result,
+            judged,
             saved: false,
         });
     }
@@ -435,7 +465,7 @@ pub fn save_draft(
     }
     Ok(Saved {
         file,
-        result,
+        judged,
         saved: true,
     })
 }
@@ -520,18 +550,18 @@ fn save(args: &[String]) -> i32 {
     };
     let shown = s.file.display().to_string();
     if json_out {
-        let mut o = as_json(&shown, &s.result, Some(&text));
+        let mut o = as_json(&shown, &s.judged, Some(&text));
         o["saved"] = Value::Bool(s.saved);
         println!("{o}");
     } else {
-        say(&shown, &s.result);
+        say(&shown, &s.judged.result);
         if s.saved {
             println!("saved {shown}");
-        } else if s.result.is_err() && !check_only {
+        } else if s.judged.result.is_err() && !check_only {
             eprintln!("cel pipeline save: nothing written - {shown} is as it was");
         }
     }
-    i32::from(s.result.is_err())
+    i32::from(s.judged.result.is_err())
 }
 
 /// The draft save is given: the file at `from`, else what is piped in (a

@@ -124,8 +124,8 @@ steps:
     name: Review
     kind: agent
     lifespan: long-lived
-    owner: reviewer
-    about: The repo's reviewer records its verdict at the exact head.
+    owner: shared:reviewer
+    about: The box's reviewer records its verdict at the exact head.
     takes:
       pr: pr
       head: sha
@@ -145,14 +145,11 @@ steps:
   - id: qa
     name: QA
     kind: agent
-    lifespan: one-time
-    about: When the dashboard changes, a short-lived agent checks each criterion in a browser.
+    lifespan: long-lived
+    owner: shared:qa
+    about: When the dashboard changes, the box's QA agent checks each criterion in a browser.
     when:
       paths: ["tools/dash/**"]
-    runs_on:
-      sandbox: daytona
-      image: platform
-    budget_usd: 1.50
     max_rounds: 2
     takes:
       pr: pr
@@ -187,21 +184,16 @@ steps:
     takes:
       pr: pr
     # cel pr land writes no fields: land hands over none
-
-recurring:
-  - id: reviewer
-    about: Reviews each celestial PR at its exact head, with a fresh session for each PR.
-    trigger: pr_head
-    runs_on: host
 ```
 
 Read top to bottom: the owner (or another app, over A2A) asks for something;
 the product agent writes the handover; a one-time agent in a Daytona sandbox
 builds it, within two hours (its `timeout`), and is shut down when its step
-ends; the repo's reviewer sends it back to implement while it asks for
-changes (at most 3 rounds, implement's `max_rounds`) and asks the owner if the
-change drifted from its handover; QA runs only when `tools/dash/**` changed;
-the checkpoint records its call; `cel pr land` merges it.
+ends; the box's reviewer (`shared:reviewer`, [shared-agents.md](shared-agents.md))
+judges the PR at its exact head, sending it back to implement while it asks for
+changes (at most 3 rounds, implement's `max_rounds`) and asking the owner if the
+change drifted from its handover; the box's QA agent (`shared:qa`) runs only when
+`tools/dash/**` changed; the checkpoint records its call; `cel pr land` merges it.
 
 ## Validating
 
@@ -216,7 +208,7 @@ It exits 0 when every file is valid, 1 when any is not, and 2 for a usage
 error. A valid file gets one line:
 
 ```
-.../.cel/pipelines/celestial.yaml: valid - 6 steps (intake > implement > review > qa > checkpoint > land), 1 recurring job
+.../.cel/pipelines/celestial.yaml: valid - 6 steps (intake > implement > review > qa > checkpoint > land)
 ```
 
 An invalid one gets one line per problem, each naming the field (as jq would
@@ -243,10 +235,26 @@ step ([shared-agents.md](shared-agents.md)). `save`, `run start` and
 `adopt` check it the same way; a run's own copy of its pipeline is never
 checked against the box.
 
+A long-lived step whose owner is a recurring job's id is refused by these same
+checks: the run engine does not run a step a recurring job owns yet, so the
+problem names the step and what to use instead - the box's shared agent whose
+kind fits what the step returns (`owner: shared:reviewer`), or `product-agent`:
+
+```
+celestial.yaml: steps.review.owner: "reviewer" is a recurring job, and the run engine does not run a step a recurring job owns yet (its agent runs on its own triggers only): use owner: shared:reviewer (the box's shared reviewer, which fits what the step returns), or owner: product-agent
+```
+
+A run keeps its own copy of its pipeline and is read by the file's own rules
+([Moving runs](#moving-runs)), so a run made before the rule still shows, and
+the recurring job itself still runs while the file says so.
+
 With `--json`, each file's object also holds the file as written (`text`,
-null when there is none) and, for a valid file, the pipeline as it is read
-(`pipeline`): each step's kind, lifespan, owner, where it runs (a default
-filled in), its typed handover in and out, its rules by target name, the
+null when there is none) and the pipeline as it is read (`pipeline`): for a
+valid file, the pipeline the box's rules read; for a file the box refuses,
+the pipeline its own rules read (a run follows those, so its steps and jobs
+still show), and null when its own rules refuse it too. Each step's kind,
+lifespan, owner, where it runs (a default filled in), its typed handover in
+and out, its rules by target name, the
 run-wide limits and the recurring jobs. The dashboard's Pipelines screen
 draws from it.
 
@@ -1746,7 +1754,7 @@ any other, by where it is:
 
 | The adopted run is | The run engine's next pass |
 |---|---|
-| at the review step, not started (or a step before it) | Starts that step by its kind ([Running steps](#running-steps)): its agent is given its step key and mailed its task, with `pr`, `head` and whatever else it takes from the adopted steps' handovers. A review step owned by a recurring job fails, as in any run, until recurring jobs have agents. |
+| at the review step, not started (or a step before it) | Starts that step by its kind ([Running steps](#running-steps)): its agent is given its step key and mailed its task, with `pr`, `head` and whatever else it takes from the adopted steps' handovers. A review step owned by a recurring job is refused by adopt's check, so the file must name a shared agent or the product's agent first ([Recurring jobs](#recurring-jobs)). |
 | back at the step that makes the PR, after changes | Starts its next round as after any review that asked for changes: a one-time agent for round 2, handed what the step takes. |
 | at the step after review | Starts it by its kind: a step with `when` paths is skipped or run by the PR's files, a command runs, the checkpoint makes its call. A land step runs its own command, and `cel pr land` proves the approval and the checks at the head itself; a PR whose checks are still running or have since failed makes that step fail, and the run goes to its `unmatched`, with its card. |
 | at the review step, ended, with a limit or a rule to `ask`, `park` or `done` ahead | Moves it as the rule says, or parks it at the limit, with one card ([Limits park a run](#limits-park-a-run)). |
@@ -1776,7 +1784,8 @@ The schema already has a place for each of these; none is built here.
   triage job starts one yet.
 - **Steps owned by a recurring job** (P6, the repo reviewer): a recurring
   job's agent runs on its own triggers today ([Recurring jobs](#recurring-jobs));
-  a long-lived step it owns (`owner: reviewer`) fails, saying so.
+  a long-lived step it owns (`owner: reviewer`) is refused by validate, save,
+  `run start` and adopt, naming the step and what to use instead.
 - **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode
   makes its `next` rules count.
 - **Images** (P6, P7): a one-time agent step on `local-docker` starts from

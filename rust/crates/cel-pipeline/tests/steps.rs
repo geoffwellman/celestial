@@ -2630,7 +2630,7 @@ fn a_step_whose_shared_agent_the_box_does_not_declare_queues_nothing_and_its_run
         &json!({"pr": "widget#7", "head": H1}).to_string(),
     );
     cards.log = Some(run.events_path());
-    let why = "\"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none)";
+    let why = "\"shared:reviewer\" is not a shared agent of this box (declared in /box/cel/shared/agents.yaml: none): declare it in that file (docs/shared-agents.md), or use owner: product-agent";
     let did = pass(&ws.0, &mut cards, &mut hands, now);
     assert_eq!(
         did,

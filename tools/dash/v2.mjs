@@ -1780,8 +1780,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
   });
   const jsonOf = (r) => { if (r.code !== 0 && r.code !== 1) return null; try { return JSON.parse(r.out); } catch { return null; } };
-  // a valid pipeline's recurring jobs as `cel pipeline validate --json` gives them: none when its file is not valid
-  const jobsOf = (p) => (isObj(p) && Array.isArray(p.recurring) ? p.recurring : []).filter((j) => isObj(j) && isStr(j.id))
+  // a readable pipeline's recurring jobs as `cel pipeline validate --json` gives them (also for a file the box refuses, which
+  // cel still runs by its own rules); null when no pipeline is read, so the screen says the jobs are not known, never none
+  const jobsOf = (p) => !isObj(p) ? null : (Array.isArray(p.recurring) ? p.recurring : []).filter((j) => isObj(j) && isStr(j.id))
     .map((j) => ({ id: j.id, about: isStr(j.about) ? j.about : null, trigger: isStr(j.trigger) ? j.trigger : '', runs_on: j.runs_on,
       profile: isStr(j.profile) ? j.profile : null, budget_usd: Number.isFinite(j.budget_usd) ? j.budget_usd : null }));
   // the workspace's pipeline files as `cel pipeline validate --json` judges
@@ -1835,7 +1836,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const productsOf = (ws, state, files, more = []) =>
     [...new Set([...ws.products.map((x) => x.name), ...files.map((f) => f.product), ...more])].map((name) => {
       const f = files.find((x) => x.product === name);
-      return { ws: ws.name, name, state, pipeline: state !== 'read' ? null : !f ? 'none' : f.valid ? 'valid' : 'invalid', problems: f ? f.problems : 0 };
+      // jobs_read: false when the product's file exists but no pipeline could be read from it, so its jobs are not known
+      return { ws: ws.name, name, state, pipeline: state !== 'read' ? null : !f ? 'none' : f.valid ? 'valid' : 'invalid', problems: f ? f.problems : 0, jobs_read: !f || f.jobs !== null };
     });
   const LIVE = (r) => r.status !== 'done';
   const runsFeed = async (wss) => {
@@ -1846,7 +1848,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const products = []; const runs = []; const recurring = [];
     for (const p of per) {
       products.push(...productsOf(p.ws, p.state, p.v ? p.v.files : [], p.v ? p.v.runs.map((r) => r.product) : []));
-      for (const f of p.v ? p.v.files : []) recurring.push(...f.jobs.map((j) => ({ ws: p.ws.name, product: f.product, ...j })));
+      for (const f of p.v ? p.v.files : []) recurring.push(...(f.jobs ?? []).map((j) => ({ ws: p.ws.name, product: f.product, ...j })));
       for (const r of p.v ? p.v.runs : []) {
         runs.push({ ws: p.ws.name, product: r.product, id: r.id, status: isStr(r.status) ? r.status : 'unreadable', at: isStr(r.at) ? r.at : null,
           cost_usd: Number.isFinite(r.cost_usd) ? r.cost_usd : null, created_at: iso(r.created_at), updated_at: iso(r.updated_at),
@@ -2034,9 +2036,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!ws) return { code: 400, error: 'unknown workspace' };
     return { ws, product: String(product) };
   };
-  // Celestial's own pipeline, the example docs/pipelines.md shows, read as
-  // any file is: what the screen shows a product with no file yet. Read
-  // once; a failed read is tried again on the next ask.
+  // Celestial's own pipeline, the example docs/pipelines.md shows, read by
+  // the file's own rules, as a run reads it: a box without the shared agents
+  // the example names still shows it (the editor's validate says what to
+  // declare). What the screen shows a product with no file yet. Read once;
+  // a failed read is tried again on the next ask.
   let exampleRead = null;
   const example = () => (exampleRead ||= (async () => {
     const page = readFileSync(join(CEL_ROOT, 'docs', 'pipelines.md'), 'utf8');
@@ -2046,7 +2050,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     try {
       writeFileSync(join(dir, 'celestial.yaml'), m[1]);
       const v = jsonOf(await celIn({ path: dir }, ['pipeline', 'validate', join(dir, 'celestial.yaml'), '--json']));
-      const f = Array.isArray(v) && isObj(v[0]) && v[0].valid === true ? v[0] : null;
+      const f = Array.isArray(v) && isObj(v[0]) && isObj(v[0].pipeline) ? v[0] : null;
       return f && { text: m[1], pipeline: f.pipeline };
     } finally { rmSync(dir, { recursive: true, force: true }); }
   })().then((e) => { if (!e) exampleRead = null; return e; }, () => { exampleRead = null; return null; }));

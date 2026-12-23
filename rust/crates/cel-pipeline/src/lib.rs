@@ -49,6 +49,7 @@ pub mod verdicts;
 pub use cards::Decide;
 pub use check::{check, check_declared, Problem};
 pub use hands::{BoxHost, Host};
+pub use load::yaml_json;
 pub use model::*;
 pub use run::{
     is_run_id, runs_dir, A2aTask, Adopted, CostEntry, Event, Halt, Limit, Move, OwnerDecision,

@@ -19,6 +19,9 @@ _pl_ws() {
   awk '/^```yaml$/ && !seen { seen = 1; on = 1; next } on && /^```$/ { exit } on' \
     "$CEL_ROOT/docs/pipelines.md" >"$F"
   grep -qx 'pipeline: celestial' "$F" || { echo "the example was not found in docs/pipelines.md"; return 1; }
+  # the box declares the reviewer and QA agent the example names
+  mkdir -p "$XDG_DATA_HOME/cel/shared"
+  printf '%s\n' 'version: 1' 'agents:' '  - name: reviewer' '    kind: reviewer' '  - name: qa' '    kind: qa' '    focus: browser' >"$XDG_DATA_HOME/cel/shared/agents.yaml"
 }
 _pl() { (cd "$T" && "$CEL_ROOT/bin/cel" pipeline validate "$@"); }
 _pl_refused() { # <needle...> - validate exits 1, saying each needle
@@ -33,7 +36,7 @@ test_pipeline_the_documented_example_is_valid() {
   local out rc=0
   out="$(_pl celestial 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { printf '%s\n' "$out" >&2; return 1; }
-  assert_contains "$out" "celestial.yaml: valid - 6 steps (intake > implement > review > qa > checkpoint > land), 1 recurring job"
+  assert_contains "$out" "celestial.yaml: valid - 6 steps (intake > implement > review > qa > checkpoint > land)"
 }
 
 test_pipeline_validate_refuses_an_unknown_key() {
@@ -156,8 +159,8 @@ test_pipeline_validate_json_gives_the_text_and_the_pipeline_as_read() {
   j="$(_pl celestial --json)" || { echo "$j"; return 1; }
   assert_eq "$(jq -r '.[0].text' <<<"$j")" "$(cat "$F")" || return 1
   assert_eq "$(jq -c '[.[0].pipeline.steps[] | "\(.id):\(.kind):\(.lifespan // "-"):\(.runs_on | if type == "string" then . else .sandbox end)"]' <<<"$j")" \
-    '["intake:agent:long-lived:host","implement:agent:one-time:daytona","review:agent:long-lived:host","qa:agent:one-time:daytona","checkpoint:decision:-:host","land:script:-:host"]' || return 1
-  assert_eq "$(jq -c '[.[0].pipeline.limits | .budget_usd == 6, .active_time_secs, .back_edges] + [.[0].pipeline.recurring[0].trigger]' <<<"$j")" '[true,10800,3,"pr_head"]' || return 1
+    '["intake:agent:long-lived:host","implement:agent:one-time:daytona","review:agent:long-lived:host","qa:agent:long-lived:host","checkpoint:decision:-:host","land:script:-:host"]' || return 1
+  assert_eq "$(jq -c '[.[0].pipeline.limits | .budget_usd == 6, .active_time_secs, .back_edges] + [.[0].pipeline.recurring]' <<<"$j")" '[true,10800,3,[]]' || return 1
   sed -i 's/^    kind: script$/    kind: shell/' "$F"
   j="$(_pl celestial --json)" || true
   assert_eq "$(jq -c '[.[0].valid, .[0].pipeline, (.[0].text | test("kind: shell"))]' <<<"$j")" '[false,null,true]'
@@ -173,7 +176,7 @@ test_pipeline_save_writes_a_valid_file_at_once() {
   mv "$F" "$D"
   out="$(_pl_save celestial --file "$D" 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { printf '%s\n' "$out"; return 1; }
-  assert_contains "$out" "$F: valid - 6 steps (intake > implement > review > qa > checkpoint > land), 1 recurring job" || return 1
+  assert_contains "$out" "$F: valid - 6 steps (intake > implement > review > qa > checkpoint > land)" || return 1
   assert_contains "$out" "saved $F" || return 1
   cmp -s "$D" "$F" || { echo "the saved file is not the draft"; return 1; }
   sed 's/^  budget_usd: 6$/  budget_usd: 7/' "$D" >"$T/seven.yaml"
@@ -216,6 +219,75 @@ test_pipeline_save_refuses_another_products_file_and_one_the_workspace_lacks() {
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" 'gadget.yaml: pipeline: "gadget" is not a product of the workspace' || return 1
   assert_eq "$(find "$T/.cel/pipelines" -mindepth 1 -printf '%f\n')" celestial.yaml
+}
+
+# A STEP A RECURRING JOB OWNS is one the engine does not run yet. Validate,
+# save (and --check) and run start refuse it, naming the step and what to use
+# instead; a run already made from the file still shows.
+_pl_recurring_review() { # the example's review, owned by a recurring job
+  sed -i 's/^    owner: shared:reviewer$/    owner: reviewer/' "$F"
+  printf 'recurring:\n  - id: reviewer\n    trigger: pr_head\n' >>"$F"
+}
+WANT_JOB='steps.review.owner: "reviewer" is a recurring job, and the run engine does not run a step a recurring job owns yet (its agent runs on its own triggers only): use owner: shared:reviewer (the box'"'"'s shared reviewer, which fits what the step returns), or owner: product-agent'
+test_pipeline_validate_refuses_a_step_a_recurring_job_owns_and_names_what_to_use() {
+  _pl_ws || return 1
+  _pl_recurring_review
+  _pl_refused "$WANT_JOB" "celestial.yaml: not valid - 1 problem"
+}
+
+test_pipeline_save_and_run_start_refuse_a_step_a_recurring_job_owns() {
+  _pl_ws || return 1
+  local good="$T/good.yaml" out rc=0
+  cp "$F" "$good"
+  _pl_recurring_review
+  cp "$F" "$T/bad.yaml"
+  cp "$good" "$F"
+  out="$(_pl_save celestial --file "$T/bad.yaml" --check 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "$WANT_JOB" || return 1
+  rc=0; out="$(_pl_save celestial --file "$T/bad.yaml" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "$WANT_JOB" || return 1
+  assert_contains "$out" "nothing written - $F is as it was" || return 1
+  assert_eq "$(cat "$F")" "$(cat "$good")" || return 1
+  cp "$T/bad.yaml" "$F"
+  rc=0; out="$(_run start celestial --request "Add a dark mode" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "$WANT_JOB" || return 1
+  assert_eq "$(ls "$T/.cel/runs" 2>/dev/null)" "" || return 1
+  out="$(_pl_save celestial --file "$T/bad.yaml" --check --json 2>/dev/null)" || true
+  assert_eq "$(jq -r '.problems[0].field' <<<"$out")" "steps.review.owner"
+}
+
+# validate --json gives the pipeline its own rules read for a file the box
+# refuses (the dashboard lists its steps and jobs), and says why it is not valid.
+test_pipeline_validate_json_gives_a_box_refused_file_the_pipeline_its_own_rules_read() {
+  _pl_ws || return 1
+  rm "$XDG_DATA_HOME/cel/shared/agents.yaml"
+  local j
+  j="$(_pl celestial --json)" || true
+  assert_eq "$(jq -c '[.[0].valid, (.[0].pipeline | type), (.[0].problems | map(.field) | sort)]' <<<"$j")" \
+    '[false,"object",["steps.qa.owner","steps.review.owner"]]' || return 1
+  assert_eq "$(jq -c '[.[0].pipeline.steps[] | .owner]' <<<"$j")" '["product-agent",null,"shared:reviewer","shared:qa",null,null]' || return 1
+  _pl_recurring_review
+  j="$(_pl celestial --json)" || true
+  assert_eq "$(jq -c '[.[0].valid, (.[0].pipeline.recurring | map(.id))]' <<<"$j")" '[false,["reviewer"]]'
+}
+
+test_pipeline_a_run_made_before_the_rule_still_shows() {
+  _pl_ws || return 1
+  _pl_recurring_review
+  local id=261223-100000-a1b2 R out rc=0
+  R="$T/.cel/runs/celestial/$id"
+  mkdir -p "$R"
+  jq -cn --argjson p "$(yq -c . "$F")" \
+    '{seq: 1, at: "2026-12-23T10:00:00+11:00", by: "owner", event: "run_created",
+      pipeline: $p, start: "owner", input: {request: "Add a dark mode"}}' >"$R/events.jsonl" || return 1
+  rc=0; out="$(_pl celestial 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "$WANT_JOB" || return 1
+  assert_eq "$(_run show celestial "$id" --json | jq -c '[.status, .at]')" '["new","intake"]' || return 1
+  assert_contains "$(_run show celestial "$id")" "review"
 }
 
 # THE OWNER'S ALONE. An agent - by its own role, or by its launch above it
@@ -447,6 +519,7 @@ test_pipeline_tick_halts_a_run_whose_record_has_a_gap_with_one_card() {
 # is refused and nothing is written; the owner's shell records it.
 test_pipeline_resume_is_the_owners_and_refused_to_an_agent() {
   _pl_ws || return 1
+  printf 'recurring:\n  - id: reviewer\n    trigger: pr_head\n' >>"$F"
   local out rc=0 ev="$T/.cel/recurring/celestial/reviewer/events.jsonl"
   out="$(cd "$T" && CEL_ROLE=solo CEL_INBOX_ME=celestial-orch "$CEL_ROOT/bin/cel" pipeline resume celestial reviewer 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
