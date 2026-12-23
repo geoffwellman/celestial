@@ -1,0 +1,615 @@
+use super::*;
+use cel_proc::procfs::euid;
+use std::collections::HashMap;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::PathBuf;
+use std::process::Command;
+
+/// A fixture folder, removed (its unreadable parts made readable first) when the test ends.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = Command::new("chmod")
+            .args(["-R", "u+rwx"])
+            .arg(&self.0)
+            .status();
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture(tag: &str) -> Dir {
+    let p = std::env::temp_dir().join(format!("cel-gc-scratch-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    Dir(p)
+}
+
+/// A folder with one file of `bytes` bytes in it.
+fn folder(path: &Path, bytes: usize) {
+    fs::create_dir_all(path).unwrap();
+    fs::write(path.join("file.txt"), vec![b'x'; bytes]).unwrap();
+}
+
+/// Sets every entry under `path` to `days` days older than now (plus an hour, so the
+/// boundary is clearly past). A link's own time is set with `touch -h`, never its target's.
+fn age(path: &Path, days: u64) {
+    let when = SystemTime::now() - Duration::from_secs(days * 86_400 + 3_600);
+    let secs = when
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        let md = fs::symlink_metadata(&p).unwrap();
+        if md.file_type().is_symlink() {
+            assert!(Command::new("touch")
+                .args(["-h", "-d", &format!("@{secs}")])
+                .arg(&p)
+                .status()
+                .unwrap()
+                .success());
+            continue;
+        }
+        fs::OpenOptions::new()
+            .read(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        if md.is_dir() {
+            for e in fs::read_dir(&p).unwrap() {
+                stack.push(e.unwrap().path());
+            }
+        }
+    }
+}
+
+/// A fake /proc with one process of this user.
+fn fake_pid(proc_root: &Path, pid: u32, comm: &str, state: char) -> PathBuf {
+    let d = proc_root.join(pid.to_string());
+    fs::create_dir_all(&d).unwrap();
+    let uid = euid();
+    fs::write(
+        d.join("status"),
+        format!("Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+    )
+    .unwrap();
+    fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
+    fs::write(
+        d.join("stat"),
+        format!("{pid} ({comm}) {state} 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"),
+    )
+    .unwrap();
+    d
+}
+
+/// A scratch home with its cel-tmp folder, and the real path of that folder.
+fn home_with_root(t: &Dir) -> (PathBuf, PathBuf) {
+    let home = t.0.join("home");
+    let root = home.join(ROOT);
+    fs::create_dir_all(&root).unwrap();
+    let real = fs::canonicalize(&root).unwrap();
+    (home, real)
+}
+
+/// The Samba export list a test names: None when it cannot be named.
+struct Exports(Option<Vec<String>>);
+
+impl Shares for Exports {
+    fn samba_shares(&mut self) -> Option<Vec<String>> {
+        self.0.clone()
+    }
+}
+
+/// Exports of a share that is nowhere near the scratch folder.
+fn outside() -> Exports {
+    Exports(Some(vec!["/elsewhere/exported".to_string()]))
+}
+
+fn no_processes(t: &Dir) -> Proc {
+    let fp = t.0.join("proc-empty");
+    fs::create_dir_all(&fp).unwrap();
+    Proc::new(fp)
+}
+
+#[test]
+fn only_names_cel_makes_for_its_tests_and_probes_match() {
+    for ok in [
+        "cel-tests.Ab12Cd",
+        "cel-chrome-eVmCdw",
+        "botsession-wXoiiq",
+        "botsreaders-QqnlOp",
+        "botsrun-CAg3rK",
+        "bots-VFZpJP",
+        "risk-media-8OUYOl",
+        "risk-broken-zz9Zz9",
+        "risk-branches-6jKhjg",
+        "pv-state-jkwf03",
+        "cel-gateway-door-busy-787580",
+        "cel-gateway-door-dropped-770969",
+        "cel-sbx-test-9fe4946f6a11",
+        "cel-example-1",
+        "cel-gc-procs-4242-tag",
+        "cel-proc-4242-x",
+    ] {
+        assert!(name_family(ok).is_some(), "{ok} is cel's own name");
+    }
+    for no in [
+        "cel-tests.Ab12C",
+        "cel-tests.Ab12Cd.bundle",
+        "cel-tests.Ab12Cd/x",
+        "org.chromium.Chromium.FS8oY0",
+        "tmp.jeI88eMY8p",
+        "b100-proof.sh",
+        "botsession",
+        "bots-VFZpJP2",
+        "cel-suite-1000.lock",
+        "cel-offload-4242-name.bundle",
+        "cel-ok",
+        "cel-",
+        "notes",
+    ] {
+        assert!(name_family(no).is_none(), "{no} is not cel's to sweep");
+    }
+}
+
+#[test]
+fn an_old_unused_folder_goes_and_a_young_one_stays_and_a_dry_run_only_lists() {
+    let t = fixture("old-young");
+    let (home, real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 10);
+    age(&root.join("cel-tests.OLD001"), 2);
+    folder(&root.join("cel-tests.YOUNG1"), 10);
+    let proc = no_processes(&t);
+
+    let dry = sweep(&home, &proc, euid(), SystemTime::now(), true, &mut outside());
+    assert_eq!(
+        dry.removed,
+        vec![Removed {
+            name: "cel-tests.OLD001".into(),
+            bytes: 10,
+            reason: "untouched for 2 days, no process of yours holds it".into(),
+        }]
+    );
+    assert_eq!(
+        dry.kept,
+        vec![(
+            "cel-tests.YOUNG1".to_string(),
+            "changed within the last day".to_string()
+        )]
+    );
+    assert!(
+        root.join("cel-tests.OLD001").exists(),
+        "a dry run removes nothing"
+    );
+
+    let real_run = sweep(&home, &proc, euid(), SystemTime::now(), false, &mut outside());
+    assert_eq!(real_run.removed.len(), 1);
+    assert!(!root.join("cel-tests.OLD001").exists());
+    assert!(root.join("cel-tests.YOUNG1").exists());
+    assert!(real.join("cel-tests.YOUNG1").is_dir());
+}
+
+#[test]
+fn a_hold_by_cwd_root_open_file_or_mapped_file_keeps_the_folder_and_names_it() {
+    let t = fixture("holds");
+    let (home, real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    for n in [
+        "cel-tests.CWD001",
+        "cel-tests.ROOT01",
+        "cel-tests.FD0001",
+        "cel-tests.MAP001",
+        "cel-tests.FREE01",
+    ] {
+        folder(&root.join(n), 4);
+        age(&root.join(n), 3);
+    }
+    let fp = t.0.join("proc");
+    let p = fake_pid(&fp, 4242, "sleep", 'S');
+    symlink(real.join("cel-tests.CWD001"), p.join("cwd")).unwrap();
+    symlink(real.join("cel-tests.ROOT01"), p.join("root")).unwrap();
+    fs::create_dir(p.join("fd")).unwrap();
+    // a file deleted while open still holds its folder: the kernel's " (deleted)" is stripped
+    symlink(real.join("cel-tests.FD0001/file.txt"), p.join("fd/3")).unwrap();
+    fs::write(
+        p.join("maps"),
+        format!(
+            "7f00-7f10 r--p 00000000 08:01 42 {}/cel-tests.MAP001/lib.so (deleted)\n\
+             7f10-7f20 rw-p 00000000 00:00 0 \n\
+             7f20-7f30 r--p 00000000 08:01 43                       [heap]\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+
+    let s = sweep(&home, &Proc::new(&fp), euid(), SystemTime::now(), false, &mut outside());
+    let kept: HashMap<String, String> = s.kept.into_iter().collect();
+    assert_eq!(
+        kept["cel-tests.CWD001"],
+        "in use: pid 4242 (working directory)"
+    );
+    assert_eq!(kept["cel-tests.ROOT01"], "in use: pid 4242 (root)");
+    assert_eq!(kept["cel-tests.FD0001"], "in use: pid 4242 (open file)");
+    assert_eq!(kept["cel-tests.MAP001"], "in use: pid 4242 (mapped file)");
+    assert_eq!(
+        s.removed
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["cel-tests.FREE01"]
+    );
+    assert!(root.join("cel-tests.CWD001").is_dir());
+}
+
+#[test]
+fn a_process_that_exited_or_is_a_zombie_holds_nothing() {
+    let t = fixture("zombie");
+    let (home, real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.DEAD01"), 4);
+    age(&root.join("cel-tests.DEAD01"), 2);
+    let fp = t.0.join("proc");
+    let z = fake_pid(&fp, 77, "sh", 'Z');
+    symlink(real.join("cel-tests.DEAD01"), z.join("cwd")).unwrap();
+    let s = sweep(&home, &Proc::new(&fp), euid(), SystemTime::now(), false, &mut outside());
+    assert!(s.kept.is_empty(), "a zombie's cwd is no hold: {:?}", s.kept);
+    assert_eq!(s.removed.len(), 1);
+}
+
+/// A Samba worker of this user that cannot be read: its cwd is a plain file, not a link.
+fn unreadable_smbd(fp: &Path) {
+    let p = fake_pid(fp, 6161, "smbd[client]", 'S');
+    fs::write(p.join("cwd"), "not a link").unwrap();
+}
+
+#[test]
+fn an_unreadable_samba_worker_exporting_elsewhere_keeps_nothing_back() {
+    let t = fixture("smbd-outside");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 4);
+    age(&root.join("cel-tests.OLD001"), 2);
+    let fp = t.0.join("proc");
+    unreadable_smbd(&fp);
+    let s = sweep(&home, &Proc::new(&fp), euid(), SystemTime::now(), false, &mut outside());
+    assert_eq!(s.removed.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["cel-tests.OLD001"]);
+}
+
+#[test]
+fn an_unreadable_samba_worker_whose_exports_cannot_be_named_keeps_every_folder() {
+    let t = fixture("smbd-unknown");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 4);
+    age(&root.join("cel-tests.OLD001"), 2);
+    let fp = t.0.join("proc");
+    unreadable_smbd(&fp);
+    let s = sweep(&home, &Proc::new(&fp), euid(), SystemTime::now(), false, &mut Exports(None));
+    assert!(s.removed.is_empty());
+    assert!(s.kept[0].1.starts_with("proof unreadable: "), "{:?}", s.kept);
+}
+
+#[test]
+fn an_unreadable_samba_worker_exporting_the_scratch_folder_keeps_every_folder() {
+    let t = fixture("smbd-inside");
+    let (home, real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 4);
+    age(&root.join("cel-tests.OLD001"), 2);
+    let fp = t.0.join("proc");
+    unreadable_smbd(&fp);
+    let exported = real.to_string_lossy().into_owned();
+    let s = sweep(&home, &Proc::new(&fp), euid(), SystemTime::now(), false, &mut Exports(Some(vec![exported])));
+    assert!(s.removed.is_empty());
+    assert!(s.kept[0].1.starts_with("proof unreadable: "), "{:?}", s.kept);
+}
+
+#[test]
+fn a_process_whose_proof_cannot_be_read_keeps_every_folder() {
+    let t = fixture("unreadable-proof");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 4);
+    age(&root.join("cel-tests.OLD001"), 2);
+    folder(&root.join("cel-tests.OLD002"), 4);
+    age(&root.join("cel-tests.OLD002"), 2);
+    let fp = t.0.join("proc");
+    let p = fake_pid(&fp, 5555, "sleep", 'R');
+    // a cwd that is a plain file, not a link: the kernel would never show it so; it cannot be read
+    fs::write(p.join("cwd"), "not a link").unwrap();
+
+    let s = sweep(&home, &Proc::new(&fp), euid(), SystemTime::now(), false, &mut outside());
+    assert!(
+        s.removed.is_empty(),
+        "nothing is provably unused: {:?}",
+        s.removed
+    );
+    for (_, why) in &s.kept {
+        assert!(why.starts_with("proof unreadable: "), "{why}");
+    }
+    assert_eq!(s.kept.len(), 2);
+    assert!(root.join("cel-tests.OLD001").is_dir());
+}
+
+#[test]
+fn a_folder_with_a_part_that_cannot_be_read_is_kept_and_the_rest_are_not() {
+    if euid() == 0 {
+        return; // root reads through any mode; the case needs an ordinary user
+    }
+    let t = fixture("unreadable-part");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.LOCKED"), 4);
+    let locked = root.join("cel-tests.LOCKED/inner");
+    folder(&locked, 4);
+    age(&root.join("cel-tests.LOCKED"), 2);
+    // aged first: a directory that cannot be read cannot be opened to age it either
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    folder(&root.join("cel-tests.PLAIN1"), 4);
+    age(&root.join("cel-tests.PLAIN1"), 2);
+
+    let s = sweep(&home, &no_processes(&t), euid(), SystemTime::now(), false, &mut outside());
+    assert_eq!(
+        s.removed
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["cel-tests.PLAIN1"]
+    );
+    let why = &s.kept[0].1;
+    assert!(
+        s.kept[0].0 == "cel-tests.LOCKED" && why.starts_with("cannot be read ("),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_link_inside_is_not_followed_and_a_link_named_like_a_folder_is_kept() {
+    let t = fixture("links");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    // the link points at a folder outside cel-tmp whose file is young: followed, it would keep
+    // the folder; not followed, it is aged as a link and the folder goes.
+    let target = t.0.join("outside");
+    folder(&target, 8);
+    folder(&root.join("cel-tests.LINKED"), 4);
+    symlink(&target, root.join("cel-tests.LINKED/out")).unwrap();
+    age(&root.join("cel-tests.LINKED"), 2);
+    // a cel-named link at the top is never followed or removed
+    symlink(&target, root.join("cel-tests.TOPLNK")).unwrap();
+    age(&root.join("cel-tests.TOPLNK"), 2);
+
+    let s = sweep(&home, &no_processes(&t), euid(), SystemTime::now(), false, &mut outside());
+    assert_eq!(
+        s.removed
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["cel-tests.LINKED"]
+    );
+    assert_eq!(
+        s.kept,
+        vec![(
+            "cel-tests.TOPLNK".to_string(),
+            "a link, not followed".to_string()
+        )]
+    );
+    assert!(
+        target.join("file.txt").is_file(),
+        "the link's target is never removed"
+    );
+    assert!(fs::symlink_metadata(root.join("cel-tests.TOPLNK")).is_ok());
+}
+
+#[test]
+fn an_unrelated_folder_and_plain_files_are_never_touched() {
+    let t = fixture("unrelated");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("agent-notes"), 4);
+    age(&root.join("agent-notes"), 9);
+    fs::write(root.join("b100-proof.sh"), "echo\n").unwrap();
+    fs::write(root.join("cel-tests.PLAIN1"), "a file, not a folder\n").unwrap();
+    age(&root.join("cel-tests.PLAIN1"), 9);
+    let s = sweep(&home, &no_processes(&t), euid(), SystemTime::now(), false, &mut outside());
+    assert_eq!(s, Sweep::default());
+    assert!(root.join("agent-notes/file.txt").is_file());
+    assert!(root.join("b100-proof.sh").is_file());
+    assert!(root.join("cel-tests.PLAIN1").is_file());
+}
+
+#[test]
+fn a_missing_or_linked_root_is_nothing_to_sweep() {
+    let t = fixture("no-root");
+    assert_eq!(
+        sweep(
+            &t.0.join("none"),
+            &no_processes(&t),
+            euid(),
+            SystemTime::now(),
+            false,
+            &mut outside()
+        ),
+        Sweep::default()
+    );
+    let home = t.0.join("linked-home");
+    fs::create_dir_all(home.join(".cache")).unwrap();
+    folder(&t.0.join("elsewhere"), 4);
+    symlink(t.0.join("elsewhere"), home.join(ROOT)).unwrap();
+    let s = sweep(&home, &no_processes(&t), euid(), SystemTime::now(), false, &mut outside());
+    assert!(s.removed.is_empty() && s.kept.is_empty());
+    assert!(s
+        .note
+        .as_deref()
+        .unwrap_or("")
+        .contains("is a link, not swept"));
+    assert!(t.0.join("elsewhere/file.txt").is_file());
+}
+
+#[test]
+fn a_real_process_with_its_cwd_in_a_folder_keeps_it() {
+    let t = fixture("real-proc");
+    let (home, real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-chrome-BUSY01"), 4);
+    age(&root.join("cel-chrome-BUSY01"), 2);
+    let mut child = Command::new("sleep")
+        .arg("30")
+        .current_dir(real.join("cel-chrome-BUSY01"))
+        .spawn()
+        .unwrap();
+    let s = sweep(&home, &Proc::default(), euid(), SystemTime::now(), false, &mut outside());
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        s.removed.is_empty(),
+        "a folder with a live cwd is never removed: {:?}",
+        s.removed
+    );
+    let why = &s
+        .kept
+        .iter()
+        .find(|(n, _)| n == "cel-chrome-BUSY01")
+        .expect("kept")
+        .1;
+    // this box's own unreadable processes (if any) also keep it; the hold itself names the child
+    assert!(
+        why == &format!("in use: pid {} (working directory)", child.id())
+            || why.starts_with("proof unreadable: "),
+        "{why}"
+    );
+    assert!(root.join("cel-chrome-BUSY01").is_dir());
+}
+
+#[test]
+fn a_mapped_path_is_the_sixth_field_and_only_a_path() {
+    assert_eq!(
+        map_path("7f00-7f01 r--p 00000000 08:01 42   /tmp/a b/c.so"),
+        Some("/tmp/a b/c.so")
+    );
+    assert_eq!(map_path("7f10-7f20 rw-p 00000000 00:00 0 "), None);
+    assert_eq!(
+        map_path("7f20-7f30 r--p 00000000 08:01 43                       [heap]"),
+        None
+    );
+}
+
+/// Every `cel-` folder a Rust test makes under `temp_dir()` is in RUST_PREFIXES, and every listed
+/// prefix is still made by some test. A new test whose folder is not listed fails here, so the
+/// sweep cannot leave it behind unknowingly. The scan reads rust/crates, but not scratch.rs, which holds the list.
+#[test]
+fn every_rust_test_folder_prefix_is_listed_and_every_listed_one_is_made() {
+    let mut found: Vec<String> = Vec::new();
+    let mut stack = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("..")];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if e.file_name() != "target" {
+                    stack.push(p);
+                }
+            } else if p.extension().is_some_and(|x| x == "rs")
+                && !p.ends_with("cel-gc/src/scratch.rs")
+            {
+                let src = fs::read_to_string(&p).unwrap();
+                let lines: Vec<&str> = src.lines().collect();
+                for (i, l) in lines.iter().enumerate() {
+                    if !l.contains("temp_dir()") {
+                        continue;
+                    }
+                    let window = lines[i..lines.len().min(i + 5)].join("\n");
+                    if let Some(at) = window.find("\"cel-") {
+                        let lit = &window[at + 1..];
+                        let prefix = &lit[..lit.find(['"', '{']).unwrap_or(lit.len())];
+                        // the bare "cel-" is this scan's own search string, not a folder
+                        if prefix != "cel-" {
+                            found.push(prefix.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    let unlisted: Vec<&String> = found
+        .iter()
+        .filter(|f| !super::RUST_PREFIXES.contains(&f.as_str()))
+        .collect();
+    assert!(unlisted.is_empty(), "made by a Rust test but not in RUST_PREFIXES: {unlisted:?}");
+    let unmade: Vec<&&str> = super::RUST_PREFIXES
+        .iter()
+        .filter(|p| !found.iter().any(|f| f == *p))
+        .collect();
+    assert!(unmade.is_empty(), "in RUST_PREFIXES but no Rust test makes them: {unmade:?}");
+}
+
+/// A folder is a Rust test's only when it starts with a listed prefix and then has what the test
+/// appends (a pid, a tag, 12 hex). Names of the same look that cel does not make are not swept.
+#[test]
+fn a_rust_test_folder_is_a_listed_prefix_then_what_the_test_appends() {
+    for n in [
+        "cel-gc-procs-1234-tag",
+        "cel-a2a-runs-99-name_x",
+        "cel-relay-tag-99",
+        "cel-index-cache-0123456789ab",
+        "cel-gc-state-42",
+    ] {
+        assert_eq!(name_family(n), Some("rust test"), "{n}");
+    }
+    for n in [
+        "cel-mock-2",
+        "cel-notes-261223",
+        "cel-gc-notes-261223",
+        "cel-gc-state-notes",
+        "cel-gc-state-1-2-3-4",
+        "cel-index-cache-notes",
+        "cel-gc-state-42.md",
+        "cel-gc-state-",
+    ] {
+        assert_eq!(name_family(n), None, "{n}");
+    }
+}
+
+#[test]
+fn the_listing_names_each_folder_with_its_size_and_reason() {
+    let s = Sweep {
+        removed: vec![Removed {
+            name: "cel-tests.OLD001".into(),
+            bytes: 1536,
+            reason: "untouched for 2 days, no process of yours holds it".into(),
+        }],
+        kept: vec![
+            (
+                "cel-tests.YOUNG1".into(),
+                "changed within the last day".into(),
+            ),
+            (
+                "cel-tests.YOUNG2".into(),
+                "changed within the last day".into(),
+            ),
+            (
+                "cel-chrome-BUSY01".into(),
+                "in use: pid 9 (working directory)".into(),
+            ),
+        ],
+        note: None,
+    };
+    assert_eq!(
+        lines(&s, "/h/.cache/cel-tmp", true),
+        vec![
+            "  would remove /h/.cache/cel-tmp/cel-tests.OLD001 (1.5 KiB): untouched for 2 days, no process of yours holds it",
+            "  kept 2 scratch folders changed within the last day",
+            "  kept /h/.cache/cel-tmp/cel-chrome-BUSY01: in use: pid 9 (working directory)",
+        ]
+    );
+    assert_eq!(
+        lines(&s, "/h/.cache/cel-tmp", false),
+        vec!["gc: 1 scratch folder removed from /h/.cache/cel-tmp (1.5 KiB)"]
+    );
+    assert_eq!(size(0), "0 B");
+    assert_eq!(size(3 * 1024 * 1024), "3.0 MiB");
+}

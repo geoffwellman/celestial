@@ -1039,7 +1039,10 @@ _suite_lock_take
 # Put every fixture under one per-run directory and remove it on exit or
 # interruption. Individual tests can fail before their own cleanup; retaining
 # whole temporary Git repositories across runs would exhaust temporary storage.
-export TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/cel-tests.XXXXXX")"
+# THE RUN'S FOLDER (tests/lib/suite-tmp.sh): it goes when the run ends by any route, from the moment it exists, so
+# a TERM or exit during the setup below leaves nothing. The full trap set further down replaces these traps.
+# shellcheck source=tests/lib/suite-tmp.sh
+. "$CEL_ROOT/tests/lib/suite-tmp.sh" && suite_tmp_make cel-tests _suite_holder_drop || exit 2
 # NO FIXTURE WRITES THE OPERATOR'S CLAUDE CODE CONFIG. A Claude lane launch
 # records folder trust in ${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json (lib/run.sh);
 # a test launch must land in this run's directory, never the real file.
@@ -1214,6 +1217,10 @@ _suite_real_home="${HOME:-}"
 _suite_name="$(git config --global --get user.name 2>/dev/null || true)"
 _suite_mail="$(git config --global --get user.email 2>/dev/null || true)"
 _suite_branch="$(git config --global --get init.defaultBranch 2>/dev/null || true)"
+# THE RUST HOMES OF THIS USER (lib/rustenv.sh), read before the children's HOME is replaced below: an
+# explicit CARGO_HOME or RUSTUP_HOME wins, else the passwd home's, never a scratch HOME's.
+# shellcheck source=lib/rustenv.sh
+. "$CEL_ROOT/lib/rustenv.sh" && rust_homes || exit 2
 _suite_cargo_home="${CARGO_HOME:-$_suite_real_home/.cargo}"
 _suite_rustup_home="${RUSTUP_HOME:-$_suite_real_home/.rustup}"
 export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
@@ -1734,7 +1741,8 @@ _suite_rt_resolve() { # -> 0 with the binaries in $_SUITE_RT_DIR; the report on 
   # starts without ~/.cargo/bin on its PATH (lib/rt.sh's rt_cargo looks there
   # too). The guard refuses a line that sets PATH for this script, so a run
   # that did not look here could not be given cargo at all.
-  if [ -d "$HOME/.cargo/bin" ]; then case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac; fi
+  local cbin="${CARGO_HOME:-$HOME/.cargo}/bin"
+  if [ -d "$cbin" ]; then case ":$PATH:" in *":$cbin:"*) ;; *) PATH="$cbin:$PATH" ;; esac; fi
   if ! command -v cargo >/dev/null 2>&1; then printf 'cargo not found: run cel setup\n'; return 1; fi
   head="$(git -C "$CEL_ROOT" rev-parse HEAD)" || return 1
   if [ "$(readlink "$_suite_real_data/cel/bin/current" 2>/dev/null)" = "$head" ] \

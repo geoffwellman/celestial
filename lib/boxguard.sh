@@ -17,6 +17,8 @@ _CEL_BOXGUARD=1
 . "${BASH_SOURCE[0]%/*}/common.sh"
 # shellcheck source=lib/config.sh
 . "${BASH_SOURCE[0]%/*}/config.sh"
+# shellcheck source=lib/rustenv.sh
+. "${BASH_SOURCE[0]%/*}/rustenv.sh"
 
 _boxguard_num() { # <value> <default>
   if [[ "${1:-}" =~ ^[0-9]+$ ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi
@@ -328,6 +330,12 @@ _boxguard_slot_waiting() { # <dir> <slots> <first|again>
 cmd_build_slot() { # [--] <cmd...>
   [ "${1:-}" = "--" ] && shift
   [ $# -gt 0 ] || die "usage: cel box build-slot -- <command...>   (one heavy build at a time across the box)"
+  # THE RUST HOMES: whatever runs here finds the box's toolchain, and a cargo, rustc or rustup is
+  # refused under a scratch HOME unless that toolchain is installed - never downloaded.
+  case "${1##*/}" in
+    cargo|rustc|rustup) rust_toolchain_check "$PWD" || return 1 ;;
+    *) rust_homes || return 1 ;;
+  esac
   # RE-ENTRANT: a heavy command that itself calls build-slot (a make target
   # wrapping cargo) already holds a slot through its caller; waiting for
   # another would deadlock at one slot.

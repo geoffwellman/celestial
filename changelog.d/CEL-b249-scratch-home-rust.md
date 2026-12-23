@@ -1,0 +1,6 @@
+### Added
+- `cel gc` removes the scratch folders cel's own tests and probes leave under `~/.cache/cel-tmp`, once nothing in one has changed for a day and no process of yours holds it (a folder whose holds cannot be read is kept). Only names cel makes are touched: the suite run's `cel-tests.*`, the QA recording's `cel-chrome-*` profiles, the node tests' `botsession-*`, `bots-*` and similar, and the Rust tests' folders, each under a prefix the Rust tests are listed to make (a test that makes an unlisted one fails the suite). Files and folders of other names, such as `cel-notes-261223`, are never touched, and links are never followed. `cel gc --dry-run` lists each one with its size and reason.
+
+### Fixed
+- A cel build run with `HOME` set to a scratch folder no longer downloads a Rust toolchain (about 820 MB each time). It uses the box's installed rustup and cargo homes, from your passwd entry, unless `RUSTUP_HOME` or `CARGO_HOME` is set, which always wins. When the pinned toolchain is not installed there, the build is refused with what to run (`cel setup`), and nothing is downloaded. A real home behaves as before.
+- A test run removes its scratch folder when it ends on TERM and INT as well as on a normal exit. The browser checks remove their Chrome profiles when their process exits.

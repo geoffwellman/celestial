@@ -34,11 +34,23 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // default 60 s), retry the launch once, and on failure show Chrome's stderr.
 export const chromeWaitMs = () => Number(process.env.CEL_TEST_CHROME_WAIT_MS) || 60000;
 
+// Every profile this process made goes when it ends, whichever caller launched it: a probe that kills Chrome and
+// returns never removes its own profile, and that folder would otherwise stay in the scratch folder for a day.
+const profiles = new Set();
+// A removal that fails (Chrome still writing into it: ENOTEMPTY) is left for cel gc, never thrown: a throw here
+// would turn a finished run into a failed one.
+process.once('exit', () => {
+  for (const p of profiles) {
+    try { rmSync(p, { recursive: true, force: true }); } catch { /* cel gc removes what is left */ }
+  }
+});
+
 // detached: Chrome leads its own process group, so a caller that must end all of it (the QA recording) kills the group.
 export const launchChrome = async (bin, extra = [], { waitMs = chromeWaitMs(), tries = 2, detached = false } = {}) => {
   const tails = [];
   for (let attempt = 1; attempt <= tries; attempt++) {
     const prof = mkdtempSync(join(tmpdir(), 'cel-chrome-'));
+    profiles.add(prof);
     const chrome = spawn(bin, ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0',
       `--user-data-dir=${prof}`, ...extra, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached });
     let err = '';

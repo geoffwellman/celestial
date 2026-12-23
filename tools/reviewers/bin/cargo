@@ -12,6 +12,11 @@
 # folder); else the next cargo on PATH; else it says where it looked, and
 # fails. Its folder leads the PATH cargo and rt_cargo run with.
 here="$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)" || exit 1
+# The homes the real cargo runs with (exported: the exec below inherits them),
+# and the pinned toolchain check, under a scratch HOME (lib/rustenv.sh).
+# shellcheck source=lib/rustenv.sh
+. "$here/../../../lib/rustenv.sh" || exit 1
+rust_homes || exit 1
 path="" d=""
 IFS=: read -ra dirs <<<"$PATH"
 for d in "${dirs[@]}"; do
@@ -25,6 +30,7 @@ if [ -z "$real" ]; then
   printf 'cargo: no cargo for this reviewer - none in %s (rustup'"'"'s; CARGO_HOME, else ~/.cargo) or on PATH; install the toolchain: cel setup\n' "$home_bin" >&2
   exit 127
 fi
+rust_toolchain_check "$PWD" || exit 1
 export PATH="${real%/*}:$path"
 [ -n "${CARGO_TARGET_DIR:-}" ] || exec "$real" "$@"
 # shellcheck source=lib/rt.sh

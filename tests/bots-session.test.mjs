@@ -1,9 +1,9 @@
 // A bot's session on the box (b163, host slice 1): the pool and model it bills, its spend and cap, stop(), and the
 // broker every request goes through - over real git (a bare "origin" and a workspace checkout), a fake gateway door
 // and a fake forge. Nothing reaches a model, a forge or the box's gateway. Stand-in names throughout.
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync, symlinkSync, cpSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync, rmSync, symlinkSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +16,10 @@ import { liveRuntime, liveGateway, liveHost, routeOf, readToken, priceOf, SESSIO
 import { makeBroker, LIMITS } from '../tools/bots/broker.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = () => mkdtempSync(join(tmpdir(), 'botsession-'));
+// THE SCRATCH FOLDERS THIS FILE MAKES ARE REMOVED WHEN IT ENDS (see tests/bots.test.mjs).
+const made = [];
+after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'botsession-')); made.push(d); return d; };
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...cleanEnv, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.invalid', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.invalid' } }).trim();
 const DOOR_TOKEN = 'door-token-for-alpha-0001';

@@ -219,6 +219,40 @@ at least every 6 hours (`CEL_GC_CACHE_MAX_AGE`). The working tree's status is
 read on every sweep, and a worktree is never removed on the cache's word:
 everything is asked again first.
 
+## Scratch folders in `~/.cache/cel-tmp`
+
+Cel's own tests and probes make their folders under `~/.cache/cel-tmp` (the
+box's `TMPDIR`). A run removes its own: `tests/run.sh` removes its
+`cel-tests.XXXXXX` folder when it ends, on exit, TERM or INT, and the QA
+recording's Chrome profiles (`cel-chrome-XXXXXX`) go when the process that made
+them exits. A process killed by SIGKILL cannot run that, so `cel gc` removes
+what it leaves behind.
+
+`cel gc` removes a folder under `~/.cache/cel-tmp` only when all of these hold:
+
+- Its name is one cel makes: `cel-tests.` and `cel-chrome-`, each with six
+  letters or digits (`mktemp`); the node tests' `botsession-`, `botsreaders-`,
+  `botsrun-`, `bots-`, `risk-media-`, `risk-broken-`, `risk-branches-` and
+  `pv-state-`, each with six letters or digits (`mkdtemp`); or one of the
+  prefixes the Rust tests make under the temp folder (`RUST_PREFIXES` in
+  `rust/crates/cel-gc/src/scratch.rs`, `cel-a2a-proc-` through `cel-wd-suite-`),
+  followed only by what the test appends: a pid, a tag, a test name, or 12 hex
+  digits. A test that makes a new `cel-` folder without a listed prefix
+  fails the suite until its prefix is listed. Your own folder is swept only if
+  its name starts with a listed prefix and has that shape, so `cel-notes-261223`
+  is never touched.
+- It is a real folder, not a link. Nothing inside it is followed out of it, and
+  a link named like a folder is kept.
+- Nothing in it changed for a day.
+- No process of your user has its working directory, its root, an open file or
+  a mapped file in it. A process whose holds cannot be read keeps the folder. A
+  Samba worker that cannot be read holds only what its exported shares name; it
+  keeps the folder only when those are unknown or one of them covers it.
+
+Files you keep there as plain files are never touched, and neither are folders
+with any other name. `cel gc --dry-run` lists each folder it would remove with
+its size and why, and each one it keeps with why.
+
 ## Private HTTP services
 
 Private pages and dashboard listeners are local/tailnet control surfaces, not

@@ -35,14 +35,14 @@ pub enum Snapshot {
     },
 }
 
-fn is_system(comm: &str) -> bool {
+pub(crate) fn is_system(comm: &str) -> bool {
     matches!(
         comm,
         "systemd" | "(sd-pam)" | "ssh-agent" | "sshd-session" | "sftp-server"
     )
 }
 
-fn is_smbd(proc: &Proc, pid: u32) -> bool {
+pub(crate) fn is_smbd(proc: &Proc, pid: u32) -> bool {
     let c = proc.comm(pid);
     if c == "smbd" || c.starts_with("smbd[") {
         return true;

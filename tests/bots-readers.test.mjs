@@ -1,7 +1,7 @@
 // What a bot reads and when it runs (b163, host slice 2): the housekeeper's live readers (liveChecks), the PR events
 // the box notes once per transition (prwatch.mjs), and the read-only view of a bot's folder (readStore). Fake cel and
 // host answers, real git where branches are read; nothing reaches a forge. Stand-in names throughout.
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,10 @@ import { openStore, readStore } from '../tools/bots/store.mjs';
 import { emit, since } from '../tools/bots/events.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = () => mkdtempSync(join(tmpdir(), 'botsreaders-'));
+// THE SCRATCH FOLDERS THIS FILE MAKES ARE REMOVED WHEN IT ENDS (see tests/bots.test.mjs).
+const made = [];
+after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'botsreaders-')); made.push(d); return d; };
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
 const DAY = 86400000;
 const NOW = Date.parse('2026-12-20T12:00:00Z');
