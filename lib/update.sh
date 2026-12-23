@@ -261,6 +261,10 @@ _update_dir() { printf '%s' "${CEL_UPDATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/sha
 # COMMITS, because a release tag alone hides how far past it main has moved; a
 # box on `release` compares against the newest release tag, which is the
 # default because releases are what users should run.
+# The dashboard's "main +N: run cel update" line is this file (tools/dash/server.mjs). The steward writes it, and looks
+# again only once a day, so an update that left the box level drops it: it asked for what has just been done.
+_update_notice_answered() { rm -f "$(_update_dir)/available" || true; }
+
 _update_channel() {
   local c
   c="$(cel_config_get update channel)"
@@ -1177,6 +1181,7 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
     n="$(cel_commits_behind_main)"
     if [ "$n" -eq 0 ] 2>/dev/null; then
       c_ok "up to date with origin/main at $(cel_build_line)"
+      _update_notice_answered
       # CURRENT GIT IS NOT A CURRENT BOX: agents, gateway registrations and
       # the agents' safety settings are still brought up to date.
       _update_agent_side ${agents[@]+"${agents[@]}"} || crc=$?
@@ -1196,6 +1201,7 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
     printf '%s\n' "$before_main" >"$(_update_dir)/previous"
     _update_move "$target" ff || return 1
     c_ok "$n commits applied - now $(cel_build_line)"
+    _update_notice_answered
     _update_reconcile_fresh || crc=1
     _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
     _update_components_fresh ${agents[@]+"${agents[@]}"} || crc="$(_update_status_join "$crc" "$?")"
@@ -1217,6 +1223,7 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
   if [ -z "$avail" ]; then die "no release tags reachable on origin - cannot tell what to update to"; fi
   if ! cel_version_lt "$inst" "$avail"; then
     c_ok "Celestial is current at v$inst"
+    _update_notice_answered
     _update_agent_side ${agents[@]+"${agents[@]}"} || crc=$?
     _update_reconcile || crc=1
     _update_stale_gateway_env
@@ -1234,6 +1241,7 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
   printf '%s\n' "$before" >"$(_update_dir)/previous"
   _update_move "$target" ff || return 1
   c_ok "v$inst -> v$avail ($(git -C "$CEL_ROOT" rev-parse --short HEAD))"
+  _update_notice_answered
   _update_reconcile_fresh || crc=1
 
   _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
