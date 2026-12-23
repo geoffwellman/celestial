@@ -21,7 +21,9 @@
 1	capture-layout.test.sh
 5	cel.test.sh
 10	checkpoint-outcomes.test.sh
-864	checkpoint.test.sh
+280	checkpoint-land.test.sh
+450	checkpoint-risk.test.sh
+35	checkpoint-rules.test.sh
 0	ci-group.test.sh
 8	claude-idle.test.sh
 5	claude-prefs.test.sh
