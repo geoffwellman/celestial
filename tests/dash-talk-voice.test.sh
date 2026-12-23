@@ -300,9 +300,9 @@ test_talk_voice_says_what_is_in_flight_from_the_backlog_and_the_forge() {
     {"id":"b2","title":"Export","status":"built","builder":"widget-orch","prs":[{"repo":"widget","number":3,"url":null}]},
     {"id":"b3","title":"Search","status":"building","builder":"widget-orch","prs":[]},
     {"id":"b4","title":"Themes","status":"built","builder":"widget-orch","prs":[{"repo":"widget","number":7,"url":null}]}]'
-  prs='[{"repo":"widget","number":5,"title":"Sign-in","reviewDecision":"","isDraft":false,"statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]},
-    {"repo":"widget","number":7,"title":"Themes","reviewDecision":"CHANGES_REQUESTED","isDraft":false,"statusCheckRollup":[{"conclusion":"FAILURE","status":"COMPLETED"},{"status":"IN_PROGRESS"}]},
-    {"repo":"gadget","number":1,"title":"Not widget","reviewDecision":"APPROVED","isDraft":false,"statusCheckRollup":[]}]'
+  prs='[{"repo":"widget","number":5,"title":"Sign-in","reviewDecision":"","review":"REVIEW_REQUIRED","isDraft":false,"statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}]},
+    {"repo":"widget","number":7,"title":"Themes","reviewDecision":"CHANGES_REQUESTED","review":"CHANGES_REQUESTED","isDraft":false,"statusCheckRollup":[{"conclusion":"FAILURE","status":"COMPLETED"},{"status":"IN_PROGRESS"}]},
+    {"repo":"gadget","number":1,"title":"Not widget","reviewDecision":"APPROVED","review":"APPROVED","isDraft":false,"statusCheckRollup":[]}]'
   out="$(TV_REVIEWS='{"widget#5":{"verdict":"approved","by":"widget-pr-5-review","head":"abcdef1234567","at":"2026-12-07T09:00:00Z"}}' \
     TV_FIXTURE="{\"decisions\":$TV_DECISIONS,\"items\":$items,\"prs\":$prs}" _tv_run '
 const g = await grant();
@@ -390,7 +390,7 @@ test_talk_voice_core_reads_every_workspace_and_changes_nothing() {
       "alpha/widget": [{id: "b1", title: "Sign in", status: "building", builder: "widget-orch", prs: [{repo: "widget", number: 5}]}],
       "beta/kiosk": [{id: "b3", title: "Till", status: "built", builder: "kiosk-orch", prs: []}]
     },
-    prs: [{repo: "widget", number: 5, title: "Sign in", url: null, reviewDecision: "APPROVED", isDraft: false, statusCheckRollup: []}],
+    prs: [{repo: "widget", number: 5, title: "Sign in", url: null, reviewDecision: "APPROVED", review: "APPROVED", isDraft: false, statusCheckRollup: []}],
     agents: [{name: "root", runtime: "omp", status: "idle", cwd: "/somewhere", pane: "rex/core/1"}, {name: "kiosk-orch", runtime: "pi", status: "working", ws: "beta"}]
   }')"
   out="$(TV_FIXTURE="$fx" _tv_run '
@@ -476,8 +476,9 @@ test_talk_voice_orchestrator_reads_its_product_and_changes_nothing() {
     decisions: $decisions,
     itemsOf: {"alpha/widget": [{id: "b1", title: "Sign in", status: "building", builder: "widget-orch", prs: [{repo: "widget", number: 5}]}]},
     prs: [
-      {repo: "widget", number: 5, title: "Sign in", url: null, reviewDecision: "APPROVED", isDraft: false, statusCheckRollup: [{conclusion: "FAILURE"}]},
-      {repo: "gadget", number: 9, title: "Not widget", url: null, reviewDecision: "", isDraft: false, statusCheckRollup: []}
+      {repo: "widget", number: 5, title: "Sign in", url: null, reviewDecision: "APPROVED", review: "APPROVED", isDraft: false, statusCheckRollup: [{conclusion: "FAILURE"}]},
+      {repo: "widget", number: 12, title: "Unread", url: null, reviewDecision: "APPROVED", review: "APPROVAL_UNREAD", isDraft: false, statusCheckRollup: []},
+      {repo: "gadget", number: 9, title: "Not widget", url: null, reviewDecision: "", review: "REVIEW_REQUIRED", isDraft: false, statusCheckRollup: []}
     ]
   }')"
   out="$(TV_FIXTURE="$fx" _tv_run '
@@ -508,7 +509,7 @@ out.calls = [...new Set(cels.map((a) => a.slice(0, 2).join(" ")))].sort();
   assert_eq "$(jq -c '.backlog | [.product, .items[0].id]' <<<"$out")" '["widget","b1"]'
   assert_eq "$(jq -r .item.title <<<"$out")" "Sign in"
   # its pull requests, with review and CI; another product's are not its
-  assert_eq "$(jq -c '[.prs.prs[] | [.repo, .number, .review, .ci]]' <<<"$out")" '[["widget",5,"APPROVED","failing"]]'
+  assert_eq "$(jq -c '[.prs.prs[] | [.repo, .number, .review, .ci]]' <<<"$out")" '[["widget",5,"approved","failing"],["widget",12,"approval still being read","none"]]'
   assert_contains "$(jq -r .flight.read <<<"$out")" 'b1 "Sign in" is building (builder widget-orch): widget#5 is open, review approved, CI failing.'
   # the owner's cards about its product, read whole; none answered in this talk
   assert_eq "$(jq -c '[.list.decisions[] | .id[-2:]]' <<<"$out")" '["01","02","03","07","09","10"]'

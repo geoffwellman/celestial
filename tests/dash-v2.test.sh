@@ -1711,7 +1711,7 @@ _v2_approvals_unread_fixture() { # one | all: the forge says APPROVED; one repo 
 _v2_unread_not_approved() { # <true when approvals_as_of has a time>
   grep -q '^unread$' "$T/approvals.outcome" 2>/dev/null || { _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; return 1; }
   _v2_get "$(_v2_url 'home?ws=all')" | jq -e --argjson t "$1" '(.loading | index("approvals")) == null and (.unavailable | index("approvals")) != null
-    and (.approvals_as_of != null) == $t and ([.prs[] | select(.number == 9) | .review] == ["REVIEW_REQUIRED"])' >/dev/null
+    and (.approvals_as_of != null) == $t and ([.prs[] | select(.number == 9) | .review] == ["APPROVAL_UNAVAILABLE"])' >/dev/null
 }
 _v2_unread_says() { _v2_get "$(_v2_url 'home?ws=all')" | jq -c '{loading, unavailable, approvals_as_of, review: [.prs[] | select(.number == 9) | .review]}'; }
 _v2_unread_cold() { # <one|all> <has a time>
@@ -1878,6 +1878,33 @@ EOF
   _v2_down
 }
 _v2_review_of_n_is() { [ "$(_v2_review_of_n "$1")" = "$2" ]; }
+# The classic page's /api/state never waits on a slow approvals run: it answers within the fast wait, and a PR the forge calls
+# approved with no cel answer says its approval is still being read (b239 round 3).
+test_v2_api_state_never_waits_on_a_slow_approvals_run() {
+  export CEL_DASH_APPROVALS_TTL_MS=1 CEL_DASH_FEED_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture; echo 15 > "$T/approvals-slow"
+  sed -i '/ABC-3-clash/s|"reviewDecision":""|"reviewDecision":"APPROVED"|' "$T/bin/gh"
+  local t0 t1 body ms
+  # the first ask after a start answers at once with its slow reads named loading; the next one waits for the PR list
+  _v2_get "http://127.0.0.1:$DASH_PORT/api/state?ws=alpha" >/dev/null || { echo "no first /api/state answer"; _v2_down; return 1; }
+  t0="$(date +%s%N)"
+  body="$(_v2_get "http://127.0.0.1:$DASH_PORT/api/state?ws=alpha")" || { echo "no /api/state answer"; _v2_down; return 1; }
+  t1="$(date +%s%N)"; ms=$(( (t1 - t0) / 1000000 ))
+  [ "$ms" -lt 3000 ] || { echo "/api/state took ${ms} ms, waiting on the approvals run"; _v2_down; return 1; }
+  jq -e '[.. | objects | select(.number? == 9 and (.review? != null)) | .review] | index("APPROVED") == null and index("APPROVAL_UNREAD") != null' <<<"$body" >/dev/null \
+    || { echo "PR 9 in /api/state: $(jq -c '[.. | objects | select(.number? == 9 and (.review? != null)) | .review]' <<<"$body")"; _v2_down; return 1; }
+  _v2_down
+}
+# A kept answer too old to stand, while a new run is already re-reading it, is still being read: never could not be read (b239 round 3).
+test_v2_a_stale_answer_with_a_new_run_in_flight_reads_as_still_being_read() {
+  export CEL_DASH_APPROVALS_TTL_MS=1 CEL_DASH_FEED_TTL_MS=1 CEL_DASH_APPROVALS_MAX_AGE_MS=1500
+  _v2_boot; _v2_approvals_fixture
+  _v2_wait_for 40 _v2_review_is APPROVED || { echo "no approvals answer"; _v2_down; return 1; }
+  echo 30 > "$T/approvals-slow"
+  sleep 2; _v2_get "$(_v2_url 'home?ws=all')" >/dev/null
+  _v2_wait_for 20 _v2_review_is APPROVAL_UNREAD || { echo "stale answer with a run in flight reads: $(_v2_review_of_9)"; _v2_down; return 1; }
+  _v2_down
+}
 _v2_listed_and_still_reading() { _v2_get "$(_v2_url 'home?ws=all')" | jq -e '(.loading | index("approvals") != null) and ([.prs[] | select(.number == 9)] | length == 1)' >/dev/null; }
 # A cel product's PR whose approvals read failed with no answer kept is never approved, though the forge says APPROVED (b239): it
 # is "could not be read", and the page says so.

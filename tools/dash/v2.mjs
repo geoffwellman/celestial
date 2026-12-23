@@ -601,6 +601,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // each row's review is the one every reader shows (review.mjs), read from the same approvals answer as the cards
     const rows = await open([ws]);
     const appr = await approvals([ws], rows);
+    // a run still going has not answered these rows: when it does, the classic page's kept list is read again
+    const run1 = keptOf[`approvals:${ws.name}`]?.p;
+    if (run1) run1.then((v) => { if (v !== null) delete cache[`prs:${ws.name}`]; });
     const cel = celOfFor([ws]);
     const reviewed = rows.map((p) => ({ ...p, review: reviewFor(p, appr, cel, answerOf(p, appr)) }));
     return { rows: reviewed, unreadable: openAccess([ws]), reading: openReading([ws]), repos: ws.repos.filter((r) => r && r.name).length };
@@ -958,10 +961,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // `cel pr approvals` (lib/solo.sh) and never re-derived here: the plain
   // reviewer and every extra one the review policy requires, each at the
   // current head. A PR that is not a solo product's (`n/a`) keeps the forge's
-  // review decision, and so does every PR of a workspace `cel pr approvals`
-  // could not answer for at all; a solo PR whose reviews cannot be read
-  // (`unknown`) is not approved. `waiting` names the required reviewers that
-  // have not approved the current head.
+  // review decision. A solo PR `cel pr approvals` has not answered for, or
+  // could not, reads as still being read or as not readable, never as the
+  // forge has it; one whose reviews cannot be read (`unknown`) is not
+  // approved. `waiting` names the required reviewers that have not approved
+  // the current head.
   // Only the PRs of a solo product are asked for: cel answers every other repo
   // `n/a` (lib/solo.sh _solo_resolve refuses a product not in solo mode), so a
   // read for one would only confirm what is already known, and a workspace with
@@ -1000,15 +1004,19 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           return heldRows(keptOf[`approvals:${ws.name}`], rows);
         },
       });
-      const got = k.v !== undefined ? k.v : peek ? null : await (k.p || Promise.resolve(null));
+      // a cold read waits at most the fast wait; the run goes on behind it and its answer is there for the next read
+      const waited = k.v === undefined && !peek ? await within(k.p || Promise.resolve(null), FAST_WAIT()) : null;
+      const got = k.v !== undefined ? k.v : waited ? waited.v : null;
       // A failing run keeps serving the last good rows with their time, and the source is named
-      // unavailable; rows older than APPROVALS_MAX_MS are dropped, and it stays unavailable.
+      // unavailable; rows older than APPROVALS_MAX_MS are dropped, and stay unavailable unless a run
+      // is in flight to replace them: then they are still being read.
       const young = !!got && Date.now() - k.at <= APPROVALS_MAX_MS();
       // a PR with no row here is still being read while the workspace has an answer (a PR newer than it) or none yet; it
-      // has failed when the last run failed, or the answer is too old to stand on (review.mjs: "reading" or "failed")
-      unanswered.set(ws.name, k.failing || k.v === null || (got && !young) ? 'failed' : 'reading');
-      if (!peek) note(`approvals:${ws.name}`, young && !k.failing ? got : null);
-      if (!young || k.failing) out.unavailable = true;
+      // has failed when the last run failed, or the answer is too old to stand on with no run to replace it (review.mjs: "reading" or "failed")
+      unanswered.set(ws.name, k.failing || k.v === null || (got && !young && !k.p) ? 'failed' : 'reading');
+      // a run still going has neither answered nor failed: noted as failed, it would keep the snapshot of this start unsaved
+      if (!peek && (young || k.failing || !k.p)) note(`approvals:${ws.name}`, young && !k.failing ? got : null);
+      if ((!young && !k.p) || k.failing) out.unavailable = true;
       if (!young) return;
       const rows = (got.rows || []).filter((a) => a && a.ref);
       if (!rows.length || rows.some((a) => a.unread !== true)) ats.push(k.at); // a run that read nothing has no time to give

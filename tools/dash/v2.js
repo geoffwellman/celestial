@@ -192,6 +192,8 @@ function solos(){return orchs().filter(function(o){return o.mode==='solo'})}
 function soloWhat(o){return (o.product||'')+(o.lane?' · lane '+o.lane:'')+(o.branch?' · '+o.branch+(o.pr?' #'+o.pr:''):'')}
 // the review words the page prints for a PR (the same words as review.mjs reviewWords, which talk uses)
 var REVIEW_WORDS={APPROVED:'approved',CHANGES_REQUESTED:'changes requested',REVIEW_REQUIRED:'not reviewed yet',APPROVAL_UNREAD:'approval still being read',APPROVAL_UNAVAILABLE:'approval could not be read'};
+// cel's approval for this PR is still being read, or could not be: neither in review nor approved
+function unread(p){return p.review==='APPROVAL_UNREAD'||p.review==='APPROVAL_UNAVAILABLE'}
 function revs(){return ((F.fleet||{}).reviewers)||[]}
 // working and blocked first: a pane that finished hours ago is still listed,
 // below the ones that need watching
@@ -225,7 +227,7 @@ var BODY={
  activity:function(){var it=feedItems('activity');if(!F.activity)return none('waiting for the activity feed');
   return '<div class="feed">'+it.slice(0,12).map(actRow).join('')+'</div>'||none('quiet')},
  prs:function(){var it=prRows().filter(function(p){return inWs(p.ws)});
-  return it.map(function(p){var ok=p.review==='APPROVED';return '<div class="row" data-ws="'+esc(p.ws)+'" data-pr="'+esc(p.repo+'#'+p.number)+'"><span class="dot '+(p.checks==='failing'?'bad':ok?'ok':'warn')+'"></span><span class="t">'+esc(p.title)+'</span>'+wsTag(p.ws)+'<a class="sub mono" href="'+esc(p.url)+'" target="_blank" rel="noopener">'+esc(p.repo+'#'+p.number)+'</a><span class="sub"'+(p.waiting.length?' title="waiting on '+esc(p.waiting.join(', '))+'"':'')+'>'+(ok?'approved':p.review==='CHANGES_REQUESTED'?'changes':'in review'+(p.waiting.length?' · waiting on '+esc(p.waiting.join(', ')):''))+'</span></div>'}).join('')||none('no open PRs')},
+  return it.map(function(p){var ok=p.review==='APPROVED';return '<div class="row" data-ws="'+esc(p.ws)+'" data-pr="'+esc(p.repo+'#'+p.number)+'"><span class="dot '+(p.checks==='failing'?'bad':ok?'ok':'warn')+'"></span><span class="t">'+esc(p.title)+'</span>'+wsTag(p.ws)+'<a class="sub mono" href="'+esc(p.url)+'" target="_blank" rel="noopener">'+esc(p.repo+'#'+p.number)+'</a><span class="sub"'+(p.waiting.length?' title="waiting on '+esc(p.waiting.join(', '))+'"':'')+'>'+(ok?'approved':p.review==='CHANGES_REQUESTED'?'changes':unread(p)?REVIEW_WORDS[p.review]:'in review'+(p.waiting.length?' · waiting on '+esc(p.waiting.join(', ')):''))+'</span></div>'}).join('')||none('no open PRs')},
  orchs:function(){var it=orchs().filter(function(o){return inWs(o.ws)});
   // a lane has no room (rooms are the `-orch` agents cel agent list --orchestratorss): its
   // name opens it like any other agent
@@ -246,7 +248,7 @@ var BODY={
   return r.map(function(x){var h=x.median_hours;return '<div class="row" data-ws="'+esc(x.ws)+'"><span class="t">'+esc(x.repo)+' <span class="sub">'+esc(x.prs)+' PRs</span></span><span class="cb"><i style="width:'+Math.max(3,Math.log(1+h)/mx*100)+'%;background:'+(h>48?'var(--bad)':h>6?'var(--warn)':'var(--ok)')+'"></i></span><span class="sub" style="width:56px;text-align:right">'+(h<48?(Math.round(h*10)/10)+' h':Math.round(h/24)+' d')+'</span></div>'}).join('')||none('no merges')},
  funnel:function(){var p=prRows().filter(function(x){return inWs(x.ws)});var rw=repoWs();
   var merged=(((F.merges||{}).days)||[]).reduce(function(a,d){Object.keys(d.counts||{}).forEach(function(r){if(WSF==='all'||rw[r]===WSF)a+=d.counts[r]});return a},0);
-  var st=[['open',p.length],['in review',p.filter(function(x){return x.review!=='APPROVED'&&x.review!=='CHANGES_REQUESTED'}).length],['changes',p.filter(function(x){return x.review==='CHANGES_REQUESTED'}).length],['approved',p.filter(function(x){return x.review==='APPROVED'}).length],['merged 14d',merged]];
+  var st=[['open',p.length],['in review',p.filter(function(x){return x.review!=='APPROVED'&&x.review!=='CHANGES_REQUESTED'&&!unread(x)}).length],['approval not read',p.filter(unread).length],['changes',p.filter(function(x){return x.review==='CHANGES_REQUESTED'}).length],['approved',p.filter(function(x){return x.review==='APPROVED'}).length],['merged 14d',merged]];
   var mx=Math.max.apply(null,[1].concat(st.map(function(s){return s[1]})));
   return st.map(function(s){return '<div class="row"><span class="sub" style="width:80px">'+s[0]+'</span><span class="cb"><i style="width:'+(s[1]/mx*100)+'%"></i></span><span style="width:40px;text-align:right">'+s[1]+'</span></div>'}).join('')},
  load:function(){var d=F.load;if(!d||!(d.points||[]).length)return none('collecting since '+(d&&d.collecting_since?new Date(d.collecting_since).toLocaleString():'now')+' - the steward samples the box every few minutes');var pts=d.points;
@@ -803,7 +805,7 @@ function renderRoomSide(){
   var sk=((F.stuck||{}).items||[]).filter(function(s){return owns(s,String(s.ref).split('/')[0])});
   var html='<h4>Status</h4><div class="row"><span class="dot '+(st==='working'?'ok':'idle')+'"></span><span class="t"><b>'+esc(st)+'</b>'+(o?' '+wsTag(o.ws):'')+'</span></div>'+
     '<div class="sub">model '+esc(RT.model||'unknown')+(RT.lastTs?' · last turn '+esc(ago(RT.lastTs))+' ago':'')+'</div>'+
-    '<h4>Open PRs ('+ps.length+')</h4>'+(ps.map(function(p){return '<div class="row"><span class="t">'+esc(p.title)+'</span><a class="sub mono" href="'+esc(p.url)+'" target="_blank" rel="noopener">'+esc(p.repo+'#'+p.number)+'</a><span class="sub">'+(p.review==='APPROVED'?'approved':p.review==='CHANGES_REQUESTED'?'changes':'in review')+'</span></div>'}).join('')||none('no open PRs'))+
+    '<h4>Open PRs ('+ps.length+')</h4>'+(ps.map(function(p){return '<div class="row"><span class="t">'+esc(p.title)+'</span><a class="sub mono" href="'+esc(p.url)+'" target="_blank" rel="noopener">'+esc(p.repo+'#'+p.number)+'</a><span class="sub">'+(p.review==='APPROVED'?'approved':p.review==='CHANGES_REQUESTED'?'changes':unread(p)?REVIEW_WORDS[p.review]:'in review')+'</span></div>'}).join('')||none('no open PRs'))+
     '<h4>Stuck ('+sk.length+')</h4>'+(sk.map(function(r){return '<div class="row"><span class="dot warn"></span><span class="t"><b>'+esc(r.ref)+'</b><br><span class="sub">'+esc(r.reason)+'</span></span>'+(r.fix?'<button class="btn" data-act="'+esc(r.fix.action)+'" data-target="'+esc(r.ref)+'" data-ws="'+esc(r.ws)+'" data-label="'+esc(r.fix.label)+'">'+esc(r.fix.label)+'</button>':'')+'</div>'}).join('')||none('nothing stuck'));
   var el=$('rside');if(el._html!==html){el._html=html;el.innerHTML=html;restoreArmed(el)}
   $('rhint').textContent=RT.busy?'it is mid-turn - this will be delivered when the current turn ends':'→ its inbox; delivered at its next idle moment, never typed into its pane';
