@@ -34,9 +34,11 @@ function checkLine(c: Check) {
 // agent cannot be unsent, so the agent is told by a follow-up
 function cancelledWords(d: Draft, word: string, agent: string) {
   if (!d.cancelled) return null
-  if (d.cancelled.replaced) return `Replaced by ${word} ${d.cancelled.replaced} during the talk; not sent.`
-  if (!d.sent) return "Cancelled during the talk; not sent."
-  return `Cancelled after it was sent to ${agent} during the talk; ${d.told ? `a follow-up told ${agent}` : `${agent} has not been told yet`}.`
+  const what = d.cancelled.replaced ? `Replaced by ${word} ${d.cancelled.replaced}` : "Cancelled"
+  const maybe = d.cancelled.maybe || d.sending
+  if (!d.sent && !maybe) return `${what} during the talk; not sent.`
+  const told = d.told ? `a follow-up told ${agent}` : `${agent} has not been told yet`
+  return d.sent ? `${what} after it was sent to ${agent} during the talk; ${told}.` : `${what} during the talk, when it may already have gone to ${agent}; ${told}.`
 }
 
 function Drafts({ drafts, empty, sentTo, word }: { drafts: Draft[]; empty: string; sentTo: string; word: string }) {

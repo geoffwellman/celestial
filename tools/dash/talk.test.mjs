@@ -236,6 +236,26 @@ for (const goes of [true, false]) {
   });
 }
 
+test('h1 cancelled twice, a request that may have gone is never said to be not sent, whether its follow-up went or not', async () => {
+  for (const goes of [true, false]) {
+    const f = setup();
+    const s = f.open('core');
+    await f.tool(s, 'draft_request', { title: T_CANCEL, why: 'It died mid-send.' });
+    f.put(s, (x) => { x.drafts[0].sending = iso(T0 - 600000); });
+    if (!goes) f.control.fail = /^FOLLOW-UP/;
+    const first = await f.tool(s, 'cancel_draft', { draft: 1 });
+    assert.equal(first.follow_up, goes ? 'sent' : 'failed');
+    f.control.fail = null;
+    const again = await f.tool(s, 'cancel_draft', { draft: 1 });
+    assert.equal(again.sent, true, again.read);
+    assert.doesNotMatch(again.read, /not sent/);
+    assert.match(again.read, /may already have gone/);
+    // one that failed is tried again; one that went is not repeated
+    assert.equal(again.follow_up, goes ? 'already sent' : 'sent');
+    assert.equal(f.followUps().length, goes ? 1 : 2);
+  }
+});
+
 test('h2 two cancels of one sent request at once send one follow-up', async () => {
   const f = setup();
   const s = f.open('core');

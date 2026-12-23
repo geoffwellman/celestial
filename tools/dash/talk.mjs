@@ -1109,28 +1109,28 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       // whose send died is no longer in flight: the draft is cancelled as one that may have gone, and the agent is told
       const fresh = !d.cancelled;
       const live = flying(d);
-      const maybe = !live && typeof d.sending === 'string';
-      if (fresh) {
-        if (maybe) delete d.sending;
-        d.cancelled = { at: iso(now()), ...(live ? { wish: true } : {}), ...(maybe ? { maybe: true } : {}) };
+      const dead = !live && !d.sent && typeof d.sending === 'string';
+      if (fresh || dead) {
+        if (dead) delete d.sending;
+        d.cancelled = { ...(d.cancelled ?? { at: iso(now()), ...(live ? { wish: true } : {}) }), ...(dead ? { maybe: true } : {}) };
         x.seen = iso(now());
         save(x);
         talk.drafts = x.drafts;
       }
-      return { n, d, fresh, live, maybe, sent: !!d.sent || maybe, told: !!d.told, by: d.cancelled.replaced ?? null };
+      // asked a second time, a request that went, or may have, is still that: never 'not sent'
+      return { n, d, fresh, live, went: d.sent ? 'went' : d.cancelled.maybe ? 'may already have gone' : null, told: !!d.told, by: d.cancelled.replaced ?? null };
     });
     if (claim.error) return claim;
     if (claim.live) return { cancelled: n, sent: false, on_its_way: true, read: `${Cap(r.one)} ${n} is on its way to ${who} right now. It is cancelled, so it will not be resent; if it reaches ${who}, ${who} is sent a follow-up saying so.` };
-    if (!claim.sent) return { cancelled: n, sent: false, read: claim.fresh ? `Cancelled: ${r.one} ${n} is not sent, now or when the talk ends.` : `${Cap(r.one)} ${n} was already cancelled, and it is not sent.` };
-    if (claim.told) return { cancelled: n, sent: true, follow_up: 'already sent', read: `${Cap(r.one)} ${n} went to ${who} during the talk, so it cannot be unsent. ${who} was already told it is cancelled.` };
-    const maybe = claim.maybe ? ' It may have reached them before its hand-off died.' : '';
+    if (!claim.went) return { cancelled: n, sent: false, read: claim.fresh ? `Cancelled: ${r.one} ${n} is not sent, now or when the talk ends.` : `${Cap(r.one)} ${n} was already cancelled, and it is not sent.` };
+    if (claim.told) return { cancelled: n, sent: true, follow_up: 'already sent', read: `${Cap(r.one)} ${n} ${claim.went} to ${who} during the talk, so it cannot be unsent. ${who} was already told it is cancelled.` };
     const told = await tellAgent(talk, r, n, claim.d, claim.by);
     const what = {
-      sent: `${who} has been sent a follow-up that he cancelled it.${maybe}`,
+      sent: `${who} has been sent a follow-up that he cancelled it.`,
       busy: `A follow-up saying he cancelled it is already on its way to ${who}.`,
       failed: `The follow-up saying he cancelled it did not reach ${who}. Say that plainly: the end of the talk tries once more, and if that fails too, the end message says so.`,
     }[told];
-    return { cancelled: n, sent: true, follow_up: told, read: `${Cap(r.one)} ${n} went to ${who} during the talk, so it cannot be unsent. ${what}` };
+    return { cancelled: n, sent: true, follow_up: told, read: `${Cap(r.one)} ${n} ${claim.went} to ${who} during the talk, so it cannot be unsent. ${what}` };
   };
   // THE HAND-OFF DURING THE TALK: one thing the voice noted, to the mailbox
   // of the agent the talk is with (RECIPIENTS and the talk's own record -
@@ -1756,7 +1756,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       return [
         labels[0],
         ...(said ? [`${labels[1]}${quote(said, part)}`] : []),
-          s.drafts.length ? `${labels[2]}${quote(s.drafts.map((d, i) => `${i + 1}. ${d.title} (why: ${d.why}${d.sent ? '; sent during the talk' : ''}${d.cancelled ? (d.cancelled.replaced ? `; replaced by ${d.cancelled.replaced}` : `; cancelled by him${d.sent ? ' after it was sent' : ', not sent'}`) : ''})`).join(' '), part)}` : `${r.drafts}: none.`,
+          s.drafts.length ? `${labels[2]}${quote(s.drafts.map((d, i) => `${i + 1}. ${d.title} (why: ${d.why}${d.sent ? '; sent during the talk' : ''}${d.cancelled ? `; ${d.cancelled.replaced ? `replaced by ${d.cancelled.replaced}` : 'cancelled by him'}${d.sent ? ' after it was sent' : d.cancelled.maybe || d.sending ? ', and it may already have gone' : ', not sent'}` : ''})`).join(' '), part)}` : `${r.drafts}: none.`,
         answers.length ? `${labels[3]}${quote(answers.length > 1 ? answers.map((t, i) => `${i + 1}. ${oneLine(t)}`).join(' ') : answers[0], part)}` : `${state}. No reply yet.`,
       ].join('\n');
     })].join('\n\n');

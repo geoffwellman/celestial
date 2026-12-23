@@ -1358,6 +1358,8 @@ test("a request cancelled or replaced in a talk shows as not sent, and one that 
     { title: "Drop the old banner", why: "It is stale.", criteria: [], at, cancelled: { at: "2026-12-05T09:03:00.000Z" } },
     { title: "Put gadget first", why: "Its launch comes first.", criteria: [], at, cancelled: { at: "2026-12-05T09:03:10.000Z", replaced: 3 } },
     { title: "Fix the sign-in", why: "It fails.", criteria: [], at, sent: "2026-12-05T09:02:30.000Z", told: "2026-12-05T09:04:00.000Z", cancelled: { at: "2026-12-05T09:04:00.000Z" } },
+    { title: "Rank the queue", why: "It died on the way.", criteria: [], at, cancelled: { at: "2026-12-05T09:05:00.000Z", maybe: true } },
+    { title: "Ask for a report", why: "A new version went.", criteria: [], at, sent: "2026-12-05T09:05:30.000Z", cancelled: { at: "2026-12-05T09:06:00.000Z", replaced: 6 } },
   ]
   status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], drafts }, talks[0]] }] })
   await open()
@@ -1367,6 +1369,8 @@ test("a request cancelled or replaced in a talk shows as not sent, and one that 
   expect(list).toHaveTextContent(/Drop the old banner[\s\S]*Cancelled during the talk; not sent\./)
   expect(list).toHaveTextContent(/Put gadget first[\s\S]*Replaced by request 3 during the talk; not sent\./)
   expect(list).toHaveTextContent(/Fix the sign-in[\s\S]*Cancelled after it was sent to core during the talk; a follow-up told core\./)
+  expect(list).toHaveTextContent(/Rank the queue[\s\S]*Cancelled during the talk, when it may already have gone to core; core has not been told yet\./)
+  expect(list).toHaveTextContent(/Ask for a report[\s\S]*Replaced by request 6 after it was sent to core during the talk; core has not been told yet\./)
   expect(list).not.toHaveTextContent("Sent to core during the talk")
 })
 

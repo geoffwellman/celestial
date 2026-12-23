@@ -11,7 +11,10 @@ export interface Draft {
   // when the talk's end-of-talk message carried it to the agent, if it did
   endSent?: string
   // the owner cancelled it, or replaced it with the request at `replaced`: never sent (talk.mjs cancelDraftNow)
-  cancelled?: { at: string; replaced?: number }
+  // maybe: its hand-off died on the way, so it may already have reached the agent
+  cancelled?: { at: string; replaced?: number; maybe?: boolean }
+  // when a hand-off of it was started, while that is not known to have arrived
+  sending?: string
   // when a follow-up told the agent it was cancelled or replaced, after it had been sent
   told?: string
 }
