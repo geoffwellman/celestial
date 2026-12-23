@@ -715,10 +715,13 @@ ws_product_get() { # <wsdir> <product> <key>
 # With [product], only that name is answered - declared or not, so an
 # unknown name still falls through to the layout and the default.
 ws_orchestrator_modes() { # <wsdir> [product] -> "<product>\t<mode>\t<product|layout|default|workspace.local.yaml>" per line
-  local basej effj
-  basej="$(_yaml_json "$1/workspace.yaml")" || return 1
-  effj="$(_ws_effective_json "$1")" || return 1
-  jq -rn --slurpfile b "$basej" --slurpfile e "$effj" \
+  local bf ef rc=0
+  # the committed file and the merged view, each read through its descriptor (_yaml_pin)
+  _yaml_pin _yaml_json "$1/workspace.yaml" || return 1
+  bf="$_YAML_PIN_FD"
+  _yaml_pin _ws_effective_json "$1" || { exec {bf}<&-; return 1; }
+  ef="$_YAML_PIN_FD"
+  jq -rn --slurpfile b "/dev/fd/$bf" --slurpfile e "/dev/fd/$ef" \
     --arg one "${2:-}" --arg deflt "$(ws_orchestrators_default)" '
     def modes: IN("auto", "manual", "none");
     def own($y; $p): first(($y.products // [])[] | select(.name == $p) | .orchestrator) // "" | tostring;
@@ -733,7 +736,9 @@ ws_orchestrator_modes() { # <wsdir> [product] -> "<product>\t<mode>\t<product|la
        elif ($lay | modes) then [$lay, "layout"]
        else [$deflt, "default"] end)
     | if .[0] == "auto" and own($e[0]; $p) == "manual" then ["manual", "workspace.local.yaml"] else . end
-    | [$p] + . | @tsv'
+    | [$p] + . | @tsv' || rc=$?
+  exec {bf}<&- {ef}<&-
+  return "$rc"
 }
 
 ws_orchestrator_mode() { # <wsdir> <product> -> "<mode>\t<source>" (ws_orchestrator_modes for one product)

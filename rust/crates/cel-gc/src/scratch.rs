@@ -63,6 +63,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-example-{}",
     "cel-gateway-door-{name}-{}",
     "cel-gc-cache-{}-{}",
+    "cel-gc-caches-{}-{tag}",
     "cel-gc-glob-{}",
     "cel-gc-ident-{tag}-{}",
     "cel-gc-panes-{}",
@@ -127,7 +128,7 @@ const RUST_TEMPLATES: &[&str] = &[
 /// Where a folder moved to is named with this, then the pid of the sweep that moved it, then
 /// the folder's own name. It is never a candidate; a sweep that died leaves it, and the next
 /// sweep puts it back ([`restore_moved`]).
-const MOVED: &str = ".cel-moved-";
+pub(crate) const MOVED: &str = ".cel-moved-";
 
 fn six_alnum(s: &str) -> bool {
     s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -271,8 +272,10 @@ pub struct Subtree {
     pub fstype: String,
     pub root: String,
     pub point: String,
-    /// The inode of the mount namespace the process is in: a mount is the same one only in the same namespace.
-    pub ns: Option<u64>,
+    /// The mount id (mountinfo's first field). The kernel allocates these across all namespaces
+    /// while the mounts live, and a copy of a mount made in another namespace gets a new one
+    /// (checked with bwrap: /run was 34 on the host and 493 inside), so an id names one mount object.
+    pub id: Option<u64>,
 }
 
 /// Every hold of this user's processes on the scratch folder, read from /proc: by path, by
@@ -318,9 +321,8 @@ impl Proof {
                 };
                 match fs::read_to_string(proc.root().join(pid.to_string()).join("mountinfo")) {
                     Ok(text) => {
-                        let ns = ns_of(proc, &pid.to_string());
                         for line in text.lines() {
-                            mount_line(line, pid, ns, root, &mut p);
+                            mount_line(line, pid, root, &mut p);
                         }
                     }
                     Err(e) => {
@@ -433,12 +435,13 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The fields of one mountinfo line the holds are judged on: the device (`major:minor`), the
-/// root of the mount in its filesystem, the mount point, and the filesystem type.
-fn parse_mountinfo(line: &str) -> Option<(String, String, String, String)> {
+/// The fields of one mountinfo line the holds are judged on: the mount id, the device (`major:minor`),
+/// the root of the mount in its filesystem, the mount point, and the filesystem type.
+fn parse_mountinfo(line: &str) -> Option<(u64, String, String, String, String)> {
     let (left, right) = line.split_once(" - ")?;
     let f: Vec<&str> = left.split(' ').collect();
     Some((
+        f.first()?.parse().ok()?,
         f.get(2)?.to_string(),
         unescape(f.get(3)?),
         unescape(f.get(4)?),
@@ -448,8 +451,8 @@ fn parse_mountinfo(line: &str) -> Option<(String, String, String, String)> {
 
 /// Records one mountinfo line of `pid`: a subtree mount is a hold on its filesystem, and a mount
 /// point under the scratch folder is a path hold.
-fn mount_line(line: &str, pid: u32, ns: Option<u64>, root: &str, p: &mut Proof) {
-    let Some((dev, mroot, point, fstype)) = parse_mountinfo(line) else {
+fn mount_line(line: &str, pid: u32, root: &str, p: &mut Proof) {
+    let Some((id, dev, mroot, point, fstype)) = parse_mountinfo(line) else {
         return;
     };
     if mroot != "/" {
@@ -460,7 +463,7 @@ fn mount_line(line: &str, pid: u32, ns: Option<u64>, root: &str, p: &mut Proof) 
                 fstype,
                 root: mroot,
                 point: point.clone(),
-                ns,
+                id: Some(id),
             });
         }
     }
@@ -551,7 +554,7 @@ fn hold(
 /// How long a folder has been untouched, what it holds, and the identity of every entry in it
 /// (the folder itself included). `Young` as soon as anything in it changed within [`MIN_AGE`];
 /// `Err` when some of it cannot be read.
-enum Age {
+pub(crate) enum Age {
     Young,
     Old {
         bytes: u64,
@@ -560,7 +563,7 @@ enum Age {
     },
 }
 
-fn age_and_size(dir: &Path, now: SystemTime) -> Result<Age, String> {
+pub(crate) fn age_and_size(dir: &Path, now: SystemTime) -> Result<Age, String> {
     let top = fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut newest = top
         .modified()
@@ -614,42 +617,34 @@ fn is_young(now: SystemTime, m: SystemTime) -> bool {
 pub struct Place {
     pub dev: (u32, u32),
     pub fs_path: Option<String>,
-    /// The mount the folder lies under in this process's table: device, root and point.
-    pub mount: Option<((u32, u32), String, String)>,
-    /// The inode of this process's own mount namespace (None when it cannot be read).
-    pub own_ns: Option<u64>,
+    /// The mount the folder lies under in this process's table: its id, device, root and point.
+    pub mount: Option<Mount>,
 }
 
-/// The inode of the mount namespace of `who` (a pid, or "self"), or None when it cannot be read.
-fn ns_of(proc: &Proc, who: &str) -> Option<u64> {
-    fs::metadata(proc.root().join(who).join("ns/mnt"))
-        .ok()
-        .map(|m| m.ino())
-}
-
-/// One line of a mount table: the device, the root of the mount in its filesystem, the point.
-type Mount = ((u32, u32), String, String);
+/// One line of this process's mount table: the mount id, the device, the root of the mount in its
+/// filesystem, and the mount point.
+pub(crate) type Mount = (u64, (u32, u32), String, String);
 
 /// The mounts this process sees, from its own mount table.
-fn own_mounts(proc: &Proc) -> Vec<Mount> {
+pub(crate) fn own_mounts(proc: &Proc) -> Vec<Mount> {
     let Ok(text) = fs::read_to_string(proc.root().join("self/mountinfo")) else {
         return Vec::new();
     };
     text.lines()
         .filter_map(parse_mountinfo)
-        .filter_map(|(dev, root, point, _)| Some((parse_mm(&dev)?, root, point)))
+        .filter_map(|(id, dev, root, point, _)| Some((id, parse_mm(&dev)?, root, point)))
         .collect()
 }
 
 /// Where `real` lies: the longest mount point that contains it, its device, and the path it has
 /// inside that mount's filesystem.
-fn place_of(mounts: &[Mount], real: &str, root_dev: u64, own_ns: Option<u64>) -> Place {
+pub(crate) fn place_of(mounts: &[Mount], real: &str, root_dev: u64) -> Place {
     let dev = mm(root_dev);
     let under = mounts
         .iter()
-        .filter(|(_, _, point)| contains(point, real))
-        .max_by_key(|(_, _, point)| point.len());
-    let fs_path = under.map(|(_, root, point)| {
+        .filter(|(_, _, _, point)| contains(point, real))
+        .max_by_key(|(_, _, _, point)| point.len());
+    let fs_path = under.map(|(_, _, root, point)| {
         let rest = real[point.trim_end_matches('/').len()..].to_string();
         format!("{}{rest}", root.trim_end_matches('/'))
     });
@@ -657,7 +652,6 @@ fn place_of(mounts: &[Mount], real: &str, root_dev: u64, own_ns: Option<u64>) ->
         dev,
         fs_path,
         mount: under.cloned(),
-        own_ns,
     }
 }
 
@@ -679,7 +673,12 @@ fn overlaps_path(a: &str, b: &str) -> bool {
 /// filesystem and it is on the folder's device, or is btrfs or overlay, whose device numbers do
 /// not compare reliably; when the folder's path cannot be worked out, any such mount on the
 /// folder's device or on btrfs or overlay holds it.
-fn blocked(proof: &Proof, dir: &str, ids: &[(u64, u64)], place: &Place) -> Option<String> {
+pub(crate) fn blocked(
+    proof: &Proof,
+    dir: &str,
+    ids: &[(u64, u64)],
+    place: &Place,
+) -> Option<String> {
     if let Some(why) = &proof.unreadable {
         return Some(format!("proof unreadable: {why}"));
     }
@@ -695,11 +694,13 @@ fn blocked(proof: &Proof, dir: &str, ids: &[(u64, u64)], place: &Place) -> Optio
     }
     let portable = |s: &Subtree| s.fstype == "btrfs" || s.fstype == "overlay";
     // The ordinary mount of this folder's own filesystem (HOME, say): the very mount this process's
-    // table shows over the folder, seen in the same mount namespace. Another namespace's copy of it is
-    // not known to be the same mount, so it is not exempt.
-    let ordinary = |s: &Subtree| match (&place.mount, place.own_ns) {
-        (Some(m), Some(ns)) => s.ns == Some(ns) && s.dev == m.0 && s.root == m.1 && s.point == m.2,
-        _ => false,
+    // table shows over the folder, by its mount id. A copy of it in another namespace has its own id
+    // (see Subtree.id), so it is not exempt.
+    let ordinary = |s: &Subtree| match &place.mount {
+        Some((id, dev, root, point)) => {
+            s.id == Some(*id) && s.dev == *dev && s.root == *root && s.point == *point
+        }
+        None => false,
     };
     let hit = proof
         .subtrees
@@ -720,7 +721,7 @@ fn blocked(proof: &Proof, dir: &str, ids: &[(u64, u64)], place: &Place) -> Optio
 /// Renames `from` to `to` only when nothing is at `to`: renameat2 with RENAME_NOREPLACE, which fails
 /// with EEXIST on any name taken, an empty folder included. Never a plain rename: a filesystem that
 /// refuses the flag (see [`no_replace_unsupported`]) leaves the folder where it is.
-fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let bad = |e: std::ffi::NulError| std::io::Error::new(std::io::ErrorKind::InvalidInput, e);
     let a = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(bad)?;
@@ -755,7 +756,7 @@ fn no_replace_unsupported(e: &std::io::Error) -> bool {
 }
 
 /// Why a [`rename_noreplace`] failed, as a sweep says it.
-fn no_replace_reason(e: &std::io::Error, to: &str) -> String {
+pub(crate) fn no_replace_reason(e: &std::io::Error, to: &str) -> String {
     if e.raw_os_error() == Some(libc::EEXIST) {
         format!("{to} is taken")
     } else if no_replace_unsupported(e) {
@@ -769,7 +770,7 @@ fn no_replace_reason(e: &std::io::Error, to: &str) -> String {
 /// process may still belong to a running sweep, and stays. Otherwise it goes back under its own
 /// name, unless that name is taken or the filesystem cannot rename without replacing: then it stays
 /// moved, and every sweep says why, dry runs included. A dry run puts nothing back.
-fn restore_moved(root: &Path, proc: &Proc, dry: bool) -> Vec<(String, String)> {
+pub(crate) fn restore_moved(root: &Path, proc: &Proc, dry: bool) -> Vec<(String, String)> {
     let mut stuck = Vec::new();
     let Ok(rd) = fs::read_dir(root) else {
         return stuck;
@@ -806,7 +807,7 @@ fn restore_moved(root: &Path, proc: &Proc, dry: bool) -> Vec<(String, String)> {
 
 /// Keeps a moved folder: back under its own name when that name is still free, with why it stays.
 /// Otherwise it stays where it is, and the reason says so.
-fn keep_back(s: &mut Sweep, root: &Path, r: Removed, moved: &str, why: String) {
+pub(crate) fn keep_back(s: &mut Sweep, root: &Path, r: Removed, moved: &str, why: String) {
     let why = match rename_noreplace(&root.join(moved), &root.join(&r.name)) {
         Ok(()) => why,
         Err(e) => format!("{why}; left as {moved}: {}", no_replace_reason(&e, &r.name)),
@@ -822,7 +823,7 @@ const FIRST_PID_NS: &str = "pid:[4026531836]";
 /// processes, so a sweep here cannot see the holds of the others. NSpid cannot tell, since under the
 /// namespace's own /proc it lists one pid, as on the host. A container is such a namespace too, and
 /// refuses. None when the link cannot be read (a real /proc always has it for self).
-fn nested_pid_namespace(proc: &Proc) -> Option<String> {
+pub(crate) fn nested_pid_namespace(proc: &Proc) -> Option<String> {
     let ns = fs::read_link(proc.root().join("self/ns/pid")).ok()?;
     (ns.as_os_str() != FIRST_PID_NS).then(|| {
         "not swept: this process is in a pid namespace of its own, so /proc shows only that \
@@ -908,7 +909,6 @@ pub(crate) fn sweep_checked(
         }
     };
     let mounts = own_mounts(proc);
-    let own_ns = ns_of(proc, "self");
     s.kept.extend(restore_moved(&root, proc, dry));
     let rd = match fs::read_dir(&root) {
         Ok(rd) => rd,
@@ -940,7 +940,7 @@ pub(crate) fn sweep_checked(
             Ok(Age::Young) => s.kept.push((name, "changed within the last day".into())),
             Ok(Age::Old { bytes, days, ids }) => {
                 let dir = format!("{real}/{name}");
-                let place = place_of(&mounts, &dir, root_dev, own_ns);
+                let place = place_of(&mounts, &dir, root_dev);
                 match blocked(&proof, &dir, &ids, &place) {
                     Some(why) => s.kept.push((name, why)),
                     None => old.push((name, bytes, days)),
@@ -983,7 +983,7 @@ pub(crate) fn sweep_checked(
     let fresh = Proof::load(proc, uid, &real, shares);
     for (r, to) in moved {
         let dir = format!("{real}/{to}");
-        let place = place_of(&mounts, &dir, root_dev, own_ns);
+        let place = place_of(&mounts, &dir, root_dev);
         let verdict = match age_and_size(&root.join(&to), now) {
             Err(why) => Some(format!("cannot be read ({why})")),
             Ok(Age::Young) => Some("changed within the last day".into()),

@@ -539,7 +539,8 @@ _run_reviewer_git_env() { # -> `env -u ... K=V ...` for the end of a reviewer's 
 # folder per repo that its reviewers share. Cargo locks a target dir while it
 # builds, so two reviewers at once wait for each other rather than collide.
 # It is not ~/.cache/cel/target, the runtime's own build cache that `cel gc`
-# prunes (lib/rt.sh rt_gc_target): nothing sweeps this one.
+# prunes (lib/rt.sh rt_gc_target). `cel gc` removes this folder only once its
+# repo has no open review and it is a day untouched (rust/crates/cel-gc/src/caches.rs).
 # ONE FOLDER, ONE PR'S CRATES AT A TIME. Cargo would take a crate another PR's
 # checkout compiled there as this one's whenever this checkout's files are
 # older, so a reviewer's `cargo` is the plane's tools/reviewers/bin/cargo,
@@ -2113,9 +2114,7 @@ Nothing was stopped, claimed, written or started. Fix: $fix, then run this again
 # The workspace file that names a profile: workspace.yaml, or workspace.local.yaml
 # when only the per-box file names it (the refusal's fix points at that file).
 _run_profile_file() { # <wsdir> <profile>
-  local base
-  base="$(_yaml_json "$1/workspace.yaml")" \
-    && jq -e --arg n "$2" "$_WS_PROFILES | has(\$n)" "$base" >/dev/null 2>&1 \
+  _yaml_with _yaml_json "$1/workspace.yaml" jq -e --arg n "$2" "$_WS_PROFILES | has(\$n)" >/dev/null 2>&1 \
     && printf workspace.yaml || printf workspace.local.yaml
 }
 
@@ -5767,13 +5766,13 @@ _run_orch_verdict() { # ws role product name pane cwd runtime [session-file|-]
 # humans to read; callers that run it rebuild the argv from role/ws/product.
 run_orchestrator_candidates() { # <ws> <wsdir> <roster-json>
   local yj modes
-  yj="$(_yaml_json "$2/workspace.yaml")" || return 0
+  _yaml_json "$2/workspace.yaml" >/dev/null || return 0
   # ONE RESOLVER: each product's mode is ws_orchestrator_modes', the answer
   # `cel ws up` and the steward act on (workspace.local.yaml included) - never
   # derived a second time here. One call answers every product, so the cost
   # does not grow with the product count.
   modes="$(ws_orchestrator_modes "$2")" || return 0
-  jq -r --arg ws "$1" --arg wsdir "$2" --arg modetsv "$modes" --argjson roster "${3:-null}" '
+  _yaml_with _yaml_json "$2/workspace.yaml" jq -r --arg ws "$1" --arg wsdir "$2" --arg modetsv "$modes" --argjson roster "${3:-null}" '
     def agent_name: ascii_downcase | gsub("[^a-z0-9_-]+"; "-") | sub("^[^a-z]+"; "") | sub("-$"; "") | .[0:32];
     def dash: if . == null or . == "" then "-" else . end;
     ($modetsv | split("\n") | map(select(. != "") | split("\t") | {(.[0]): .[1]}) | add // {}) as $modes
@@ -5797,7 +5796,7 @@ run_orchestrator_candidates() { # <ws> <wsdir> <roster-json>
        (if $l then "live" else "-" end),
        ($l.name | dash), ($l.pane_id | dash), (($l.agent_status // "unknown") | dash),
        (($l.agent // $c.rt) | dash), ($l.cwd | dash), ($l.agent_session.value | dash)]
-    | @tsv' "$yj" 2>/dev/null || true
+    | @tsv' 2>/dev/null || true
 }
 
 run_orchestrator_rows() { # [only-ws] [roster-json] [record-sessions 1|0] [wsdir of only-ws] [its candidates]

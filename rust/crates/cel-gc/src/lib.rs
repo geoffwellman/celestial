@@ -14,6 +14,9 @@
 //! ([`checkouts`], their /proc read in [`procs`] too), the summary and the
 //! gc-kept.json cel doctor reads.
 //!
+//! The caches under `~/.cache/cel` that only grew ([`caches`]): the parsed
+//! settings (`yaml-json`) and the reviewers' build folders.
+//!
 //! Verbs beside the sweep, for the bash that asks them: `cel gc
 //! retire-target` and `cel gc retire-reviewer` (the one targeted
 //! retirement, [`retire`]: `cel pr land` and `cel agent stop reviewer`) and
@@ -31,6 +34,7 @@
 //! (rt_gc_target).
 
 pub mod cache;
+mod caches;
 mod checkouts;
 mod forge;
 mod ident;
@@ -486,6 +490,21 @@ impl Gc {
             );
             let root = format!("{}/{}", self.home, scratch::ROOT);
             for l in scratch::lines(&swept, &root, self.o.dry) {
+                out(&format!("{l}\n"));
+            }
+            // THE CACHES cel keeps under ~/.cache/cel, which only grew: the parsed settings and the
+            // reviewers' build folders (caches.rs). Like the scratch folder, they need none of the
+            // worktree pass's tools or locks.
+            let places = caches::Places::from_env(&self.home);
+            let swept = caches::sweep(
+                &places,
+                &self.proc,
+                cel_proc::procfs::euid(),
+                std::time::SystemTime::now(),
+                self.o.dry,
+                &mut samba::System,
+            );
+            for l in caches::lines(&swept, &places, self.o.dry) {
                 out(&format!("{l}\n"));
             }
         }

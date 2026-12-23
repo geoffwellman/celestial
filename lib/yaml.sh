@@ -42,7 +42,7 @@ _yaml_text() { # <file> <var>: the file's whole text, or fail
 _yaml_json() { # <file> -> path of the cached JSON
   local f="$1" dir key sum fresh="" before="" after=""
   if [ -n "$f" ] && [ -n "${_YAML_MEMO_OUT[$f]+x}" ] && _yaml_text "$f" before \
-    && [ "$before" = "${_YAML_MEMO_TEXT[$f]}" ] && [ -s "${_YAML_MEMO_OUT[$f]}" ]; then
+    && [ "$before" = "${_YAML_MEMO_TEXT[$f]}" ] && _yaml_mark "${_YAML_MEMO_OUT[$f]}"; then
     printf '%s' "${_YAML_MEMO_OUT[$f]}"; return 0
   fi
   _yaml_text "$f" before || before=""
@@ -59,7 +59,7 @@ _yaml_json() { # <file> -> path of the cached JSON
     key="nohash-$key"; fresh=1
   fi
   local out="$dir/$key.json"
-  if [ -n "$fresh" ] || [ ! -s "$out" ]; then
+  if [ -n "$fresh" ] || ! _yaml_mark "$out"; then
     mkdir -p "$dir"
     _yaml_cache_put "$out" "$fresh" yq -c . "$f" || return 1
   fi
@@ -69,10 +69,51 @@ _yaml_json() { # <file> -> path of the cached JSON
   fi
   printf '%s' "$out"
 }
+# A USE WITHOUT A PROCESS. cel gc removes an entry no read has used for a week (rust/crates/cel-gc
+# caches.rs). A hit's use is the shell's own read of the entry's first byte: a read of the file, which the
+# kernel records as the access time under the mount's rule - relatime updates it once a day, when it is
+# older than that; noatime never does, so there an entry is made again once a week, which is harmless.
+# No process is started. It fails when the entry is gone (or empty), and the caller makes the entry again.
+_yaml_mark() { { read -r -N 1 _yaml_byte <"$1"; } 2>/dev/null; }
+# THE ENTRY IS OPENED BEFORE IT IS READ. gc may remove an entry as soon as its path is given out, and a
+# reader that then opens the path finds nothing. _yaml_pin <producer> <file> opens the entry the producer
+# gives for <file> on a descriptor (_YAML_PIN_FD; its path is _YAML_PIN_PATH): the open keeps the text
+# whole, and the read goes on that descriptor. When the entry is gone by then, the producer makes it again
+# and the open is tried once more; a second miss returns 1. The caller closes the descriptor.
+_yaml_pin() { # <producer> <file>
+  local try
+  for try in 1 2; do
+    _YAML_PIN_PATH="$("$1" "$2")" || return 1
+    if { exec {_YAML_PIN_FD}< "$_YAML_PIN_PATH"; } 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
 _yqr() { # <jq args...> <file>   - the shape every read call here already has
   local -a args=("$@"); local file="${args[-1]}"; unset 'args[-1]'
-  local j; j="$(_yaml_json "$file")" || return 1
-  jq "${args[@]}" "$j"
+  _yaml_pin _yaml_json "$file" || return 1
+  local fd="$_YAML_PIN_FD" rc=0
+  jq "${args[@]}" <&"$fd" || rc=$?
+  exec {fd}<&-
+  return "$rc"
+}
+# THE ONE READER RULE. Every caller that reads a cache entry runs its command through _yaml_with: the entry
+# is opened by _yaml_pin (so a removal from then on cannot take it), and the command reads it as /dev/fd/N,
+# a descriptor that keeps the text. Where an argument is exactly %FILE% (jq --slurpfile x %FILE%) the path
+# goes there; otherwise it is the command's last argument. <producer> is _yaml_json or _ws_effective_json.
+# The command's stdout is its own. A command that cannot read its file makes this return non-zero.
+_yaml_with() { # <producer> <file> <command...>
+  local produce="$1" file="$2" fd rc=0 a placed=0
+  local -a argv=()
+  shift 2
+  _yaml_pin "$produce" "$file" || return 1
+  fd="$_YAML_PIN_FD"
+  for a in "$@"; do
+    if [ "$a" = %FILE% ]; then argv+=("/dev/fd/$fd"); placed=1; else argv+=("$a"); fi
+  done
+  [ "$placed" = 1 ] || argv+=("/dev/fd/$fd")
+  "${argv[@]}" || rc=$?
+  exec {fd}<&-
+  return "$rc"
 }
 
 # A PER-BOX ROLE ROUTE, WITHOUT A SHARED-FILE EDIT. workspace.yaml is shared by
@@ -118,7 +159,7 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
   # itself is part of the identity too (`v5`: profiles, read with the old
   # worker_profiles), so a box updated to a new merge never serves a
   # result the old one wrote for the same two files.
-  local dir key out fresh="" deflt=""
+  local dir key out fresh="" deflt="" fb fl
   dir="${CEL_YAML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel/yaml-json}"
   key="merged-v5-$(basename "$basej" .json)-$(basename "$localj" .json)"
   # The built-in orchestrator default (lib/workspace.sh), when loaded: the
@@ -126,8 +167,14 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
   command -v ws_orchestrators_default >/dev/null 2>&1 && deflt="$(ws_orchestrators_default)"
   out="$dir/$key.json"
   [[ "$key" == *nohash-* ]] && fresh=1
-  if [ ! -s "$out" ] || [ -n "$fresh" ]; then
+  if [ -n "$fresh" ] || ! _yaml_mark "$out"; then
     mkdir -p "$dir"
+    # THE MERGE READS ITS TWO INPUTS THROUGH DESCRIPTORS (_yaml_pin): gc may remove either entry at any
+    # moment, and an open descriptor keeps its text whole while the merge reads it.
+    _yaml_pin _yaml_json "$base" || return 1
+    fb="$_YAML_PIN_FD"
+    _yaml_pin _yaml_json "$localf" || { exec {fb}<&-; return 1; }
+    fl="$_YAML_PIN_FD"
     _yaml_cache_put "$out" "$fresh" jq -s --arg deflt "$deflt" '
       .[0] as $b | .[1] as $l |
       ($b.layout | if type == "object" then (.orchestrators // "") else "" end) as $lay |
@@ -171,12 +218,14 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
       # me: is per login by definition. A committed one would name the same
       # person on every teammate'"'"'s box, so only the local file'"'"'s counts.
       | (if $l.me != null then .me = $l.me else del(.me) end)
-    ' "$basej" "$localj" || {
+    ' /dev/fd/"$fb" /dev/fd/"$fl" || {
+      exec {fb}<&- {fl}<&-
       # Valid YAML of the wrong shape (`role_profiles: []`) fails the merge;
       # like a parse error, it costs the override, not the box's routing.
       c_warn "$wsdir/workspace.local.yaml does not merge (a key has the wrong type) - ignoring it, using workspace.yaml alone" >&2
       printf '%s' "$basej"; return 0
     }
+    exec {fb}<&- {fl}<&-
   fi
   printf '%s' "$out"
 }
@@ -194,6 +243,9 @@ _yaml_set_top_key() { # <file> <key> <json list>
 }
 _yqr_ws() { # <jq args...> <wsdir>   - _yqr, but over the merged local view
   local -a args=("$@"); local wsdir="${args[-1]}"; unset 'args[-1]'
-  local j; j="$(_ws_effective_json "$wsdir")" || return 1
-  jq "${args[@]}" "$j"
+  _yaml_pin _ws_effective_json "$wsdir" || return 1
+  local fd="$_YAML_PIN_FD" rc=0
+  jq "${args[@]}" <&"$fd" || rc=$?
+  exec {fd}<&-
+  return "$rc"
 }

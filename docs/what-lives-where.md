@@ -9,7 +9,8 @@ The repo is **mechanism only**. Your setup never lands in it:
 | Published pages | `~/.local/share/cel/pages*` | never |
 | The Rust runtime, one folder per commit ([runtime](runtime.md)) | `~/.local/share/cel/bin/<commit>/`, `bin/current` | never (built by `cel update`) |
 | The runtime's cargo build cache | `~/.cache/cel/target` | never (pruned by `cel gc`) |
-| Reviewers' cargo builds, one folder per repo shared by its reviewers | `~/.cache/cel/target-review-<repo>` | never (see below) |
+| Reviewers' cargo builds, one folder per repo shared by its reviewers | `~/.cache/cel/target-review-<repo>` | never; `cel gc` removes it once its repo has no open review and it is a day untouched (see below) |
+| Settings files read as JSON (one entry per file and content) | `~/.cache/cel/yaml-json` | never; `cel gc` removes an entry no read has used for 7 days, and a read makes it again (see below) |
 | Workspace content + overrides | `~/ws/<name>` (own private repo) | yours |
 | A product's backlog under the file backend ([backlog](backlog.md)) | `<ws>/.cel/products/<p>/backlog.yaml` (open and recently done items) and `backlog.archive.yaml` (archived done items), beside its lock, log and cache | never (`.cel/` is gitignored; `cel backlog list --all --json` exports the open items, `cel backlog list --archived --json` the archive) |
 | Secrets | `<ws>/env.local` (gitignored) | never |
@@ -34,13 +35,25 @@ another checkout or commit built there last ([runtime](runtime.md)). The real
 cargo is rustup's, `${CARGO_HOME:-~/.cargo}/bin/cargo`, which every reviewer
 launch also puts on its PATH after the shim's folder, whatever PATH the
 launch came with; else the next cargo on PATH; with neither, the shim says
-where it looked and fails. Nothing
-prunes these folders: `cel gc` sweeps only `~/.cache/cel/target`, and cannot
-tell whether a reviewer is building in one. They grow without bound as
-dependencies and toolchains change. Check them with
-`du -sh ~/.cache/cel/target-review-*`; clear one when
-no reviewer of that repo is running with `rm -rf ~/.cache/cel/target-review-<repo>`
-(cargo rebuilds it on the next review).
+where it looked and fails. `cel gc` removes one of these folders when all of these hold (rust/crates/cel-gc/src/caches.rs):
+its repo has no open review in the reviewer registry (`~/.local/state/cel/reviewers.json`, one row per
+review); nothing in it was written for a day; no cargo build holds its lock (a `.cel-checkout.lock`, or a
+profile's `.cargo-lock`); and no process has a working directory, file or mapping in it. The sweep judges it
+again after moving it to a private name, so a review that starts while gc looks keeps it. If the registry
+cannot be read, no folder is removed and gc says so. The shared `target` (the runtime's), a `target-review`
+without a repo, and `rt-src` are never removed. `cel gc --dry-run` lists each folder it would remove.
+
+## The parsed settings cache
+
+`~/.cache/cel/yaml-json` holds the settings files as JSON (lib/yaml.sh), one entry per file and content.
+A read makes the entry it needs, and a hit records its use without starting a process: the shell reads the
+entry's first byte, and the kernel sets the access time under the mount's rule (relatime, the usual mount,
+updates it once a day). `cel gc` removes an entry whose access time is a week old. On a noatime mount no read
+records a use, so an entry is made again once a week instead: harmless, one conversion. A pass examines at most 5,000 entries and runs for at
+most 3 seconds, and resumes where the last pass stopped (`gc-yaml-json.cursor` in the gc state), so
+successive passes cover the whole folder. A temp file a killed writer left is removed once it is a day
+old. A reader whose entry is removed under it opens the entry on a descriptor, and when it is already gone,
+makes it again. `CEL_YAML_CACHE` moves the folder.
 
 ## Cleanup safety
 

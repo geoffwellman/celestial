@@ -772,12 +772,18 @@ fn a_process_holding_a_folder_file_through_a_link_outside_it_keeps_the_folder() 
 
 #[test]
 fn a_mount_line_gives_its_device_root_point_and_type_with_octal_escapes() {
-    let (dev, root, point, fstype) =
+    let (id, dev, root, point, fstype) =
         parse_mountinfo("36 35 98:0 /mnt/a\\040b /data rw,relatime shared:1 - ext4 /dev/sda1 rw")
             .unwrap();
     assert_eq!(
-        (dev.as_str(), root.as_str(), point.as_str(), fstype.as_str()),
-        ("98:0", "/mnt/a b", "/data", "ext4")
+        (
+            id,
+            dev.as_str(),
+            root.as_str(),
+            point.as_str(),
+            fstype.as_str()
+        ),
+        (36, "98:0", "/mnt/a b", "/data", "ext4")
     );
 }
 
@@ -791,7 +797,6 @@ fn a_subtree_mount_holds_only_where_its_source_overlaps_the_folders_path() {
         dev: (8, 1),
         fs_path: Some("/home/r/cel-tmp/a".into()),
         mount: None,
-        own_ns: None,
     };
     let sub = |dev: (u32, u32), fstype: &str, root: &str| Proof {
         subtrees: vec![Subtree {
@@ -800,7 +805,7 @@ fn a_subtree_mount_holds_only_where_its_source_overlaps_the_folders_path() {
             fstype: fstype.into(),
             root: root.into(),
             point: "/x".into(),
-            ns: None,
+            id: None,
         }],
         ..Default::default()
     };
@@ -815,7 +820,6 @@ fn a_subtree_mount_holds_only_where_its_source_overlaps_the_folders_path() {
         dev: (8, 1),
         fs_path: Some("/home/r/cel-tmp/a".into()),
         mount: None,
-        own_ns: None,
     };
     assert!(blocked(
         &sub((8, 1), "ext4", "/home/r/cel-tmp/b"),
@@ -830,12 +834,12 @@ fn a_subtree_mount_holds_only_where_its_source_overlaps_the_folders_path() {
 #[test]
 fn a_folder_is_placed_by_the_mount_it_lies_under() {
     let mounts = vec![
-        ((8, 1), "/".to_string(), "/".to_string()),
-        ((8, 1), "/srv/data".to_string(), "/mnt/data".to_string()),
+        (1, (8, 1), "/".to_string(), "/".to_string()),
+        (2, (8, 1), "/srv/data".to_string(), "/mnt/data".to_string()),
     ];
-    let p = place_of(&mounts, "/mnt/data/cel-tmp/x", 2049, None);
+    let p = place_of(&mounts, "/mnt/data/cel-tmp/x", 2049);
     assert_eq!(p.fs_path.as_deref(), Some("/srv/data/cel-tmp/x"));
-    let q = place_of(&mounts, "/home/geoff/x", 2049, None);
+    let q = place_of(&mounts, "/home/geoff/x", 2049);
     assert_eq!(q.fs_path.as_deref(), Some("/home/geoff/x"));
 }
 
@@ -1050,31 +1054,32 @@ fn a_moved_folder_whose_pid_now_runs_another_program_is_put_back_and_judged() {
     );
 }
 
-/// A fake process of this user, whose mount table is `mountinfo` and whose mount namespace is the file
-/// `ns` (processes that share that file share a namespace). It holds nothing else.
-fn fake_mount_pid(proc: &Path, pid: u32, mountinfo: &str, ns: &Path) {
+/// A fake process of this user, whose mount table is `mountinfo`. It has no namespace link readable
+/// (as for another user's process, whose ns/mnt stat is refused) and holds nothing else.
+fn fake_mount_pid(proc: &Path, pid: u32, mountinfo: &str) {
     let d = fake_pid(proc, pid, "sh", 'S');
     fs::write(d.join("mountinfo"), mountinfo).unwrap();
-    fs::create_dir_all(d.join("ns")).unwrap();
-    fs::hard_link(ns, d.join("ns/mnt")).unwrap();
     symlink("/", d.join("cwd")).unwrap();
     symlink("/", d.join("root")).unwrap();
     fs::create_dir_all(d.join("fd")).unwrap();
     fs::write(d.join("maps"), "").unwrap();
 }
 
-/// The sweep's own process in a fake /proc: its mount table, its mount namespace and its pid namespace.
-fn fake_self(proc: &Path, mountinfo: &str, ns: &Path, pid_ns: &str) {
+/// The sweep's own process in a fake /proc: its mount table and its pid namespace.
+fn fake_self(proc: &Path, mountinfo: &str, pid_ns: &str) {
     fs::create_dir_all(proc.join("self/ns")).unwrap();
     fs::write(proc.join("self/mountinfo"), mountinfo).unwrap();
-    fs::hard_link(ns, proc.join("self/ns/mnt")).unwrap();
     symlink(pid_ns, proc.join("self/ns/pid")).unwrap();
 }
 
-/// The ordinary mount of HOME: a btrfs subvolume (`/@home/fx`) mounted at the fixture's own folder.
-fn home_mount_line(point: &Path) -> String {
+/// The mount id HOME's own mount has in this process's table.
+const OWN_ID: u64 = 36;
+
+/// The ordinary mount of HOME: a btrfs subvolume (`/@home/fx`) mounted at the fixture's own folder,
+/// with mount id `id`.
+fn home_mount_line(id: u64, point: &Path) -> String {
     format!(
-        "36 35 0:50 /@home/fx {} rw,relatime - btrfs /dev/sda2 rw\n",
+        "{id} 35 0:50 /@home/fx {} rw,relatime - btrfs /dev/sda2 rw\n",
         point.display()
     )
 }
@@ -1089,12 +1094,11 @@ fn the_ordinary_mount_of_home_holds_nothing() {
     folder(&root.join("cel-tests.OLD001"), 4);
     age(&root.join("cel-tests.OLD001"), 2);
     let fp = t.0.join("proc");
-    let ns_a = t.0.join("ns-a");
-    fs::write(&ns_a, "").unwrap();
     let point = fs::canonicalize(&t.0).unwrap();
-    let line = home_mount_line(&point);
-    fake_self(&fp, &line, &ns_a, FIRST_PID_NS);
-    fake_mount_pid(&fp, 77, &line, &ns_a);
+    let line = home_mount_line(OWN_ID, &point);
+    fake_self(&fp, &line, FIRST_PID_NS);
+    // another process, with no namespace link readable at all, sees HOME's mount under the same id
+    fake_mount_pid(&fp, 77, &line);
     let s = sweep(
         &home,
         &Proc::new(&fp),
@@ -1122,14 +1126,10 @@ fn the_same_mount_of_home_in_another_namespace_keeps_the_folder() {
     folder(&root.join("cel-tests.OLD001"), 4);
     age(&root.join("cel-tests.OLD001"), 2);
     let fp = t.0.join("proc");
-    let ns_a = t.0.join("ns-a");
-    let ns_b = t.0.join("ns-b");
-    fs::write(&ns_a, "").unwrap();
-    fs::write(&ns_b, "").unwrap();
     let point = fs::canonicalize(&t.0).unwrap();
-    let line = home_mount_line(&point);
-    fake_self(&fp, &line, &ns_a, FIRST_PID_NS);
-    fake_mount_pid(&fp, 78, &line, &ns_b);
+    fake_self(&fp, &home_mount_line(OWN_ID, &point), FIRST_PID_NS);
+    // a copy of HOME's mount in another namespace has a new id (bwrap: /run 34 became 493)
+    fake_mount_pid(&fp, 78, &home_mount_line(493, &point));
     let s = sweep(
         &home,
         &Proc::new(&fp),
@@ -1156,13 +1156,11 @@ fn a_bind_of_the_folder_itself_keeps_it() {
     folder(&root.join("cel-tests.OLD001"), 4);
     age(&root.join("cel-tests.OLD001"), 2);
     let fp = t.0.join("proc");
-    let ns_a = t.0.join("ns-a");
-    fs::write(&ns_a, "").unwrap();
     let point = fs::canonicalize(&t.0).unwrap();
-    let own = home_mount_line(&point);
+    let own = home_mount_line(OWN_ID, &point);
     let bind = "37 36 0:50 /@home/fx/home/.cache/cel-tmp/cel-tests.OLD001 /elsewhere rw - btrfs /dev/sda2 rw\n";
-    fake_self(&fp, &own, &ns_a, FIRST_PID_NS);
-    fake_mount_pid(&fp, 79, bind, &ns_a);
+    fake_self(&fp, &own, FIRST_PID_NS);
+    fake_mount_pid(&fp, 79, bind);
     let s = sweep(
         &home,
         &Proc::new(&fp),
@@ -1185,9 +1183,7 @@ fn a_sweep_in_a_nested_pid_namespace_refuses_and_says_why() {
         folder(&old, 4);
         age(&old, 2);
         let fp = t.0.join("proc");
-        let ns_a = t.0.join("ns-a");
-        fs::write(&ns_a, "").unwrap();
-        fake_self(&fp, "", &ns_a, pid_ns);
+        fake_self(&fp, "", pid_ns);
         let s = sweep_here(
             &home,
             &Proc::new(&fp),
@@ -1214,9 +1210,7 @@ fn a_nested_pid_namespace_says_nothing_when_there_is_no_scratch_folder() {
     let home = t.0.join("bare-home");
     fs::create_dir_all(&home).unwrap();
     let fp = t.0.join("proc");
-    let ns_a = t.0.join("ns-a");
-    fs::write(&ns_a, "").unwrap();
-    fake_self(&fp, "", &ns_a, "pid:[4026532515]");
+    fake_self(&fp, "", "pid:[4026532515]");
     let s = sweep_here(
         &home,
         &Proc::new(&fp),

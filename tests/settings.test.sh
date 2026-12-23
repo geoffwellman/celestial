@@ -640,3 +640,24 @@ test_an_update_channel_cel_does_not_know_shows_as_release() {
     assert_eq "$got" "$([ "$v" = main ] && echo main || echo release) box" || return 1
   done
 }
+
+# A settings file whose cache entry a gc pass removes between the entry's path being given out and its read:
+# the reader makes the entry again and the value is the file's. The reader used to read the path it was given,
+# find nothing and answer {} - which the Settings screen would show, and a save would write over.
+test_settings_json_of_reads_the_file_when_gc_removes_its_entry_in_the_window() {
+  local T got
+  T="$(mktemp -d)"
+  printf 'name: demo\nthings: 3\n' >"$T/config.yaml"
+  got="$(SETT_T="$T" CEL_YAML_CACHE="$T/yaml-json" /bin/bash -c '
+    source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/yaml.sh"; source "$CEL_ROOT/lib/settings.sh"
+    eval "$(declare -f _yaml_json | sed "1s/^_yaml_json/_yaml_json_real/")"
+    _yaml_json() {
+      local p; p="$(_yaml_json_real "$@")" || return 1
+      if [ ! -e "$SETT_T/removed-once" ]; then : >"$SETT_T/removed-once"; rm -f -- "$p"; fi
+      printf "%s" "$p"
+    }
+    _settings_json_of "$SETT_T/config.yaml"' 2>&1)"
+  [ -e "$T/removed-once" ] || { echo "the window was never reached: $got"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c . <<<"$got" 2>/dev/null)" '{"name":"demo","things":3}' || { echo "got: $got"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

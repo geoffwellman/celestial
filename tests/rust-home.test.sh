@@ -237,3 +237,53 @@ test_cel_box_build_slot_refuses_a_cargo_without_the_pinned_toolchain() {
   [ ! -s "$LOG" ] || { echo "a stand-in ran: $(cat "$LOG")"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A checkout with no rust-toolchain file above it: the box's default toolchain runs, and rustup's settings.toml
+# must name one that is installed (lib/rustenv.sh _rust_default_check). Each refusal is said in words and runs nothing.
+_rh_plain_ws() { # <dir>
+  mkdir -p "$1" && printf '[package]\nname = "w"\nversion = "0.0.0"\nedition = "2021"\n' > "$1/Cargo.toml"
+}
+_rh_default_bins() { # <real home> <toolchain>: a stand-in cargo and rustc, executable, under the toolchain
+  local d="$1/.rustup/toolchains/$2/bin"
+  mkdir -p "$d" && printf '#!/bin/sh\nexit 0\n' > "$d/cargo" && cp "$d/cargo" "$d/rustc" && chmod 0755 "$d/cargo" "$d/rustc"
+}
+
+test_a_build_with_no_toolchain_file_and_no_default_named_is_refused_and_nothing_runs() {
+  _rh_setup
+  local plain="$T/ws/plain"; _rh_plain_ws "$plain"
+  mkdir -p "$REAL/.rustup" && printf '[settings]\nversion = "12"\n' > "$REAL/.rustup/settings.toml"
+  local rc=0
+  _rh_in "$SCR" "$REAL" "$BIN:/usr/bin:/bin" "cd '$plain' && CARGO_TARGET_DIR='$T/target' rt_cargo build --release" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "no rust-toolchain file names the compiler above $plain, and $REAL/.rustup names no default toolchain" \
+    || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "nothing was downloaded" || { rm -rf "$T"; return 1; }
+  [ ! -s "$LOG" ] || { echo "a stand-in ran: $(cat "$LOG")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_a_build_with_no_toolchain_file_whose_named_default_is_not_installed_is_refused() {
+  _rh_setup
+  local plain="$T/ws/plain"; _rh_plain_ws "$plain"
+  mkdir -p "$REAL/.rustup" && printf 'default_toolchain = "1.99.0-x86_64-unknown-linux-gnu"\n' > "$REAL/.rustup/settings.toml"
+  local rc=0
+  _rh_in "$SCR" "$REAL" "$BIN:/usr/bin:/bin" "cd '$plain' && CARGO_TARGET_DIR='$T/target' rt_cargo build --release" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "the default toolchain 1.99.0-x86_64-unknown-linux-gnu is not installed in $REAL/.rustup" \
+    || { cat "$T/out"; rm -rf "$T"; return 1; }
+  [ ! -s "$LOG" ] || { echo "a stand-in ran: $(cat "$LOG")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_a_build_with_no_toolchain_file_runs_the_installed_default_and_downloads_nothing() {
+  _rh_setup
+  local plain="$T/ws/plain"; _rh_plain_ws "$plain"
+  mkdir -p "$REAL/.rustup" && printf 'default_toolchain = "1.99.0-x86_64-unknown-linux-gnu"\n' > "$REAL/.rustup/settings.toml"
+  _rh_default_bins "$REAL" "1.99.0-x86_64-unknown-linux-gnu"
+  local rc=0
+  _rh_in "$SCR" "$REAL" "$BIN:/usr/bin:/bin" "cd '$plain' && CARGO_TARGET_DIR='$T/target' rt_cargo build --release" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$LOG"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$LOG")" "cargo build --release" || { cat "$LOG"; rm -rf "$T"; return 1; }
+  ! grep -q downloaded "$LOG" || { echo "a toolchain was downloaded"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
