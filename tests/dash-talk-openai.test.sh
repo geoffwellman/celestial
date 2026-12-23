@@ -83,7 +83,7 @@ out.secretLife = s.body.expires_after;
   assert_eq "$(jq -r .url <<<"$out")" "ws://127.0.0.1:PORT/v1/realtime?model=gpt-realtime-2.1"
   assert_eq "$(jq -c .asked <<<"$out")" '[1,"POST","/v1/realtime/client_secrets","realtime","gpt-realtime-2.1","marin","gpt-4o-mini-transcribe"]'
   assert_eq "$(jq -r .prompt <<<"$out")" "true"
-  assert_eq "$(jq -c .tools <<<"$out")" '[14,"function","list_backlog",true,true]'
+  assert_eq "$(jq -c .tools <<<"$out")" '[15,"function","list_backlog",true,true]'
   assert_eq "$(jq -c .secretLife <<<"$out")" '{"anchor":"created_at","seconds":60}'
 }
 

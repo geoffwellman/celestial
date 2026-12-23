@@ -548,7 +548,7 @@ out.asks = resumed.length;
   # only once the pick-up token's minute has passed
   assert_eq "$(jq -c .window <<<"$out")" '[0.1,0.06]'
   assert_eq "$(jq -c .r1 <<<"$out")" '[200,true,"r2",true]'
-  assert_eq "$(jq -c '.asked | [.handle, .tools, .model, .voice]' <<<"$out")" '["h1",14,"gemini-4-live","Kore"]'
+  assert_eq "$(jq -c '.asked | [.handle, .tools, .model, .voice]' <<<"$out")" '["h1",15,"gemini-4-live","Kore"]'
   assert_contains "$(jq -r .asked.system <<<"$out")" 'You are the voice of widget-lead, the lead of the product "widget"'
   assert_eq "$(jq -r .sameEnd <<<"$out")" "true"
   assert_eq "$(jq -r .refused <<<"$out")" "502"
@@ -795,7 +795,7 @@ console.log(JSON.stringify({ grant: g.code, provider: g.body.provider, url: g.bo
 JS
   local out; out="$(node "$T/fake.mjs")"
   rm -rf "$T"
-  assert_eq "$out" '{"grant":200,"provider":"fake","url":"fake://voice","usd":0.1,"tools":14,"drafted":1,"end":200,"line":"fake says no","mailed":1}'
+  assert_eq "$out" '{"grant":200,"provider":"fake","url":"fake://voice","usd":0.1,"tools":15,"drafted":1,"end":200,"line":"fake says no","mailed":1}'
 }
 
 # DECISIONS BY VOICE (docs/talk.md): the owner's own talk reads his cards
