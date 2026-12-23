@@ -296,6 +296,17 @@ profile, or a lane's launch-profile; a reviewer's binding is none, since a
 reviewer runs on pi through the gateway - so the owner sees it before he applies
 the pools. Such a profile does not block a save: `pools set` says it as a warning,
 and the dashboard's Check shows it, but `pools --apply` refuses until it is fixed.
+**A workspace that cannot be checked.** The check reads each registered workspace's settings. A workspace it
+cannot read is a fault, not a clean one: a folder that is missing or has no `workspace.yaml`, a `workspace.yaml`
+that is not YAML, a settings shape the check cannot read (a `role_profiles` that is not a map, a `repos` or
+`products` entry that is not one), a pipeline file that is not YAML, a registry that cannot be read. `--check`
+says each one in plain words, with the key at fault where it is known, `--json` counts it in `faults` (so `ok`
+is false), and `pools --apply` refuses while one stands, including from the Accounts screen, whose Apply is off
+whenever `faults` is not empty. Once the pools apply, a launch of claude from such a workspace is refused, with
+the same sentence and the fix. This is every claude launch from it, with or without `via: gateway`, since its
+settings are the ones that would name its pool. A launch of another runtime (omp, pi, codex, opencode) from it is
+not refused: those runtimes do not bill the box's Claude login, and the gateway door picks their pool from the
+workspace map in the box config, which these settings do not change.
 Solo and orchestrator product agents with no profile bound (on the workspace or
 the product) warn in `--check` when their workspace runs claude, and name the key
 to bind; the apply still goes through. A profile nothing names is declared, not in use, and is no fault. The

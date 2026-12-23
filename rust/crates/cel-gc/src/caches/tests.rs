@@ -428,7 +428,10 @@ fn a_registry_that_cannot_be_read_keeps_every_folder() {
         &mut no_between,
     );
     assert!(s.removed.is_empty());
-    assert_eq!(s.note, None);
+    assert!(s
+        .note
+        .as_deref()
+        .is_some_and(|n| n.contains("reviewer registry cannot be read")));
     assert!(s
         .kept
         .iter()
@@ -728,6 +731,31 @@ fn a_nested_pid_namespace_says_so_when_a_review_folder_would_be_looked_at() {
         s.note
             .as_deref()
             .is_some_and(|n| n.contains("pid namespace")),
+        "{s:?}"
+    );
+    assert!(s.removed.is_empty());
+}
+
+#[test]
+fn an_unreadable_registry_with_a_review_folder_says_so_in_the_note() {
+    let t = fixture("registry-note");
+    let root = t.0.join("cache");
+    fs::create_dir_all(root.join("target-review-widget")).unwrap();
+    let s = sweep_reviews(
+        &root,
+        &t.0.join("registry.json"),
+        &Err("not a registry".to_string()),
+        &no_processes(&t),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut NoShares,
+        &mut no_between,
+    );
+    assert!(
+        s.note
+            .as_deref()
+            .is_some_and(|n| n.contains("reviewer registry cannot be read")),
         "{s:?}"
     );
     assert!(s.removed.is_empty());

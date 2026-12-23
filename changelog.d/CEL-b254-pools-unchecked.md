@@ -1,0 +1,3 @@
+### Fixed
+- Applying the gateway pools no longer goes through when a workspace could not be checked. A workspace whose folder is missing, whose `workspace.yaml` is not YAML, whose settings have a shape the check cannot read (a `role_profiles` that is not a map), or whose pipeline file is not YAML is named by `cel gateway pools --check` in plain words, counts as a fault in `--json`, and makes `pools --apply` (and the Accounts screen's Apply) refuse. A registry that cannot be read is named the same way.
+- Once the pools apply, a Claude launch from a workspace that cannot be checked is refused with the same sentence and its fix, whatever profile it names. Launches of other runtimes are not refused: they do not bill the box's Claude login.

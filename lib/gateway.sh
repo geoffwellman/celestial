@@ -1820,6 +1820,54 @@ _gateway_product_unbound_warnings() { # <workspace> <wsdir>
   return "$rc"
 }
 
+# A WORKSPACE THAT CANNOT BE CHECKED. The pools' checks read each registered workspace's settings. When one
+# of them cannot be read the check has not looked, and a clean answer would be a lie. This prints the first
+# reason found, in plain words, and returns 1; a workspace that can be checked prints nothing and returns 0.
+_gateway_settings_why() { # <wsdir> -> the reason, when it cannot be checked
+  local wsdir="$1" fd
+  [ -n "$wsdir" ] || { printf 'its registry entry names no folder'; return 1; }
+  [ -d "$wsdir" ] || { printf 'its folder %s is missing' "$wsdir"; return 1; }
+  [ -f "$wsdir/workspace.yaml" ] || { printf 'its folder has no workspace.yaml'; return 1; }
+  _yaml_pin _yaml_json "$wsdir/workspace.yaml" || { printf 'its workspace.yaml cannot be read or parsed as YAML'; return 1; }
+  fd="$_YAML_PIN_FD"; exec {fd}<&-
+  _yaml_pin _ws_effective_json "$wsdir" || { printf 'its workspace.yaml and workspace.local.yaml cannot be merged'; return 1; }
+  fd="$_YAML_PIN_FD"; exec {fd}<&-
+  local shape
+  shape="$(_yaml_with _ws_effective_json "$wsdir" jq -r "$_GATEWAY_SHAPE_JQ" 2>/dev/null)" \
+    || { printf 'its settings cannot be read as a map'; return 1; }
+  [ -z "$shape" ] || { printf '%s' "$shape"; return 1; }
+  local f
+  for f in "$wsdir"/.cel/pipelines/*.yaml; do
+    [ -f "$f" ] || continue
+    _yaml_pin _yaml_json "$f" || { printf 'pipeline %s cannot be read or parsed as YAML' "${f##*/}"; return 1; }
+    fd="$_YAML_PIN_FD"; exec {fd}<&-
+  done
+  return 0
+}
+
+# The settings' shape, as the pools' checks read it: each problem in words, joined; empty when none. A key
+# named here is the one at fault, so the owner is told which key to look at, never a jq message.
+_GATEWAY_SHAPE_JQ='
+  def bad: . != null and (type != "object");
+  def listed($k): if (.[$k] | type) == "array" then .[$k] else [] end;
+  [
+    (if (.role_profiles | bad) then "role_profiles is not a map (it is \(.role_profiles | type))" else empty end),
+    (if .repos != null and (.repos | type) != "array" then "repos is not a list (it is \(.repos | type))" else empty end),
+    (if .products != null and (.products | type) != "array" then "products is not a list (it is \(.products | type))" else empty end),
+    (if (.worker_profiles | bad) then "worker_profiles is not a map (it is \(.worker_profiles | type))" else empty end),
+    (if (.profiles | bad) then "profiles is not a map (it is \(.profiles | type))" else empty end),
+    (listed("repos")[] | if type != "object" then "a repo entry is not a map"
+        elif (.role_profiles | bad) then "role_profiles of repo \(.name // "?") is not a map (it is \(.role_profiles | type))" else empty end),
+    (listed("products")[] | if type != "object" then "a product entry is not a map"
+        elif (.role_profiles | bad) then "role_profiles of product \(.name // "?") is not a map (it is \(.role_profiles | type))" else empty end)
+  ] | join("; ")'
+
+# The one sentence a workspace that cannot be checked gets: --check and --json, --apply's refusal, and a
+# Claude launch's refusal (lib/run.sh) all say it in these words. <name> <reason>.
+_gateway_unchecked_line() {
+  printf 'workspace.%s: %s could not be checked - %s. Until it can be, its Claude agents could bill outside the pools: fix it, then run --check again' "$1" "$1" "$2"
+}
+
 # The whole picture, read only, for `cel gateway pools --json` and the
 # dashboard: the base check, every gateway account (claude and codex) with its
 # pool and whether it is usable, every workspace on this box with the pool it
@@ -1829,8 +1877,8 @@ _gateway_product_unbound_warnings() { # <workspace> <wsdir>
 # one is a fault, as the launch would refuse it. rc 1 when the config is
 # unreadable.
 gateway_pools_json() {
-  local base names wmap dp dov set_on applied accounts login corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn=""
-  local name path kind mapped pool from p pp po
+  local base names wmap dp dov set_on applied accounts login corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn="" chk=""
+  local name path kind mapped pool from p pp po why look c u w
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
   declare -F registry_names >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/registry.sh"
@@ -1839,6 +1887,9 @@ gateway_pools_json() {
   dp="$(jq -r '.default_pool // empty' <<<"$base")"
   dov="$(jq -r '.default_overflow // empty' <<<"$base")"
   names="$(registry_names 2>/dev/null | jq -Rc 'select(length > 0)' | jq -sc '.')"
+  # a registry that cannot be read names no workspace: nothing would be checked, so that is said
+  registry_names >/dev/null 2>&1 \
+    || chk="$(printf 'workspace.registry\t%s' "workspace.registry: the workspace registry cannot be read, so no workspace is checked - fix or restore it, then run --check again")"$'\n'
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     path="$(registry_path "$name" 2>/dev/null)"
@@ -1859,13 +1910,23 @@ gateway_pools_json() {
     if [ "$set_on" = true ] && [ -z "$mapped" ] && [ -n "$pool" ]; then
       mapwarn="$mapwarn$(printf 'gateway.workspace_pools.%s\t%s' "$name" "gateway.workspace_pools.$name: $name is not on gateway.workspace_pools - it bills the box default pool $pool; map it to a pool to say which pool its agents bill")"$'\n'
     fi
-    if [ -n "$mapped" ] && [ -f "$path/workspace.yaml" ]; then
-      contra="$contra$(_gateway_pools_contradictions "$name" "$path" "$mapped")"$'\n'
+    # A workspace that cannot be read is a fault whether or not the pools are set: the check has not looked at it.
+    if ! why="$(_gateway_settings_why "$path")"; then
+      chk="$chk$(printf 'workspace.%s\t%s' "$name" "$(_gateway_unchecked_line "$name" "$why")")"$'\n'
+      continue
     fi
-    if [ "$set_on" = true ] && [ -f "$path/workspace.yaml" ]; then
-      cunb="$cunb$(_gateway_claude_profile_unbilled "$name" "$path")"$'\n'
-      pwarn="$pwarn$(_gateway_product_unbound_warnings "$name" "$path")"$'\n'
+    look=""
+    if [ -n "$mapped" ]; then
+      c="$(_gateway_pools_contradictions "$name" "$path" "$mapped")" && contra="$contra$c"$'\n' \
+        || look="its profiles could not be compared with the pool its workspace maps to"
     fi
+    if [ "$set_on" = true ]; then
+      u="$(_gateway_claude_profile_unbilled "$name" "$path")" && cunb="$cunb$u"$'\n' \
+        || look="its profiles could not be checked for Claude billing"
+      w="$(_gateway_product_unbound_warnings "$name" "$path")" && pwarn="$pwarn$w"$'\n' \
+        || look="its products could not be checked for Claude billing"
+    fi
+    [ -z "$look" ] || chk="$chk$(printf 'workspace.%s\t%s' "$name" "$(_gateway_unchecked_line "$name" "$look")")"$'\n'
   done < <(jq -r '.[]' <<<"$names")
   # core launches on core.pool, else gateway.default_pool (run.sh _run_core_default): with neither, it would get no pool
   # core.pool is the box config's, else agents.yaml defaults.core.pool - the same two places a launch reads
@@ -1910,14 +1971,15 @@ gateway_pools_json() {
       --argjson wf "$(printf '%s' "$contra" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson wv "$(printf '%s' "$warns" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson cu "$(printf '%s' "$cunb" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
-      --argjson up "$(printf '%s' "$unp" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" '
+      --argjson up "$(printf '%s' "$unp" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
+      --argjson ck "$(printf '%s' "$chk" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" '
     $base
     | .core = {pool: ($corepool | if . == "" then null else . end), from: ($corefrom | if . == "" then null else . end)}
     | .applied = $applied | .workspaces = ($ws | sort_by(.name))
     | .accounts = ($accounts | map(if .provider == "claude" and (.id | IN($login[].id)) then .usable = false else . end))
     | .pools |= map(.accounts |= map(if (.id | IN($login[].id)) then .usable = false else . end))
     | .warnings |= map(select(.line | test("no usable account") | not))
-    | .faults += $wf | .unbilled = $cu | .warnings += $wv
+    | .faults += $wf + $ck | .unbilled = $cu | .warnings += $wv
     | .unpooled = $up
     | . as $all
     # A pool some workspace maps to (or defaults to) with no usable account refuses every request from those workspaces:

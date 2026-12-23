@@ -8,3 +8,4 @@
 - The scratch sweep no longer keeps a folder because another user's process sees the home mount under a different namespace: a mount is identified by its mount id, so a copy of a mount in another namespace holds its folder and the sweep's own mount does not.
 - The suite's `test_sandbox_life_a_stop_cel_makes_is_cels_and_mail_resumes_it` no longer fails at clean-up: its fake launch runs in a session of its own, and clean-up ends that session and waits for it, rather than killing only the launch shell and removing the folder while the `cel sessions wake` it started still wrote into it.
 - The Rust toolchain's refusals with no `rust-toolchain` file (no default named, or a default that is not installed) have tests.
+- A real `cel gc` says so when the reviewer registry cannot be read and that keeps a review build folder: the note is set only when such a folder is there, since the kept lines showed only in `--dry-run`.

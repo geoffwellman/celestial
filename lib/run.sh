@@ -2077,8 +2077,16 @@ _run_model_routes_gateway() { # <role> <model>
 # keeps that line as its reason (lib/rex.sh, the steward's owed resumes).
 _run_box_login_refuse() { # <who> <role> <wsdir> <profile> <runtime> <via> [sandbox]
   local who="$1" role="$2" wsdir="$3" profile="$4" runtime="$5" via="$6" sandbox="${7:-}"
-  [ "$runtime" = claude ] && [ "$via" != gateway ] || return 0
+  [ "$runtime" = claude ] || return 0
   gateway_pools_applied || return 0
+  # A WORKSPACE THAT CANNOT BE CHECKED refuses every Claude launch from it, whatever its profile names: the
+  # settings that would say which pool it bills are the ones that cannot be read (lib/gateway.sh).
+  local unchecked
+  if ! unchecked="$(_gateway_settings_why "$wsdir")"; then
+    die "cel agent start $role: $who cannot launch on claude - $(_gateway_unchecked_line "$(ws_name "$wsdir")" "$unchecked")
+Nothing was stopped, claimed, written or started. Fix the workspace, then run this again."
+  fi
+  [ "$via" != gateway ] || return 0
   local ws settings mapped dp pool from why fix keys
   ws="$(ws_name "$wsdir")"
   settings="$(gateway_pool_settings_json)"
