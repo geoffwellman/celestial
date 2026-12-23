@@ -412,7 +412,7 @@ test("Lead and builder names the product's two standing agents with their state,
   const card = (await screen.findByRole("heading", { name: "Lead and builder" })).closest("section")!
   await waitFor(() => expect(card).toHaveTextContent("widget-lead: not running"))
   expect(card).toHaveTextContent(/widget-orch: working/)
-  expect(within(card).getByRole("link", { name: "Talk to widget" })).toHaveAttribute("href", "/talk?ws=alpha")
+  expect(within(card).getByRole("link", { name: "Talk to widget" })).toHaveAttribute("href", "/talk?ws=alpha&product=alpha%2Fwidget")
 })
 
 test("Lead and builder never says an agent is not running when the agent roster could not be read", async () => {

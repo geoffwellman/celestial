@@ -47,7 +47,7 @@ export interface TalkSession extends View {
 export const RECONNECTING = "The connection to the voice dropped; reconnecting."
 const TEST = "A test talk: the dashboard could not tell it came from you in a browser, so it stays here and never reaches an agent."
 const CLOSED = "The voice closed the session, so the talk ended."
-const SILENT = "The voice did not answer, so the talk did not start. Press Start talking again; if it keeps happening, use Check the connection."
+const SILENT = "The voice did not answer, so the talk did not start. Press Talk again; if it keeps happening, use Check the connection."
 // how often a live talk tells the server the page is still here
 const ALIVE_MS = 30000
 // how often a live talk asks what the agent has said since
@@ -76,9 +76,9 @@ type Why = (ended: Ended) => string
 
 const micLine = (error: unknown) => {
   const name = typeof error === "object" && error !== null && "name" in error ? String(error.name) : ""
-  if (name === "NotAllowedError" || name === "SecurityError") return "The microphone is blocked for this page, so the talk did not start. Allow the microphone for this site in the browser's address bar, then press Start talking again."
-  if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone was found, so the talk did not start. Plug one in or switch it on, then press Start talking again."
-  return "The microphone could not be opened, so the talk did not start. Close any other app that is using it, then press Start talking again."
+  if (name === "NotAllowedError" || name === "SecurityError") return "The microphone is blocked for this page, so the talk did not start. Allow the microphone for this site in the browser's address bar, then press Talk again."
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone was found, so the talk did not start. Plug one in or switch it on, then press Talk again."
+  return "The microphone could not be opened, so the talk did not start. Close any other app that is using it, then press Talk again."
 }
 const lost: Why = (e) => `The connection to the voice dropped and could not be restored, so the talk ended${e.sent ? ` and was sent to ${WITH[e.to].name(e.product)}` : ""}.`
 

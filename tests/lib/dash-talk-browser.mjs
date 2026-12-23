@@ -107,8 +107,8 @@ const main = async () => {
       await sleep(300);
     };
     const start = async () => {
-      if (!(await until(button('Start talking')))) throw new Error('Start talking was never offered');
-      await click(button('Start talking'));
+      if (!(await until(button('Talk to widget-lead')))) throw new Error('the widget-lead row Talk was never offered');
+      await click(button('Talk to widget-lead'));
       if (!(await listening())) throw new Error(`the talk never went live: ${await ev(STATE)}`);
       if (!(await until(`document.querySelectorAll('.tk-lines li').length >= 2`))) throw new Error('nothing was transcribed');
     };

@@ -53,8 +53,8 @@ const main = async () => {
     const voice = async () => (await (await fetch(`${standin}/control/state`)).json()).talks[0];
 
     await send('Page.navigate', { url: `${base}/talk?ws=alpha` });
-    if (!(await until(button('Start talking')))) throw new Error('Start talking was never offered');
-    await click(button('Start talking'));
+    if (!(await until(button('Talk to widget-lead')))) throw new Error('the widget-lead row Talk was never offered');
+    await click(button('Talk to widget-lead'));
     // the three reads are asked and the first reply is in; the page's later
     // replies, if it sends any, would follow within a second or so
     const asked = await (async () => {

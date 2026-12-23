@@ -1850,11 +1850,6 @@ td.meta {
   gap: calc(var(--ui-spacing) * 2);
 }
 
-.tk-to {
-  flex-direction: row;
-  align-items: center;
-  gap: calc(var(--ui-spacing) * 2);
-}
 
 .tk-mic {
   min-height: 2.75rem;
@@ -1994,6 +1989,11 @@ td.meta {
   min-width: 0;
 }
 .talk > [aria-labelledby="tk-talks-h"] .tk-talks .tk-name > b {
+  /* a talk named by its answer can be a paragraph: two lines of it, the rest on Open */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -2047,6 +2047,36 @@ td.meta {
 .tk-agents > li[data-picked] > span {
   font-weight: 600;
 }
+.tk-agents > li {
+  flex-wrap: wrap;
+}
+.tk-agents .tk-who {
+  flex: 1 1 auto;
+  font-weight: 500;
+}
+/* the workspace is muted, on the name's own line */
+.tk-agents .tk-who .meta {
+  display: inline;
+  margin-inline-start: calc(var(--ui-spacing) * 1);
+}
+/* the agent he is talking to now, said under its row */
+.tk-agents .tk-why {
+  flex-basis: 100%;
+  margin: 0;
+}
+.tk-nolead {
+  margin: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 4) 0;
+}
+
+/* an earlier talk's closed row: one line of its answer, plain and cut with an ellipsis; the whole answer is on Open */
+.tk-line {
+  margin: 2px 0 0 calc(4.5rem + var(--ui-spacing) * 2);
+  color: var(--ui-muted-foreground);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .talk > .screen-head {
   grid-area: head;
@@ -2054,10 +2084,7 @@ td.meta {
 
 .talk > .toolbar {
   grid-area: tool;
-  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
-  background: var(--panel);
-  border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  padding: 0;
 }
 
 .talk > .notice {
@@ -5275,10 +5302,13 @@ main .home-card a,
   .talk .toolbar [data-slot="segmented-control"] { flex-wrap: wrap; max-width: 100%; height: auto; }
   /* what was said may hold a long link: it wraps, never widening the page */
   .talk > * { min-width: 0; overflow-wrap: anywhere; }
-  /* Talk's choices each take a line under their label, so Start talking is on the screen */
+  /* the voice picker is compact: its label sits beside its choices, and the toolbar is tighter, so the first Talk is on the screen */
   .talk .toolbar > * { min-width: 0; max-width: 100%; }
-  .talk .toolbar .tk-to,
-  .talk .toolbar .tk-voice { flex: 1 1 100%; flex-direction: column; align-items: flex-start; }
+  .talk > .toolbar { padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3); }
+  .talk .toolbar .tk-voice { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; align-items: center; gap: calc(var(--ui-spacing) * 2); }
+  .talk .toolbar .tk-voice [data-slot="segmented-control"] { flex: 1 1 14rem; }
+  .talk > .tk-start > header { display: block; }
+  .talk > .tk-start > header > p { margin: 0; }
   /* a scroll box takes its column's width, never its table's: the table scrolls inside the box, and the page stays put */
   .table-scroll { contain: inline-size; }
   /* the recurring jobs grid stretches its table to the column; start-aligned, the table took its longest job's width */
