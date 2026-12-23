@@ -132,7 +132,7 @@ _run_keep_model_args() { # <runtime>
 # the next flag. Nothing when none are linked; a launch that cannot scope the
 # ones that are is REFUSED, never started without them.
 _run_workspace_skills() { # <runtime> <wsdir> [product] [dry 0|1] [sandbox 1|""] -> AGENT_ARGS, LAUNCH_ENV_EXTRA
-  local rt="$1" d s n names=() strategy path list="" p off offs
+  local rt="$1" d s n names=() strategy path list="" p off offs sb="${5:-}"
   d="$(ws_launch_skills_dir "$2" "${3:-}")"
   for s in "$d"/skills/*/; do
     [ -f "$s/SKILL.md" ] || continue
@@ -158,10 +158,15 @@ _run_workspace_skills() { # <runtime> <wsdir> [product] [dry 0|1] [sandbox 1|""]
         p="$(readlink -f -- "$d/skills/$n/SKILL.md")"; p="${p//\\/\\\\}"; p="${p//\"/\\\"}"
         list+="${list:+,}{path=\"$p\",enabled=true}"
       done
-      for n in $off; do
-        p="$(_run_codex_skill_path "$d" "$n")" || continue
-        list+="${list:+,}{path=\"$p\",enabled=false}"
-      done
+      # a sandbox has no host folder for codex's skill paths: the switch is left out there, and says so
+      if [ -n "$sb" ] && [ -n "$off" ]; then
+        _run_sandbox_left_out "codex's skills.config entries that switch off $(printf '%s\n' "$off" | paste -sd, - | sed 's/,/, /g') (host paths)"
+      else
+        for n in $off; do
+          p="$(_run_codex_skill_path "$d" "$n")" || continue
+          list+="${list:+,}{path=\"$p\",enabled=false}"
+        done
+      fi
       [ -z "$list" ] || AGENT_ARGS=(-c "skills.config=[$list]" "${AGENT_ARGS[@]}") ;;
     # The role's agent file already lists them (_run_agent_args); proved here.
     agent_file)
@@ -201,6 +206,20 @@ _run_skills_off_args() { # <runtime> <wsdir> <product> <dry 0|1> <view dir> <off
     omp)
       # a sandbox has no host folder for this overlay: the launch leaves the switch out and says so
       if [ -n "$sandbox" ]; then _run_sandbox_left_out "--config $(_run_skills_off_file "$wsdir" "$product" omp.yml) (skills.ignoredSkills: the switched-off skills)"; return 0; fi
+      # omp's --config REPLACES skills.ignoredSkills of its own config, not merges with it (probed: a switch of
+      # box-one in the overlay brought box-two, ignored in config.yml, back on). So the overlay carries the union
+      # of omp's own list and this place's switch; a list the config cannot be read for refuses the launch.
+      # the config the launch reads, as _run_subagent_overlay_args does (gateway_omp_dir); an empty or comment-only
+      # file has no skills key, which is an empty list
+      local omp_user="$(gateway_omp_dir)/config.yml" own='[]'
+      if [ -f "$omp_user" ]; then
+        own="$(yq -c '.skills.ignoredSkills // []' "$omp_user" 2>/dev/null)" \
+          || die "cel agent start: $omp_user cannot be read for skills.ignoredSkills - nothing was launched"
+        [ -n "$own" ] || own='[]'
+        jq -e 'type == "array"' <<< "$own" >/dev/null \
+          || die "cel agent start: $omp_user's skills.ignoredSkills is not a list - nothing was launched"
+      fi
+      names_json="$(jq -c --argjson own "$own" '(. + $own) | unique' <<< "$names_json")"
       f="$(_run_skills_off_file "$wsdir" "$product" omp.yml)"
       yaml="$(printf 'skills:\n  ignoredSkills:\n'; jq -r '.[] | "    - " + tojson' <<< "$names_json")"
       _run_skills_off_write "$dry" "$f" "$yaml"

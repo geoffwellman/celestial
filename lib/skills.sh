@@ -1081,7 +1081,7 @@ _skills_set() { # on|off <set> --ws <ws>
     _skills_die "$set" "cel skills set-$onoff: no skill set $set (cel skills sets lists them)"
   fi
   wsdir="$(_skills_wsdir "$ws")" || exit 1
-  _skills_lock _skills_set_locked "$onoff" "$set" "$ws" "$wsdir"
+  _skills_lock _skills_switch_ws "$wsdir" _skills_set_locked "$onoff" "$set" "$ws" "$wsdir"
 }
 
 _skills_set_locked() { # <on|off> <set> <ws> <wsdir>
@@ -1098,8 +1098,7 @@ _skills_set_locked() { # <on|off> <set> <ws> <wsdir>
   fi
   _skills_prune_trash
   # in place, as a skill's own switch is written: a YAML round-trip would delete every comment in the file
-  _yaml_set_top_key "$wsdir/workspace.yaml" skill_sets "$new" \
-    || _skills_die "$set" "cel skills set-$onoff: could not write $ws's workspace.yaml (the edit would have changed more than skill_sets) - nothing written"
+  _skills_list_edit "$set" "set-$onoff" "$wsdir/workspace.yaml" _yaml_set_top_key "$wsdir/workspace.yaml" skill_sets "$new"
   _skills_audit "set-$onoff" "$set" "" "workspace:$ws"
   _skills_refresh "$ws"
   if [ "$onoff" = on ]; then
@@ -1149,7 +1148,24 @@ _skills_switch() { # off|on <name> --ws <ws> [--product <p>] [--json]
       [ "$rws" = "$ws" ] && [ "$rp" = "$product" ] \
         || _skills_die "$name" "cel skills $onoff: $name is product $rws/$rp's own skill and reaches that product's agents only (--ws $rws --product $rp) - nothing changed" ;;
   esac
-  _skills_lock _skills_switch_locked "$onoff" "$name" "$ws" "$product" "$wsdir" "$row"
+  _skills_lock _skills_switch_ws "$wsdir" _skills_switch_locked "$onoff" "$name" "$ws" "$product" "$wsdir" "$row"
+}
+
+# THE WORKSPACE LOCK, the one lib/mode.sh takes for its own edit of workspace.yaml (.cel/workspace.lock, the same
+# wait). Taken inside the skills lock, in that order everywhere: nothing takes the skills lock while holding the
+# workspace lock. It is taken before the file is read and held through the write, so a mode change and a skill
+# switch cannot each write from a copy the other has already changed.
+_skills_switch_ws() { # <wsdir> <function> <args...>
+  local wsdir="$1"; shift
+  mkdir -p "$wsdir/.cel" || _skills_die "" "cannot make $wsdir/.cel - nothing written"
+  (
+    if have flock; then
+      exec {fd}>"$wsdir/.cel/workspace.lock" \
+        && flock -w "${CEL_MODE_WRITE_LOCK_WAIT:-10}" "$fd" \
+        || _skills_die "" "$(basename "$wsdir") is being edited (its workspace lock is held) - nothing written"
+    fi
+    "$@"
+  )
 }
 
 # The words of a space-separated list, as a sentence list: "a", "a and b", "a, b and c".
@@ -1163,6 +1179,18 @@ _skills_words() { # <"a b c"> -> "a, b and c"
     else out+=", ${w[i]}"; fi
   done
   printf '%s' "$out"
+}
+
+# THE LIST EDIT, with the editor's own reason: its stderr is the message cel skills shows and sends in --json, so a
+# CRLF file, a flow list or a second document says what to do, not a generic failure. Its "refused: " prefix goes.
+_skills_list_edit() { # <name> <verb> <file> <editor function> <editor args...>
+  local name="$1" verb="$2" file="$3" err="" rc=0 msg
+  shift 3
+  err="$("$@" 2>&1 1>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  msg="${err#refused: }"
+  [ -n "$msg" ] || msg="could not write $file"
+  _skills_die "$name" "cel skills $verb: $msg"
 }
 
 _skills_switch_locked() { # <off|on> <name> <ws> <product or ""> <wsdir> <row JSON>
@@ -1211,19 +1239,17 @@ _skills_switch_locked() { # <off|on> <name> <ws> <product or ""> <wsdir> <row JS
   # THE WRITE IS IN PLACE. workspace.yaml is hand-written and commented: a YAML round-trip would delete every
   # comment, so the one list is edited in the text (lib/yaml.sh _yaml_set_item_key / _yaml_set_top_key), and a
   # write whose proof fails - the data or any other line changed - is refused, writing nothing.
-  local wrc=0
   if [ -n "$product" ]; then
     # a declared product keeps its list on products[]; a bare repo (an implicit product) on repos[], where its
     # mode, home and lead already are (lib/mode.sh _mode_write chooses the same place)
     if ws_product_declared "$wsdir" "$product"; then
-      _yaml_set_item_key "$wsdir/workspace.yaml" products "$product" skills_off "$new" || wrc=$?
+      _skills_list_edit "$name" "$onoff" "$wsdir/workspace.yaml" _yaml_set_item_key "$wsdir/workspace.yaml" products "$product" skills_off "$new"
     else
-      _yaml_set_item_key "$wsdir/workspace.yaml" repos "$product" skills_off "$new" || wrc=$?
+      _skills_list_edit "$name" "$onoff" "$wsdir/workspace.yaml" _yaml_set_item_key "$wsdir/workspace.yaml" repos "$product" skills_off "$new"
     fi
   else
-    _yaml_set_top_key "$wsdir/workspace.yaml" skills_off "$new" || wrc=$?
+    _skills_list_edit "$name" "$onoff" "$wsdir/workspace.yaml" _yaml_set_top_key "$wsdir/workspace.yaml" skills_off "$new"
   fi
-  [ "$wrc" -eq 0 ] || _skills_die "$name" "cel skills $onoff: could not write $ws's workspace.yaml (the edit would have changed more than $where's skills_off, or the place is not in the file) - nothing written"
   _skills_audit "$onoff" "$name" "" "$where"
   _skills_done "$name" "$where" "$wsdir" "$msg"
 }

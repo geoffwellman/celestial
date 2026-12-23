@@ -21,6 +21,8 @@ _sk_fixture() {
   T="$(mktemp -d)"
   trap 'rm -rf "$T"' EXIT
   export HOME="$T/home"; mkdir -p "$HOME" "$T/alpha/repos/app" "$T/beta/repos/app"
+  export RUSTUP_HOME="${RUSTUP_HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)/.rustup}"
+  export CARGO_HOME="${CARGO_HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)/.cargo}"
   export CEL_REGISTRY="$T/registry.yaml" CEL_MANIFEST="$CEL_ROOT/agents.yaml" CEL_MANIFEST_CACHE="$T/cache"
   export CEL_DECIDE_TTY=1   # a person at a terminal (the suite's stand-in, as cel decide's tests)
   printf 'name: alpha\nskill_sets: [cloudflare]\nproducts:\n  - name: widget\n    repos: [app]\nrepos:\n  - name: app\n' > "$T/alpha/workspace.yaml"
@@ -874,6 +876,98 @@ test_a_repeat_switch_changes_nothing_and_writes_nothing() {
   out="$(_sk off box-one --ws alpha 2>&1)" || { echo "a repeat off was refused: $out"; return 1; }
   assert_contains "$out" "already off" || return 1
   assert_eq "$(cat "$T/alpha/workspace.yaml")" "$before" || { echo "a repeat off rewrote the file"; return 1; }
+  return 0
+}
+
+# A mode change holds the workspace lock from its read to its write (lib/mode.sh). A skill switch started during
+# that hold must wait for it, so neither edit is written from a copy the other has changed: both survive.
+test_a_skill_switch_waits_for_the_workspace_lock_and_both_edits_survive() {
+  _sk_fixture
+  mkdir -p "$T/alpha/.cel"
+  local snap
+  (
+    exec 9>"$T/alpha/.cel/workspace.lock"; flock 9
+    snap="$(cat "$T/alpha/workspace.yaml")"
+    sleep 2
+    # the mode change, written from the copy it read: a write that does not wait would drop the switch
+    printf '%s\n' "$snap" | sed 's/^    repos: \[app\]$/    repos: [app]\n    mode: solo/' > "$T/alpha/workspace.yaml"
+  ) &
+  local holder=$!
+  sleep 0.5
+  _sk off box-one --ws alpha >/dev/null || { echo "the switch was refused"; wait "$holder"; return 1; }
+  wait "$holder"
+  assert_contains "$(cat "$T/alpha/workspace.yaml")" "mode: solo" || { echo "the mode change was lost"; return 1; }
+  assert_eq "$(yq -r '.skills_off | join(",")' "$T/alpha/workspace.yaml")" "box-one" || { echo "the skill switch was lost"; return 1; }
+  return 0
+}
+
+# An empty or comment-only omp config.yml is an empty list: it must not refuse a launch that has a switch.
+test_an_empty_or_comment_only_omp_config_does_not_refuse_the_launch() {
+  _sk_fixture
+  mkdir -p "$HOME/.omp/agent"
+  _sk off box-one --ws alpha >/dev/null || return 1
+  local content a cfg
+  for content in "" "# nothing here yet"; do
+    printf '%s\n' "$content" > "$HOME/.omp/agent/config.yml"
+    a="$(_sk_launch omp "$T/alpha" 2>&1)"
+    case "$a" in *"cannot be read"*) echo "an omp config of '$content' refused the launch: $a"; return 1;; esac
+    cfg="$(printf '%s\n' "$a" | sed -n 's/^--config=//p')"
+    [ -n "$cfg" ] && [ -f "$cfg" ] || { echo "no overlay for config '$content': $a"; return 1; }
+    assert_contains "$(cat "$cfg")" "box-one" || return 1
+  done
+  return 0
+}
+
+# omp's config is read where the launch reads it (gateway_omp_dir: CEL_OMP_AGENT_DIR, else the home folder).
+test_omp_switch_reads_the_omp_config_in_the_omp_agent_dir() {
+  _sk_fixture
+  mkdir -p "$T/ompdir"
+  printf 'skills:\n  ignoredSkills:\n    - box-two\n' > "$T/ompdir/config.yml"
+  _sk off box-one --ws alpha >/dev/null || return 1
+  local a cfg
+  a="$(CEL_OMP_AGENT_DIR="$T/ompdir" _sk_launch omp "$T/alpha" 2>&1)"
+  cfg="$(printf '%s\n' "$a" | sed -n 's/^--config=//p')"
+  [ -n "$cfg" ] && [ -f "$cfg" ] || { echo "no overlay: $a"; return 1; }
+  assert_contains "$(cat "$cfg")" "box-two" || { echo "the overlay ignores the omp config in CEL_OMP_AGENT_DIR"; return 1; }
+  return 0
+}
+
+# A refusal from the list editor reaches the verb's JSON with its own reason, not the generic message.
+test_a_switch_refused_for_crlf_says_why_in_the_json() {
+  _sk_fixture
+  sed 's/$/\r/' "$T/alpha/workspace.yaml" > "$T/crlf.yaml" && mv "$T/crlf.yaml" "$T/alpha/workspace.yaml"
+  local out msg
+  out="$(_sk off box-one --ws alpha --json)" && { echo "a CRLF file was switched"; return 1; }
+  msg="$(printf '%s' "$out" | jq -r '.message')" || return 1
+  assert_contains "$msg" "CRLF" || { echo "the JSON reason does not name CRLF: $msg"; return 1; }
+  case "$msg" in *"would have changed more than"*) echo "the generic message is still shown: $msg"; return 1;; esac
+  return 0
+}
+
+# omp's --config replaces skills.ignoredSkills of its own config.yml (probed), so the overlay must carry both lists.
+test_omp_overlay_keeps_the_names_omps_own_config_ignores() {
+  _sk_fixture
+  mkdir -p "$HOME/.omp/agent"
+  printf 'skills:\n  ignoredSkills:\n    - box-two\n' > "$HOME/.omp/agent/config.yml"
+  _sk off box-one --ws alpha >/dev/null || return 1
+  local a cfg
+  a="$(_sk_launch omp "$T/alpha")"
+  cfg="$(printf '%s\n' "$a" | sed -n 's/^--config=//p')"
+  [ -n "$cfg" ] && [ -f "$cfg" ] || { echo "no overlay"; return 1; }
+  assert_contains "$(cat "$cfg")" "box-one" || return 1
+  assert_contains "$(cat "$cfg")" "box-two" || { echo "the overlay drops box-two, which omp's config ignores"; cat "$cfg"; return 1; }
+  return 0
+}
+
+# A sandboxed codex launch leaves the switch out (its skills.config entries are host paths) and says so.
+test_a_sandboxed_codex_launch_leaves_the_switch_out_and_says_so() {
+  _sk_fixture
+  _sk off box-one --ws alpha >/dev/null || return 1
+  local a
+  a="$(_sk_launch_sandbox codex "$T/alpha" 2>&1)"
+  case "$a" in *"enabled=false"*) echo "a sandboxed codex launch names a host path to disable"; return 1;; esac
+  assert_contains "$a" "not passed in" || { echo "the sandboxed codex launch does not say so: $a"; return 1; }
+  assert_contains "$a" "box-one" || return 1
   return 0
 }
 
