@@ -101,6 +101,18 @@ test("every gateway account is listed with provider, id, email, enabled or disab
   expect(document.body.textContent).not.toMatch(/secret|api key|token/i)
 })
 
+test("an account whose sign-in could not be read is shown as sign-in unknown, not usable, and cel's note names it", async () => {
+  const base = accountsFeed()
+  feed = accountsFeed({
+    accounts: base.accounts.map((a) => (a.id === "a21332" ? { ...a, usable: false, sign_in: { state: "unknown", read: null, why: "its last reading cannot be read" } } : a)),
+    warnings: [{ field: "gateway.sign_in", line: "gateway.sign_in: the sign-in state could not be read for a21332 - it is not counted as usable until cel quota --refresh reads it again" }],
+  })
+  await open()
+  expect(row("Accounts", "a21332")).toHaveTextContent("Enabled, sign-in unknown")
+  expect(row("Accounts", "51ac05")).toHaveTextContent("Enabled")
+  expect(document.body.textContent).toContain("could not be read for a21332")
+})
+
 test("each pool shows its members' usage and says whether it is full or cooling, in cel quota's words", async () => {
   await open()
   const work = pool("work")

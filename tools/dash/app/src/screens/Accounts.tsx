@@ -470,7 +470,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                     <td data-label="Provider">{a.provider}</td>
                     <th scope="row">{a.id}</th>
                     <td data-label="Email">{a.email ?? <span className="meta">no email</span>}</td>
-                    <td data-label="Status">{a.disabled ? "Disabled" : a.usable ? "Enabled" : "Enabled, not usable"}</td>
+                    <td data-label="Status">{a.disabled ? "Disabled" : a.usable ? "Enabled" : a.sign_in?.state === "unknown" ? "Enabled, sign-in unknown" : "Enabled, not usable"}</td>
                     <td data-label="Switch">
                       <Switch checked={!a.disabled} disabled={busy} aria-label={`Switch ${label}`} onCheckedChange={(on) => setAskSwitch({ account: a, on })}>
                         <SwitchThumb />

@@ -22,6 +22,8 @@ export interface GatewayAccount {
   disabled: boolean
   usable: boolean
   pool: string | null
+  // cel's sign-in reading of a claude account: unknown when it could not be read, not_read when no reading exists yet
+  sign_in?: { state: "ok" | "needs_login" | "not_read" | "unknown"; read: string | null; why: string | null } | null
 }
 
 export interface GatewayPool {

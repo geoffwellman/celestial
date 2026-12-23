@@ -474,3 +474,28 @@ test_pools_check_names_a_lane_folder_that_cannot_be_opened() {
   assert_contains "$POOLS_OUT" "workspace.alpha: alpha could not be checked - the folder of lane prod/a cannot be listed" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
   _gw_teardown
 }
+
+# --- b255: a failing sign-in reading through bin/cel, which runs under errexit: --json answers every failing case ----
+
+test_the_real_pools_json_command_answers_when_a_sign_in_reading_cannot_be_read() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null
+  local js rc=0 f d p a l pth
+  _guc_sign_in() { # <what>: bin/cel answers rc 0 with JSON, and says in a warning that a sign-in could not be read
+    rc=0; js="$("$CEL_ROOT/bin/cel" gateway pools --json 2>/dev/null)" || rc=$?
+    [ "$rc" = 0 ] && jq -e '.warnings | type == "array"' <<<"$js" >/dev/null 2>&1 \
+      && [[ "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" == *"could not be read"* ]] \
+      || { echo "$1: rc $rc, answered: ${js:-nothing}"; return 1; }
+  }
+  f=""
+  while IFS=$'\t' read -r p a l pth; do
+    [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ] && f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"
+  done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
+  [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
+  mkdir -p "${f%/*}"; printf 'not json' >"$f"
+  _guc_sign_in "a reading that is not JSON" || { _gw_teardown; return 1; }
+  rm -f "$f"
+  d="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_dir)"
+  rm -rf "$d"; mkdir -p "${d%/*}"; : >"$d"
+  _guc_sign_in "a cache that is not a directory" || { _gw_teardown; return 1; }
+  _gw_teardown
+}

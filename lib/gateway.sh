@@ -288,7 +288,11 @@ _gateway_file_account() { # <file> -> "<ok true|false> <disabled true|false> <ac
   [ -z "$uuid" ] || uuid="$(printf '%s' "$uuid" | sha256sum | cut -c1-6)"
   printf '%s %s %s' "${ok:-false}" "${disabled:-false}" "$uuid"
 }
-gateway_accounts_json() {
+gateway_accounts_json() { _gateway_accounts_read || printf '[]'; }
+
+# THE ACCOUNT LIST, OR A FAILURE to make it (rc 1): gateway_accounts_json answers [] for that, which reads as "no account",
+# so a caller that must tell "none" from "could not be read" (quota_sign_in) calls this one.
+_gateway_accounts_read() {
   local d; d="$(gateway_auth_dir)"
   [ -d "$d" ] || { printf '[]'; return 0; }
   local f base rest provider hash email plan ok disabled acct rows=""
@@ -319,7 +323,7 @@ gateway_accounts_json() {
   printf '%s' "$rows" | jq -sc --argjson pools "${pools:-null}" '
     ([$pools | objects | to_entries[] | .key as $k | .value | objects | .accounts | arrays | .[] | strings
       | {key: ascii_downcase, value: $k}] | reverse | from_entries) as $of
-    | map(. + {pool: (if .provider == "claude" then ($of[.id] // null) else null end)})' 2>/dev/null || printf '[]'
+    | map(. + {pool: (if .provider == "claude" then ($of[.id] // null) else null end)})' 2>/dev/null || return 1
 }
 
 # How many accounts the balancer could actually pick from, all providers or
@@ -1941,7 +1945,7 @@ _gateway_unchecked_line() {
 # one is a fault, as the launch would refuse it. rc 1 when the config is
 # unreadable.
 gateway_pools_json() {
-  local base names wmap dp dov set_on applied accounts login corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn="" chk=""
+  local base names wmap dp dov set_on applied accounts sign corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn="" chk=""
   local name path kind mapped pool from p pp po why wrc look c u w errf ovl=""
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
@@ -2026,9 +2030,12 @@ gateway_pools_json() {
     warns="$warns$(printf 'gateway.default_overflow\tgateway.default_overflow: %s does not reach a workspace on gateway.workspace_pools - a mapped workspace never overflows (strict pools)' "$dov")"$'\n'
   fi
   applied=false; gateway_pools_applied && applied=true
-  # an account whose login is dead (the last quota reading says needs_login) is as unusable as a disabled one
-  command -v quota_needs_login_ids >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"
-  login="$(quota_needs_login_ids 2>/dev/null)" || login=""; jq -e 'type == "array"' <<<"$login" >/dev/null 2>&1 || login='[]'
+  # THE SIGN-IN READING (quota.sh quota_sign_in): an account whose login is dead, or whose sign-in could not be read, is as
+  # unusable as a disabled one. A reading that fails says so in the same shape, so it is unknown for every claude account
+  # it would judge - never "no one needs a login".
+  command -v quota_sign_in >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"
+  sign="$(quota_sign_in)" && jq -e 'type == "object" and (.readable | type == "boolean")' <<<"$sign" >/dev/null 2>&1 \
+    || sign='{"readable":false,"why":"the sign-in reading could not be made","accounts":{}}'
   # core launches on core_pool (core.pool, else the agents.yaml default), else the box default pool
   corepool=""
   if [ "$set_on" = true ]; then
@@ -2038,10 +2045,16 @@ gateway_pools_json() {
   fi
   # the configured core.pool is reported whether or not pools are set: a save reads it as the owner's, never as absent
   if [ "$set_on" != true ] && [ "$core_from" = "core.pool" ]; then corepool="$core_pool"; corefrom="core.pool"; fi
-  accounts="$(gateway_accounts_json | jq -c 'map({provider, id, org,
-    email: (if .email == "" then null else .email end), plan: (if .plan == "" then null else .plan end),
-    disabled, usable: (.ok != false and .disabled != true), pool})')"
-  jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" --argjson login "$login" --arg corepool "$corepool" --arg corefrom "$corefrom" \
+  accounts="$(gateway_accounts_json | jq -c --argjson sign "$sign" '
+    def sign_of($a): if $a.provider != "claude" or $a.ok == false or $a.disabled == true then null
+      elif $sign.readable != true then {state: "unknown", why: ("the sign-in could not be read: " + $sign.why)}
+      else ($sign.accounts[$a.id] // {state: "unknown", why: "its sign-in was not read"}) end;
+    map(. as $a | sign_of($a) as $sg
+      | {provider, id, org,
+         email: (if .email == "" then null else .email end), plan: (if .plan == "" then null else .plan end),
+         disabled, usable: (.ok != false and .disabled != true and (($sg.state // "ok") | . != "needs_login" and . != "unknown")),
+         pool, sign_in: $sg})')"
+  jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" --argjson sign "$sign" --arg corepool "$corepool" --arg corefrom "$corefrom" \
       --argjson ws "$(printf '%s' "$ws_rows" | jq -sc '.')" \
       --argjson wf "$(printf '%s' "$contra" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson wv "$(printf '%s' "$warns" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
@@ -2051,8 +2064,10 @@ gateway_pools_json() {
     $base
     | .core = {pool: ($corepool | if . == "" then null else . end), from: ($corefrom | if . == "" then null else . end)}
     | .applied = $applied | .workspaces = ($ws | sort_by(.name))
-    | .accounts = ($accounts | map(if .provider == "claude" and (.id | IN($login[].id)) then .usable = false else . end))
-    | .pools |= map(.accounts |= map(if (.id | IN($login[].id)) then .usable = false else . end))
+    | .accounts = $accounts
+    | .pools |= map(.accounts |= map(. as $m
+        | ([$accounts[] | select(.provider == "claude" and .id == $m.id)][0] // {usable: false, sign_in: null}) as $ua
+        | .usable = $ua.usable | .sign_in = $ua.sign_in))
     | .warnings |= map(select(.line | test("no usable account") | not))
     | .unchecked = $ck
     | .faults += $wf + (if .set then $ck else [] end) | .unbilled = $cu
@@ -2065,18 +2080,33 @@ gateway_pools_json() {
     | ([ .pools[] | select([.accounts[] | .usable] | any | not) | .name as $p
         | ([$all.workspaces[] | select(.pool == $p) | .name] + (if $corepool == $p then ["core"] else [] end)) as $refused
         | select($refused | length > 0)
-        | ([.accounts[] | .id as $i
-             | "\($i) (" + (if ($accounts | map(select(.id == $i and .disabled == true)) | length) > 0 then "disabled"
-                            elif ($login | map(select(.id == $i)) | length) > 0
-                              then "needs login, read \($login | map(select(.id == $i)) | .[0].read) - cel quota --refresh re-reads it"
+        | ([.accounts[] | .id as $i | ([$accounts[] | select(.id == $i and .provider == "claude")][0]) as $ua
+             | "\($i) (" + (if $ua.disabled == true then "disabled"
+                            elif $ua.sign_in.state == "needs_login" then "needs login, read \($ua.sign_in.read) - cel quota --refresh re-reads it"
+                            elif $ua.sign_in.state == "unknown" then "sign-in could not be read"
                             else "its credential file cannot be read" end) + ")"]) as $why
+        | ([.accounts[] | .id as $i | ([$accounts[] | select(.id == $i and .provider == "claude")][0]) as $ua | $ua.sign_in.state]) as $states
+        | ($states | any(. == "unknown")) as $unk
+        | ([.accounts[] | .id as $i | ([$accounts[] | select(.id == $i and .provider == "claude")][0]) as $ua
+             | select($ua.usable != true and $ua.sign_in.state != "unknown")] | length > 0) as $other
         | {field: "gateway.pools.\($p)",
-           line: "gateway.pools.\($p): pool \($p) has no usable account (\(if ($why | length) == 0 then "it has no account" else ($why | join(", ")) end)) - applying now would refuse every request from \($refused | join(", ")) - enable or log in an account, or map \(if ($refused | length) == 1 then "that workspace" else "those workspaces" end) to another pool"} ]) as $dead
+           line: (if $unk and ($other | not)
+             then "gateway.pools.\($p): pool \($p) has no account known to be usable (\($why | join(", "))) - the apply is refused, because every request from \($refused | join(", ")) is refused if that sign-in is dead: try again, or read the quota afresh with cel quota --refresh, then run cel gateway pools --apply"
+             elif $unk
+             then "gateway.pools.\($p): pool \($p) has no usable account (\($why | join(", "))) - applying now would refuse every request from \($refused | join(", ")) - enable or log in an account, or map \(if ($refused | length) == 1 then "that workspace" else "those workspaces" end) to another pool; where a sign-in could not be read, try again or read the quota afresh with cel quota --refresh, then run cel gateway pools --apply"
+             else "gateway.pools.\($p): pool \($p) has no usable account (\($why | join(", "))) - applying now would refuse every request from \($refused | join(", ")) - enable or log in an account, or map \(if ($refused | length) == 1 then "that workspace" else "those workspaces" end) to another pool" end)} ]) as $dead
     | .unpooled += $dead | .faults += .unpooled
     # a dead pool nothing uses is a note; one something uses is the fault above, said once
     | .warnings += (if .set then [ .pools[] | select(.accounts | length > 0) | select([.accounts[] | .usable] | any | not)
         | select(("gateway.pools.\(.name)") as $f | ($dead | map(.field) | index($f)) == null)
-        | {field: "gateway.pools.\(.name)", line: "gateway.pools.\(.name): no usable account (all disabled or need login)"} ] else [] end)
+        | {field: "gateway.pools.\(.name)", line: "gateway.pools.\(.name): no usable account (\(if ([.accounts[] | .sign_in.state] | any(. == "unknown")) then "all disabled, need login or sign-in unknown" else "all disabled or need login" end))"} ] else [] end)
+    # the sign-in reading names each account it could not read, once, whatever its pool: a warning, since a pool with a known
+    # good account still applies. A reading that could not be made at all names every claude account it would judge.
+    | ([$accounts[] | select(.sign_in.state == "unknown") | .id]) as $unk_ids
+    | .warnings += (if ($unk_ids | length) == 0 then []
+        elif $sign.readable != true
+          then [{field: "gateway.sign_in", line: "gateway.sign_in: the sign-in state could not be read (\($sign.why)) - it is unknown for \($unk_ids | join(", ")), so none of them counts as usable: try again, or read the quota afresh with cel quota --refresh"}]
+        else [{field: "gateway.sign_in", line: "gateway.sign_in: the sign-in state could not be read for \($unk_ids | join(", ")) - it is not counted as usable until cel quota --refresh reads it again"}] end)
     | .ok = (.faults | length == 0)'
 }
 
@@ -2088,11 +2118,11 @@ gateway_pools_check() {
   if [ "$(jq -r .set <<<"$js")" != true ]; then
     printf '  gateway pools are not set (gateway.pools in %s) - every claude account serves every request\n' "$(cel_config_file)"
     # a workspace that cannot be checked is said as a warning: nothing is applied, so it is no fault
-    local k; while IFS= read -r k; do [ -z "$k" ] || c_warn "$k"; done < <(jq -r '.warnings[] | select(.field | startswith("workspace.")) | .line' <<<"$js")
+    local k; while IFS= read -r k; do [ -z "$k" ] || c_warn "$k"; done < <(jq -r '.warnings[] | select(.field | (startswith("workspace.") or startswith("gateway.sign_in"))) | .line' <<<"$js")
   else
     printf '  %-10s %s\n' POOL ACCOUNTS
     jq -r '.pools[] | "  \(.name | .[0:10] | . + (" " * (10 - length))) " +
-      ([.accounts[] | "\(.id) (org \(.org)\(if .usable then "" else ", not usable" end))"] | join("  ") | if . == "" then "-" else . end)' <<<"$js"
+      ([.accounts[] | "\(.id) (org \(.org)\(if .usable then "" else ", not usable" + (if .sign_in.state == "unknown" then " (sign-in unknown)" else "" end) end))"] | join("  ") | if . == "" then "-" else . end)' <<<"$js"
     jq -r '"  core: pool \(.core.pool // "none") (\(.core.from // "none"))"' <<<"$js"
     printf '  default pool %s, overflow %s\n' \
       "$(jq -r '.default_pool // "- (each profile names its pool:)"' <<<"$js")" "$(jq -r '.default_overflow // "-"' <<<"$js")"

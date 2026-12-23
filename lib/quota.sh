@@ -1397,7 +1397,7 @@ _quota_pool_view() { # [--cached]
               | ([(if $cool == true then (($s.next_retry_after // null) | ep) else empty end),
                   ($sp[] | (.resets_at // null) | ep)]) as $bs
               | ($w | sort_by(-.used_pct) | first) as $t
-              | {id: $m.id, usable: ($m.usable == true), disabled: ($a.disabled == true),
+              | {id: $m.id, usable: ($m.usable == true), disabled: ($a.disabled == true), sig: ($m.sign_in.state // null),
                  cooling: $cool, cooling_until: (if $cool == true then ($s.next_retry_after // null) else null end),
                  spent: ([$sp[] | .name] | unique),
                  tightest: (if $t == null then null
@@ -1420,10 +1420,10 @@ _quota_pool_view() { # [--cached]
               tightest: ([$u[] | select(.tightest != null) | .tightest + {account: .id}] | sort_by(-.used_pct) | first),
               cooling: [$u[] | select(.cooling == true) | {account: .id, until: .cooling_until}],
               cooling_unknown: [$u[] | select(.cooling == null) | .id],
-              unusable: [$acs[] | select(.usable | not) | {account: .id, why: (if .disabled then "disabled" else "needs login" end)}],
+              unusable: [$acs[] | select(.usable | not) | {account: .id, why: (if .disabled then "disabled" elif .sig == "unknown" then "sign-in could not be read" else "needs login" end)}],
               out: [$u[] | select(.out) | {account: .id,
                      why: ([(.spent[] | . + " 100%"), (if .cooling == true then "cooling" else empty end)] | join(", "))}],
-              accounts: [$acs[] | del(.out, .free, .back)] }
+              accounts: [$acs[] | del(.out, .free, .back, .sig)] }
             + (if $ov == null then {} else
                 {overflow_today: {
                    served: (reduce ($ov[] | select(.to == $n) | .from) as $x
@@ -1435,30 +1435,61 @@ _quota_pool_view() { # [--cached]
     2>/dev/null || printf null
 }
 
-# The claude accounts whose login is dead, as [{id, read}]: the last reading (the cache the steward keeps fresh,
-# never a read of the providers) says `needs_login` - the provider rejected the token, or the gateway's own refresh
-# was refused. `read` says how old that reading is ("3 h ago"): a reading that has stood for hours is not news from a
-# minute ago. Home shows them as needing a login again.
-quota_needs_login_ids() {
-  command -v gateway_accounts_json >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
-  local subs dead out="[]" id prov acct f
-  subs="$(subscription_list --cached 2>/dev/null)"; [ -n "$subs" ] || subs='[]'
-  dead="$(jq -nc --argjson subs "$subs" --argjson acc "$(gateway_accounts_json)" --argjson keys "$(_quota_vault_keys)" \
-    "$_SUB_RESET_JQ$_SUB_KEY_JQ"'
-    (reduce ($subs | arrays | .[] | objects | select(.provider != null and (.label // .account) != null) | sub_row_now) as $r ({};
-       ($r | sub_key) as $k | if has($k) then . else .[$k] = $r end)) as $row
-    | [ $acc[] | select(.provider == "claude") as $a
-        | (if $keys[$a.file] == null then null else ($row[$keys[$a.file]] // null) end) as $r
-        | select(($r.extra.state // "") == "needs_login") | {id: $a.id, provider: $r.provider, account: $r.account} ]' 2>/dev/null)" || dead='[]'
-  while IFS=$'\t' read -r id prov acct; do
-    f="$(_sub_cache_file "$prov" "$acct")"
-    if [ -f "$f" ]; then
-      out="$(jq -c --arg id "$id" --argjson s "$(( $(date +%s) - $(stat -c %Y "$f") ))" "$_QUOTA_JQ_DEFS"' . + [{id: $id, read: (($s | fmt_age) + " ago")}]' <<<"$out")"
+# THE SIGN-IN READING, per claude account: what the last reading says about each login, and where it cannot say.
+# Answers {readable, why, accounts}, `accounts` keyed by the gateway account id of every account that could be used (a
+# credential that loads and is not disabled; any other account is not checked, and the gateway already says it is not
+# usable). Each state is `read` by the same rule everywhere:
+#   ok           its last reading is there and is not a rejected login
+#   needs_login  its last reading says the provider REJECTED the login; `read` says how old that reading is ("3 h ago")
+#   not_read     no reading has ever been taken for it: a new box or a new account. That is not a failure: the account is
+#                usable as its credential says, and nothing is said about it
+#   unknown      the reading FAILED for it: its reading file is there but cannot be read or parsed, or its credential is
+#                not a claude account in the vault listing, or the reading as a whole could not be made (`readable`
+#                false, `why` says where). Unknown is not usable: nothing shows the login is dead, and nothing shows it works.
+# Every step that could fail answers unknown or says what it proves; none answers "no one needs a login".
+quota_sign_in() {
+  command -v _gateway_accounts_read >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
+  local accts cdir vp va vf id file acct f mt since state why line lines=""
+  local -A vacct=()
+  accts="$(_gateway_accounts_read)" \
+    || { jq -nc '{readable: false, why: "the gateway account list cannot be read", accounts: {}}'; return 0; }
+  cdir="$(_sub_cache_dir)"
+  if [ -e "$cdir" ] && { [ ! -d "$cdir" ] || [ ! -r "$cdir" ] || [ ! -x "$cdir" ]; }; then
+    jq -nc --arg w "the sign-in cache $cdir is not a folder that can be read" '{readable: false, why: $w, accounts: {}}'
+    return 0
+  fi
+  while IFS=$'\t' read -r vp va _ vf; do
+    [ "$vp" = claude ] && vacct["${vf##*/}"]="$va"
+  done < <(_cpa_accounts)
+  while IFS=$'\t' read -r id file; do
+    [ -n "$id" ] || continue
+    acct="${vacct[$file]:-}"; since=""; why=""; state=ok
+    if [ -z "$acct" ]; then
+      state=unknown; why="its credential is not a claude account in the vault listing"
     else
-      out="$(jq -c --arg id "$id" '. + [{id: $id, read: "at an unknown time"}]' <<<"$out")"
+      f="$(_sub_cache_file claude "$acct")"
+      if [ ! -e "$f" ]; then
+        state=not_read
+      elif [ ! -f "$f" ] || [ ! -r "$f" ] || ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+        state=unknown; why="its last reading cannot be read"
+      elif [ "$(jq -r '.extra.state // ""' "$f" 2>/dev/null)" = needs_login ]; then
+        state=needs_login; since="at an unknown time"
+        # a file whose age cannot be read still says the login is dead: only its age is unknown
+        mt="$(stat -c %Y "$f" 2>/dev/null)" || mt=""
+        if [ -n "$mt" ]; then
+          since="$(jq -nr --argjson s "$(( $(date +%s) - mt ))" "$_QUOTA_JQ_DEFS"' ($s | fmt_age) + " ago"' 2>/dev/null)" \
+            || since="at an unknown time"
+        fi
+      fi
     fi
-  done < <(jq -r '.[] | [.id, .provider, .account] | @tsv' <<<"$dead")
-  printf '%s' "$out"
+    line="$(jq -nc --arg id "$id" --arg st "$state" --arg since "$since" --arg why "$why" '
+      {key: $id, value: ({state: $st} + (if $since == "" then {} else {read: $since} end)
+                          + (if $why == "" then {} else {why: $why} end))}')"
+    lines="$lines$line"$'\n'
+  done < <(jq -r '.[] | select(.provider == "claude" and .ok != false and .disabled != true) | [.id, .file] | @tsv' <<<"$accts")
+  if [ -z "$lines" ]; then printf '%s' '{"readable": true, "why": null, "accounts": {}}'; return 0; fi
+  printf '%s' "$lines" | jq -sc '{readable: true, why: null, accounts: (map({(.key): .value}) | add)}' 2>/dev/null \
+    || jq -nc '{readable: false, why: "the sign-in readings cannot be put together", accounts: {}}'
 }
 
 # A LOGIN THAT SUCCEEDS SETTLES THE READING IT ANSWERS. A needs_login reading is the last read's answer and only a read

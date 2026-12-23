@@ -296,6 +296,18 @@ profile, or a lane's launch-profile; a reviewer's binding is none, since a
 reviewer runs on pi through the gateway - so the owner sees it before he applies
 the pools. Such a profile does not block a save: `pools set` says it as a warning,
 and the dashboard's Check shows it, but `pools --apply` refuses until it is fixed.
+**The sign-in reading.** Each claude account that could be used (its credential loads and it is not disabled) is
+judged from its last quota reading, and says one of four things. `ok`: the reading is there and the login is not
+rejected. `needs login`: the provider rejected the login, and the reading says how old it is. `not read yet`: no
+reading has ever been taken for it, as on a new box or for a new account; that is not a failure, so it counts as
+usable and nothing is said about it, and the next steward tick or `cel quota --refresh` reads it. `sign-in unknown`:
+the reading failed for it (its reading file cannot be read or parsed, its credential is not in the vault listing, or
+the whole reading could not be made). An unknown account is **not usable**: nothing shows its login is dead, and
+nothing shows it works. `--check`, `--json` and the Accounts screen name it in a warning (`gateway.sign_in`), and a
+pool whose accounts are all dead or unknown refuses `--apply`, saying to try again or to read the quota afresh with
+`cel quota --refresh`. A pool with one known good account still applies. `--json` gives each claude account a
+`sign_in` field (`{state, read?, why?}`, or null where it is not checked).
+
 **A workspace that cannot be checked.** The check reads each registered workspace's settings. A workspace it
 cannot read is a fault, not a clean one: a folder that is missing or has no `workspace.yaml`, a `workspace.yaml`
 that is not YAML, a settings shape the check cannot read (a `role_profiles` that is not a map, a `repos` or
