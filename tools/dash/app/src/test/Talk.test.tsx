@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -7,6 +7,7 @@ import type { Draft, Grant, News, TalkRecord, TalkStatus } from "../talk"
 import { AUDIO, PROVIDERS, type LiveEvents } from "../voice"
 import { home, runsFeed, shellFeed, sharedFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
+import { agentRows } from "../talk"
 
 const agent = createAgent({ allow: () => true })
 
@@ -197,24 +198,31 @@ afterEach(() => {
   document.head.querySelector('meta[name="cel-csrf-token"]')?.remove()
 })
 
+// the rows come with the status: wait for the start list, and return the widget's lead row, the first one a talk starts from
 const open = async () => {
   history.replaceState(null, "", "/talk")
   render(<App />)
-  // the Start button is on the page before the status has loaded, and it stays disabled until it has:
-  // the products (and so the Product picker) come with the status, so wait for them
-  await screen.findByRole("combobox", { name: "Product" })
-  return screen.getByRole("button", { name: "Start talking" })
+  await screen.findByRole("region", { name: "Start a talk" })
+  return screen.getByRole("button", { name: "Talk to widget-lead" })
 }
 
-test("the screen offers a talk per product with its lead, its orchestrator or core, the lead first, with the month's spend, its rate and the replies", async () => {
+// the start list's agent rows, in order, by their names
+const rowNames = () => within(screen.getByRole("region", { name: "Start a talk" })).getAllByRole("listitem").map((li) => li.querySelector("b")?.textContent)
+const rowTalk = (name: string) => screen.getByRole("button", { name: `Talk to ${name}` })
+// a short real wait for the page to settle, for asserting that nothing happened
+const settle = () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  setTimeout(resolve, 20)
+  return promise
+}
+
+test("the screen lists every agent a talk can start with across the products, the lead first with the month's spend, its rate and the replies", async () => {
   const start = await open()
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Talk")
-  expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget (alpha)")
-  const to = screen.getByRole("radiogroup", { name: "Talk to" })
-  expect(within(to).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Lead", "Orchestrator", "Core"])
-  expect(within(to).getByRole("radio", { name: "Orchestrator" })).not.toBeChecked()
-  expect(within(to).getByRole("radio", { name: "Lead" })).toBeChecked()
-  expect(within(to).getByRole("radio", { name: "Core" })).not.toBeChecked()
+  // none of the old choosers: a row's Talk is the way to start
+  expect(screen.queryByRole("combobox", { name: "Product" })).toBeNull()
+  expect(screen.queryByRole("radiogroup", { name: "Talk to" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "Start talking" })).toBeNull()
   expect(start).toBeEnabled()
   const spend = screen.getByRole("meter", { name: "This month's voice spend" })
   expect(spend).toHaveAttribute("aria-valuenow", "1.5")
@@ -234,6 +242,184 @@ test("the screen offers a talk per product with its lead, its orchestrator or co
   expect(talks[2]).toHaveTextContent("rebased widget#5, its checks are green")
   expect(talks[2]).toHaveTextContent("talk with widget-orch, 1 request")
 })
+
+test("the start list names each agent with its workspace muted, core once, and lists only what a talk can start with", async () => {
+  await open()
+  // widget offers its lead, orchestrator and core; plain has no lead and offers its orchestrator and core
+  expect(rowNames()).toEqual(["widget-lead", "core", "widget-orch", "plain-orch"])
+  const lead = screen.getByRole("region", { name: "Start a talk" }).querySelectorAll("li")[0]
+  expect(lead.querySelector(".meta")).toHaveTextContent("alpha")
+  expect(rowNames().filter((n) => n === "core")).toHaveLength(1)
+  expect(screen.queryByRole("button", { name: "Talk to plain-lead" })).toBeNull()
+  expect(screen.getByText(/plain \(alpha\) has no lead, so a talk about it is with its orchestrator or core/)).toBeInTheDocument()
+})
+
+test("the agent he talked to most recently comes first, then the agents he never talked to in the rail's product order", async () => {
+  // widget-core is the newest talk on record, plain-orch was never talked to, and a test talk moves nobody
+  const base = talkStatus()
+  const [lead, core, orch] = base.products[0].talks
+  status = talkStatus({
+    products: [
+      { ...base.products[0], talks: [{ ...orch, at: "2026-12-03T09:00:00.000Z" }, { ...core, at: "2026-12-08T09:00:00.000Z" }, { ...lead, test: true, at: "2026-12-09T09:00:00.000Z" }] },
+      { ...base.products[1], to: ["orchestrator", "core"], talks: [] },
+      { ws: "alpha", name: "gadget", lead: true, to: ["lead", "orchestrator", "core"], talks: [{ ...lead, id: "9e9e9e9e", ws: "alpha", product: "gadget", at: "2026-12-07T09:00:00.000Z", test: false }] },
+    ],
+  })
+  await open()
+  // core (talked on the 8th) first, then gadget-lead (the 7th), then widget-orch (the 3rd); the rest were never talked to, in product order (widget, plain, gadget)
+  expect(rowNames()).toEqual(["core", "gadget-lead", "widget-orch", "widget-lead", "plain-orch", "gadget-orch"])
+})
+
+test("a talk started from a row starts exactly that agent with the voice picked, and nothing starts from a row that is not pressed", async () => {
+  status = talkStatus({ voices: [{ name: "gemini", label: "Gemini Live", configured: true }, { name: "openai", label: "ChatGPT Realtime", configured: true }] })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
+  await user.click(rowTalk("plain-orch"))
+  await waitFor(() => expect(posts.filter((p) => p.url === "/api/talk/grant")).toHaveLength(1))
+  expect(posts[0].body).toEqual({ ws: "alpha", product: "plain", to: "orchestrator", provider: "openai", webdriver: false, activated: true })
+})
+
+test("a link that names an agent puts its row first and focuses the row, and starts nothing by itself", async () => {
+  history.replaceState(null, "", "/talk?to=orchestrator&product=alpha%2Fwidget")
+  render(<App />)
+  await screen.findByRole("region", { name: "Start a talk" })
+  await waitFor(() => expect(rowTalk("widget-orch").closest("li")).toHaveFocus())
+  expect(rowNames()[0]).toBe("widget-orch")
+  await settle()
+  expect(posts.filter((p) => p.url === "/api/talk/grant")).toEqual([])
+  expect(events).toBeNull()
+})
+
+test("Enter held down, or pressed again, after a link to an agent starts no talk; Tab then Enter does", async () => {
+  const user = userEvent.setup()
+  history.replaceState(null, "", "/talk?to=orchestrator&product=alpha%2Fwidget")
+  render(<App />)
+  await screen.findByRole("region", { name: "Start a talk" })
+  await waitFor(() => expect(rowNames()[0]).toBe("widget-orch"))
+  await settle()
+  await user.keyboard("{Enter>5/}{Enter}")
+  await settle()
+  expect(posts.filter((p) => p.url === "/api/talk/grant")).toEqual([])
+  await user.tab()
+  expect(rowTalk("widget-orch")).toHaveFocus()
+  await user.keyboard("{Enter}")
+  await waitFor(() => expect(posts.filter((p) => p.url === "/api/talk/grant")).toHaveLength(1))
+})
+
+test("a link's row takes focus on the first list only, and never from where he has moved to", async () => {
+  const user = userEvent.setup()
+  const [widget, ...rest] = talkStatus().products
+  // the agent the link names is not offered at first, and is on a later read
+  status = talkStatus({ products: [{ ...widget, to: ["lead"] }, ...rest] })
+  history.replaceState(null, "", "/talk?to=orchestrator&product=alpha%2Fwidget")
+  render(<App />)
+  await screen.findByRole("region", { name: "Start a talk" })
+  status = talkStatus()
+  await user.click(screen.getByRole("button", { name: /Check the connection/ }))
+  ;(document.activeElement as HTMLElement).blur()
+  await waitFor(() => expect(rowNames()[0]).toBe("widget-orch"))
+  await settle()
+  expect(document.body).toHaveFocus()
+  cleanup()
+  // he moved on while the first read was running
+  const real = vi.mocked(fetch).getMockImplementation()!
+  const held = Promise.withResolvers<void>()
+  vi.mocked(fetch).mockImplementation(async (...args) => {
+    if (String(args[0]).startsWith("/api/talk/status")) await held.promise
+    return real(...args)
+  })
+  history.replaceState(null, "", "/talk?to=orchestrator&product=alpha%2Fwidget")
+  render(<App />)
+  const link = (await screen.findAllByRole("link", { name: /Backlog/ }))[0]
+  link.focus()
+  held.resolve()
+  await screen.findByRole("button", { name: "Talk to widget-orch" })
+  await settle()
+  expect(link).toHaveFocus()
+})
+
+test("a link that names core, or only a product, puts that agent's row first and focuses the row", async () => {
+  history.replaceState(null, "", "/talk?to=core")
+  render(<App />)
+  await screen.findByRole("region", { name: "Start a talk" })
+  await waitFor(() => expect(rowTalk("core").closest("li")).toHaveFocus())
+  expect(rowNames()[0]).toBe("core")
+  cleanup()
+  history.replaceState(null, "", "/talk?product=alpha%2Fplain")
+  render(<App />)
+  await screen.findByRole("region", { name: "Start a talk" })
+  await waitFor(() => expect(rowTalk("plain-orch").closest("li")).toHaveFocus())
+  expect(rowNames().slice(0, 1)).toEqual(["plain-orch"])
+  expect(posts.filter((p) => p.url === "/api/talk/grant")).toEqual([])
+})
+
+test("while a talk runs, the other rows' Talk are off with a reason, and the running agent's row says it is talking", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  expect(rowTalk("widget-lead")).toBeDisabled()
+  expect(screen.getByText("Talking now: End talk ends it.")).toBeInTheDocument()
+  expect(rowTalk("core")).toBeDisabled()
+  expect(rowTalk("widget-orch")).toBeDisabled()
+  // the reason is said once, in the card's heading, and each switched-off Talk points to it
+  expect(screen.getAllByText("A talk is open: End talk before starting another.")).toHaveLength(1)
+  expect(rowTalk("core")).toHaveAccessibleDescription("A talk is open: End talk before starting another.")
+  await user.click(rowTalk("core"))
+  expect(posts.filter((p) => p.url === "/api/talk/grant")).toHaveLength(1)
+})
+
+test("an earlier talk's closed row shows one line of the agent's answer, cut with an ellipsis; its whole answer reads on Open", async () => {
+  const user = userEvent.setup()
+  const talks = talkStatus().products[0].talks
+  const long = `${"A long answer about the sign-in flow that keeps going. ".repeat(6)}The last words.`
+  const news = [{ key: "said-1", kind: "reply" as const, by: "core", at: "2026-12-05T09:30:00.000Z", text: long, say: long }]
+  status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], news }] }] })
+  await open()
+  const region = await screen.findByRole("region", { name: "Earlier talks" })
+  const row = within(region).getAllByRole("listitem")[0]
+  const line = row.querySelector(".tk-line")!
+  expect(line.textContent!.endsWith("…")).toBe(true)
+  expect(line.textContent!.length).toBeLessThanOrEqual(121)
+  expect(line.textContent).not.toContain("The last words.")
+  // plain text: no markup is kept on the closed row
+  expect(line.querySelector("*")).toBeNull()
+  // the rest is on Open, by keyboard, whole and in the answer's own formatting
+  const opener = within(region).getByRole("button", { name: "Open talk 0c0de0c0" })
+  opener.focus()
+  await user.keyboard("{Enter}")
+  expect(opener).toHaveAttribute("aria-expanded", "true")
+  expect(within(region).getByRole("heading", { name: "core's answers" })).toBeVisible()
+  expect(row.querySelector("blockquote")).toHaveTextContent("The last words.")
+})
+
+test("a talk named by its answer, for want of a draft, does not repeat that answer under its name", async () => {
+  const text = "Most of what you asked for is built and already running on the box. The rest follows."
+  const news = [{ key: "said-1", kind: "reply" as const, by: "core", at: "2026-12-05T09:30:00.000Z", text, say: text }]
+  status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talkStatus().products[0].talks[1], drafts: [], news }] }] })
+  await open()
+  const row = within(await screen.findByRole("region", { name: "Earlier talks" })).getAllByRole("listitem")[0]
+  expect(row.querySelector(".tk-name b")).toHaveTextContent(text)
+  expect(row.textContent!.split("Most of what you asked").length - 1).toBe(1)
+})
+
+test("core is started only from a product that still offers it, though it was last talked to from another", () => {
+  const [base] = talkStatus().products
+  const talk = { ...base.talks[1], to: "core" as const, test: false }
+  const rows = agentRows([
+    { ...base, name: "old", to: ["orchestrator"], talks: [talk] },
+    { ...base, name: "now", to: ["lead", "core"], talks: [] },
+  ])
+  expect(rows.filter((r) => r.to === "core").map((r) => r.product)).toEqual(["now"])
+})
+
+test("a news line with no answer yet stays on the closed row, whole", async () => {
+  const talks = talkStatus().products[0].talks
+  status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], sent: "2", reply: null, news: [] }] }] })
+  await open()
+  const row = within(await screen.findByRole("region", { name: "Earlier talks" })).getAllByRole("listitem")[0]
+  expect(row).toHaveTextContent("Sent to core; no reply yet.")
+})
+
 
 test("an earlier talk with nothing on record to name it says when it was, once", async () => {
   const base = talkStatus()
@@ -292,7 +478,7 @@ test("a talk: the voice is heard, a draft is relayed through the server, and end
   expect(screen.getByRole("region", { name: "After this talk" })).toHaveTextContent("Sent to widget-lead with 1 draft")
   expect(micStopped).toBe(1)
   expect(sent.length).toBe(0)
-  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+  expect(await screen.findByRole("button", { name: "Talk to widget-lead" })).toBeEnabled()
 })
 
 test("a long talk sends a tool call only the last lines it heard, each cut to its end, and how many lines there were", async () => {
@@ -410,7 +596,7 @@ test("changing the workspace in the header leaves a live talk as it is, with its
   act(() => events!.heard("model", "Still with you."))
 
   expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
-  expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget (alpha)")
+  expect(screen.getByRole("region", { name: "Talk session" })).toHaveTextContent("Talk with widget-lead")
   expect(said()).toEqual(["You Before the switch.", "Lead's voice Still with you."])
   expect(opens.length).toBe(1)
   expect(ends()).toEqual([])
@@ -421,9 +607,9 @@ test("changing the workspace in the header leaves a live talk as it is, with its
 })
 
 test.each([
-  ["NotAllowedError", "The microphone is blocked for this page, so the talk did not start. Allow the microphone for this site in the browser's address bar, then press Start talking again."],
-  ["NotFoundError", "No microphone was found, so the talk did not start. Plug one in or switch it on, then press Start talking again."],
-  ["NotReadableError", "The microphone could not be opened, so the talk did not start. Close any other app that is using it, then press Start talking again."],
+  ["NotAllowedError", "The microphone is blocked for this page, so the talk did not start. Allow the microphone for this site in the browser's address bar, then press Talk again."],
+  ["NotFoundError", "No microphone was found, so the talk did not start. Plug one in or switch it on, then press Talk again."],
+  ["NotReadableError", "The microphone could not be opened, so the talk did not start. Close any other app that is using it, then press Talk again."],
 ])("a microphone that will not open (%s) is said in one plain line, and nothing is asked of the server or counted", async (name, line) => {
   const user = userEvent.setup()
   vi.mocked(AUDIO.mic).mockRejectedValueOnce(new DOMException("Permission denied by system", name))
@@ -432,7 +618,7 @@ test.each([
   expect(screen.queryByText(/Permission denied by system/)).toBeNull()
   expect(posts).toEqual([])
   expect(events).toBeNull()
-  expect(screen.getByRole("button", { name: "Start talking" })).toBeEnabled()
+  expect(screen.getByRole("button", { name: "Talk to widget-lead" })).toBeEnabled()
 })
 
 test("a dropped connection is picked up in the same talk: one line while it reconnects, the transcript and the microphone kept", async () => {
@@ -518,10 +704,9 @@ const answersShown = () => within(screen.getByRole("list", { name: "Answers duri
 test("what the agent says into a live talk is put to its voice once, in order, on whichever screen he is on, and shows on the Talk screen", async () => {
   const every = vi.spyOn(window, "setInterval")
   const user = userEvent.setup()
-  const start = await open()
-  await user.click(screen.getByRole("radio", { name: "Core" }))
+  await open()
   grantReply = { status: 200, body: { ...grant, to: "core" } }
-  await user.click(start)
+  await user.click(rowTalk("core"))
   await waitFor(() => expect(events).not.toBeNull())
   act(() => events!.ready())
   const look = looker(() => every.mock.calls)
@@ -685,9 +870,14 @@ test("the answers an agent gave into a talk all show beside it, and a talk it ha
   })
   await open()
   const shown = within(await screen.findByRole("region", { name: "Earlier talks" })).getAllByRole("listitem")
+  // the closed row shows one line of the first answer; both answers are whole on Open
+  expect(shown[0].querySelector(".tk-line")).toHaveTextContent("gadget-lead ranked the launch first.")
+  await userEvent.setup().click(within(shown[0]).getByRole("button", { name: "Open talk 0c0de0c0" }))
   expect([...shown[0].querySelectorAll("blockquote")].map((b) => b.textContent)).toEqual(["gadget-lead ranked the launch first.", "kiosk-orch is working again."])
   expect(shown[1]).toHaveTextContent("Sent to widget-orch, which has started: Rebasing it now.")
-  expect(shown[2]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
+  // no draft names this one, so its answer does, once
+  expect(shown[2].querySelector(".tk-name b")).toHaveTextContent("added b7 Magic link at rank 2")
+  expect(shown[2].querySelector(".tk-line")).toBeNull()
 })
 
 test.each(["alpha", "all"])("earlier talks in %s open with their own workspace, even for same-named products", async (ws) => {
@@ -837,7 +1027,7 @@ test("a pick-up whose connection never becomes ready is closed by the page and t
   expect(closedByPage()).toBe(3)
   expect(micStopped).toBe(1)
   expect(screen.queryByText("The connection to the voice dropped; reconnecting.")).toBeNull()
-  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+  expect(await screen.findByRole("button", { name: "Talk to widget-lead" })).toBeEnabled()
 })
 
 test("a pick-up whose first connection hangs and whose next one answers carries on the same talk", async () => {
@@ -885,12 +1075,12 @@ test("a talk whose voice never answers at the start is ended by the page, with o
   await waitFor(() => expect(opens.length).toBe(1))
   expect(screen.getByText("Connecting to the voice model")).toBeInTheDocument()
   await pass(10000)
-  expect(await screen.findByText("The voice did not answer, so the talk did not start. Press Start talking again; if it keeps happening, use Check the connection.")).toBeInTheDocument()
+  expect(await screen.findByText("The voice did not answer, so the talk did not start. Press Talk again; if it keeps happening, use Check the connection.")).toBeInTheDocument()
   expect(ends()).toEqual([{ url: "/api/talk/end", body: { ws: "alpha", session: "feedbeef", close: null, transcript: [] } }])
   expect(closedByPage()).toBe(1)
   expect(posts.filter((p) => p.url === "/api/talk/resume")).toEqual([])
   expect(micStopped).toBe(1)
-  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+  expect(await screen.findByRole("button", { name: "Talk to widget-lead" })).toBeEnabled()
 })
 
 test("a dropped connection that cannot be picked up ends the talk once, with one line, and switches the microphone off", async () => {
@@ -911,7 +1101,7 @@ test("a dropped connection that cannot be picked up ends the talk once, with one
   expect(opens.length).toBe(1)
   expect(micStopped).toBe(1)
   expect(screen.queryByText("The connection to the voice dropped; reconnecting.")).toBeNull()
-  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+  expect(await screen.findByRole("button", { name: "Talk to widget-lead" })).toBeEnabled()
 })
 
 test("a voice that gave nothing to pick the talk up with ends it at the drop, with the same one line", async () => {
@@ -984,7 +1174,7 @@ test("End pressed while the microphone is still opening starts nothing: the micr
   vi.mocked(AUDIO.mic).mockImplementationOnce(() => new Promise((resolve) => (opened = resolve)))
   await user.click(await open())
   await user.click(screen.getByRole("button", { name: "End talk" }))
-  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+  expect(await screen.findByRole("button", { name: "Talk to widget-lead" })).toBeEnabled()
   await act(async () => opened({ stop: () => micStopped++ }))
   expect(micStopped).toBe(1)
   expect(posts).toEqual([])
@@ -1025,7 +1215,7 @@ test("a talk granted for a voice this build cannot open is ended at once, with t
   expect(ends().map((p) => p.body.session)).toEqual(["feedbeef"])
   expect(opens).toEqual([])
   expect(micStopped).toBe(1)
-  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+  expect(await screen.findByRole("button", { name: "Talk to widget-lead" })).toBeEnabled()
 })
 
 test("an agent can find the session control on another screen and end the talk", async () => {
@@ -1102,7 +1292,7 @@ test("refusals read as one plain line: past the cap, no key, no lead, no HTTPS",
   expect(await screen.findByText(/Talk is off until 1 January 2027/)).toBeInTheDocument()
   expect(events).toBeNull()
   expect(micStopped).toBe(1)
-  expect(screen.getByRole("button", { name: "Start talking" })).toBeEnabled()
+  expect(screen.getByRole("button", { name: "Talk to widget-lead" })).toBeEnabled()
 })
 
 test("with no key the screen says what to do and does not offer a talk", async () => {
@@ -1114,21 +1304,18 @@ test("with no key the screen says what to do and does not offer a talk", async (
 
 test("a talk with core: the choice goes with the grant, the voice and what it notes are core's, and ending sends it to core", async () => {
   const user = userEvent.setup()
-  const start = await open()
-  await user.click(screen.getByRole("radio", { name: "Core" }))
-  expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
+  await open()
   // before a talk starts its Transcript and Requests panels are not shown: nothing is said and nothing drafted yet
   expect(screen.queryByRole("region", { name: "Requests" })).toBeNull()
   grantReply = { status: 200, body: { ...grant, to: "core" } }
-  await user.click(start)
+  await user.click(rowTalk("core"))
   await waitFor(() => expect(events).not.toBeNull())
   expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget", to: "core", webdriver: false, activated: true } })
   act(() => events!.ready())
   expect(screen.getByText("Listening: talking with core's voice")).toBeInTheDocument()
-  // who a live talk is with cannot be changed under it
-  expect(screen.getByRole("radio", { name: "Lead" })).toHaveAttribute("data-disabled")
-  await user.click(screen.getByRole("radio", { name: "Lead" }))
-  expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
+  // who a live talk is with cannot be changed under it: every other row's Talk is off
+  expect(rowTalk("widget-lead")).toBeDisabled()
+  expect(rowTalk("widget-orch")).toBeDisabled()
   act(() => {
     events!.heard("owner", "Put gadget first.")
     events!.heard("model", "Noted for core.")
@@ -1145,12 +1332,10 @@ test("a talk with core: the choice goes with the grant, the voice and what it no
 
 test("a talk with the orchestrator: the choice goes with the grant, the voice and what it notes are the orchestrator's, and ending sends it there", async () => {
   const user = userEvent.setup()
-  const start = await open()
-  await user.click(screen.getByRole("radio", { name: "Orchestrator" }))
-  expect(screen.getByRole("radio", { name: "Orchestrator" })).toBeChecked()
+  await open()
   expect(screen.queryByRole("region", { name: "Requests" })).toBeNull()
   grantReply = { status: 200, body: { ...grant, to: "orchestrator" } }
-  await user.click(start)
+  await user.click(rowTalk("widget-orch"))
   await waitFor(() => expect(events).not.toBeNull())
   expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget", to: "orchestrator", webdriver: false, activated: true } })
   act(() => events!.ready())
@@ -1174,12 +1359,13 @@ test("a talk with the orchestrator: the choice goes with the grant, the voice an
 
 test("a product with no lead is talked about with its orchestrator or core, and the screen says why", async () => {
   status = talkStatus({ products: [talkStatus().products[1]] })
-  const start = await open()
-  expect(screen.getByRole("radio", { name: "Lead" })).toBeDisabled()
-  expect(screen.getByRole("radio", { name: "Orchestrator" })).toBeChecked()
-  expect(screen.getByRole("radio", { name: "Core" })).toBeEnabled()
-  expect(screen.getByText(/plain has no lead, so a talk about it is with its orchestrator or core/)).toBeInTheDocument()
-  expect(start).toBeEnabled()
+  history.replaceState(null, "", "/talk")
+  render(<App />)
+  await screen.findByRole("region", { name: "Start a talk" })
+  expect(screen.queryByRole("button", { name: "Talk to plain-lead" })).toBeNull()
+  expect(rowNames()).toEqual(["plain-orch", "core"])
+  expect(rowTalk("plain-orch")).toBeEnabled()
+  expect(screen.getByText(/plain \(alpha\) has no lead, so a talk about it is with its orchestrator or core/)).toBeInTheDocument()
 })
 
 test("a page that is not HTTPS says why there is no talk", async () => {
@@ -1207,23 +1393,12 @@ test("an agent can find every Talk control by name and start a talk", async () =
   expect(agent.snapshot().find((entry) => entry.component === "closed")).toMatchObject({ closed: expect.arrayContaining(["Talk 0a1b2c3d"]) })
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Product", "Talk to", "Start talking", "Check the connection", "Talk"]) expect(labels).toContain(label)
-  const found = await agent.query({ within: "Product", text: "plain" })
-  if ("error" in found) throw new Error(found.error)
-  let result = await agent.act({ steps: [{ ref: "Product", action: "setValue", args: [found[0].items![0].value] }] })
-  expect(result.ok, result.error?.message).toBe(true)
-  expect(await screen.findByText(/plain has no lead, so a talk about it is with its orchestrator or core/)).toBeInTheDocument()
-  expect(screen.getByRole("radio", { name: "Orchestrator" })).toBeChecked()
-  const widget = await agent.query({ within: "Product", text: "widget" })
-  if ("error" in widget) throw new Error(widget.error)
-  result = await agent.act({ steps: [{ ref: "Product", action: "setValue", args: [widget[0].items![0].value] }] })
-  expect(result.ok, result.error?.message).toBe(true)
-  result = await agent.act({ steps: [{ ref: "Talk to", action: "setValue", args: ["core"] }] })
-  expect(result.ok, result.error?.message).toBe(true)
-  result = await agent.act({ steps: [{ ref: "Start talking", action: "press" }] })
+  for (const label of ["Talk to widget-lead", "Talk to widget-orch", "Talk to plain-orch", "Talk to core", "Check the connection"]) expect(labels).toContain(label)
+  // a row is pressed by its name, and that one agent is started
+  const result = await agent.act({ steps: [{ ref: "Talk to core", action: "press" }] })
   expect(result.ok, result.error?.message).toBe(true)
   await waitFor(() => expect(events).not.toBeNull())
-  expect(posts[0].body.to).toBe("core")
+  expect(posts[0].body).toMatchObject({ product: "widget", to: "core" })
 })
 
 const voices = [
@@ -1234,16 +1409,16 @@ const voices = [
 test("with two voices on the box the owner picks one per talk, and the box's own is asked for by leaving it out", async () => {
   status = talkStatus({ voices })
   const user = userEvent.setup()
-  const start = await open()
+  await open()
   const group = screen.getByRole("radiogroup", { name: "Voice" })
   expect(within(group).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Gemini Live", "ChatGPT Realtime"])
   expect(within(group).getByRole("radio", { name: "Gemini Live" })).toBeChecked()
-  await user.click(start)
+  await user.click(rowTalk("widget-lead"))
   await waitFor(() => expect(events).not.toBeNull())
   expect(posts[0].body).not.toHaveProperty("provider")
   await user.click(screen.getByRole("button", { name: "End talk" }))
   await user.click(await screen.findByRole("radio", { name: "ChatGPT Realtime" }))
-  await user.click(await screen.findByRole("button", { name: "Start talking" }))
+  await user.click(rowTalk("widget-lead"))
   await waitFor(() => expect(posts.filter((p) => p.url === "/api/talk/grant").length).toBe(2))
   expect(posts.filter((p) => p.url === "/api/talk/grant")[1].body).toMatchObject({ product: "widget", to: "lead", provider: "openai" })
 })
@@ -1352,6 +1527,7 @@ test("an agent's answer shows its bold, lists, code and links formatted, and no 
   status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], news: [{ ...answer, text }] }] }] })
   await open()
   const region = await screen.findByRole("region", { name: "Earlier talks" })
+  await userEvent.setup().click(within(region).getByRole("button", { name: "Open talk 0c0de0c0" }))
   const quote = region.querySelector("blockquote")!
   expect(quote.querySelector("strong")).toHaveTextContent("A correction first.")
   expect(quote.querySelector("code")).toHaveTextContent("b2")
@@ -1407,6 +1583,7 @@ test("an answer's fenced code shows as a code block: its lines as written, and a
   status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], news: [{ ...answer, text }] }] }] })
   await open()
   const region = await screen.findByRole("region", { name: "Earlier talks" })
+  await userEvent.setup().click(within(region).getByRole("button", { name: "Open talk 0c0de0c0" }))
   const quote = region.querySelector("blockquote")!
   const blocks = quote.querySelectorAll("pre.tk-code")
   expect(blocks).toHaveLength(2)

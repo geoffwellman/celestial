@@ -92,6 +92,66 @@ export interface TalkProduct {
   talks: TalkRecord[]
 }
 
+// One agent the owner can start a talk with, on Talk's start list: a product's lead or orchestrator, or core (listed once).
+export interface AgentRow {
+  key: string
+  ws: string
+  product: string
+  to: Recipient
+  name: string
+  // the workspace shown muted beside the name
+  where: string
+  // when the owner last talked to it (a talk that was not a test), else null
+  last: string | null
+}
+
+const lastTalkTo = (talks: TalkRecord[], to: Recipient) => {
+  let last: TalkRecord | null = null
+  for (const t of talks) if (t.to === to && !t.test && (!last || Date.parse(t.at) > Date.parse(last.at))) last = t
+  return last
+}
+
+// Every agent a talk can start with, as the server offers them (each product's `to`): its lead and orchestrator, and core once,
+// listed from the product it was last talked to from that still offers it, else the first product that offers it. The agent he talked to most recently
+// comes first; the rest follow in the rail's product order, lead, orchestrator, core. A test talk moves no one.
+export function agentRows(products: TalkProduct[]): AgentRow[] {
+  let coreFrom: { p: TalkProduct; at: string } | null = null
+  for (const p of products) {
+    const t = lastTalkTo(p.talks, "core")
+    if (t && p.to.includes("core") && (!coreFrom || Date.parse(t.at) > Date.parse(coreFrom.at))) coreFrom = { p, at: t.at }
+  }
+  const coreHome = coreFrom?.p ?? products.find((p) => p.to.includes("core")) ?? null
+  const rows: AgentRow[] = []
+  let coreListed = false
+  for (const p of products) {
+    for (const to of ORDER) {
+      if (!p.to.includes(to)) continue
+      if (to === "core") {
+        if (coreListed || !coreHome) continue
+        coreListed = true
+        rows.push({ key: "core", ws: coreHome.ws, product: coreHome.name, to, name: WITH.core.name(coreHome.name), where: "every workspace", last: coreFrom?.at ?? null })
+        continue
+      }
+      rows.push({ key: `${p.ws}/${p.name}/${to}`, ws: p.ws, product: p.name, to, name: WITH[to].name(p.name), where: p.ws, last: lastTalkTo(p.talks, to)?.at ?? null })
+    }
+  }
+  const talked = rows.filter((r) => r.last).sort((a, b) => Date.parse(b.last!) - Date.parse(a.last!))
+  return [...talked, ...rows.filter((r) => !r.last)]
+}
+
+// The rows a link names, first: `to` with `product` (ws/name) is that product's agent, core is core, and a product alone is its
+// lead and orchestrator, lead first. Nothing is named by a link that names nothing the list offers.
+export function namedRows(rows: AgentRow[], to: Recipient | null, product: string | null): AgentRow[] {
+  const at = (r: AgentRow) => `${r.ws}/${r.product}`
+  let named: AgentRow[]
+  if (to === "core") named = rows.filter((r) => r.to === "core")
+  else if (to && product) named = rows.filter((r) => r.to === to && at(r) === product)
+  else if (to) named = rows.filter((r) => r.to === to).slice(0, 1)
+  else if (product) named = rows.filter((r) => r.to !== "core" && at(r) === product)
+  else named = []
+  return named.sort((a, b) => ORDER.indexOf(a.to) - ORDER.indexOf(b.to))
+}
+
 export interface Budget {
   used: number
   cap: number

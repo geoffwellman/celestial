@@ -101,7 +101,7 @@ afterEach(() => {
 const live = async () => {
   history.replaceState(null, "", "/talk")
   render(<App />)
-  await userEvent.setup().click(await screen.findByRole("button", { name: "Start talking" }))
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Talk to widget-lead" }))
   await waitFor(() => expect(events).not.toBeNull())
   act(() => events!.ready())
 }
@@ -200,7 +200,7 @@ test("showing the item he is already on, after he clicked elsewhere, picks it ag
 test("the rail's decisions count, already waiting out its slow pace, asks again the moment the talk goes live", async () => {
   history.replaceState(null, "", "/talk")
   render(<App />)
-  await userEvent.setup().click(await screen.findByRole("button", { name: "Start talking" }))
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Talk to widget-lead" }))
   await waitFor(() => expect(events).not.toBeNull())
   const mid = decisionAsks.length
   expect(mid).toBeGreaterThan(0)

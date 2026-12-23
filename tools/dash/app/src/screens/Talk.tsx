@@ -4,10 +4,9 @@ import { PageHelp } from "../pageHelp"
 import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
-import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useEffect, useRef, useState } from "react"
 import { dayOnly, dayTime, plural } from "../format"
-import { ORDER, WITH, post, usd, useTalkStatus, type Check, readTranscript, type Draft, type Line, type News, type Recipient, type TalkProduct, type TalkRecord } from "../talk"
+import { WITH, agentRows, namedRows, post, usd, useTalkStatus, type Check, readTranscript, type Draft, type Line, type News, type Recipient, type TalkProduct, type TalkRecord } from "../talk"
 import { Markdown } from "../markdown"
 import { useTalkSession } from "../talkSession"
 import { useLocation } from "../router"
@@ -25,6 +24,15 @@ const resetDay = (day: string) => dayOnly(`${day}T12:00:00`)
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
 
 const who = (c: Check) => (c.provider === "openai" ? "OpenAI" : c.provider === "qwen" ? "Alibaba" : "Google")
+
+// An earlier talk's answer as one plain line, cut with an ellipsis: the answer's first line without markup, its talk id left out
+function oneLine(text: string, max = 120) {
+  const line = plainLine(text).replace(/^talk [0-9a-f]{4,}:\s*/i, "")
+  if (line.length <= max) return line
+  const cut = line.slice(0, max)
+  const space = cut.lastIndexOf(" ")
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
+}
 
 // A talk's name is what was talked about, from its own record and nothing else: its first draft's title, else the first line
 // of what the agent answered. Null when the record holds neither; the talk is then named by its date, never by its id.
@@ -114,6 +122,8 @@ function TalkDetail({ talk, agent, kind }: { talk: TalkRecord; agent: string; ki
   const said = answers.length ? answers.map((n) => n.text) : talk.reply ? [talk.reply.text] : []
   return (
     <div className="tk-open">
+      <h4>{agent}'s answers</h4>
+      {said.length ? said.map((s, i) => <blockquote key={i}><Markdown text={s} /></blockquote>) : <p className="meta">{talk.test ? "A test talk has no answer." : "No answer yet."}</p>}
       <h4>Transcript</h4>
       {lines === undefined ? (
         <p className="meta">Reading the transcript.</p>
@@ -142,8 +152,6 @@ function TalkDetail({ talk, agent, kind }: { talk: TalkRecord; agent: string; ki
       ) : (
         <p className="meta">None.</p>
       )}
-      <h4>{agent}'s answers</h4>
-      {said.length ? said.map((s, i) => <blockquote key={i}><Markdown text={s} /></blockquote>) : <p className="meta">{talk.test ? "A test talk has no answer." : "No answer yet."}</p>}
     </div>
   )
 }
@@ -156,6 +164,7 @@ function Talks({ product }: { product: TalkProduct }) {
         const agent = w.name(product.name)
         // its answers that stand, as it gave them into the talk; a talk answered before there were any has the one
         const answers = t.news.filter((n) => n.kind === "reply")
+        const said = answers.length ? answers.map((n) => n.text) : t.reply ? [t.reply.text] : []
         const begun = t.news.findLast((n) => n.kind === "working")
         return (
           <li key={t.id}>
@@ -173,10 +182,9 @@ function Talks({ product }: { product: TalkProduct }) {
                   Open
                 </CollapsibleTrigger>
               </p>
-              {answers.length ? (
-                answers.map((n) => <blockquote key={n.key}><Markdown text={n.text} /></blockquote>)
-              ) : t.reply ? (
-                <blockquote><Markdown text={t.reply.text} /></blockquote>
+              {said.length ? (
+                // the closed row's one line; the whole answer reads on Open. With no draft to name it, that line is already the talk's name
+                t.drafts[0]?.title.trim() ? <p className="tk-line">{oneLine(said[0])}</p> : null
               ) : !t.ended ? (
                 <p className="meta">Still open, or the page closed before it ended.{begun ? ` ${begun.by} has started: ${begun.text}` : ""}</p>
               ) : t.test ? (
@@ -219,11 +227,10 @@ function Earlier({ products, first, all }: { products: TalkProduct[]; first: Tal
 export function Talk({ ws }: { ws: string }) {
   const status = useTalkStatus(ws)
   const session = useTalkSession()
-  // the Agents screen's Talk opens this page with its recipient and product chosen (`?to=&product=`)
+  // a link that names an agent (the Agents screen's Talk: `?to=&product=`; a product's page: `?product=`) puts its row first and focuses it
   const asked = useLocation().query
   const askedTo = asked.get("to")
-  const [pick, setPick] = useState<string | null>(asked.get("product"))
-  const [toPick, setToPick] = useState<Recipient | null>(askedTo === "lead" || askedTo === "orchestrator" || askedTo === "core" ? askedTo : null)
+  const asks: { to: Recipient | null; product: string | null } = { to: askedTo === "lead" || askedTo === "orchestrator" || askedTo === "core" ? askedTo : null, product: asked.get("product") }
   const [voicePick, setVoicePick] = useState<string | null>(null)
   // what Check said, by the voice it checked: one voice's answer is never shown under another
   const [checks, setChecks] = useState<Record<string, string>>({})
@@ -252,13 +259,23 @@ export function Talk({ ws }: { ws: string }) {
   // whatever workspace the header shows
   const on = busy || ended || lines.length > 0 ? session.talk : null
   const live = busy ? session.talk : null
-  const product = live
-    ? (products.find((p) => keyOf(p.ws, p.name) === keyOf(live.ws, live.product)) ?? null)
-    : (products.find((p) => keyOf(p.ws, p.name) === pick) ?? products.find((p) => p.lead) ?? products[0] ?? null)
-  const choices = products.map((p) => ({ value: keyOf(p.ws, p.name), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}${p.lead ? "" : ", no lead"}` }))
-  if (live && !product) choices.push({ value: keyOf(live.ws, live.product), label: `${live.product} (${live.ws})` })
-  const offered = product?.to ?? []
-  const to = live ? live.to : toPick && offered.includes(toPick) ? toPick : (ORDER.find((r) => offered.includes(r)) ?? null)
+  // every agent a talk can start with; the one a link named comes first, and its row is focused
+  const rows = agentRows(products)
+  const first = namedRows(rows, asks.to, asks.product)
+  const list = [...first, ...rows.filter((r) => !first.includes(r))]
+  const top = list[0] ? (products.find((p) => p.ws === list[0].ws && p.name === list[0].product) ?? null) : null
+  const focusing = useRef<string | null>(null)
+  const rowEls = useRef(new Map<string, HTMLLIElement>())
+  const focusKey = `${asks.to ?? ""}|${asks.product ?? ""}`
+  // The row, never its Talk: a talk is paid for, and Enter held down on the link that led here would press a focused button.
+  // Once per link, on the first list, and only from the top of the page: never from where he has moved to since.
+  useEffect(() => {
+    if (!data || focusing.current === focusKey) return
+    focusing.current = focusKey
+    const at = document.activeElement
+    if (first[0] && (!at || at === document.body || at.matches("#main h1"))) rowEls.current.get(first[0].key)?.focus()
+  })
+  const noLead = [...new Set(products.filter((p) => !p.lead).map((p) => (ws === "all" ? `${p.name} (${p.ws})` : p.name)))]
 
   // the voice for the next talk: the owner's pick, else the box's own when it
   // can start, else the first that can
@@ -277,19 +294,17 @@ export function Talk({ ws }: { ws: string }) {
   if (status.error) notices.push(`The dashboard server did not answer (${status.error}). Trying again.`)
   if (voiceNow ? !voiceNow.configured && (voiceNow.line || data?.line) : data?.line) notices.push((voiceNow?.line || data?.line) as string)
   if (!secure) notices.push(INSECURE)
-  if (product && !product.lead) notices.push(`${product.name} has no lead, so a talk about it is with its orchestrator or core. For a lead, set lead: true on it in workspace.yaml and start it.`)
   if (said) notices.push(said)
 
   const budget = voiceNow?.budget ?? data?.budget
   const shownCheck = voiceNow ? (voiceNow.check ?? null) : data?.check
   const checking = checks[voiceNow?.name ?? data?.provider ?? ""] ?? null
   const voiceReady = voiceNow ? voiceNow.configured : !!data?.configured
-  const canStart = !!product && !!to && voiceReady && secure && !busy
   // a talk starts with the voice the owner picked (none when it is the box's own voice)
   const provider = voiceNow && voiceNow.name !== data?.provider ? { provider: voiceNow.name } : {}
   // the talk on the screen is labelled by who it was started with; before one, by the choice
-  const shown = WITH[on?.to ?? to ?? "lead"]
-  const voice = `${shown.name(on?.product ?? product?.name ?? "")}'s voice`
+  const shown = WITH[on?.to ?? "lead"]
+  const voice = `${shown.name(on?.product ?? "")}'s voice`
 
   return (
     <div className="screen talk">
@@ -306,41 +321,6 @@ export function Talk({ ws }: { ws: string }) {
         <p>Talk an idea through by voice.</p>
       </header>
       <div className="toolbar">
-        {product && (
-          <Field className="tk-to">
-            <FieldLabel>Talk to</FieldLabel>
-            <SegmentedControl value={to} disabled={busy} onValueChange={(v) => setToPick(v as Recipient | null)}>
-              <SegmentedControlIndicator />
-              {ORDER.map((r) => (
-                <SegmentedControlItem key={r} value={r} disabled={!offered.includes(r)}>
-                  {WITH[r].pick}
-                </SegmentedControlItem>
-              ))}
-            </SegmentedControl>
-          </Field>
-        )}
-        {choices.length > 0 && (
-          <Select
-            items={choices}
-            value={live ? keyOf(live.ws, live.product) : product ? keyOf(product.ws, product.name) : null}
-            disabled={busy}
-            onValueChange={(value) => {
-              if (value) setPick(value)
-            }}
-          >
-            <SelectLabel>Product</SelectLabel>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {choices.map((c) => (
-                <SelectItem key={c.value} value={c.value}>
-                  {c.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
         {voices.length > 1 && (
           <Field className="tk-voice">
             <FieldLabel>Voice</FieldLabel>
@@ -354,19 +334,9 @@ export function Talk({ ws }: { ws: string }) {
             </SegmentedControl>
           </Field>
         )}
-        {busy ? (
+        {busy && (
           <Button className="tk-mic" data-live={phase === "live" || undefined} disabled={phase === "ending"} onClick={session.end}>
             End talk
-          </Button>
-        ) : (
-          <Button
-            className="tk-mic"
-            disabled={!canStart}
-            onClick={() => {
-              if (product && to) session.start({ ws: product.ws, product: product.name, to, ...provider })
-            }}
-          >
-            Start talking
           </Button>
         )}
       </div>
@@ -384,24 +354,31 @@ export function Talk({ ws }: { ws: string }) {
           <section className="panel tk-start" aria-labelledby="tk-start-h">
             <header>
               <h2 id="tk-start-h">Start a talk</h2>
-              <p>Each agent has its own talk. Talking starts it with the voice picked above.</p>
+              <p id="tk-start-why">{busy ? "A talk is open: End talk before starting another." : !secure || !voiceReady ? "Off for now: see the note above." : "Each agent has its own talk. Talking starts it with the voice picked above."}</p>
             </header>
-            {product ? (
+            {list.length ? (
               <ul className="tk-agents">
-                {ORDER.filter((r) => offered.includes(r)).map((r) => {
-                  const name = WITH[r].name(product.name)
-                  const picked = r === to
-                  // a row's Talk starts that agent with the voice picked, exactly as Start talking does for the Talk to choice
-                  const start = () => {
-                    setToPick(r)
-                    session.start({ ws: product.ws, product: product.name, to: r, ...provider })
-                  }
+                {list.map((row) => {
+                  const isLive = !!live && live.ws === row.ws && live.product === row.product && live.to === row.to
+                  const off = busy || !voiceReady || !secure
                   return (
-                    <li key={r} data-picked={picked || undefined}>
-                      <span>{name}</span>
-                      <Button className={picked ? "primary" : undefined} aria-label={`Talk to ${name}`} disabled={!voiceReady || !secure || busy} onClick={start}>
+                    <li
+                      key={row.key}
+                      data-row={row.key}
+                      data-picked={isLive || undefined}
+                      tabIndex={-1}
+                      ref={(el) => {
+                        if (el) rowEls.current.set(row.key, el)
+                        else rowEls.current.delete(row.key)
+                      }}
+                    >
+                      <span className="tk-who">
+                        <b>{row.name}</b> <span className="meta">{row.where}</span>
+                      </span>
+                      <Button className={isLive || (!busy && row === list[0]) ? "primary" : undefined} aria-label={`Talk to ${row.name}`} disabled={off} aria-describedby={off ? "tk-start-why" : undefined} onClick={() => session.start({ ws: row.ws, product: row.product, to: row.to, ...provider })}>
                         Talk
                       </Button>
+                      {isLive && <p className="meta tk-why">Talking now: End talk ends it.</p>}
                     </li>
                   )
                 })}
@@ -409,13 +386,18 @@ export function Talk({ ws }: { ws: string }) {
             ) : (
               <p className="empty">No agent to talk to yet.</p>
             )}
+            {noLead.length > 0 && (
+              <p className="meta tk-nolead">
+                {noLead.join(", ")} {noLead.length > 1 ? "have" : "has"} no lead, so a talk about {noLead.length > 1 ? "them is" : "it is"} with its orchestrator or core. For a lead, set lead: true on {noLead.length > 1 ? "them" : "it"} in workspace.yaml and start {noLead.length > 1 ? "them" : "it"}.
+              </p>
+            )}
           </section>
           <section className="panel tk-earlier" aria-labelledby="tk-talks-h">
             <header>
               <h2 id="tk-talks-h">Earlier talks</h2>
               <p>By product, newest first. Open one for its transcript, what it drafted and where that went.</p>
             </header>
-            <Earlier products={products} first={product} all={ws === "all"} />
+            <Earlier products={products} first={top} all={ws === "all"} />
           </section>
           {(busy || ended || lines.length > 0) && (
           <div className="tk-columns">
@@ -441,7 +423,7 @@ export function Talk({ ws }: { ws: string }) {
                 <h2 id="tk-drafts-h">{shown.drafts}</h2>
                 <p>{shown.note}</p>
               </header>
-              <Drafts drafts={drafts} empty={shown.empty} sentTo={shown.name(on?.product ?? product?.name ?? "")} word={shown.draft} />
+              <Drafts drafts={drafts} empty={shown.empty} sentTo={shown.name(on?.product ?? "")} word={shown.draft} />
               <Said news={news} />
             </section>
           </div>

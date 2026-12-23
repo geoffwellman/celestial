@@ -23,12 +23,14 @@ or stop an agent.
 
 ## Using it
 
-1. Open the dashboard's Talk screen and pick a product, then who to **Talk
-   to**: its lead, its orchestrator or core. The lead is picked unless you
-   change it. A product needs a lead (`lead: true` in `workspace.yaml`, see
-   [backlog.md](backlog.md)) for a talk with its lead; one without is talked
-   about with its orchestrator or core.
-2. Press **Start talking** and allow the microphone. Speak; the transcript and
+1. Open the dashboard's Talk screen. **Start a talk** lists every agent you can
+   talk to across the products of the workspace you picked (all of them when
+   none is picked): each product's lead and orchestrator, and core once. Each
+   row names its agent with its workspace muted beside it. A product needs a lead
+   (`lead: true` in `workspace.yaml`, see [backlog.md](backlog.md)) to have a
+   lead row; one without has its orchestrator and core only. Pick the voice above
+   the list if the box has more than one, then press a row's **Talk**.
+2. Press **Talk** on the row and allow the microphone. Speak; the transcript and
    the drafts fill in as you go.
 3. Ask for what you want done. The voice reads it back; say yes and it goes
    to the agent you are talking to at once, and the agent's answer is spoken
@@ -45,10 +47,25 @@ or stop an agent.
 
 "Earlier talks" lists each product's latest talks, the product on the screen
 first, newest first: when each began, who it was with, how many drafts it made,
-how long it ran and what came of it. **Open** on a talk shows its transcript
-(read from the file the hand-off kept), each draft with where it went - to the
-agent during the talk, with the rest when the talk ended, or nowhere - and the
-agent's answers.
+how long it ran and what came of it. A talk that has ended shows one line of
+the agent's answer, cut with an ellipsis (a talk with no draft is named by that
+line instead, and shows it once); the answer's rest is on **Open**, where
+the whole answer reads as it is written. **Open** also shows the talk's
+transcript (read from the file the hand-off kept), each draft with where it
+went - to the agent during the talk, with the rest when the talk ended, or
+nowhere. A news line such as "Sent to core; no reply yet." shows whole.
+
+The start list is ordered by when you last talked to each agent: the one you
+talked to most recently comes first, and the agents you have never talked to
+follow in the rail's product order. A test talk moves no one. Each agent's
+**Talk** is off while a talk runs, with the reason above the list; End talk ends the
+running one.
+
+A link can name the agent it is for: the Agents screen's **Talk** and a product
+page's **Talk** open the Talk screen with that row first and
+focused. The focus is on the row, not on its **Talk**, so Enter held down on the
+link cannot start a paid talk: the owner presses the row's **Talk** (Tab, then
+Enter, from the keyboard).
 
 **Check the connection** opens a short real voice session and waits for a
 reply. This is the only check that proves the key can talk: a model list and
@@ -150,15 +167,16 @@ product, they also include `<ws>/.cel/pages/` and `<ws>/.cel/specs/`.
 
 ## Talk to
 
-The Talk screen's **Talk to** choice says which agent a talk is with:
+Each row of the Talk screen's **Start a talk** list says which agent a talk is
+with, and its **Talk** starts that agent:
 
-| Choice | Who gets the talk | What its voice reads |
+| Row | Who gets the talk | What its voice reads |
 |---|---|---|
-| Lead (the default) | `<product>-lead` | this product only: the tools above |
-| Orchestrator | `<product>-orch`, the agent that builds the product | this product only: the orchestrator's tools below |
-| Core | core, the box's coordinator (its `root` mailbox) | every workspace: core's tools below |
+| `<product>-lead` | `<product>-lead` (only for a product with a lead) | this product only: the tools above |
+| `<product>-orch` | `<product>-orch`, the agent that builds the product | this product only: the orchestrator's tools below |
+| `core` | core, the box's coordinator (its `root` mailbox) | every workspace: core's tools below |
 
-The page sends the choice with the grant, and the server looks it up in its
+The page sends the row's agent with the grant, and the server looks it up in its
 own list: a name that is not one of the choices is refused with nothing
 counted and nothing asked of Google, and a lead is only offered for a
 product that has one. Everything after that comes from the server's list and

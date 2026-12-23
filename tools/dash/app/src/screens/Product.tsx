@@ -180,7 +180,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
           </ul>
         )}
         <p>
-          <Button render={<Link href={hrefFor("/talk", row.ws)} aria-label={`Talk to ${row.name}`} />}>Talk</Button>
+          <Button render={<Link href={hrefFor("/talk", row.ws, { product: `${row.ws}/${row.name}` })} aria-label={`Talk to ${row.name}`} />}>Talk</Button>
         </p>
       </section>
       <LandAll
