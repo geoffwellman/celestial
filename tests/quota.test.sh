@@ -1458,6 +1458,31 @@ test_an_omp_disabled_credential_hints_the_omp_login() {
   _quota_teardown
 }
 
+# ONE EMAIL, TWO COPIES. The gateway's copy is good but its usage could not be
+# read this once; omp's own copy has lost its login. The account keeps the
+# gateway's row, so it is never shown, or judged, as needing a login. A real
+# omp reading still fills the gap, and an account only omp holds keeps the hint.
+test_omps_lost_login_never_replaces_an_unread_gateway_account() {
+  _quota_setup
+  _omp_stub
+  jq '.disabledCredentials = [
+        {id: 10, provider: "anthropic", type: "oauth", email: "ana@alpha.test", accountId: "ant-ana"},
+        {id: 11, provider: "anthropic", type: "oauth", email: "ben@alpha.test", accountId: "ant-ben"}]' \
+    "$(fixture omp-usage.json)" > "$T/omp-usage.json"
+  . "$CEL_ROOT/lib/quota.sh"
+  _cpa_accounts() { printf 'claude\tana@alpha.test\tana@alpha.test\tx.json\n'; }
+  _sub_opencode_rows() { :; }
+  _sub_cliproxy_rows() {
+    _cpa_unreadable_row claude ana@alpha.test ana@alpha.test
+    _cpa_unreadable_row claude one@example.invalid one@example.invalid
+  }
+  local out; out="$(subscription_list)"
+  assert_eq "$(jq -c '[.[] | select(.label == "ana@alpha.test") | [.source, .extra.state]]' <<<"$out")" '[["cliproxy","unreadable"]]' || return 1
+  assert_eq "$(jq -c '[.[] | select(.provider == "claude" and .label == "one@example.invalid") | [.source, (.windows | length > 0)]]' <<<"$out")" '[["omp",true]]' || return 1
+  assert_contains "$(jq -r '.[] | select(.label == "ben@alpha.test") | .extra.reason' <<<"$out")" "omp login anthropic" || return 1
+  _quota_teardown
+}
+
 # ...and a credential the GATEWAY holds still says the gateway login.
 test_a_gateway_disabled_credential_keeps_the_gateway_login() {
   _quota_setup

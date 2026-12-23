@@ -989,12 +989,13 @@ subscription_list() { # [--cached]
   # answers for it when the vault holds it and could read it, omp's row
   # otherwise, and an account either source knows appears exactly once. An
   # empty or absent vault leaves the omp and direct reads exactly as they are.
-  local vrow vk cpa_rows="" cpa_usable=" "
+  local vrow vk cpa_rows="" cpa_usable=" " cpa_held=" "
   if [ -n "$(_cpa_accounts)" ]; then
     while IFS= read -r vrow; do
       [ -n "$vrow" ] || continue
       cpa_rows="$cpa_rows$vrow
 "
+      cpa_held="$cpa_held$(_sub_key "$vrow") "
       if [ "$(printf '%s' "$vrow" | jq -r '(.windows | length) > 0')" = true ]; then
         cpa_usable="$cpa_usable$(_sub_key "$vrow") "
       fi
@@ -1014,6 +1015,12 @@ subscription_list() { # [--cached]
     op="$(printf '%s' "$orow" | jq -r '.provider')"
     case " $omp_providers " in *" $op "*) ;; *) omp_providers="$omp_providers $op" ;; esac
     case "$cpa_usable" in *" $vk "*) continue ;; esac
+    # omp's own copy losing its login says nothing about the vault's copy of
+    # the same account: when the vault could not be read this once, its own row
+    # (and last windows) stands, never `needs login: omp login`.
+    case "$cpa_held" in *" $vk "*)
+      case "$orow" in *'"state":"needs_login"'*) continue ;; esac ;;
+    esac
     omp_keys="$omp_keys$vk "
     oa="$(printf '%s' "$orow" | jq -r '.account')"
     f="$(_sub_cache_file "$op" "$oa")"
