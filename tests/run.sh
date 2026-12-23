@@ -757,6 +757,24 @@ _suite_not_sharded() { # <path under tests/> -> 0 when _SUITE_NOT_SHARDED names 
   done <<<"$_SUITE_NOT_SHARDED"
   return 1
 }
+# THE POOL'S START ORDER: longest first, names breaking ties, a file the list does not name weighing the mean of those it
+# does (as the planner weighs it). Not the planner's placement order, which puts files that need a setup first.
+_suite_longest_first() { # <file basename>... -> the same names, longest first, one per line
+  printf '%s\n' "$@" | LC_ALL=C awk -v times="$SHARD_TIMES" '
+    BEGIN { while ((getline line < times) > 0) { if (line ~ /^[ \t]*(#|$)/) continue; split(line, a, /[ \t]+/); w[a[2]] = a[1] + 0; known++; listed += a[1] } }
+    { f[NR] = $0 }
+    END {
+      def = known ? listed / known : 1
+      for (i = 1; i <= NR; i++) wt[f[i]] = (f[i] in w) ? w[f[i]] : def
+      for (i = 1; i <= NR; i++) ord[i] = i
+      for (i = 2; i <= NR; i++) {
+        k = ord[i]
+        for (j = i - 1; j >= 1 && (wt[f[ord[j]]] < wt[f[k]] || (wt[f[ord[j]]] == wt[f[k]] && f[ord[j]] > f[k])); j--) ord[j + 1] = ord[j]
+        ord[j + 1] = k
+      }
+      for (i = 1; i <= NR; i++) print f[ord[i]]
+    }'
+}
 _suite_check_shards() { # <n> -> 0 when the n parts are the whole suite, each file once, and every other test file says how it runs
   local n="$1" i part parts="" rc=0 f rel found
   # each part exactly as a shard job takes it (`--shard i/n`), so the parts
@@ -872,8 +890,10 @@ if [ "$LIST_ONLY" -eq 1 ]; then
 fi
 # LONGEST FIRST: the slowest file tests/shard-times.txt names starts at once,
 # not last with nothing left to run beside it. Names break ties, so with no
-# times the order is the files' own. Read here, before the lock is taken.
-_SUITE_BY_TIME="$(_suite_shard_of 1 "${FILES[@]##*/}" | cut -f2)"
+# times the order is the files' own. Read here, before the lock is taken. This
+# is the pool's start order only: the planner places files in another order (a
+# file that needs a setup first), which is not the order they run in.
+_SUITE_BY_TIME="$(_suite_longest_first "${FILES[@]##*/}")"
 
 # ONE SUITE AT A TIME ON THIS BOX. Concurrent suites (each forking yq, node and
 # bun hundreds of times) overload a shared box until every one of them crawls

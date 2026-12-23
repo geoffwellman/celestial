@@ -74,13 +74,13 @@ test_a_serial_file_runs_alone_and_the_pool_files_share_the_other_part() {
 # once. The two 100-second files that need them go to different parts (sharing one would add both setups to a part the
 # other part can take the second file in for 33 s), and the short files then go to the part that has room.
 test_two_setups_do_not_land_on_one_part_while_the_other_has_room() {
-  local T p1 p2 users1 users2
+  local T p1 p2 users1 users2 si=sandbox-image gc=gc-parity-base
   T="$(mktemp -d)"
   _rs_suite "$T" sbx gcp light1 light2 light3 light4
-  printf 'image_build() { :; }\n' > "$T/tests/lib/sandbox-image.sh"
-  printf 'gc_base() { :; }\n' > "$T/tests/lib/gc-parity-base.sh"
-  printf 'source "$CEL_ROOT/tests/lib/sandbox-image.sh"\n' >> "$T/tests/sbx.test.sh"
-  printf 'source "$CEL_ROOT/tests/lib/gc-parity-base.sh"\n' >> "$T/tests/gcp.test.sh"
+  printf 'image_build() { :; }\n' > "$T/tests/lib/$si.sh"
+  printf 'gc_base() { :; }\n' > "$T/tests/lib/$gc.sh"
+  printf 'source "$CEL_ROOT/tests/lib/%s.sh"\n' "$si" >> "$T/tests/sbx.test.sh"
+  printf 'source "$CEL_ROOT/tests/lib/%s.sh"\n' "$gc" >> "$T/tests/gcp.test.sh"
   printf '100\tsbx.test.sh\n100\tgcp.test.sh\n10\tlight1.test.sh\n10\tlight2.test.sh\n10\tlight3.test.sh\n10\tlight4.test.sh\n' \
     > "$T/tests/shard-times.txt"
   p1="$(bash "$T/tests/run.sh" --shard 1/2 --list)"
@@ -89,6 +89,23 @@ test_two_setups_do_not_land_on_one_part_while_the_other_has_room() {
   users1="$(grep -cE '^(sbx|gcp)\.test\.sh$' <<<"$p1")"
   users2="$(grep -cE '^(sbx|gcp)\.test\.sh$' <<<"$p2")"
   assert_eq "$users1 $users2" "1 1"
+}
+
+# THE POOL STARTS LONGEST FIRST, WHATEVER THE PLANNER PLACED FIRST. The planner places the sandbox user (a file that
+# needs a setup) first, but the runner starts its pool by time, names breaking ties: the 100-second file starts before
+# the 38-second one (no time listed, so the mean), then the 10-second file, then the 5-second sandbox user. One job, so
+# the report comes in start order.
+test_the_pool_starts_longest_first_even_when_the_planner_places_a_setup_user_first() {
+  local T order rc=0
+  T="$(mktemp -d)"
+  _rs_image_suite "$T"
+  _rs_suite "$T" long short
+  printf '5\tuses.test.sh\n10\tshort.test.sh\n100\tlong.test.sh\n' > "$T/tests/shard-times.txt"
+  CEL_TEST_JOBS=1 _rs_image_run "$T" --no-lock
+  [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
+  order="$(grep -o 'test_[a-z]*_runs' <<<"$RS_OUT" | paste -sd' ')"
+  rm -rf "$T"
+  assert_eq "$order" "test_long_runs test_plain_runs test_short_runs test_uses_runs"
 }
 
 # A FILE LONGER THAN AN EVEN SHARE SETS ITS PART'S TIME, and the files that fit beside it on its second lane share its

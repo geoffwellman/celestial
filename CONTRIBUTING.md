@@ -47,7 +47,7 @@ holding a test that uses `tests/lib/sandbox-image.sh`, directly or through
 another helper (`--list --using tests/lib/sandbox-image.sh`), and any run whose
 files use it builds it before its first test (see "What is not fenced"). The Rust runtime
 is built once for all shards, the dashboard build check and HTTP regressions
-run once beside them, and the `Regression suite` check passes only when every
+run once beside them, and the `Tests and publication hygiene` check passes only when every
 one of those jobs passed. A shard leaves `cargo test` and the dependency fence
 to the `Rust (plain cargo)` job; an unsharded local run still does both. When
 shards drift apart in length, refresh `tests/shard-times.txt` from the

@@ -1,12 +1,10 @@
 # Seconds each test file took in CI, as tests/run.sh --shard balances them: "<seconds>\t<file>".
 # Refreshed from five green main runs on sixteen shards (23 December: 51271331913, 51274663693, 51277882860,
 # 51281219682, 51284009915), averaged per file over the runs that had it.
-# CI's shard jobs print their own lines in this format ("Seconds per file"); every shard's lines together
-# are this file refreshed. A file not listed weighs the mean of those listed.
+# Refreshed from the first CI run of the split (#842, 23 December: its shards on sixteen runners, one run). Its per-file
+# seconds are the CI log's, and CI's runners differ in speed by up to about 20%, so a shard's real time can be 20% off the model.
+# A file not listed weighs the mean of those listed.
 # gateway.test.sh was split by topic (b246) with its tests moved, not changed, into gateway.test.sh and gateway-pools.test.sh.
-# Their seconds are the file's CI time (465 s, from the five runs above) split by this box's per-test times from one local run
-# of the whole file before the split (662 s here). The two split files have not had a CI run yet: refresh them from a CI log.
-# dash-talk-cancel.test.sh is not listed yet, so it weighs the mean until a CI run gives its time.
 392	dash-live.test.sh
 330	dash-v2-approvals.test.sh
 330	gc-rex-reviewer-retirement.test.sh
@@ -18,14 +16,14 @@
 257	checkpoint-risk-open.test.sh
 254	checkpoint-risk.test.sh
 248	guard-reviewer.test.sh
-243	gateway.test.sh
 242	dash-v2.test.sh
 239	guard-review-tools.test.sh
-222	gateway-pools.test.sh
 216	checkpoint-land.test.sh
 213	read-only-repos.test.sh
 210	run-cmd-agents.test.sh
 200	run-cmd.test.sh
+198	gateway.test.sh
+184	gateway-pools.test.sh
 178	guard-forge.test.sh
 166	dash-app-actions.test.sh
 162	dash-v2-usage.test.sh
@@ -234,3 +232,4 @@
 1	suite-helpers.test.sh
 1	suite-tmp.test.sh
 1	version.test.sh
+1	dash-talk-cancel.test.sh

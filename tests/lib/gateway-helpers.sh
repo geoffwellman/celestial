@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 # `cel gateway` - several subscriptions behind one loopback door, served by
 # CLIProxyAPI.
 #

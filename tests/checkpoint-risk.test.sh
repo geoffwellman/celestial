@@ -511,17 +511,28 @@ test_risk_explanation_has_its_own_time_for_a_forgejo_link() {
 }
 
 # THE ASKS' EXPLANATION WINDOW IS SHARED OUT BY PRODUCT: the first product has five asks, each a model call of two
-# seconds, and the workspace's window is eight seconds. Alone, the first product would spend the whole window; the
+# seconds, and the workspace's window is nine seconds. Alone, the first product would spend the whole window; the
 # second product's ask still gets its explanation, and its card is filed, in the same run.
+# THE SECOND PRODUCT GETS ITS SHARE THOUGH THE FIRST HAS FIVE CARDS. The explanation window (9 s) is split between the two
+# products, four seconds each, and the explainer takes 2 s a card. The first product's five explanations (10 s) could fill
+# the whole window alone, so without the share the second product gets nothing - which is what this asserts against. The
+# window is 9 s, not 6: at 6 s each share was 3 s, so one 2 s explanation left a loaded runner 1 s for its own overhead and
+# the second product's card was filed or not by scheduling luck. At 4 s a share, a product has about 2 s of slack, and the
+# second product's own explanation is well inside what the first leaves it.
 test_risk_asks_give_each_product_its_share_of_the_workspace_window() {
   _nd_ws
   local n
   for n in 71 72 73 74 75; do _fi_call "$T/.cel/checkpoint/bundle.jsonl" "$n" "Bundle change $n" "Changes a thing." "$(_fi_money)"; done
   _fi_call "$T/.cel/checkpoint/lone.jsonl" 81 "Gadget change" "Adds a gadget." "$(_fi_money)"
   _fi_slow_explainer 2
-  CEL_CHECKPOINT_EXPLAIN_BUDGET=8 CEL_CHECKPOINT_EXPLAIN_FLOOR=1 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 6))" >/dev/null 2>&1 || true
+  CEL_CHECKPOINT_EXPLAIN_BUDGET=9 CEL_CHECKPOINT_EXPLAIN_FLOOR=1 checkpoint_label_tick "$T" "$((EPOCHSECONDS + 12))" >/dev/null 2>&1 || true
   assert_eq "$(jq -c 'select(.kind == "card")' "$T/.cel/checkpoint/lone.jsonl" | wc -l)" 1 \
     || { echo "the second product's card was not filed"; rm -rf "$T"; return 1; }
+  # and the explanation the model wrote for it is recorded: a card is filed only once its explanation is, so a window
+  # that ran out before the second product's explanation would leave no card at all
+  assert_eq "$(jq -r 'select(.kind == "explanation") | .explanation' "$T/.cel/checkpoint/lone.jsonl")" \
+    "The change adds a dark colour scheme to the settings page." \
+    || { echo "the second product's explanation is missing: $(cat "$T/.cel/checkpoint/lone.jsonl")"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
