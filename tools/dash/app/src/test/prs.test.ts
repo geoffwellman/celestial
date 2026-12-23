@@ -1,6 +1,15 @@
 import { expect, test } from "vitest"
 import { coverOf, groupOf, landHeld, landable, parsePrKey, visualLabel, visualRank, type Visual } from "../prs"
 
+test("a PR whose approval is not read yet, or could not be read, is never ready to land, and its hold says which", () => {
+  const base = { mergeable: "MERGEABLE", draft: false, checks: "green" } as const
+  expect(groupOf({ ...base, review: "APPROVAL_UNREAD" })).not.toBe("Ready to land")
+  expect(groupOf({ ...base, review: "APPROVAL_UNAVAILABLE" })).not.toBe("Ready to land")
+  expect(landable({ ...base, review: "APPROVAL_UNREAD" })).toBe(false)
+  expect(landHeld({ ...base, review: "APPROVAL_UNREAD" })).toBe("Approval still being read")
+  expect(landHeld({ ...base, review: "APPROVAL_UNAVAILABLE" })).toBe("Approval could not be read")
+})
+
 test("a recording of an older head never covers a PR while a picture of the current head exists, and says it is older", () => {
   const older: Visual = { source: "recording", head: "bbbbbbbbbbbb", headStatus: "older", name: "after-bbbbbbbbbbbb.png", kind: "image", role: "after", src: "old" }
   const current: Visual = { source: "recording", head: "aaaaaaaaaaaa", headStatus: "current", name: "after-aaaaaaaaaaaa.png", kind: "image", role: "after", src: "now" }

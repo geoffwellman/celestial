@@ -60,6 +60,7 @@
 // this process can run between them either; nothing awaits under a lock.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, renameSync, openSync, writeSync, closeSync, unlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { reviewWords } from './review.mjs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { checksOf } from './forge.mjs';
 import { markTalkLive } from './livetalk.mjs';
@@ -1123,7 +1124,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         const rows = await openPrs(s.ws);
         if (!rows) return { error: `Couldn't read ${s.product}'s pull requests just now.` };
         const repos = new Set(s.repos);
-        return { product: s.product, prs: rows.filter((r) => repos.has(r.repo)).map((r) => ({ repo: r.repo, number: r.number, title: r.title, url: r.url, review: r.reviewDecision || 'none', ci: checksOf(r.statusCheckRollup), draft: !!r.isDraft })) };
+        return { product: s.product, prs: rows.filter((r) => repos.has(r.repo)).map((r) => ({ repo: r.repo, number: r.number, title: r.title, url: r.url, review: reviewWords(r.review), ci: checksOf(r.statusCheckRollup), draft: !!r.isDraft })) };
       }
       case 'list_decisions': {
         const cards = await cardsOf(s);
@@ -1249,7 +1250,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
           const r = open.get(ref);
           const v = reviews[ref];
           const review = v && typeof v.verdict === 'string' ? `${v.verdict} by ${v.by || 'its reviewer'}${typeof v.head === 'string' ? ` at ${v.head.slice(0, 7)}` : ''}`
-            : r && r.reviewDecision ? r.reviewDecision.toLowerCase().replace(/_/g, ' ') : r ? 'not reviewed yet' : 'unknown';
+            : r ? reviewWords(r.review) : 'unknown';
           const state = r ? (r.isDraft ? 'open, a draft' : 'open') : rows ? 'not open (merged or closed)' : 'unknown: the forge did not answer';
           return { pr: ref, title: r ? r.title : null, state, review, ci: r ? checksOf(r.statusCheckRollup) : 'unknown' };
         };

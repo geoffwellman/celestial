@@ -133,6 +133,9 @@ export function landHeld(p: Pick<PullRequest, "review" | "mergeable" | "draft" |
   if (p.mergeable === "CONFLICTING") return "Conflicts"
   if (p.draft) return "Draft"
   if (p.review === "CHANGES_REQUESTED") return "Changes asked"
+  // cel's own approval is not in yet (still being read) or could not be read: the PR is held, never approved
+  if (p.review === "APPROVAL_UNREAD") return "Approval still being read"
+  if (p.review === "APPROVAL_UNAVAILABLE") return "Approval could not be read"
   if (p.review !== "APPROVED") return "Waiting on review"
   if (p.checks === "green") return null
   return ({ failing: "CI failing", pending: "CI running", none: "No CI", unknown: "CI not read" } as const)[p.checks]
@@ -140,7 +143,13 @@ export function landHeld(p: Pick<PullRequest, "review" | "mergeable" | "draft" |
 
 export const landable = (p: Pick<PullRequest, "review" | "mergeable" | "draft" | "checks">) => landHeld(p) === null
 
-export const REVIEW: Record<string, string> = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested" }
+// the review as a card words it; the two unread states say so and never read as approved (review.mjs on the server)
+export const REVIEW: Record<string, string> = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes requested",
+  APPROVAL_UNREAD: "approval still being read",
+  APPROVAL_UNAVAILABLE: "approval could not be read",
+}
 export const CI: Record<PullRequest["checks"], string> = {
   green: "CI green",
   failing: "CI failing",
