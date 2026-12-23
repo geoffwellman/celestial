@@ -17,6 +17,9 @@ import { AgentsPanel } from "./Agents"
 import { PullRequests } from "./PullRequests"
 import { Settings } from "./Settings"
 
+// how many Needs you rows the Overview shows before its link to the rest
+const NEEDS_YOU_ROWS = 3
+
 const TABS = [
   { value: "overview", label: "Overview" },
   { value: "backlog", label: "Backlog" },
@@ -62,24 +65,31 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
   const leadName = `${row.name}-lead`
   const noLead = talk.data?.products.find((p) => p.ws === row.ws && p.name === row.name)?.lead === false
   const standing = [leadName, `${row.name}-orch`].map((name) => ({ name, agent: home.agents.find((a) => a.ws === row.ws && a.name === name) ?? null }))
+  // THIS WEEK's landed count: the merged read may still be loading, have failed, or have counted the PRs landed in the week
+  const landedText = merged.data ? `${landed?.length ?? 0} landed` : merged.error ? "landed unknown" : "landed: reading"
   return (
     <div className="grid prod-overview">
       <section className="card" aria-labelledby="product-needs-h">
         <h2 id="product-needs-h">Needs you</h2>
         {waiting ? (
           waiting.length ? (
-            <ul className="ov-rows">
-              {waiting.map((d) => (
-                <li key={d.id} className="ov-row">
-                  <span className="ov-title" title={d.title}>
-                    {d.title}
-                  </span>
-                  <Button render={<Link href={hrefFor("/inbox", row.ws, { card: d.id })} />}>
-                    Answer<span className="vh">: {d.title}</span>
-                  </Button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className="ov-rows">
+                {waiting.slice(0, NEEDS_YOU_ROWS).map((d) => (
+                  <li key={d.id} className="ov-row">
+                    <span className="ov-title">{d.title}</span>
+                    <Button render={<Link href={hrefFor("/inbox", row.ws, { card: d.id })} />}>
+                      Answer<span className="vh">: {d.title}</span>
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+              {waiting.length > NEEDS_YOU_ROWS && (
+                <p className="ov-more">
+                  <Link href={hrefFor("/inbox", row.ws)}>All {waiting.length} waiting on you</Link>
+                </p>
+              )}
+            </>
           ) : (
             <p className="meta">Nothing is waiting on you for {row.name}.</p>
           )
@@ -119,7 +129,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
                   <span className="ov-title" title={text}>
                     {text}
                   </span>
-                  <Button disabled={held !== null} onClick={() => setLanding(p)}>
+                  <Button className="primary" disabled={held !== null} onClick={() => setLanding(p)}>
                     Land <span className="vh">{p.repo}#{p.number}</span>
                   </Button>
                   {held && <span className="meta">{held}</span>}
@@ -131,41 +141,21 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
           <p className="meta">No PR of {row.name} is approved at its head. Land all approved is in the search.</p>
         )}
       </section>
-      <section className="card" aria-labelledby="product-agents-h">
-        <h2 id="product-agents-h">Agents</h2>
-        {home.loading.includes("agents") ? (
-          <p className="meta">Reading the agent roster.</p>
-        ) : home.unavailable.includes("agents") ? (
-          <p className="meta">The agent roster could not be read, so this product's agents are unknown.</p>
-        ) : (
-          <p>
-            {plural(row.agents.total, "agent")}, {row.agents.working} working, {row.agents.blocked} blocked.
-          </p>
-        )}
-      </section>
       <section className="card" aria-labelledby="product-week-h">
         <h2 id="product-week-h">This week</h2>
         {week ? (
-          <>
-            <p>
-              {accepted} accepted · {stillRejected} still rejected
-            </p>
-            <p className="meta">Items by their current verdict, set in the seven days before the backlog was read: a rejection a later accept replaced is not counted.</p>
-          </>
+          <p title="Items by their current verdict, set in the seven days before the backlog was read: a rejection a later accept replaced is not counted.">
+            {landedText} · {accepted} accepted · {stillRejected} rejected
+          </p>
         ) : (
           <p className="meta">{reading ? "Reading the backlog." : "The backlog could not be read, so this week is unknown."}</p>
         )}
-        {merged.data ? (
-          <p>{landed?.length ?? 0} landed this week</p>
-        ) : merged.error ? (
-          <p className="meta">The merged PRs could not be read, so what landed this week is unknown.</p>
-        ) : (
-          <p className="meta">Reading the merged PRs.</p>
-        )}
         {runs.data ? (
           <>
-            <p>Spend ${spendUsd.toFixed(2)} on its runs this week</p>
-            {missingCost > 0 && <p className="meta">{plural(missingCost, "run")} {missingCost === 1 ? "has" : "have"} no cost read.</p>}
+            <p>
+              Spend ${spendUsd.toFixed(2)} on its runs
+              {missingCost > 0 && <span className="meta"> · {plural(missingCost, "run")} with no cost read</span>}
+            </p>
             <p className="meta">run cost; pool spend is per account</p>
           </>
         ) : runs.error ? (
@@ -190,7 +180,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
           </ul>
         )}
         <p>
-          <Link href={hrefFor("/talk", row.ws)}>Talk to them</Link>
+          <Button render={<Link href={hrefFor("/talk", row.ws)} aria-label={`Talk to ${row.name}`} />}>Talk</Button>
         </p>
       </section>
       <LandAll
@@ -273,7 +263,7 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
   return (
     <div className="screen product">
       <header className="screen-head">
-        <div className="muted">Product · {row.ws} workspace</div>
+        <p className="product-crumb muted">Product · {row.ws} workspace</p>
         <h1 tabIndex={-1}>{row.name}</h1>
       </header>
       <Tabs

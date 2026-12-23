@@ -151,6 +151,8 @@ const agentRow = (a) => {
     pr: Number(a.pr) > 0 ? Number(a.pr) : null,
     sandbox: typeof a.sandbox === 'string' && a.sandbox ? a.sandbox : null,
     rexWindow: typeof a.rex_window === 'string' && a.rex_window ? a.rex_window : null,
+    // the Rex window's name, the session label it was opened under: the page names the window by it, not by its id
+    rexHost: typeof a.rex_host === 'string' && a.rex_host ? a.rex_host : null,
     // the memory, start and gateway pool are not on the plain roster (--resources reads them): the dashboard reads them there
   };
 };

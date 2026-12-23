@@ -33,7 +33,7 @@ export function PullRequest({ ws }: { ws: string }) {
   const card = feed.data?.prs.find((p) => p.ws === key.ws && p.repo === key.repo && p.number === key.number) ?? null
   const back = (
     <div className="muted">
-      <Link href={hrefFor("/pulls", ws, state === "open" ? {} : { state, days: String(days) })}>Pull requests</Link>
+      <Link className="pr-crumb" href={hrefFor("/pulls", ws, state === "open" ? {} : { state, days: String(days) })}>Pull requests</Link>
     </div>
   )
   if (!card) {

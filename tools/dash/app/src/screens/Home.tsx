@@ -45,8 +45,8 @@ function Notice({ feed, lines: more }: { feed: Feed; lines: string[] }) {
 
 const SHOWN = 5
 
-// One card: its heading, the link to the page it is about, and its rows. `more` says how many rows are not shown.
-function Card({ id, title, see, children, more }: { id: string; title: string; see?: { href: string; label: string }; children: ReactNode; more?: number }) {
+// One card: its heading, its count when it has one, the link to the page it is about, and its rows. `more` says how many rows are not shown.
+function Card({ id, title, count, see, children, more }: { id: string; title: string; count?: number; see?: { href: string; label: string }; children: ReactNode; more?: number }) {
   const rows = useRef<HTMLUListElement>(null)
   // A row's title and the status beside it are each one line cut with an ellipsis (styles.css). Each one's whole text
   // is its title, read from what the row draws, so the part cut off stays there for a pointer and for a screen reader.
@@ -57,6 +57,7 @@ function Card({ id, title, see, children, more }: { id: string; title: string; s
     <section className="card home-card" aria-labelledby={`${id}-h`}>
       <header className="card-head">
         <h2 id={`${id}-h`}>{title}</h2>
+        {count != null && count > 0 && <span className="card-count meta">{count}</span>}
         {see && (
           <Link className="next" href={see.href}>
             {see.label}
@@ -76,10 +77,17 @@ function Card({ id, title, see, children, more }: { id: string; title: string; s
 }
 
 const prRef = (p: PullRequest) => `${p.repo}#${p.number}`
+// where a group of stuck PRs is seen: its product's PR list filtered to them when one product holds them all, else the workspace's PR list
+const groupHref = (ws: string, members: PullRequest[]) => {
+  const [first] = members
+  const one = members.every((p) => p.ws === first.ws && p.product === first.product)
+  return (one && first.product ? productHref(ws, first, "pulls", "stuck") : null) ?? hrefFor("/pulls", ws)
+}
 // the product page's tab for a PR or an agent, filtered to what the card shows; the PR's own page when its product is not known
 const productHref = (ws: string, p: { ws: string; product: string | null }, tab: string, show?: string) =>
   p.product ? hrefFor(PRODUCT_PATH, ws, { product: productKey({ ws: p.ws, product: p.product }), tab, ...(show ? { show } : {}) }) : null
 
+// a PR's row: its ref and title in the ink colour, not the link colour; the link goes to its product's PR list at the filter
 function PrLink({ ws, p, show }: { ws: string; p: PullRequest; show: string }) {
   const href = productHref(ws, p, "pulls", show)
   const label = (
@@ -88,6 +96,17 @@ function PrLink({ ws, p, show }: { ws: string; p: PullRequest; show: string }) {
     </>
   )
   return href ? <Link href={href}>{label}</Link> : <a href={p.url} target="_blank" rel="noreferrer">{label}</a>
+}
+
+// Stuck PRs with the same problem, one group per reason: "70 PRs conflicting across 4 products". A group of one PR is
+// that PR's own row, named.
+function groupStuck(prs: PullRequest[]) {
+  const groups = new Map<string, PullRequest[]>()
+  for (const p of prs) {
+    const reason = p.mergeable === "CONFLICTING" ? "conflicting" : "changes requested"
+    groups.set(reason, [...(groups.get(reason) ?? []), p])
+  }
+  return [...groups].map(([reason, members]) => ({ reason, members }))
 }
 
 export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: string; shell?: ShellData | null; news: { data: NewsFeed | null; error: string | null }; inbox: DecisionsState }) {
@@ -210,7 +229,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
               </Card>
             )}
             {cards.land && (
-              <Card id="home-land" title="Ready to land" more={Math.max(0, landable.length - SHOWN)}>
+              <Card id="home-land" title="Ready to land" count={landable.length} more={Math.max(0, landable.length - SHOWN)}>
                 {landable.slice(0, SHOWN).map((p) => (
                   <li key={`${p.ws}/${prRef(p)}`}>
                     <PrLink ws={ws} p={p} show="approved" />
@@ -221,19 +240,29 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                   </li>
                 ))}
                 <li>
-                  <Button onClick={() => setLanding(landable)}>Land all {landable.length}</Button>
+                  <Button className="primary" onClick={() => setLanding(landable)}>
+                    Land all {landable.length}
+                  </Button>
                 </li>
               </Card>
             )}
             {cards.stuck && (
-              <Card id="home-stuck" title="Stuck" more={Math.max(0, stuckPrs.length + blocked.length + stuckRuns.length - SHOWN)}>
+              <Card id="home-stuck" title="Stuck" count={stuckPrs.length + blocked.length + stuckRuns.length} more={Math.max(0, groupStuck(stuckPrs).length + blocked.length + stuckRuns.length - SHOWN)}>
                 {[
-                  ...stuckPrs.map((p) => (
-                    <li key={`pr/${p.ws}/${prRef(p)}`}>
-                      <PrLink ws={ws} p={p} show="stuck" />{" "}
-                      <span className="meta">{p.mergeable === "CONFLICTING" ? "conflicts with its base" : "changes requested"}</span>
-                    </li>
-                  )),
+                  ...groupStuck(stuckPrs).flatMap(({ reason, members }) =>
+                    members.length === 1 ? (
+                      <li key={`pr/${members[0].ws}/${prRef(members[0])}`}>
+                        <PrLink ws={ws} p={members[0]} show="stuck" />{" "}
+                        <span className="meta">{reason === "conflicting" ? "conflicts with its base" : "changes requested"}</span>
+                      </li>
+                    ) : (
+                      <li key={`pr/${reason}`}>
+                        <Link href={groupHref(ws, members)}>
+                          {members.length} PRs {reason === "conflicting" ? "conflicting" : "with changes requested"} across {plural(new Set(members.map((p) => `${p.ws}/${p.product ?? p.repo}`)).size, "product")}
+                        </Link>
+                      </li>
+                    ),
+                  ),
                   ...blocked.map((a) => {
                     const href = productHref(ws, a, "agents")
                     return (

@@ -3,7 +3,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react
 import { NavigationMenu, NavigationMenuItem, NavigationMenuLink, NavigationMenuList } from "@ui-sdk/react/navigation-menu"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { meta, sendControl, type Home, type Product } from "./api"
 import { diskLevelText, gibText, pctText } from "./hosts"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
@@ -209,9 +209,20 @@ export function Rail({
     { label: "Agents", href: hrefFor("/agents", ws), current: path === "/agents", count: home ? home.agents.length : null },
     { label: "Talk", href: hrefFor("/talk", ws), current: path === "/talk" },
   ]
-  const settings: Page[] = SETTINGS.map((p) => ({ label: p.label, href: hrefFor(p.path, ws), current: path === p.path }))
-  const here = path === PRODUCT_PATH ? (openProduct?.name ?? "Product") : ([...pages, ...settings].find((p) => p.current)?.label ?? "Home")
+  // the Settings link is the footer's; the other settings pages scroll with the screens and products
+  const settingsAll: Page[] = SETTINGS.map((p) => ({ label: p.label, href: hrefFor(p.path, ws), current: path === p.path }))
+  const settings = settingsAll.slice(0, 1)
+  const moreSettings = settingsAll.slice(1)
+  const here = path === PRODUCT_PATH ? (openProduct?.name ?? "Product") : ([...pages, ...settingsAll].find((p) => p.current)?.label ?? "Home")
   const done = () => setMenu(false)
+  // the open product may be below the fold of the scrolling rail: bring it into view when it opens, and once more when this
+  // box's card has loaded, which takes room from the list; never on a later read, so it does not undo his own scrolling
+  const boxRead = Boolean(shell?.box)
+  const openRow = useRef<HTMLElement>(null)
+  const openKey = path === PRODUCT_PATH && openProduct ? productKey(openProduct) : null
+  useEffect(() => {
+    if (openKey && !phone) openRow.current?.querySelector('.prod[aria-current="page"]')?.scrollIntoView({ block: "nearest" })
+  }, [openKey, phone, boxRead])
   return (
     <aside className="rail">
       <div className="brand">
@@ -219,7 +230,7 @@ export function Rail({
         Celestial
       </div>
       <Palette ws={ws} home={home} onAction={onAction} onDefer={onDefer} />
-      <Collapsible open={!phone || menu} onOpenChange={setMenu} aria-label="Screens">
+      <Collapsible className="rail-screens" open={!phone || menu} onOpenChange={setMenu} aria-label="Screens">
         {phone && <CollapsibleTrigger className="menu-toggle">Menu · {here}</CollapsibleTrigger>}
         <CollapsiblePanel className="rail-panel">
           <Pages label="Screens" pages={pages} done={done} />
@@ -242,7 +253,7 @@ export function Rail({
               ))}
             </SelectContent>
           </Select>
-          <section className="rail-products" aria-label="Products in the rail">
+          <section className="rail-products" aria-label="Products in the rail" ref={openRow}>
             <h2>Products</h2>
             {products.length ? (
               <ul>
@@ -271,8 +282,8 @@ export function Rail({
             )}
           </section>
           <AwayMode status={home?.away} />
-          <section className="rail-settings">
-            <Pages label="Settings" pages={settings} done={done} />
+          <section className="rail-settings-more">
+            <Pages label="More settings" pages={moreSettings} done={done} />
             <button
               type="button"
               className="navlink rail-settings-line"
@@ -306,8 +317,16 @@ export function Rail({
               )}
             </div>
           </section>
-          <HostCard ws={ws} box={shell?.box ?? null} />
         </CollapsiblePanel>
+        {/* Settings and this box stay in view below the scrolling screens and products */}
+        {(!phone || menu) && (
+          <div className="rail-foot">
+            <section className="rail-settings">
+              <Pages label="Settings" pages={settings} done={done} />
+            </section>
+            <HostCard ws={ws} box={shell?.box ?? null} />
+          </div>
+        )}
       </Collapsible>
     </aside>
   )

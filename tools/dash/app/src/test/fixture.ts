@@ -38,7 +38,7 @@ export const home = (over: Partial<Home> = {}): Home => ({
     },
   ],
   agents: [
-    { name: "widget-orch", ws: "alpha", product: "widget", role: "product agent", status: "working", runtime: "omp", backend: "rex", model: "omp/claude-opus", since: "2026-12-01T10:00:00.000Z", unread: 2, branch: "ABC-1-x", pr: 7, repo: "widget", class: "product", host: "box", rex_window: "window:01a2-orch", memory_mb: 1458, pool: "personal", pool_applied: false },
+    { name: "widget-orch", ws: "alpha", product: "widget", role: "product agent", status: "working", runtime: "omp", backend: "rex", model: "omp/claude-opus", since: "2026-12-01T10:00:00.000Z", unread: 2, branch: "ABC-1-x", pr: 7, repo: "widget", class: "product", host: "box", rex_window: "window:01a2-orch", rex_host: "widget", memory_mb: 1458, pool: "personal", pool_applied: false },
     { name: "widget-docs", ws: "alpha", product: "widget", role: "lane", lane: "docs", status: "idle", runtime: "pi", backend: "rex", model: null, since: null, unread: 0, class: "product", host: "box", memory_mb: 120, pool: null, pool_applied: false },
     { name: "widget-pr-8-review", ws: "alpha", product: "widget", role: "reviewer", status: "blocked", runtime: "pi", backend: "rex", repo: "widget", pr: 8, title: "Fix the gadget", class: "one-time", host: "box", memory_mb: 111, pool: null, pool_applied: false },
   ],

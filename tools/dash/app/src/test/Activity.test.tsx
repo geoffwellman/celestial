@@ -71,6 +71,17 @@ test("Activity lists what happened newest first, with the Since you last looked 
   expect(rows()[7]).toHaveTextContent("notice")
 })
 
+// A row's text is plain, not a blue underlined link: its link is still a link for the keyboard and a screen reader. The
+// product it is about sits beneath the text, and the tag says the kind in words, so colour is never the only sign.
+test("an Activity row shows its text plain, its product beneath, and a tag that names its kind", async () => {
+  await opened()
+  const landed = rows()[1]
+  expect(within(landed).getByRole("link", { name: "widget#6 merged: Add the export" })).toBeInTheDocument()
+  expect(within(landed).getByText("widget", { selector: ".act-product" })).toBeInTheDocument()
+  expect(within(landed).getByText("landed", { selector: ".tag" })).toHaveAttribute("data-kind", "landed")
+  expect(within(rows()[6]).getByText("incident", { selector: ".tag" })).toHaveAttribute("data-kind", "incident")
+})
+
 test("the rail's Activity shows how many rows are new, and none when nothing is", async () => {
   render(<App />)
   expect(await screen.findByRole("link", { name: /^Activity 2/ })).toHaveAttribute("href", "/activity")

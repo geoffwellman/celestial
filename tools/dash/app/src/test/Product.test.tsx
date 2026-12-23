@@ -206,9 +206,10 @@ test("an agent roster still reading is never shown as no agents: the tab and the
   feed.products = feed.products.map((p) => ({ ...p, agents: { total: 0, working: 0, blocked: 0 } }))
   const user = userEvent.setup()
   await openProduct("alpha/widget")
-  const card = (await screen.findByRole("heading", { name: "Agents" })).closest("section")!
+  // the Overview's Lead and builder card says the roster is being read, never that an agent is absent
+  const card = (await screen.findByRole("heading", { name: "Lead and builder" })).closest("section")!
   expect(card).toHaveTextContent("Reading the agent roster.")
-  expect(card).not.toHaveTextContent("0 agents")
+  expect(card).not.toHaveTextContent("not running")
   await user.click(screen.getByRole("tab", { name: "Agents" }))
   expect(await screen.findByText("Reading the agent roster.")).toBeInTheDocument()
   expect(screen.queryByText(/No agents for widget/)).toBeNull()
@@ -365,13 +366,24 @@ test("a Home card's link opens Pull requests showing only the approved or only t
   expect(screen.getByRole("link", { name: "Show every PR" })).toHaveAttribute("href", "/product?product=alpha%2Fwidget&tab=pulls")
 })
 
-// THE OVERVIEW'S SIX CARDS, as the mock's product page has them.
-test("the Overview has the mock's six cards, each for this product", async () => {
+// The stuck list is the same PRs Home counts: a draft conflicting PR is not stuck on either. Red first: before this rule the
+// list showed the draft too, so its count and Home's disagreed.
+test("the stuck list leaves out a draft PR, as Home's count does", async () => {
+  const draft = { ...home().prs[1], number: 9, title: "WIP docs", draft: true }
+  feed = home({ prs: [...home().prs, draft] })
+  history.replaceState(null, "", "/product?product=alpha%2Fwidget&tab=pulls&show=stuck")
+  render(<App />)
+  expect(await screen.findByText("Summary for widget#8")).toBeInTheDocument()
+  expect(screen.queryByText("Summary for widget#9")).toBeNull()
+})
+
+// THE OVERVIEW'S FIVE CARDS, as the mock's product page has them: no Agents card, its count sits in Lead and builder.
+test("the Overview has the mock's five cards, each for this product", async () => {
   await openProduct("alpha/widget")
-  for (const name of ["Needs you", "Building now", "Ready to land", "Agents", "This week", "Lead and builder"]) {
+  for (const name of ["Needs you", "Building now", "Ready to land", "This week", "Lead and builder"]) {
     expect(await screen.findByRole("heading", { level: 2, name })).toBeInTheDocument()
   }
-  expect(within(screen.getByRole("tabpanel")).getAllByRole("heading", { level: 2 })).toHaveLength(6)
+  expect(within(screen.getByRole("tabpanel")).getAllByRole("heading", { level: 2 })).toHaveLength(5)
 })
 
 test("This week counts items by their current verdict, set in the seven days before the backlog was read, for this product only", async () => {
@@ -390,8 +402,8 @@ test("This week counts items by their current verdict, set in the seven days bef
   }
   await openProduct("alpha/widget")
   const week = (await screen.findByRole("heading", { name: "This week" })).closest("section")!
-  await waitFor(() => expect(week).toHaveTextContent("2 accepted · 1 still rejected"))
-  expect(week).toHaveTextContent("a rejection a later accept replaced is not counted")
+  await waitFor(() => expect(week).toHaveTextContent("2 accepted · 1 rejected"))
+  expect(within(week).getByTitle(/a rejection a later accept replaced is not counted/)).toBeInTheDocument()
   expect(week).not.toHaveTextContent("Spend for one product")
 })
 
@@ -400,7 +412,7 @@ test("Lead and builder names the product's two standing agents with their state,
   const card = (await screen.findByRole("heading", { name: "Lead and builder" })).closest("section")!
   await waitFor(() => expect(card).toHaveTextContent("widget-lead: not running"))
   expect(card).toHaveTextContent(/widget-orch: working/)
-  expect(within(card).getByRole("link", { name: "Talk to them" })).toHaveAttribute("href", "/talk?ws=alpha")
+  expect(within(card).getByRole("link", { name: "Talk to widget" })).toHaveAttribute("href", "/talk?ws=alpha")
 })
 
 test("Lead and builder never says an agent is not running when the agent roster could not be read", async () => {
@@ -497,13 +509,23 @@ test("a bare product link keeps the tab and the pull request filters it carries,
   await waitFor(() => expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({ product: "alpha/widget", tab: "pulls", state: "merged", days: "90", visuals: "1" }))
   expect(location.pathname).toBe("/product")
 })
-test("Needs you rows are one line each: a long question keeps its whole text in its title, and Answer opens its card in the Inbox", async () => {
+// Needs you shows three of this product's asks, then a link to all of them with their count, so a long list is never one column of cut titles
+test("Needs you shows three of this product's asks, then a link to all of them with the count", async () => {
+  const base = decisionList()[0]
+  decisionsOver = { items: [1, 2, 3, 4, 5].map((n) => ({ ...base, id: `30${n}`, title: `Ask ${n} for the widget`, routine: false, route: { role: "lead", people: [], product: "widget" } })) }
+  await openProduct("alpha/widget")
+  const needs = (await screen.findByRole("heading", { name: "Needs you" })).closest("section")!
+  await waitFor(() => expect(within(needs).getAllByRole("listitem")).toHaveLength(3))
+  expect(within(needs).getByRole("link", { name: "All 5 waiting on you" })).toHaveAttribute("href", "/inbox?ws=alpha")
+})
+
+test("Needs you rows keep a long question's whole text, wrapped, and Answer opens its card in the Inbox", async () => {
   const long = `Decide whether the export keeps every column of the monthly report, including the ${"ones nobody reads, ".repeat(6).trim()}`
   decisionsOver = { items: decisionList().map((d) => (d.id === "1001" ? { ...d, title: long } : d)) }
   await openProduct("alpha/widget")
   const needs = (await screen.findByRole("heading", { name: "Needs you" })).closest("section")!
   const row = (await within(needs).findByText(long)).closest("li") as HTMLElement
-  expect(row.firstElementChild).toHaveAttribute("title", long)
+  expect(row).toHaveTextContent(long)
   expect(within(needs).getByRole("link", { name: `Answer: ${long}` }).getAttribute("href")).toContain("card=1001")
 })
 
@@ -555,7 +577,7 @@ test("This week counts the product's PRs landed in the seven days to the PR read
   await openProduct("alpha/widget")
   const week = (await screen.findByRole("heading", { name: "This week" })).closest("section")!
   await waitFor(() => expect(week).toHaveTextContent("2 landed"))
-  await waitFor(() => expect(week).toHaveTextContent("Spend $2.00 on its runs this week"))
-  expect(week).toHaveTextContent("1 run has no cost read")
+  await waitFor(() => expect(week).toHaveTextContent("Spend $2.00 on its runs"))
+  expect(week).toHaveTextContent("1 run with no cost read")
   expect(week).toHaveTextContent("run cost; pool spend is per account")
 })

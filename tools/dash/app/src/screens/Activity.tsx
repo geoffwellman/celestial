@@ -16,21 +16,27 @@ function Row({ row, ws, home }: { row: NewsRow; ws: string; home: Home | null })
   const to = hrefOfRow(row, ws, home?.products ?? [])
   return (
     <li className="act-row" data-kind={row.kind}>
-      <span className="tag">{KIND_LABEL[row.kind] ?? row.kind}</span>
-      {to ? (
-        to.external ? (
-          <a href={to.href} target="_blank" rel="noreferrer">
-            {row.text}
-          </a>
-        ) : (
-          <Link href={to.href}>{row.text}</Link>
-        )
-      ) : (
-        <span>{row.text}</span>
-      )}
-      <time className="meta" dateTime={row.ts} title={clock(row.ts)}>
+      <time className="act-time meta" dateTime={row.ts} title={clock(row.ts)}>
         {when(row.ts)}
       </time>
+      <div className="act-text">
+        {/* plain text, still a link for the keyboard and screen readers: the link keeps no underline or link colour */}
+        {to ? (
+          to.external ? (
+            <a href={to.href} target="_blank" rel="noreferrer">
+              {row.text}
+            </a>
+          ) : (
+            <Link href={to.href}>{row.text}</Link>
+          )
+        ) : (
+          <span>{row.text}</span>
+        )}
+        <span className="act-product meta">{row.product ?? row.repo ?? row.ws}</span>
+      </div>
+      <span className="tag" data-kind={row.kind}>
+        {KIND_LABEL[row.kind] ?? row.kind}
+      </span>
     </li>
   )
 }

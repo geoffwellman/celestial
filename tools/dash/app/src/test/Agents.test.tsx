@@ -10,7 +10,7 @@ import { doingOf, plainLine, recentLines } from "../screens/Agents"
 // the lead and the box's core sit beside the fixture's product agents here: the shared fixture keeps them out, since
 // the other screens read the same roster and count it
 const LEAD_AND_CORE: Home["agents"] = [
-  { name: "widget-lead", ws: "alpha", product: "widget", role: "lead", status: "idle", runtime: "omp", backend: "rex", model: null, since: null, unread: 0, class: "product", host: "box", rex_window: "window:01a2-lead", memory_mb: 343, pool: "personal", pool_applied: false },
+  { name: "widget-lead", ws: "alpha", product: "widget", role: "lead", status: "idle", runtime: "omp", backend: "rex", model: null, since: null, unread: 0, class: "product", host: "box", rex_window: "window:01a2-lead", rex_host: "widget", memory_mb: 343, pool: "personal", pool_applied: false },
   { name: "core", ws: "box", product: null, role: "core", status: "idle", runtime: "pi", backend: "rex", model: null, since: null, unread: 0, class: "core", host: "box", rex_window: "window:01a2-core", memory_mb: 694, pool: null, pool_applied: false },
 ]
 const withLeadAndCore = (): Home => ({ ...home(), agents: [...home().agents, ...LEAD_AND_CORE] })
@@ -91,7 +91,7 @@ test("the selected agent's detail says what it is doing, where it runs, what it 
   await openAgents()
   const detail = screen.getByRole("region", { name: "widget-orch, detail" })
   expect(detail).toHaveTextContent("On ABC-1-x, widget#7")
-  expect(detail).toHaveTextContent("omp · claude-opus · the box · Rex window window:01a2-orch")
+  expect(detail).toHaveTextContent("omp · claude-opus · the box · Rex window in \"widget\"")
   expect(detail).toHaveTextContent("personal pool, not applied yet: every agent can use every account")
   expect(detail).toHaveTextContent("1458 MB")
   expect(detail).toHaveTextContent("Running")
@@ -196,7 +196,7 @@ test("Attach on a Rex agent shows the command that opens it, with its session, w
   await user.click(within(screen.getByRole("group", { name: "Actions for widget-lead" })).getByRole("button", { name: "Attach" }))
   const dialog = await screen.findByRole("dialog", { name: "Attach to widget-lead" })
   expect(dialog).toHaveTextContent("on your Mac, or over ssh to the box")
-  expect(dialog).toHaveTextContent("widget-lead is in Rex session session:fake0001, window window:01a2-lead, block block:fake0007.")
+  expect(dialog).toHaveTextContent("widget-lead is in Rex session session:fake0001, window \"widget\", block block:fake0007.")
   expect(dialog).toHaveTextContent("rex focus -s session:fake0001 block:fake0007")
   await user.click(within(dialog).getByRole("button", { name: "Copy command" }))
   expect(writeText).toHaveBeenCalledWith("rex focus -s session:fake0001 block:fake0007")
@@ -227,6 +227,17 @@ test("Talk opens the Talk screen with the agent's recipient and product already 
 // with no branch or PR shows its last line; "no conversation" is said only when cel has none.
 test("an assistant's first text line is a recent line", () => {
   expect(recentLines([{ kind: "assistant", text: "Rebasing the branch now\nmore detail" }])).toEqual(["Rebasing the branch now"])
+})
+
+// Recent says what a step did, from the step its conversation recorded: the same step run again reads once, and a step
+// that failed says so, never the same word twice.
+test("Recent says what each step did from its record, a repeated step once, and a failed step as failed", () => {
+  const steps = [
+    { kind: "tool", tool: { name: "bash", summary: "bash: cel pr land celestial#641", isError: false } },
+    { kind: "tool", tool: { name: "bash", summary: "bash: cel pr land celestial#641", isError: false } },
+    { kind: "tool", tool: { name: "edit", summary: "edit: tools/dash/app/src/rail.tsx", isError: true } },
+  ]
+  expect(recentLines(steps)).toEqual(["failed: edit: tools/dash/app/src/rail.tsx", "ran bash: cel pr land celestial#641"])
 })
 
 test("a lead with no branch says the last message it sent, and never the tool its last step ran", () => {

@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import type { Home, UsageWindow } from "../api"
+import type { Home, PullRequest, UsageWindow } from "../api"
 import { App } from "../App"
 import { resetAt } from "../format"
 import { accountsFeed, checkpointFeed, decisionList, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
@@ -69,6 +69,35 @@ test("the rail shows when away mode started and switches it off", async () => {
   await userEvent.click(toggle)
   expect(fetch).toHaveBeenCalledWith("/api/v2/act", expect.objectContaining({ body: JSON.stringify({ action: "afk.off" }) }))
   expect(await screen.findByRole("button", { name: "Away mode: off" })).toBeEnabled()
+})
+
+test("folded on a phone, the menu names the settings page that is open, not Home", async () => {
+  const wide = window.matchMedia
+  window.matchMedia = ((query: string) => ({ ...wide(query), matches: true })) as typeof window.matchMedia
+  history.replaceState(null, "", "/skills")
+  try {
+    render(<App />)
+    expect(await screen.findByRole("button", { name: "Menu · Skills" })).toBeInTheDocument()
+  } finally {
+    window.matchMedia = wide
+    history.replaceState(null, "", "/")
+  }
+})
+
+test("the rail scrolls to the product that is open, which may be below the fold", async () => {
+  const seen: Element[] = []
+  const stub = Element.prototype.scrollIntoView
+  Element.prototype.scrollIntoView = function (this: Element) {
+    seen.push(this)
+  }
+  history.replaceState(null, "", "/product?product=alpha%2Fwidget")
+  try {
+    render(<App />)
+    await waitFor(() => expect(seen.some((e) => e.matches('.rail a.prod[aria-current="page"]'))).toBe(true))
+  } finally {
+    Element.prototype.scrollIntoView = stub
+    history.replaceState(null, "", "/")
+  }
 })
 
 test("Home links three of seven risk calls and leaves the missing picture text on a second line", async () => {
@@ -273,6 +302,44 @@ test("two warnings for one address say their provider and pool, so no two rows r
   ])
 })
 
+// Stuck groups PRs with the same problem: three conflicting PRs over two products read as one row, and its link opens the
+// PR list (the workspace's, since two products hold them) with those PRs; a single PR stays named on its own row.
+// an approved PR of one product, for the Stuck grouping tests
+const pr = (product: string, repo: string, number: number, mergeable: PullRequest["mergeable"]): PullRequest => ({ ws: "alpha", repo, number, title: `${repo} change ${number}`, url: `https://example.invalid/pr/${number}`, branch: `B-${number}`, review: "APPROVED", mergeable, draft: false, checks: "green", product })
+
+test("Stuck groups three conflicting PRs over two products into one row, linked to the PR list", async () => {
+  // no blocked agent in this feed: the Stuck rows are the PRs alone
+  feed = home({ agents: [], prs: [pr("widget", "widget", 21, "CONFLICTING"), pr("widget", "widget", 22, "CONFLICTING"), pr("gadget", "gadget", 23, "CONFLICTING"), pr("widget", "widget", 24, "MERGEABLE")] })
+  render(<App />)
+  const stuck = await screen.findByRole("region", { name: "Stuck" }, { timeout: 3000 })
+  // one row for the three, counted, with the number of products; the clean PR is not stuck
+  expect(within(stuck).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["3 PRs conflicting across 2 products"])
+  expect(stuck).not.toHaveTextContent("widget#24")
+  expect(within(stuck).getByRole("link", { name: "3 PRs conflicting across 2 products" })).toHaveAttribute("href", "/pulls")
+  expect(stuck).toHaveTextContent("3 PRs conflicting across 2 products")
+  expect(stuck).not.toHaveTextContent("more")
+})
+
+// The "and N more" line counts rows not shown after grouping. Thirty conflicting PRs in one product are one row; with five
+// blocked agents that is six rows, five shown, so the line says one more. Counting PRs would say 30 more.
+test("Stuck's more line counts rows after grouping, not PRs", async () => {
+  const conflicting = Array.from({ length: 30 }, (_, i) => pr("widget", "widget", 100 + i, "CONFLICTING"))
+  const blockedAgents = Array.from({ length: 5 }, (_, i) => ({ name: `widget-rev-${i}`, ws: "alpha", product: "widget", role: "reviewer", status: "blocked", runtime: "pi", backend: "rex", model: null, since: null, unread: 0, class: "one-time", host: "box", memory_mb: 1, pool: null, pool_applied: false }))
+  feed = home({ agents: blockedAgents as unknown as Home["agents"], prs: conflicting })
+  render(<App />)
+  const stuck = await screen.findByRole("region", { name: "Stuck" }, { timeout: 3000 })
+  expect(within(stuck).getByRole("heading", { name: "Stuck" }).parentElement).toHaveTextContent("35")
+  expect(within(stuck).getByText("and 1 more")).toBeInTheDocument()
+})
+
+test("Stuck names a single PR on its own row, not as a group", async () => {
+  feed = home({ prs: [{ ws: "alpha", repo: "widget", number: 8, title: "Fix the gadget", url: "https://example.invalid/pr/8", branch: "B-8", review: "CHANGES_REQUESTED", mergeable: "CONFLICTING", draft: false, checks: "failing", product: "widget" }] })
+  render(<App />)
+  const stuck = await screen.findByRole("region", { name: "Stuck" }, { timeout: 3000 })
+  expect(stuck).toHaveTextContent("widget#8 Fix the gadget")
+  expect(stuck).not.toHaveTextContent("PRs conflicting")
+})
+
 test("Stuck leaves out a draft PR, as Ready to land does", async () => {
   const draft = { ...home().prs[1], number: 9, title: "WIP: the docs", draft: true }
   feed = home({ prs: [...home().prs, draft] })
@@ -459,10 +526,13 @@ test("Skills and Accounts stay in the rail's Settings group; g then s opens Skil
   const user = userEvent.setup()
   await ready()
   const settings = screen.getByRole("navigation", { name: "Settings" })
-  expect(within(settings).getAllByRole("link").map((l) => l.textContent?.trim())).toEqual(["Settings", "Skills", "Accounts", "Subagent models"])
-  await user.click(within(settings).getByRole("link", { name: "Accounts" }))
+  // the footer's Settings holds the Settings page alone; Skills, Accounts and Subagent models scroll with the products
+  expect(within(settings).getAllByRole("link").map((l) => l.textContent?.trim())).toEqual(["Settings"])
+  const more = screen.getByRole("navigation", { name: "More settings" })
+  expect(within(more).getAllByRole("link").map((l) => l.textContent?.trim())).toEqual(["Skills", "Accounts", "Subagent models"])
+  await user.click(within(more).getByRole("link", { name: "Accounts" }))
   expect(location.pathname).toBe("/accounts")
-  expect(within(settings).getByRole("link", { name: "Accounts" })).toHaveAttribute("aria-current", "page")
+  expect(within(more).getByRole("link", { name: "Accounts" })).toHaveAttribute("aria-current", "page")
   screen.getByRole("heading", { level: 1 }).focus()
   await user.keyboard("gs")
   expect(location.pathname).toBe("/skills")

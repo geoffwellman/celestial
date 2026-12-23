@@ -676,5 +676,5 @@ test("the rail's Settings group has no Pipelines link: a product's pipeline is o
   render(<App />)
   const settings = await screen.findByRole("navigation", { name: "Settings" })
   expect(within(settings).queryByRole("link", { name: /Pipelines/ })).toBeNull()
-  expect(within(settings).getByRole("link", { name: /Skills/ })).toBeInTheDocument()
+  expect(within(screen.getByRole("navigation", { name: "More settings" })).getByRole("link", { name: /Skills/ })).toBeInTheDocument()
 })
