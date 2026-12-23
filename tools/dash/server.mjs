@@ -23,6 +23,7 @@ import { controlSecurity, internalError } from '../http-security.mjs';
 import { listenPort } from '../under-suite.mjs';
 import { createLive } from './live.mjs';
 import { createV2 } from './v2.mjs';
+import { compressing } from './compress.mjs';
 import { createShell } from './shell.mjs';
 import { agentMarkOf, createActions } from './actions.mjs';
 import { store } from './store.mjs';
@@ -927,7 +928,8 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (await shell.handle(req, res)) return;
-    if (await v2.handle(req, res, readBody)) return;
+    // the feeds are text and compressed when the client asks; the live stream and a picture (pr-media) are not
+    if (await v2.handle(req, req.method === 'GET' && /^\/api\/v2\/(?!live|pr-media)/.test(req.url || '') ? compressing(req, res) : res, readBody)) return;
     if (await talk.handle(req, res, readBody)) return;
     if (await actions.handle(req, res, readBody)) return;
     if (req.method === 'GET' && req.url === '/api/session') {
@@ -944,7 +946,7 @@ const server = createServer(async (req, res) => {
     if ((req.method === 'GET' || req.method === 'HEAD') && STATIC_FILES.has(req.url)) {
       const body = readFileSync(new URL('.' + req.url, import.meta.url));
       const type = req.url.endsWith('.js') ? 'text/javascript' : 'text/css';
-      res.writeHead(200, { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' })
+      compressing(req, res).writeHead(200, { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache' })
         .end(req.method === 'HEAD' ? undefined : body);
       return;
     }
@@ -952,7 +954,7 @@ const server = createServer(async (req, res) => {
       const f = new URL('.' + pathOf(req.url), APP_DIST);
       if (!existsSync(f)) { res.writeHead(404).end('not found'); return; }
       const type = f.pathname.endsWith('.js') ? 'text/javascript' : 'text/css';
-      res.writeHead(200, { 'content-type': type + '; charset=utf-8', 'cache-control': 'public, max-age=31536000, immutable' })
+      compressing(req, res).writeHead(200, { 'content-type': type + '; charset=utf-8', 'cache-control': 'public, max-age=31536000, immutable' })
         .end(req.method === 'HEAD' ? undefined : readFileSync(f));
       return;
     }
@@ -985,14 +987,14 @@ const server = createServer(async (req, res) => {
       // browser's control token exactly as the classic page does.
       const body = readFileSync(new URL('./index.html', APP_DIST), 'utf8')
         .replace('__CEL_CSRF__', security.token).replace('__CEL_BUILD__', htmlText(cfg.build)).replace('__CEL_UPDATE__', htmlText(updateNote()));
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
+      compressing(req, res).writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
         .end(req.method === 'HEAD' ? undefined : body);
     } else if ((req.method === 'GET' || req.method === 'HEAD') && pathOf(req.url) === '/classic') {
       // The classic page, kept for one release beside the app: everything
       // the app does not do yet (answering decisions, rooms, the composer).
       const body = readFileSync(new URL('./v2.html', import.meta.url), 'utf8')
         .replace('__CEL_CSRF__', security.token).replace('__CEL_BUILD__', htmlText(cfg.build)).replace('<!--UPDATE-CHIP-->', updateChip());
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
+      compressing(req, res).writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
         .end(req.method === 'HEAD' ? undefined : body);
     } else if (req.method === 'GET' && (req.url === '/api/state' || req.url.startsWith('/api/state?'))) {
       const w = wsOf(wsParam(req));
@@ -1000,7 +1002,7 @@ const server = createServer(async (req, res) => {
       const r = await warmState(w);
       // the one per-request field: whether THIS caller is on loopback
       const v = r.v.gatewayPanel ? { ...r.v, gatewayPanel: { ...r.v.gatewayPanel, loopback: isLoopback(req.socket && req.socket.remoteAddress) } } : r.v;
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-cel-computed-at': new Date(r.at).toISOString() })
+      compressing(req, res).writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-cel-computed-at': new Date(r.at).toISOString() })
         .end(JSON.stringify(v));
     } else if (req.method === 'POST' && req.url === '/api/client-log') {
       // The effect boot happens in a browser I cannot see. Rather than guess
