@@ -1937,6 +1937,15 @@ run_core_settings_line() {
     "${def:+$def from agents.yaml defaults.core}"
 }
 
+# Whether an explicit --model (or a team member's model) takes the gateway route on
+# this launch: a gateway Claude spelling, once pools apply, on any launch but a
+# reviewer's (which runs on pi). The general launch path gives such a launch
+# PROFILE_VIA=gateway, and the member pre-check and the refusal below read the same
+# answer from here, so the three cannot drift apart.
+_run_model_routes_gateway() { # <role> <model>
+  [ -n "$2" ] && [ "$1" != reviewer ] && gateway_pools_applied && gateway_claude_route_p "$2"
+}
+
 # CLAUDE ON THE BOX'S OWN LOGIN, REFUSED ONCE POOLS ARE APPLIED. A claude launch
 # with no `via: gateway` route runs on the box's own Claude login, which belongs
 # to no pool: its agent bills outside every pool, and `cel quota` finds it only
@@ -4743,6 +4752,9 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
           mrt=""   # no such profile: the profile resolution below names it
         fi
       fi
+      # the member's own gateway model (cel team add --model) takes the route the
+      # general path gives it, whatever its profile's via: says
+      if _run_model_routes_gateway "$role" "$model_opt"; then mvia=gateway; fi
       _run_box_login_refuse "$(_run_agent_name "$alias_name")" member "$wsdir" "$mprofile" "$mrt" "$mvia"
       if [ "$MEMBER_ROLE" = builder ]; then
         cwd="$MEMBER_WT"
@@ -4894,7 +4906,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # its pool (one it names, else the profile's pool:, else the box default),
   # and one naming no pool this box has - a stale celgw/omp/<id> included -
   # is refused by name before anything moves: the gateway would refuse it.
-  if [ -n "$model_opt" ] && [ "$role" != reviewer ] && gateway_pools_applied && gateway_claude_route_p "$model"; then
+  if _run_model_routes_gateway "$role" "$model_opt"; then
     PROFILE_MODEL="$model" PROFILE_VETO="" PROFILE_VIA=gateway
     if [ "$runtime" = omp ]; then _profile_gateway_pool "$GATEWAY_OMP_PROVIDER"; else _profile_gateway_pool ompgw-claude; fi \
       || die "cel agent start: --model $model is refused - $PROFILE_VETO"

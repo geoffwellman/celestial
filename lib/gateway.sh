@@ -1758,7 +1758,12 @@ _gateway_claude_profile_unbilled() { # <workspace> <wsdir>
     prod="${d%/lane-*}"; prod="${prod##*/}"
     extra+="$p"$'\t'"a lane ($prod/${d##*/lane-}) launch-profile"$'\n'
   done
-  jq -r --arg w "$name" --arg extra "$extra" --slurpfile c "$wj" '
+  # A binding's profile with no runtime: of its own runs on the runtime its launch
+  # defaults to, which is ws_runtime orchestrator for every binding a launch takes
+  # (run.sh: solo, orchestrator, lead, member and lane each take it, and
+  # profile_resolve fills an empty runtime from it). A reviewer's binding is
+  # excluded above, since it runs on pi. A profile nothing defines is no profile.
+  jq -r --arg w "$name" --arg extra "$extra" --arg dr "$(ws_runtime "$wsdir" orchestrator)" --slurpfile c "$wj" '
     def binds($scope; $rp):
       ($rp // {}) | to_entries[] | select(.key != "reviewer" and .key != "qa") | [.value, "\($scope).\(.key)"];
     $c[0] as $ws
@@ -1769,7 +1774,7 @@ _gateway_claude_profile_unbilled() { # <workspace> <wsdir>
         ($extra | split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1]]) ]
     | group_by(.[0])[]
     | (.[0][0]) as $pn
-    | select(($P[$pn] // {}) | .runtime == "claude" and ((.via // "") != "gateway"))
+    | select($P[$pn] != null and ((($P[$pn].runtime // "") | if . == "" then $dr else . end) == "claude") and (($P[$pn].via // "") != "gateway"))
     | "workspace.\($w).profiles.\($pn)\tworkspace.\($w).profiles.\($pn): profile \($pn) runs claude on the box\u0027s own login (no via: gateway), and \($w) uses it (\(map(.[1]) | unique | join(", "))) - once pools apply its launches are refused; add via: gateway to profile \($pn)"' "$wj" 2>/dev/null
 }
 

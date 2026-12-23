@@ -1619,7 +1619,11 @@ test_gateway_pools_workspace_map_faults_an_unknown_pool_and_warns_on_an_unknown_
   _gw_setup
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
-  _gw_ws alpha hustle >/dev/null
+  local bind="worker_profiles:
+  gw: { runtime: claude, model: claude-opus-5-5, via: gateway }
+role_profiles:
+  orchestrator: gw"
+  _gw_ws alpha hustle "$bind" >/dev/null
   _gw_pools_config "  pools:
     work: { accounts: [$SEAT1, $SEAT2] }
     personal: { accounts: [$SOLO] }
@@ -1656,8 +1660,14 @@ test_gateway_pools_json_gives_accounts_workspaces_and_applied_for_a_dashboard() 
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
   _gw_door_bin_stub
-  _gw_ws alpha hustle >/dev/null
-  _gw_ws beta personal >/dev/null
+  # the fixture's claude orchestrator binds no profile, so each would warn (its bare repo):
+  # bind a gateway profile, so these assertions are about the pools and not the warning
+  local bind="worker_profiles:
+  gw: { runtime: claude, model: claude-opus-5-5, via: gateway }
+role_profiles:
+  orchestrator: gw"
+  _gw_ws alpha hustle "$bind" >/dev/null
+  _gw_ws beta personal "$bind" >/dev/null
   _gw_pools_config "  pools:
     work: { accounts: [$SEAT1, $SEAT2] }
     personal: { accounts: [$SOLO] }
