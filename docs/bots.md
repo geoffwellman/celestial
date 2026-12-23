@@ -137,7 +137,8 @@ sets the owner's stop, which holds against every way of running, a `run` by hand
 The dashboard shows every declared bot under Settings > Agents & models > Bots, and beneath them every shipped template
 not yet added, as a row marked "Template - not added": off, with its scope, how it runs, what it may do and its caps per
 run and per day, and no spend and no run. A template a bot already declares shows once, as that bot. Its one act is
-**Add from template**, which runs `cel bot add <id>` (the id is checked against the shipped list first, and a path is never
+**Add from template**, which runs `cel bot add <id> --workspace <ws>` (the workspace is the one the owner picks: a shipped template
+names a placeholder workspace, so the add is refused without one; the workspace must be one the registry names; the id is checked against the shipped list first, and a path is never
 taken from the page); the row is then the declared bot, off, and its switch is `cel bot enable`. Add does not turn the bot
 on: it is two acts, as cel's two verbs are. A failed read of the templates says so on the page and never shows as none.
 Each declared bot's row shows its scope, how it runs and when it next

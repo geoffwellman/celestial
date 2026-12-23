@@ -25,6 +25,7 @@ import {
   recommendedAnswers,
   send,
   sendBatch,
+  BATCH_MAX,
   urgencyOf,
   type DecisionsState,
   type Answer,
@@ -49,8 +50,6 @@ const TABS: { value: Tab; label: string; heading: string }[] = [
 type Older = "any" | "7" | "14"
 // the names a `?group=` filter's groups go by in the words the screen shows
 const GROUP_LABELS: Record<string, string> = { "checkpoint-labels": "risk checks" }
-// the most answers one request to POST /api/decide-bulk takes (the server refuses more); a group's members each count
-const BATCH_MAX = 100
 
 // What a person has started on one card, kept by the card's key so a feed
 // refresh, a re-ask or a look at another card never loses it.

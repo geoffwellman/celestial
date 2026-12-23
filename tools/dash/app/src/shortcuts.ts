@@ -7,6 +7,7 @@ export const GO_KEYS: Record<string, { path: string; open?: Record<string, strin
   h: { path: "/" },
   i: { path: "/inbox" },
   a: { path: "/activity" },
+  p: { path: "/pulls" },
   r: { path: "/runs" },
   b: { path: "/backlog" },
   k: RISK_CHECKS,

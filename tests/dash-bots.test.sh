@@ -180,7 +180,7 @@ test_a_failed_templates_read_is_said_in_unavailable_and_add_changes_nothing() {
   _dbt_boot STUB_TEMPLATES_FAIL=1
   local feed; feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/bots")"
   assert_eq "$(jq -c '[.error, (.bots | length), .templates, .unavailable]' <<<"$feed")" '[null,3,[],"cel bot templates did not answer"]' || return 1
-  assert_eq "$(_dbt_post add '{"id":"security"}' -H "x-cel-csrf: $TOKEN")" 502 || return 1
+  assert_eq "$(_dbt_post add '{"id":"security","workspace":"alpha"}' -H "x-cel-csrf: $TOKEN")" 502 || return 1
   assert_contains "$(cat "$T/body")" "nothing changed" || return 1
   assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
   _dbt_down
@@ -190,9 +190,9 @@ test_a_failed_templates_read_is_said_in_unavailable_and_add_changes_nothing() {
 # again after it, so the template is a declared bot (off), and its switch is cel's enable as for any declared bot.
 test_add_runs_cels_add_for_the_owner_and_the_feed_is_read_again() {
   _dbt_boot
-  assert_eq "$(_dbt_post add '{"id":"security"}' -H "x-cel-csrf: $TOKEN")" 200 || return 1
+  assert_eq "$(_dbt_post add '{"id":"security","workspace":"alpha"}' -H "x-cel-csrf: $TOKEN")" 200 || return 1
   assert_contains "$(cat "$T/body")" "turn it on with: cel bot enable security" || return 1
-  assert_contains "$(cat "$T/state/calls.log")" "bot add security" || return 1
+  assert_contains "$(cat "$T/state/calls.log")" "bot add security --workspace alpha" || return 1
   local feed; feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/bots")"
   assert_eq "$(jq -c '.bots[] | select(.id == "security") | [.enabled, .state, .may, .scope.kind]' <<<"$feed")" '[false,"off","read","box"]' || return 1
   assert_eq "$(jq -c '[.templates[].id]' <<<"$feed")" '["research",null]' || return 1
@@ -201,10 +201,19 @@ test_add_runs_cels_add_for_the_owner_and_the_feed_is_read_again() {
   _dbt_down
 }
 
+# Add names the workspace the bot belongs to: a template's own is a placeholder, so without one, or with a bad one, nothing runs.
+test_add_without_a_workspace_or_with_a_bad_one_never_reaches_cel() {
+  _dbt_boot
+  assert_eq "$(_dbt_post add '{"id":"security"}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
+  assert_eq "$(_dbt_post add '{"id":"security","workspace":"bad name"}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
+  assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
+  _dbt_down
+}
+
 # cel's own refusal comes back in its words: a template already declared is not added twice.
 test_add_of_a_template_already_declared_is_cels_refusal_in_its_words() {
   _dbt_boot
-  assert_eq "$(_dbt_post add '{"id":"docs"}' -H "x-cel-csrf: $TOKEN")" 409 || return 1
+  assert_eq "$(_dbt_post add '{"id":"docs","workspace":"alpha"}' -H "x-cel-csrf: $TOKEN")" 409 || return 1
   assert_contains "$(cat "$T/body")" "docs already exists" || return 1
   assert_contains "$(cat "$T/state/calls.log")" "bot add docs" || return 1
   _dbt_down
@@ -213,11 +222,11 @@ test_add_of_a_template_already_declared_is_cels_refusal_in_its_words() {
 # Add is the owner's write: no dashboard token, or an agent's dashboard, and nothing runs.
 test_add_is_refused_without_the_token_and_on_an_agents_dashboard() {
   _dbt_boot
-  assert_eq "$(_dbt_post add '{"id":"security"}')" 403 || return 1
+  assert_eq "$(_dbt_post add '{"id":"security","workspace":"alpha"}')" 403 || return 1
   assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
   _dbt_down
   _dbt_boot CEL_ROLE=solo
-  assert_eq "$(_dbt_post add '{"id":"security"}' -H "x-cel-csrf: $TOKEN")" 403 || return 1
+  assert_eq "$(_dbt_post add '{"id":"security","workspace":"alpha"}' -H "x-cel-csrf: $TOKEN")" 403 || return 1
   assert_contains "$(cat "$T/body")" "the owner's" || return 1
   assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
   _dbt_down

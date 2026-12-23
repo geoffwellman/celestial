@@ -339,3 +339,32 @@ export async function sendBatch(items: Answer[]): Promise<{ results: Map<string,
     return { results: new Map(), text: error instanceof Error ? error.message : String(error) }
   }
 }
+
+// The most answers one request to POST /api/decide-bulk takes (the server refuses more); a group's members each count.
+export const BATCH_MAX = 100
+
+// The asks and to-dos of one product the owner is waiting on, each card of it (a routine notice is not waiting on him, and a
+// card already put off is not in the list). The product is the one productOf names, in the workspace it belongs to.
+export function waitingOfProduct(items: Decision[], ws: string, product: string, names: readonly string[]): Decision[] {
+  return items.filter((d) => d.workspace === ws && !d.routine && !d.deferred && productOf(d, names) === product)
+}
+
+// Defer all for a product: the Inbox's own bulk defer, "Put off until tomorrow" on picked cards, sent to every waiting card of
+// the product in batches of BATCH_MAX. Returns the words to show: how many went, and the first refusal cel gave.
+export async function deferProduct(items: Decision[], ws: string, product: string, names: readonly string[]): Promise<string> {
+  const waiting = waitingOfProduct(items, ws, product, names)
+  if (!waiting.length) return `Nothing of ${product} is waiting on you, so nothing was put off.`
+  let done = 0
+  let why = ""
+  for (let at = 0; at < waiting.length; at += BATCH_MAX) {
+    const part: Answer[] = waiting.slice(at, at + BATCH_MAX).map((d) => ({ id: d.id, action: "defer", value: "tomorrow" }))
+    const reply = await sendBatch(part)
+    for (const b of part) {
+      const got = reply.results.get(b.id) ?? { ok: false, text: reply.text || "not sent" }
+      if (got.ok) done++
+      else if (!why) why = got.text || "not sent"
+    }
+  }
+  if (why) return `Put off ${done} of ${waiting.length} of ${product} until tomorrow; not done: ${why}`
+  return `Put off ${done} of ${product} until tomorrow.`
+}

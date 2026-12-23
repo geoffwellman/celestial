@@ -8,6 +8,7 @@ import { home, shellFeed } from "./fixture"
 const feedOf = (): BotsFeed => ({
   at: "2026-12-21T10:00:00.000Z",
   error: null,
+  gateway_pools: { set: true, applied: true },
   bots: [
     {
       id: "housekeeper",
@@ -306,6 +307,9 @@ test("the shipped templates not yet added sit beside the bots: off, what they wo
   const sw = sec.getByRole("switch", { name: "Enable security" })
   expect(sw).not.toBeChecked()
   expect(sw).toBeDisabled()
+  // Add waits for the workspace the bot belongs to: a template's own is a placeholder
+  expect(sec.getByRole("button", { name: "Add from template security" })).toBeDisabled()
+  await userEvent.selectOptions(sec.getByRole("combobox", { name: "Workspace for security" }), "alpha")
   expect(sec.getByRole("button", { name: "Add from template security" })).toBeEnabled()
 })
 
@@ -337,7 +341,7 @@ test("a failed templates read is said in its own words, and is never shown as no
   expect(screen.queryByText("No bot is declared on this box.")).not.toBeInTheDocument()
 })
 
-test("Add from template posts to cel's add verb; the feed is read again, so the row is the declared bot, off, and it is focused", async () => {
+test("Add from template cannot be sent until the owner names the workspace the bot belongs to, and then posts it", async () => {
   onPost = (url) => {
     if (url !== "/api/v2/bots/add") return
     const base = feedOf()
@@ -345,8 +349,11 @@ test("Add from template posts to cel's add verb; the feed is read again, so the 
   }
   reply = { status: 200, text: "turn it on with: cel bot enable security" }
   const table = await open()
+  const picked = within(row(table, "security")).getByRole("combobox", { name: "Workspace for security" })
+  expect(within(row(table, "security")).getByRole("button", { name: "Add from template security" })).toBeDisabled()
+  await userEvent.selectOptions(picked, "alpha")
   await userEvent.click(within(row(table, "security")).getByRole("button", { name: "Add from template security" }))
-  await waitFor(() => expect(posted).toEqual([{ url: "/api/v2/bots/add", body: { id: "security" }, csrf: "test-token" }]))
+  await waitFor(() => expect(posted).toEqual([{ url: "/api/v2/bots/add", body: { id: "security", workspace: "alpha" }, csrf: "test-token" }]))
   expect(await screen.findByRole("status")).toHaveTextContent("turn it on with: cel bot enable security")
   const added = () => within(row(screen.getByRole("table", { name: "Bots" }), "security"))
   await waitFor(() => expect(added().getByRole("switch", { name: "Enable security" })).toBeEnabled())
@@ -358,9 +365,31 @@ test("Add from template posts to cel's add verb; the feed is read again, so the 
   await waitFor(() => expect(posted.at(-1)).toEqual({ url: "/api/v2/bots/enable", body: { id: "security" }, csrf: "test-token" }))
 })
 
+test("with gateway pools set but not applied, the Bots page says before a switch that no bot can start until they are, and links to Accounts", async () => {
+  feed = { ...feedOf(), gateway_pools: { set: true, applied: false } }
+  await open()
+  const notice = screen.getByText(/No bot can start until they are applied/).closest("p")!
+  expect(notice).toHaveTextContent("No bot can start until they are applied, so a bot switched on now will not run until then.")
+  expect(within(notice).getByRole("link", { name: "Apply the pools on the Accounts page" })).toHaveAttribute("href", "/accounts")
+})
+
+test("with no gateway pools set up, the Bots page says no bot can start without them", async () => {
+  feed = { ...feedOf(), gateway_pools: { set: false, applied: null } }
+  await open()
+  const notice = screen.getByText(/No bot can start without them/).closest("p")!
+  expect(within(notice).getByRole("link", { name: "Set up the pools on the Accounts page" })).toHaveAttribute("href", "/accounts")
+})
+
+test("once the gateway pools are applied, the Bots page says nothing about pools", async () => {
+  feed = { ...feedOf(), gateway_pools: { set: true, applied: true } }
+  await open()
+  expect(screen.queryByText(/No bot can start/)).toBeNull()
+})
+
 test("a refused add is shown in cel's words, and the template stays a template", async () => {
   reply = { status: 409, text: "cel bot: not added: security already exists" }
   const table = await open()
+  await userEvent.selectOptions(within(row(table, "security")).getByRole("combobox", { name: "Workspace for security" }), "alpha")
   await userEvent.click(within(row(table, "security")).getByRole("button", { name: "Add from template security" }))
   expect(await screen.findByRole("alert")).toHaveTextContent("security already exists")
   expect(within(row(table, "security")).getByRole("button", { name: "Add from template security" })).toBeInTheDocument()

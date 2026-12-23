@@ -22,6 +22,8 @@ interface LandRun {
 
 let feed: Home = home()
 const posts: { url: string; csrf: string | null; body: Record<string, unknown> }[] = []
+// each POST to the Inbox's bulk decide, as its items were sent
+const bulk: { items: { id: string; action: string; value?: string }[] }[] = []
 // the stand-in server: its run, whether it answers at all, and a refusal it gives a POST instead of starting one
 const server: { run: LandRun | null; down: boolean; refuse: { status: number; text: string } | null } = { run: null, down: false, refuse: null }
 
@@ -42,6 +44,7 @@ beforeAll(() => {
 beforeEach(() => {
   feed = home()
   posts.length = 0
+  bulk.length = 0
   server.run = null
   server.down = false
   server.refuse = null
@@ -62,6 +65,11 @@ beforeEach(() => {
       }
       if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
       if (u.startsWith("/api/v2/backlog")) return Response.json(backlogFeed())
+      if (u === "/api/decide-bulk") {
+        const body = JSON.parse(String(init?.body)) as { items: { id: string; action: string; value?: string }[] }
+        bulk.push(body)
+        return Response.json({ results: body.items.map((i) => ({ id: i.id, ok: true, error: "" })) })
+      }
       if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
       return Response.json(feed)
     })
@@ -229,11 +237,22 @@ test("cancel closes the dialog and lands nothing", async () => {
   expect(posts).toHaveLength(0)
 })
 
-test("Defer all for a product is not in the palette: nothing in it defers", async () => {
+test("the palette's Defer all for a product puts off that product's waiting asks and to-dos until tomorrow, in the Inbox's bulk defer", async () => {
   const user = userEvent.setup()
   render(<App />)
   await screen.findByRole("region", { name: "Products in the rail" })
   await user.click(screen.getByRole("button", { name: /Search or do/ }))
   await user.type(await screen.findByRole("combobox", { name: /Search pages/ }), "defer")
-  expect(screen.queryByRole("option", { name: /defer/i })).toBeNull()
+  await user.click(await screen.findByRole("option", { name: "Defer all for widget" }))
+  // widget's cards: the asker is widget's own, in its workspace, and not a routine notice or a card already put off
+  const waiting = decisionsFeed().items!.filter((d) => d.workspace === "alpha" && d.asker?.startsWith("widget-") && !d.routine && !d.deferred).map((d) => d.id)
+  expect(waiting.length).toBeGreaterThan(0)
+  await waitFor(() => expect(bulk.flatMap((b) => b.items).length).toBe(waiting.length))
+  const sent = bulk.flatMap((b) => b.items)
+  expect(sent.map((i) => i.id)).toEqual(waiting)
+  expect(sent.every((i) => i.action === "defer" && i.value === "tomorrow")).toBe(true)
+  expect(await screen.findByText(`Put off ${waiting.length} of widget until tomorrow.`)).toBeInTheDocument()
+  // the words go with the next move, never following him from page to page
+  await user.keyboard("gb")
+  await waitFor(() => expect(screen.queryByText(/^Put off/)).toBeNull())
 })

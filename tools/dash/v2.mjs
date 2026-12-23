@@ -3441,13 +3441,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // A failed templates read is `unavailable` with no templates, never an empty list passed off as none.
   const botsFeed = async () => {
     const now = Date.now();
-    const [raw, tpl] = await Promise.all([botsRead(), botTemplatesRead()]);
+    // the gateway pools as the Accounts page reads them: a bot starts only once they are applied, so the page says so before one is switched on
+    const [raw, tpl, accounts] = await Promise.all([botsRead(), botTemplatesRead(), accountsFeed().catch(() => null)]);
     const declared = new Set(raw ? raw.rows.map((r) => r.id).filter((id) => typeof id === 'string') : []);
     const templates = tpl ? tpl.rows.map(templateRow).filter((t) => !declared.has(t.id)) : [];
     const unavailable = tpl ? null : 'cel bot templates did not answer';
     const at = new Date(now).toISOString();
-    if (!raw) return { at, bots: [], templates, unavailable, error: 'cel bot list did not answer' };
-    return { at, bots: raw.rows.map((row) => botRow(row, raw.stores, now)), templates, unavailable, error: null };
+    const gateway_pools = { set: accounts ? accounts.set : null, applied: accounts ? accounts.applied : null };
+    if (!raw) return { at, bots: [], templates, unavailable, error: 'cel bot list did not answer', gateway_pools };
+    return { at, bots: raw.rows.map((row) => botRow(row, raw.stores, now)), templates, unavailable, error: null, gateway_pools };
   };
   // one bot's recent runs (newest first) and its newest reports with their text; a bot cel does not declare is not read
   const botDetail = async (id) => {
@@ -3478,15 +3480,19 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (r.code === null) return [502, `cel bot ${verb} did not answer: ${errorLine(r.err) || 'no answer in time'}`];
     return [409, errorLine(r.out) || errorLine(r.err) || `cel bot ${verb} refused it`];
   };
+  const BOT_WS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   // the owner's Add of one shipped template: the id is checked against the shipped list here (never a path from the page),
   // then cel's own `bot add <id>` declares it, off. Turning it on is the enable above, as for any declared bot.
   const botAdd = async (body) => {
     const id = isObj(body) ? body.id : undefined;
     if (typeof id !== 'string' || !BOT_ID.test(id)) return [400, 'a template is named by its id (lower case, letters, digits and dashes); nothing changed'];
+    // the workspace the bot belongs to, named by the owner: a shipped template bills a placeholder, so there is no default
+    const workspace = isObj(body) ? body.workspace : undefined;
+    if (typeof workspace !== 'string' || !BOT_WS.test(workspace)) return [400, 'name the workspace this bot belongs to; nothing changed'];
     const tpl = await botTemplatesRead();
     if (!tpl) return [502, 'cel bot templates did not answer; nothing changed'];
     if (!tpl.rows.some((r) => r.id === id && r.valid === true)) return [400, `no valid template '${id}' ships here; nothing changed`];
-    const r = await botCel(['add', id]);
+    const r = await botCel(['add', id, '--workspace', workspace]);
     delete flights['bots:read'];
     if (r.code === 0) return [200, botLastLine(r.out) || `${id}: added`];
     if (r.code === null) return [502, `cel bot add did not answer: ${errorLine(r.err) || 'no answer in time'}`];

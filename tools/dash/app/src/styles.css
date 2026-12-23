@@ -4732,6 +4732,9 @@ main a:not([data-slot]) {
 .bots-table tr.bots-main > * { border-bottom: 0; }
 .bots-table .bots-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .bots-table .bots-act > * { flex: none; }
+/* the workspace picker in a template's action cell may shrink and wrap inside the cell, never widen the table */
+.bots-table .bots-act > label { flex: 0 1 auto; min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.bots-table .bots-act select { max-width: 100%; min-width: 0; }
 .bots-table .bots-report-row > td { padding-top: 0; }
 .bots-table .bots-report-row > td > span { display: inline; }
 .bots-table .bots-report-row > td > span + span { margin-inline-start: 0.5em; }
@@ -5044,4 +5047,53 @@ main a:not([data-slot]) {
   padding: 1px 8px;
   background: color-mix(in oklab, var(--warn) 18%, var(--ui-background));
   color: var(--warn);
+}
+
+/* a scroll box is as wide as its column, never wider, and is the positioned ancestor of anything absolute inside its
+   table, so nothing in it widens the page sideways */
+.table-scroll {
+  position: relative;
+  min-width: 0;
+}
+
+/* At a phone's width the Agents list and its detail stack, and the Activity filters wrap: nothing widens the page. */
+@media (max-width: 720px) {
+  .agents .ld {
+    grid-template-columns: minmax(0, 1fr);
+    gap: calc(var(--ui-spacing) * 4);
+  }
+  .agents .ld-list {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--ui-border);
+  }
+  .agents .ld-detail {
+    padding: var(--ui-spacing) 0;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .agents .ag-actions {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .ag-facts.kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px 0;
+  }
+  .ag-facts.kv dt {
+    margin-top: 6px;
+  }
+  .activity,
+  .act-list,
+  .act-row,
+  .activity .toolbar > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .activity .toolbar {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .activity .toolbar > div {
+    flex-wrap: wrap;
+  }
 }

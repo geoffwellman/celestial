@@ -2,6 +2,7 @@ import { Button } from "@ui-sdk/react/button"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useState } from "react"
 import { botAction, runWords, useBotDetail, useBots, type Bot, type BotDetail, type BotRunSpec, type BotSaid, type BotScope, type BotState, type BotTemplate } from "../bots"
+import { useHome } from "../api"
 import { dayTime } from "../format"
 import { hrefFor, Link, useLocation } from "../router"
 import { BOTS } from "../settings"
@@ -120,8 +121,10 @@ function BotLine({ bot, ws, busy, focus, onAct }: LineProps) {
 }
 
 // A shipped template not yet declared: a row like a bot's, marked as a template, off, with no spend and no run. Its one act
-// is Add, cel's own `bot add`, which declares it off; turning it on is the switch on the bot's row once it is declared.
-function TemplateLine({ tpl, busy, onAdd }: { tpl: BotTemplate; busy: boolean; onAdd: (id: string) => Promise<void> }) {
+// is Add, cel's own `bot add`, which declares it off, billing the workspace the owner picks here (a template names a placeholder,
+// so there is no default and Add waits for one); turning it on is the switch on the bot's row once it is declared.
+function TemplateLine({ tpl, busy, workspaces, onAdd }: { tpl: BotTemplate; busy: boolean; workspaces: string[]; onAdd: (id: string, workspace: string) => Promise<void> }) {
+  const [workspace, setWorkspace] = useState("")
   if (!tpl.valid || tpl.id === null || tpl.scope === null || tpl.run === null || tpl.cap === null || tpl.may === null) {
     return (
       <tr>
@@ -163,7 +166,18 @@ function TemplateLine({ tpl, busy, onAdd }: { tpl: BotTemplate; busy: boolean; o
           <Switch checked={false} disabled aria-label={`Enable ${id}`}>
             <SwitchThumb />
           </Switch>
-          <Button aria-label={`Add from template ${id}`} disabled={busy} onClick={() => onAdd(id)}>
+          <label>
+            <span className="bots-note">Belongs to workspace</span>{" "}
+            <select aria-label={`Workspace for ${id}`} value={workspace} disabled={busy} onChange={(e) => setWorkspace(e.target.value)}>
+              <option value="">Choose a workspace</option>
+              {workspaces.map((ws) => (
+                <option key={ws} value={ws}>
+                  {ws}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button aria-label={`Add from template ${id}`} disabled={busy || workspace === ""} onClick={() => onAdd(id, workspace)}>
             Add from template
           </Button>
         </div>
@@ -272,11 +286,13 @@ export function Bots({ ws }: { ws: string }) {
   const [focus, setFocus] = useState<string | null>(null)
   const detail = useBotDetail(open, feed?.at ?? "")
 
-  const act = async (verb: Verb, id: string) => {
+  const home = useHome(ws)
+  const workspaces = home.data?.registry ?? []
+  const act = async (verb: Verb, id: string, workspace?: string) => {
     setPending(id)
     setSaid(null)
     setFocus(null)
-    const got = await botAction(verb, id)
+    const got = await botAction(verb, id, workspace)
     setSaid(got)
     setPending(null)
     if (verb === "add" && got.ok) setFocus(id)
@@ -307,6 +323,18 @@ export function Bots({ ws }: { ws: string }) {
           {feed.unavailable}
         </p>
       )}
+      {feed?.gateway_pools?.set === false && (
+        <p role="status" className="st-bad bots-pools">
+          No gateway pools are set up on this box. No bot can start without them, so a bot switched on now will not run.{" "}
+          <Link href={hrefFor("/accounts", ws)}>Set up the pools on the Accounts page</Link>.
+        </p>
+      )}
+      {feed?.gateway_pools?.set === true && feed.gateway_pools.applied === false && (
+        <p role="status" className="st-bad bots-pools">
+          The gateway pools are set but not applied yet. No bot can start until they are applied, so a bot switched on now will not run until then.{" "}
+          <Link href={hrefFor("/accounts", ws)}>Apply the pools on the Accounts page</Link>.
+        </p>
+      )}
       {feed && !feed.error && feed.unavailable === null && bots.length === 0 && templates.length === 0 && (
         <p className="meta">No bot is declared on this box.</p>
       )}
@@ -328,7 +356,7 @@ export function Bots({ ws }: { ws: string }) {
                 <BotLine key={bot.file ?? bot.id ?? ""} bot={bot} ws={ws} busy={pending === bot.id} focus={focus === bot.id} onAct={act} />
               ))}
               {templates.map((tpl) => (
-                <TemplateLine key={tpl.file ?? tpl.id ?? ""} tpl={tpl} busy={pending === tpl.id} onAdd={(id) => act("add", id)} />
+                <TemplateLine key={tpl.file ?? tpl.id ?? ""} tpl={tpl} busy={pending === tpl.id} workspaces={workspaces} onAdd={(id, workspace) => act("add", id, workspace)} />
               ))}
             </tbody>
           </table>
