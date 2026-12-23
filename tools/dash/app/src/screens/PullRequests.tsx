@@ -4,7 +4,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, coverOf, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, type Group, type PullCard, type PullState } from "../prs"
+import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, callShown, coverOf, isCurrentVisual, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, type Group, type PullCard, type PullState } from "../prs"
 import type { Product } from "../api"
 import { productKey } from "../backlog"
 import { Link, PR_PATH, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
@@ -358,7 +358,10 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
   const badge = (cover && visualLabel(cover)) || card.visualsKind
   const href = prHref(card, ws, days)
   const id = `pr-${prKey(card).replace(/[^A-Za-z0-9_-]/g, "-")}`
-  const hasVideo = fits.some((v) => v.kind === "video" && (v.source !== "reviewer" || v.headStatus === "current"))
+  const hasVideo = fits.some((v) => v.kind === "video" && isCurrentVisual(v))
+  // a UI PR whose pictures are all of an older head has none of this head: it says so, as it says a UI PR has none at all
+  const shown = callShown(card)
+  const olderOnly = card.ui === true && card.visuals.length > 0 && !card.visuals.some(isCurrentVisual)
   return (
     <li className="pr-card" data-group={card.state === "open" ? groupOf(card) : card.state}>
       <article aria-labelledby={`${id}-title`}>
@@ -379,13 +382,19 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
             <span>{card.title}</span>
           </h3>
           {card.visuals.length === 0 && (!bare || card.ui === true) && <p className="pr-reason">{noVisuals(card)}</p>}
+          {olderOnly && <p className="pr-reason">The pictures are from an older version · UI PRs must add them for this head</p>}
           <p className="pr-line">{card.summary ?? "No summary yet."}</p>
           <ul className="pr-tags" aria-label="State">
             <StateTags card={card} />
             <li>
-              {card.risk ? (
-                <span className="ck-tag" data-call={card.risk.call}>
-                  risk: {card.risk.call}
+              {shown ? (
+                <span
+                  className={shown.from === "risk" ? "ck-tag" : "pr-tag"}
+                  data-call={shown.call ?? undefined}
+                  title={shown.from === "preview" ? (card.preview?.note ?? undefined) : undefined}
+                >
+                  {shown.from}: {shown.call ?? "unknown"}
+                  {shown.older && " (older version)"}
                 </span>
               ) : (
                 <span className="pr-tag">no risk call yet</span>

@@ -1,5 +1,14 @@
 import { expect, test } from "vitest"
-import { coverOf, groupOf, landHeld, landable, parsePrKey, type Visual } from "../prs"
+import { coverOf, groupOf, landHeld, landable, parsePrKey, visualLabel, visualRank, type Visual } from "../prs"
+
+test("a recording of an older head never covers a PR while a picture of the current head exists, and says it is older", () => {
+  const older: Visual = { source: "recording", head: "bbbbbbbbbbbb", headStatus: "older", name: "after-bbbbbbbbbbbb.png", kind: "image", role: "after", src: "old" }
+  const current: Visual = { source: "recording", head: "aaaaaaaaaaaa", headStatus: "current", name: "after-aaaaaaaaaaaa.png", kind: "image", role: "after", src: "now" }
+  expect(coverOf([older, current])).toBe(current)
+  expect(coverOf([older])).toBe(older)
+  expect(visualRank(older)).toBeGreaterThan(visualRank(current))
+  expect(visualLabel(older)).toBe("Recording · older head bbbbbbbbbbbb")
+})
 
 test("a PR is grouped by what it needs next, by Home's Ready to land rule: a conflict first, then one an agent must change, then every approved one", () => {
   const base = { review: "REVIEW_REQUIRED", mergeable: "MERGEABLE", draft: false, checks: "pending" } as const

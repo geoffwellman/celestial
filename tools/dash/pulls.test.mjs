@@ -1,9 +1,10 @@
 // The risk calls' pictures (pulls.mjs visualsAt): a call whose PR adds an image gets a token /api/v2/pr-media serves, and a
 // path the PR's diffmedia record does not name is refused. Run: node --test tools/dash/pulls.test.mjs
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPulls } from './pulls.mjs';
@@ -184,4 +185,152 @@ test("the open state reads home's open PRs and never asks the dated lists", asyn
   const feed = await pulls.feed([ws], { state: 'open' });
   assert.equal(asked, 0);
   assert.deepEqual(feed.prs.map((p) => [p.number, p.state]), [[12, 'open']]);
+});
+
+// The open PRs' preview (cel checkpoint preview, one batch per repo): asked only for heads with no answer, one batch at a
+// time, held by PR and head, kept when a batch fails, and never a record.
+const hex = (n) => n.toString(16).padStart(40, '0');
+const openRows = (n, repo, firstHead) => Array.from({ length: n }, (_, i) => ({ ws: 'alpha', repo, number: (repo === 'widget' ? 100 : 300) + i, title: `PR ${i}`, url: 'u',
+  branch: 'CEL-x', head: hex(firstHead + i), review: 'REVIEW_REQUIRED', mergeable: 'MERGEABLE', draft: false, checks: 'pending', waiting: [], product: 'widget', summary: null, base: 'main' }));
+const answerFor = (head) => ({ head, call: 'ask', score: 30, floors: [], ui_paths: ['app/src/screens/Page.tsx'], ui_files: 1, truncated: false, unread: ['checks'], note: 'Preview from the changed files only.' });
+const batchFake = () => {
+  const calls = []; let running = 0; let peak = 0;
+  const batchOf = async (ws, repo, items) => {
+    calls.push([ws, repo, items.length]); running += 1; peak = Math.max(peak, running);
+    await sleep(5); running -= 1;
+    return { prs: Object.fromEntries(items.map((it) => [String(it.number), answerFor(it.head)])) };
+  };
+  return { batchOf, calls, peak: () => peak };
+};
+
+test('open PRs are previewed in one batch per repo, one batch at a time, and a refresh with the same heads starts none', async () => {
+  const { ws } = fixture();
+  const rows = [...openRows(25, 'widget', 1), ...openRows(15, 'gadget', 500)];
+  const b = batchFake();
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: rows }), checkpointOf: async () => null, backlogOf: async () => null, batchOf: b.batchOf });
+  await pulls.feed([ws], { state: 'open' });
+  await pulls.settle();
+  assert.deepEqual(b.calls.map((c) => c[1]).sort(), ['gadget', 'widget'], 'one batch for each repo');
+  assert.equal(b.peak(), 1, 'one batch runs at a time');
+  await pulls.feed([ws], { state: 'open' });
+  await pulls.settle();
+  assert.equal(b.calls.length, 2, 'a refresh with the same heads starts nothing');
+  const card = (await pulls.feed([ws], { state: 'open' })).prs.find((p) => p.repo === 'widget' && p.number === 100);
+  assert.equal(card.ui, true, 'the changed screen file is in the preview, with nothing set by hand');
+  assert.equal(card.preview.call, 'ask');
+  assert.equal(card.risk, null, 'a preview is not a recorded call');
+});
+
+test('a repo with many open PRs is previewed in parts of at most 40, each PR once', async () => {
+  const { ws } = fixture();
+  const b = batchFake();
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: openRows(95, 'widget', 1) }), checkpointOf: async () => null, backlogOf: async () => null, batchOf: b.batchOf });
+  await pulls.feed([ws], { state: 'open' });
+  await pulls.settle();
+  assert.deepEqual(b.calls.map((c) => c[2]), [40, 40, 15]);
+  assert.equal(b.peak(), 1);
+});
+
+test('a failed batch keeps the last answers and waits before asking again; a PR the forge cannot give fails alone', async (t) => {
+  const { ws } = fixture();
+  const rows = openRows(3, 'widget', 1);
+  let down = false; let asked = 0;
+  const batchOf = async (w, repo, items) => {
+    asked += 1;
+    if (down) throw new Error('forge down');
+    return { prs: { [items[0].number]: answerFor(items[0].head), [items[1].number]: { error: 'its head could not be fetched from the forge' }, [items[2].number]: answerFor(items[2].head) } };
+  };
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: rows }), checkpointOf: async () => null, backlogOf: async () => null, batchOf });
+  await pulls.feed([ws], { state: 'open' }); await pulls.settle();
+  let cards = (await pulls.feed([ws], { state: 'open' })).prs;
+  assert.equal(cards.find((p) => p.number === 101).ui, null, 'a PR the forge cannot give is unknown, never none');
+  assert.equal(cards.find((p) => p.number === 100).ui, true);
+  rows[0].head = hex(999); down = true;
+  await pulls.feed([ws], { state: 'open' }); await pulls.settle();
+  cards = (await pulls.feed([ws], { state: 'open' })).prs;
+  const kept = cards.find((p) => p.number === 100);
+  assert.equal(kept.ui, true, 'the last answer is kept when the batch fails');
+  assert.equal(kept.preview.current, false, 'and it says it is for an older head');
+  const asks = asked;
+  await pulls.feed([ws], { state: 'open' }); await pulls.settle();
+  assert.equal(asked, asks, 'a failed batch waits before it is asked again');
+  const later = Date.now() + 3600e3;
+  t.mock.method(Date, 'now', () => later);
+  down = false;
+  await pulls.feed([ws], { state: 'open' }); await pulls.settle();
+  assert.equal(asked, asks + 1, 'after the wait it is asked again');
+});
+
+test('a new head nobody has read is unknown: an older no-screen answer is not carried over, an older screen one is', async () => {
+  const { ws } = fixture();
+  const rows = openRows(2, 'widget', 1);
+  let down = false;
+  const batchOf = async (w, repo, items) => {
+    if (down) throw new Error('forge down');
+    return { prs: Object.fromEntries(items.map((it) => [String(it.number), { ...answerFor(it.head), ui_files: it.number === 100 ? 1 : 0 }])) };
+  };
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: rows }), checkpointOf: async () => null, backlogOf: async () => null, batchOf });
+  const uis = async () => { await pulls.feed([ws], { state: 'open' }); await pulls.settle(); const { prs } = await pulls.feed([ws], { state: 'open' }); return [100, 101].map((n) => prs.find((p) => p.number === n).ui); };
+  assert.deepEqual(await uis(), [true, false]);
+  rows[0].head = hex(901); rows[1].head = hex(902); down = true;
+  assert.deepEqual(await uis(), [true, null]);
+});
+
+test('an answer for an unchanged head is asked again after a day, never sooner', async (t) => {
+  const { ws } = fixture();
+  const b = batchFake();
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: openRows(2, 'widget', 1) }), checkpointOf: async () => null, backlogOf: async () => null, batchOf: b.batchOf });
+  const pass = async () => { await pulls.feed([ws], { state: 'open' }); await pulls.settle(); return b.calls.length; };
+  const start = Date.now();
+  assert.equal(await pass(), 1);
+  const clock = t.mock.method(Date, 'now', () => start + 23 * 3600e3);
+  assert.equal(await pass(), 1);
+  clock.mock.mockImplementation(() => start + 25 * 3600e3);
+  assert.equal(await pass(), 2);
+});
+
+test('a preview shows with no checkpoint record, and writes none', async () => {
+  const { ws } = fixture();
+  const ckdir = join(ws.path, '.cel', 'checkpoint');
+  const before = readdirSync(ckdir).sort();
+  const recordBefore = readFileSync(join(ckdir, 'widget.jsonl'), 'utf8');
+  const b = batchFake();
+  const pulls = createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: openRows(2, 'widget', 40) }), checkpointOf: async () => ({ calls: [] }), backlogOf: async () => null, batchOf: b.batchOf });
+  await pulls.feed([ws], { state: 'open' }); await pulls.settle();
+  const card = (await pulls.feed([ws], { state: 'open' })).prs[0];
+  assert.equal(card.preview.call, 'ask');
+  assert.match(card.preview.note, /Preview from the changed files only/);
+  assert.deepEqual(readdirSync(ckdir).sort(), before);
+  assert.equal(readFileSync(join(ckdir, 'widget.jsonl'), 'utf8'), recordBefore);
+});
+
+test('answers are kept in the dashboard state, so a restart asks only for heads it has no answer for', async () => {
+  const { ws } = fixture();
+  const state = join(mkdtempSync(join(tmpdir(), 'pv-state-')), 'dash-pr-previews.json');
+  const b = batchFake();
+  const make = () => createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: openRows(4, 'widget', 1) }), checkpointOf: async () => null, backlogOf: async () => null, batchOf: b.batchOf, previewFile: state });
+  const first = make();
+  await first.feed([ws], { state: 'open' }); await first.settle();
+  const again = make();
+  await again.feed([ws], { state: 'open' }); await again.settle();
+  assert.equal(b.calls.length, 1, 'a restart starts nothing for heads already answered');
+  assert.equal((await again.feed([ws], { state: 'open' })).prs[0].ui, true);
+});
+
+test("an older head's recording is listed as older after the current head's, and a picture-less PR gets none", async () => {
+  const { ws, head } = fixture();
+  const old = 'b'.repeat(40);
+  const folder = join(ws.path, '.cel', 'reviews', 'pr-12', 'qa-auto-widget.shots');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `after-${head.slice(0, 12)}.png`), PNG);
+  writeFileSync(join(folder, `after-${old.slice(0, 12)}.png`), PNG);
+  const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, withheldPr: async () => false });
+  const [visuals, bare] = await pulls.visualsAt([
+    { ws: 'alpha', product: 'widget', repo: 'widget', number: 12, branch: '', head, currentHead: head },
+    { ws: 'alpha', product: 'widget', repo: 'widget', number: 99, branch: '', head: old, currentHead: old },
+  ]);
+  assert.deepEqual(visuals.filter((v) => v.source === 'recording').map((v) => [v.name, v.headStatus]),
+    [[`after-${head.slice(0, 12)}.png`, 'current'], [`after-${old.slice(0, 12)}.png`, 'older']]);
+  assert.equal(visuals[0].name, `after-${head.slice(0, 12)}.png`, 'the current head\'s picture comes first');
+  assert.deepEqual(bare, [], 'a PR with no pictures has an empty list, not unknown');
 });

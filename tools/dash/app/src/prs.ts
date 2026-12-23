@@ -73,12 +73,28 @@ export interface Criterion {
   evidence: string | null
 }
 
+// The call the rules make on a PR's changed files at its head (cel checkpoint preview): a preview, never a recorded call. Its
+// `note` names what it did not read (checks, reviews, QA), and `current` says whether it is for the PR's current head.
+export interface Preview {
+  call: Call | null
+  score: number | null
+  floors: { case: string; title: string; floor: Call }[]
+  ui_paths: string[]
+  ui_files: number
+  head: string | null
+  current: boolean
+  failed: boolean
+  unread: string[]
+  note: string | null
+}
+
 export interface PullCard extends PullRequest {
   head: string | null
   // whether the PR changes what users see; null when no risk call has read it yet
   ui: boolean | null
   summary: string | null
   risk: Risk | null
+  preview: Preview | null
   visuals: Visual[]
   visualsKind: "before/after" | "screenshot" | "video" | null
   item: ItemRef | null
@@ -158,18 +174,37 @@ export const usePulls = (ws: string, state: PullState = "open", days = DEFAULT_D
 
 // Use the same provenance on PR covers, detail captions and risk calls.
 export function visualLabel(v: Visual): string {
-  if (v.source === "builder") return "Builder screenshot"
+  const older = v.headStatus === "older" && v.head ? ` · older head ${v.head.slice(0, 12)}` : ""
+  if (v.source === "builder") return `Builder screenshot${older}`
+  if (v.source === "recording") return older ? `Recording${older}` : ""
   if (v.source !== "reviewer") return ""
   if (v.headStatus === "current" && v.head) return "Reviewer QA"
   if (v.headStatus === "older" && v.head) return `Reviewer QA · older head ${v.head.slice(0, 12)}`
   return "Reviewer QA · unknown head"
 }
 
+// A visual of an older head (a recording, a builder or reviewer picture taken before a push) ranks after every picture of the
+// current head, so it never covers a PR while one exists (b159).
 export function visualRank(v: Visual): number {
+  if (v.headStatus === "older") return 4
   if (v.source === "recording") return 0
-  if (v.source === "reviewer") return v.headStatus === "current" && v.head ? 1 : v.headStatus === "older" ? 4 : 5
+  if (v.source === "reviewer") return v.headStatus === "current" && v.head ? 1 : 5
   return v.source === "builder" ? 2 : 3
 }
+
+// THE CALL A PR SHOWS: the recorded one when it is for the head the PR is at, else the preview of that head. With neither, the
+// last recorded call or preview stands, marked as an older version's: it never passes for the head being decided on.
+export function callShown(card: Pick<PullCard, "risk" | "preview">): { from: "risk" | "preview"; call: Call | null; older: boolean } | null {
+  const { risk, preview } = card
+  if (risk?.current) return { from: "risk", call: risk.call, older: false }
+  if (preview?.current) return { from: "preview", call: preview.call, older: false }
+  if (risk) return { from: "risk", call: risk.call, older: true }
+  return preview ? { from: "preview", call: preview.call, older: true } : null
+}
+
+// whether a visual shows the PR's current head: one with no head is the PR's own (a solo lane's shots); an older or unknown
+// head's is not, so it never completes a before and after pair nor counts as a picture of the current head
+export const isCurrentVisual = (v: Visual): boolean => !v.headStatus || v.headStatus === "current"
 
 // Follow pulls.mjs's evidence order before preferring an after image within a tier.
 export function coverOf(visuals: Visual[]): Visual | null {

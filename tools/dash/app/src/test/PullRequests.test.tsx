@@ -109,6 +109,48 @@ test("reviewer QA leads a builder on the cover; history alone is explicitly mark
   expect(within(await cardOf("celestial#587")).getByText("Reviewer QA · older head bbbbbbbbbbbb")).toBeVisible()
 })
 
+test("a recording of an older head never covers a card with a current picture, and a UI card with only older pictures says so", async () => {
+  feed = pulls([card({ repo: "celestial", number: 588, ui: true, visualsKind: "screenshot", visuals: [
+    { name: "after-bbbbbbbbbbbb.png", kind: "image", role: "after", source: "recording", head: "bbbbbbbbbbbb", headStatus: "older", src: PICTURE.before },
+    { name: "after-aaaaaaaaaaaa.png", kind: "image", role: "after", source: "recording", head: "aaaaaaaaaaaa", headStatus: "current", src: PICTURE.after },
+  ] }), card({ repo: "celestial", number: 589, ui: true, visualsKind: "screenshot", visuals: [
+    { name: "after-bbbbbbbbbbbb.png", kind: "image", role: "after", source: "recording", head: "bbbbbbbbbbbb", headStatus: "older", src: PICTURE.before },
+  ] })])
+  render(<PullRequests ws="all" />)
+  expect((await cardOf("celestial#588")).querySelector("img")).toHaveAttribute("src", PICTURE.after)
+  const older = within(await cardOf("celestial#589"))
+  expect(older.getByText("Recording · older head bbbbbbbbbbbb")).toBeVisible()
+  expect(older.getByText(/pictures are from an older version/)).toBeVisible()
+})
+
+test("a PR with no recorded call shows its preview, labelled as a preview, and says what it did not read", async () => {
+  feed = pulls([card({ repo: "celestial", number: 591, risk: null, preview: { call: "ask", score: 30, floors: [], ui_paths: ["app/src/screens/X.tsx"], ui_files: 1,
+    head: "c".repeat(40), current: true, failed: false, unread: ["checks"], note: "Preview from the changed files only. Checks, reviews and QA are not included, and nothing is recorded." } })])
+  render(<PullRequests ws="all" />)
+  const c = within(await cardOf("celestial#591"))
+  expect(c.getByText("preview: ask")).toBeVisible()
+  expect(c.queryByText("no risk call yet")).toBeNull()
+})
+
+// After a push the recorded call is for the old head: the new head's preview is what he decides on, and neither an old call
+// nor an old preview passes for the current one.
+test("a call for an older head gives way to the current head's preview, and anything older says it is", async () => {
+  const preview = { call: "ask" as const, score: 30, floors: [], ui_paths: [], ui_files: 0, head: "c".repeat(40), current: true, failed: false, unread: [], note: "Preview" }
+  const risk = { call: "land" as const, score: 10, rules: "r5", at: null, floor: null, reasons: [], file: null }
+  feed = pulls([
+    card({ repo: "celestial", number: 601, risk: { ...risk, current: false }, preview }),
+    card({ repo: "celestial", number: 602, risk: { ...risk, current: false }, preview: { ...preview, current: false } }),
+    card({ repo: "celestial", number: 603, risk: null, preview: { ...preview, call: "land", current: false } }),
+    card({ repo: "celestial", number: 604, risk: { ...risk, current: true }, preview }),
+  ])
+  render(<PullRequests ws="all" />)
+  const words = async (key: string) => within(await cardOf(key)).getByText(/^(risk|preview): /).textContent
+  expect(await words("celestial#601")).toBe("preview: ask")
+  expect(await words("celestial#602")).toBe("risk: land (older version)")
+  expect(await words("celestial#603")).toBe("preview: land (older version)")
+  expect(await words("celestial#604")).toBe("risk: land")
+})
+
 test("a builder fallback is identified on the cover, not presented as QA", async () => {
   feed = pulls([card({ repo: "celestial", number: 586, ui: true, visualsKind: "screenshot", visuals: [
     { name: "screen.png", kind: "image", role: "shot", source: "builder", src: PICTURE.after },
