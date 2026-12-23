@@ -46,7 +46,7 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
   const chosen = query.get("product") ?? "all"
   const product = chosen === "all" || products.includes(chosen) ? chosen : "all"
   const withVisuals = query.get("visuals") === "1"
-  const show = scope && state === "open" ? query.get("show") : null
+  const show = state === "open" ? query.get("show") : null
   const filters: Filters = { state, days, product, visuals: withVisuals, scope, show }
   // An empty product is not the standalone picker's fallback to all products.
   const matching = prs.filter((p) => scope ? p.ws === scope.ws && p.product === scope.name : product === "all" || p.product === product)

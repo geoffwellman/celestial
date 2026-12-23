@@ -358,6 +358,10 @@ a {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    /* a scroller clips both ways: room for the focus ring (2px, 2px out) on every side, also for a link tabbed into view */
+    padding: 4px;
+    margin: -4px;
+    scroll-padding-block: 4px;
   }
   .rail .rail-foot {
     flex: none;
@@ -4040,19 +4044,6 @@ main .prod-overview a:not([data-slot="button"]):hover {
 }
 .prod-overview .ov-row > :not(.ov-title) {
   flex: none;
-}
-
-/* Home's links and PR rows read in the ink colour: the link is shown by its underline on focus and hover, not all the time */
-.home-card a,
-.home-card .home-ink {
-  color: var(--ui-foreground);
-  text-decoration: none;
-}
-.home-card a:hover {
-  text-decoration: underline;
-}
-.home-card .card-count {
-  font-weight: 600;
 }
 
 /* Home's links read in the ink colour; the underline shows on hover and focus, not all the time. This wins over the

@@ -77,11 +77,11 @@ function Card({ id, title, count, see, children, more }: { id: string; title: st
 }
 
 const prRef = (p: PullRequest) => `${p.repo}#${p.number}`
-// where a group of stuck PRs is seen: its product's PR list filtered to them when one product holds them all, else the workspace's PR list
+// where a group of stuck PRs is seen: its product's PR list filtered to them when one product holds them all, else the workspace's PR list, filtered the same
 const groupHref = (ws: string, members: PullRequest[]) => {
   const [first] = members
   const one = members.every((p) => p.ws === first.ws && p.product === first.product)
-  return (one && first.product ? productHref(ws, first, "pulls", "stuck") : null) ?? hrefFor("/pulls", ws)
+  return (one && first.product ? productHref(ws, first, "pulls", "stuck") : null) ?? hrefFor("/pulls", ws, { show: "stuck" })
 }
 // the product page's tab for a PR or an agent, filtered to what the card shows; the PR's own page when its product is not known
 const productHref = (ws: string, p: { ws: string; product: string | null }, tab: string, show?: string) =>

@@ -315,7 +315,7 @@ test("Stuck groups three conflicting PRs over two products into one row, linked 
   // one row for the three, counted, with the number of products; the clean PR is not stuck
   expect(within(stuck).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["3 PRs conflicting across 2 products"])
   expect(stuck).not.toHaveTextContent("widget#24")
-  expect(within(stuck).getByRole("link", { name: "3 PRs conflicting across 2 products" })).toHaveAttribute("href", "/pulls")
+  expect(within(stuck).getByRole("link", { name: "3 PRs conflicting across 2 products" })).toHaveAttribute("href", "/pulls?show=stuck")
   expect(stuck).toHaveTextContent("3 PRs conflicting across 2 products")
   expect(stuck).not.toHaveTextContent("more")
 })
