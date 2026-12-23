@@ -306,7 +306,9 @@ the whole reading could not be made). An unknown account is **not usable**: noth
 nothing shows it works. `--check`, `--json` and the Accounts screen name it in a warning (`gateway.sign_in`), and a
 pool whose accounts are all dead or unknown refuses `--apply`, saying to try again or to read the quota afresh with
 `cel quota --refresh`. A pool with one known good account still applies. `--json` gives each claude account a
-`sign_in` field (`{state, read?, why?}`, or null where it is not checked).
+`sign_in` field (`{state, read?, why?}`, or null where it is not checked), and lists in `unread` the faults that stand
+only because a sign-in could not be read. An apply waits for those; an agent's launch and a bot do not, since the
+gateway itself answers if that login is dead.
 
 **A workspace that cannot be checked.** The check reads each registered workspace's settings. A workspace it
 cannot read is a fault, not a clean one: a folder that is missing or has no `workspace.yaml`, a `workspace.yaml`

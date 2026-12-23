@@ -2089,12 +2089,15 @@ gateway_pools_json() {
         | ($states | any(. == "unknown")) as $unk
         | ([.accounts[] | .id as $i | ([$accounts[] | select(.id == $i and .provider == "claude")][0]) as $ua
              | select($ua.usable != true and $ua.sign_in.state != "unknown")] | length > 0) as $other
-        | {field: "gateway.pools.\($p)",
+        | {unread: $unk, field: "gateway.pools.\($p)",
            line: (if $unk and ($other | not)
              then "gateway.pools.\($p): pool \($p) has no account known to be usable (\($why | join(", "))) - the apply is refused, because every request from \($refused | join(", ")) is refused if that sign-in is dead: try again, or read the quota afresh with cel quota --refresh, then run cel gateway pools --apply"
              elif $unk
              then "gateway.pools.\($p): pool \($p) has no usable account (\($why | join(", "))) - applying now would refuse every request from \($refused | join(", ")) - enable or log in an account, or map \(if ($refused | length) == 1 then "that workspace" else "those workspaces" end) to another pool; where a sign-in could not be read, try again or read the quota afresh with cel quota --refresh, then run cel gateway pools --apply"
-             else "gateway.pools.\($p): pool \($p) has no usable account (\($why | join(", "))) - applying now would refuse every request from \($refused | join(", ")) - enable or log in an account, or map \(if ($refused | length) == 1 then "that workspace" else "those workspaces" end) to another pool" end)} ]) as $dead
+             else "gateway.pools.\($p): pool \($p) has no usable account (\($why | join(", "))) - applying now would refuse every request from \($refused | join(", ")) - enable or log in an account, or map \(if ($refused | length) == 1 then "that workspace" else "those workspaces" end) to another pool" end)} ]) as $deadall
+    | ($deadall | map(del(.unread))) as $dead
+    # the faults that stand only because a sign-in could not be read: an apply waits for them, a launch or a bot does not
+    | .unread = ($deadall | map(select(.unread) | del(.unread)))
     | .unpooled += $dead | .faults += .unpooled
     # a dead pool nothing uses is a note; one something uses is the fault above, said once
     | .warnings += (if .set then [ .pools[] | select(.accounts | length > 0) | select([.accounts[] | .usable] | any | not)

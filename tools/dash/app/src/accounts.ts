@@ -193,13 +193,18 @@ export function switchQuestion(feed: AccountsFeed, a: GatewayAccount, on: boolea
   const users = feed.workspaces.filter((w) => w.pool === pool).map((w) => w.name)
   if (feed.core.pool === pool) users.push("core")
   const names = users.length ? listOf(users) : ""
-  const usable = feed.pools.find((p) => p.name === pool)?.accounts.filter((x) => x.usable).length ?? 0
+  // the known good accounts the pool keeps without this one
+  const othersGood = feed.pools.find((p) => p.name === pool)?.accounts.filter((x) => x.id !== a.id && x.usable).length ?? 0
   if (feed.applied !== true) {
     if (on) warnings.push("Until the pools are applied, every agent on this box can use this account, whatever its pool.")
     else lines.push(`Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill ${pool}.`)
   } else if (!on) {
     lines.push(names ? `Pool ${pool} stops serving this account. It is lost to what bills ${pool} (${names}) and to any workspace that overflows to ${pool}.` : `Pool ${pool} stops serving this account. No workspace or core is mapped to ${pool}, but any workspace that overflows to it loses this account.`)
-    if (names && a.usable && usable === 1) warnings.push(`It is the last usable account in ${pool}, so ${names} will be refused.`)
+    if (names && othersGood === 0) {
+      if (a.usable) warnings.push(`It is the last usable account in ${pool}, so ${names} will be refused.`)
+      else if (a.sign_in?.state === "unknown")
+        warnings.push(`Its sign-in could not be read, so it may be the last account in ${pool} that works: if it does not, ${names} will be refused. Read the quota afresh with cel quota --refresh.`)
+    }
   } else {
     lines.push(names ? `Pool ${pool} may serve this account again, to what bills ${pool} (${names}) and to any workspace that overflows to ${pool}.` : `Pool ${pool} may serve this account again. No workspace or core is mapped to ${pool}, but a workspace may overflow to it.`)
   }

@@ -1482,8 +1482,8 @@ test_gateway_account_off_on_a_last_account_whose_sign_in_is_unknown_says_so() {
   local js rc=0
   js="$(cmd_gateway account off "$SOLO" --json)" || rc=$?
   assert_eq "$rc" 0 || { _gw_teardown; return 1; }
-  assert_contains "$(jq -r '.warnings | join(" | ")' <<<"$js")" "sign-in could not be read" || { printf '%s\n' "$js"; _gw_teardown; return 1; }
-  assert_contains "$(jq -r '.warnings | join(" | ")' <<<"$js")" "bundle" || { _gw_teardown; return 1; }
+  assert_eq "$(jq -r '.warnings | join(" | ")' <<<"$js")" \
+    "$(jq -r '.unknown_last | sub("POOL"; "personal") | sub("NAMES"; "bundle")' "$CEL_ROOT/tests/fixtures/account-questions.json")" || { printf '%s\n' "$js"; _gw_teardown; return 1; }
   _gw_teardown
 }
 
