@@ -1,22 +1,25 @@
 import { type ReactNode } from "react"
 
-// An agent's answer as Markdown, for the Talk screen: paragraphs, bulleted and numbered lists, **bold**, `code`, and
-// [text](address) links. It builds React elements and nothing else, so no HTML an answer holds is ever rendered: a tag
-// shows as the text it is. A link is kept only for an http or https address; any other (javascript:, data:, a relative
-// one) shows as its words alone.
+// An agent's answer as Markdown, for the Talk page: paragraphs, bulleted and numbered lists, **bold**, `code`, [text](address)
+// links, and fenced code blocks. It builds React elements and nothing else, so no HTML an answer holds is ever rendered: a
+// tag shows as the text it is. A link is kept only for an http or https address; any other (javascript:, data:, a relative
+// one) shows as its words alone. Inside a fence nothing is read but the lines themselves: no lists, no marks, no links.
 
 const HTTP_LINK = /^https?:\/\/[^\s<>"'`]+$/i
 const BULLET = /^\s*[-*+]\s+(.*)$/
 const NUMBERED = /^\s*\d{1,3}[.)]\s+(.*)$/
 const HEADING = /^\s{0,3}#{1,6}\s+(.*)$/
+const FENCE = /^\s*```/
 
-type Block = { kind: "p" | "ul" | "ol"; items: string[] }
+type Block = { kind: "p" | "ul" | "ol" | "code"; items: string[] }
 
-// The answer's blocks: a paragraph is the lines between blank ones; a list item takes the lines indented under it
+// The answer's blocks: a paragraph is the lines between blank ones; a list item takes the lines indented under it; a fence
+// is every line up to its closing fence, or to the end of the answer when it is never closed
 export function blocksOf(text: string): Block[] {
   const out: Block[] = []
   let open = null as Block | null
-  const take = (kind: Block["kind"], line: string) => {
+  let fence = null as string[] | null
+  const take = (kind: "ul" | "ol", line: string) => {
     if (open && open.kind === kind) open.items.push(line)
     else {
       open = { kind, items: [line] }
@@ -24,8 +27,23 @@ export function blocksOf(text: string): Block[] {
     }
   }
   for (const raw of text.replace(/\r\n?/g, "\n").split("\n")) {
+    if (fence) {
+      if (FENCE.test(raw)) {
+        out.push({ kind: "code", items: fence })
+        fence = null
+      } else fence.push(raw)
+      continue
+    }
+    if (FENCE.test(raw)) {
+      open = null
+      fence = []
+      continue
+    }
     const line = raw.replace(/\s+$/, "")
-    if (!line.trim()) { open = null; continue }
+    if (!line.trim()) {
+      open = null
+      continue
+    }
     const bullet = BULLET.exec(line)
     const numbered = NUMBERED.exec(line)
     const heading = HEADING.exec(line)
@@ -41,6 +59,7 @@ export function blocksOf(text: string): Block[] {
       out.push(open)
     }
   }
+  if (fence) out.push({ kind: "code", items: fence })
   return out
 }
 
@@ -70,6 +89,7 @@ export function Markdown({ text }: { text: string }) {
   return (
     <>
       {blocksOf(text).map((b, i) => {
+        if (b.kind === "code") return <pre key={i} className="tk-code"><code>{b.items.join("\n")}</code></pre>
         if (b.kind === "p") return <p key={i}>{inline(b.items[0] ?? "", `p${i}`)}</p>
         const items = b.items.map((item, j) => <li key={j}>{inline(item, `l${i}-${j}`)}</li>)
         return b.kind === "ul" ? <ul key={i}>{items}</ul> : <ol key={i}>{items}</ol>

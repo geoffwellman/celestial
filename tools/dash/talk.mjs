@@ -561,7 +561,7 @@ const toolsOf = (s) => (s.startRun === true ? [...RECIPIENTS[toOf(s)].tools, STA
 const offered = (s, name) => RECIPIENTS[toOf(s)].names.has(name) || (s.startRun === true && name === START_RUN.name);
 const named = (v) => v !== undefined && v !== null && v !== '';
 
-export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs, prView = async () => null, visibleCards, withheldPr, agents, pipelines, providers, configFile, now = () => Date.now() }) => {
+export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs, prView = async () => null, prDeadlineMs = 6000, visibleCards, withheldPr, agents, pipelines, providers, configFile, now = () => Date.now() }) => {
   const DIR = join(STATE_DIR, 'talk');
   const SESSIONS = join(DIR, 'sessions');
   const SPEND = join(DIR, 'spend.jsonl');
@@ -940,22 +940,33 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       const old = replaces === null ? null : x.drafts[replaces - 1];
       if (replaces !== null && !old) return { error: `This talk has no ${r.one} ${replaces} to replace: nothing was replaced, and the new one was not kept.` };
       if (old && old.cancelled) return { error: `${Cap(r.one)} ${replaces} is already cancelled, so nothing was replaced, and the new one was not kept.` };
-      if (old && old.sending) return { error: `${Cap(r.one)} ${replaces} is on its way to ${r.name(talk.product)} right now, so it cannot be replaced: ask again in a moment. Nothing was kept.` };
+      if (old && flying(old)) return { error: `${Cap(r.one)} ${replaces} is on its way to ${r.name(talk.product)} right now, so it cannot be replaced: ask again in a moment. Nothing was kept.` };
       x.drafts.push({ title, why, criteria, at: iso(now()) });
       const n = x.drafts.length;
-      if (old) old.cancelled = { at: iso(now()), replaced: n };
+      // a claim whose hand-off died mid-send is no longer in flight: the draft is replaced as one that may have gone
+      const maybe = !!old && typeof old.sending === 'string';
+      if (old) {
+        if (maybe) delete old.sending;
+        old.cancelled = { at: iso(now()), replaced: n, ...(maybe ? { maybe: true } : {}) };
+      }
       x.seen = iso(now());
       save(x);
       talk.drafts = x.drafts;
-      return { drafted: n, replaced: old ? replaces : null, old: old && old.sent ? old : null, read_back: readBack(r, talk, title), note: r.draft.note };
+      return { drafted: n, replaced: old ? replaces : null, old: old && (old.sent || maybe) ? old : null, read_back: readBack(r, talk, title), note: r.draft.note };
     });
     if (kept.error) return kept;
     const { old, ...out } = kept;
     if (kept.replaced === null) return out;
     if (!old) return { ...out, read: `${Cap(r.one)} ${kept.replaced} is replaced by ${r.one} ${kept.drafted}, and is not sent, now or when the talk ends. The new one is not sent until he says yes to its read-back.` };
-    const told = await followUpFor(talk, r, kept.replaced, old, kept.drafted);
-    if (told) await markTold(talk, kept.replaced, true);
-    return { ...out, read: `${Cap(r.one)} ${kept.replaced} went to ${r.name(talk.product)} during the talk, so it cannot be unsent; ${told ? `${r.name(talk.product)} has been sent a follow-up that it is replaced by ${r.one} ${kept.drafted}` : `the follow-up saying it is replaced did not reach ${r.name(talk.product)}, so say that plainly`}. The new one is not sent until he says yes to its read-back.` };
+    const told = await tellAgent(talk, r, kept.replaced, old, kept.drafted);
+    const went = old.cancelled.maybe ? 'may already have gone' : 'went';
+    const what = {
+      sent: `${r.name(talk.product)} has been sent a follow-up that it is replaced by ${r.one} ${kept.drafted}`,
+      told: `${r.name(talk.product)} was already told it is replaced by ${r.one} ${kept.drafted}`,
+      busy: `a follow-up saying it is replaced is already on its way to ${r.name(talk.product)}`,
+      failed: `the follow-up saying it is replaced did not reach ${r.name(talk.product)}; the end of the talk tries once more, and if that fails too, the end message says so`,
+    }[told];
+    return { ...out, read: `${Cap(r.one)} ${kept.replaced} ${went} to ${r.name(talk.product)} during the talk, so it cannot be unsent; ${what}. The new one is not sent until he says yes to its read-back.` };
   };
 
   // HIS YES TO A REQUEST, from the end of what the page heard in THIS talk
@@ -998,18 +1009,48 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // closed PR does not change, so its answer is kept for a while.
   const prMemo = new Map();
   const PR_MEMO_MS = 600000;
+  // an unknown is not asked again for this long, so a repeat ask does not storm a forge that is not answering
+  const UNKNOWN_MS = 30000;
+  // one answer looks up at most this many PRs at once
+  const PR_CAP = 8;
   const prStateOf = async (ws, repo, number) => {
     const key = `${ws}/${repo}#${number}`;
     const hit = prMemo.get(key);
-    if (hit && now() - hit.at < PR_MEMO_MS) return hit.v;
-    const got = await prView(ws, repo, number);
+    if (hit && now() - hit.at < (hit.v ? PR_MEMO_MS : UNKNOWN_MS)) return hit.v;
+    let got = null;
+    try { got = await prView(ws, repo, number); } catch { got = null; }
     const st = got && typeof got === 'object' ? got.state : null;
     let v = null;
     if (st === 'open') v = { state: 'open' };
     else if (st === 'merged') v = { state: 'merged', at: typeof got.merged_at === 'string' ? got.merged_at : null };
     else if (st === 'closed') v = { state: 'closed', at: typeof got.closed_at === 'string' ? got.closed_at : null };
-    if (v && v.state !== 'open') prMemo.set(key, { at: now(), v });
+    if (!v || v.state !== 'open') prMemo.set(key, { at: now(), v });
     return v;
+  };
+  // THE LOOKUPS OF ONE ANSWER: at most PR_CAP at once, all under one overall deadline (prDeadlineMs). A PR not answered by
+  // then is unknown, and so is one the deadline passed before it was asked; its unknown is kept for UNKNOWN_MS.
+  const lookupPrs = async (ws, refs) => {
+    const out = new Map();
+    let over = false;
+    let timer = null;
+    const late = new Promise((done) => { timer = setTimeout(() => { over = true; done(null); }, prDeadlineMs); });
+    const unknownFor = (pr) => {
+      prMemo.set(`${ws}/${pr.repo}#${pr.number}`, { at: now(), v: null });
+      out.set(`${pr.repo}#${pr.number}`, null);
+    };
+    let next = 0;
+    const worker = async () => {
+      while (next < refs.length) {
+        const pr = refs[next++];
+        if (over) { unknownFor(pr); continue; }
+        const st = await Promise.race([prStateOf(ws, pr.repo, pr.number), late]);
+        out.set(`${pr.repo}#${pr.number}`, st ?? null);
+      }
+    };
+    await Promise.race([Promise.all(Array.from({ length: Math.min(PR_CAP, refs.length) }, worker)), late]);
+    clearTimeout(timer);
+    for (const pr of refs) if (!out.has(`${pr.repo}#${pr.number}`)) unknownFor(pr);
+    return out;
   };
   // A FOLLOW-UP to the agent that a request which already went to it during the talk was cancelled, or replaced by a
   // new version (`by`): it cannot be unsent, so the agent is told. True when the message went.
@@ -1019,14 +1060,33 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const text = `FOLLOW-UP from the owner, by voice (talk ${talk.id}): ${r.one} ${n}, "${clause(d.title)}", which went to you during the talk, is ${what}. It cannot be unsent, so this says so: do not act on it${by ? `; act only on ${r.one} ${by} once it reaches you` : ''}.`;
     return (await run(CEL(), ['inbox', 'send', to, text, '--from', 'owner', '--workspace', talk.ws, '--kind', 'owner'], MAIL_MS)) !== null;
   };
-  // a follow-up that went is kept on its draft, under the talk's lock, so it is not sent twice
-  const markTold = (talk, n, ok) => update(talk.id, (x) => {
-    const d = x && x.drafts[n - 1];
-    if (!d || !ok) return;
-    d.told = iso(now());
-    save(x);
-    talk.drafts = x.drafts;
-  });
+  // THE FOLLOW-UP, claimed under the talk's lock before it is sent (`telling`), so two calls at once send one. A send that
+  // fails releases the claim, so a retry is possible; a claim whose sender died is released after MAIL_MS. The answer:
+  // 'sent', 'told' (already told), 'busy' (another is on its way), 'failed'. `told` is set only when the follow-up went.
+  const telling = (d) => typeof d.telling === 'string' && now() - Date.parse(d.telling) <= MAIL_MS;
+  const tellAgent = async (talk, r, n, d, by) => {
+    const claim = update(talk.id, (x) => {
+      const e = x && x.drafts[n - 1];
+      if (!e) return 'gone';
+      if (e.told) return 'told';
+      if (telling(e)) return 'busy';
+      e.telling = iso(now());
+      save(x);
+      talk.drafts = x.drafts;
+      return 'claimed';
+    });
+    if (claim !== 'claimed') return claim;
+    const ok = await followUpFor(talk, r, n, d, by);
+    update(talk.id, (x) => {
+      const e = x && x.drafts[n - 1];
+      if (!e) return;
+      delete e.telling;
+      if (ok) e.told = iso(now());
+      save(x);
+      talk.drafts = x.drafts;
+    });
+    return ok ? 'sent' : 'failed';
+  };
   // THE CANCEL (a1): the owner cancels one of the voice's drafts or requests. One not yet sent is marked cancelled
   // under the talk's lock, so no hand-off sends it, now or when the talk ends. One already with the agent cannot be
   // unsent: the agent is sent a follow-up instead. The answer says what became of it, and the voice says only that.
@@ -1041,29 +1101,32 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         return { error: 'This talk has ended, so nothing was cancelled.' };
       }
       if (!d) return { error: `This talk has no ${r.one} ${String(a.draft).slice(0, 20)}; nothing was cancelled.` };
-      if (d.sending) return { error: `${Cap(r.one)} ${n} is on its way to ${who} right now, so it cannot be cancelled this instant: ask again in a moment. Nothing was cancelled.` };
+      // a send in flight right now: the wish is recorded, and the send that lands gets the follow-up (handOffNow). A claim
+      // whose send died is no longer in flight: the draft is cancelled as one that may have gone, and the agent is told
       const fresh = !d.cancelled;
+      const live = flying(d);
+      const maybe = !live && typeof d.sending === 'string';
       if (fresh) {
-        d.cancelled = { at: iso(now()) };
+        if (maybe) delete d.sending;
+        d.cancelled = { at: iso(now()), ...(live ? { wish: true } : {}), ...(maybe ? { maybe: true } : {}) };
         x.seen = iso(now());
         save(x);
         talk.drafts = x.drafts;
       }
-      return { n, d, fresh, sent: !!d.sent, told: !!d.told, by: d.cancelled.replaced ?? null };
+      return { n, d, fresh, live, maybe, sent: !!d.sent || maybe, told: !!d.told, by: d.cancelled.replaced ?? null };
     });
     if (claim.error) return claim;
-    if (!claim.sent) {
-      return { cancelled: n, sent: false, read: claim.fresh ? `Cancelled: ${r.one} ${n} is not sent, now or when the talk ends.` : `${Cap(r.one)} ${n} was already cancelled, and it is not sent.` };
-    }
+    if (claim.live) return { cancelled: n, sent: false, on_its_way: true, read: `${Cap(r.one)} ${n} is on its way to ${who} right now. It is cancelled, so it will not be resent; if it reaches ${who}, ${who} is sent a follow-up saying so.` };
+    if (!claim.sent) return { cancelled: n, sent: false, read: claim.fresh ? `Cancelled: ${r.one} ${n} is not sent, now or when the talk ends.` : `${Cap(r.one)} ${n} was already cancelled, and it is not sent.` };
     if (claim.told) return { cancelled: n, sent: true, follow_up: 'already sent', read: `${Cap(r.one)} ${n} went to ${who} during the talk, so it cannot be unsent. ${who} was already told it is cancelled.` };
-    const told = await followUpFor(talk, r, n, claim.d, claim.by);
-    if (told) await markTold(talk, n, true);
-    return {
-      cancelled: n, sent: true, follow_up: told ? 'sent' : 'not sent',
-      read: told
-        ? `${Cap(r.one)} ${n} went to ${who} during the talk, so it cannot be unsent. ${who} has been sent a follow-up that he cancelled it.`
-        : `${Cap(r.one)} ${n} went to ${who} during the talk, so it cannot be unsent, and the follow-up saying he cancelled it did not reach ${who}. Say that plainly.`,
-    };
+    const maybe = claim.maybe ? ' It may have reached them before its hand-off died.' : '';
+    const told = await tellAgent(talk, r, n, claim.d, claim.by);
+    const what = {
+      sent: `${who} has been sent a follow-up that he cancelled it.${maybe}`,
+      busy: `A follow-up saying he cancelled it is already on its way to ${who}.`,
+      failed: `The follow-up saying he cancelled it did not reach ${who}. Say that plainly: the end of the talk tries once more, and if that fails too, the end message says so.`,
+    }[told];
+    return { cancelled: n, sent: true, follow_up: told, read: `${Cap(r.one)} ${n} went to ${who} during the talk, so it cannot be unsent. ${what}` };
   };
   // THE HAND-OFF DURING THE TALK: one thing the voice noted, to the mailbox
   // of the agent the talk is with (RECIPIENTS and the talk's own record -
@@ -1106,13 +1169,15 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     if (claim.error) return claim;
     const to = await alias(r.mailbox(talk.product));
     const sent = await run(CEL(), ['inbox', 'send', to, requestMail(claim.x, r, n, claim.d, tail), '--from', 'owner', '--workspace', talk.ws, '--kind', 'owner'], MAIL_MS);
-    // what became of the message, kept under the talk's lock
+    // what became of the message, kept under the talk's lock; a cancel made while it was on its way is kept as a wish
+    let wished = false;
     update(talk.id, (x) => {
       const d = x && x.drafts[n - 1];
       if (!d) return;
       if (sent !== null) {
         delete d.sending;
         d.sent = claim.stamp;
+        if (d.cancelled) wished = true;
         if (!x.ended && x.file) writeTalk(x, x.transcript && x.transcript.length ? x.transcript : tail, true);
       } else if (d.sending === claim.stamp) {
         delete d.sending;
@@ -1123,6 +1188,8 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       talk.drafts = x.drafts;
     });
     if (sent === null) return { error: `The ${r.one} did not reach ${who}. Try again.` };
+    // a wish made while the send was on its way: the send landed, so the agent is told it was cancelled
+    if (wished) await tellAgent(talk, r, n, claim.d, null);
     const rows = agents ? await agents() : null;
     const busy = Array.isArray(rows) && rows.some((x) => x && String(x.name || '') === to && x.status === 'working');
     return {
@@ -1354,7 +1421,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         const prOf = async (pr) => {
           const ref = `${pr.repo}#${pr.number}`;
           const r = open.get(ref);
-          const st = r ? { state: 'open' } : await prStateOf(s.ws, pr.repo, pr.number);
+          const st = r ? { state: 'open' } : (looked.get(ref) ?? null);
           if (!st) return { pr: ref, title: null, state: 'unknown', line: `${ref} is unknown: the forge did not answer, so it is not said to be open, merged or closed` };
           if (st.state === 'open') {
             const v = reviews[ref];
@@ -1368,10 +1435,16 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
           if (st.state === 'merged') return { pr: ref, title: null, state: 'merged', at: st.at, line: `${ref} is merged${day}` };
           return { pr: ref, title: null, state: 'closed', at: st.at, line: `${ref} was closed without merging${day}` };
         };
+        // every PR of the answer is looked up together: at most PR_CAP at once, under one deadline (lookupPrs). A PR the
+        // open list holds is open without a look; when the open list failed, only the first PR_CAP are looked up
+        const shown = [];
+        for (const i of items) shown.push({ i, prs: (await shownPrs(s.ws, i.prs)).filter((pr) => pr && typeof pr.repo === 'string' && Number.isInteger(pr.number)) });
+        const every = shown.flatMap((x) => x.prs).filter((pr) => !open.has(`${pr.repo}#${pr.number}`));
+        const looked = await lookupPrs(s.ws, rows === null ? every.slice(0, PR_CAP) : every);
         const list = [];
-        for (const i of items) list.push({
+        for (const { i, prs } of shown) list.push({
           id: i.id, title: i.title, status: i.status, builder: i.builder || null,
-          prs: await Promise.all((await shownPrs(s.ws, i.prs)).filter((pr) => pr && typeof pr.repo === 'string' && Number.isInteger(pr.number)).map(prOf)),
+          prs: await Promise.all(prs.map(prOf)),
         });
         const cards = await cardsOf(s);
         const waits = cards && cards.map((d) => ({ id: String(d.id), title: d.title, kind: d.todo === true ? 'to-do' : 'question', urgent: d.urgent === true }));
@@ -1489,13 +1562,12 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       }
       case 'in_flight': {
         if (named(a.product)) return undefined;
-        const out = [];
-        for (const w of wss) {
-          for (const p of await products(w)) {
-            const got = await productTool({ ...talk, ws: w.name, product: p.name, repos: p.repos }, 'in_flight', {});
-            out.push({ workspace: w.name, product: p.name, ...got });
-          }
-        }
+        // the products are read together, each under its own cap and deadline: the whole answer takes about one deadline
+        const pairs = [];
+        for (const w of wss) for (const p of await products(w)) pairs.push({ w, p });
+        const out = await Promise.all(pairs.map(async ({ w, p }) => ({
+          workspace: w.name, product: p.name, ...(await productTool({ ...talk, ws: w.name, product: p.name, repos: p.repos }, 'in_flight', {})),
+        })));
         const quiet = (x) => !x.error && !x.items.length && Array.isArray(x.waits_on_owner) && !x.waits_on_owner.length;
         const still = out.filter(quiet);
         const read = [
@@ -1733,10 +1805,12 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   const say = (s, who) => (who === 'owner' ? (s.who === 'owner' ? 'Owner' : 'Test') : 'Voice');
   // a cancelled draft's line in the talk's file: never sent, or cancelled after it went to the agent, or replaced
   const cancelWords = (d, to) => {
-    const after = d.sent ? `, after it went to ${to || 'the agent'}; a follow-up said so` : '; not sent';
+    const gone = d.sent || d.cancelled.maybe;
+    const after = d.sent ? `, after it went to ${to || 'the agent'}` : d.cancelled.maybe ? ', after its hand-off died mid-send (it may have gone)' : '; not sent';
+    const told = !gone ? '' : d.told ? '; a follow-up told the agent' : '; no follow-up has reached the agent yet';
     return d.cancelled.replaced
-      ? `   Replaced by request ${d.cancelled.replaced} during the talk, at ${d.cancelled.at}${after}.`
-      : `   Cancelled by the owner during the talk, at ${d.cancelled.at}${after}.`;
+      ? `   Replaced by request ${d.cancelled.replaced} during the talk, at ${d.cancelled.at}${after}${told}.`
+      : `   Cancelled by the owner during the talk, at ${d.cancelled.at}${after}${told}.`;
   };
   const draftLines = (d, n, sentTo) => [
     `${n}. ${d.title}`,
@@ -1789,6 +1863,8 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const unsure = numbered.filter((x) => !x.d.sent && x.d.sending);
     // a cancelled one is never sent: not now, not at the end
     const left = numbered.filter((x) => !x.d.sent && !x.d.sending && !x.d.cancelled);
+    // cancelled after it may have reached the agent, and no follow-up has: the message itself says so
+    const pending = numbered.filter((x) => x.d.cancelled && (x.d.sent || x.d.cancelled.maybe) && !x.d.told);
     const whole = (rows) => (rows.length ? rows.map((x) => draftLines(x.d, x.n)).join('\n') : 'None.');
     const live = gone.length + unsure.length;
     const head = [
@@ -1796,8 +1872,9 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       '', ...(live
         ? [`${r.drafts} not yet sent:`, whole(left),
           ...(unsure.length ? ['', `Perhaps already with you: on its way to you as its own message when the talk ended, and not known to have arrived. In full here, so that it is not lost; if its own message has reached you, this is that same ${r.one}, not a second one:`, whole(unsure)] : []),
-          ...(gone.length ? ['', 'Sent to you during the talk, each as its own message:', ...gone.map((x) => `${x.n}. ${x.d.title}${x.d.cancelled ? ' (cancelled by him after it went, and a follow-up said so)' : ''}`)] : [])]
+          ...(gone.length ? ['', 'Sent to you during the talk, each as its own message:', ...gone.map((x) => `${x.n}. ${x.d.title}${x.d.cancelled ? (x.d.told ? ' (cancelled by him after it went, and a follow-up told you)' : ' (cancelled by him after it went; see below)') : ''}`)] : [])]
         : [`${r.drafts}:`, whole(left)]),
+      ...(pending.length ? ['', 'Cancelled by him after it went to you, and no follow-up has reached you yet: do not act on it:', ...pending.map((x) => `${x.n}. ${x.d.title}`)] : []),
       ...(runsOf(s).length ? ['', `Runs of ${s.product}'s pipeline he started by voice in the talk:`, ...runsOf(s)] : []),
       '', `Transcript (kept at ${file}):`,
     ].join('\n');
@@ -1821,7 +1898,14 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     }
   };
   const handOver = async (s, lines) => {
-    const out = await handoff({ ...s, drafts: await settled(s) }, lines);
+    // a cancelled request that may already be with the agent is told once more here, before the end message; if that
+    // fails too, the end message itself says so
+    const r = RECIPIENTS[toOf(s)];
+    if (s.who === 'owner') {
+      const before = await settled(s);
+      for (const [i, d] of before.entries()) if (d.cancelled && (d.sent || d.cancelled.maybe) && !d.told) await tellAgent(s, r, i + 1, d, d.cancelled.replaced ?? null);
+    }
+    const out = await handoff({ ...s, drafts: (load(s.id) || s).drafts }, lines);
     return update(s.id, (x) => {
       if (!x) return s;
       const { handed, ...rest } = out;

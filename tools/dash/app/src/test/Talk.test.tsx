@@ -1369,3 +1369,34 @@ test("a request cancelled or replaced in a talk shows as not sent, and one that 
   expect(list).toHaveTextContent(/Fix the sign-in[\s\S]*Cancelled after it was sent to core during the talk; a follow-up told core\./)
   expect(list).not.toHaveTextContent("Sent to core during the talk")
 })
+
+// a fenced code block in an answer is its lines as written: no lists, marks or links are read inside it, and a fence that
+// is never closed runs to the end of the answer (the box scrolls sideways inside itself at a phone's width)
+test("an answer's fenced code shows as a code block: its lines as written, and an unclosed fence runs to the end", async () => {
+  const talks = talkStatus().products[0].talks
+  const text = [
+    "Run this:",
+    "```sh",
+    "- not a list",
+    "**not bold** and `not code`",
+    "```",
+    "After the block.",
+    "",
+    "```",
+    "- kept to the end",
+    "[no link](https://example.test)",
+  ].join("\n")
+  status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], news: [{ ...answer, text }] }] }] })
+  await open()
+  const region = await screen.findByRole("region", { name: "Earlier talks" })
+  const quote = region.querySelector("blockquote")!
+  const blocks = quote.querySelectorAll("pre.tk-code")
+  expect(blocks).toHaveLength(2)
+  expect(blocks[0].textContent).toBe("- not a list\n**not bold** and `not code`")
+  expect(blocks[1].textContent).toBe("- kept to the end\n[no link](https://example.test)")
+  expect(blocks[0].querySelector("strong")).toBeNull()
+  expect(blocks[1].querySelector("a")).toBeNull()
+  expect(quote.querySelector("ul")).toBeNull()
+  expect(quote.querySelector("a")).toBeNull()
+  expect(quote).toHaveTextContent("After the block.")
+})
