@@ -913,6 +913,29 @@
    "reader": "cel_config_get_json rex extra_listen"
   },
   {
+   "k": "rex.log_level",
+   "scope": "box",
+   "page": "Dashboard & inbox",
+   "label": "Rex's log level",
+   "help": "warn writes --log-level warn into the Rex unit and starts each server with it (errors and warnings only). keep leaves the level to the owner's own unit line.",
+   "type": "enum",
+   "def": "warn",
+   "opts": [
+     "warn",
+     "keep"
+   ],
+   "file": "box",
+   "hand": "box config",
+   "restart": true,
+   "by": "cel rex (lib/rex.sh)",
+   "eff": "Rex's next restart",
+   "reader": "_rex_log_level_wanted",
+   "default_in": {
+    "file": "lib/rex.sh",
+    "text": "[ -n \"$json\" ] || { printf 'warn'; return 0; }"
+   }
+  },
+  {
    "k": "policy.merge",
    "scope": "workspace",
    "page": "Landing",

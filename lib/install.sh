@@ -581,6 +581,9 @@ setup_runtime() {
   rt_toolchain_install || return 1
   rt_ensure || { c_err "the runtime did not build - see above"; return 1; }
   install_disk_units || c_warn "the disk timers were left as they were - see above"
+  # shellcheck source=lib/rex.sh
+  . "${BASH_SOURCE[0]%/*}/rex.sh"
+  rex_log_level_units || c_warn "the Rex unit's log level was left as it was - see above"
   c_ok "runtime $(rt_runtime_commit | cut -c1-12) ($(rt_bin_dir))"
   setup_sandbox_units
   setup_a2a_unit || c_warn "the A2A unit was left as it was - see above"
@@ -1168,13 +1171,21 @@ install_decide_bridge_units() {
 }
 
 cmd_setup() {
-  local agents=""
+  local agents="" preview=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --agents) [ $# -ge 2 ] && [ -n "$2" ] || { c_err "--agents requires a value"; return 2; }; agents="$2"; shift 2;;
+      --preview-rex-log) preview=1; shift;;
       *) c_err "unknown setup option: $1"; return 2;;
     esac
   done
+  # Prints what setup would write to the owner's Rex unit, and changes nothing else.
+  if [ "$preview" = 1 ]; then
+    # shellcheck source=lib/rex.sh
+    . "${BASH_SOURCE[0]%/*}/rex.sh"
+    rex_log_level_units --dry-run
+    return
+  fi
   install_base || return
   export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$PATH"
   # THE RUST RUNTIME (docs/runtime.md): the compiler rust/rust-toolchain.toml

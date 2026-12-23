@@ -1258,6 +1258,45 @@ doctor_rex_extra_listen_lines() { # -> 1 when rex.extra_listen refuses every ser
   return 0
 }
 
+# THE RUNNING REX SERVER'S LOG LEVEL (b253). A server whose command line names
+# no --log-level warn or error logs every control request at info, into syslog.
+# Named as a warning with the state of the unit: Rex reads the level only at its
+# next start, which the managed Rex upgrade or core's restart makes, so nothing
+# here restarts it. Never fails doctor; a server that does not answer is not
+# named.
+doctor_rex_log_level_lines() {
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  local s pid cmd level out unit_note
+  # Under the suite a real rex is never asked: only a named stand-in is.
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_REX_BIN:-}" ]; then return 0; fi
+  s="$(_rex_server_status)" || return 0
+  pid="$(jq -r '.pid // empty' <<<"$s")"
+  [ -n "$pid" ] || return 0
+  if ! cmd="$(_rex_server_cmdline "$pid")"; then
+    c_warn "cannot read the command line of the Rex server (pid $pid), so its log level is unknown"
+    return 0
+  fi
+  level="$(_rex_cmdline_log_level <<<"$cmd")"
+  case "$level" in
+    warn|error) c_ok "Rex server (pid $pid) logs at $level"; return 0 ;;
+  esac
+  if [ "$(_rex_log_level_wanted 2>/dev/null)" = keep ]; then
+    c_ok "Rex server (pid $pid) keeps the owner's level ($level): rex.log_level is keep, so cel leaves the unit as it is"
+    return 0
+  fi
+  out="$(rex_log_level_units --dry-run 2>&1 || true)"
+  if grep -qE 'already sets --log-level (warn|error) ' <<<"$out"; then
+    unit_note="its unit already names --log-level warn, so the next restart applies it"
+  elif grep -q 'already sets --log-level' <<<"$out"; then
+    unit_note="its unit names --log-level $(sed -n 's/.*already sets --log-level \([^ ]*\) .*/\1/p' <<<"$out"), which cel leaves as it is"
+  else
+    unit_note="cel setup writes --log-level $REX_LOG_LEVEL into its unit, and the next restart applies it"
+  fi
+  c_warn "Rex server (pid $pid) logs at $level, so every control request's INFO line reaches syslog - $unit_note. Rex reads the level only at its next start (the managed Rex upgrade, or core's restart, which ends every Rex session); nothing restarts it for you."
+  return 0
+}
+
 # AN AGENT ON PATH THAT DOES NOT RUN IS NOT INSTALLED. A dead mise shim - its
 # npm package under a node that is no longer active (mise's `lts` alias moved)
 # - and a bin whose --version fails are named with the command that fixes
@@ -1703,6 +1742,7 @@ cmd_doctor() {
   doctor_omp_failure_lines || fail=1
   doctor_rex_owed_lines || fail=1
   doctor_rex_extra_listen_lines || fail=1
+  doctor_rex_log_level_lines || fail=1
   doctor_agent_roots_lines || fail=1
   doctor_pi_root_carriers_lines
   # One line, never a failure: most boxes have no gateway, and a red doctor

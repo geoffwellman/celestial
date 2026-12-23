@@ -3,6 +3,7 @@
 //! deletes data itself and never infers a cleanup grant.
 
 use crate::files::{self, display, oserr};
+use crate::logs;
 use crate::pyjson::{self, eq_int, is_int, truthy};
 use crate::sys::Sys;
 use crate::{follow, isotime};
@@ -119,6 +120,13 @@ pub struct Controller {
     /// The environment every child starts from (the process's own).
     pub env: Env,
     pub sys: Box<dyn Sys>,
+    /// The syslog file and the journal folder the growing-log check reads.
+    pub log_syslog: PathBuf,
+    pub log_journal: PathBuf,
+    /// This pass's growing-log sentence (b253), appended to the disk warnings.
+    pub log_note: Option<String>,
+    /// The inbox folder the growing-log Home notice is filed in.
+    pub log_inbox: PathBuf,
 }
 
 impl Controller {
@@ -150,6 +158,10 @@ impl Controller {
             state: Obj::new(),
             env: std::env::vars_os().collect(),
             sys,
+            log_syslog: PathBuf::from("/var/log/syslog"),
+            log_journal: PathBuf::from("/var/log/journal"),
+            log_note: None,
+            log_inbox: cel_format::mailbox::inbox_dir(),
         })
     }
 
@@ -739,6 +751,183 @@ impl Controller {
         self.save()
     }
 
+    /// The growing-log check (b253, lib/logs.rs). Samples the size of the
+    /// syslog file and the journal, names the main writer of a log that grew
+    /// more than 2 GiB over the last day (from the end of the log only), and
+    /// files the owner a Home notice once a day while a log grows or cannot be
+    /// read. Its sentences are kept in `log_note` for this pass's disk warnings.
+    pub fn log_growth(&mut self) -> Result<(), String> {
+        let path = self.directory.join("log-growth.json");
+        let mut state = match files::read_json(&path, 4 * 1024 * 1024) {
+            Ok(Value::Object(m)) => m,
+            _ => Obj::new(),
+        };
+        let now = self.now();
+        let mut samples = match state.remove("samples") {
+            Some(Value::Object(m)) => m,
+            _ => Obj::new(),
+        };
+        let (syslog, journal) = (self.log_syslog.clone(), self.log_journal.clone());
+        let mut notes: Vec<String> = Vec::new();
+        let mut sources: Vec<Value> = Vec::new();
+        let measured = [
+            ("syslog", logs::file_bytes(&syslog)),
+            ("journal", logs::journal_bytes(&journal)),
+        ];
+        for (name, size) in measured {
+            let mut row = json!({"name": name});
+            let mut list: Vec<logs::Sample> = match samples.get(name) {
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|v| {
+                        Some(logs::Sample {
+                            t: v.get(0)?.as_i64()?,
+                            size: v.get(1)?.as_i64()?,
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            match size {
+                Ok(None) => {
+                    row["status"] = json!("absent");
+                }
+                Err(why) => {
+                    row["status"] = json!("unreadable");
+                    row["reason"] = json!(why);
+                    notes.push(format!(
+                        "{name} cannot be measured ({why}), so its growth is unknown."
+                    ));
+                }
+                Ok(Some(bytes)) => {
+                    list.push(logs::Sample {
+                        t: now,
+                        size: bytes,
+                    });
+                    list.retain(|s| s.t >= now - logs::KEEP);
+                    if list.len() > 1000 {
+                        let excess = list.len() - 1000;
+                        list.drain(..excess);
+                    }
+                    row["size"] = json!(bytes);
+                    match logs::growth(&list, now) {
+                        None => row["status"] = json!("no rate yet"),
+                        Some(g) if g.per_day <= logs::DAILY_LIMIT => {
+                            row["status"] = json!("ok");
+                            row["bytes_per_day"] = json!(g.per_day);
+                        }
+                        Some(g) => {
+                            row["status"] = json!("growing");
+                            row["bytes_per_day"] = json!(g.per_day);
+                            row["window_seconds"] = json!(g.span);
+                            let writer = self.log_writer(name, &syslog);
+                            row["writer"] = match &writer {
+                                Ok(w) => json!(w.program),
+                                Err(why) => json!(format!("unknown: {why}")),
+                            };
+                            notes.push(logs::note(name, g, &writer));
+                        }
+                    }
+                }
+            }
+            samples.insert(
+                name.into(),
+                Value::Array(list.iter().map(|s| json!([s.t, s.size])).collect()),
+            );
+            sources.push(row);
+        }
+        state.insert("samples".into(), Value::Object(samples));
+        let flagged = !notes.is_empty();
+        self.log_note = flagged.then(|| notes.join(" "));
+        let due = match int_of(state.get("notified_at")) {
+            0 => true,
+            last => now - last >= logs::DAY,
+        };
+        if flagged && due {
+            let text = notes.join(" ");
+            let inbox = self.log_inbox.clone();
+            let cwd = cel_inbox::pwd();
+            let n = cel_inbox::notice::Notice {
+                asker: "celestial-disk-cleanup",
+                kind: "disk",
+                title: "System logs: growth check",
+                happened: &text,
+                group_key: "system-logs",
+                cwd: &cwd,
+            };
+            match cel_inbox::notice::file(&inbox, "plane", &n) {
+                Ok(_) => {
+                    state.insert("notified_at".into(), json!(now));
+                    state.remove("notice_error");
+                }
+                Err(e) => {
+                    state.insert("notice_error".into(), json!(e));
+                }
+            }
+        }
+        state.insert(
+            "note".into(),
+            self.log_note.clone().map_or(Value::Null, Value::String),
+        );
+        files::atomic(&path, &Value::Object(state)).map_err(|e| oserr(&e, &display(&path)))?;
+        self.producers().insert(
+            "system-logs".into(),
+            json!({"status": if flagged { "flagged" } else { "ok" }, "observed_at": now, "sources": sources}),
+        );
+        Ok(())
+    }
+
+    /// The growing-log check after the pass's mail: a failure is reported on
+    /// stderr and never stops the warnings the pass has already sent.
+    fn log_growth_nonfatal(&mut self) {
+        if let Err(why) = self.log_growth() {
+            eprintln!("disk: growing-log check failed: {why}");
+        }
+    }
+
+    /// The growing-log sentence the last check saved, so the disk warnings of
+    /// the next pass (a new process) still name the writer.
+    fn saved_log_note(&self) -> Option<String> {
+        match files::read_json(&self.directory.join("log-growth.json"), 4 * 1024 * 1024) {
+            Ok(Value::Object(m)) => m.get("note").and_then(Value::as_str).map(String::from),
+            _ => None,
+        }
+    }
+
+    /// The main writer of a growing log, read from its end only: the newest
+    /// syslog bytes, or the newest journal lines.
+    fn log_writer(&self, name: &str, syslog: &Path) -> Result<logs::Writer, String> {
+        let text = if name == "syslog" {
+            self.sys
+                .read_tail(syslog, logs::SAMPLE_BYTES)
+                .map_err(|e| oserr(&e, &display(syslog)))?
+        } else {
+            let argv = [
+                "journalctl",
+                "-n",
+                logs::JOURNAL_LINES,
+                "-o",
+                "short-iso",
+                "--no-pager",
+            ]
+            .map(String::from);
+            let r = self.command(&argv, 15.0, None, None);
+            if status_of(&r) != "ok" {
+                return Err(format!(
+                    "journalctl did not answer ({})",
+                    r.get("output")
+                        .and_then(Value::as_str)
+                        .unwrap_or("no output")
+                ));
+            }
+            r.get("output")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        logs::main_writer(&text).ok_or_else(|| "its newest lines name no program".to_string())
+    }
+
     pub fn notify(
         &mut self,
         recipient: &str,
@@ -928,6 +1117,13 @@ impl Controller {
         // control-plane budget, even when cleanup reached the target.
         self.producer_facts()?;
         let status_file = display(&self.directory.join("status.json"));
+        // The growing-log sentence the last pass saved; this pass's check runs
+        // after the mail below, and a failure of it never stops the mail.
+        self.log_note = self.saved_log_note();
+        let growth = self
+            .log_note
+            .as_ref()
+            .map_or(String::new(), |n| format!(" Growing log: {n}"));
         if deficit > 0 {
             let lane_ok = self.notify(
                 "celestial-disk-cleanup",
@@ -935,7 +1131,7 @@ impl Controller {
                 &format!(
                     "[disk maintenance] available={after}B target={TARGET}B deficit={deficit}B. \
                      Observed window delta={}B, not exclusive reclaimed bytes. \
-                     Status/producer blockers: {status_file}. Retry in 10min; approved classes only.",
+                     Status/producer blockers: {status_file}. Retry in 10min; approved classes only.{growth}",
                     after - before
                 ),
                 1800,
@@ -962,10 +1158,16 @@ impl Controller {
                         "[disk decision required: {key}] {basis} Available={after}B; \
                          measurable capacity deficit={deficit}B. Decide additional capacity or a new \
                          explicit producer/class grant; no permission expansion applied. Handler \
-                         failures, skipped work and missing producer adapters: {status_file}."
+                         failures, skipped work and missing producer adapters: {status_file}.{growth}"
                     ),
                     if after < GIB { 86400 } else { 1_000_000_000_000 },
                 )?;
+            }
+            // The mail is already sent; the save only carries the growing-log
+            // row to status.json, so its failure is reported and goes no further.
+            self.log_growth_nonfatal();
+            if let Err(why) = self.save() {
+                eprintln!("disk: saving status after the growing-log check failed: {why}");
             }
             return Ok(if !lane_ok || !root_ok {
                 3
@@ -975,6 +1177,7 @@ impl Controller {
                 2
             });
         }
+        self.log_growth_nonfatal();
         self.notifications().remove("root");
         self.notifications().remove("celestial-disk-cleanup");
         self.save()?;

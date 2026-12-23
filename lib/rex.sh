@@ -3207,6 +3207,12 @@ _rex_server_start_argv() { # <tailscale-state-before> -> one word per line
   eps="$(rex_extra_listen)" || return 1
   [ "${1:-}" != running ] || flags=(--tailscale)
   while IFS= read -r ep; do [ -z "$ep" ] || flags+=(--extra-listen "$ep"); done <<<"$eps"
+  local want
+  want="$(_rex_log_level_wanted)" || want=keep
+  if [ "$want" = warn ]; then
+    if _rex_binary_has_log_level "${CEL_REX_BIN:-rex}" start; then flags+=(--log-level "$REX_LOG_LEVEL")
+    else echo "Rex's log level: ${CEL_REX_BIN:-rex} has no --log-level, so the server starts without it" >&2; fi
+  fi
   printf '%s\n' systemd-run --user --scope --quiet --collect --unit "cel-rex-server-$(date +%s)" \
     -p OOMPolicy=continue -- "${CEL_REX_BIN:-rex}" server start ${flags[@]+"${flags[@]}"}
 }
@@ -3219,6 +3225,267 @@ _rex_server_start() { # <tailscale-state-before>
   mapfile -t argv <<<"$words"
   ( _rex_close_leases
     exec "${argv[@]}" ) </dev/null
+}
+
+# ── Rex's log level (b253) ───────────────────────────────────────────────────
+# Rex writes one INFO line per control request - about 280 a second on the box,
+# nearly all block.method - and a systemd unit's stderr reaches syslog, which
+# grew about 10 GB a day. cel asks for warnings and errors only: `--log-level
+# warn` on every server it starts (_rex_server_start_argv) and on the owner's
+# unit. Rex reads the level at its start only, so the unit's setting waits for
+# the next Rex restart (the managed upgrade, or core's), which ends every
+# session; nothing here restarts it.
+#
+# Rex reads no environment variable or config key for the level, so the unit's
+# ExecStart is the only place. The owner's drop-in is edited in place: the
+# command keeps every argument, the file keeps every other line, a line that
+# already names --log-level is left as it is, and the file is copied first under
+# the cel state folder. A unit whose command is only the package's gets cel's
+# own drop-in instead. Anything else - several commands, a server that is not
+# `rex server run`, quoting - is refused and named, untouched. A second run
+# changes nothing.
+REX_LOG_LEVEL=warn
+_rex_unit_dir() { printf '%s/rex.service.d' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"; }
+# The unit file systemd really loads for rex.service (its FragmentPath: a full
+# override in ~/.config or /etc replaces the package's). rc 1 when systemctl
+# does not answer or names none: cel then changes nothing.
+_rex_loaded_unit() {
+  have systemctl || return 1
+  # An empty answer with rc 0 is no unit at all (rc 1 is no answer).
+  systemctl --user show rex.service -p FragmentPath --value 2>/dev/null
+}
+_rex_unit_copies() { printf '%s/cel/rex-unit' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+# The effective command of one unit file: the uncommented ExecStart= lines after
+# its last empty reset, as "<line number>\t<whole line>" (systemd's own rule).
+_rex_unit_effective() {
+  awk '
+    /^[[:space:]]*ExecStart[[:space:]]*=/ {
+      v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
+      if (v == "") n = 0; else { n++; cmd[n] = NR "\t" $0 }
+    }
+    END { for (i = 1; i <= n; i++) print cmd[i] }' "$1"
+}
+_rex_is_server_run() { [[ "$1" =~ ^([^[:space:]]*/)?rex[[:space:]]+server[[:space:]]+run([[:space:]]|$) ]]; }
+_rex_has_log_level() { [[ "$1" =~ (^|[[:space:]])--log-level([[:space:]=]|$) ]]; }
+# Whether the binary names --log-level in its own help (within 3 seconds): an
+# older rex refuses the flag, so cel never writes it into a command that binary
+# runs. A binary that does not answer in time does not name it.
+_rex_binary_has_log_level() { # <binary> <run|start>
+  local out
+  # Under the suite only the stand-in named by CEL_REX_BIN is ever run.
+  if [ -n "${CEL_TESTING:-}" ] && [ "$1" != "${CEL_REX_BIN:-}" ]; then return 1; fi
+  out="$(/usr/bin/timeout 3 "$1" server "$2" --help 2>&1 || true)"
+  grep -q -- '--log-level' <<<"$out"
+}
+# The box config's rex.log_level: warn (the default: cel writes and passes
+# --log-level warn) or keep (cel neither writes nor passes it, so the owner's
+# own level stands). Anything else, or a config that cannot be read, is rc 1
+# with the reason on stderr.
+_rex_log_level_wanted() {
+  local json v
+  json="$(cel_config_get_json rex log_level)" || { echo "Rex's log level: the box config cannot be read, so rex.log_level is unknown" >&2; return 1; }
+  [ -n "$json" ] || { printf 'warn'; return 0; }
+  v="$(jq -r . <<<"$json" 2>/dev/null)" || v=""
+  case "$v" in
+    warn|keep) printf '%s' "$v" ;;
+    *) echo "Rex's log level: rex.log_level in $(cel_config_file) must be warn or keep, not $json" >&2; return 1 ;;
+  esac
+}
+_rex_log_refuse() { c_warn "Rex's log level: $* - left as it was"; }
+# The --log-level a command line names (one argument per line on stdin), info when none.
+_rex_cmdline_log_level() {
+  awk 'prev == "--log-level" { lv = $0; prev = ""; next } /^--log-level=/ { lv = substr($0, 13); prev = ""; next } { prev = $0 } END { print (lv == "" ? "info" : lv) }'
+}
+# The running server's command line, one argument per line; rc 1 when unreadable.
+_rex_server_cmdline() { # <pid>
+  [ -r "/proc/$1/cmdline" ] || return 1
+  tr '\0' '\n' < "/proc/$1/cmdline"
+}
+# Writes the log level into the owner's Rex unit (or cel's own drop-in beside a
+# package-only unit). --dry-run prints exactly what would change, as a diff, and
+# writes nothing. Quiet when the unit already has the setting. rc 1 when it
+# refuses or cannot write; a failed daemon-reload puts the file back as it was.
+# Removes cel's own drop-in once the owner has an ExecStart of his own: a copy is
+# kept, systemd reloaded, and the copy put back if the reload fails.
+_rex_remove_ours() { # <file>
+  local f="$1" bak
+  bak="$(_rex_unit_copies)/${f##*/}.$(date +%s).$$.bak"
+  cp -p "$f" "$bak" || return 1
+  rm -f "$f" || return 1
+  if have systemctl && ! systemctl --user daemon-reload >/dev/null 2>&1; then
+    cp -p "$bak" "$f" || true
+    _rex_log_refuse "systemctl --user daemon-reload failed, so $f was put back as it was"
+    return 1
+  fi
+}
+# Writes the log level into the owner's Rex unit, under a lock on the state
+# folder: two runs at once never both read the line before either writes it.
+rex_log_level_units() { # [--dry-run]
+  local lock rc=0
+  lock="$(_rex_unit_copies).lock"
+  mkdir -p "${lock%/*}" 2>/dev/null || { _rex_log_refuse "cannot create ${lock%/*}"; return 1; }
+  ( flock -w 30 9 || { _rex_log_refuse "another cel is changing the Rex unit; try again"; exit 1; }
+    _rex_log_level_units "$@" || { rc=$?; _rex_log_level_withdraw "$@"; exit "$rc"; } ) 9>"$lock" || rc=$?
+  return "$rc"
+}
+# A REFUSAL LEAVES NOTHING OF CEL'S IN FORCE. cel's own drop-in holds the command as it was when cel wrote it, and
+# overrides the unit. Once cel cannot tell what Rex should run (a wrapped or quoted command, a rex without the flag,
+# ...), a drop-in from an earlier run would keep the old command, and the owner's arguments would be lost, or Rex
+# would not start, at its next restart. So it goes; the owner's own command then runs as he wrote it. Only a plain
+# file with cel's own first line is removed.
+_rex_log_level_withdraw() { # [--dry-run]
+  local ours; ours="$(_rex_unit_dir)/00-cel-log-level.conf"
+  [ -f "$ours" ] && [ ! -L "$ours" ] || return 0
+  [[ "$(head -n 1 "$ours" 2>/dev/null)" == "# Written by cel (b253)"* ]] || return 0
+  if [ "${1:-}" = --dry-run ]; then echo "would remove $ours (cel's own drop-in: the unit's own command takes over)"; return 0; fi
+  rm -f "$ours" || { c_warn "Rex's log level: cannot remove $ours, which holds an older command - remove it by hand before Rex restarts"; return 0; }
+  if have systemctl; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
+  c_warn "Rex's log level: removed cel's own drop-in $ours, so the unit's own command runs as it is written"
+}
+# Records a file before a change, so a failed reload puts it back. An absent
+# file is recorded as absent and removed again on undo.
+_rex_txn_snap() { # <file>
+  local f="$1" bak=""
+  if [ -e "$f" ]; then
+    mkdir -p "$(_rex_unit_copies)" || return 1
+    bak="$(_rex_unit_copies)/${f##*/}.$(date +%s).$$.$RANDOM.bak"
+    cp -p "$f" "$bak" || return 1
+  fi
+  tfile+=("$f"); tbak+=("$bak")
+}
+_rex_txn_undo() {
+  local i
+  for i in "${!tfile[@]}"; do
+    if [ -n "${tbak[$i]}" ]; then cp -p "${tbak[$i]}" "${tfile[$i]}" || true
+    else rm -f "${tfile[$i]}"; fi
+  done
+}
+# THE ONE RULE. cel's own drop-in is never an input. Each run works out the
+# command that would run WITHOUT it - the owner's drop-in when he has one, else
+# the unit systemd loads (FragmentPath) - decides what should be on disk, and
+# makes the disk match: the flag on the owner's line; cel's own drop-in with that
+# command and the flag; or nothing (rex.log_level keep, or a command that already
+# names a level, in which case cel's drop-in goes). Quiet when the disk already
+# matches. A refusal changes nothing.
+_rex_log_level_units() { # [--dry-run]
+  local dry=0 dir ours f loaded bfile bsrc bline bcmd bin want line newline tmp body
+  local ours_now="" owner_change=0 ours_must_be=0 ours_must_go=0 desired verb
+  local -a owners=() effl=() tfile=() tbak=()
+  [ "${1:-}" = --dry-run ] && dry=1
+  # Under the suite only a fixture unit folder (CEL_SYSTEMD_DIR) is touched.
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 0; fi
+  want="$(_rex_log_level_wanted)" || return 1
+  dir="$(_rex_unit_dir)"; ours="$dir/00-cel-log-level.conf"
+  # A linked folder or drop-in is never followed: cel names it and changes nothing.
+  [ -L "$dir" ] && { _rex_log_refuse "$dir is a link"; return 1; }
+  for f in "$dir"/*.conf; do
+    [ -L "$f" ] && { _rex_log_refuse "$f is a link, so cel leaves it and the unit as they are"; return 1; }
+  done
+
+  # The command that would run without cel's own drop-in.
+  for f in "$dir"/*.conf; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$ours" ] && continue
+    [ -z "$(_rex_unit_effective "$f")" ] || owners+=("$f")
+  done
+  if [ "${#owners[@]}" -gt 1 ]; then
+    _rex_log_refuse "${#owners[@]} drop-ins set ExecStart (${owners[*]}), so cel cannot tell which command Rex runs"; return 1
+  fi
+  if have systemctl; then
+    loaded="$(systemctl --user show rex.service -p DropInPaths --value 2>/dev/null || true)"
+    for f in $loaded; do
+      [ "${f%/*}" = "$dir" ] && continue
+      if [ -f "$f" ] && [ -n "$(_rex_unit_effective "$f")" ]; then
+        _rex_log_refuse "the manager loads another ExecStart from $f"; return 1
+      fi
+    done
+  fi
+  if [ "${#owners[@]}" = 1 ]; then
+    bfile="${owners[0]}"; bsrc=owner
+  else
+    bfile="$(_rex_loaded_unit)" || { _rex_log_refuse "systemctl --user does not say which unit Rex loads (FragmentPath), so the unit is left as it is"; return 1; }
+    # no rex.service at all: nothing to set, and nothing to say unless a drop-in of cel's is left over
+    [ -n "$bfile" ] || { _rex_log_level_withdraw "$@"; return 0; }
+    [ -f "$bfile" ] || { _rex_log_refuse "$bfile, the unit Rex loads, is not a file"; return 1; }
+    bsrc=unit
+  fi
+  effl=()
+  mapfile -t effl < <(_rex_unit_effective "$bfile")
+  [ "${#effl[@]}" = 1 ] || { _rex_log_refuse "$bfile has ${#effl[@]} ExecStart commands after its reset; cel changes a unit with exactly one"; return 1; }
+  bline="${effl[0]%%$'\t'*}"; bcmd="${effl[0]#*$'\t'}"; bcmd="${bcmd#*=}"
+  bcmd="${bcmd#"${bcmd%%[![:space:]]*}"}"; bcmd="${bcmd%"${bcmd##*[![:space:]]}"}"
+  if ! _rex_is_server_run "$bcmd" || [[ "$bcmd" == *[\"\']* || "$bcmd" == *\\ || "$bcmd" == *";"* ]]; then
+    _rex_log_refuse "the command is not one plain 'rex server run' line ($bcmd)"; return 1
+  fi
+
+  # What should be on disk.
+  if _rex_has_log_level "$bcmd" || [ "$want" = keep ]; then desired=none
+  elif [ "$bsrc" = owner ]; then desired=owner
+  else desired=unit
+  fi
+  bin="${bcmd%% *}"
+  if [ "$desired" != none ] && ! _rex_binary_has_log_level "$bin" run; then
+    _rex_log_refuse "$bin (the unit's rex) does not name --log-level in server run --help, so the unit is left as it is"; return 1
+  fi
+  body="$(printf '%s\n' "# Written by cel (b253): Rex logs warnings and errors only, so its per-request INFO lines stay out of syslog." '[Service]' 'ExecStart=' "ExecStart=$bcmd --log-level $REX_LOG_LEVEL")"
+  [ -f "$ours" ] && ours_now="$(cat "$ours")"
+  [ "$desired" = unit ] && [ "$ours_now" != "$body" ] && ours_must_be=1
+  [ "$desired" != unit ] && [ -e "$ours" ] && ours_must_go=1
+  [ "$desired" = owner ] && owner_change=1
+  if [ "$owner_change" = 0 ] && [ "$ours_must_be" = 0 ] && [ "$ours_must_go" = 0 ]; then
+    [ "$dry" = 1 ] && { if [ "$want" = keep ]; then echo "would change nothing: rex.log_level is keep"; else echo "would change nothing: the unit already matches"; fi; }
+    return 0
+  fi
+
+  if [ "$dry" = 1 ]; then
+    if [ "$owner_change" = 1 ]; then
+      line="$(sed -n "${bline}p" "$bfile")"; newline="$line --log-level $REX_LOG_LEVEL"
+      tmp="$(mktemp)" || return 1
+      NEW="$newline" LN="$bline" awk '{ if (NR == ENVIRON["LN"]) print ENVIRON["NEW"]; else print }' "$bfile" > "$tmp"
+      echo "would edit $bfile (line $bline; nothing else changes):"
+      diff -u "$bfile" "$tmp" | tail -n +3 || true
+      rm -f "$tmp"
+      echo "would keep a copy of the file under $(_rex_unit_copies)"
+    fi
+    [ "$ours_must_go" = 1 ] && echo "would remove $ours (cel's own drop-in: the unit's own command takes over)"
+    if [ "$ours_must_be" = 1 ]; then
+      verb=rewrite; [ -e "$ours" ] || verb=create
+      echo "would $verb $ours:"; printf '%s\n' "$body" | sed 's/^/+/'
+    fi
+    return 0
+  fi
+
+  mkdir -p "$dir" || return 1
+  if [ "$owner_change" = 1 ]; then
+    _rex_txn_snap "$bfile" || { _rex_log_refuse "cannot copy $bfile"; return 1; }
+    line="$(sed -n "${bline}p" "$bfile")"; newline="$line --log-level $REX_LOG_LEVEL"
+    tmp="$(mktemp "$bfile.XXXXXX")" || { _rex_txn_undo; return 1; }
+    NEW="$newline" LN="$bline" awk '{ if (NR == ENVIRON["LN"]) print ENVIRON["NEW"]; else print }' "$bfile" > "$tmp" \
+      && chmod --reference="$bfile" "$tmp" && mv -f "$tmp" "$bfile" || { rm -f "$tmp"; _rex_txn_undo; _rex_log_refuse "cannot write $bfile"; return 1; }
+  fi
+  if [ "$ours_must_go" = 1 ] || [ "$ours_must_be" = 1 ]; then
+    _rex_txn_snap "$ours" || { _rex_txn_undo; _rex_log_refuse "cannot copy $ours"; return 1; }
+  fi
+  if [ "$ours_must_go" = 1 ]; then rm -f "$ours" || { _rex_txn_undo; return 1; }; fi
+  if [ "$ours_must_be" = 1 ]; then
+    tmp="$(mktemp "$dir/.cel-log-level.XXXXXX")" || { _rex_txn_undo; return 1; }
+    printf '%s\n' "$body" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$ours" || { rm -f "$tmp"; _rex_txn_undo; _rex_log_refuse "cannot write $ours"; return 1; }
+  fi
+  if have systemctl && ! systemctl --user daemon-reload >/dev/null 2>&1; then
+    _rex_txn_undo
+    have systemctl && systemctl --user daemon-reload >/dev/null 2>&1 || true
+    _rex_log_refuse "systemctl --user daemon-reload failed, so the unit files were put back as they were"
+    return 1
+  fi
+  if [ "$owner_change" = 1 ]; then
+    c_ok "Rex's log level: $bfile now runs rex server run with --log-level $REX_LOG_LEVEL (a copy of the file as it was is in $(_rex_unit_copies))"
+  elif [ "$ours_must_be" = 1 ]; then
+    c_ok "Rex's log level: $ours runs $bcmd with --log-level $REX_LOG_LEVEL"
+  else
+    c_ok "Rex's log level: removed cel's own drop-in $ours; the unit's own command runs as it did"
+  fi
+  c_warn "Rex reads the level at its next start, so the running server keeps logging at info until then; the managed Rex upgrade or core's restart applies it and ends every Rex session. Nothing here restarts it."
+  return 0
 }
 
 _REX_ORIGIN=pkgs.superlogical.com

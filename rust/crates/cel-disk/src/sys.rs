@@ -98,6 +98,23 @@ pub trait Sys {
         // SAFETY: fstatat succeeded and filled s.
         Ok(Stat::from_raw(unsafe { &s.assume_init() }))
     }
+    /// The newest `max` bytes of `path` as text (its first, partial line
+    /// dropped when the read starts inside the file). Never the whole file.
+    fn read_tail(&self, path: &Path, max: u64) -> io::Result<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(path)?;
+        let from = f.metadata()?.len().saturating_sub(max);
+        f.seek(SeekFrom::Start(from))?;
+        let mut buf = Vec::new();
+        f.take(max).read_to_end(&mut buf)?;
+        let mut text = String::from_utf8_lossy(&buf).into_owned();
+        if from > 0 {
+            if let Some(i) = text.find('\n') {
+                text.drain(..=i);
+            }
+        }
+        Ok(text)
+    }
     /// Called as a child command starts and as it ends.
     fn command_event(&self, _argv: &[String], _started: bool) {}
 }

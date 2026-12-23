@@ -313,6 +313,11 @@ impl Fx {
             Controller::with_budget(&self.h, &self.config, pass, handler, reserve, Box::new(sys))
                 .unwrap();
         c.env = self.env.clone();
+        // Every fixture reads its own logs and writes its own inbox, never the
+        // box's /var/log or the owner's inbox.
+        c.log_syslog = self.h.join("var/log/syslog");
+        c.log_journal = self.h.join("var/log/journal");
+        c.log_inbox = self.h.join("inbox");
         c
     }
 

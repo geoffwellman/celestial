@@ -125,6 +125,10 @@ _update_reconcile() {
   fi
   boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
   _update_disk_units || rc=1
+  # The Rex unit's log level (lib/rex.sh rex_log_level_units): written once, and
+  # only when it differs; a unit cel cannot read is named and left as it is.
+  . "${BASH_SOURCE[0]%/*}/rex.sh"
+  rex_log_level_units || c_warn "the Rex unit's log level was left as it was - see above"
   install_decide_bridge_units || rc=1
   sandbox_image_ensure || rc=1
   _update_image_sweep

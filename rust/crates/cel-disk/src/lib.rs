@@ -16,6 +16,7 @@ pub mod controller;
 pub mod files;
 pub mod follow;
 pub mod isotime;
+pub mod logs;
 pub mod pyjson;
 pub mod sys;
 

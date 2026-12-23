@@ -393,6 +393,19 @@ the configured listeners the running server has (from the `listener:` lines of
 `rex server status`) and warns for each it lacks, naming the restart that
 applies it.
 
+`rex.log_level` (`warn` by default, or `keep`) sets the log level of the Rex
+server. `warn` is the default: cel writes `--log-level warn` into the owner's
+Rex unit (`rex.service.d`, the one `ExecStart` line, every other argument and
+line kept, a copy of the file kept under `~/.local/state/cel/rex-unit`) and
+starts every server it launches with it, so the per-request INFO lines stay out
+of syslog. The unit is changed only when the Rex binary names `--log-level` in
+its own `server run --help` (within 3 seconds), and only when the drop-in and
+its folder are not links. `keep` changes nothing: the owner's own level stands,
+and an update does not add the flag back. Any other value, or a config that
+cannot be read, leaves the unit alone and is named by `cel setup` and
+`cel doctor`. The level applies at Rex's next restart, which cel does not
+perform.
+
 `tailnet://:7878` binds the host's own tailscaled addresses (for example
 `100.64.0.1:7878` on `host.example.ts.net`) directly, admitting only the
 tailnet's owner (`tailscale_owner`). It is not a `tailscale serve` entry, so
