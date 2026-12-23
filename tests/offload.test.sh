@@ -317,6 +317,7 @@ test_offload_tests_run_sh_hands_a_full_run_to_cel_box_offload() {
   local T; T="$(mktemp -d)"
   mkdir -p "$T/root/bin" "$T/root/tests"
   cp "$CEL_ROOT/tests/run.sh" "$T/root/tests/run.sh"
+  mkdir -p "$T/root/lib" && cp "$CEL_ROOT/lib/rustenv.sh" "$T/root/lib/"
   cat >"$T/root/bin/cel" <<'SH'
 #!/bin/bash
 printf '%s|%s\n' "$*" "${CEL_TEST_OFFLOAD:-unset}" >>"$OFFLOAD_SEEN"

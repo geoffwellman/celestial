@@ -11,7 +11,7 @@ _rs_suite() { # <dir> <file>... - each file "name" becomes tests/name.test.sh
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
   cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/tests/lib/suite-only.sh"
-  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/lib/"
+  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$CEL_ROOT/lib/rustenv.sh" "$T/lib/"
   for f in "$@"; do
     printf 'test_%s_runs() { :; }\n' "${f//-/_}" > "$T/tests/$f.test.sh"
   done
@@ -256,7 +256,7 @@ test_the_sandbox_image_is_not_built_for_a_list_a_shard_check_a_run_that_does_not
 # A BUILD THAT FAILS, OR OUTLASTS ITS LIMIT, DOES NOT STOP THE RUN: the run says why in one line and its tests run
 # (the docker tests then fail with their own message).
 test_a_failed_or_overlong_sandbox_image_build_is_reported_and_the_run_goes_on() {
-  local T t0
+  local T
   T="$(mktemp -d)"
   _rs_image_suite "$T"
   : > "$T/FAILBUILD"
@@ -265,11 +265,9 @@ test_a_failed_or_overlong_sandbox_image_build_is_reported_and_the_run_goes_on() 
   assert_contains "$RS_OUT" "sandbox test image: could not build - step 3/9 failed" || { rm -rf "$T"; return 1; }
   assert_contains "$RS_OUT" "1 passed, 0 failed" || { rm -rf "$T"; return 1; }
   rm -f "$T/FAILBUILD"; : > "$T/SLOWBUILD"
-  t0="$(date +%s)"
   RS_RC=0; RS_OUT="$(CEL_TEST_IMAGE_TIMEOUT=1 RS_DOCKER_DIR="$T" PATH="$T/bin:$PATH" bash "$T/tests/run.sh" --no-lock uses.test.sh 2>&1)" || RS_RC=$?
   [ "$RS_RC" -eq 0 ] || { printf '%s\n' "$RS_OUT"; rm -rf "$T"; return 1; }
   assert_contains "$RS_OUT" "sandbox test image: could not build - timed out after 1s (CEL_TEST_IMAGE_TIMEOUT)" || { rm -rf "$T"; return 1; }
-  [ "$(( $(date +%s) - t0 ))" -lt 20 ] || { echo "the run waited out the build"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

@@ -257,7 +257,9 @@ what it leaves behind.
   mapped file, which is matched alone because a maps line does not give a device
   that compares reliably on btrfs or overlay); and by mount (a bind mount whose
   source overlaps the folder's path inside its filesystem, or any bind mount on
-  btrfs or overlay, whose device numbers do not compare reliably). A process
+  btrfs or overlay, whose device numbers do not compare reliably). The ordinary
+  mount of the folder's own filesystem, as this process sees it (HOME, say), is
+  not a hold; another mount namespace's copy of it is. A process
   whose holds cannot be read keeps the folder, as does a mount table of your own
   processes that cannot be read. A fd entry that closed between the listing and
   the read is skipped; any other error keeps the folder.
@@ -271,9 +273,17 @@ what it leaves behind.
   would remove to a private name (`.cel-moved-<pid>-<name>`), which no process can
   enter by its old name, reads /proc once more, and reads the folder's age and
   identities again under that name. A folder still unused is removed; any other
-  is moved back under its own name, with the reason it stayed. A sweep that dies
-  after moving leaves the folders under their private names; the next sweep puts
-  back those whose sweep is gone.
+  is moved back under its own name, with the reason it stayed. A move never
+  replaces a name: a folder moves only to a free name, and a filesystem that
+  cannot refuse replacement leaves its folders where they are. A folder whose own
+  name is taken again by the time it goes back, or whose sweep (a cel process) is
+  still running, stays under its private name, and the sweep reports it. The next
+  sweep puts back the folders whose sweep is gone.
+
+A sweep run in a pid namespace of its own, one that shares HOME with other
+namespaces, refuses to sweep and says why: its /proc shows only its own
+namespace's processes, so it cannot see the holds of the others. Nothing is
+moved or removed.
 
 Files you keep there as plain files are never touched, and neither are folders
 with any other name. `cel gc --dry-run` lists each folder it would remove with

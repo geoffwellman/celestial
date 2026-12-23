@@ -103,17 +103,22 @@ esac
 EOF
   chmod +x "$T/home/.cargo/bin/cargo"
 }
-_rc_rustup_only() { # <command...> - as a reviewer on that box
+_rc_rustup_only() { # <command...> - as a reviewer on that box, its CARGO_HOME left to the launch (the passwd home's)
   ( unset CARGO_HOME
     export HOME="$T/home" PATH=/usr/bin:/bin
     _rc_as reviewer "$T/target" "$@" )
 }
+# As a reviewer whose launch names its own CARGO_HOME: the fixture's $T/home/.cargo (an explicit variable wins).
+_rc_explicit_home() { # <command...>
+  ( export CARGO_HOME="$T/home/.cargo" HOME="$T/home" PATH=/usr/bin:/bin
+    _rc_as reviewer "$T/target" "$@" )
+}
 test_reviewer_cargo_reaches_rustups_cargo_in_the_build_slot() {
   _rc_rustup_only_box
-  _rc_rustup_only /bin/bash -c "cd '$T/repo' && cel build-slot -- cargo test --locked" || { cat "$FAKE" 2>/dev/null; rm -rf "$T"; return 1; }
+  _rc_explicit_home /bin/bash -c "cd '$T/repo' && cel build-slot -- cargo test --locked" || { cat "$FAKE" 2>/dev/null; rm -rf "$T"; return 1; }
   assert_eq "$(cat "$FAKE" 2>/dev/null)" "$T/home/.cargo/bin/cargo test --locked" || { rm -rf "$T"; return 1; }
   # rustup's folder is on the reviewer's PATH, after the shim's
-  case ":$(_rc_rustup_only /bin/bash -c 'printf %s "$PATH"'):" in
+  case ":$(_rc_explicit_home /bin/bash -c 'printf %s "$PATH"'):" in
     *":$CEL_ROOT/tools/reviewers/bin:"*":$T/home/.cargo/bin:"*) ;;
     *) echo "the reviewer's PATH does not hold rustup's folder after the shim's"; rm -rf "$T"; return 1 ;;
   esac
@@ -129,10 +134,39 @@ test_reviewer_cargo_without_any_cargo_says_so() {
   _rc_rustup_only_box
   rm -f "$T/home/.cargo/bin/cargo"
   local out rc=0
-  out="$(_rc_rustup_only /bin/bash -c "cd '$T/repo' && cargo test" 2>&1)" || rc=$?
+  out="$(_rc_explicit_home /bin/bash -c "cd '$T/repo' && cargo test" 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a reviewer without cargo succeeded"; rm -rf "$T"; return 1; }
   assert_contains "$out" "no cargo for this reviewer" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "$T/home/.cargo/bin" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A scratch HOME with CARGO_HOME unset (no launch names one): the reviewer's shim reaches the cargo of the passwd home
+# (getent, here a fixture's own home - never this box's real one), and its default toolchain runs, nothing downloaded.
+test_reviewer_cargo_with_a_scratch_home_and_no_cargo_home_reaches_the_passwd_homes_cargo() {
+  _rc_rustup_only_box
+  local ph="$T/passwd-home" def="stable-x86_64-unknown-linux-gnu"
+  mkdir -p "$T/fakebin" "$ph/.cargo/bin" "$ph/.rustup/toolchains/$def/bin"
+  printf 'default_toolchain = "%s"\n' "$def" >"$ph/.rustup/settings.toml"
+  printf '#!/bin/sh\n' >"$ph/.rustup/toolchains/$def/bin/rustc"
+  printf '#!/bin/sh\n' >"$ph/.rustup/toolchains/$def/bin/cargo"
+  cat >"$ph/.cargo/bin/cargo" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  locate-project) printf '%s/Cargo.toml\n' "\$PWD" ;;
+  *) printf '%s %s\n' "\$0" "\$*" >>'$FAKE' ;;
+esac
+EOF
+  chmod +x "$ph/.cargo/bin/cargo" "$ph/.rustup/toolchains/$def/bin/rustc" "$ph/.rustup/toolchains/$def/bin/cargo"
+  cat >"$T/fakebin/getent" <<EOF
+#!/bin/sh
+[ "\$1" = passwd ] && printf 'fixture:x:%s:%s::%s:/bin/sh\n' "\$(id -u)" "\$(id -g)" '$ph'
+EOF
+  chmod +x "$T/fakebin/getent"
+  ( unset CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN
+    export HOME="$T/home" PATH="$T/fakebin:/usr/bin:/bin"
+    _rc_as reviewer "$T/target" /bin/bash -c "cd '$T/repo' && cargo test" ) || { cat "$FAKE" 2>/dev/null; rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$FAKE" 2>/dev/null)" "$ph/.cargo/bin/cargo test" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

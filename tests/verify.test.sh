@@ -303,7 +303,7 @@ test_the_repos_runner_as_the_gate_always_reaches_a_verdict() {
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
   cp "$CEL_ROOT/tests/lib/suite-only.sh" "$T/tests/lib/suite-only.sh"
-  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/lib/"
+  mkdir -p "$T/lib" && cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$CEL_ROOT/lib/rustenv.sh" "$T/lib/"
   # one ordinary test and one that leaks a process out of its own group, which
   # is exactly what the runner's stray sweep exists for
   cat > "$T/tests/mini.test.sh" <<'MINI'

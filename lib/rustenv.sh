@@ -25,8 +25,10 @@
 # runs only when the toolchain it needs is installed - the `+name` argument's
 # when there is one, else the pinned one (the nearest rust-toolchain file above
 # <dir>) with the components and targets that file names. It reads rustup's own
-# files and never runs rustup, so nothing can be downloaded. When it is not there
-# it refuses, says why and what to run. A real HOME is not checked, as before.
+# files and never runs rustup, so nothing can be downloaded. With no rust-toolchain
+# file above <dir>, the default toolchain settings.toml names is checked the same way.
+# When the one checked is not there it refuses, says why and what to run. A real
+# HOME is not checked, as before.
 [ -n "${_CEL_RUSTENV:-}" ] && return 0
 _CEL_RUSTENV=1
 
@@ -134,6 +136,17 @@ _rust_use_home() { # <rustup home>
   [ "${_RUST_CARGO_DEFAULT:-0}" != 1 ] || export CARGO_HOME="$HOME/.cargo"
 }
 
+# No rust-toolchain file above <dir>: the box's default toolchain runs, as it does on the real home. It must be
+# installed under the rustup home (settings.toml names it); nothing is downloaded, since RUSTUP_AUTO_INSTALL=0.
+_rust_default_check() { # <dir> -> 0 when the default toolchain is installed; 1 refused, said on stderr
+  local rh="${RUSTUP_HOME:-$HOME/.rustup}" def
+  def="$(sed -n 's/^default_toolchain = "\(.*\)"$/\1/p' "$rh/settings.toml" 2>/dev/null)"
+  [ -n "$def" ] || { _rust_refuse "no rust-toolchain file names the compiler above $1, and $rh names no default toolchain - run cel setup in your real home"; return 1; }
+  [ -x "$rh/toolchains/$def/bin/cargo" ] && [ -x "$rh/toolchains/$def/bin/rustc" ] \
+    || { _rust_refuse "the default toolchain $def is not installed in $rh - run cel setup in your real home"; return 1; }
+  return 0
+}
+
 rust_toolchain_check() { # <dir> <program> [args...] -> 0 when it may run; 1 refused, said on stderr
   local dir="$1" prog="${2##*/}" file ch="" d="" base="" host="" c t miss="" rh
   local -a comps=() targets=() rest=("${@:3}")
@@ -158,7 +171,7 @@ rust_toolchain_check() { # <dir> <program> [args...] -> 0 when it may run; 1 ref
     ch="${RUSTUP_TOOLCHAIN%% *}"
   else
     file="$(_rust_pinned_file "$dir")"
-    [ -n "$file" ] || { _rust_refuse "no rust-toolchain file names the compiler above $dir"; return 1; }
+    if [ -z "$file" ]; then _rust_default_check "$dir"; return; fi
     ch="$(_rust_channel "$file")"
     [ -n "$ch" ] || { _rust_refuse "$file names no channel"; return 1; }
     case "$file" in *.toml)

@@ -4,7 +4,14 @@
 # ~/.cache/cel-tmp on the box. These tests drive the same helper in plain bash processes - a test run cannot start a
 # run of its own, since it already sits inside the kernel fence - and read the folder's name back from each process.
 
-_st_helper() { printf '%s' "$CEL_ROOT/tests/lib/suite-tmp.sh"; }
+# The helper is the block between BEGIN and END SUITE TMP in tests/run.sh; each call writes it out to a file the test
+# can source, in the run's own folder.
+_st_helper() {
+  local h
+  h="$(mktemp "${TMPDIR:-/tmp}/suite-tmp-helper.XXXXXX")" || return 1
+  sed -n '/^# BEGIN SUITE TMP$/,/^# END SUITE TMP$/p' "$CEL_ROOT/tests/run.sh" > "$h" || return 1
+  printf '%s' "$h"
+}
 
 # A process that makes a cel-tests folder under <dir>/tmp, writes its name to <dir>/made, then runs <wait command>.
 # Its pid is left in _ST_PID.

@@ -790,6 +790,8 @@ fn a_subtree_mount_holds_only_where_its_source_overlaps_the_folders_path() {
     let place = Place {
         dev: (8, 1),
         fs_path: Some("/home/r/cel-tmp/a".into()),
+        mount: None,
+        own_ns: None,
     };
     let sub = |dev: (u32, u32), fstype: &str, root: &str| Proof {
         subtrees: vec![Subtree {
@@ -798,6 +800,7 @@ fn a_subtree_mount_holds_only_where_its_source_overlaps_the_folders_path() {
             fstype: fstype.into(),
             root: root.into(),
             point: "/x".into(),
+            ns: None,
         }],
         ..Default::default()
     };
@@ -811,6 +814,8 @@ fn a_subtree_mount_holds_only_where_its_source_overlaps_the_folders_path() {
     let sibling = Place {
         dev: (8, 1),
         fs_path: Some("/home/r/cel-tmp/a".into()),
+        mount: None,
+        own_ns: None,
     };
     assert!(blocked(
         &sub((8, 1), "ext4", "/home/r/cel-tmp/b"),
@@ -828,9 +833,9 @@ fn a_folder_is_placed_by_the_mount_it_lies_under() {
         ((8, 1), "/".to_string(), "/".to_string()),
         ((8, 1), "/srv/data".to_string(), "/mnt/data".to_string()),
     ];
-    let p = place_of(&mounts, "/mnt/data/cel-tmp/x", 2049);
+    let p = place_of(&mounts, "/mnt/data/cel-tmp/x", 2049, None);
     assert_eq!(p.fs_path.as_deref(), Some("/srv/data/cel-tmp/x"));
-    let q = place_of(&mounts, "/home/geoff/x", 2049);
+    let q = place_of(&mounts, "/home/geoff/x", 2049, None);
     assert_eq!(q.fs_path.as_deref(), Some("/home/geoff/x"));
 }
 
@@ -929,6 +934,339 @@ fn a_folder_entered_after_the_first_look_is_kept_under_its_own_name() {
         "{s:?}"
     );
     assert!(root.join("cel-tests.OLD001").is_dir());
+}
+
+/// A folder kept after its move is put back under its name only if that name is still free: a folder
+/// that took the name meanwhile is an empty one of someone's, and a rename would replace it silently.
+#[test]
+fn a_folder_kept_after_its_move_is_not_put_back_over_an_empty_folder_that_took_its_name() {
+    let t = fixture("keepback");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 4);
+    age(&root.join("cel-tests.OLD001"), 2);
+    let mut child = None;
+    let s = sweep_checked(
+        &home,
+        &Proc::default(),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut outside(),
+        &mut |dir: &Path| {
+            fs::create_dir_all(dir.join("cel-tests.OLD001")).unwrap();
+            let moved = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(".cel-moved-"))
+                });
+            if let Some(m) = moved {
+                child = Some(
+                    Command::new("sleep")
+                        .arg("30")
+                        .current_dir(&m)
+                        .spawn()
+                        .unwrap(),
+                );
+            }
+        },
+    );
+    if let Some(mut c) = child {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    assert_eq!(
+        fs::read_dir(root.join("cel-tests.OLD001")).unwrap().count(),
+        0,
+        "the empty folder that took the name was replaced: {s:?}"
+    );
+    assert!(
+        s.kept
+            .iter()
+            .any(|(_, why)| why.contains("left as .cel-moved-")),
+        "{s:?}"
+    );
+}
+
+/// A dry run moves nothing, and reports a moved folder that cannot be put back, with why.
+#[test]
+fn a_moved_folder_that_cannot_be_put_back_is_reported_by_a_dry_run_too() {
+    let t = fixture("stuck-dry");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    let moved = ".cel-moved-4294967290-cel-tests.OLD001";
+    folder(&root.join(moved), 4);
+    age(&root.join(moved), 2);
+    fs::create_dir_all(root.join("cel-tests.OLD001")).unwrap();
+    let s = sweep(
+        &home,
+        &no_processes(&t),
+        euid(),
+        SystemTime::now(),
+        true,
+        &mut outside(),
+    );
+    assert!(root.join(moved).is_dir(), "a dry run moved a folder: {s:?}");
+    assert!(
+        s.kept
+            .iter()
+            .any(|(n, why)| n == moved && why.contains("taken")),
+        "{s:?}"
+    );
+}
+
+/// A moved folder whose pid now runs another program is not the dead sweep's: it is put back and
+/// judged like any other, rather than kept for ever.
+#[test]
+fn a_moved_folder_whose_pid_now_runs_another_program_is_put_back_and_judged() {
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let t = fixture("reused-pid");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    let moved = format!(".cel-moved-{pid}-cel-tests.OLD001");
+    folder(&root.join(&moved), 4);
+    age(&root.join(&moved), 2);
+    let s = sweep(
+        &home,
+        &Proc::default(),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut outside(),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        s.removed
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["cel-tests.OLD001"],
+        "{s:?}"
+    );
+}
+
+/// A fake process of this user, whose mount table is `mountinfo` and whose mount namespace is the file
+/// `ns` (processes that share that file share a namespace). It holds nothing else.
+fn fake_mount_pid(proc: &Path, pid: u32, mountinfo: &str, ns: &Path) {
+    let d = fake_pid(proc, pid, "sh", 'S');
+    fs::write(d.join("mountinfo"), mountinfo).unwrap();
+    fs::create_dir_all(d.join("ns")).unwrap();
+    fs::hard_link(ns, d.join("ns/mnt")).unwrap();
+    symlink("/", d.join("cwd")).unwrap();
+    symlink("/", d.join("root")).unwrap();
+    fs::create_dir_all(d.join("fd")).unwrap();
+    fs::write(d.join("maps"), "").unwrap();
+}
+
+/// The sweep's own process in a fake /proc: its mount table, its mount namespace and its pid namespace.
+fn fake_self(proc: &Path, mountinfo: &str, ns: &Path, pid_ns: &str) {
+    fs::create_dir_all(proc.join("self/ns")).unwrap();
+    fs::write(proc.join("self/mountinfo"), mountinfo).unwrap();
+    fs::hard_link(ns, proc.join("self/ns/mnt")).unwrap();
+    symlink(pid_ns, proc.join("self/ns/pid")).unwrap();
+}
+
+/// The ordinary mount of HOME: a btrfs subvolume (`/@home/fx`) mounted at the fixture's own folder.
+fn home_mount_line(point: &Path) -> String {
+    format!(
+        "36 35 0:50 /@home/fx {} rw,relatime - btrfs /dev/sda2 rw\n",
+        point.display()
+    )
+}
+
+/// The mount of the folder's own subvolume is the ordinary mount of HOME in this namespace: it holds
+/// nothing, so the folder is removed.
+#[test]
+fn the_ordinary_mount_of_home_holds_nothing() {
+    let t = fixture("home-mount");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 4);
+    age(&root.join("cel-tests.OLD001"), 2);
+    let fp = t.0.join("proc");
+    let ns_a = t.0.join("ns-a");
+    fs::write(&ns_a, "").unwrap();
+    let point = fs::canonicalize(&t.0).unwrap();
+    let line = home_mount_line(&point);
+    fake_self(&fp, &line, &ns_a, FIRST_PID_NS);
+    fake_mount_pid(&fp, 77, &line, &ns_a);
+    let s = sweep(
+        &home,
+        &Proc::new(&fp),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut outside(),
+    );
+    assert_eq!(
+        s.removed
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["cel-tests.OLD001"],
+        "{s:?}"
+    );
+}
+
+/// The same mount in another mount namespace is not known to be HOME's own: the folder stays.
+#[test]
+fn the_same_mount_of_home_in_another_namespace_keeps_the_folder() {
+    let t = fixture("home-mount-other");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 4);
+    age(&root.join("cel-tests.OLD001"), 2);
+    let fp = t.0.join("proc");
+    let ns_a = t.0.join("ns-a");
+    let ns_b = t.0.join("ns-b");
+    fs::write(&ns_a, "").unwrap();
+    fs::write(&ns_b, "").unwrap();
+    let point = fs::canonicalize(&t.0).unwrap();
+    let line = home_mount_line(&point);
+    fake_self(&fp, &line, &ns_a, FIRST_PID_NS);
+    fake_mount_pid(&fp, 78, &line, &ns_b);
+    let s = sweep(
+        &home,
+        &Proc::new(&fp),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut outside(),
+    );
+    assert!(s.removed.is_empty(), "{s:?}");
+    assert!(
+        s.kept
+            .iter()
+            .any(|(n, why)| n == "cel-tests.OLD001" && why.contains("bind mount")),
+        "{s:?}"
+    );
+}
+
+/// A bind of the folder itself, in another process's namespace, holds it.
+#[test]
+fn a_bind_of_the_folder_itself_keeps_it() {
+    let t = fixture("bind-folder");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    folder(&root.join("cel-tests.OLD001"), 4);
+    age(&root.join("cel-tests.OLD001"), 2);
+    let fp = t.0.join("proc");
+    let ns_a = t.0.join("ns-a");
+    fs::write(&ns_a, "").unwrap();
+    let point = fs::canonicalize(&t.0).unwrap();
+    let own = home_mount_line(&point);
+    let bind = "37 36 0:50 /@home/fx/home/.cache/cel-tmp/cel-tests.OLD001 /elsewhere rw - btrfs /dev/sda2 rw\n";
+    fake_self(&fp, &own, &ns_a, FIRST_PID_NS);
+    fake_mount_pid(&fp, 79, bind, &ns_a);
+    let s = sweep(
+        &home,
+        &Proc::new(&fp),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut outside(),
+    );
+    assert!(s.removed.is_empty(), "{s:?}");
+}
+
+/// A sweep inside a pid namespace of its own sees only that namespace's processes: it touches nothing and
+/// says why. In the machine's first pid namespace the same folder goes.
+#[test]
+fn a_sweep_in_a_nested_pid_namespace_refuses_and_says_why() {
+    for (pid_ns, swept) in [("pid:[4026532515]", false), (FIRST_PID_NS, true)] {
+        let t = fixture(if swept { "first-pid" } else { "nested-pid" });
+        let (home, _real) = home_with_root(&t);
+        let old = home.join(ROOT).join("cel-tests.OLD001");
+        folder(&old, 4);
+        age(&old, 2);
+        let fp = t.0.join("proc");
+        let ns_a = t.0.join("ns-a");
+        fs::write(&ns_a, "").unwrap();
+        fake_self(&fp, "", &ns_a, pid_ns);
+        let s = sweep_here(
+            &home,
+            &Proc::new(&fp),
+            euid(),
+            SystemTime::now(),
+            false,
+            &mut outside(),
+        );
+        assert_eq!(old.exists(), !swept, "{s:?}");
+        assert_eq!(
+            s.note
+                .as_deref()
+                .is_some_and(|n| n.contains("pid namespace")),
+            !swept,
+            "{s:?}"
+        );
+    }
+}
+
+/// A moved folder whose pid is a running cel process (a sweep, this one among them) stays moved, and
+/// is reported as such: nothing puts it back while that process runs.
+#[test]
+fn a_moved_folder_of_a_running_cel_process_stays_moved_and_is_reported() {
+    let t = fixture("running-sweep");
+    let (home, _real) = home_with_root(&t);
+    let root = home.join(ROOT);
+    let moved = format!(".cel-moved-{}-cel-tests.OLD001", std::process::id());
+    folder(&root.join(&moved), 4);
+    age(&root.join(&moved), 2);
+    let s = sweep(
+        &home,
+        &Proc::default(),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut outside(),
+    );
+    assert!(root.join(&moved).is_dir(), "{s:?}");
+    assert!(
+        s.kept
+            .iter()
+            .any(|(n, why)| *n == moved && why.contains("may still be running")),
+        "{s:?}"
+    );
+}
+
+/// The flag's refusals: a filesystem without it answers EINVAL, ENOSYS or EOPNOTSUPP, and only those
+/// are "unsupported"; a taken name is EEXIST, and says so.
+#[test]
+fn renameat2_refusals_are_told_apart() {
+    for n in [libc::EINVAL, libc::ENOSYS, libc::EOPNOTSUPP] {
+        assert!(
+            no_replace_unsupported(&std::io::Error::from_raw_os_error(n)),
+            "{n}"
+        );
+    }
+    let taken = std::io::Error::from_raw_os_error(libc::EEXIST);
+    assert!(!no_replace_unsupported(&taken));
+    assert_eq!(
+        no_replace_reason(&taken, "cel-tests.OLD001"),
+        "cel-tests.OLD001 is taken"
+    );
+}
+
+/// A rename that must not replace refuses a taken name, an empty folder included, and moves a folder
+/// to a free one.
+#[test]
+fn rename_noreplace_refuses_a_taken_name_even_an_empty_folder() {
+    let t = fixture("rename-noreplace");
+    let a = t.0.join("a");
+    let b = t.0.join("b");
+    let c = t.0.join("c");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let e = rename_noreplace(&a, &b).unwrap_err();
+    assert_eq!(e.raw_os_error(), Some(libc::EEXIST));
+    assert!(a.is_dir() && b.is_dir());
+    rename_noreplace(&a, &c).unwrap();
+    assert!(!a.exists() && c.is_dir());
 }
 
 #[test]

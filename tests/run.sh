@@ -1039,10 +1039,28 @@ _suite_lock_take
 # Put every fixture under one per-run directory and remove it on exit or
 # interruption. Individual tests can fail before their own cleanup; retaining
 # whole temporary Git repositories across runs would exhaust temporary storage.
-# THE RUN'S FOLDER (tests/lib/suite-tmp.sh): it goes when the run ends by any route, from the moment it exists, so
-# a TERM or exit during the setup below leaves nothing. The full trap set further down replaces these traps.
-# shellcheck source=tests/lib/suite-tmp.sh
-. "$CEL_ROOT/tests/lib/suite-tmp.sh" && suite_tmp_make cel-tests _suite_holder_drop || exit 2
+# THE RUN'S FOLDER: it goes when the run ends by any route, from the moment it exists, so a TERM or exit during
+# the setup below leaves nothing. The full trap set further down replaces these traps. The helper lives in this
+# file, not in tests/lib: a copy of the runner (the suites that run one in a scratch tree) carries only this file.
+# BEGIN SUITE TMP
+# THE SCRATCH FOLDER OF A TEST RUN. suite_tmp_make makes it under TMPDIR (~/.cache/cel-tmp on the box) and exports
+# it as TMPDIR; from that moment the folder goes when the process ends by any route - its exit, a TERM (143) or an
+# INT (130). Only a folder named cel-tests.* is ever removed here. A SIGKILL cannot run the trap: cel gc sweeps what
+# that leaves a day later (rust/crates/cel-gc/src/scratch.rs).
+#   suite_tmp_make <name> [<exit command>]   the folder is <TMPDIR>/<name>.XXXXXX; the command runs before each removal
+suite_tmp_remove() {
+  case "${TMPDIR##*/}" in cel-tests.*) rm -rf -- "$TMPDIR" ;; esac
+}
+suite_tmp_make() {
+  local d extra="${2:-:}"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")" || return 1
+  export TMPDIR="$d"
+  trap "$extra; suite_tmp_remove" EXIT
+  trap "$extra; suite_tmp_remove; exit 143" TERM
+  trap "$extra; suite_tmp_remove; exit 130" INT
+}
+# END SUITE TMP
+suite_tmp_make cel-tests _suite_holder_drop || exit 2
 # NO FIXTURE WRITES THE OPERATOR'S CLAUDE CODE CONFIG. A Claude lane launch
 # records folder trust in ${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json (lib/run.sh);
 # a test launch must land in this run's directory, never the real file.

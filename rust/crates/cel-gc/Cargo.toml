@@ -10,3 +10,4 @@ publish.workspace = true
 cel-format = { path = "../cel-format" }
 cel-inbox = { path = "../cel-inbox" }
 cel-proc = { path = "../cel-proc" }
+libc = "0.2"

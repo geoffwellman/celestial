@@ -476,7 +476,7 @@ impl Gc {
         // worktree pass's tools or locks, so it runs here, before their checks. An empty HOME has
         // no folder to name: nothing is swept rather than a folder of the working directory.
         if !self.home.is_empty() {
-            let swept = scratch::sweep(
+            let swept = scratch::sweep_here(
                 Path::new(&self.home),
                 &self.proc,
                 cel_proc::procfs::euid(),

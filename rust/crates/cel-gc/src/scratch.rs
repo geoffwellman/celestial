@@ -271,6 +271,8 @@ pub struct Subtree {
     pub fstype: String,
     pub root: String,
     pub point: String,
+    /// The inode of the mount namespace the process is in: a mount is the same one only in the same namespace.
+    pub ns: Option<u64>,
 }
 
 /// Every hold of this user's processes on the scratch folder, read from /proc: by path, by
@@ -316,8 +318,9 @@ impl Proof {
                 };
                 match fs::read_to_string(proc.root().join(pid.to_string()).join("mountinfo")) {
                     Ok(text) => {
+                        let ns = ns_of(proc, &pid.to_string());
                         for line in text.lines() {
-                            mount_line(line, pid, root, &mut p);
+                            mount_line(line, pid, ns, root, &mut p);
                         }
                     }
                     Err(e) => {
@@ -445,7 +448,7 @@ fn parse_mountinfo(line: &str) -> Option<(String, String, String, String)> {
 
 /// Records one mountinfo line of `pid`: a subtree mount is a hold on its filesystem, and a mount
 /// point under the scratch folder is a path hold.
-fn mount_line(line: &str, pid: u32, root: &str, p: &mut Proof) {
+fn mount_line(line: &str, pid: u32, ns: Option<u64>, root: &str, p: &mut Proof) {
     let Some((dev, mroot, point, fstype)) = parse_mountinfo(line) else {
         return;
     };
@@ -457,6 +460,7 @@ fn mount_line(line: &str, pid: u32, root: &str, p: &mut Proof) {
                 fstype,
                 root: mroot,
                 point: point.clone(),
+                ns,
             });
         }
     }
@@ -610,6 +614,17 @@ fn is_young(now: SystemTime, m: SystemTime) -> bool {
 pub struct Place {
     pub dev: (u32, u32),
     pub fs_path: Option<String>,
+    /// The mount the folder lies under in this process's table: device, root and point.
+    pub mount: Option<((u32, u32), String, String)>,
+    /// The inode of this process's own mount namespace (None when it cannot be read).
+    pub own_ns: Option<u64>,
+}
+
+/// The inode of the mount namespace of `who` (a pid, or "self"), or None when it cannot be read.
+fn ns_of(proc: &Proc, who: &str) -> Option<u64> {
+    fs::metadata(proc.root().join(who).join("ns/mnt"))
+        .ok()
+        .map(|m| m.ino())
 }
 
 /// One line of a mount table: the device, the root of the mount in its filesystem, the point.
@@ -628,7 +643,7 @@ fn own_mounts(proc: &Proc) -> Vec<Mount> {
 
 /// Where `real` lies: the longest mount point that contains it, its device, and the path it has
 /// inside that mount's filesystem.
-fn place_of(mounts: &[Mount], real: &str, root_dev: u64) -> Place {
+fn place_of(mounts: &[Mount], real: &str, root_dev: u64, own_ns: Option<u64>) -> Place {
     let dev = mm(root_dev);
     let under = mounts
         .iter()
@@ -638,7 +653,12 @@ fn place_of(mounts: &[Mount], real: &str, root_dev: u64) -> Place {
         let rest = real[point.trim_end_matches('/').len()..].to_string();
         format!("{}{rest}", root.trim_end_matches('/'))
     });
-    Place { dev, fs_path }
+    Place {
+        dev,
+        fs_path,
+        mount: under.cloned(),
+        own_ns,
+    }
 }
 
 /// Whether the path `inner` is `outer` or lies under it (on a `/` boundary).
@@ -673,11 +693,22 @@ fn blocked(proof: &Proof, dir: &str, ids: &[(u64, u64)], place: &Place) -> Optio
     if let Some(i) = by_id {
         return Some(format!("in use: pid {} ({})", i.pid, i.how));
     }
-    let portable = |s: &&Subtree| s.fstype == "btrfs" || s.fstype == "overlay";
-    let hit = proof.subtrees.iter().find(|s| match &place.fs_path {
-        Some(fs) => (s.dev == place.dev || portable(s)) && overlaps_path(&s.root, fs),
-        None => s.dev == place.dev || portable(s),
-    });
+    let portable = |s: &Subtree| s.fstype == "btrfs" || s.fstype == "overlay";
+    // The ordinary mount of this folder's own filesystem (HOME, say): the very mount this process's
+    // table shows over the folder, seen in the same mount namespace. Another namespace's copy of it is
+    // not known to be the same mount, so it is not exempt.
+    let ordinary = |s: &Subtree| match (&place.mount, place.own_ns) {
+        (Some(m), Some(ns)) => s.ns == Some(ns) && s.dev == m.0 && s.root == m.1 && s.point == m.2,
+        _ => false,
+    };
+    let hit = proof
+        .subtrees
+        .iter()
+        .filter(|s| !ordinary(s))
+        .find(|s| match &place.fs_path {
+            Some(fs) => (s.dev == place.dev || portable(s)) && overlaps_path(&s.root, fs),
+            None => s.dev == place.dev || portable(s),
+        });
     hit.map(|s| {
         format!(
             "in use: pid {} (a bind mount of {} at {})",
@@ -686,12 +717,60 @@ fn blocked(proof: &Proof, dir: &str, ids: &[(u64, u64)], place: &Place) -> Optio
     })
 }
 
-/// Puts back the folders an earlier sweep moved away and did not finish with: a name
-/// `.cel-moved-<pid>-<name>` whose pid no longer exists. A folder whose name is taken stays
-/// where it is. Not done by a dry run.
-fn restore_moved(root: &Path, proc: &Proc) {
+/// Renames `from` to `to` only when nothing is at `to`: renameat2 with RENAME_NOREPLACE, which fails
+/// with EEXIST on any name taken, an empty folder included. Never a plain rename: a filesystem that
+/// refuses the flag (see [`no_replace_unsupported`]) leaves the folder where it is.
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let bad = |e: std::ffi::NulError| std::io::Error::new(std::io::ErrorKind::InvalidInput, e);
+    let a = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(bad)?;
+    let b = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(bad)?;
+    // SAFETY: both paths are NUL-terminated and live across the call; AT_FDCWD resolves them against
+    // the working directory, as rename(2) does.
+    let r = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Whether a [`rename_noreplace`] error says the filesystem does not support the flag, rather than
+/// that the name is taken or something else went wrong.
+fn no_replace_unsupported(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+    )
+}
+
+/// Why a [`rename_noreplace`] failed, as a sweep says it.
+fn no_replace_reason(e: &std::io::Error, to: &str) -> String {
+    if e.raw_os_error() == Some(libc::EEXIST) {
+        format!("{to} is taken")
+    } else if no_replace_unsupported(e) {
+        "this filesystem cannot rename without replacing, so it is left where it is".to_string()
+    } else {
+        e.to_string()
+    }
+}
+
+/// The moved folders a sweep left behind, each with why it stays. A folder whose pid is now a cel
+/// process may still belong to a running sweep, and stays. Otherwise it goes back under its own
+/// name, unless that name is taken or the filesystem cannot rename without replacing: then it stays
+/// moved, and every sweep says why, dry runs included. A dry run puts nothing back.
+fn restore_moved(root: &Path, proc: &Proc, dry: bool) -> Vec<(String, String)> {
+    let mut stuck = Vec::new();
     let Ok(rd) = fs::read_dir(root) else {
-        return;
+        return stuck;
     };
     for ent in rd.flatten() {
         let Some(n) = ent.file_name().to_str().map(str::to_string) else {
@@ -704,21 +783,69 @@ fn restore_moved(root: &Path, proc: &Proc) {
         else {
             continue;
         };
-        if proc.exists(pid) || fs::symlink_metadata(root.join(&orig)).is_ok() {
+        if proc.exists(pid) && proc.comm(pid).starts_with("cel") {
+            stuck.push((n, format!("its sweep (pid {pid}) may still be running")));
             continue;
         }
-        let _ = fs::rename(root.join(&n), root.join(&orig));
+        if fs::symlink_metadata(root.join(&orig)).is_ok() {
+            stuck.push((n, format!("{orig} is taken")));
+            continue;
+        }
+        if dry {
+            stuck.push((n, format!("a sweep puts it back as {orig}")));
+            continue;
+        }
+        if let Err(e) = rename_noreplace(&root.join(&n), &root.join(&orig)) {
+            stuck.push((n, no_replace_reason(&e, &orig)));
+        }
     }
+    stuck
 }
 
-/// Keeps a moved folder: back under its own name, with why it stays. A folder that cannot be
-/// put back stays where it is, and says so.
+/// Keeps a moved folder: back under its own name when that name is still free, with why it stays.
+/// Otherwise it stays where it is, and the reason says so.
 fn keep_back(s: &mut Sweep, root: &Path, r: Removed, moved: &str, why: String) {
-    let why = match fs::rename(root.join(moved), root.join(&r.name)) {
+    let why = match rename_noreplace(&root.join(moved), &root.join(&r.name)) {
         Ok(()) => why,
-        Err(e) => format!("{why}; left as {moved}: {e}"),
+        Err(e) => format!("{why}; left as {moved}: {}", no_replace_reason(&e, &r.name)),
     };
     s.kept.push((r.name, why));
+}
+
+/// The kernel's fixed name for the first pid namespace, the one every process of the machine is in
+/// (PROC_PID_INIT_INO).
+const FIRST_PID_NS: &str = "pid:[4026531836]";
+
+/// Whether this process is in a pid namespace of its own: its /proc then shows only that namespace's
+/// processes, so a sweep here cannot see the holds of the others. NSpid cannot tell, since under the
+/// namespace's own /proc it lists one pid, as on the host. A container is such a namespace too, and
+/// refuses. None when the link cannot be read (a real /proc always has it for self).
+fn nested_pid_namespace(proc: &Proc) -> Option<String> {
+    let ns = fs::read_link(proc.root().join("self/ns/pid")).ok()?;
+    (ns.as_os_str() != FIRST_PID_NS).then(|| {
+        "not swept: this process is in a pid namespace of its own, so /proc shows only that \
+         namespace's processes and cannot see the holds of the others"
+            .to_string()
+    })
+}
+
+/// [`sweep`], unless this process cannot see every process that shares `home`: then nothing is
+/// looked at, moved or removed, and the note says why. What `cel gc` calls.
+pub fn sweep_here(
+    home: &Path,
+    proc: &Proc,
+    uid: u32,
+    now: SystemTime,
+    dry: bool,
+    shares: &mut dyn Shares,
+) -> Sweep {
+    match nested_pid_namespace(proc) {
+        Some(why) => Sweep {
+            note: Some(why),
+            ..Sweep::default()
+        },
+        None => sweep(home, proc, uid, now, dry, shares),
+    }
 }
 
 /// The sweep of `home`'s scratch folder. Nothing is removed or moved when `dry` is set: the same
@@ -776,9 +903,8 @@ pub(crate) fn sweep_checked(
         }
     };
     let mounts = own_mounts(proc);
-    if !dry {
-        restore_moved(&root, proc);
-    }
+    let own_ns = ns_of(proc, "self");
+    s.kept.extend(restore_moved(&root, proc, dry));
     let rd = match fs::read_dir(&root) {
         Ok(rd) => rd,
         Err(e) => {
@@ -809,7 +935,7 @@ pub(crate) fn sweep_checked(
             Ok(Age::Young) => s.kept.push((name, "changed within the last day".into())),
             Ok(Age::Old { bytes, days, ids }) => {
                 let dir = format!("{real}/{name}");
-                let place = place_of(&mounts, &dir, root_dev);
+                let place = place_of(&mounts, &dir, root_dev, own_ns);
                 match blocked(&proof, &dir, &ids, &place) {
                     Some(why) => s.kept.push((name, why)),
                     None => old.push((name, bytes, days)),
@@ -838,9 +964,12 @@ pub(crate) fn sweep_checked(
     let mut moved: Vec<(Removed, String)> = Vec::new();
     for r in go {
         let to = format!("{MOVED}{me}-{}", r.name);
-        match fs::rename(root.join(&r.name), root.join(&to)) {
+        match rename_noreplace(&root.join(&r.name), &root.join(&to)) {
             Ok(()) => moved.push((r, to)),
-            Err(e) => s.kept.push((r.name, format!("could not be moved: {e}"))),
+            Err(e) => {
+                let why = format!("could not be moved: {}", no_replace_reason(&e, &to));
+                s.kept.push((r.name, why));
+            }
         }
     }
     between(&root);
@@ -849,7 +978,7 @@ pub(crate) fn sweep_checked(
     let fresh = Proof::load(proc, uid, &real, shares);
     for (r, to) in moved {
         let dir = format!("{real}/{to}");
-        let place = place_of(&mounts, &dir, root_dev);
+        let place = place_of(&mounts, &dir, root_dev, own_ns);
         let verdict = match age_and_size(&root.join(&to), now) {
             Err(why) => Some(format!("cannot be read ({why})")),
             Ok(Age::Young) => Some("changed within the last day".into()),
