@@ -28,7 +28,7 @@ PY
 # gate unseen. It runs always(), so a failed or cancelled need turns it red rather than skipping it.
 test_verify_needs_every_non_schedule_job_and_requires_each_to_succeed() {
   python3 - "$CEL_ROOT/.github/workflows/ci.yml" <<'PY'
-import sys, yaml
+import os, re, subprocess, sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))['jobs']
 gated = {n for n, j in jobs.items() if n != 'verify' and "github.event_name == 'schedule'" not in str(j.get('if', ''))}
 verify = jobs['verify']
@@ -36,12 +36,22 @@ needs = verify.get('needs', [])
 needs = {needs} if isinstance(needs, str) else set(needs)
 assert needs == gated, ('verify needs', sorted(needs), 'the jobs gated off the schedule', sorted(gated))
 assert 'always()' in str(verify.get('if', '')), verify.get('if')
-env = {}
-for step in verify['steps']:
-    env.update(step.get('env', {}))
-run = ' '.join(step.get('run', '') for step in verify['steps'])
+# The gate is RUN, as GitHub runs it (bash -e), once with every job green and once for each job and each other result:
+# reading its text would miss a job whose result is taken into env and never tested.
+def gate(results):
+    for step in verify['steps']:
+        env = {'PATH': os.environ['PATH']}
+        for k, v in step.get('env', {}).items():
+            m = re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', str(v))
+            assert m, f'verify env {k} is not the result of one job: {v}'
+            env[k] = results[m[1]]
+        if subprocess.run(['bash', '-e', '-c', step['run']], env=env, stdout=subprocess.DEVNULL).returncode:
+            return False
+    return True
+green = dict.fromkeys(gated, 'success')
+assert gate(green), 'verify is red though every job succeeded'
 for n in sorted(gated):
-    assert any(f'needs.{n}.result' in str(v) for v in env.values()), f'verify reads no result of {n}'
-assert '= success' in run, run
+    for result in ('failure', 'cancelled', 'skipped', ''):
+        assert not gate({**green, n: result}), f'verify passes though {n} is {result or "missing"}'
 PY
 }
