@@ -194,6 +194,60 @@ test_solo_land_refuses_a_check_still_running() {
   unset STUB_ROLLUP; ! _merged || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# The push scan of a branch (publication-scan.yml) is a check on the head like any other, judged by its latest run:
+# red refuses, running waits, and cancelled is no verdict. Its suite is the gate that stands in; the scan never does.
+_SCAN_CHECK="Scan a pushed branch (publication and credentials)"
+test_solo_land_refuses_a_red_push_scan_though_the_suite_is_green() {
+  _solo_setup fleetbot APPROVED
+  export STUB_ROLLUP='[{"name":"suite","conclusion":"SUCCESS"},{"name":"'"$_SCAN_CHECK"'","conclusion":"FAILURE"}]'
+  local out; out="$(_land widget#7 2>&1)" && { echo "merged on a red push scan"; unset STUB_ROLLUP; rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 failing check" || { unset STUB_ROLLUP; rm -rf "$T"; return 1; }
+  unset STUB_ROLLUP; ! _merged || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_solo_land_waits_for_a_running_push_scan() {
+  _solo_setup fleetbot APPROVED
+  export STUB_ROLLUP='[{"name":"suite","conclusion":"SUCCESS"},{"name":"'"$_SCAN_CHECK"'","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-10-25T09:00:00Z"}]'
+  local out; out="$(_land widget#7 2>&1)" && { echo "merged with the push scan running"; unset STUB_ROLLUP; rm -rf "$T"; return 1; }
+  assert_contains "$out" "still has check(s) running: $_SCAN_CHECK" || { unset STUB_ROLLUP; rm -rf "$T"; return 1; }
+  unset STUB_ROLLUP; ! _merged || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Cancelled (a newer push superseded it, or it was stopped) is terminal: it holds nothing, and the green suite lands the PR.
+test_solo_land_is_not_held_by_a_cancelled_push_scan() {
+  _solo_setup fleetbot APPROVED
+  export STUB_ROLLUP='[{"name":"suite","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"'"$_SCAN_CHECK"'","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-10-25T09:00:00Z","completedAt":"2026-10-25T09:01:00Z"}]'
+  _land widget#7 >/dev/null 2>&1 || { echo "held by a cancelled push scan"; unset STUB_ROLLUP; rm -rf "$T"; return 1; }
+  unset STUB_ROLLUP; _merged || { echo "not merged"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The scan never stands in for the suite: a cancelled suite still refuses, whatever the scan says.
+test_solo_land_still_refuses_a_cancelled_suite_whatever_the_push_scan_says() {
+  _solo_setup fleetbot APPROVED
+  export STUB_ROLLUP='[{"name":"suite","status":"COMPLETED","conclusion":"CANCELLED"},{"name":"'"$_SCAN_CHECK"'","status":"COMPLETED","conclusion":"SUCCESS"}]'
+  local out; out="$(_land widget#7 2>&1)" && { echo "merged on a cancelled suite"; unset STUB_ROLLUP; rm -rf "$T"; return 1; }
+  assert_contains "$out" "required check(s) not green" || { unset STUB_ROLLUP; rm -rf "$T"; return 1; }
+  unset STUB_ROLLUP; ! _merged || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The steward's ready list uses the same rules: a cancelled push scan does not keep a green PR off it, a red one does.
+test_a_cancelled_push_scan_keeps_a_green_pr_on_the_ready_list_and_a_red_one_does_not() {
+  _solo_setup
+  ws_product_repos() { printf '%s\n' widget; }
+  solo_owned_prs() { printf '[{"number":7,"head_sha":"%s","draft":false,"mergeable":"MERGEABLE"}]' "$H"; }
+  solo_plain_approval() { echo approved; }
+  solo_extra_approvals() { echo '{"ok":true}'; }
+  land_ci_gate() { return 0; }
+  _solo_forge() { printf '%s' "$READY_CHECKS"; }
+  READY_CHECKS='{"head_sha":"'"$H"'","checks":[{"name":"suite","status":"completed","conclusion":"success"},{"name":"'"$_SCAN_CHECK"'","status":"completed","conclusion":"cancelled"}]}'
+  local out; out="$(solo_ready_prs "$T" bundle)"
+  [ "$out" = "$(printf 'widget\t7\t%s' "$H")" ] || { echo "cancelled scan kept the PR off the ready list: $out"; rm -rf "$T"; return 1; }
+  READY_CHECKS='{"head_sha":"'"$H"'","checks":[{"name":"suite","status":"completed","conclusion":"success"},{"name":"'"$_SCAN_CHECK"'","status":"completed","conclusion":"failure"}]}'
+  out="$(solo_ready_prs "$T" bundle)"
+  [ -z "$out" ] || { echo "a red push scan left the PR on the ready list: $out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A base branch that gates nothing: the repo's own gate runs in a clean
 # checkout at exactly the PR head, and its result decides. The forge serves
 # that head as refs/pull/7/head (a local bare `origin` here).

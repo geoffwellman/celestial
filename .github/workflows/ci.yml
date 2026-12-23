@@ -3,8 +3,19 @@ name: CI
 on:
   schedule:
     - cron: "17 3 * * *"   # nightly every-ref publication scan (not a PR gate)
+  # A PR head runs once, under pull_request: GitHub attaches that run to the
+  # head sha, a fork's included (a fork's push never reaches this repository).
+  # A push to the PR branch used to start the same run again, so every head
+  # paid for two suites. A branch with no PR gets no suite until its PR opens;
+  # publication-scan.yml scans every branch but main, and every tag, as it is pushed.
   push:
+    branches: [main]
+  # Only a PR into main: a run judges the head merged with its base, so a run
+  # against another branch would leave the required check green on a head never
+  # tested on main once the PR is retargeted (retargeting starts no run). A
+  # stacked PR gets its suite on the first push, or reopen, after it is retargeted.
   pull_request:
+    branches: [main]
   # The release workflow runs exactly these checks before it cuts a version,
   # by calling this file rather than copying it - two definitions of "green"
   # drift, and the one nobody looks at is the release one.
@@ -13,14 +24,14 @@ on:
 permissions:
   contents: read
 
-# One run per ref at a time, a newer push cancelling the older run - but the
-# nightly every-ref scan has a group of its own: it runs on main, often hours
-# after its cron, and a land on main cancelled it every day it ran.
-# Release verification also runs on main. A called workflow inherits the
-# caller's event (workflow_dispatch for release.yml), so cover both names.
+# A PR head has one run at a time: a newer push to its branch cancels the older
+# run (the group is the PR's ref). A run on main is never cancelled and never
+# queued behind another: each gets a group of its own, so a land, the nightly
+# scan and release verification (a called workflow runs under its caller's ref)
+# each finish.
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && 'release' || github.event_name == 'workflow_call' && 'release' || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref == 'refs/heads/main' && format('main-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # THE REQUIRED CHECK IS "Tests and publication hygiene" (branch protection
 # names it exactly). It is now the `verify` gate job below, which passes only
@@ -30,9 +41,10 @@ concurrency:
 # slow suite can no longer get the scans cancelled. None of them runs on the
 # nightly schedule; that is the every-ref job's alone.
 #
-# THE SUITE RUNS AS EIGHT SHARDS SIDE BY SIDE (tests/run.sh --shard i/8), not
+# THE SUITE RUNS AS SIXTEEN SHARDS SIDE BY SIDE (tests/run.sh --shard i/16), not
 # as one job: whole, it had grown to 35-40 minutes against a 45-minute limit,
-# and at four shards the slowest took 14-16 minutes. `plan` checks that the
+# and at eight shards the slowest took 13 minutes, against about 8 at sixteen
+# balanced by tests/shard-times.txt. `plan` checks that the
 # parts together are the whole suite, each file once, and that no other
 # test file under tests/ is left out of them (tests/run.sh --check-shards),
 # before any of them starts; `runtime` builds the Rust runtime the shards
@@ -64,7 +76,7 @@ jobs:
       - name: Every test file in exactly one shard
         id: plan
         env:
-          SHARDS: 8
+          SHARDS: 16
         run: |
           set -euo pipefail
           bash tests/run.sh --check-shards "$SHARDS"
@@ -152,10 +164,10 @@ jobs:
     needs: [plan, runtime]
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # About 13 minutes each (18 Dec 2026, eight shards, two files at a time: about 27 minutes of file time each, from fenced CI timings,
-    # balanced by tests/shard-times.txt - refresh it when a shard drifts - longest file first; guard's cases
-    # are split over tests/guard-*.test.sh so no one file sets the floor).
-    # About twice that, so a slow runner passes and a hung one does not sit
+    # About 8 minutes each with setup, modelled from tests/shard-times.txt (23 Dec 2026 times, sixteen shards, two
+    # files at a time: a shard's pool share halved, plus its serial files). Refresh the times when a shard drifts;
+    # the largest single file is about 7 minutes, so no one file sets the floor.
+    # Far above that, so a slow runner passes and a hung one does not sit
     # for the 6-hour default.
     timeout-minutes: 25
     strategy:
@@ -332,56 +344,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Scan source and every published local ref
+      # The scans themselves are tools/ci/publication-scan.sh, shared with publication-scan.yml (a push to any
+      # branch but main), so the two cannot drift. A pull request is judged on its own ancestry (base..head).
+      - name: Publication and credential scans (tools/ci/publication-scan.sh)
         env:
           CEL_PRIVATE_PATTERNS: ${{ secrets.CEL_PRIVATE_PATTERNS }}
-          # event values reach the script as variables, never pasted into it (a ref name may hold $( ))
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           GIT_REF: ${{ github.ref }}
-        run: |
-          # The private vocabulary - workspace, product and employer names, real
-          # ticket prefixes - lives in a repository secret, one regex per line,
-          # and the scan REFUSES to run without it: generic checks alone let
-          # private names through.
-          umask 077
-          printf '%s\n' "$CEL_PRIVATE_PATTERNS" > "$RUNNER_TEMP/private-patterns.txt"
-          # Two scans: history with the generic checks, and the TREE with the
-          # private vocabulary required. History predating the vocabulary is the
-          # owner's to rewrite or accept; new work cannot add to it.
-          # A PULL REQUEST IS JUDGED ON ITS OWN ANCESTRY (base..head), a push on
-          # what it adds: to main, the commits since the tip it replaced; to any
-          # other branch, the branch's own commits (not on main), so a rebased or
-          # force-pushed branch is judged whole. Main's full history and every
-          # other ref are the nightly every-ref scan's below, so one dirty branch
-          # cannot fail every other PR.
-          if [ -n "$PR_BASE" ]; then
-            range="$PR_BASE..HEAD"
-          elif [ "$GIT_REF" != refs/heads/main ]; then
-            range="origin/main..HEAD"
-          elif [ -n "$PUSH_BEFORE" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
-            range="$PUSH_BEFORE..HEAD"
-          else
-            range=HEAD
-          fi
-          echo "hygiene history: $range"
-          python3 tools/release/hygiene.py --history "$range"
-          python3 tools/release/hygiene.py --require-private-patterns \
-            --private-patterns "$RUNNER_TEMP/private-patterns.txt"
-      - name: Install checksum-verified secret scanner
-        env:
-          SCANNER_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/gitleaks.tar.gz"
-          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
-            --output "$archive"
-          printf '%s  %s\n' "$SCANNER_SHA256" "$archive" | sha256sum --check --status
-          mkdir "$RUNNER_TEMP/gitleaks-bin"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
-      - name: Scan complete Git history for credentials
-        run: '"$RUNNER_TEMP/gitleaks-bin/gitleaks" git --redact --log-opts="--all" .'
+        run: bash tools/ci/publication-scan.sh
 
   rust:
     name: Rust (plain cargo)

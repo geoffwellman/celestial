@@ -1,0 +1,39 @@
+name: Publication scan (pushed branches)
+
+# Every push to a branch other than main, and every pushed tag, is scanned when it is pushed: the same scans as the hygiene job of ci.yml
+# (tools/ci/publication-scan.sh), and nothing else - no test suite, so about half a minute of runner time. A pull
+# request's head is tested by its own pull_request run in ci.yml; this run never carries that run's required check, and
+# its job name (below) is none of the names a land, a check listing or the steward reads for the required check.
+# Main is not here: a push to main is scanned by ci.yml's own push run.
+on:
+  push:
+    branches-ignore: [main]
+    tags: ['**']
+
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older scan of that branch (the older head is superseded). Scans never share
+# a group with main's runs, which ci.yml gives a group of their own.
+concurrency:
+  group: scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan a pushed branch (publication and credentials)
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    steps:
+      - name: Check out complete publication history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publication and credential scans (tools/ci/publication-scan.sh)
+        env:
+          CEL_PRIVATE_PATTERNS: ${{ secrets.CEL_PRIVATE_PATTERNS }}
+          PR_BASE: ""
+          PUSH_BEFORE: ${{ github.event.before }}
+          GIT_REF: ${{ github.ref }}
+        run: bash tools/ci/publication-scan.sh
