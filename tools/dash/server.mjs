@@ -770,6 +770,12 @@ const talk = createTalk({
   CEL: () => process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'),
   workspaces: () => WORKSPACES,
   openPrs: async (name) => { const got = await v2.openFor(name); return got ? got.rows : null; },
+  // one PR's state as the forge answers now (`cel pr view`: GitHub or Forgejo): its JSON, with state open, merged or
+  // closed and when it merged or closed; null when the forge did not answer
+  prView: async (ws, repo, number) => {
+    const out = await run(process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'), ['pr', 'view', `${repo}#${number}`, '--workspace', ws, '--json'], 30000);
+    try { const v = JSON.parse(out); return v && typeof v === 'object' ? v : null; } catch { return null; }
+  },
   visibleCards: (list) => v2.visibleCards(list),
   withheldPr: (ws, repo) => v2.withheldPr(ws, repo),
   agents,

@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { useEffect, useRef, useState } from "react"
 import { dayOnly, dayTime, plural } from "../format"
 import { ORDER, WITH, post, usd, useTalkStatus, type Check, readTranscript, type Draft, type Line, type News, type Recipient, type TalkProduct, type TalkRecord } from "../talk"
+import { Markdown } from "../markdown"
 import { useTalkSession } from "../talkSession"
 import { useLocation } from "../router"
 
@@ -29,7 +30,16 @@ function checkLine(c: Check) {
   return `Last connection check ${when(c.at)} failed: ${c.line ?? "the voice model did not answer."}`
 }
 
-function Drafts({ drafts, empty, sentTo }: { drafts: Draft[]; empty: string; sentTo: string }) {
+// what became of a draft the owner cancelled or replaced in the talk: it is never sent, though one that already went to the
+// agent cannot be unsent, so the agent is told by a follow-up
+function cancelledWords(d: Draft, word: string, agent: string) {
+  if (!d.cancelled) return null
+  if (d.cancelled.replaced) return `Replaced by ${word} ${d.cancelled.replaced} during the talk; not sent.`
+  if (!d.sent) return "Cancelled during the talk; not sent."
+  return `Cancelled after it was sent to ${agent} during the talk; ${d.told ? `a follow-up told ${agent}` : `${agent} has not been told yet`}.`
+}
+
+function Drafts({ drafts, empty, sentTo, word }: { drafts: Draft[]; empty: string; sentTo: string; word: string }) {
   if (!drafts.length) return <p className="empty">{empty}</p>
   return (
     <ol className="tk-drafts">
@@ -44,7 +54,7 @@ function Drafts({ drafts, empty, sentTo }: { drafts: Draft[]; empty: string; sen
               ))}
             </ul>
           )}
-          {d.sent && <p className="meta">Sent to {sentTo} during the talk.</p>}
+          {d.cancelled ? <p className="meta">{cancelledWords(d, word, sentTo)}</p> : d.sent && <p className="meta">Sent to {sentTo} during the talk.</p>}
         </li>
       ))}
     </ol>
@@ -59,7 +69,7 @@ function Said({ news }: { news: News[] }) {
       {news.map((n) => (
         <li key={n.key}>
           <p className="meta">{n.kind === "reply" ? `${n.by} answered` : n.kind === "working" ? `${n.by} has started` : "No answer yet"}</p>
-          {n.kind === "holding" ? <p>{n.text}</p> : <blockquote>{n.text}</blockquote>}
+          {n.kind === "holding" ? <p>{n.text}</p> : <blockquote><Markdown text={n.text} /></blockquote>}
         </li>
       ))}
     </ol>
@@ -70,6 +80,7 @@ function Said({ news }: { news: News[] }) {
 // with the rest when the talk ended, unless nothing was sent at all
 function whereSent(t: TalkRecord, d: Draft, agent: string) {
   if (t.test) return "Kept here; a test talk is never sent."
+  if (d.cancelled) return cancelledWords(d, WITH[t.to].draft, agent)
   if (d.sent) return `Sent to ${agent} during the talk, at ${when(d.sent)}.`
   if (t.sent) return `Sent to ${agent} when the talk ended.`
   return `Not sent to ${agent}.`
@@ -119,7 +130,7 @@ function TalkDetail({ talk, agent, kind }: { talk: TalkRecord; agent: string; ki
         <p className="meta">None.</p>
       )}
       <h4>{agent}'s answers</h4>
-      {said.length ? said.map((s, i) => <blockquote key={i}>{s}</blockquote>) : <p className="meta">{talk.test ? "A test talk has no answer." : "No answer yet."}</p>}
+      {said.length ? said.map((s, i) => <blockquote key={i}><Markdown text={s} /></blockquote>) : <p className="meta">{talk.test ? "A test talk has no answer." : "No answer yet."}</p>}
     </div>
   )
 }
@@ -147,9 +158,9 @@ function Talks({ product }: { product: TalkProduct }) {
                 </CollapsibleTrigger>
               </p>
               {answers.length ? (
-                answers.map((n) => <blockquote key={n.key}>{n.text}</blockquote>)
+                answers.map((n) => <blockquote key={n.key}><Markdown text={n.text} /></blockquote>)
               ) : t.reply ? (
-                <blockquote>{t.reply.text}</blockquote>
+                <blockquote><Markdown text={t.reply.text} /></blockquote>
               ) : !t.ended ? (
                 <p className="meta">Still open, or the page closed before it ended.{begun ? ` ${begun.by} has started: ${begun.text}` : ""}</p>
               ) : t.test ? (
@@ -375,7 +386,7 @@ export function Talk({ ws }: { ws: string }) {
                 <h2 id="tk-drafts-h">{shown.drafts}</h2>
                 <p>{shown.note}</p>
               </header>
-              <Drafts drafts={drafts} empty={shown.empty} sentTo={shown.name(on?.product ?? product?.name ?? "")} />
+              <Drafts drafts={drafts} empty={shown.empty} sentTo={shown.name(on?.product ?? product?.name ?? "")} word={shown.draft} />
               <Said news={news} />
             </section>
           </div>

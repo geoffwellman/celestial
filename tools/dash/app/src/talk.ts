@@ -8,6 +8,12 @@ export interface Draft {
   at: string
   // when it was handed to the agent during the talk (hand_off), if it was
   sent?: string
+  // when the talk's end-of-talk message carried it to the agent, if it did
+  endSent?: string
+  // the owner cancelled it, or replaced it with the request at `replaced`: never sent (talk.mjs cancelDraftNow)
+  cancelled?: { at: string; replaced?: number }
+  // when a follow-up told the agent it was cancelled or replaced, after it had been sent
+  told?: string
 }
 
 // What the agent has said into a talk (tools/dash/talk.mjs newsOf): its
