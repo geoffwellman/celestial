@@ -3,6 +3,7 @@
 //   templates [--json]                            the templates that ship, all disabled
 //   list [--json]                                 the bots declared on this box
 //   enable <id> | disable <id> | run <id> | add <template|file> [--id <id>] [--workspace <ws>]   the owner's (lib/bot.sh refuses an agent)
+//   set-workspace <id> <ws>                       the owner's: the workspace the bot belongs to, one the registry names
 //   tick                                          one pass: run every bot that is due (the steward runs it each minute)
 //   event <name> [--repo r] [--pr n]              a PR opened, updated or merged... a triggered bot may wait for it
 //   guard <id>                                    an action as JSON on stdin: exit 0 allowed, 1 refused, with why
@@ -17,7 +18,8 @@ import { runBot } from './run.mjs';
 import { tick } from './tick.mjs';
 import { emit, since } from './events.mjs';
 import { live } from './live.mjs';
-import { declaration, publish } from './declaration.mjs';
+import { declaration, publish, setWorkspace } from './declaration.mjs';
+import { tryLock } from './lock.mjs';
 import { botsDir, stateDir } from './dirs.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -47,9 +49,15 @@ const check = (files) => files.map((file) => {
 
 const fail = (m) => { process.stderr.write(`cel bot: ${m}\n`); process.exit(1); };
 // the workspaces cel's registry names, as cel's own host reader lists them (tools/bots/host.sh workspaces)
-const registeredWorkspaces = () => {
+const registeredOrNull = () => {
   try { return JSON.parse(execFileSync('/bin/bash', [join(here, 'host.sh'), 'workspaces'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })); }
-  catch { return fail('could not read the registered workspaces; nothing was added'); }
+  catch { return null; }
+};
+const registeredWorkspaces = () => registeredOrNull() ?? fail('could not read the registered workspaces; nothing was changed');
+// a workspace a bot belongs to is one the registry names: add and set-workspace both check it here, and say what is registered
+const requireRegistered = (name, then) => {
+  const known = registeredWorkspaces();
+  if (!known.includes(name)) fail(`no workspace '${name}' is registered here (registered: ${known.join(', ')}): ${then}`);
 };
 // add's flags, each a name and its value once: --id <id> and --workspace <ws>
 const addFlags = (pairs) => {
@@ -72,6 +80,13 @@ const goodOrFail = (id) => {
   const [row] = check([file(id)]);
   if (row.bad.length) { for (const l of explain(row.bad)) process.stderr.write(`${file(id)}: ${l}\n`); fail(`${id} is not valid, so nothing was changed`); }
   return row.bot;
+};
+// a declared bot as its file says now, for a run that has just taken its lock; null when it is gone, doubled or not valid
+const rereadBot = ({ id }) => {
+  const named = yamls(BOTS).filter((f) => basename(f).replace(/\.ya?ml$/, '') === id);
+  if (named.length !== 1) return null;
+  const [row] = check(named);
+  return row.bad.length ? null : row.bot;
 };
 // The JS entry point is executable directly too. Use the same role/ancestry
 // test as bin/cel, before opening any declaration or state.
@@ -103,7 +118,7 @@ async function owned(v) {
   } else if (v === 'run') {
     const bot = goodOrFail(rest[0]);
     const store = openStore(STATE, bot.id);
-    const row = await runBot({ bot, store, ...live(bot, store), trigger: 'manual' });
+    const row = await runBot({ bot, store, services: live, reread: rereadBot, trigger: 'manual' });
     say(`${bot.id}: ${row.outcome}${row.said ? ` - ${row.said}` : ''}${row.spent ? ` (spent $${row.spent.toFixed(4)})` : ''}`);
     if (!['reported', 'unchanged'].includes(row.outcome)) process.exitCode = 1;
   } else if (v === 'add') {
@@ -121,12 +136,25 @@ async function owned(v) {
     try { made = declaration(readFileSync(src, 'utf8'), false, flags.id, flags.workspace); } catch (e) { fail(`${e.message}; nothing was added`); }
     const { bot, text } = made;
     // a file's own workspace is held to the same: a template added by its path still names the placeholder
-    const known = registeredWorkspaces();
-    if (!known.includes(bot.scope.workspace)) fail(`no workspace '${bot.scope.workspace}' is registered here (registered: ${known.join(', ')}): name one with --workspace <ws>; nothing was added`);
+    requireRegistered(bot.scope.workspace, 'name one with --workspace <ws>; nothing was added');
     const id = bot.id; const dest = file(id);
     if (existsSync(dest) || existsSync(join(BOTS, `${id}.yml`))) fail(`not added: ${dest} already exists`);
     publish(dest, text, true);
     say(`added ${id} (off): ${dest}\nturn it on with: cel bot enable ${id}`);
+  } else if (v === 'set-workspace') {
+    // the workspace a bot belongs to, changed on its own: the registry's check add makes, and the file's one value. A run in
+    // progress holds the round lock, so the change waits for it to end rather than landing mid-run.
+    if (args.length !== 2) fail('usage: cel bot set-workspace <id> <workspace>');
+    const [id, workspace] = args;
+    const old = goodOrFail(id);
+    requireRegistered(workspace, 'nothing was changed');
+    mkdirSync(join(STATE, id), { recursive: true });
+    const release = tryLock(join(STATE, id, '.round.lock'));
+    if (release === null) fail(`${id} is running: its workspace changes when the run ends; nothing was changed`);
+    try {
+      publish(file(id), setWorkspace(readFileSync(file(id), 'utf8'), workspace).text);
+    } catch (e) { fail(`${e.message}; nothing was changed`); } finally { release(); }
+    say(`${id} belongs to workspace ${workspace} now${old.enabled ? ' (it stays on)' : ' (it stays off)'}`);
   } else if (v === 'tick') {
     const rows = check(yamls(BOTS));
     const ids = new Set(); const duplicate = new Set();
@@ -138,7 +166,7 @@ async function owned(v) {
     for (const id of duplicate) process.stderr.write(`duplicate declarations for ${id}; skipped\n`);
     const bots = rows.filter(r => !r.bad.length && !duplicate.has(r.id)).map(r => r.bot);
     if (args.length) fail('usage: cel bot tick');
-    const done = await tick({ bots, root: STATE, services: live });
+    const done = await tick({ bots, root: STATE, services: live, reread: (b) => { const now = rereadBot(b); return now && now.enabled === true ? now : null; } });
     for (const d of done) say(`${d.id || '-'}: ${d.outcome}${d.trigger ? ` (${d.trigger})` : ''}${d.said ? ` - ${d.said}` : ''}`);
   } else if (v === 'event') {
     const name = rest[0];
@@ -180,9 +208,13 @@ if (verb === 'validate') {
   const rows = check(yamls(verb === 'templates' ? TEMPLATES : BOTS));
   const usable = (r) => r.bot && typeof r.bot === 'object' && typeof r.bot.id === 'string';
   const how = (b) => (b.run ? (b.run.mode === 'scheduled' ? `cron ${b.run.cron}` : b.run.mode === 'heartbeat' ? `every ${b.run.every_minutes} min` : `on ${Array.isArray(b.run.on) ? b.run.on.join(', ') : '?'}`) : '?');
-  if (json) say(JSON.stringify(rows.map((r) => (!usable(r) ? { file: r.file, id: null, valid: false } : { file: r.file, id: r.bot.id, about: r.bot.about ?? null, enabled: r.bot.enabled === true, scope: r.bot.scope, run: r.bot.run, may: r.bot.may, outside: r.bot.outside ?? [], cap: r.bot.cap, valid: !r.bad.length }))));
-  else for (const r of rows) say(!usable(r) ? `${basename(r.file).padEnd(18)} (invalid: cel bot validate ${r.file})` : `${r.bot.id.padEnd(18)} ${(r.bot.enabled === true ? 'on' : 'off').padEnd(4)} ${r.bot.scope ? r.bot.scope.kind : '?'}  ${how(r.bot)}  may ${r.bot.may}${r.bad.length ? '  (invalid: cel bot validate)' : ''}`);
-} else if (['enable', 'disable', 'run', 'add', 'tick', 'event', 'guard'].includes(verb)) {
+  // cel's registry says whether each bot's workspace is one it names (null when the registry cannot be read): a bot it does not
+  // cannot run or bill until its workspace is changed, and the listing says so
+  const known = verb === 'list' ? registeredOrNull() : null;
+  const knownOf = (r) => (known === null || !usable(r) || !r.bot.scope ? null : known.includes(r.bot.scope.workspace));
+  if (json) say(JSON.stringify(rows.map((r) => (!usable(r) ? { file: r.file, id: null, valid: false } : { file: r.file, id: r.bot.id, about: r.bot.about ?? null, enabled: r.bot.enabled === true, scope: r.bot.scope, run: r.bot.run, may: r.bot.may, outside: r.bot.outside ?? [], cap: r.bot.cap, valid: !r.bad.length, workspace_known: knownOf(r) }))));
+  else for (const r of rows) say(!usable(r) ? `${basename(r.file).padEnd(18)} (invalid: cel bot validate ${r.file})` : `${r.bot.id.padEnd(18)} ${(r.bot.enabled === true ? 'on' : 'off').padEnd(4)} ${r.bot.scope ? r.bot.scope.kind : '?'}  ${how(r.bot)}  may ${r.bot.may}${r.bad.length ? '  (invalid: cel bot validate)' : ''}${knownOf(r) === false ? `  (workspace ${r.bot.scope.workspace} is not registered here: it cannot run or bill until cel bot set-workspace ${r.bot.id} <ws>)` : ''}`);
+} else if (['enable', 'disable', 'run', 'add', 'set-workspace', 'tick', 'event', 'guard'].includes(verb)) {
   await owned(verb).catch(e => fail(e.message));
 } else {
   process.stderr.write('usage: cel bot validate [<file>...] [--templates] [--json] | cel bot templates | cel bot list   (each [--json])\n');

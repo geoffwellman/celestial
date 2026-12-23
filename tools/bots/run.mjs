@@ -22,7 +22,14 @@ const money = (n) => `$${n.toFixed(2)}`;
 export const runBot = async args => {
   const release = tryLock(join(args.store.dir, '.round.lock'));
   if (!release) return { outcome: 'busy', spent: 0, said: 'the last round has not ended' };
-  try { return await round(args); } finally { release(); }
+  try {
+    // The caller read the declaration before this lock, perhaps a long round of another bot ago: read it again now, so a
+    // workspace the owner changed meanwhile (cel bot set-workspace takes this lock) is the one this round runs in and bills.
+    const { reread, services, ...rest } = args;
+    const bot = reread ? reread(args.bot) : args.bot;
+    if (!bot) return { outcome: 'stopped', spent: 0, said: 'its declaration was turned off, removed or made invalid before it ran' };
+    return await round({ ...rest, ...(services ? services(bot, args.store) : {}), bot });
+  } finally { release(); }
 };
 
 const round = async ({ bot, store, runtime, gateway, sinks = {}, checks = {}, trigger = 'manual', events = [], now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 1000 }) => {

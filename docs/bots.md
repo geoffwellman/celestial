@@ -130,7 +130,10 @@ field; nothing is written for an invalid bot. `add` puts a copy in the bots fold
 refuses one that is already there. A bare template name is always the shipped template, even
 where a folder of that name sits in the working directory; a path is a file. `disable` also
 sets the owner's stop, which holds against every way of running, a `run` by hand included;
-`enable` lifts it. (`cel bots` works too.)
+`enable` lifts it. `cel bot set-workspace <id> <ws>` changes the one workspace a bot belongs to (the bot's `scope.workspace`):
+the name must be one the registry names, the file's other lines, comments included, stay byte for byte, the new file is checked
+as a bot before anything is written, and a run in progress refuses the change until it ends. A bot that is on stays on, and
+its next run bills the new workspace; one that is off stays off. (`cel bots` works too.)
 
 ## The Bots page
 
@@ -149,4 +152,6 @@ reads as the day, the short month and the 24-hour clock, `21 Dec 20:00`. A bot's
 report texts open beneath the table. The page only reads: `cel bot list --json` for the declarations, and each bot's
 folder as it stands (its state and reports), without writing anything. Its Enable, Disable and Run now are the owner's
 `cel bot enable|disable|run`, through the dashboard's control: a dashboard an agent started refuses each of them, and
-nothing is changed.
+nothing is changed. A bot whose workspace the registry does not name says so on its row, names the workspace, and says it
+cannot run or bill until one is chosen; its next run is not shown. Every declared bot's row has the workspace picker Add
+uses and a **Set workspace** button, which runs `cel bot set-workspace`, through the same owner's-only door.

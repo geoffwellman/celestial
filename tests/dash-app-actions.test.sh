@@ -821,7 +821,7 @@ test_dash_app_a_page_open_across_a_restart_still_acts() {
   _da_down
 }
 
-# The Bots table at 1280, 1512 and 1920, and on a phone (360): every control of every row (a bot's switch, Run now and Details, a
+# The Bots table at 1280, 1512 and 1920, and on a phone (360): every control of every row (a bot's switch, Run now, Details and Set workspace, a
 # template's Add from template) sits whole inside the screen and inside the table's own scroller, the table and the page do not
 # scroll sideways, no cell of three words or more is set a word to a line, and no leaf sticks out of its cell. Both schemes.
 test_dash_app_bots_actions_stay_in_view_at_1280_1512_1920_and_360() {
@@ -834,7 +834,7 @@ test_dash_app_bots_actions_stay_in_view_at_1280_1512_1920_and_360() {
     for s in light dark; do
       got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
         | {error, fit: (.botsFit // null | if . == null then null else {controls, cut, tableSideways, pageSideways, wordPerLine, spills} end)}' "$T/b.json")"
-      assert_eq "$got" '{"error":null,"fit":{"controls":15,"cut":[],"tableSideways":false,"pageSideways":false,"wordPerLine":[],"spills":[]}}' || { echo "$v $s: $got"; _da_down; return 1; }
+      assert_eq "$got" '{"error":null,"fit":{"controls":18,"cut":[],"tableSideways":false,"pageSideways":false,"wordPerLine":[],"spills":[]}}' || { echo "$v $s: $got"; _da_down; return 1; }
     done
   done
   _da_down

@@ -19,6 +19,7 @@ printf '%s\n' "$*" >> "$STUB_STATE/calls.log"
 [ "$1" = bot ] || { printf '[]'; exit 0; }
 case "$2" in
   list)
+    [ -n "${STUB_UNKNOWN_WS:-}" ] && { printf '%s' '[{"file":"housekeeper.yaml","id":"housekeeper","enabled":true,"about":"Reads every repo","scope":{"kind":"box","workspace":"gamma"},"run":{"mode":"heartbeat","every_minutes":60},"may":"read","outside":[],"cap":{"per_run_usd":0.05,"per_day_usd":0.5},"valid":true,"workspace_known":false}]'; exit 0; }
     printf '%s' '[{"file":"housekeeper.yaml","id":"housekeeper","enabled":true,"about":"Reads every repo","scope":{"kind":"box","workspace":"alpha"},"run":{"mode":"heartbeat","every_minutes":60},"may":"read","outside":[],"cap":{"per_run_usd":0.05,"per_day_usd":0.5},"valid":true},{"file":"docs.yaml","id":"docs","enabled":false,"about":"Docs for merged PRs","scope":{"kind":"product","workspace":"alpha","product":"widget"},"run":{"mode":"triggered","on":["pr_merged"]},"may":"pr","outside":["forge:open-pr"],"cap":{"per_run_usd":0.1,"per_day_usd":1},"valid":true},{"file":"broken.yaml","id":null,"valid":false}'
     [ -e "$STUB_STATE/added-security" ] && printf '%s' ',{"file":"security.yaml","id":"security","enabled":false,"about":"Reads each repo for leaked secrets","scope":{"kind":"box","workspace":"alpha"},"run":{"mode":"scheduled","cron":"0 3 * * *"},"may":"read","outside":[],"cap":{"per_run_usd":0.5,"per_day_usd":1},"valid":true}'
     printf '%s' ']' ;;
@@ -36,6 +37,11 @@ case "$2" in
     case "$3" in
       docs) printf '%s\n' "docs: stopped - the owner stopped this bot"; exit 1 ;;
       *) printf '%s\n' "$3: reported - one finding"; exit 0 ;;
+    esac ;;
+  set-workspace)
+    case "$4" in
+      gamma) echo "cel bot: no workspace 'gamma' is registered here (registered: alpha, beta): nothing changed" >&2; exit 1 ;;
+      *) printf '%s\n' "$3 now belongs to workspace $4 (it stays off)" ;;
     esac ;;
   *) exit 2 ;;
 esac
@@ -241,5 +247,39 @@ test_a_name_that_is_not_a_shipped_template_never_reaches_cel() {
   done
   assert_eq "$(_dbt_post add '{}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
   assert_eq "$(grep -c '^bot add' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
+  _dbt_down
+}
+
+# The owner's set-workspace of one declared bot (the Bots page's row): cel's own verb, the owner's alone, and a workspace the registry does
+# not name is cel's refusal in its words. The feed says so on a bot whose workspace cel does not know.
+test_the_feed_says_a_bot_whose_workspace_cel_does_not_know_it() {
+  _dbt_boot STUB_UNKNOWN_WS=1
+  local feed; feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/bots")"
+  assert_eq "$(jq -c '.bots[0] | [.id, .scope.workspace, .workspace_known]' <<<"$feed")" '["housekeeper","gamma",false]' || return 1
+  _dbt_down
+}
+
+test_set_workspace_is_cels_verb_and_refused_to_an_agents_dashboard() {
+  _dbt_boot
+  assert_eq "$(_dbt_post set-workspace '{"id":"housekeeper","workspace":"beta"}' -H "x-cel-csrf: $TOKEN")" 200 || return 1
+  assert_contains "$(cat "$T/body")" "housekeeper now belongs to workspace beta" || return 1
+  assert_contains "$(cat "$T/state/calls.log")" "bot set-workspace housekeeper beta" || return 1
+  assert_eq "$(_dbt_post set-workspace '{"id":"housekeeper","workspace":"beta"}')" 403 || return 1
+  _dbt_down
+  _dbt_boot CEL_ROLE=solo
+  assert_eq "$(_dbt_post set-workspace '{"id":"housekeeper","workspace":"beta"}' -H "x-cel-csrf: $TOKEN")" 403 || return 1
+  assert_contains "$(cat "$T/body")" "the owner's" || return 1
+  assert_eq "$(grep -c '^bot set-workspace' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
+  _dbt_down
+}
+
+test_set_workspace_refuses_a_name_cel_does_not_register_and_a_bad_request_before_cel() {
+  _dbt_boot
+  assert_eq "$(_dbt_post set-workspace '{"id":"housekeeper","workspace":"gamma"}' -H "x-cel-csrf: $TOKEN")" 409 || return 1
+  assert_contains "$(cat "$T/body")" "no workspace 'gamma' is registered here" || return 1
+  assert_eq "$(_dbt_post set-workspace '{"id":"housekeeper"}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
+  assert_eq "$(_dbt_post set-workspace '{"id":"housekeeper","workspace":"bad name"}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
+  assert_eq "$(_dbt_post set-workspace '{"id":"nope","workspace":"beta"}' -H "x-cel-csrf: $TOKEN")" 400 || return 1
+  assert_eq "$(grep -c '^bot set-workspace nope\|bad name' "$T/state/calls.log" 2>/dev/null || true)" 0 || return 1
   _dbt_down
 }

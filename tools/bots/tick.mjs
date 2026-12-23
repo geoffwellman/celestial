@@ -8,7 +8,7 @@ import { dueNow } from './schedule.mjs';
 import { since } from './events.mjs';
 import { tryLock } from './lock.mjs';
 
-export const tick = async ({ bots, root, services, runtime, gateway, sinks, checks, now = Date.now, sleep, pollMs }) => {
+export const tick = async ({ bots, root, services, reread, runtime, gateway, sinks, checks, now = Date.now, sleep, pollMs }) => {
   mkdirSync(root, { recursive: true });
   const release = tryLock(join(root, '.pass.lock'));
   if (!release) return [{ outcome: 'busy', said: 'another pass is running' }];
@@ -29,8 +29,8 @@ export const tick = async ({ bots, root, services, runtime, gateway, sinks, chec
           if (seen && seen.total > (st.eventsSeen || 0)) store.update(s => { s.eventsSeen = seen.total; });
           continue;
         }
-        const adapters = services ? services(bot, store) : { runtime, gateway, sinks, checks };
-        const row = await runBot({ bot, store, ...adapters, trigger: due.trigger, events: due.events, now, sleep, pollMs });
+        const adapters = services ? { services } : { runtime, gateway, sinks, checks };
+        const row = await runBot({ bot, store, reread, ...adapters, trigger: due.trigger, events: due.events, now, sleep, pollMs });
         if (!['busy', 'stopped', 'daily-cap'].includes(row.outcome)) {
           if (due.firedAt != null) store.update(s => { s.lastScheduled = due.firedAt; });
           if (seen && row.outcome !== 'failed') store.update(s => { s.eventsSeen = seen.total; });

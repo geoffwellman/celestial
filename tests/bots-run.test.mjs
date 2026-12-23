@@ -85,6 +85,24 @@ test('a2 a tick runs a scheduled bot at its minute and not twice in it', async (
   assert.deepEqual(await r.run([bot], at(2026, 12, 17, 7, 0) + 40000), []);
   assert.equal(r.specs.length, 1);
 });
+test('b163 a workspace changed while another bot ran is the one the next bot in the same pass runs in', async () => {
+  const first = { ...base, id: 'first-bot' }; const second = { ...base, id: 'second-bot' }; const off = { ...base, id: 'third-bot' };
+  const files = { 'first-bot': first, 'second-bot': second, 'third-bot': off };
+  const billed = [];
+  const services = (bot) => ({
+    runtime: { start: async () => {
+      billed.push([bot.id, bot.scope.workspace]);
+      // the owner acts while the first bot's round runs: the pass read all three files before it
+      if (bot.id === 'first-bot') { files['second-bot'] = { ...second, scope: { ...second.scope, workspace: 'beta' } }; files['third-bot'] = null; }
+      return { id: bot.id, done: Promise.resolve({ report: 'page', findings: [] }), stop: async () => {} };
+    } },
+    gateway: { spent: async () => 0 },
+    sinks: { report: async () => 'page', notice: async () => {}, card: async () => 'card', propose: async () => 'lead' },
+  });
+  const out = await tick({ bots: [first, second, off], root: tmp(), services, reread: (b) => files[b.id], now: () => at(2026, 12, 17, 10, 0), sleep: async () => {}, pollMs: 1 });
+  assert.deepEqual(billed, [['first-bot', 'alpha'], ['second-bot', 'beta']]);
+  assert.equal(out.find((r) => r.id === 'third-bot').outcome, 'stopped');
+});
 test('a2 a tick starts the next heartbeat round only after the last ends and its wait', async () => {
   const r = rig();
   const bot = { ...base, run: { mode: 'heartbeat', every_minutes: 30 } };
@@ -285,7 +303,7 @@ test('a5 an agent is refused every owner verb, before anything is read or writte
   const w = world();
   assert.equal(w.cel(['add', 'housekeeper', '--workspace', 'alpha']).status, 0);
   const f = join(w.bots, 'housekeeper.yaml'); const before = readFileSync(f, 'utf8');
-  for (const verb of [['enable', 'housekeeper'], ['disable', 'housekeeper'], ['run', 'housekeeper'], ['add', 'docs', '--workspace', 'alpha'], ['tick'], ['event', 'release']]) {
+  for (const verb of [['enable', 'housekeeper'], ['disable', 'housekeeper'], ['run', 'housekeeper'], ['add', 'docs', '--workspace', 'alpha'], ['set-workspace', 'housekeeper', 'alpha'], ['tick'], ['event', 'release']]) {
     const r = w.cel(verb, { CEL_ROLE: 'solo' });
     assert.equal(r.status, 1, verb.join(' ')); assert.match(r.stdout + r.stderr, /only the owner/, verb.join(' '));
   }

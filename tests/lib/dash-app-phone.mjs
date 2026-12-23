@@ -15,7 +15,7 @@ import { findChrome, launchChrome } from './dash-browser.mjs';
 const [base, ...fixDirs] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIDTHS = [360, 375];
-const SHOT_ROUTES = ['/runs', '/accounts', '/skills', '/hosts', '/talk'];
+const SHOT_ROUTES = ['/runs', '/accounts', '/skills', '/hosts', '/talk', '/settings?page=Bots'];
 // what a route is judged on must be there: an empty page is never too wide
 const DRAWN = {
   '/runs': '.run-table tbody tr', '/accounts': 'table[aria-label="Accounts"] tbody tr', '/hosts': '#hosts-week-h ~ table tbody tr',

@@ -394,3 +394,41 @@ test("a refused add is shown in cel's words, and the template stays a template",
   expect(await screen.findByRole("alert")).toHaveTextContent("security already exists")
   expect(within(row(table, "security")).getByRole("button", { name: "Add from template security" })).toBeInTheDocument()
 })
+
+// a bot names the workspace it belongs to: one cel does not know is said on its row, and the owner chooses one from the same picker Add uses
+const withWorkspace = (id: string, workspace: string, known: boolean): BotsFeed => {
+  const base = feedOf()
+  return { ...base, bots: base.bots.map((b) => (b.id === id ? { ...b, scope: { kind: "box", workspace }, workspace_known: known } : b)) }
+}
+
+test("a bot whose workspace cel does not know says so on its row: which workspace it names, and that it cannot run or bill until one is chosen", async () => {
+  feed = withWorkspace("housekeeper", "gamma", false)
+  const table = await open()
+  const hk = within(row(table, "housekeeper"))
+  expect(hk.getByText(/names workspace gamma, which cel does not know/)).toBeInTheDocument()
+  expect(hk.getByText(/cannot run or bill until one is chosen/)).toBeInTheDocument()
+  expect(within(row(table, "docs")).queryByText(/which cel does not know/)).not.toBeInTheDocument()
+})
+
+test("the owner chooses a registered workspace for a bot cel does not know, and the choice is posted to cel's verb", async () => {
+  feed = withWorkspace("housekeeper", "gamma", false)
+  reply = { status: 200, text: "housekeeper now belongs to workspace beta (it stays on)" }
+  const table = await open()
+  const hk = within(row(table, "housekeeper"))
+  const save = hk.getByRole("button", { name: "Set workspace housekeeper" })
+  expect(save).toBeDisabled()
+  await userEvent.selectOptions(hk.getByRole("combobox", { name: "Workspace for housekeeper" }), "beta")
+  expect(save).toBeEnabled()
+  await userEvent.click(save)
+  await waitFor(() => expect(posted).toEqual([{ url: "/api/v2/bots/set-workspace", body: { id: "housekeeper", workspace: "beta" }, csrf: "test-token" }]))
+  expect(await screen.findByRole("status")).toHaveTextContent("housekeeper now belongs to workspace beta (it stays on)")
+})
+
+test("a bot whose workspace cel knows shows it as its picker's choice, and Set workspace waits for a different one", async () => {
+  const table = await open()
+  const docs = within(row(table, "docs"))
+  expect(docs.getByRole("combobox", { name: "Workspace for docs" })).toHaveValue("alpha")
+  expect(docs.getByRole("button", { name: "Set workspace docs" })).toBeDisabled()
+  await userEvent.selectOptions(docs.getByRole("combobox", { name: "Workspace for docs" }), "beta")
+  expect(docs.getByRole("button", { name: "Set workspace docs" })).toBeEnabled()
+})
