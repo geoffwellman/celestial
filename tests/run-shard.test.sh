@@ -55,18 +55,56 @@ test_shards_balance_by_recorded_seconds_not_file_count() {
   assert_eq "light1.test.sh light2.test.sh light3.test.sh light4.test.sh" "$two"
 }
 
-# A file that runs alone after the pool (SERIAL_FILES) is charged its whole time; a pool file, half of its own, since two
-# run side by side. The 30-second serial file fills one part; the three 20-second pool files (10 each) fill the other.
-test_a_serial_file_is_charged_its_whole_time_and_a_pool_file_half() {
+# A part runs its pool files two at a time, and its serial files alone after them. Four 20-second pool files take 40 s
+# in a part (two lanes of 20 + 20), and the 30-second serial file takes a part of its own. A half-sum model would have
+# put one pool file beside the serial file (30 + 10 < 40 + 0), so this is the two-lane model's partition.
+test_a_serial_file_runs_alone_and_the_pool_files_share_the_other_part() {
   local T one two
   T="$(mktemp -d)"
-  _rs_suite "$T" suite-lock alpha beta gamma
-  printf '30\tsuite-lock.test.sh\n20\talpha.test.sh\n20\tbeta.test.sh\n20\tgamma.test.sh\n' > "$T/tests/shard-times.txt"
+  _rs_suite "$T" suite-lock alpha beta gamma delta
+  printf '30\tsuite-lock.test.sh\n20\talpha.test.sh\n20\tbeta.test.sh\n20\tgamma.test.sh\n20\tdelta.test.sh\n' > "$T/tests/shard-times.txt"
   one="$(bash "$T/tests/run.sh" --shard 1/2 --list)"
   two="$(bash "$T/tests/run.sh" --shard 2/2 --list | LC_ALL=C sort | paste -sd' ')"
   rm -rf "$T"
   assert_eq "suite-lock.test.sh" "$one" || return 1
-  assert_eq "alpha.test.sh beta.test.sh gamma.test.sh" "$two"
+  assert_eq "alpha.test.sh beta.test.sh delta.test.sh gamma.test.sh" "$two"
+}
+
+# TWO SETUPS DO NOT SHARE A PART WHILE ANOTHER HAS ROOM. The sandbox image and the gc parity base each cost their part
+# once. The two 100-second files that need them go to different parts (sharing one would add both setups to a part the
+# other part can take the second file in for 33 s), and the short files then go to the part that has room.
+test_two_setups_do_not_land_on_one_part_while_the_other_has_room() {
+  local T p1 p2 users1 users2
+  T="$(mktemp -d)"
+  _rs_suite "$T" sbx gcp light1 light2 light3 light4
+  printf 'image_build() { :; }\n' > "$T/tests/lib/sandbox-image.sh"
+  printf 'gc_base() { :; }\n' > "$T/tests/lib/gc-parity-base.sh"
+  printf 'source "$CEL_ROOT/tests/lib/sandbox-image.sh"\n' >> "$T/tests/sbx.test.sh"
+  printf 'source "$CEL_ROOT/tests/lib/gc-parity-base.sh"\n' >> "$T/tests/gcp.test.sh"
+  printf '100\tsbx.test.sh\n100\tgcp.test.sh\n10\tlight1.test.sh\n10\tlight2.test.sh\n10\tlight3.test.sh\n10\tlight4.test.sh\n' \
+    > "$T/tests/shard-times.txt"
+  p1="$(bash "$T/tests/run.sh" --shard 1/2 --list)"
+  p2="$(bash "$T/tests/run.sh" --shard 2/2 --list)"
+  rm -rf "$T"
+  users1="$(grep -cE '^(sbx|gcp)\.test\.sh$' <<<"$p1")"
+  users2="$(grep -cE '^(sbx|gcp)\.test\.sh$' <<<"$p2")"
+  assert_eq "$users1 $users2" "1 1"
+}
+
+# A FILE LONGER THAN AN EVEN SHARE SETS ITS PART'S TIME, and the files that fit beside it on its second lane share its
+# part. long (100 s) and eight 30-second files: the other part takes six of the eight until its two lanes reach 90 s,
+# and the 100-second part takes the last two on its second lane (60 s, under its 100 s).
+test_a_file_longer_than_an_even_share_shares_its_part_with_the_files_that_fit_beside_it() {
+  local T one two
+  T="$(mktemp -d)"
+  _rs_suite "$T" long a b c d e f g h
+  printf '100\tlong.test.sh\n30\ta.test.sh\n30\tb.test.sh\n30\tc.test.sh\n30\td.test.sh\n30\te.test.sh\n30\tf.test.sh\n30\tg.test.sh\n30\th.test.sh\n' \
+    > "$T/tests/shard-times.txt"
+  one="$(bash "$T/tests/run.sh" --shard 1/2 --list | LC_ALL=C sort | paste -sd' ')"
+  two="$(bash "$T/tests/run.sh" --shard 2/2 --list | LC_ALL=C sort | paste -sd' ')"
+  rm -rf "$T"
+  assert_eq "$one" "g.test.sh h.test.sh long.test.sh" || return 1
+  assert_eq "$two" "a.test.sh b.test.sh c.test.sh d.test.sh e.test.sh f.test.sh"
 }
 
 test_a_shard_runs_only_its_own_files() {

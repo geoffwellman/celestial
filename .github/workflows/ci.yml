@@ -164,9 +164,10 @@ jobs:
     needs: [plan, runtime]
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # About 8 minutes each with setup, modelled from tests/shard-times.txt (23 Dec 2026 times, sixteen shards, two
-    # files at a time: a shard's pool share halved, plus its serial files). Refresh the times when a shard drifts;
-    # the largest single file is about 7 minutes, so no one file sets the floor.
+    # About 7 minutes each with setup, modelled from tests/shard-times.txt (sixteen shards, two files at a time, longest
+    # first, plus each shard's serial files and the setups its files need, tests/run.sh): the slowest modelled shard is
+    # about 6.5 minutes of suite, and the largest single file (dash-live) is about 6.5 minutes too, so it sets the floor.
+    # Refresh the times when a shard drifts.
     # Far above that, so a slow runner passes and a hung one does not sit
     # for the 6-hour default.
     timeout-minutes: 25

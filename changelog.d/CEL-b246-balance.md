@@ -1,0 +1,2 @@
+### Changed
+- CI's regression suite shards are balanced by a model of each shard's time: two files at a time, longest first, plus the serial files it holds and the setup (sandbox image, gc parity base, QA recorder tools) each of its files needs, charged once. `tests/gateway.test.sh` is split by topic into `tests/gateway.test.sh` and `tests/gateway-pools.test.sh` (its tests moved, not changed; shared helpers in `tests/lib/gateway-helpers.sh`). Test suite only; no change to `cel` behaviour.

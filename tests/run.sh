@@ -603,52 +603,122 @@ done
 
 # THE SUITE SPLITS INTO SHARDS, for CI's parallel jobs: `--shard i/n` takes the
 # i-th of n disjoint parts. Every file is in exactly one part, and which one
-# depends only on the file list and tests/shard-times.txt - the seconds each
-# file took in CI, as CEL_TEST_TIMES records them - never on the machine or
-# the run: the longest file goes first, each to the part with the least time
-# so far, names breaking ties. A file the list does not name yet weighs the
-# mean of those it does. Parts are always computed over the whole suite, so a
-# file filter narrows a part rather than moving a file into another one.
+# depends only on the file list, tests/shard-times.txt (the seconds each file
+# took in CI, as CEL_TEST_TIMES records them) and the two tables below - never on
+# the machine or the run. A file the list does not name yet weighs the mean of
+# those it does. Parts are always computed over the whole suite, so a file filter
+# narrows a part rather than moving a file into another one.
+#
+# THE TIME OF A PART, as the planner models it (CI's suite step runs it that way):
+# the pool's files run two at a time, longest first, each starting on the lane
+# that frees first (CI's runners have two CPUs, so two files at a time); the
+# serial files run alone after the pool has drained; and each setup below is
+# built once, in the part's own job, however many of its files need it. A part's
+# modelled seconds are the pool's two-lane makespan, plus its serial files, plus
+# its setups.
+#
+# THE PLANNER places the files that need a setup first, then the rest, each
+# group longest first (names break ties), each on the part whose modelled
+# seconds that file raises least (the lower part number breaks a tie). So a
+# file longer than an even share sets its part's time, and shorter files fill
+# the other lane beside it. A setup is charged to a part only when the part has
+# a file that needs it; placing those files first keeps them off the parts that
+# the rest have already filled.
 SHARD_TIMES="$CEL_ROOT/tests/shard-times.txt"
 # THE FILES THAT RUN ALONE. Independent files run side by side in the pool, a
 # few do not: they share something - a wall clock they measure, a box-wide
 # process table they sweep - and run alone after the pool has drained. Each is
-# listed here with the reason (SERIAL_FILES), and the planner below charges a
-# serial file its whole time, where a pool file costs half of its own (two run
-# side by side on a two-CPU runner), so a shard's modelled time is its pool
-# share halved plus its serial files.
+# listed here with the reason (SERIAL_FILES).
 #   suite-lock.test.sh - asserts wall-clock overlap of two suites; load from
 #                        neighbours turns "did they queue" into noise
 #   orphans.test.sh    - sweeps and counts processes box-wide
 #   memory.test.sh     - measures process memory and trees box-wide
 SERIAL_FILES=" suite-lock.test.sh orphans.test.sh memory.test.sh "
-_suite_shard_of() { # <n> <file basename>... -> "<part>\t<file>" per file
+# THE SETUPS A PART PAYS FOR ONCE. Some files need something built or installed
+# before their first test runs. CI does it in the part's own job, once, before
+# the suite step (.github/workflows/ci.yml: the sandbox image, the gc parity
+# base's runtime, the QA recorder's tools), so the planner charges a setup's
+# seconds to each part that holds one of its users, once however many do.
+# One line each: <setup> <seconds> <users>. A <users> under lib/ is a helper:
+# its users are the files that reach it, as `--using` finds them, which is how
+# CI decides to build it. Any other <users> is a test file, held by exact name
+# (CI installs the QA tools when that file is in the part, and a file that only
+# mentions its name, like guard-roles, does not need them). The seconds are the
+# CI steps' own times (23 December 2026).
+#   sandbox-image  56  lib/sandbox-image.sh   sandbox-docker and sandbox-image
+#   gc-parity-base 33  lib/gc-parity-base.sh  gc-parity
+#   qa-tools       20  qa-record.test.sh      qa-record
+_SUITE_SETUPS='
+sandbox-image  56  lib/sandbox-image.sh
+gc-parity-base 33  lib/gc-parity-base.sh
+qa-tools       20  qa-record.test.sh
+'
+_suite_shard_of() { # <n> <file basename>... -> "<part>\t<file>" per file, in the order the planner placed them (longest first)
   local n="$1"; shift
-  printf '%s\n' "$@" | LC_ALL=C awk -v n="$n" -v times="$SHARD_TIMES" -v serial="$SERIAL_FILES" '
+  local name secs user f line setsec="" needs=""
+  local -a paths=()
+  for f in "$@"; do paths+=("$CEL_ROOT/tests/$f"); done
+  while read -r name secs user; do
+    case "$name" in ''|\#*) continue ;; esac
+    setsec+="$name=$secs "
+    case "$user" in
+      lib/*) for line in $(_suite_users "$CEL_ROOT/tests/$user" "${paths[@]}"); do needs+="${line##*/}=$name "; done ;;
+      *) needs+="$user=$name " ;;
+    esac
+  done <<<"$_SUITE_SETUPS"
+  printf '%s\n' "$@" | LC_ALL=C awk -v n="$n" -v times="$SHARD_TIMES" -v serial="$SERIAL_FILES" \
+      -v setsec="$setsec" -v needs="$needs" '
+    function before(a, b) { return wt[a] > wt[b] || (wt[a] == wt[b] && a < b) }
+    # the order files are placed in: those that need a setup first (while every part is still light enough to take
+    # one), then the rest; each group longest first
+    function order_before(a, b) { if ((a in setof) != (b in setof)) return (a in setof); return before(a, b) }
+    # the modelled seconds of a part: the two-lane makespan of its pool files, its serial files, and each setup once
+    function part_seconds(arr, k,    i, j, t, np, l1, l2, sum, m, sl, pool, seen) {
+      np = 0
+      for (i = 1; i <= k; i++) if (!(arr[i] in ser)) pool[++np] = arr[i]
+      for (i = 2; i <= np; i++) { t = pool[i]; for (j = i - 1; j >= 1 && before(t, pool[j]); j--) pool[j + 1] = pool[j]; pool[j + 1] = t }
+      l1 = 0; l2 = 0
+      for (i = 1; i <= np; i++) { if (l1 <= l2) l1 += wt[pool[i]]; else l2 += wt[pool[i]] }
+      sum = (l1 > l2) ? l1 : l2
+      for (i = 1; i <= k; i++) if (arr[i] in ser) sum += wt[arr[i]]
+      for (i = 1; i <= k; i++) if (arr[i] in setof) {
+        m = split(setof[arr[i]], sl, " ")
+        for (j = 1; j <= m; j++) if (!(sl[j] in seen)) { seen[sl[j]] = 1; sum += sec[sl[j]] }
+      }
+      return sum
+    }
     BEGIN {
+      m = split(setsec, ss, " "); for (i = 1; i <= m; i++) { split(ss[i], kv, "="); sec[kv[1]] = kv[2] + 0 }
+      m = split(needs, ns, " "); for (i = 1; i <= m; i++) { split(ns[i], kv, "="); setof[kv[1]] = setof[kv[1]] " " kv[2] }
+      m = split(serial, sx, " "); for (i = 1; i <= m; i++) ser[sx[i]] = 1
       while ((getline line < times) > 0) {
         if (line ~ /^[ \t]*(#|$)/) continue
-        split(line, a, /[ \t]+/); w[a[2]] = a[1] + 0
+        split(line, a, /[ \t]+/); w[a[2]] = a[1] + 0; known++; listed += a[1]
       }
-      m = split(serial, sx, " "); for (i = 1; i <= m; i++) ser[sx[i]] = 1
     }
     { f[NR] = $0 }
     END {
-      known = 0; sum = 0
-      for (i = 1; i <= NR; i++) if (f[i] in w) { known++; sum += w[f[i]] }
-      def = known ? sum / known : 1
-      for (i = 1; i <= NR; i++) { wt[i] = (f[i] in w) ? w[f[i]] : def; ord[i] = i }
+      def = known ? listed / known : 1
+      for (i = 1; i <= NR; i++) wt[f[i]] = (f[i] in w) ? w[f[i]] : def
+      for (i = 1; i <= NR; i++) ord[i] = i
       for (i = 2; i <= NR; i++) {
         k = ord[i]
-        for (j = i - 1; j >= 1 && (wt[ord[j]] < wt[k] || (wt[ord[j]] == wt[k] && f[ord[j]] > f[k])); j--) ord[j + 1] = ord[j]
+        for (j = i - 1; j >= 1 && order_before(f[k], f[ord[j]]); j--) ord[j + 1] = ord[j]
         ord[j + 1] = k
       }
-      for (s = 1; s <= n; s++) load[s] = 0
-      for (i = 1; i <= NR; i++) {
-        best = 1
-        for (s = 2; s <= n; s++) if (load[s] < load[best]) best = s
-        load[best] += (f[ord[i]] in ser) ? wt[ord[i]] : wt[ord[i]] / 2
-        print best "\t" f[ord[i]]
+      for (s = 1; s <= n; s++) cnt[s] = 0
+      for (r = 1; r <= NR; r++) {
+        x = f[ord[r]]
+        best = 0
+        for (s = 1; s <= n; s++) {
+          k = 0
+          for (i = 1; i <= cnt[s]; i++) tmp[++k] = mem[s, i]
+          tmp[++k] = x
+          v = part_seconds(tmp, k)
+          if (best == 0 || v < bestv) { best = s; bestv = v }
+        }
+        cnt[best]++; mem[best, cnt[best]] = x
+        print best "\t" x
       }
     }'
 }
