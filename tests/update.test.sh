@@ -768,6 +768,30 @@ test_update_on_main_channel_pulls_the_tip_and_records_previous() {
   _upd_cleanup
 }
 
+# The steward writes the dashboard's update line once a day, so the update that answers it must drop it: on either channel,
+# whether it moved the plane or found it level. An update that is refused, and --check, leave it.
+_upd_notice_after() { # <what> <gone|kept> <cel update args...>
+  local what="$1" want="$2" f="$CEL_UPDATE_DIR/available" got=gone; shift 2
+  mkdir -p "$CEL_UPDATE_DIR"; printf 'main+1 0ea9f06d\n' >"$f"
+  cmd_update "$@" >"$T/notice.out" 2>&1 || true
+  [ ! -e "$f" ] || got=kept
+  [ "$got" = "$want" ] || { echo "$what: the notice is $got, want $want"; tail -5 "$T/notice.out"; return 1; }
+}
+test_an_update_drops_the_notice_that_asked_for_it() {
+  local chan
+  for chan in main release; do
+    _upd_channel_fixture
+    printf 'update:\n  channel: %s\n' "$chan" >"$CEL_CONFIG_FILE"
+    _upd_notice_after "$chan: --check" kept --check || { _upd_cleanup; return 1; }
+    printf 'wip\n' >"$ROOT/scratch"
+    _upd_notice_after "$chan: a dirty tree is refused" kept || { _upd_cleanup; return 1; }
+    rm -f "$ROOT/scratch"
+    _upd_notice_after "$chan: an update that moved" gone || { _upd_cleanup; return 1; }
+    _upd_notice_after "$chan: already level" gone || { _upd_cleanup; return 1; }
+    _upd_cleanup
+  done
+}
+
 # A PULLED UPDATE runs its agent step in a child (`cel update --components`,
 # the code it just pulled). When that child's only failures are third-party
 # CLIs, the update still ends with ONE line naming each with the version it
