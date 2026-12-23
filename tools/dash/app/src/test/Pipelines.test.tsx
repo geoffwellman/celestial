@@ -220,6 +220,18 @@ test("Steps says when the saved file it shows is not valid, and where its proble
   expect(screen.queryByText(/It is not valid/)).toBeNull()
 })
 
+test("while an invalid draft is open over an invalid saved file, Steps names no count and no list: YAML and Canvas hold the draft's problems", async () => {
+  files["alpha/widget"] = pipelineFile({ valid: false, problems: [MAYBE, BUDGET] })
+  history.replaceState(null, "", "/pipelines")
+  render(<App />)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole("tab", { name: "YAML" }))
+  await user.type(yaml(), "colour: red")
+  await screen.findByRole("region", { name: /is not valid - 1 problem/ }, { timeout: 3000 })
+  await user.click(screen.getByRole("tab", { name: "Steps" }))
+  expect(await screen.findByText(/^Showing the saved file/)).toHaveTextContent(/^Showing the saved file\. It is not valid\.$/)
+})
+
 test("an edit is checked by cel: its problems show in validate's words, at their line, and Save waits until it is valid", async () => {
   const user = userEvent.setup()
   await open()
