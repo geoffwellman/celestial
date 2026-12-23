@@ -857,6 +857,25 @@ test_core_writes_only_its_own_directory() {
 test_solo_agents_do_not_start_core() {
   assert_contains "$(guard_classify solo 'cel agent start core')" deny
 }
+# Switching a gateway account on or off is the owner's for every agent role, however the call is spelled.
+# --check reads the same and changes nothing, so it, and reading the pools, stay open.
+test_no_agent_switches_a_gateway_account_but_any_may_check_it() {
+  local role c o
+  for role in orchestrator root core solo member other; do
+    for c in 'cel gateway account on a21332' 'cel gateway account off a21332' 'cel gateway account off a21332 --json' \
+             '/home/u/celestial/bin/cel gateway account off a21332' 'env -u CEL_ROLE cel gateway account on a21332' \
+             'cd /tmp && cel gateway account off a21332' "bash -c 'cel gateway account off a21332'"; do
+      case "$(guard_classify "$role" "$c")" in
+        deny*'owner'*) ;;
+        *) echo "$role allowed: $c"; return 1 ;;
+      esac
+    done
+    [ "$role" != member ] || continue
+    for o in 'cel gateway account off a21332 --check' 'cel gateway account on a21332 --check --json' 'cel gateway pools --json'; do
+      case "$(guard_classify "$role" "$o")" in deny*) echo "$role may not run: $o"; return 1 ;; esac
+    done
+  done
+}
 # Saving the gateway pools and applying them is the owner's, from his own
 # shell: every agent is refused `cel gateway pools set` (without --check or
 # --dry-run) and `cel gateway pools --apply`, however it spells the call. Any

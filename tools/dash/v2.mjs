@@ -2195,7 +2195,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // IS NAMED BELOW, so a token, a key, a vault path or a field cel adds later
   // never reaches the browser. An email is passed: it is the owner's own surface.
   const ACCOUNTS_MAX = 64 * 1024;
-  const POOL_KEYS = ['pools', 'default_pool', 'default_overflow', 'workspace_pools'];
+  const POOL_KEYS = ['pools', 'default_pool', 'default_overflow', 'workspace_pools', 'core_pool'];
   const strOf = (v) => (typeof v === 'string' && v !== '' ? v : null);
   const numOf = (v) => (Number.isFinite(v) ? v : null);
   const whenOf = (v) => { const ms = epochMs(v); return ms === null ? null : isoOf(ms); };
@@ -2221,6 +2221,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       pools: v.pools.filter(isObj).map((p) => ({ name: strOf(p.name), accounts: ckArr(p.accounts).filter(isObj)
         .map((m) => ({ id: strOf(m.id), org: strOf(m.org), usable: m.usable === true })).filter((m) => m.id) }))
         .filter((p) => p.name),
+      core: isObj(v.core) ? { pool: strOf(v.core.pool), from: ['core.pool', 'agents.yaml default', 'box default', 'none'].includes(v.core.from) ? v.core.from : null } : { pool: null, from: null },
       accounts: v.accounts.filter(isObj).map((a) => ({ provider: strOf(a.provider), id: strOf(a.id), org: strOf(a.org), email: strOf(a.email),
         plan: strOf(a.plan), disabled: a.disabled === true, usable: a.usable === true, pool: strOf(a.pool) }))
         .filter((a) => a.provider && a.id),
@@ -2266,7 +2267,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (st && st.set && qv && !usage) unavailable.push('usage');
     const base = { at: new Date().toISOString(), loading, unavailable, error: gatewayWords, usage, as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null };
     if (!st) return { ...base, set: null, ok: null, applied: null, faults: [], warnings: [], default_pool: null, default_overflow: null,
-      pools: [], accounts: [], workspaces: [] };
+      pools: [], accounts: [], workspaces: [], core: { pool: null, from: null } };
     return { ...base, ...st };
   };
   // Save and Apply: the write's own words, passed on by name. cel refuses an
@@ -2300,6 +2301,21 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (a.refused) return [403, a.refused];
     await gatewayReread();
     if (!a.saved) return [409, JSON.stringify(a)];
+    return [200, JSON.stringify(a)];
+  };
+  // One account's switch: cel's own verb, which refuses an agent itself and reads the state back. The id is checked
+  // here first (a plain account id, never a path or a flag); cel's answer is passed on, its words included.
+  const ACCOUNT_ID = /^[A-Za-z0-9]{1,32}$/;
+  const accountSwitch = async (body) => {
+    if (!isObj(body) || typeof body.id !== 'string' || !ACCOUNT_ID.test(body.id) || typeof body.on !== 'boolean') return [400, 'a switch is an account id and on or off'];
+    const r = await celBox(['gateway', 'account', body.on ? 'on' : 'off', body.id, '--json'], '', 60000);
+    const v = jsonOf(r);
+    if (!isObj(v)) return [502, errorLine(r.err) || 'cel gateway account did not answer'];
+    const a = { ok: v.ok === true, action: strOf(v.action), id: strOf(v.id), provider: strOf(v.provider), pool: strOf(v.pool),
+      disabled: typeof v.disabled === 'boolean' ? v.disabled : null, changed: v.changed === true, applied: v.applied === true,
+      uses: ckArr(v.uses).filter(isStr), warnings: ckArr(v.warnings).filter(isStr), refused: strOf(v.refused) };
+    if (a.changed) await gatewayReread();
+    if (!a.ok) return [409, JSON.stringify(a)];
     return [200, JSON.stringify(a)];
   };
   const accountsApply = async () => {
@@ -3991,6 +4007,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         try { body = await readBody(req, ACCOUNTS_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
         if (!isObj(body)) { res.writeHead(400, { 'content-type': 'text/plain' }).end('a save is the pool settings as an object'); return true; }
         const [code, text] = await accountsSave(Object.fromEntries(POOL_KEYS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]])));
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        return true;
+      }
+      // the owner's switch of one gateway account on or off (the Accounts screen): cel's verb; a dashboard an agent started refuses it
+      if (name === 'accounts/switch') {
+        const mark = agentMarkOf(process.env);
+        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(`an account switch is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
+        let body;
+        try { body = await readBody(req, 2000); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, text] = await accountSwitch(body);
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
         return true;
       }

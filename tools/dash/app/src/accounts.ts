@@ -86,6 +86,8 @@ export interface AccountsFeed {
   pools: GatewayPool[]
   accounts: GatewayAccount[]
   workspaces: Workspace[]
+  // core's pool and where it comes from: the box config's core.pool, the agents.yaml default, the box default, or none
+  core: { pool: string | null; from: "core.pool" | "agents.yaml default" | "box default" | "none" | null }
   usage: { pools: PoolUsage[] } | null
 }
 
@@ -95,6 +97,8 @@ export interface Draft {
   default_pool: string | null
   default_overflow: string | null
   workspace_pools: Record<string, string>
+  // core's pool: null is the box default (cel removes core.pool from the box config)
+  core_pool: string | null
 }
 
 // The pool name cel checks (lib/gateway.sh _GATEWAY_POOL_NAME_RE), and why it
@@ -116,13 +120,17 @@ export function savedDraftOf(feed: AccountsFeed): Draft {
     default_pool: feed.default_pool,
     default_overflow: feed.default_overflow,
     workspace_pools: Object.fromEntries(feed.workspaces.flatMap((w) => (w.mapped ? [[w.name, w.mapped]] : []))),
+    core_pool: feed.core.from === "core.pool" ? feed.core.pool : null,
   }
 }
 
 // Drafts are the same when they hold the same pools, maps and default, whatever order their keys were added in.
 export function sameDraft(a: Draft, b: Draft): boolean {
   const pairs = (r: Record<string, unknown>) => Object.keys(r).sort().map((k) => [k, r[k]])
-  return JSON.stringify([pairs(a.pools), a.default_pool, a.default_overflow, pairs(a.workspace_pools)]) === JSON.stringify([pairs(b.pools), b.default_pool, b.default_overflow, pairs(b.workspace_pools)])
+  return (
+    JSON.stringify([pairs(a.pools), a.default_pool, a.default_overflow, pairs(a.workspace_pools), a.core_pool]) ===
+    JSON.stringify([pairs(b.pools), b.default_pool, b.default_overflow, pairs(b.workspace_pools), b.core_pool])
+  )
 }
 
 // Puts an account in one pool, or in none; each pool keeps its members in the feed's order.
@@ -142,6 +150,67 @@ export function mapWorkspace(d: Draft, workspace: string, pool: string | null): 
 
 export const setDefaultPool = (d: Draft, pool: string | null): Draft => ({ ...d, default_pool: pool })
 
+// Core's pool in the draft: a pool, or null for the box default.
+export const setCorePool = (d: Draft, pool: string | null): Draft => ({ ...d, core_pool: pool })
+
+// The answer to a switch: cel's words, passed on by name.
+export interface SwitchAnswer {
+  ok: boolean
+  action: string | null
+  id: string | null
+  provider: string | null
+  pool: string | null
+  disabled: boolean | null
+  changed: boolean
+  applied: boolean
+  uses: string[]
+  warnings: string[]
+  refused: string | null
+}
+
+const listOf = (names: string[]) => (names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`)
+
+// What turning one account on or off starts or stops serving, asked before the switch is made: its pool, the workspaces and
+// core that bill that pool, and the refusal it would cause when it is the last usable account. While the pools are not applied,
+// turning on warns that every agent on the box can use the account until they are.
+export function switchQuestion(feed: AccountsFeed, a: GatewayAccount, on: boolean): { title: string; lines: string[]; warnings: string[] } {
+  const title = `Turn ${a.email ?? a.id} ${on ? "on" : "off"}?`
+  const lines: string[] = []
+  const warnings: string[] = []
+  if (a.pool === null) {
+    lines.push(a.provider === "codex" ? "Codex accounts are in no pool, so this account serves any agent that can reach it." : "This account is in no pool.")
+    lines.push(on ? "Turning it on lets agents use it again." : "Turning it off stops agents using it.")
+  } else {
+    const users = feed.workspaces.filter((w) => w.pool === a.pool).map((w) => w.name)
+    if (feed.core.pool === a.pool) users.push("core")
+    const usable = feed.pools.find((p) => p.name === a.pool)?.accounts.filter((x) => x.usable).length ?? 0
+    const who = users.length ? `Workspaces that bill ${a.pool}: ${listOf(users)}.` : `No workspace bills ${a.pool}.`
+    if (on) {
+      lines.push(`Pool ${a.pool} may serve this account again. ${who}`)
+    } else {
+      lines.push(`Pool ${a.pool} stops serving this account. ${who}`)
+      if (a.usable && usable === 1 && users.length) {
+        lines.push(`It is the last usable account in ${a.pool}, so ${listOf(users)} ${feed.applied ? "will be refused" : "will be refused once the pools are applied"}.`)
+      }
+    }
+  }
+  if (on && feed.applied === false) warnings.push("Pools are not applied, so every agent on this box can use this account until they are.")
+  return { title, lines, warnings }
+}
+
+// The owner's switch of one account, through `cel gateway account on|off`: cel reads the state back and refuses in its own words.
+export async function switchAccount(id: string, on: boolean): Promise<{ ok: true; answer: SwitchAnswer } | { ok: false; text: string; answer?: SwitchAnswer }> {
+  try {
+    const sent = await sendControl("/api/v2/accounts/switch", JSON.stringify({ id, on }))
+    const answer = parseAnswer(sent.text) as SwitchAnswer | null
+    if (sent.ok && answer) return { ok: true, answer }
+    if (sent.status === 409 && answer) return { ok: false, text: "", answer }
+    return { ok: false, text: sent.text || String(sent.status) }
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 export const addPool = (d: Draft, name: string): Draft => ({ ...d, pools: { ...d.pools, [name]: [] } })
 
 // A pool renamed keeps its accounts, and the workspaces, the default and the overflow that name it follow it.
@@ -152,6 +221,7 @@ export function renamePool(d: Draft, from: string, to: string): Draft {
     default_pool: d.default_pool === null ? null : rename(d.default_pool),
     default_overflow: d.default_overflow === null ? null : rename(d.default_overflow),
     workspace_pools: Object.fromEntries(Object.entries(d.workspace_pools).map(([w, pool]) => [w, rename(pool)])),
+    core_pool: d.core_pool === null ? null : rename(d.core_pool),
   }
 }
 
@@ -171,6 +241,7 @@ export function removePool(d: Draft, name: string): Removal {
       default_pool: defaultCleared ? null : d.default_pool,
       default_overflow: d.default_overflow === name ? null : d.default_overflow,
       workspace_pools: Object.fromEntries(Object.entries(d.workspace_pools).filter(([, pool]) => pool !== name)),
+      core_pool: d.core_pool === name ? null : d.core_pool,
     },
     unmapped,
     defaultCleared,
@@ -183,6 +254,7 @@ export interface SaveBody {
   default_pool: string | null
   default_overflow: string | null
   workspace_pools: Record<string, string> | null
+  core_pool: string | null
 }
 
 export function bodyOf(d: Draft): SaveBody {
@@ -191,6 +263,7 @@ export function bodyOf(d: Draft): SaveBody {
     default_pool: d.default_pool,
     default_overflow: d.default_overflow,
     workspace_pools: Object.keys(d.workspace_pools).length ? d.workspace_pools : null,
+    core_pool: d.core_pool,
   }
 }
 

@@ -12,6 +12,11 @@ const agent = createAgent({ allow: (step) => !step.confirm })
 let feed: AccountsFeed | Error = accountsFeed()
 let saveReply: { status: number; body: string } | null = null
 let applyReply: { status: number; body: string } | null = null
+let switchReply: { status: number; body: string } | null = null
+const switchAnswer = (b: unknown) => {
+  const { id, on } = b as { id: string; on: boolean }
+  return { ok: true, action: on ? "on" : "off", id, provider: "claude", pool: null, disabled: !on, changed: true, applied: false, uses: [], warnings: [], refused: null }
+}
 const asked: string[] = []
 const posted: { url: string; body: unknown; csrf: string | null }[] = []
 
@@ -23,6 +28,7 @@ beforeEach(() => {
   feed = accountsFeed()
   saveReply = null
   applyReply = null
+  switchReply = null
   asked.length = 0
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
@@ -34,6 +40,10 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posted.push({ url, body: init.body ? JSON.parse(String(init.body)) : null, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        if (url.endsWith("/switch")) {
+          const sw = switchReply ?? { status: 200, body: JSON.stringify(switchAnswer(posted[posted.length - 1].body)) }
+          return new Response(sw.body, { status: sw.status })
+        }
         const reply = url.endsWith("/save") ? saveReply : applyReply
         if (reply) return new Response(reply.body, { status: reply.status })
         const answer = url.endsWith("/save")
@@ -123,7 +133,7 @@ test("it says plainly whether the saved pools are applied or waiting, and maps e
   expect(alpha).toHaveTextContent("Set in the workspace map")
   const beta = row("Workspaces", "beta")
   expect(within(beta).getByRole("combobox", { name: "Pool for beta" })).toHaveTextContent("Box default (personal)")
-  expect(beta).toHaveTextContent("From the box default")
+  expect(beta).toHaveTextContent("Not on the map: falls to the box default")
 })
 
 test("once applied, the screen says the gateway serves each pool only to its workspaces' agents", async () => {
@@ -173,6 +183,7 @@ test("the owner moves an account between pools, out of every pool, and maps a wo
       default_pool: "personal",
       default_overflow: null,
       workspace_pools: { alpha: "work", bundle: "personal", beta: "personal" },
+      core_pool: null,
     },
   })
   expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
@@ -327,6 +338,7 @@ test("from a box with no pools, the owner adds work and personal, places four ac
     default_pool: "personal",
     default_overflow: null,
     workspace_pools: { workco: "work", home: "personal", hustle: "personal", client: "personal" },
+    core_pool: null,
   })
   expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
 }, 20000)
@@ -374,6 +386,7 @@ test("removing a pool unplaces its accounts and sends its workspaces to the box 
     default_pool: "personal",
     default_overflow: null,
     workspace_pools: { bundle: "personal" },
+    core_pool: null,
   })
 })
 
@@ -387,6 +400,63 @@ test("two removals keep both notices and each names where its workspaces land", 
   expect(screen.getByText("Removed personal. bundle goes to no pool. It was the box default pool, so there is none now.")).toBeInTheDocument()
   expect(within(row("Workspaces", "alpha")).getByRole("combobox", { name: "Pool for alpha" })).toHaveTextContent("Box default (no pool)")
   expect(saves()).toEqual([])
+})
+
+const switches = () => posted.filter((p) => p.url === "/api/v2/accounts/switch")
+
+test("a switch asks first, names the pool and the workspaces it stops serving, and says the state read back", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("switch", { name: "Switch one@example.invalid" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("Pool work stops serving this account. Workspaces that bill work: alpha")
+  expect(switches()).toEqual([])
+  await user.click(within(dialog).getByRole("button", { name: "Turn off" }))
+  await waitFor(() => expect(switches()).toHaveLength(1))
+  expect(switches()[0].body).toEqual({ id: "a21332", on: false })
+  expect(switches()[0].csrf).toBe("test-token")
+  expect(await screen.findByRole("status")).toHaveTextContent("one@example.invalid is off (read back from the gateway).")
+})
+
+test("turning off the last usable account of a pool names who will be refused once the pools are applied", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("switch", { name: "Switch five@example.invalid" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("It is the last usable account in personal, so bundle and beta will be refused once the pools are applied.")
+})
+
+test("turning an account on while the pools are not applied warns that every agent on the box can use it until they are", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("switch", { name: "Switch three@example.invalid" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("every agent on this box can use this account until they are")
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("every agent on this box can use this account until they are")
+})
+
+test("a switch cel refuses shows cel's words and changes nothing on the page", async () => {
+  switchReply = { status: 409, body: JSON.stringify({ ok: false, action: "off", id: "a21332", changed: false, refused: "account a21332 is already off - nothing changed", applied: false, uses: [], warnings: [], disabled: true, pool: "work", provider: "claude" }) }
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("switch", { name: "Switch one@example.invalid" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Turn off" }))
+  expect(await screen.findByText("Not switched: account a21332 is already off - nothing changed")).toBeInTheDocument()
+})
+
+test("core has its own row with a pool picker, and a workspace off the map says it falls to the box default", async () => {
+  const user = userEvent.setup()
+  await open()
+  expect(within(row("Workspaces", "core")).getByRole("combobox", { name: "Pool for core" })).toHaveTextContent("Box default (personal)")
+  expect(row("Workspaces", "beta")).toHaveTextContent("Not on the map: falls to the box default")
+  expect(screen.getByText(/beta is not on gateway.workspace_pools/)).toBeInTheDocument()
+  await user.click(screen.getByRole("combobox", { name: "Pool for core" }))
+  await user.click(await screen.findByRole("option", { name: "work" }))
+  const save = screen.getByRole("button", { name: "Save" })
+  await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled", "true"))
+  await user.click(save)
+  await waitFor(() => expect(saves()).toHaveLength(1))
+  expect(saves()[0].body).toEqual(expect.objectContaining({ core_pool: "work" }))
 })
 
 test("a pool renamed in the draft keeps its accounts, its workspace maps and the default; a taken name is refused", async () => {
@@ -418,6 +488,7 @@ test("a pool renamed in the draft keeps its accounts, its workspace maps and the
     default_pool: "home",
     default_overflow: null,
     workspace_pools: { alpha: "office", bundle: "home" },
+    core_pool: null,
   })
 })
 

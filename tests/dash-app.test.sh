@@ -1605,6 +1605,41 @@ test_dash_app_accounts_save_and_apply_refused_for_an_agent_session() {
   _da_down
 }
 
+# The Accounts switch: cel's own verb through the real server. The page's token is needed, the id is checked before cel is
+# asked, cel's words come back, and the feed reads the switch back.
+test_dash_app_account_switch_goes_through_cel_and_refuses_a_missing_token_and_a_bad_id() {
+  _da_boot || return 1
+  _da_acc_standin
+  local tok st="$T/home/accounts-gateway.json"
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  assert_eq "$(_da_pl_post /api/v2/accounts/switch '{"id":"a21332","on":false}')" 403 || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/switch '{"id":"a;rm -rf","on":false}' "$tok")" 400 || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/switch '{"id":"a21332","on":false}' "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.ok, .disabled, .changed, .refused]' "$T/body")" '[true,true,true,null]' || { _da_down; return 1; }
+  assert_eq "$(jq -c '.disabled' "$st")" '{"a21332":true}' || { _da_down; return 1; }
+  assert_eq "$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts" | jq -c '[.accounts[] | select(.id == "a21332") | .disabled]')" '[true]' || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/switch '{"id":"nope","on":false}' "$tok")" 409 || { _da_down; return 1; }
+  assert_contains "$(jq -r .refused "$T/body")" "no account nope in the vault" || { _da_down; return 1; }
+  _da_down
+}
+
+test_dash_app_account_switch_is_refused_for_an_agent_started_dashboard() {
+  _da_boot || return 1
+  _da_acc_standin
+  local tok st="$T/home/accounts-gateway.json" before
+  curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/accounts"
+  before="$(cat "$st")"
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  CEL_DASH_CEL="$T/bin/cel" CEL_ROLE=solo CEL_INBOX_ME=widget-orch _dash_launch "$T/agent-dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[],\"build\":\"v9.9.9 abc1234\"}" \
+    "$PATH" || { _da_down; return 1; }
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  assert_eq "$(_da_pl_post /api/v2/accounts/switch '{"id":"a21332","on":false}' "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "an account switch is the owner's, and this dashboard is an agent's (CEL_ROLE=solo) - nothing changed" || { _da_down; return 1; }
+  assert_eq "$(cat "$st")" "$before" || { _da_down; return 1; }
+  _da_down
+}
+
 # THE CANVAS VIEW, in a real browser against the real server and `cel`: the
 # sample workspace's gadget has no file, so its canvas draws Celestial's
 # documented example (six steps, the end nodes, each rule labelled, the

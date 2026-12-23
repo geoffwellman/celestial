@@ -633,9 +633,13 @@ export const accountsFeed = (over: Partial<AccountsFeed> = {}): AccountsFeed => 
   ok: true,
   applied: false,
   faults: [],
-  warnings: [{ field: "gateway.pools.personal", line: "claude account fa863d (org 26f29f) is in no pool - it would serve any request; place it" }],
+  warnings: [
+    { field: "gateway.pools.personal", line: "claude account fa863d (org 26f29f) is in no pool - it would serve any request; place it" },
+    { field: "gateway.workspace_pools.beta", line: "gateway.workspace_pools.beta: beta is not on gateway.workspace_pools - it bills the box default pool personal; map it to a pool to say which pool its agents bill" },
+  ],
   default_pool: "personal",
   default_overflow: null,
+  core: { pool: null, from: "box default" },
   pools: [
     { name: "work", accounts: [{ id: "a21332", org: "bfdc73", usable: true }, { id: "51ac05", org: "0c9f1e", usable: true }] },
     { name: "personal", accounts: [{ id: "61e9a2", org: "4d2b77", usable: false }, { id: "0a1b2c", org: "7e1d90", usable: true }] },

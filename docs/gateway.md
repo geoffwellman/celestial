@@ -11,7 +11,8 @@ cel gateway login claude     # sign another subscription in (--no-browser: devic
 cel gateway logout <provider> <id>   # by account id
 cel gateway pools --check    # check gateway.pools in the box config (--json)
 cel gateway pools --apply    # serve each pool from its own accounts (--dry-run first)
-cel gateway pools set [--file f] [--check] [--dry-run] [--json]   # save the pool settings (owner; --check and --dry-run are open to agents)
+cel gateway pools set [--file f] [--check] [--dry-run] [--json]   # save the pool settings, core's pool too (owner; --check and --dry-run are open to agents)
+cel gateway account on|off <id> [--check] [--json]   # switch one account on or off, read back from the gateway (owner; --check is open to agents)
 cel gateway panel            # the loopback management panel's URL and an ssh -L tunnel
 cel gateway refresh          # re-apply config, service and pi/omp model registrations (cel update runs it)
 cel gateway rotate-key       # a client-key rotation: accepted keys, old-key holders, restart plan
@@ -354,12 +355,19 @@ settings as JSON, from `--file` or stdin:
 
 An absent key is removed from the box config. The settings are checked exactly
 as `--check` checks the file, and invalid settings are refused with the check's
-words, writing nothing. A save changes only those four keys of the box config,
+words, writing nothing. A save changes only those keys of the box config,
 in one atomic rename: every other key and section, with its comments and order,
 is kept. Once pools are applied a save re-applies (the `--apply` path), so each
 account's prefix follows its new pool, and the JSON lists the accounts it
 changed. `--check` and `--dry-run` change nothing and are open to agents; a save
 and `--apply` are the owner's, from his own shell.
+
+**Core's pool.** Core has its own `core_pool` key: a pool name, which is checked
+like the others (the name must be in `gateway.pools`) and written to `core.pool` in
+the box config. An absent `core_pool` leaves `core.pool` exactly as it is, so a
+caller that predates the key changes nothing. `"core_pool": null` (or `""`) clears
+it, and core falls back to the agents.yaml default or the box default. The rest of
+the `core:` section, its keys and comments, is kept byte for byte.
 
 A save before apply may leave a workspace or core on no pool, since the owner maps
 it next. Once the pools are applied, a save that would leave one is refused: the
@@ -367,12 +375,37 @@ re-apply it runs would refuse it too, and nothing is written.
 
 `cel gateway pools --json` reads the whole picture as data, is open to agents,
 and exits 0 even with faults: `set`, `ok`, `applied`, `faults` and `warnings`
-(each `{field, line}`), `default_pool`, `default_overflow`, `pools` with their
+(each `{field, line}`), `core` (`pool`, and `from`: `core.pool`, `agents.yaml
+default`, `box default` or `none`), `default_pool`, `default_overflow`, `pools` with their
 members, `accounts` (every gateway account with its pool and whether it is
 usable), and `workspaces` (every one on the box, with its `kind`, its `mapped`
-pool, the `pool` it gets and `from`: `map`, `box default` or `none`). The
-accounts carry each account's email, the owner's own surface; the human check
+pool, the `pool` it gets and `from`: `map`, `box default` or `none`). A workspace
+off the map that falls to the box default pool is a warning, not a fault: apply
+still goes ahead, and the check names it so the owner maps it or knows it is there.
+The accounts carry each account's email, the owner's own surface; the human check
 prints none.
+
+**Switching one account (owner only).** `cel gateway account on <id>` or
+`off <id>` sets one gateway account's disabled flag through the gateway's own
+management API (`PATCH /v0/management/auth-files/status` with `{name, disabled}`,
+the call the web panel makes). The key rides stdin and never a proxy, as for the
+pools apply. The answer is read back from the gateway's own listing
+(`GET /v0/management/auth-files`) after the change, so a change the gateway did not
+keep is reported as what is still true. Refused in words, and nothing is sent, when
+the id is no account in the vault (an organisation id is named as one), when two
+files share the id, when the gateway is down or its list cannot be read, when the
+gateway does not list the account's file, or when the account is already in the
+state asked for. Claude and Codex accounts both switch; the gateway's status route
+serves either.
+
+Before the change the verb names what it starts or stops serving: the account's pool,
+and the workspaces and core that bill it. Turning off the last usable account of a
+pool that a workspace or core uses says who will be refused (once the pools are
+applied, or as they will be once they are). Turning an account on while the pools are
+not applied warns that every agent on the box can use it until they are. `--json`
+prints `{ok, action, id, provider, pool, disabled, changed, applied, uses, warnings,
+refused}`, where `disabled` is the state read back. `--check` reads the same and
+changes nothing; an agent may run it, and the guard refuses an agent the switch.
 
 **Claude Code through the gateway.** A `via: gateway` profile on
 `runtime: claude` reaches the gateway through Claude Code's own environment:
@@ -393,8 +426,14 @@ because billing outside the pools is ruled out.
 accounts, the pools and each pool's usage in cel's words, and builds the pools from
 nothing: add a pool by name (lowercase letters, digits and `-`, starting with a
 letter; `omp` is reserved), rename it or remove it, move an account into a pool or
-out of them, map a workspace to a pool or to the box default, and choose the box
-default pool. Nothing is written until Save, which runs `cel gateway pools set --json`
+out of them, map a workspace to a pool or to the box default, choose the box
+default pool, and choose core's pool (a row among the workspaces; "Box default" clears
+it). Each account has a switch: turning it off or on asks first, and the question
+names the pool and the workspaces it stops or starts serving, with the warnings above.
+A switch the gateway does not keep, or cel refuses, shows cel's words and changes
+nothing on the page; a switch shows the state read back. The switch is a door of the
+dashboard that refuses an agent's dashboard and needs the page's token, as Save does.
+Nothing is written until Save, which runs `cel gateway pools set --json`
 with the whole draft (an empty pool list or map is removed from the box config).
 Removing a pool puts its accounts in no pool and sends its workspaces to the box
 default; before Save the screen names where each lands - the default pool by name,
