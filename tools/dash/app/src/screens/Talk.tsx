@@ -259,7 +259,7 @@ export function Talk({ ws }: { ws: string }) {
   // whatever workspace the header shows
   const on = busy || ended || lines.length > 0 ? session.talk : null
   const live = busy ? session.talk : null
-  // every agent a talk can start with; the one a link named comes first, and it is focused (focus only: nothing here starts a talk)
+  // every agent a talk can start with; the one a link named comes first, and its row is focused
   const rows = agentRows(products)
   const first = namedRows(rows, asks.to, asks.product)
   const list = [...first, ...rows.filter((r) => !first.includes(r))]
@@ -267,13 +267,13 @@ export function Talk({ ws }: { ws: string }) {
   const focusing = useRef<string | null>(null)
   const rowEls = useRef(new Map<string, HTMLLIElement>())
   const focusKey = `${asks.to ?? ""}|${asks.product ?? ""}`
+  // The row, never its Talk: a talk is paid for, and Enter held down on the link that led here would press a focused button.
+  // Once per link, on the first list, and only from the top of the page: never from where he has moved to since.
   useEffect(() => {
-    const row = first[0] ? rowEls.current.get(first[0].key) : undefined
-    if (!row || focusing.current === focusKey) return
+    if (!data || focusing.current === focusKey) return
     focusing.current = focusKey
-    const button = row.querySelector("button")
-    if (button && !button.disabled) button.focus()
-    else row.focus()
+    const at = document.activeElement
+    if (first[0] && (!at || at === document.body || at.matches("#main h1"))) rowEls.current.get(first[0].key)?.focus()
   })
   const noLead = [...new Set(products.filter((p) => !p.lead).map((p) => (ws === "all" ? `${p.name} (${p.ws})` : p.name)))]
 

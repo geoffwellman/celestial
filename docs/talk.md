@@ -62,9 +62,10 @@ follow in the rail's product order. A test talk moves no one. Each agent's
 running one.
 
 A link can name the agent it is for: the Agents screen's **Talk** and a product
-page's **Talk** open the Talk screen with that row first and its **Talk**
-focused. A link starts nothing: the owner presses the row's **Talk** to start a
-talk.
+page's **Talk** open the Talk screen with that row first and
+focused. The focus is on the row, not on its **Talk**, so Enter held down on the
+link cannot start a paid talk: the owner presses the row's **Talk** (Tab, then
+Enter, from the keyboard).
 
 **Check the connection** opens a short real voice session and waits for a
 reply. This is the only check that proves the key can talk: a model list and

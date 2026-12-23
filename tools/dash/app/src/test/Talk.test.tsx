@@ -280,28 +280,76 @@ test("a talk started from a row starts exactly that agent with the voice picked,
   expect(posts[0].body).toEqual({ ws: "alpha", product: "plain", to: "orchestrator", provider: "openai", webdriver: false, activated: true })
 })
 
-test("a link that names an agent puts its row first and focuses its Talk, and starts nothing by itself", async () => {
+test("a link that names an agent puts its row first and focuses the row, and starts nothing by itself", async () => {
   history.replaceState(null, "", "/talk?to=orchestrator&product=alpha%2Fwidget")
   render(<App />)
   await screen.findByRole("region", { name: "Start a talk" })
-  await waitFor(() => expect(rowTalk("widget-orch")).toHaveFocus())
+  await waitFor(() => expect(rowTalk("widget-orch").closest("li")).toHaveFocus())
   expect(rowNames()[0]).toBe("widget-orch")
   await settle()
   expect(posts.filter((p) => p.url === "/api/talk/grant")).toEqual([])
   expect(events).toBeNull()
 })
 
-test("a link that names core, or only a product, puts that agent's row first and focuses its Talk", async () => {
+test("Enter held down, or pressed again, after a link to an agent starts no talk; Tab then Enter does", async () => {
+  const user = userEvent.setup()
+  history.replaceState(null, "", "/talk?to=orchestrator&product=alpha%2Fwidget")
+  render(<App />)
+  await screen.findByRole("region", { name: "Start a talk" })
+  await waitFor(() => expect(rowNames()[0]).toBe("widget-orch"))
+  await settle()
+  await user.keyboard("{Enter>5/}{Enter}")
+  await settle()
+  expect(posts.filter((p) => p.url === "/api/talk/grant")).toEqual([])
+  await user.tab()
+  expect(rowTalk("widget-orch")).toHaveFocus()
+  await user.keyboard("{Enter}")
+  await waitFor(() => expect(posts.filter((p) => p.url === "/api/talk/grant")).toHaveLength(1))
+})
+
+test("a link's row takes focus on the first list only, and never from where he has moved to", async () => {
+  const user = userEvent.setup()
+  const [widget, ...rest] = talkStatus().products
+  // the agent the link names is not offered at first, and is on a later read
+  status = talkStatus({ products: [{ ...widget, to: ["lead"] }, ...rest] })
+  history.replaceState(null, "", "/talk?to=orchestrator&product=alpha%2Fwidget")
+  render(<App />)
+  await screen.findByRole("region", { name: "Start a talk" })
+  status = talkStatus()
+  await user.click(screen.getByRole("button", { name: /Check the connection/ }))
+  ;(document.activeElement as HTMLElement).blur()
+  await waitFor(() => expect(rowNames()[0]).toBe("widget-orch"))
+  await settle()
+  expect(document.body).toHaveFocus()
+  cleanup()
+  // he moved on while the first read was running
+  const real = vi.mocked(fetch).getMockImplementation()!
+  const held = Promise.withResolvers<void>()
+  vi.mocked(fetch).mockImplementation(async (...args) => {
+    if (String(args[0]).startsWith("/api/talk/status")) await held.promise
+    return real(...args)
+  })
+  history.replaceState(null, "", "/talk?to=orchestrator&product=alpha%2Fwidget")
+  render(<App />)
+  const link = (await screen.findAllByRole("link", { name: /Backlog/ }))[0]
+  link.focus()
+  held.resolve()
+  await screen.findByRole("button", { name: "Talk to widget-orch" })
+  await settle()
+  expect(link).toHaveFocus()
+})
+
+test("a link that names core, or only a product, puts that agent's row first and focuses the row", async () => {
   history.replaceState(null, "", "/talk?to=core")
   render(<App />)
   await screen.findByRole("region", { name: "Start a talk" })
-  await waitFor(() => expect(rowTalk("core")).toHaveFocus())
+  await waitFor(() => expect(rowTalk("core").closest("li")).toHaveFocus())
   expect(rowNames()[0]).toBe("core")
   cleanup()
   history.replaceState(null, "", "/talk?product=alpha%2Fplain")
   render(<App />)
   await screen.findByRole("region", { name: "Start a talk" })
-  await waitFor(() => expect(rowTalk("plain-orch")).toHaveFocus())
+  await waitFor(() => expect(rowTalk("plain-orch").closest("li")).toHaveFocus())
   expect(rowNames().slice(0, 1)).toEqual(["plain-orch"])
   expect(posts.filter((p) => p.url === "/api/talk/grant")).toEqual([])
 })

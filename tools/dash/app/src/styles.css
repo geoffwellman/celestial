@@ -2059,6 +2059,10 @@ td.meta {
   display: inline;
   margin-inline-start: calc(var(--ui-spacing) * 1);
 }
+/* the row a link named: its ring sits inside the card */
+.tk-agents > li:focus-visible {
+  outline-offset: -2px;
+}
 /* the agent he is talking to now, said under its row */
 .tk-agents .tk-why {
   flex-basis: 100%;
