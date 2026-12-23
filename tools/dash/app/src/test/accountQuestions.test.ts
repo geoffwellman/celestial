@@ -7,6 +7,7 @@ import { accountsFeed } from "./fixture"
 // THE SAME TABLE THE GATEWAY SUITE READS (tests/fixtures/account-questions.json): one row per provider x pooled x applied x on/off.
 // vitest runs from the app folder, so the repo's fixture is three folders up.
 const table = JSON.parse(readFileSync(resolve(process.cwd(), "../../../tests/fixtures/account-questions.json"), "utf8")) as {
+  unknown_last: string
   cases: { id: string; provider: string; pooled: boolean; applied: boolean; on: boolean; lines: string[]; warnings: string[] }[]
 }
 
@@ -38,6 +39,30 @@ describe("the question a switch asks is the table's, by provider, pooled, applie
       expect({ lines: q.lines, warnings: q.warnings }).toEqual({ lines: row.lines, warnings: row.warnings })
     })
   }
+})
+
+describe("turning off an account in an applied pool when a sign-in could not be read", () => {
+  const row = table.cases.find((c) => c.id === "claude-pooled-applied-off")!
+  const unknown = { state: "unknown" as const, read: null, why: "its last reading cannot be read" }
+  // pool work: the account being switched, and one other
+  const ask = (self: "good" | "unknown", other: "good" | "unknown") => {
+    const { feed, account } = setupFor(row)
+    feed.pools = feed.pools.map((p) =>
+      p.name === "work" ? { ...p, accounts: [{ id: "a21332", org: null, usable: self === "good" }, { id: "51ac05", org: null, usable: other === "good" }] } : p,
+    )
+    return switchQuestion(feed, self === "good" ? account : { ...account, usable: false, sign_in: unknown }, false).warnings
+  }
+  const maybeLast = table.unknown_last.replace("POOL", "work").replace("NAMES", "alpha")
+
+  test("it may be the last one that works, and the question says its sign-in could not be read", () => {
+    expect(ask("unknown", "unknown")).toEqual([maybeLast])
+  })
+  test("a known good account left in the pool: no warning", () => {
+    expect(ask("unknown", "good")).toEqual([])
+  })
+  test("the last known good account, beside one that could not be read, is still the last usable one", () => {
+    expect(ask("good", "unknown")).toEqual(row.warnings)
+  })
 })
 
 describe("the save body carries core_pool only when the owner changed it", () => {

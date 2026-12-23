@@ -2081,6 +2081,21 @@ _text_answer() {
   ( export PATH="$T/clock:$PATH" TZ=Asia/Kolkata LC_ALL=C; COLUMNS="$2"; cmd_quota ${3:-} --cached 2>/dev/null )
 }
 
+# A pool whose accounts cannot be read is not "FULL": the answer says the sign-in could not be read, and launches still go.
+test_the_human_answer_says_a_pool_whose_sign_in_could_not_be_read_is_not_full() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local r agents out
+  agents='[{"name":"widget-lead","runtime":"claude"},{"name":"gizmo-orch","runtime":"claude"}]'
+  r="$(_text_reading yes yes "$agents")"
+  r="$(printf '%s' "$r" | jq -c 'walk(if type == "object" and .name == "spare" and has("unusable") then .unusable = [{account: "uuid-omega", why: "sign-in could not be read"}] else . end)')"
+  out="$(_text_answer "$r" 120)"
+  local line; line="$(grep '^  spare ' <<<"$out")"
+  assert_contains "$line" "sign-in could not be read" || { printf '%s\n' "$out"; _quota_teardown; return 1; }
+  case "$line" in *"FULL - no usable account"*) echo "the pool is still called FULL: $line"; _quota_teardown; return 1 ;; esac
+  _quota_teardown
+}
+
 # THE WORDS OF THE WHOLE ANSWER, AT TWO WIDTHS. One reading holds every kind of
 # line the answer draws: a window whose reset has passed, a last-known window, a
 # read that failed, a row that needs a login, a row in no pool, a full pool, a

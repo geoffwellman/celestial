@@ -474,3 +474,94 @@ test_pools_check_names_a_lane_folder_that_cannot_be_opened() {
   assert_contains "$POOLS_OUT" "workspace.alpha: alpha could not be checked - the folder of lane prod/a cannot be listed" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
   _gw_teardown
 }
+
+# --- b255: a failing sign-in reading through bin/cel, which runs under errexit: --json answers every failing case ----
+
+test_the_real_pools_json_command_answers_when_a_sign_in_reading_cannot_be_read() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null
+  local js rc=0 f d p a l pth
+  _guc_sign_in() { # <what>: bin/cel answers rc 0 with JSON, and says in a warning that a sign-in could not be read
+    rc=0; js="$("$CEL_ROOT/bin/cel" gateway pools --json 2>/dev/null)" || rc=$?
+    [ "$rc" = 0 ] && jq -e '.warnings | type == "array"' <<<"$js" >/dev/null 2>&1 \
+      && [[ "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" == *"could not be read"* ]] \
+      || { echo "$1: rc $rc, answered: ${js:-nothing}"; return 1; }
+  }
+  f=""
+  while IFS=$'\t' read -r p a l pth; do
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
+  done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
+  [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
+  mkdir -p "${f%/*}"; printf 'not json' >"$f"
+  _guc_sign_in "a reading that is not JSON" || { _gw_teardown; return 1; }
+  rm -f "$f"
+  d="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_dir)"
+  rm -rf "$d"; mkdir -p "${d%/*}"; : >"$d"
+  _guc_sign_in "a cache that is not a directory" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A reading that is JSON but whose extra is not a map is not "no login dead": it is unknown.
+test_the_real_pools_json_command_says_a_reading_whose_extra_is_not_a_map_is_unknown() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null
+  local f="" p a l pth rc=0 js
+  while IFS=$'\t' read -r p a l pth; do
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
+  done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
+  [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
+  mkdir -p "${f%/*}"; printf '{"provider":"claude","account":"x","extra":"x"}' >"$f"
+  js="$("$CEL_ROOT/bin/cel" gateway pools --json 2>/dev/null)" || rc=$?
+  { [ "$rc" = 0 ] && [[ "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" == *"could not be read"* ]]; } \
+    || { echo "rc $rc, answered: ${js:-nothing}"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A cache whose folder cannot be searched (its parent is closed to us) is not "never read": it cannot be looked at, so unknown.
+test_the_real_pools_json_command_says_a_sign_in_cache_whose_parent_cannot_be_searched_is_unknown() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null
+  local d parent rc=0 js
+  d="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_dir)"
+  mkdir -p "$d"; parent="${d%/*}"
+  chmod 000 "$parent"
+  js="$("$CEL_ROOT/bin/cel" gateway pools --json 2>/dev/null)" || rc=$?
+  chmod 700 "$parent"
+  { [ "$rc" = 0 ] && [[ "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" == *"could not be read"* ]]; } \
+    || { echo "rc $rc, answered: ${js:-nothing}"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# An agent launches on an account whose sign-in cel could not read, so a bot does too - in that pool and in every other one.
+# Asked of routeOf, which decides: a pool cel knows is dead still stops every bot, as any other fault does.
+test_a_bot_runs_on_an_account_whose_sign_in_could_not_be_read() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null; _gw_ws beta personal >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work
+  workspace_pools:
+    beta: personal"
+  : >"$(gateway_pools_applied_file)"
+  local f="" p a l pth out
+  _guc_route() { # <workspace> -> the pool its bot bills, or the refusal
+    /bin/bash "$CEL_ROOT/tools/bots/host.sh" pool "$1" >"$T/facts.json" 2>"$T/facts.err" || { cat "$T/facts.err"; return 0; }
+    node --input-type=module -e '
+      const { readFileSync } = await import("node:fs");
+      const { routeOf } = await import(process.argv[1]);
+      try { const r = routeOf(JSON.parse(readFileSync(process.argv[2], "utf8")), { workspace: process.argv[3], model: "claude-sonnet-5-5" });
+        console.log(r.pool || JSON.stringify(r) + " " + (r.message || "")); } catch (e) { console.log(e.message); }' \
+      "$CEL_ROOT/tools/bots/session.mjs" "$T/facts.json" "$1" 2>&1
+  }
+  while IFS=$'\t' read -r p a l pth; do
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
+  done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
+  [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
+  # seat two is switched off in the fixture, so seat one is all that pool work has
+  mkdir -p "${f%/*}"; printf 'not json' >"$f"
+  assert_eq "$(_guc_route alpha)" work || { _gw_teardown; return 1; }
+  assert_eq "$(_guc_route beta)" personal || { _gw_teardown; return 1; }
+  f="$(gateway_auth_dir)/claude-c0ffee11-seat-one@example.com.json"
+  jq '.disabled = true' "$f" >"$f.new" && mv "$f.new" "$f"
+  out="$(_guc_route alpha)"
+  assert_contains "$out" "gateway.pools has a fault" || { _gw_teardown; return 1; }
+  assert_contains "$out" "pool work has no usable account" || { _gw_teardown; return 1; }
+  _gw_teardown
+}

@@ -57,14 +57,17 @@ _host_pool() { # <workspace>
   [ -n "$models" ] || models='{}'
   door="$(gateway_door_url)"
   token="$(gateway_door_token_file "$ws")"
+  # an account whose sign-in cel could not read counts here, and a pool that has only such accounts is no fault: agents
+  # launch on it too, and the door says if it is dead
   jq -nc --argjson js "$js" --argjson m "$models" --arg w "$ws" --arg door "$door" --arg tok "$token" '
     ([$js.workspaces[]? | select(.name == $w)][0] // null) as $row
-    | {set: ($js.set == true), ok: ($js.ok == true), applied: ($js.applied == true),
-       faults: [$js.faults[]?.line],
+    | (($js.faults // []) - ($js.unread // [])) as $faults
+    | {set: ($js.set == true), ok: ($js.ok == true or ($js.ok == false and ($faults | length) == 0)), applied: ($js.applied == true),
+       faults: [$faults[].line],
        workspace: (if $row == null then null else {name: $row.name, pool: $row.pool, from: $row.from} end),
        pool: (if $row == null or $row.pool == null then null
               else ([$js.pools[]? | select(.name == $row.pool)][0] // null)
-                | if . == null then null else {name, usable: ([.accounts[] | select(.usable)] | length), size: (.accounts | length)} end
+                | if . == null then null else {name, usable: ([.accounts[] | select(.usable or .sign_in.state == "unknown")] | length), size: (.accounts | length)} end
               end),
        door_url: $door, token_file: $tok, models: $m}'
 }

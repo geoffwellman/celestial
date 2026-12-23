@@ -1,5 +1,7 @@
 {
   "_about": "The sentences cel gateway account on|off asks before a switch, and the Accounts screen's dialog shows. One row per provider x pooled x applied x on/off. The setup both suites use: pool work holds the usable account and one disabled account, and alpha (mapped to work) is its only workspace; core bills personal. lines are the question, warnings are the alerts. Both must say exactly these words.",
+  "_unknown_last": "Turning off, once applied, an account whose sign-in could not be read when its pool has no other known good account. POOL and NAMES are filled in by each suite.",
+  "unknown_last": "Its sign-in could not be read, so it may be the last account in POOL that works: if it does not, NAMES will be refused. Read the quota afresh with cel quota --refresh.",
   "cases": [
     {"id": "claude-pooled-unapplied-off", "provider": "claude", "pooled": true, "applied": false, "on": false,
      "lines": ["Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill work."],

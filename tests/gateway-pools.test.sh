@@ -1113,3 +1113,126 @@ test_gateway_unbilled_check_says_why_it_could_not_look_for_a_wrong_shape_and_for
   assert_contains "$why" "its settings cannot be merged" || { _gw_teardown; return 1; }
   _gw_teardown
 }
+
+# --- pools: a sign-in reading that fails is said, never read as "none" (b255) -------------------------------
+#
+# The sign-in reading answers per claude account: ok, needs_login, not_read (no reading has ever been taken for it: a new
+# box or a new account - not a failure) or unknown (the reading failed for it). An unknown account is not usable on that
+# ground: --check and --json name it, and a pool whose accounts are all dead or unknown refuses the apply.
+
+# The reading file the sign-in reading keeps for one vault credential, by its file name.
+_gw_reading_path() { # <auth file name> -> the cache file its reading is kept in
+  . "$CEL_ROOT/lib/quota.sh"
+  local p a l f
+  while IFS=$'\t' read -r p a l f; do
+    [ "${f##*/}" = "$1" ] && { _sub_cache_file "$p" "$a"; return 0; }
+  done < <(_cpa_accounts)
+  return 1
+}
+
+test_a_failing_sign_in_reading_is_said_and_its_account_is_not_usable() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  default_pool: personal
+  pools:
+    work: { accounts: [$SEAT1] }
+    personal: { accounts: [$SOLO] }
+  workspace_pools:
+    alpha: work"
+  local f; f="$(_gw_reading_path claude-c0ffee11-seat-one@example.com.json)" || { echo "no reading path"; _gw_teardown; return 1; }
+  mkdir -p "${f%/*}"; printf '{"provider": "claude", "acc' >"$f"
+  local js out rc=0
+  js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, [.faults[].field]]' <<<"$js")" '[false,["gateway.pools.work"]]' || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '.faults[0].line' <<<"$js")" "sign-in could not be read" || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c --arg a "$SEAT1" '[.accounts[] | select(.id == $a) | [.usable, .sign_in.state]]' <<<"$js")" '[[false,"unknown"]]' || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" "$SEAT1" || { _gw_teardown; return 1; }
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 1 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "sign-in could not be read" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a pool with no account known to be usable was applied"; _gw_teardown; return 1; }
+  assert_contains "$out" "try again" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_contains "$out" "cel quota --refresh" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "a refused apply wrote the applied file"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A pool with one known good account still applies, beside an account whose sign-in cannot be read.
+test_a_pool_with_one_known_good_account_still_applies_beside_one_whose_sign_in_cannot_be_read() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  default_pool: work
+  pools:
+    work: { accounts: [$SEAT1, $SOLO] }
+    personal: { accounts: [$SEAT2] }
+  workspace_pools:
+    alpha: work"
+  local f; f="$(_gw_reading_path claude-c0ffee11-seat-one@example.com.json)" || { echo "no reading path"; _gw_teardown; return 1; }
+  mkdir -p "${f%/*}"; printf 'not json' >"$f"
+  local js out rc=0
+  js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, (.faults | length)]' <<<"$js")" '[true,0]' || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c --arg a "$SEAT1" --arg s "$SOLO" '[(.accounts[] | select(.id == $a) | .usable), (.accounts[] | select(.id == $s) | .usable)]' <<<"$js")" '[false,true]' || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" "$SEAT1" || { _gw_teardown; return 1; }
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  [ -e "$(gateway_pools_applied_file)" ] || { echo "the pool with a known good account was not applied"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# The reading cannot be made at all (the cache is not a directory): every claude account it would count is unknown.
+test_a_sign_in_reading_that_cannot_be_made_is_unknown_for_every_account_it_would_count() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_email_seat_one
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  default_pool: work
+  pools:
+    work: { accounts: [$SEAT1, $SOLO] }
+    personal: { accounts: [$SEAT2] }
+  workspace_pools:
+    alpha: work"
+  local d; d="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_dir)"
+  mkdir -p "${d%/*}"; : >"$d"
+  local js
+  js="$(cmd_gateway pools --json)"
+  # a cache that is not a folder also breaks the yaml reads (the registry says so too): the sign-in fault is among the faults
+  assert_eq "$(jq -c '.ok' <<<"$js")" 'false' || { _gw_teardown; return 1; }
+  assert_contains "$(jq -c '[.faults[].field]' <<<"$js")" "gateway.pools.work" || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c '[.accounts[] | select(.provider == "claude" and .disabled == false) | [.id, .usable, .sign_in.state]] | sort' <<<"$js")" \
+    "$(jq -nc --arg a "$SEAT1" --arg s "$SOLO" '[[$a,false,"unknown"],[$s,false,"unknown"]] | sort')" || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" "$SOLO" || { _gw_teardown; return 1; }
+  _gw_pools_check
+  assert_contains "$POOLS_OUT" "could not be read" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A new account, never read, is not a failure: no fault, no warning, usable as its credential says, and the apply goes through.
+test_a_new_account_never_read_is_not_a_fault_and_the_apply_goes_through() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  _gw_pools_config "  default_pool: personal
+  pools:
+    work: { accounts: [$SEAT1] }
+    personal: { accounts: [$SOLO, $SEAT2] }
+  workspace_pools:
+    alpha: work"
+  local js
+  js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.ok, (.faults | length), (.warnings | map(select(.field == "gateway.sign_in")) | length)]' <<<"$js")" '[true,0,0]' || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c --arg a "$SEAT1" '[.accounts[] | select(.id == $a) | [.usable, .sign_in.state]]' <<<"$js")" '[[true,"not_read"]]' || { _gw_teardown; return 1; }
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "apply refused a new account that was never read"; _gw_teardown; return 1; }
+  _gw_teardown
+}

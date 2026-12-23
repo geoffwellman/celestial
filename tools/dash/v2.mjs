@@ -2208,6 +2208,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   });
   const FAULT = (f) => ({ field: strOf(f.field) || '', line: strOf(f.line) || '' });
   // cel's status, each field passed on by name; or cel's words for why there is none
+  // the sign-in reading of one claude account as cel says it (lib/quota.sh quota_sign_in); null when cel did not check it
+  const SIGN_IN = (s) => (isObj(s) && ['ok', 'needs_login', 'not_read', 'unknown'].includes(s.state)
+    ? { state: s.state, read: strOf(s.read), why: strOf(s.why) } : null);
   const gatewayStatus = async () => {
     const r = await celBox(['gateway', 'pools', '--json'], '', 60000);
     const v = jsonOf(r);
@@ -2223,7 +2226,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         .filter((p) => p.name),
       core: isObj(v.core) ? { pool: strOf(v.core.pool), from: ['core.pool', 'agents.yaml default', 'box default', 'none'].includes(v.core.from) ? v.core.from : null } : { pool: null, from: null },
       accounts: v.accounts.filter(isObj).map((a) => ({ provider: strOf(a.provider), id: strOf(a.id), org: strOf(a.org), email: strOf(a.email),
-        plan: strOf(a.plan), disabled: a.disabled === true, usable: a.usable === true, pool: strOf(a.pool) }))
+        plan: strOf(a.plan), disabled: a.disabled === true, usable: a.usable === true, pool: strOf(a.pool), sign_in: SIGN_IN(a.sign_in) }))
         .filter((a) => a.provider && a.id),
       workspaces: v.workspaces.filter(isObj).map((w) => ({ name: strOf(w.name), kind: strOf(w.kind), mapped: strOf(w.mapped), pool: strOf(w.pool),
         from: ['map', 'box default', 'none'].includes(w.from) ? w.from : null })).filter((w) => w.name),
