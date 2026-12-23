@@ -36,6 +36,7 @@ import {
 // The pickers' own values for "no pool" and "the box default": a pool name starts with a letter, so these never clash with one.
 const NO_POOL = "(none)"
 const BOX_DEFAULT = "(box default)"
+const AGENTS_DEFAULT = "(agents.yaml default)"
 
 const windowWords = (w: Window) => `${w.name ?? "window"}${w.scope ? ` ${w.scope}` : ""} ${w.used_pct === null ? "no number" : `${Math.round(w.used_pct)}%`}`
 
@@ -207,7 +208,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     if (!feed || !current || busy || !dirty) return
     const sent = current
     setBusy(true)
-    const r = await saveDraft(bodyOf(sent))
+    const r = await saveDraft(bodyOf(sent, savedDraftOf(feed)))
     setBusy(false)
     if (r.ok && r.answer.saved) {
       setDraft((d) => (d === sent ? null : d))
@@ -240,13 +241,18 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     const r = await switchAccount(account.id, on)
     setBusy(false)
     const label = account.email ?? account.id
-    if (r.ok && r.answer.changed) {
-      setSaid([`${label} is ${r.answer.disabled ? "off" : "on"} (read back from the gateway).`, ...r.answer.warnings])
-      refresh()
-      return
+    const word = on ? "on" : "off"
+    // three answers: read back as asked, read back as not asked (cel's words), or not read back, so the state is unknown
+    if (r.ok && r.answer.read_back === "as_asked") {
+      setSaid([`${label} is ${word} (read back from the gateway).`, ...r.answer.warnings])
+    } else if (r.answer?.read_back === "unknown") {
+      setSaid([`The state of ${label} is unknown: the change was sent but the gateway could not be read back, so it may now be ${word}. The page is reading it again.`])
+    } else if (r.answer) {
+      setSaid([`Not switched: ${r.answer.refused ?? "cel did not switch it"}`])
+    } else {
+      setSaid([`The state of ${label} is unknown: cel did not answer (${r.ok ? "" : r.text}), so it may have changed. The page is reading it again.`])
     }
-    const reason = r.ok ? "cel did not switch it" : r.answer ? (r.answer.refused ?? "cel did not switch it") : r.text
-    setSaid([`Not switched: ${reason}`])
+    refresh()
   }
 
   const addNew = () => {
@@ -270,7 +276,15 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     setDraft(next)
     const lands = next.default_pool ? `the box default (${next.default_pool})` : "no pool"
     const back = unmapped.length ? ` ${unmapped.join(", ")} ${unmapped.length === 1 ? "goes" : "go"} to ${lands}.` : ""
-    setSaid((s) => [...s.filter((l) => l.startsWith("Removed ")), `Removed ${name}.${back}${defaultCleared ? " It was the box default pool, so there is none now." : ""}`])
+    // core bills the pool it names: when that is the one removed, core lands where its own rule sends it, as workspaces do
+    const coreBills = current.core_pool ?? feed?.core.pool ?? null
+    let coreNote = ""
+    if (coreBills === name) {
+      const agentsPool = feed?.core.from === "agents.yaml default" && feed.core.pool !== name ? feed.core.pool : null
+      const dest = agentsPool ? `agents.yaml's ${agentsPool}` : next.default_pool ? `the box default (${next.default_pool})` : "no pool"
+      coreNote = ` Core billed ${name}, so core goes to ${dest}.`
+    }
+    setSaid((s) => [...s.filter((l) => l.startsWith("Removed ")), `Removed ${name}.${back}${coreNote}${defaultCleared ? " It was the box default pool, so there is none now." : ""}`])
   }
 
   const usageOf = (name: string) => feed?.usage?.pools.find((u) => u.name === name)
@@ -282,6 +296,11 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
   const accountChoices = [{ value: NO_POOL, label: "No pool" }, ...poolChoices]
   const defaultChoices = [{ value: NO_POOL, label: "No default pool" }, ...poolChoices]
   const workspaceChoices = [{ value: BOX_DEFAULT, label: `Box default (${current?.default_pool ?? "no pool"})` }, ...poolChoices]
+  // core's picker: when agents.yaml gives core its pool, the choice names that pool and what clearing core.pool does (core
+  // keeps agents.yaml's pool); the box default would only clear core.pool and leave agents.yaml's pool in place
+  const agentsPool = feed?.core.from === "agents.yaml default" ? feed.core.pool : null
+  const coreChoices = agentsPool ? [{ value: AGENTS_DEFAULT, label: `No core.pool: agents.yaml's ${agentsPool}` }, ...poolChoices] : workspaceChoices
+  const coreValue = current?.core_pool ?? (agentsPool ? AGENTS_DEFAULT : BOX_DEFAULT)
 
   const lines: string[] = []
   if (error) lines.push(`The dashboard server did not answer (${error}).`)
@@ -510,10 +529,10 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                 </td>
                 <td data-label="Pool">
                   <Select
-                    items={workspaceChoices}
-                    value={current.core_pool ?? BOX_DEFAULT}
+                    items={coreChoices}
+                    value={coreValue}
                     onValueChange={(v) => {
-                      if (v) edit((d) => setCorePool(d, v === BOX_DEFAULT ? null : v))
+                      if (v) edit((d) => setCorePool(d, v === BOX_DEFAULT || v === AGENTS_DEFAULT ? null : v))
                     }}
                   >
                     <SelectLabel className="vh">Pool for core</SelectLabel>
@@ -521,7 +540,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {workspaceChoices.map((c) => (
+                      {coreChoices.map((c) => (
                         <SelectItem key={c.value} value={c.value}>
                           {c.label}
                         </SelectItem>

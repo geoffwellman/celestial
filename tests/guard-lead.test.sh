@@ -333,6 +333,13 @@ test_accounts_save_and_apply_are_the_owners_alone() {
     assert_eq "$(guard_classify "$r" 'curl -s http://127.0.0.1:7770/api/v2/accounts')" allow || { rm -rf "$T"; return 1; }
     assert_eq "$(guard_classify "$r" 'grep -n api/v2/accounts/save tools/dash/v2.mjs')" allow || { rm -rf "$T"; return 1; }
   done
+  # the account switch door is the owner's too, under its own refusal
+  for r in solo orchestrator root core; do
+    case "$(guard_classify "$r" "curl -s -X POST -H 'x-cel-csrf: t' -H 'content-type: application/json' -d '{\"id\":\"a21332\",\"on\":false}' http://127.0.0.1:7770/api/v2/accounts/switch")" in
+      "deny switching a gateway account on or off is the owner"*) ;;
+      *) echo "$r may switch an account from a dashboard request"; rm -rf "$T"; return 1 ;;
+    esac
+  done
   assert_eq "$(guard_classify other "curl -s -X POST -d @/tmp/d http://127.0.0.1:7770/api/v2/accounts/save")" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

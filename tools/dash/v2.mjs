@@ -2309,12 +2309,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const accountSwitch = async (body) => {
     if (!isObj(body) || typeof body.id !== 'string' || !ACCOUNT_ID.test(body.id) || typeof body.on !== 'boolean') return [400, 'a switch is an account id and on or off'];
     const r = await celBox(['gateway', 'account', body.on ? 'on' : 'off', body.id, '--json'], '', 60000);
+    // the PATCH may have reached the gateway whatever cel answered (a timed-out or failed answer included), so the
+    // gateway's state is read again before anything is said
+    await gatewayReread();
     const v = jsonOf(r);
-    if (!isObj(v)) return [502, errorLine(r.err) || 'cel gateway account did not answer'];
+    if (!isObj(v)) return [502, errorLine(r.err) || 'cel gateway account did not answer - the state is read again'];
     const a = { ok: v.ok === true, action: strOf(v.action), id: strOf(v.id), provider: strOf(v.provider), pool: strOf(v.pool),
       disabled: typeof v.disabled === 'boolean' ? v.disabled : null, changed: v.changed === true, applied: v.applied === true,
-      uses: ckArr(v.uses).filter(isStr), warnings: ckArr(v.warnings).filter(isStr), refused: strOf(v.refused) };
-    if (a.changed) await gatewayReread();
+      sent: typeof v.sent === 'boolean' ? v.sent : null, read_back: ['as_asked', 'not_as_asked', 'unknown'].includes(v.read_back) ? v.read_back : null,
+      uses: ckArr(v.uses).filter(isStr), lines: ckArr(v.lines).filter(isStr), warnings: ckArr(v.warnings).filter(isStr), refused: strOf(v.refused) };
     if (!a.ok) return [409, JSON.stringify(a)];
     return [200, JSON.stringify(a)];
   };

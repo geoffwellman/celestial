@@ -164,37 +164,43 @@ export interface SwitchAnswer {
   changed: boolean
   applied: boolean
   uses: string[]
+  lines: string[]
   warnings: string[]
+  // whether a PATCH was sent, and what the gateway read back afterwards (null when nothing was read)
+  sent: boolean | null
+  read_back: "as_asked" | "not_as_asked" | "unknown" | null
   refused: string | null
 }
 
 const listOf = (names: string[]) => (names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`)
 
-// What turning one account on or off starts or stops serving, asked before the switch is made: its pool, the workspaces and
-// core that bill that pool, and the refusal it would cause when it is the last usable account. While the pools are not applied,
-// turning on warns that every agent on the box can use the account until they are.
+// THE QUESTION A SWITCH ASKS. Every sentence is a row of tests/fixtures/account-questions.json (the gateway suite checks the
+// same rows through the verb), keyed by provider, pooled, applied and on or off. Codex and an account in no pool are never
+// restricted by an apply, so they never say "until the pools are applied".
 export function switchQuestion(feed: AccountsFeed, a: GatewayAccount, on: boolean): { title: string; lines: string[]; warnings: string[] } {
   const title = `Turn ${a.email ?? a.id} ${on ? "on" : "off"}?`
   const lines: string[] = []
   const warnings: string[] = []
-  if (a.pool === null) {
-    lines.push(a.provider === "codex" ? "Codex accounts are in no pool, so this account serves any agent that can reach it." : "This account is in no pool.")
-    lines.push(on ? "Turning it on lets agents use it again." : "Turning it off stops agents using it.")
-  } else {
-    const users = feed.workspaces.filter((w) => w.pool === a.pool).map((w) => w.name)
-    if (feed.core.pool === a.pool) users.push("core")
-    const usable = feed.pools.find((p) => p.name === a.pool)?.accounts.filter((x) => x.usable).length ?? 0
-    const who = users.length ? `Workspaces that bill ${a.pool}: ${listOf(users)}.` : `No workspace bills ${a.pool}.`
-    if (on) {
-      lines.push(`Pool ${a.pool} may serve this account again. ${who}`)
-    } else {
-      lines.push(`Pool ${a.pool} stops serving this account. ${who}`)
-      if (a.usable && usable === 1 && users.length) {
-        lines.push(`It is the last usable account in ${a.pool}, so ${listOf(users)} ${feed.applied ? "will be refused" : "will be refused once the pools are applied"}.`)
-      }
-    }
+  const reason = a.provider === "codex" ? "Codex accounts are never pooled" : a.pool === null ? "it is in no pool" : null
+  if (reason !== null) {
+    if (on) warnings.push(`Any agent on this box can use this account, applied or not, because ${reason}.`)
+    else lines.push(`Any agent on this box loses this account, applied or not, because ${reason}.`)
+    return { title, lines, warnings }
   }
-  if (on && feed.applied === false) warnings.push("Pools are not applied, so every agent on this box can use this account until they are.")
+  const pool = a.pool as string
+  const users = feed.workspaces.filter((w) => w.pool === pool).map((w) => w.name)
+  if (feed.core.pool === pool) users.push("core")
+  const names = users.length ? listOf(users) : ""
+  const usable = feed.pools.find((p) => p.name === pool)?.accounts.filter((x) => x.usable).length ?? 0
+  if (feed.applied !== true) {
+    if (on) warnings.push("Until the pools are applied, every agent on this box can use this account, whatever its pool.")
+    else lines.push(`Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill ${pool}.`)
+  } else if (!on) {
+    lines.push(names ? `Pool ${pool} stops serving this account: only the workspaces and core that bill it lose it: ${names}.` : `Pool ${pool} stops serving this account, and no workspace or core bills it, so no agent loses it.`)
+    if (names && a.usable && usable === 1) warnings.push(`It is the last usable account in ${pool}, so ${names} will be refused.`)
+  } else {
+    lines.push(names ? `Pool ${pool} may serve this account again, to the workspaces and core that bill it: ${names}.` : `Pool ${pool} may serve this account again, but no workspace or core bills it.`)
+  }
   return { title, lines, warnings }
 }
 
@@ -254,17 +260,19 @@ export interface SaveBody {
   default_pool: string | null
   default_overflow: string | null
   workspace_pools: Record<string, string> | null
-  core_pool: string | null
+  core_pool?: string | null
 }
 
-export function bodyOf(d: Draft): SaveBody {
-  return {
+// The save body. core_pool is sent only when the owner changed it, so a save never clears a core.pool it did not touch.
+export function bodyOf(d: Draft, saved: Draft): SaveBody {
+  const body: SaveBody = {
     pools: Object.keys(d.pools).length ? d.pools : null,
     default_pool: d.default_pool,
     default_overflow: d.default_overflow,
     workspace_pools: Object.keys(d.workspace_pools).length ? d.workspace_pools : null,
-    core_pool: d.core_pool,
   }
+  if (d.core_pool !== saved.core_pool) body.core_pool = d.core_pool
+  return body
 }
 
 export interface AccountsState {

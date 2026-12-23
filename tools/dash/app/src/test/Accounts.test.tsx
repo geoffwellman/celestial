@@ -15,7 +15,7 @@ let applyReply: { status: number; body: string } | null = null
 let switchReply: { status: number; body: string } | null = null
 const switchAnswer = (b: unknown) => {
   const { id, on } = b as { id: string; on: boolean }
-  return { ok: true, action: on ? "on" : "off", id, provider: "claude", pool: null, disabled: !on, changed: true, applied: false, uses: [], warnings: [], refused: null }
+  return { ok: true, action: on ? "on" : "off", id, provider: "claude", pool: null, disabled: !on, changed: true, applied: false, uses: [], lines: [], warnings: [], sent: true, read_back: "as_asked", refused: null }
 }
 const asked: string[] = []
 const posted: { url: string; body: unknown; csrf: string | null }[] = []
@@ -183,7 +183,6 @@ test("the owner moves an account between pools, out of every pool, and maps a wo
       default_pool: "personal",
       default_overflow: null,
       workspace_pools: { alpha: "work", bundle: "personal", beta: "personal" },
-      core_pool: null,
     },
   })
   expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
@@ -338,7 +337,6 @@ test("from a box with no pools, the owner adds work and personal, places four ac
     default_pool: "personal",
     default_overflow: null,
     workspace_pools: { workco: "work", home: "personal", hustle: "personal", client: "personal" },
-    core_pool: null,
   })
   expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
 }, 20000)
@@ -386,7 +384,6 @@ test("removing a pool unplaces its accounts and sends its workspaces to the box 
     default_pool: "personal",
     default_overflow: null,
     workspace_pools: { bundle: "personal" },
-    core_pool: null,
   })
 })
 
@@ -409,7 +406,7 @@ test("a switch asks first, names the pool and the workspaces it stops serving, a
   await open()
   await user.click(screen.getByRole("switch", { name: "Switch one@example.invalid" }))
   const dialog = await screen.findByRole("alertdialog")
-  expect(dialog).toHaveTextContent("Pool work stops serving this account. Workspaces that bill work: alpha")
+  expect(dialog).toHaveTextContent("Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill work.")
   expect(switches()).toEqual([])
   await user.click(within(dialog).getByRole("button", { name: "Turn off" }))
   await waitFor(() => expect(switches()).toHaveLength(1))
@@ -418,21 +415,23 @@ test("a switch asks first, names the pool and the workspaces it stops serving, a
   expect(await screen.findByRole("status")).toHaveTextContent("one@example.invalid is off (read back from the gateway).")
 })
 
-test("turning off the last usable account of a pool names who will be refused once the pools are applied", async () => {
+test("turning off the last usable account of an applied pool names who will be refused", async () => {
+  feed = accountsFeed({ applied: true })
   const user = userEvent.setup()
   await open()
   await user.click(screen.getByRole("switch", { name: "Switch five@example.invalid" }))
   const dialog = await screen.findByRole("alertdialog")
-  expect(dialog).toHaveTextContent("It is the last usable account in personal, so bundle and beta will be refused once the pools are applied.")
+  expect(dialog).toHaveTextContent("Pool personal stops serving this account: only the workspaces and core that bill it lose it: bundle and beta.")
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("It is the last usable account in personal, so bundle and beta will be refused.")
 })
 
-test("turning an account on while the pools are not applied warns that every agent on the box can use it until they are", async () => {
+test("turning an account on while the pools are not applied warns that every agent on the box can use it, whatever its pool", async () => {
   const user = userEvent.setup()
   await open()
   await user.click(screen.getByRole("switch", { name: "Switch three@example.invalid" }))
   const dialog = await screen.findByRole("alertdialog")
-  expect(dialog).toHaveTextContent("every agent on this box can use this account until they are")
-  expect(within(dialog).getByRole("alert")).toHaveTextContent("every agent on this box can use this account until they are")
+  expect(dialog).toHaveTextContent("Until the pools are applied, every agent on this box can use this account, whatever its pool.")
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Until the pools are applied, every agent on this box can use this account, whatever its pool.")
 })
 
 test("a switch cel refuses shows cel's words and changes nothing on the page", async () => {
@@ -457,6 +456,47 @@ test("core has its own row with a pool picker, and a workspace off the map says 
   await user.click(save)
   await waitFor(() => expect(saves()).toHaveLength(1))
   expect(saves()[0].body).toEqual(expect.objectContaining({ core_pool: "work" }))
+})
+
+test("a switch whose read-back fails says the state is unknown and reads the gateway again", async () => {
+  switchReply = { status: 409, body: JSON.stringify({ ok: false, action: "off", id: "a21332", changed: false, sent: true, read_back: "unknown", refused: "the change was sent but the gateway could not be read back, so a21332 may have changed - read it with cel gateway status", applied: false, uses: [], warnings: [], lines: [], disabled: null, pool: "work", provider: "claude" }) }
+  const user = userEvent.setup()
+  await open()
+  const before = asked.filter((u) => u === "/api/v2/accounts").length
+  await user.click(screen.getByRole("switch", { name: "Switch one@example.invalid" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Turn off" }))
+  expect(await screen.findByText(/The state of one@example.invalid is unknown: the change was sent but the gateway could not be read back, so it may now be off/)).toBeInTheDocument()
+  await waitFor(() => expect(asked.filter((u) => u === "/api/v2/accounts").length).toBeGreaterThan(before))
+})
+
+test("a switch cel never answered says the state is unknown, and the page reads the gateway again", async () => {
+  switchReply = { status: 502, body: "cel gateway account did not answer" }
+  const user = userEvent.setup()
+  await open()
+  const before = asked.filter((u) => u === "/api/v2/accounts").length
+  await user.click(screen.getByRole("switch", { name: "Switch one@example.invalid" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Turn off" }))
+  expect(await screen.findByText("The state of one@example.invalid is unknown: cel did not answer (cel gateway account did not answer), so it may have changed. The page is reading it again.")).toBeInTheDocument()
+  await waitFor(() => expect(asked.filter((u) => u === "/api/v2/accounts").length).toBeGreaterThan(before))
+})
+
+test("when agents.yaml gives core its pool, the picker shows that pool and names what clearing core.pool does", async () => {
+  feed = accountsFeed({ core: { pool: "work", from: "agents.yaml default" } })
+  const user = userEvent.setup()
+  await open()
+  const picker = within(row("Workspaces", "core")).getByRole("combobox", { name: "Pool for core" })
+  expect(picker).toHaveTextContent("No core.pool: agents.yaml's work")
+  await user.click(picker)
+  expect(await screen.findByRole("option", { name: "No core.pool: agents.yaml's work" })).toBeInTheDocument()
+  expect(screen.queryByRole("option", { name: /Box default/ })).toBeNull()
+})
+
+test("removing the pool core bills says where core lands, as the workspaces' notice does", async () => {
+  feed = accountsFeed({ core: { pool: "work", from: "core.pool" } })
+  const user = userEvent.setup()
+  await open()
+  await user.click(within(pool("work")).getByRole("button", { name: "Remove pool" }))
+  expect(await screen.findByText(/Core billed work, so core goes to the box default \(personal\)\./)).toBeInTheDocument()
 })
 
 test("a pool renamed in the draft keeps its accounts, its workspace maps and the default; a taken name is refused", async () => {
@@ -488,7 +528,6 @@ test("a pool renamed in the draft keeps its accounts, its workspace maps and the
     default_pool: "home",
     default_overflow: null,
     workspace_pools: { alpha: "office", bundle: "home" },
-    core_pool: null,
   })
 })
 

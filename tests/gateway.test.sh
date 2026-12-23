@@ -95,6 +95,7 @@ case "\$url" in
     if [ -n "\${GW_MODELS:-}" ]; then printf '%s\n' "\$GW_MODELS"; else
     printf '%s\n' '{"data":[{"id":"gpt-5.5","context_length":272000,"max_output_tokens":8192},{"id":"claude-sonnet-4-6","context_length":200000,"max_output_tokens":64000},{"id":"claude-opus-5-5","context_length":1000000,"max_output_tokens":128000},{"id":"claude-opus-4-8","context_length":1000000,"max_output_tokens":128000},{"id":"claude-custom-unknown","context_length":200000,"max_output_tokens":64000}]}'; fi ;;
   */v0/management/auth-files/status)
+    : > "$T/patched"
     # CLIProxyAPI's on/off: the PATCH names the file and its disabled flag, and the stub rewrites that file's flag the way the gateway does. GW_STATUS_FAIL makes the gateway refuse the PATCH and leaves the file as it was.
     prev=""; for a in "\$@"; do
       if [ "\$prev" = -d ]; then
@@ -106,11 +107,15 @@ case "\$url" in
     printf '%s\n' "\${http_proxy:-}\${HTTP_PROXY:-}\${https_proxy:-}\${HTTPS_PROXY:-}\${all_proxy:-}\${ALL_PROXY:-}" >> "$T/curl.proxyenv"
     cat >/dev/null
     [ -z "\${GW_STATUS_FAIL:-}" ] || exit 22
+    # GW_STATUS_TIMEOUT: the change took effect (above) but the client was cut off before the answer
+    [ -z "\${GW_STATUS_TIMEOUT:-}" ] || exit 28
     printf '{"status":"ok"}' ;;
   */v0/management/auth-files)
     # the gateway's own listing, each file's disabled flag as it stands; GW_LIST_DOWN makes it unreadable
     cat >/dev/null
     [ -z "\${GW_LIST_DOWN:-}" ] || exit 22
+    # GW_LIST_FAIL_AFTER_PATCH: the listing is unreadable once a PATCH has been sent
+    [ -z "\${GW_LIST_FAIL_AFTER_PATCH:-}" ] || [ ! -e "$T/patched" ] || exit 22
     for f in "$T/state/auth"/*.json; do [ -f "\$f" ] || continue; jq -c --arg n "\$(basename "\$f")" '{name: \$n, disabled: (.disabled == true), status: "active"}' "\$f"; done | jq -sc '{files: .}' ;;
   */v0/management/auth-files/fields)
     prev=""; for a in "\$@"; do
@@ -2724,6 +2729,8 @@ test_gateway_account_off_on_the_last_usable_account_of_a_pool_says_who_will_be_r
   workspace_pools:
     bundle: personal"
   local js rc=0
+  # a refusal is only a refusal once the pools are applied: the warning is asked of an applied box
+  : >"$(gateway_pools_applied_file)"
   js="$(cmd_gateway account off "$SOLO" --json)" || rc=$?
   assert_eq "$rc" 0 || { _gw_teardown; return 1; }
   assert_eq "$(jq -r .changed <<<"$js")" true || { _gw_teardown; return 1; }
@@ -2738,7 +2745,7 @@ test_gateway_account_on_while_pools_are_not_applied_warns_every_agent_can_use_it
   js="$(cmd_gateway account on "$SEAT2" --json)" || rc=$?
   assert_eq "$rc" 0 || { _gw_teardown; return 1; }
   assert_eq "$(jq -r .disabled <<<"$js")" false || { _gw_teardown; return 1; }
-  assert_contains "$(jq -r '.warnings | join(" | ")' <<<"$js")" "every agent on this box can use this account until they are" || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '.warnings | join(" | ")' <<<"$js")" "every agent on this box can use this account, whatever its pool" || { _gw_teardown; return 1; }
   _gw_teardown
 }
 
@@ -2850,6 +2857,105 @@ test_gateway_pools_check_names_a_workspace_off_the_map_that_falls_to_the_box_def
   assert_eq "$(jq -r .ok <<<"$js")" true || { _gw_teardown; return 1; }
   cmd_gateway pools --apply --dry-run >/dev/null 2>&1 || { echo "an unmapped workspace stopped the apply"; _gw_teardown; return 1; }
   _gw_teardown
+}
+
+# core.pool is reported whether or not pools are set: a save must never see it as absent and clear it.
+test_gateway_pools_json_reports_a_configured_core_pool_even_with_pools_unset() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_pools_config "core:
+  pool: personal"
+  assert_eq "$(cmd_gateway pools --json | jq -c .core)" '{"pool":"personal","from":"core.pool"}' || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# The answer after a change says what is true: read back as asked, read back as not asked, or not read back at all.
+test_gateway_account_says_unknown_when_the_list_fails_after_the_change() {
+  _gw_account_setup
+  local js rc=0
+  js="$(GW_LIST_FAIL_AFTER_PATCH=1 cmd_gateway account off "$SOLO" --json)" || rc=$?
+  assert_eq "$rc" 1 || { _gw_teardown; return 1; }
+  assert_eq "$(jq -r '[.ok, .changed, .sent, .read_back, .disabled] | map(tostring) | join(" ")' <<<"$js")" "false false true unknown null" || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r .refused <<<"$js")" "may have changed" || { _gw_teardown; return 1; }
+  assert_eq "$(jq -r .disabled "$(gateway_auth_dir)/claude-d00d0001-solo@example.com.json")" true || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A PATCH whose answer never arrives, though the gateway took the change, reads back as asked.
+test_gateway_account_a_timeout_that_took_effect_reads_back_as_asked() {
+  _gw_account_setup
+  local js rc=0
+  js="$(GW_STATUS_TIMEOUT=1 cmd_gateway account off "$SOLO" --json)" || rc=$?
+  assert_eq "$rc" 0 || { _gw_teardown; return 1; }
+  assert_eq "$(jq -r '[.ok, .changed, .sent, .read_back, .disabled] | map(tostring) | join(" ")' <<<"$js")" "true true true as_asked true" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_gateway_account_a_refused_change_reads_back_as_not_asked() {
+  _gw_account_setup
+  local js rc=0
+  js="$(GW_STATUS_FAIL=1 cmd_gateway account off "$SOLO" --json)" || rc=$?
+  assert_eq "$rc" 1 || { _gw_teardown; return 1; }
+  assert_eq "$(jq -r '[.ok, .changed, .sent, .read_back, .disabled] | map(tostring) | join(" ")' <<<"$js")" "false false true not_as_asked false" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# One row of tests/fixtures/account-questions.json, run through the real verb: its question is the row's, in its words.
+_gw_question_case() { # <row json> -> 0 when the verb asks the row's question
+  local c="$1" provider pooled applied on id verb js f
+  provider="$(jq -r .provider <<<"$c")"; pooled="$(jq -r .pooled <<<"$c")"
+  applied="$(jq -r .applied <<<"$c")"; on="$(jq -r .on <<<"$c")"
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null
+  if [ "$provider" = claude ] && [ "$pooled" = false ]; then
+    _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+  workspace_pools:
+    alpha: work"
+    id="$SOLO"
+    f="$(gateway_auth_dir)/claude-d00d0001-solo@example.com.json"
+  elif [ "$provider" = codex ]; then
+    _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: personal
+  workspace_pools:
+    alpha: work"
+    id="$(_gw_acct_id acct-codex)"
+    f="$(gateway_auth_dir)/codex-9f8e7d6c-coder@example.com-plus.json"
+  else
+    _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: personal
+  workspace_pools:
+    alpha: work"
+    id="$SEAT1"; [ "$on" = false ] || id="$SEAT2"
+    f=""
+  fi
+  # turning on needs the account off: the fixtures are on, so the row's own starting state is made here
+  if [ "$on" = true ] && [ -n "$f" ]; then
+    jq '.disabled = true' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  fi
+  [ "$applied" != true ] || : >"$(gateway_pools_applied_file)"
+  verb=off; [ "$on" = true ] && verb=on
+  js="$(cmd_gateway account "$verb" "$id" --json)" || true
+  assert_eq "$(jq -c .lines <<<"$js")" "$(jq -c .lines <<<"$c")" || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c .warnings <<<"$js")" "$(jq -c .warnings <<<"$c")" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# The question is true by provider, pooled, applied and on or off: every row of the shared table, through the verb.
+test_gateway_account_questions_match_the_shared_table() {
+  local table="$CEL_ROOT/tests/fixtures/account-questions.json" n i row
+  n="$(jq '.cases | length' "$table")"
+  for ((i = 0; i < n; i++)); do
+    row="$(jq -c ".cases[$i]" "$table")"
+    _gw_question_case "$row" || { echo "the question for $(jq -r .id <<<"$row") is not the table's"; return 1; }
+  done
 }
 
 # core launches on core.pool, else the agents.yaml default, never the box default pool: a dead default-core pool

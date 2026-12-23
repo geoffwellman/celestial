@@ -367,7 +367,12 @@ like the others (the name must be in `gateway.pools`) and written to `core.pool`
 the box config. An absent `core_pool` leaves `core.pool` exactly as it is, so a
 caller that predates the key changes nothing. `"core_pool": null` (or `""`) clears
 it, and core falls back to the agents.yaml default or the box default. The rest of
-the `core:` section, its keys and comments, is kept byte for byte.
+the `core:` section, its keys and comments, is kept byte for byte. The configured
+`core.pool` is reported by `pools --json` whether or not pools are set, and the
+Accounts screen sends `core_pool` only when the owner changed it, so a save never
+clears a core pool it did not touch. Where agents.yaml gives core its pool, the picker
+names that pool and what clearing does: "No core.pool: agents.yaml's <pool>". Removing
+the pool core bills says where core lands, as the workspaces' notice does.
 
 A save before apply may leave a workspace or core on no pool, since the owner maps
 it next. Once the pools are applied, a save that would leave one is refused: the
@@ -398,14 +403,26 @@ gateway does not list the account's file, or when the account is already in the
 state asked for. Claude and Codex accounts both switch; the gateway's status route
 serves either.
 
-Before the change the verb names what it starts or stops serving: the account's pool,
-and the workspaces and core that bill it. Turning off the last usable account of a
-pool that a workspace or core uses says who will be refused (once the pools are
-applied, or as they will be once they are). Turning an account on while the pools are
-not applied warns that every agent on the box can use it until they are. `--json`
-prints `{ok, action, id, provider, pool, disabled, changed, applied, uses, warnings,
-refused}`, where `disabled` is the state read back. `--check` reads the same and
-changes nothing; an agent may run it, and the guard refuses an agent the switch.
+Before the change the verb asks the question, by provider, pooled, applied and on or
+off. The sentences are one table, `tests/fixtures/account-questions.json`, which the
+gateway suite runs through the verb and the Accounts dialog reads through its own
+test. Codex accounts are never pooled, and an account in no pool is never restricted
+by an apply: both say so, applied or not, and never say "until the pools are applied".
+A pooled Claude account before an apply loses for every agent on the box, not only its
+pool's workspaces; once applied it loses for the pool's workspaces and core, and turning
+off the last usable account of an applied pool says who will be refused. Turning an
+account on before an apply lets every agent use it, whatever its pool. `--json` prints
+`{ok, action, id, provider, pool, disabled, changed, applied, uses, lines, warnings,
+sent, read_back, refused}`.
+
+The answer after a change says what is true, in three cases. `read_back: as_asked`:
+the gateway's listing reads the account as asked. `not_as_asked`: it reads the account
+as it was, and cel says so in its words (refused). `unknown`: the PATCH was sent but the
+listing could not be read back, so the account may or may not have changed. A PATCH
+whose answer timed out may still have taken effect, and is read back like any other.
+The dashboard reads the gateway again after every switch, whatever cel answered, and
+says `unknown` as unknown. `--check` reads the same and changes nothing; an agent may
+run it, and the guard refuses an agent the switch.
 
 **Claude Code through the gateway.** A `via: gateway` profile on
 `runtime: claude` reaches the gateway through Claude Code's own environment:

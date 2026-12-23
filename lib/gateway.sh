@@ -1886,6 +1886,8 @@ gateway_pools_json() {
     elif [ -n "$dp" ]; then corepool="$dp"; corefrom="box default"
     else corefrom="none"; fi
   fi
+  # the configured core.pool is reported whether or not pools are set: a save reads it as the owner's, never as absent
+  if [ "$set_on" != true ] && [ "$core_from" = "core.pool" ]; then corepool="$core_pool"; corefrom="core.pool"; fi
   accounts="$(gateway_accounts_json | jq -c 'map({provider, id, org,
     email: (if .email == "" then null else .email end), plan: (if .plan == "" then null else .plan end),
     disabled, usable: (.ok != false and .disabled != true), pool})')"
@@ -2572,11 +2574,15 @@ _gwa_finish() { # <rc>
     jq -nc --argjson ok "$([ "$rc" = 0 ] && echo true || echo false)" --arg action "$_GWA_ACTION" --arg id "$_GWA_ID" \
       --arg provider "$_GWA_PROVIDER" --arg pool "$_GWA_POOL" --argjson disabled "$_GWA_DISABLED" \
       --argjson changed "$_GWA_CHANGED" --argjson applied "$_GWA_APPLIED" --argjson uses "$_GWA_USES" \
-      --argjson warnings "$_GWA_WARN" --arg refused "$_GWA_REFUSED" \
+      --argjson warnings "$_GWA_WARN" --argjson lines "$_GWA_LINES" --argjson sent "$_GWA_SENT" \
+      --arg read_back "$_GWA_READ_BACK" --arg refused "$_GWA_REFUSED" \
       '{ok: $ok, action: $action, id: $id, provider: ($provider | if . == "" then null else . end),
         pool: ($pool | if . == "" then null else . end), disabled: $disabled, changed: $changed,
-        applied: $applied, uses: $uses, warnings: $warnings, refused: ($refused | if . == "" then null else . end)}'
+        applied: $applied, uses: $uses, lines: $lines, warnings: $warnings, sent: $sent,
+        read_back: ($read_back | if . == "" then null else . end),
+        refused: ($refused | if . == "" then null else . end)}'
   else
+    while IFS= read -r w; do [ -z "$w" ] || printf '%s\n' "$w"; done < <(jq -r '.[]' <<<"$_GWA_LINES")
     while IFS= read -r w; do [ -z "$w" ] || c_warn "$w"; done < <(jq -r '.[]' <<<"$_GWA_WARN")
     if [ -n "$_GWA_REFUSED" ]; then c_err "$_GWA_REFUSED"
     elif [ -n "$_GWA_SAY" ]; then printf '%s\n' "$_GWA_SAY"
@@ -2598,9 +2604,9 @@ gateway_account_cmd() {
   done
   [ -n "$id" ] || die "cel gateway account: name the account id (cel gateway status lists them)"
   _GWA_JSON=$json _GWA_ACTION=$action _GWA_ID=$id _GWA_PROVIDER="" _GWA_POOL="" _GWA_DISABLED=null _GWA_CHANGED=false
-  _GWA_APPLIED=false _GWA_USES='[]' _GWA_WARN='[]' _GWA_REFUSED="" _GWA_SAY=""
-  local want=false cur="" now="" file="" hits n js pj pool="" role mk listing="" sent=0 body
-  local -a warns=()
+  _GWA_APPLIED=false _GWA_USES='[]' _GWA_WARN='[]' _GWA_REFUSED="" _GWA_SAY="" _GWA_LINES='[]' _GWA_SENT=false _GWA_READ_BACK=""
+  local want=false cur="" now="" file="" hits n js pj pool="" role mk listing="" body
+  local -a warns=() lines=()
   local acc_usable usable_now uses="[]" names when=""
   [ "$action" = off ] && want=true
 
@@ -2636,24 +2642,39 @@ gateway_account_cmd() {
   _GWA_DISABLED="$cur"
   if [ "$cur" = "$want" ]; then _GWA_REFUSED="account $id is already $action - nothing changed"; _gwa_finish 1; return; fi
 
-  # what the switch starts or stops serving: the pool it is in, the workspaces and core that bill that pool
+  # The question, by provider, pooled, applied and on or off. Every sentence here is a row of
+  # tests/fixtures/account-questions.json, which the gateway suite and the Accounts dialog both check.
+  # Codex and an account in no pool are never restricted by an apply: any agent can use them, applied or not.
   pj="$(gateway_pools_json 2>/dev/null)" || pj='{}'
   _GWA_APPLIED="$(jq -c '.applied // false' <<<"$pj")"
-  if [ -n "$pool" ]; then
+  local reason=""
+  if [ "$_GWA_PROVIDER" = codex ]; then reason="Codex accounts are never pooled"
+  elif [ -z "$pool" ]; then reason="it is in no pool"; fi
+  if [ -n "$reason" ]; then
+    if [ "$want" = true ]; then lines+=("Any agent on this box loses this account, applied or not, because $reason.")
+    else warns+=("Any agent on this box can use this account, applied or not, because $reason."); fi
+  else
     _GWA_POOL="$pool"
     uses="$(jq -c --arg p "$pool" '[.workspaces[] | select(.pool == $p) | .name] + (if .core.pool == $p then ["core"] else [] end)' <<<"$pj")"
     _GWA_USES="$uses"
+    names=""; [ "$uses" = "[]" ] || names="$(jq -r 'if length == 1 then .[0] else (.[:-1] | join(", ")) + " and " + .[-1] end' <<<"$uses")"
     acc_usable="$(jq -r --arg i "$id" '[.accounts[] | select(.id == $i) | .usable][0] // false' <<<"$pj")"
     usable_now="$(jq -r --arg p "$pool" '[.pools[] | select(.name == $p) | .accounts[] | select(.usable)] | length' <<<"$pj")"
-    if [ "$want" = true ] && [ "$acc_usable" = true ] && [ "$usable_now" = 1 ] && [ "$uses" != "[]" ]; then
-      names="$(jq -r 'if length == 1 then .[0] else (.[:-1] | join(", ")) + " and " + .[-1] end' <<<"$uses")"
-      [ "$_GWA_APPLIED" = true ] || when="once the pools are applied, "
-      warns+=("turning $id off leaves $pool with no usable account - it is the last usable account in $pool, so ${when}$names will be refused")
+    if [ "$_GWA_APPLIED" != true ]; then
+      if [ "$want" = true ]; then lines+=("Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill $pool.")
+      else warns+=("Until the pools are applied, every agent on this box can use this account, whatever its pool."); fi
+    elif [ "$want" = true ]; then
+      if [ -n "$names" ]; then lines+=("Pool $pool stops serving this account: only the workspaces and core that bill it lose it: $names.")
+      else lines+=("Pool $pool stops serving this account, and no workspace or core bills it, so no agent loses it."); fi
+      if [ -n "$names" ] && [ "$acc_usable" = true ] && [ "$usable_now" = 1 ]; then
+        warns+=("It is the last usable account in $pool, so $names will be refused.")
+      fi
+    else
+      if [ -n "$names" ]; then lines+=("Pool $pool may serve this account again, to the workspaces and core that bill it: $names.")
+      else lines+=("Pool $pool may serve this account again, but no workspace or core bills it."); fi
     fi
   fi
-  if [ "$want" = false ] && [ "$_GWA_APPLIED" != true ]; then
-    warns+=("the pools are not applied, so every agent on this box can use this account until they are (cel gateway pools --apply)")
-  fi
+  _GWA_LINES="$(printf '%s\n' "${lines[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
   _GWA_WARN="$(printf '%s\n' "${warns[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
 
   if [ "$check" = 1 ]; then
@@ -2661,27 +2682,29 @@ gateway_account_cmd() {
     _gwa_finish 0; return
   fi
 
+  # Once the PATCH is sent it may have taken effect, even when its answer timed out or failed, so the state is read
+  # back from the gateway's listing and the answer says one of three things: read back as asked, read back as not
+  # asked, or not read back at all (then the change may or may not have happened).
   body="$(jq -nc --arg n "$file" --argjson d "$want" '{name: $n, disabled: $d}')"
-  if printf 'Authorization: Bearer %s\n' "$mk" \
-      | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' -d "$body" "$(gateway_url)/v0/management/auth-files/status" >/dev/null 2>&1; then
-    sent=1
-  fi
-  # the answer is the gateway's own listing, read after the change
+  _GWA_SENT=true
+  printf 'Authorization: Bearer %s\n' "$mk" \
+      | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' -d "$body" "$(gateway_url)/v0/management/auth-files/status" >/dev/null 2>&1 || true
   listing="$(_gateway_account_list "$mk")" || listing=""
   now="$(jq -r --arg n "$file" '(.files // [])[] | select(.name == $n) | (.disabled == true)' <<<"${listing:-null}" 2>/dev/null | head -1)"
-  if [ -n "$now" ]; then _GWA_DISABLED="$now"; else _GWA_DISABLED=null; fi
+  _GWA_DISABLED="${now:-null}"
+  if [ -z "$now" ]; then
+    _GWA_READ_BACK=unknown
+    _GWA_REFUSED="the change was sent but the gateway could not be read back, so $id may have changed - read it with cel gateway status"
+    _gwa_finish 1; return
+  fi
   if [ "$now" = "$want" ]; then
+    _GWA_READ_BACK=as_asked
     _GWA_CHANGED=true
     _GWA_SAY="account $id is $action (read back from the gateway)"
     _gwa_finish 0; return
   fi
-  if [ -z "$now" ]; then
-    _GWA_REFUSED="the gateway no longer lists $id's file after the change - cannot read it back (cel gateway status)"
-  elif [ "$sent" = 1 ]; then
-    _GWA_REFUSED="the gateway took the change but reads $id as still $(_gwa_word "$now") - nothing else changed"
-  else
-    _GWA_REFUSED="the gateway refused the change - $id is still $(_gwa_word "$now") (read back from the gateway), nothing changed"
-  fi
+  _GWA_READ_BACK=not_as_asked
+  _GWA_REFUSED="the gateway did not keep the change - $id is still $(_gwa_word "$now") (read back from the gateway), nothing changed"
   _gwa_finish 1
 }
 
