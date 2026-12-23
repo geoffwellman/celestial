@@ -1286,13 +1286,14 @@ doctor_rex_log_level_lines() {
     return 0
   fi
   out="$(rex_log_level_units --dry-run 2>&1 || true)"
-  if grep -qE 'already sets --log-level (warn|error) ' <<<"$out"; then
-    unit_note="its unit already names --log-level warn, so the next restart applies it"
-  elif grep -q 'already sets --log-level' <<<"$out"; then
-    unit_note="its unit names --log-level $(sed -n 's/.*already sets --log-level \([^ ]*\) .*/\1/p' <<<"$out"), which cel leaves as it is"
-  else
-    unit_note="cel setup writes --log-level $REX_LOG_LEVEL into its unit, and the next restart applies it"
-  fi
+  local named; named="$(sed -n 's/^would change nothing: the unit already names --log-level //p' <<<"$out")"
+  case "$named" in
+    warn|error) unit_note="its unit already names --log-level $named, so the next restart applies it" ;;
+    ?*) unit_note="its unit names --log-level $named, which cel leaves as it is" ;;
+    *) if grep -qE '^would (edit|create|rewrite) ' <<<"$out"; then
+         unit_note="cel setup writes --log-level $REX_LOG_LEVEL into its unit, and the next restart applies it"
+       else unit_note="cel leaves its unit as it is; cel setup --preview-rex-log says why"; fi ;;
+  esac
   c_warn "Rex server (pid $pid) logs at $level, so every control request's INFO line reaches syslog - $unit_note. Rex reads the level only at its next start (the managed Rex upgrade, or core's restart, which ends every Rex session); nothing restarts it for you."
   return 0
 }

@@ -3436,7 +3436,7 @@ _rex_log_level_units() { # [--dry-run]
   [ "$desired" != unit ] && [ -e "$ours" ] && ours_must_go=1
   [ "$desired" = owner ] && owner_change=1
   if [ "$owner_change" = 0 ] && [ "$ours_must_be" = 0 ] && [ "$ours_must_go" = 0 ]; then
-    [ "$dry" = 1 ] && { if [ "$want" = keep ]; then echo "would change nothing: rex.log_level is keep"; else echo "would change nothing: the unit already matches"; fi; }
+    [ "$dry" = 1 ] && { if [ "$want" = keep ]; then echo "would change nothing: rex.log_level is keep"; else echo "would change nothing: the unit already names --log-level $(_rex_cmdline_log_level < <([ "$desired" = unit ] && echo "--log-level=$REX_LOG_LEVEL" || tr ' ' '\n' <<<"$bcmd"))"; fi; }
     return 0
   fi
 

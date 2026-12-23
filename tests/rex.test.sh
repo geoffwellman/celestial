@@ -1295,6 +1295,25 @@ test_rex_log_level_refuses_an_unknown_or_unreadable_setting() {
   return 0
 }
 
+test_doctor_says_what_is_left_to_do_for_the_rex_log_level() {
+  _rexlog_setup
+  local out own="$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf"
+  source "$CEL_ROOT/lib/doctor.sh"
+  _rex_server_status() { printf '{"pid":4242,"instance_id":"i"}'; }
+  _rex_server_cmdline() { printf '%s\n' /usr/bin/rex server run --log-format text; }
+  _says() { out="$(doctor_rex_log_level_lines 2>&1)"; [[ "$out" == *"$2"* ]] || { echo "$1: $out"; return 1; }; }
+  _says 'not written yet' "cel setup writes --log-level warn into its unit" || return 1
+  rex_log_level_units >/dev/null || return 1
+  _says "on the owner's line" "its unit already names --log-level warn, so the next restart applies it" || return 1
+  sed -i 's/ --log-level warn/ --log-level debug/' "$DROPIN"
+  _says 'a level the owner chose' "its unit names --log-level debug, which cel leaves as it is" || return 1
+  rm -f "$DROPIN"; rex_log_level_units >/dev/null || return 1
+  [ -f "$own" ] || { echo "no drop-in of cel's"; return 1; }
+  _says "in cel's own drop-in" "its unit already names --log-level warn, so the next restart applies it" || return 1
+  printf '[Service]\nExecStart=\nExecStart="%s/bin/rex" server run\n' "$T" >"$DROPIN"
+  _says 'a unit cel refuses' "cel leaves its unit as it is; cel setup --preview-rex-log says why" || return 1
+}
+
 test_doctor_takes_keep_as_the_owners_choice() {
   _rexlog_setup
   local out
