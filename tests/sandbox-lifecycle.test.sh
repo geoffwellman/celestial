@@ -57,12 +57,15 @@ _lc_down() {
   # process already gone, which under the suite's set -e must not end the
   # test silently.
   if [ -n "${LIFE:-}" ]; then kill "$LIFE" 2>/dev/null || true; wait "$LIFE" 2>/dev/null || true; fi
+  # What the unit started in a sandbox (a resume, a relay) outlives it, writes under $T and may start one more
+  # launch, so every unit's session is ended before the launches are read.
+  if [ -f "$T/life.pids" ]; then while read -r p; do _lc_stop_session "$p"; done <"$T/life.pids"; fi
   if [ -f "$TMUXF/pids" ]; then while read -r p; do _lc_stop_session "$p"; done <"$TMUXF/pids"; fi
   export PATH="$LC_OLD_PATH"
   unset CEL_SANDBOX_FAKE_DIR CEL_CONFIG_FILE TMUXF LIFE
   rm -rf "$T"
 }
-# Ends the session led by <pid> (a fake launch, its children included) and waits until
+# Ends the session led by <pid> (a fake launch or a lifecycle unit, its children included) and waits until
 # none of it runs. A child that outlived its launch shell was the test's flake: it
 # wrote into $T while rm -rf removed it. Bounded: 10 s, then the test fails loudly.
 _lc_stop_session() { # <pid of a session leader>
@@ -100,9 +103,11 @@ _git_id='git -c user.name=agent -c user.email=agent@sandbox.invalid'
 _root_notes() { jq -c 'select(.to == "root" and .kind != "status")' "$T/inbox/demo.jsonl" 2>/dev/null; }
 _root_status() { jq -c 'select(.to == "root" and .kind == "status")' "$T/inbox/demo.jsonl" 2>/dev/null; }
 _life() {
-  env CEL_SANDBOX_RELAY_SECS=0.2 CEL_SANDBOX_REAP_SECS=3600 "$@" \
+  # its own session, as a launch's is, so _lc_down can end and wait for all it started
+  setsid env CEL_SANDBOX_RELAY_SECS=0.2 CEL_SANDBOX_REAP_SECS=3600 "$@" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>>"$T/life.log" &
   LIFE=$!
+  printf '%s\n' "$LIFE" >>"$T/life.pids"
 }
 _until() { # <shell condition> - true within 20 s, or say what never happened
   local i

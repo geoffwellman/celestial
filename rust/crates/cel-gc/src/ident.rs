@@ -43,6 +43,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::time::Duration;
 
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
@@ -567,6 +568,9 @@ pub(crate) struct Reaped {
     pub stubborn: u64,
 }
 
+/// How long a reap waits for another one to finish before it leaves this sweep to it.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
 /// `cel gc --reap <hours>`: every identified idle agent seen idle, with the
 /// same identity, for `hours`, is stopped (named on a dry run); the clocks
 /// still running are kept in `file`, per boot.
@@ -602,15 +606,24 @@ pub(crate) fn reap(
         }
         let mut name = file.as_os_str().to_owned();
         name.push(".lock");
-        match OpenOptions::new()
+        let Ok(l) = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .open(name)
-        {
-            Ok(l) if l.try_lock().is_ok() => lock = Some(l),
-            _ => return Ok(done),
+        else {
+            return Ok(done);
+        };
+        // A lock can read as held for an instant: a child just forked has a copy of it until its
+        // exec. So it is waited for a moment, and a skip is said.
+        if let Err(skip) = state::take_with(|| l.try_lock(), LOCK_WAIT) {
+            sys::warn(&format!(
+                "gc: no idle agent is looked at this time: {} - the next sweep looks again",
+                skip.why(file)
+            ));
+            return Ok(done);
         }
+        lock = Some(l);
     }
     let previous = match file
         .exists()

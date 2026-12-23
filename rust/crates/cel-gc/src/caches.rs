@@ -607,7 +607,11 @@ pub fn sweep_reviews(
     let open = match open {
         Ok(o) => o,
         Err(why) => {
-            // a folder is kept because the registry cannot be read, so each candidate says so
+            // a folder is kept because the registry cannot be read: the note says so in a real run too (the
+            // kept lines show only in a dry run), and each candidate says so as well
+            s.note = Some(format!(
+                "the reviewer registry cannot be read ({why}), so no review build folder is removed"
+            ));
             for name in cands {
                 s.kept.push((
                     name,

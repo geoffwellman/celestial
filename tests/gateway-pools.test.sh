@@ -742,7 +742,7 @@ test_gateway_pools_check_faults_a_review_pool_that_contradicts_its_mapped_pool()
   # a profiles: that is not a map takes no profile lines with it, and never the review's
   local d; d="$(registry_path alpha)"
   printf 'profiles: [1, 2]\n' >> "$d/workspace.yaml"
-  assert_eq "$(cmd_gateway pools --json 2>/dev/null | jq -c '[.faults[].field]')" '["workspace.alpha.review.pool"]'
+  assert_eq "$(cmd_gateway pools --json 2>/dev/null | jq -c '[.faults[].field] | sort')" '["workspace.alpha","workspace.alpha.review.pool"]'
   _gw_teardown
 }
 
@@ -1096,19 +1096,20 @@ test_core_on_a_dead_manifest_default_pool_is_refused_though_the_box_default_pool
   _gw_teardown
 }
 
-# A workspace whose settings are the wrong shape cannot be checked: the unbilled check returns jq's own
-# status for it, as it did before the reader moved to a descriptor, and 0 only when the settings cannot be
-# produced at all (no file). A zero for a check that failed would read as clean.
-test_gateway_unbilled_check_returns_jq_status_for_wrong_shape_and_zero_for_no_settings() {
+# A workspace whose settings are the wrong shape, or cannot be produced at all, cannot be checked: the unbilled look
+# returns 1 with its reason on stderr. A zero for a look that failed would read as clean.
+test_gateway_unbilled_check_says_why_it_could_not_look_for_a_wrong_shape_and_for_no_settings() {
   _gw_setup
   cmd_gateway install --no-start >/dev/null
   local d; d="$(_gw_ws alpha hustle)"
   sed -i 's/^    gate: bun test$/    gate: bun test\n    role_profiles: oops/' "$d/workspace.yaml"
-  local rc=0
-  _gateway_claude_profile_unbilled alpha "$d" >/dev/null 2>&1 || rc=$?
-  assert_eq "$rc" 5 || { _gw_teardown; return 1; }
+  local rc=0 why
+  why="$(_gateway_claude_profile_unbilled alpha "$d" 2>&1 >/dev/null)" || rc=$?
+  assert_eq "$rc" 1 || { _gw_teardown; return 1; }
+  assert_contains "$why" "could not be checked for Claude billing" || { _gw_teardown; return 1; }
   rc=0
-  _gateway_claude_profile_unbilled alpha "$T/no-such-workspace" >/dev/null 2>&1 || rc=$?
-  assert_eq "$rc" 0 || { _gw_teardown; return 1; }
+  why="$(_gateway_claude_profile_unbilled alpha "$T/no-such-workspace" 2>&1 >/dev/null)" || rc=$?
+  assert_eq "$rc" 1 || { _gw_teardown; return 1; }
+  assert_contains "$why" "its settings cannot be merged" || { _gw_teardown; return 1; }
   _gw_teardown
 }

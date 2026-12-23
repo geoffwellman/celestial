@@ -296,6 +296,28 @@ profile, or a lane's launch-profile; a reviewer's binding is none, since a
 reviewer runs on pi through the gateway - so the owner sees it before he applies
 the pools. Such a profile does not block a save: `pools set` says it as a warning,
 and the dashboard's Check shows it, but `pools --apply` refuses until it is fixed.
+**A workspace that cannot be checked.** The check reads each registered workspace's settings. A workspace it
+cannot read is a fault, not a clean one: a folder that is missing or has no `workspace.yaml`, a `workspace.yaml`
+that is not YAML, a settings shape the check cannot read (a `role_profiles` that is not a map, a `repos` or
+`products` entry that is not one), a pipeline file that is not YAML, a registry that cannot be read. `--check`
+says each one in plain words, with the key at fault where it is known, `--json` lists it in `unchecked` and in
+`faults` (so `ok` is false), and `pools --apply` refuses while one stands, including from the Accounts screen,
+whose Apply is off whenever `faults` is not empty. A workspace whose settings parse but has one key of the wrong
+shape is named with that key, and the checks still answer for the keys that are sound. The reads covered are the
+the merged settings and their shape (`runtime`, `role_profiles`, `repos`, `products`, `worker_profiles`,
+`profiles`), each pipeline file, each lane's `launch-profile`, and the folders they are listed from.
+A `workspace.local.yaml` that is not YAML is not a fault. The merge drops it with a warning, so the check and a
+launch both read `workspace.yaml`'s view without its overrides; `--check` says it as a warning (`its overrides are
+ignored; checked with workspace.yaml alone`), and its rc and `--apply` are not affected. Mending the file brings back
+the launch refusal for a Claude profile with no `via:`.
+Three places are not faults. `pools set` saves a workspace that cannot be checked and says it as a warning, since
+a save applies nothing and the owner corrects the pools there; once the pools apply, the save does not re-apply
+while one stands, and says so. With no pools configured at all, `--check` stays rc 0 and says each one as a
+warning, since nothing would be applied. Once the pools apply, a launch of claude from such a workspace is refused,
+with the same sentence as the last line of the refusal, and the fix. This is every claude launch from it, with or
+without `via: gateway`, since its settings are the ones that would name its pool. A launch of another runtime
+(omp, pi, codex, opencode) from it is not refused: those runtimes do not bill the box's Claude login, and the
+gateway door picks their pool from the workspace map in the box config, which these settings do not change.
 Solo and orchestrator product agents with no profile bound (on the workspace or
 the product) warn in `--check` when their workspace runs claude, and name the key
 to bind; the apply still goes through. A profile nothing names is declared, not in use, and is no fault. The
