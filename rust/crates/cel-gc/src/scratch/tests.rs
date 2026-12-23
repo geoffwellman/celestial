@@ -1207,6 +1207,27 @@ fn a_sweep_in_a_nested_pid_namespace_refuses_and_says_why() {
     }
 }
 
+/// With no scratch folder there is nothing to refuse: gc prints no line, in any namespace.
+#[test]
+fn a_nested_pid_namespace_says_nothing_when_there_is_no_scratch_folder() {
+    let t = fixture("nested-empty");
+    let home = t.0.join("bare-home");
+    fs::create_dir_all(&home).unwrap();
+    let fp = t.0.join("proc");
+    let ns_a = t.0.join("ns-a");
+    fs::write(&ns_a, "").unwrap();
+    fake_self(&fp, "", &ns_a, "pid:[4026532515]");
+    let s = sweep_here(
+        &home,
+        &Proc::new(&fp),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut outside(),
+    );
+    assert!(s.note.is_none() && s.removed.is_empty(), "{s:?}");
+}
+
 /// A moved folder whose pid is a running cel process (a sweep, this one among them) stays moved, and
 /// is reported as such: nothing puts it back while that process runs.
 #[test]

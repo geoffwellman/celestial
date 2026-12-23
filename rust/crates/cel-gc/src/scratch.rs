@@ -841,12 +841,15 @@ pub fn sweep_here(
     dry: bool,
     shares: &mut dyn Shares,
 ) -> Sweep {
+    // With no scratch folder there is nothing to refuse, and gc says nothing.
+    let nothing =
+        fs::symlink_metadata(home.join(ROOT)).is_err_and(|e| e.kind() == ErrorKind::NotFound);
     match nested_pid_namespace(proc) {
-        Some(why) => Sweep {
+        Some(why) if !nothing => Sweep {
             note: Some(why),
             ..Sweep::default()
         },
-        None => sweep(home, proc, uid, now, dry, shares),
+        _ => sweep(home, proc, uid, now, dry, shares),
     }
 }
 
