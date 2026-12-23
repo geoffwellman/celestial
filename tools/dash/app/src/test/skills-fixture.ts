@@ -150,7 +150,6 @@ export const skillDetail = (over: Partial<SkillDetail> & Pick<SkillDetail, "name
 // trash that an agent read again after it was moved there.
 export const audit = (over: Partial<Audit> = {}): Audit => ({
   days: 60,
-  at: "2026-12-17T09:00:00Z",
   reads: { since: "2026-10-01T00:00:00Z", scanned_at: "2026-12-17T08:00:00Z", covered_days: 77, logs: 410 },
   count: 2,
   learned: 4,

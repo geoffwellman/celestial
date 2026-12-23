@@ -83,7 +83,6 @@ export interface TrashRow {
 // learned list costs each agent in prompt tokens, the card that asks the owner, and the trash.
 export interface Audit {
   days: number
-  at: string
   reads: { since: string | null; scanned_at: string | null; covered_days: number | null; logs: number } | null
   count: number
   learned: number

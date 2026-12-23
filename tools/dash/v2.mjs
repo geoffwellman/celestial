@@ -3601,15 +3601,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the list and the sets, read at most once per SKILLS_TTL and shared by every ask. A write the
   // server makes moves skillsGen on: a read that began before it is read again, so a list from
   // before the write is never kept, saved or served as its result.
-  // the audit as the page reads it: the unread by name, the cost, the card, the trash. A skill's path and text stay in cel.
+  // the audit as the page reads it: the unread by name, the cost, the card, the trash. A skill's path and text stay in cel,
+  // and so does its `at`: cel stamps it with the time of each read, so an unchanged list would never read the same twice.
   const auditRow = (a) => !isObj(a) || !Array.isArray(a.unread) ? null : {
-    days: a.days, at: a.at, reads: isObj(a.reads) ? a.reads : null, count: a.count, learned: a.learned, cost: isObj(a.cost) ? a.cost : null,
+    days: a.days, reads: isObj(a.reads) ? a.reads : null, count: a.count, learned: a.learned, cost: isObj(a.cost) ? a.cost : null,
     unread: a.unread.filter(isObj).map((u) => ({ name: u.name, scope: u.scope, last_read: u.last_read ?? null, created: u.created ?? null, tokens: u.tokens })),
     trash: Array.isArray(a.trash) ? a.trash.filter(isObj) : [],
     card: isObj(a.card) ? { id: a.card.id, state: a.card.state, count: a.card.count, filed_at: a.card.filed_at, moved: a.card.moved ?? null, answer: a.card.answer ?? null, answered_at: a.card.answered_at ?? null, reason: a.card.reason ?? null } : null,
   };
   let skillsGen = 0;
   let skillsDone = 0;
+  // the last read, and its text: a read that finds the same list gives back the same object, so its answer stands (skillsFeed)
+  let skillsLast = null;
   const skillsRead = async () => {
     for (;;) {
       const gen = skillsGen;
@@ -3632,7 +3635,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         saveSkillsFeed(out, Array.isArray(places) ? places.map(placeOf) : null);
       }
       skillsDone = gen;
-      return out;
+      const text = JSON.stringify(out);
+      if (skillsLast?.text !== text) skillsLast = { text, out };
+      return skillsLast.out;
     }
   };
   // The warm copy: the list is read in the background after each write the server makes,
@@ -3809,9 +3814,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a read still running is named in `loading`, never drawn as none. The registry's last answer
   // serves at once; with none yet, the saved list does, and the ask waits for the registry only
   // when there is neither.
-  // THE SKILLS ANSWER IS ONE OBJECT FOR AS LONG AS ITS READ, ITS WORKSPACES AND ITS LOADING ARE THE SAME. The page polls it, so
+  // THE SKILLS ANSWER IS ONE OBJECT FOR AS LONG AS ITS LIST, ITS WORKSPACES AND ITS LOADING SAY THE SAME, however often cel is read. The page polls it, so
   // an answer built per ask would be a new body each time (its `at` moved) and a new compressed copy each time. `at` is when
-  // this answer was made, which is when its read was made or when the workspaces last moved. The compressed copy is kept by
+  // this answer was made, which is when the list, the workspaces or the loading last changed. The compressed copy is kept by
   // this object (keepBody), so an unchanged list is neither compressed nor hashed again.
   let skillsEnv = null;
   const skillsFeed = async () => {
@@ -3827,7 +3832,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // slower than the wait: the skills from before it, still named in `loading`
     const read = got ? got.v : flights.skills?.v;
     const ws = places && places.v;
-    const src = ws || copyPlaces;
+    const listed = ws ? ws.map(placeOf) : copyPlaces || [];
+    const src = JSON.stringify(listed);
     const loading = [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])].join(',');
     const error = read ? read.error : got ? 'the skills could not be read' : null;
     if (skillsEnv && skillsEnv.read === read && skillsEnv.src === src && skillsEnv.loading === loading && skillsEnv.error === error) return skillsEnv.out;
@@ -3837,7 +3843,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       sets: read ? read.sets : [],
       audit: read ? read.audit ?? null : null,
       error,
-      workspaces: ws ? ws.map(placeOf) : copyPlaces || [],
+      workspaces: listed,
       loading: loading ? loading.split(',') : [],
     };
     skillsEnv = { read, src, loading, error, out };

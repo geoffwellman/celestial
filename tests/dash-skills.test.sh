@@ -358,3 +358,39 @@ JSON
   assert_contains "$(_sk_calls)" "skills audit --tick --json" || { echo "the monthly pass never ran"; return 1; }
   _sk_down
 }
+
+# An unchanged list is the same answer, byte for byte, however often it is read again, so its compressed copy is made
+# once: the page asks every 8 s and each ask starts a new read of cel. cel stamps its audit with the time of each read;
+# that alone is not a change. A real change is a new answer.
+test_the_answer_stays_the_same_bytes_across_reads_until_something_changes() {
+  CEL_DASH_SKILLS_TTL_MS=200 _sk_boot || return 1
+  local i n a b
+  _sk_audit_at() { printf '{"days":60,"at":"%s","reads":null,"count":2,"learned":4,"cost":null,"unread":[],"trash":[],"card":null}\n' "$1" > "$T/state/audit.json"; }
+  _sk_feed() { curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/skills"; }
+  # asks, a little apart, until cel has been read twice more from start to end
+  _sk_reread() {
+    n="$(grep -c '^skills audit --json' "$T/state/calls.log")"
+    for i in $(seq 1 80); do
+      _sk_feed > /dev/null
+      [ "$(grep -c '^skills audit --json' "$T/state/calls.log")" -ge $((n + 3)) ] && return 0
+      sleep 0.25
+    done
+    echo "the list was not read again"; return 1
+  }
+  _sk_audit_at "2026-12-17T09:00:00Z"
+  for i in $(seq 1 60); do
+    a="$(_sk_feed)"
+    [ "$(jq -r '"\(.loading | length) \(.audit.count // 0)"' <<<"$a")" = "0 2" ] && break; sleep 0.2
+  done
+  assert_eq "$(jq -r '.audit.count' <<<"$a")" "2" || return 1
+  _sk_audit_at "2026-12-17T09:00:08Z"
+  _sk_reread || return 1
+  b="$(_sk_feed)"
+  assert_eq "$b" "$a" || { echo "an unchanged list was a new answer after a re-read"; return 1; }
+  printf '%s\n' '[{"set":"tidy-set","skills":["tidy-tips"],"workspaces_on":[]}]' > "$T/state/sets.json"
+  _sk_reread || return 1
+  b="$(_sk_feed)"
+  assert_eq "$(jq -r '.sets[0].workspaces_on | length' <<<"$b")" "0" || { echo "a real change did not reach the page"; return 1; }
+  [ "$(jq -r .at <<<"$b")" != "$(jq -r .at <<<"$a")" ] || { echo "the changed answer kept the old time"; return 1; }
+  _sk_down
+}

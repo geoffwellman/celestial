@@ -109,6 +109,7 @@ const json = JSON.stringify({ rows: Array.from({ length: 200 }, (_, i) => ({ i, 
   check(feedRoute('/api/v2/%70r-media?src=a') === false, 'a percent-encoded picture is not compressed');
   check(feedRoute('/api/v2/x/../live?ws=alpha') === false, 'a dotted path to the live stream is not compressed');
   check(feedRoute('/api/v2/live?ws=alpha') === false, 'the live stream is not compressed');
+  check(feedRoute('//') === false, 'a url the parser refuses is not a feed, and does not throw');
   check(feedRoute('/api/talk/status') === false, 'talk is not compressed here');
 }
 // a write() before end(): the held headers go first, plain, and the chunk follows; end() then only ends the response

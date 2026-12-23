@@ -36,7 +36,9 @@ export const stats = () => ({ compressions: runs, kept: kept.size });
 // as the router resolves it), with its name decoded as the router's own match is not. A picture (pr-media) and the live
 // stream are never compressed, by any spelling of their path.
 export const feedRoute = (url) => {
-  const path = new URL(String(url || ''), 'http://localhost').pathname;
+  // every feed is asked for under this path as written; anything else (`//` among it, which the parser refuses) is not one
+  if (!String(url || '').startsWith('/api/v2/')) return false;
+  const path = new URL(url, 'http://localhost').pathname;
   if (!path.startsWith('/api/v2/')) return false;
   let name;
   try { name = decodeURIComponent(path.slice('/api/v2/'.length)); } catch { return false; }
