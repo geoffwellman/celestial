@@ -314,6 +314,8 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   const pipeline: Pipeline | null = (draft !== null && now?.valid ? now.pipeline : null) ?? saved?.c.pipeline ?? f.pipeline ?? (f.text === null ? (f.example?.pipeline ?? null) : null)
   const source =
     draft !== null && now?.valid ? "your draft, not saved yet" : saved || f.pipeline ? "the saved file" : f.text === null && f.example ? "Celestial's own pipeline, the documented example" : null
+  // the saved file's own problems, when Steps shows it: cel gives the steps of a file only this box refuses
+  const unfit = source === "the saved file" && !saved && !f.valid ? f.problems.length : 0
   const problems = now ? now.problems : draft === null && !saved ? f.problems : []
   const bad = new Set(problems.map(lineOf).filter((n): n is number => n != null))
   const lines = text.split("\n").length
@@ -366,7 +368,10 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
         <TabsPanel value="steps">
           {pipeline ? (
             <>
-              <p className="meta">Showing {source}.</p>
+              <p className="meta">
+                Showing {source}.
+                {unfit > 0 && ` It is not valid (${unfit} ${unfit === 1 ? "problem" : "problems"}). The problems are listed in YAML and Canvas.`}
+              </p>
               <Steps key={source} p={pipeline} label={`Steps of ${row.name}'s pipeline`} />
             </>
           ) : (
