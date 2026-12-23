@@ -890,3 +890,71 @@ test_rc_keeps_a_lost_entry_checkout_whose_tracked_file_changed_mode() {
   assert_contains "$(cat "$T/out")" "README (changed)" || { cat "$T/out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# AN UNREADABLE PACKET THAT MAY NAME ONE CHECKOUT KEEPS THAT CHECKOUT, AND NO OTHER. A bad packet for PR 70 (sorted
+# before PR 71, which is removable) must not stop 71, nor an ordinary removable checkout sorted after it.
+test_rc_a_bad_packet_for_one_pr_keeps_only_that_checkout() {
+  _rc_fixture
+  local head a b c
+  head="$(_rc_lost_base)"
+  a="$(_rc_lost_checkout widget-pr-70)"; touch -d '-3 days' "$a"
+  b="$(_rc_lost_checkout widget-pr-71)"; touch -d '-2 days' "$b"
+  c="$(_rc_checkout widget-pr-72)"; touch -d '-1 days' "$c"
+  _rc_retired_packet "$b" widget-pr-71-review "$head" done
+  printf '{"version":' > "$T/rex/retirements/widget-pr-70-review.json"
+  _rc_run 0
+  _rc_gone "$b" || { echo "71 was kept by a packet for 70"; cat "$T/out"; rm -rf "$T"; return 1; }
+  [ -d "$a" ] || { echo "70 was removed under its unreadable packet"; cat "$T/out"; rm -rf "$T"; return 1; }
+  _rc_gone "$c" || { echo "an ordinary checkout behind 70 was kept"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 evidence" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "$a" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE SAME FOR AN ORDINARY REMOVABLE CHECKOUT SORTED AFTER THE BAD PACKET'S: a healthy checkout of PR 72 goes.
+test_rc_a_bad_packet_for_one_pr_does_not_stop_an_ordinary_checkout_after_it() {
+  _rc_fixture
+  local a c
+  _rc_lost_base >/dev/null
+  a="$(_rc_lost_checkout widget-pr-70)"; touch -d '-3 days' "$a"
+  (umask 077 && mkdir -p "$T/rex/retirements")
+  printf '{"version":' > "$T/rex/retirements/widget-pr-70-review.json"
+  c="$(_rc_checkout widget-pr-72)"; touch -d '-1 days' "$c"
+  _rc_run 0
+  _rc_gone "$c" || { echo "an ordinary checkout after an unreadable packet was kept"; cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN UNREADABLE PACKET NAMING NO PR MAY NAME ANY LOST CHECKOUT: every lost checkout is kept, with the reason, and an
+# ordinary removable checkout is not.
+test_rc_a_bad_packet_naming_no_pr_keeps_every_lost_checkout_and_no_ordinary_one() {
+  _rc_fixture
+  local head l1 l2 c
+  head="$(_rc_lost_base)"
+  l1="$(_rc_lost_checkout widget-pr-71)"; touch -d '-3 days' "$l1"
+  l2="$(_rc_lost_checkout widget-pr-73)"; touch -d '-2 days' "$l2"
+  _rc_retired_packet "$l1" widget-pr-71-review "$head" done
+  printf '{"version":' > "$T/rex/retirements/unlabelled.json"
+  c="$(_rc_checkout widget-pr-72)"; touch -d '-1 days' "$c"
+  _rc_run 0
+  [ -d "$l1" ] && [ -d "$l2" ] || { echo "a lost checkout was removed under an unreadable packet"; cat "$T/out"; rm -rf "$T"; return 1; }
+  _rc_gone "$c" || { echo "an ordinary checkout was kept by an unreadable packet naming no PR"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "2 evidence" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A RETIREMENT FOLDER THAT CANNOT BE READ IN FULL STILL KEEPS EVERY CHECKOUT, lost or not, and says so once.
+test_rc_an_unreadable_retirement_folder_keeps_every_checkout() {
+  _rc_fixture
+  local head l c
+  head="$(_rc_lost_base)"
+  l="$(_rc_lost_checkout widget-pr-71)"; touch -d '-3 days' "$l"
+  _rc_retired_packet "$l" widget-pr-71-review "$head" done
+  c="$(_rc_checkout widget-pr-72)"; touch -d '-1 days' "$c"
+  chmod 755 "$T/rex/retirements"
+  _rc_run 0
+  chmod 700 "$T/rex/retirements"
+  [ -d "$l" ] && [ -d "$c" ] || { echo "a checkout was removed while the folder could not be read"; cat "$T/out"; rm -rf "$T"; return 1; }
+  [ "$(grep -c 'could not be read in full' "$T/out")" = 1 ] || { echo "not said once"; cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

@@ -1805,7 +1805,8 @@ export const lookupCited = (state, dry = false) => lookupScan(state, dry).cited;
 // A CHECKOUT WHOSE GIT ENTRY IS LOST. Git cannot say whose it is (its record is gone), so the retained reviewer packets
 // that name its path do. retiredCheckout answers for that one path with each such packet's identity (workspace, repo,
 // PR), the head its retirement recorded, and whether that retirement completed: a .retired.json that names the packet by
-// its path and its hash. Only the packets that name the path are read in full. {unknown: <why>} when the folder cannot be
+// its path and its hash. Only the packets that name the path are read in full. {blocked: <why>} when an unreadable packet
+// may name this path: only this checkout is kept for it. {unknown: <why>} when the folder as a whole cannot be
 // read in full, so the caller keeps the checkout. A dry run writes nothing.
 const retirementCompleted = (directory, files, prepared, preparedHash) => files.some(filename => {
   if (!filename.endsWith('.retired.json')) return false;
@@ -1853,7 +1854,8 @@ export function retiredCheckout(state, checkout, { readOnly = false, racyMs } = 
     }
     const named = unreadable.find(name => !aboutAnother(name));
     if (!readOnly) index.save();
-    if (named !== undefined) return { unknown: `retirement packet ${named} cannot be read, and it may name this checkout` };
+    // blocked is this checkout's alone: the folder as a whole was read, and only this checkout is kept for it
+    if (named !== undefined) return { blocked: `retirement packet ${named} cannot be read, and it may name this checkout` };
     return { records };
   } catch (error) {
     return { unknown: error?.message || error?.code || 'unreadable' };

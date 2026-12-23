@@ -495,6 +495,11 @@ impl Gc {
             self.rc_unknown(why.to_string());
             return Ok(Err(("evidence", String::new())));
         }
+        // an unreadable packet that may name this checkout keeps this checkout alone, and says why for it:
+        // the pass goes on with every other checkout
+        if let Some(why) = v.get_str("blocked") {
+            return Ok(Err(("evidence", format!("{d} ({why})"))));
+        }
         let Some(Value::Arr(records)) = v.get("records") else {
             return unresolved();
         };
@@ -703,7 +708,10 @@ impl Gc {
         }
         let same = match &id.lost {
             None => identify(d, clones).as_ref() == Some(id),
-            Some(_) => matches!(&self.lost_ident(d, clones)?, Ok(again) if again == id),
+            Some(_) => match self.lost_ident(d, clones)? {
+                Ok(again) => again == *id,
+                Err(veto) => return Ok(Err(veto)),
+            },
         };
         if !same {
             return v("unresolved");
