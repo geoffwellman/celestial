@@ -190,6 +190,8 @@ function orchs(){return ((F.fleet||{}).orchestrators)||[]}
 // themselves: in solo they are the ones at work
 function solos(){return orchs().filter(function(o){return o.mode==='solo'})}
 function soloWhat(o){return (o.product||'')+(o.lane?' · lane '+o.lane:'')+(o.branch?' · '+o.branch+(o.pr?' #'+o.pr:''):'')}
+// the review words the page prints for a PR (the same words as review.mjs reviewWords, which talk uses)
+var REVIEW_WORDS={APPROVED:'approved',CHANGES_REQUESTED:'changes requested',REVIEW_REQUIRED:'not reviewed yet',APPROVAL_UNREAD:'approval still being read',APPROVAL_UNAVAILABLE:'approval could not be read'};
 function revs(){return ((F.fleet||{}).reviewers)||[]}
 // working and blocked first: a pane that finished hours ago is still listed,
 // below the ones that need watching
@@ -525,7 +527,7 @@ function renderDrawer(){
   var lines=feedItems('activity').filter(function(x){return x.text.indexOf(a.name)>=0||(a.pr&&x.text.indexOf('#'+a.pr.number)>=0)}).slice(0,5);
   var html='<div class="sub">'+esc(a.ws)+(a.backend==='rex'?' · a Rex session':'')+'</div><h4>Now</h4><div>'+esc(a.status||'')+(a.now&&a.now!==a.status?' · '+esc(a.now):'')+'</div>'+
     '<h4>Last lines</h4><pre class="mono tail">'+(lines.length?lines.map(function(x){return hhmm(x.ts)+' '+esc(x.text)}).join('\n'):'nothing recorded yet')+'</pre>'+
-    '<h4>PR</h4><div>'+(a.pr?'<a href="'+esc(a.pr.url)+'" target="_blank" rel="noopener">'+esc(a.pr.repo+'#'+a.pr.number)+'</a> '+esc(a.pr.title)+' <span class="sub">'+esc(a.pr.review||'')+'</span>':'no PR yet')+'</div>'+
+    '<h4>PR</h4><div>'+(a.pr?'<a href="'+esc(a.pr.url)+'" target="_blank" rel="noopener">'+esc(a.pr.repo+'#'+a.pr.number)+'</a> '+esc(a.pr.title)+' <span class="sub">'+esc(REVIEW_WORDS[a.pr.review]||'')+'</span>':'no PR yet')+'</div>'+
     '<h4>Inbox</h4><div>'+(mail.length?mail.slice(-3).map(function(x){return '<div class="sub">'+hhmm(x.ts)+' '+esc(x.fromName||x.from)+': '+esc(String(x.message).slice(0,140))+'</div>'}).join(''):'<span class="sub">nothing addressed to it</span>')+'</div>';
   $('dname').textContent=a.name;
   var di=$('dinfo');if(di._html!==html){di._html=html;di.innerHTML=html}

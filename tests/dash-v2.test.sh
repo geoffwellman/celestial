@@ -1849,12 +1849,54 @@ _v2_head_fixture() { # <head the approval is for>: the PR's head is sha-pushed
 }
 _v2_review_of_9() { _v2_get "$(_v2_url 'home?ws=all')" | jq -r '.prs[] | select(.number == 9) | .review'; }
 _v2_review_is() { [ "$(_v2_review_of_9)" = "$1" ]; }
+_v2_review_of_n() { _v2_get "$(_v2_url 'home?ws=all')" | jq -r --argjson n "$1" '.prs[] | select(.number == $n) | .review'; }
+# A cold start, with the first approvals run still in flight, reads as still being read, never as could not be read (b239).
+test_v2_a_cold_start_with_the_first_approvals_run_in_flight_reads_as_still_being_read() {
+  export CEL_DASH_APPROVALS_TTL_MS=1 CEL_DASH_FEED_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture; echo 30 > "$T/approvals-slow"
+  # the PR list arrives while the approvals run is still in flight
+  _v2_wait_for 20 _v2_listed_and_still_reading || { echo "never listed while reading: $(_v2_get "$(_v2_url 'home?ws=all')" | jq -c '{loading, prs: [.prs[] | .number]}')"; _v2_down; return 1; }
+  local first; first="$(_v2_review_of_9)"
+  assert_eq "$first" "APPROVAL_UNREAD" || { echo "first read: $first"; _v2_down; return 1; }
+  _v2_down
+}
+# A PR newer than the last approvals answer: the forge says APPROVED, cel has not answered for it, so it is still being read; the
+# next answer that names it corrects it (b239 a1, a2).
+test_v2_a_pr_newer_than_the_last_answer_is_not_approved_by_the_forge() {
+  export CEL_DASH_APPROVALS_TTL_MS=1 CEL_DASH_FEED_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture
+  sed -i '/"number":10,"title":"redo"/s|"reviewDecision":"CHANGES_REQUESTED"|"reviewDecision":"APPROVED"|' "$T/bin/gh"
+  _v2_wait_for 40 _v2_ran || { echo "the approvals run never landed"; _v2_down; return 1; }
+  _v2_wait_for 20 _v2_review_of_n_is 10 APPROVAL_UNREAD || { echo "newer PR reads: $(_v2_review_of_n 10)"; _v2_down; return 1; }
+  cat >"$T/approvals" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/approvals.log"
+echo ok >> "$T/approvals.outcome"
+printf '%s' '[{"ref":"widget#10","state":"approved","head":"sha-10"},{"ref":"widget#9","state":"approved","head":"'"\$(cat "$T/approvals-head" 2>/dev/null || echo sha-pushed)"'"}]'
+EOF
+  _v2_wait_for 40 _v2_review_of_n_is 10 APPROVED || { echo "corrected PR reads: $(_v2_review_of_n 10)"; _v2_down; return 1; }
+  _v2_down
+}
+_v2_review_of_n_is() { [ "$(_v2_review_of_n "$1")" = "$2" ]; }
+_v2_listed_and_still_reading() { _v2_get "$(_v2_url 'home?ws=all')" | jq -e '(.loading | index("approvals") != null) and ([.prs[] | select(.number == 9)] | length == 1)' >/dev/null; }
+# A cel product's PR whose approvals read failed with no answer kept is never approved, though the forge says APPROVED (b239): it
+# is "could not be read", and the page says so.
+test_v2_a_cel_pr_with_no_answer_after_a_failed_read_is_never_approved_by_the_forge() {
+  export CEL_DASH_APPROVALS_TTL_MS=1 CEL_DASH_FEED_TTL_MS=1
+  _v2_boot; _v2_approvals_fixture; touch "$T/approvals-fail"
+  sed -i '/ABC-3-clash/s|"reviewDecision":""|"reviewDecision":"APPROVED"|' "$T/bin/gh"
+  local i ok=0
+  for i in $(seq 1 80); do _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; grep -q '^fail$' "$T/approvals.outcome" 2>/dev/null && { ok=1; break; }; sleep 0.5; done
+  [ "$ok" = 1 ] || { echo "no failed run"; _v2_down; return 1; }
+  _v2_wait_for 20 _v2_review_is APPROVAL_UNAVAILABLE || { echo "review of 9: $(_v2_review_of_9)"; _v2_down; return 1; }
+  _v2_down
+}
 _v2_ran() { _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; grep -q '^ok$' "$T/approvals.outcome" 2>/dev/null; }
 test_v2_an_approval_for_an_old_head_does_not_approve_the_pushed_pr() {
   export CEL_DASH_APPROVALS_TTL_MS=1
   _v2_boot; _v2_approvals_fixture; _v2_head_fixture sha-old
   _v2_wait_for 40 _v2_ran || { echo "the approvals run never landed"; _v2_down; return 1; }
-  assert_eq "$(_v2_review_of_9)" "REVIEW_REQUIRED" || { _v2_down; return 1; }
+  assert_eq "$(_v2_review_of_9)" "APPROVAL_UNREAD" || { _v2_down; return 1; }
   _v2_down
 }
 test_v2_an_approval_for_the_current_head_approves_the_pr() {

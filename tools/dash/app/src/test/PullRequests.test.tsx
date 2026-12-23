@@ -151,6 +151,17 @@ test("a call for an older head gives way to the current head's preview, and anyt
   expect(await words("celestial#604")).toBe("risk: land")
 })
 
+test("a PR whose approval is still being read says so, and one whose read failed says that; neither says approved", async () => {
+  feed = pulls([card({ repo: "celestial", number: 592, review: "APPROVAL_UNREAD", checks: "green" }),
+    card({ repo: "celestial", number: 593, review: "APPROVAL_UNAVAILABLE", checks: "green" })])
+  render(<PullRequests ws="all" />)
+  const unread = within(await cardOf("celestial#592"))
+  expect(unread.getByText("approval still being read")).toBeVisible()
+  expect(unread.queryByText("approved")).toBeNull()
+  expect(within(await cardOf("celestial#593")).getByText("approval could not be read")).toBeVisible()
+  expect(within(await group(/^Ready to land/)).queryByRole("link", { name: "celestial#592" })).toBeNull()
+})
+
 test("a builder fallback is identified on the cover, not presented as QA", async () => {
   feed = pulls([card({ repo: "celestial", number: 586, ui: true, visualsKind: "screenshot", visuals: [
     { name: "screen.png", kind: "image", role: "shot", source: "builder", src: PICTURE.after },

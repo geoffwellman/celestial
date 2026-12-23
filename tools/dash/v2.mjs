@@ -22,6 +22,7 @@ import { boxFacts } from './box-facts.mjs';
 import { stampOf } from './cached.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
+import { reviewOf } from './review.mjs';
 import { liveTtl } from './livetalk.mjs';
 import { botsDir, stateDir } from '../bots/dirs.mjs';
 import { dayOf, readStore } from '../bots/store.mjs';
@@ -597,8 +598,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const openFor = async (name) => {
     const ws = (await workspaces()).find((w) => w.name === name);
     if (!ws) return null;
+    // each row's review is the one every reader shows (review.mjs), read from the same approvals answer as the cards
     const rows = await open([ws]);
-    return { rows, unreadable: openAccess([ws]), reading: openReading([ws]), repos: ws.repos.filter((r) => r && r.name).length };
+    const appr = await approvals([ws], rows);
+    const cel = celOfFor([ws]);
+    const reviewed = rows.map((p) => ({ ...p, review: reviewFor(p, appr, cel, answerOf(p, appr)) }));
+    return { rows: reviewed, unreadable: openAccess([ws]), reading: openReading([ws]), repos: ws.repos.filter((r) => r && r.name).length };
   };
 
   // ---- activity -----------------------------------------------------------
@@ -968,12 +973,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // not the ones to ask for.
   const approvals = async (wss, pulls, peek = false) => {
     const out = new Map();
+    const unanswered = new Map();
+    out.unanswered = unanswered;
     const ats = [];
     await Promise.all(wss.map(async (ws) => {
       const solo = soloRepos(ws);
       const refs = pulls.filter((p) => p.ws === ws.name && solo.has(p.repo)).map((p) => `${p.repo}#${p.number}`);
       if (!refs.length) return;
-      const k = peek ? keptOf[`approvals:${ws.name}`] || { v: null, at: 0 } : kept(`approvals:${ws.name}`, {
+      // peek with nothing kept yet: no answer and no failure, so the rows read as still being read (v undefined), never failed
+      const k = peek ? keptOf[`approvals:${ws.name}`] || { v: undefined, at: 0 } : kept(`approvals:${ws.name}`, {
         ttlMs: APPROVALS_TTL(), savedAs: { kind: 'approvals', key: ws.name },
         // a verdict recorded on this box; one given on the forge has no file here and waits for the ttl
         changedAt: () => stampOf([reviewsFile(ws)]), drop: dropPulls,
@@ -996,6 +1004,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // A failing run keeps serving the last good rows with their time, and the source is named
       // unavailable; rows older than APPROVALS_MAX_MS are dropped, and it stays unavailable.
       const young = !!got && Date.now() - k.at <= APPROVALS_MAX_MS();
+      // a PR with no row here is still being read while the workspace has an answer (a PR newer than it) or none yet; it
+      // has failed when the last run failed, or the answer is too old to stand on (review.mjs: "reading" or "failed")
+      unanswered.set(ws.name, k.failing || k.v === null || (got && !young) ? 'failed' : 'reading');
       if (!peek) note(`approvals:${ws.name}`, young && !k.failing ? got : null);
       if (!young || k.failing) out.unavailable = true;
       if (!young) return;
@@ -1047,10 +1058,23 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     for (const k of Object.keys(flights)) if (k.startsWith('home:open:')) delete flights[k]; // composed from the old list
     dropPulls(); arrived();
   };
-  const REVIEW_OF = { approved: 'APPROVED', changes: 'CHANGES_REQUESTED' };
+  // THE REVIEW OF ONE PR, as every reader shows it (review.mjs reviewOf). cel's answer counts only for the PR's current head: an
+  // answer for another head is no answer, and a PR with no answer is never approved, whatever the forge says.
+  const answerOf = (p, appr) => {
+    const a0 = appr.get(`${p.ws}:${p.repo}#${p.number}`);
+    const moved = !!a0 && typeof a0.head === 'string' && typeof p.headRefOid === 'string' && a0.head !== p.headRefOid;
+    return moved ? null : a0 ?? null;
+  };
+  const reviewFor = (p, appr, celOf, a) => reviewOf({ cel: celOf(p.ws, p.repo), forge: p.reviewDecision, answer: a,
+    unanswered: appr.unanswered?.get(p.ws) ?? 'reading' });
+  // whether a repo's approvals are cel's own (a solo product's repo) across the workspaces asked
+  const celOfFor = (wss) => {
+    const cel = new Set(wss.flatMap((ws) => [...soloRepos(ws)].map((r) => `${ws.name}/${r}`)));
+    return (ws, repo) => cel.has(`${ws}/${repo}`);
+  };
   // who is running and what is open, from the reads already made: a roster
   // with no PR list yet (a cold start's first paint) is `fleetOf(id, [], new Map())`
-  const fleetOf = (id, pulls, appr) => {
+  const fleetOf = (id, pulls, appr, celOf = () => false) => {
     // main agents and solo lanes: each restartable and mailable by its name;
     // a solo one says which branch and PR it is on where its pane shows it
     const orchestrators = [...id.mains, ...id.lanes].map(({ cwd, ...x }) => ({ ...x, ...(x.mode === 'solo' ? soloWork({ ...x, cwd }, pulls) : {}) }));
@@ -1059,16 +1083,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return { ...x, ...(pr ? { branch: pr.headRefName, title: pr.title } : {}) };
     });
     const prs = pulls.map((p) => {
-      const a0 = appr.get(`${p.ws}:${p.repo}#${p.number}`);
-      // an answer for another head than the PR's own is no answer: the push is not reviewed
-      const moved = !!a0 && typeof a0.head === 'string' && typeof p.headRefOid === 'string' && a0.head !== p.headRefOid;
-      const a = moved ? null : a0;
+      const a = answerOf(p, appr);
       const solo = !!a && a.state !== 'n/a';
       const waiting = solo ? (a.reviewers || []).filter((r) => r.required && r.state !== 'approved').map((r) => r.alias) : [];
       return { ws: p.ws, repo: p.repo, number: p.number, title: p.title, url: p.url, branch: p.headRefName,
-        // approved only by land's rule; a change request the forge holds is still one
-        review: moved ? 'REVIEW_REQUIRED' : solo ? REVIEW_OF[a.state] || (p.reviewDecision === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'REVIEW_REQUIRED')
-          : p.reviewDecision || 'REVIEW_REQUIRED',
+        // review.mjs: cel's answer for this head decides a cel product's PR (approved only by land's rule); with no answer the PR
+        // says its approval is still being read or could not be read, and only a person's change request on the forge shows through
+        review: reviewFor(p, appr, celOf, a),
         ...(solo ? { waiting } : {}), mergeable: p.mergeable || '', draft: !!p.isDraft,
         // the checks at the PR's head in one word (forge.mjs checksOf): Land all offers only a green one
         checks: checksOf(p.statusCheckRollup), summary: p.summary ?? null,
@@ -1083,7 +1104,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const id = await identities(wss);
     const pulls = await open(wss);
     // the repos whose PRs could not be listed, and why
-    return { ...fleetOf(id, pulls, await approvals(wss, pulls)), unreadable: openAccess(wss), reading: openReading(wss) };
+    return { ...fleetOf(id, pulls, await approvals(wss, pulls), celOfFor(wss)), unreadable: openAccess(wss), reading: openReading(wss) };
   };
 
   // ---- home: the factory screen (tools/dash/app) ----------------------------
@@ -1182,7 +1203,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     for (const u of openReading(wss)) loading.push(`prs:${u.repo}`);
     if (use && failing.has('quota')) unavailable.push('usage');
     if (appr && appr.unavailable) unavailable.push('approvals');
-    const f = fleetOf(who ? who.id : { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
+    const f = fleetOf(who ? who.id : { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map(), celOfFor(wss));
     const docWs = (n) => ((doc && doc.workspaces) || []).find((x) => x.name === n) || {};
     const agentsOut = [];
     // every agent on the box, not only those identity places in a workspace: the core, the leads and team

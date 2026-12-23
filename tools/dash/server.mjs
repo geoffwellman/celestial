@@ -187,7 +187,7 @@ const prs = (w) => cached(`prs:${w.name}`, 60000, async () => {
   if (!got) return undefined;
   const all = got.rows.map((p) => ({
     repo: p.repo, number: p.number, title: p.title, branch: p.headRefName,
-    url: p.url, draft: p.isDraft, review: p.reviewDecision || 'NONE',
+    url: p.url, draft: p.isDraft, review: p.review || 'NONE',
     author: p.author?.login || '',
     checks: checksOf(p.statusCheckRollup),
   }));
