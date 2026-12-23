@@ -2795,7 +2795,7 @@ gateway_account_cmd() {
   _GWA_APPLIED=false _GWA_USES='[]' _GWA_WARN='[]' _GWA_REFUSED="" _GWA_SAY="" _GWA_LINES='[]' _GWA_SENT=false _GWA_READ_BACK=""
   local want=false cur="" now="" file="" hits n js pj pool="" role mk listing="" body
   local -a warns=() lines=()
-  local acc_usable usable_now uses="[]" names when=""
+  local acc_state others_good uses="[]" names when=""
   [ "$action" = off ] && want=true
 
   role="$(_gateway_pools_agent)"
@@ -2846,16 +2846,20 @@ gateway_account_cmd() {
     uses="$(jq -c --arg p "$pool" '[.workspaces[] | select(.pool == $p) | .name] + (if .core.pool == $p then ["core"] else [] end)' <<<"$pj")"
     _GWA_USES="$uses"
     names=""; [ "$uses" = "[]" ] || names="$(jq -r 'if length == 1 then .[0] else (.[:-1] | join(", ")) + " and " + .[-1] end' <<<"$uses")"
-    acc_usable="$(jq -r --arg i "$id" '[.accounts[] | select(.id == $i) | .usable][0] // false' <<<"$pj")"
-    usable_now="$(jq -r --arg p "$pool" '[.pools[] | select(.name == $p) | .accounts[] | select(.usable)] | length' <<<"$pj")"
+    # the account's standing as launches see it: usable (known good), unknown (its sign-in could not be read - launches still
+    # use it, so it may be the last one that works), or no. Known-good accounts left in the pool are counted without it.
+    acc_state="$(jq -r --arg i "$id" '[.accounts[] | select(.id == $i)][0] | if . == null then "no" elif .usable == true then "usable" elif .sign_in.state == "unknown" then "unknown" else "no" end' <<<"$pj")"
+    others_good="$(jq -r --arg p "$pool" --arg i "$id" '[.pools[] | select(.name == $p) | .accounts[] | select(.id != $i and .usable)] | length' <<<"$pj")"
     if [ "$_GWA_APPLIED" != true ]; then
       if [ "$want" = true ]; then lines+=("Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill $pool.")
       else warns+=("Until the pools are applied, every agent on this box can use this account, whatever its pool."); fi
     elif [ "$want" = true ]; then
       if [ -n "$names" ]; then lines+=("Pool $pool stops serving this account. It is lost to what bills $pool ($names) and to any workspace that overflows to $pool.")
       else lines+=("Pool $pool stops serving this account. No workspace or core is mapped to $pool, but any workspace that overflows to it loses this account."); fi
-      if [ -n "$names" ] && [ "$acc_usable" = true ] && [ "$usable_now" = 1 ]; then
+      if [ -n "$names" ] && [ "$others_good" = 0 ] && [ "$acc_state" = usable ]; then
         warns+=("It is the last usable account in $pool, so $names will be refused.")
+      elif [ -n "$names" ] && [ "$others_good" = 0 ] && [ "$acc_state" = unknown ]; then
+        warns+=("Its sign-in could not be read, so it may be the last account in $pool that works: if it does not, $names will be refused. Read the quota afresh with cel quota --refresh.")
       fi
     else
       if [ -n "$names" ]; then lines+=("Pool $pool may serve this account again, to what bills $pool ($names) and to any workspace that overflows to $pool.")

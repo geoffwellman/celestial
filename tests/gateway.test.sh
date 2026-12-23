@@ -1463,6 +1463,30 @@ test_gateway_account_off_on_the_last_usable_account_of_a_pool_says_who_will_be_r
   _gw_teardown
 }
 
+# Turning off the last account that may work, whose sign-in could not be read, says it may be the last one: the warning is
+# not dropped just because nothing is known about it (launches still use it).
+test_gateway_account_off_on_a_last_account_whose_sign_in_is_unknown_says_so() {
+  _gw_account_setup
+  _gw_ws bundle personal >/dev/null
+  _gw_pools_config "  pools:
+    work: { accounts: [$SEAT1, $SEAT2] }
+    personal: { accounts: [$SOLO] }
+  default_pool: work
+  workspace_pools:
+    bundle: personal"
+  local f
+  f="$(. "$CEL_ROOT/lib/quota.sh"; while IFS=$'\t' read -r p a l pth; do if [ "${pth##*/}" = "claude-d00d0001-solo@example.com.json" ]; then _sub_cache_file "$p" "$a"; fi; done < <(_cpa_accounts); true)"
+  [ -n "$f" ] || { echo "no reading path for solo"; _gw_teardown; return 1; }
+  mkdir -p "${f%/*}"; printf 'not json' >"$f"
+  : >"$(gateway_pools_applied_file)"
+  local js rc=0
+  js="$(cmd_gateway account off "$SOLO" --json)" || rc=$?
+  assert_eq "$rc" 0 || { _gw_teardown; return 1; }
+  assert_contains "$(jq -r '.warnings | join(" | ")' <<<"$js")" "sign-in could not be read" || { printf '%s\n' "$js"; _gw_teardown; return 1; }
+  assert_contains "$(jq -r '.warnings | join(" | ")' <<<"$js")" "bundle" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 test_gateway_account_on_while_pools_are_not_applied_warns_every_agent_can_use_it() {
   _gw_account_setup
   local js rc=0

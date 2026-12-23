@@ -298,9 +298,9 @@ the pools. Such a profile does not block a save: `pools set` says it as a warnin
 and the dashboard's Check shows it, but `pools --apply` refuses until it is fixed.
 **The sign-in reading.** Each claude account that could be used (its credential loads and it is not disabled) is
 judged from its last quota reading, and says one of four things. `ok`: the reading is there and the login is not
-rejected. `needs login`: the provider rejected the login, and the reading says how old it is. `not read yet`: no
-reading has ever been taken for it, as on a new box or for a new account; that is not a failure, so it counts as
-usable and nothing is said about it, and the next steward tick or `cel quota --refresh` reads it. `sign-in unknown`:
+rejected. `needs login`: the provider rejected the login, and the reading says how old it is. `not read yet`: it has
+no reading of its own, as on a new box, for a new account, or for one omp answers for (that reading is kept under
+omp's key); that is not a failure, so it counts as usable and nothing is said about it. `sign-in unknown`:
 the reading failed for it (its reading file cannot be read or parsed, its credential is not in the vault listing, or
 the whole reading could not be made). An unknown account is **not usable**: nothing shows its login is dead, and
 nothing shows it works. `--check`, `--json` and the Accounts screen name it in a warning (`gateway.sign_in`), and a

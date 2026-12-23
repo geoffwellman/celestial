@@ -1441,21 +1441,45 @@ _quota_pool_view() { # [--cached]
 # usable). Each state is `read` by the same rule everywhere:
 #   ok           its last reading is there and is not a rejected login
 #   needs_login  its last reading says the provider REJECTED the login; `read` says how old that reading is ("3 h ago")
-#   not_read     no reading has ever been taken for it: a new box or a new account. That is not a failure: the account is
+#   not_read     it has no reading of its own: a new box, a new account, or one omp answers for (that reading is kept
+#                under omp's key, and omp's own lost login says nothing about the vault's copy). Not a failure: the account is
 #                usable as its credential says, and nothing is said about it
 #   unknown      the reading FAILED for it: its reading file is there but cannot be read or parsed, or its credential is
 #                not a claude account in the vault listing, or the reading as a whole could not be made (`readable`
 #                false, `why` says where). Unknown is not usable: nothing shows the login is dead, and nothing shows it works.
 # Every step that could fail answers unknown or says what it proves; none answers "no one needs a login".
+# WHETHER A PATH IS THERE. Only "No such file or directory" is absence; any other failure to look (a closed parent, an
+# I/O error) is not proof that nothing is there, so the answer is `unknown`. Prints absent, dir, file, other or unknown.
+_sign_path_state() { # <path>
+  local out
+  if out="$(LC_ALL=C stat -L -c %F -- "$1" 2>&1)"; then
+    case "$out" in
+      directory) printf dir ;;
+      "regular file"|"regular empty file") printf file ;;
+      *) printf other ;;
+    esac
+  else
+    case "$out" in
+      *"No such file or directory"*) printf absent ;;
+      *) printf unknown ;;
+    esac
+  fi
+}
+
 quota_sign_in() {
   command -v _gateway_accounts_read >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
-  local accts cdir vp va vf id file acct f mt since state why line lines=""
+  local accts cdir cstate vp va vf id file acct f fs rs mt since state why line lines=""
   local -A vacct=()
   accts="$(_gateway_accounts_read)" \
     || { jq -nc '{readable: false, why: "the gateway account list cannot be read", accounts: {}}'; return 0; }
   cdir="$(_sub_cache_dir)"
-  if [ -e "$cdir" ] && { [ ! -d "$cdir" ] || [ ! -r "$cdir" ] || [ ! -x "$cdir" ]; }; then
-    jq -nc --arg w "the sign-in cache $cdir is not a folder that can be read" '{readable: false, why: $w, accounts: {}}'
+  cstate="$(_sign_path_state "$cdir")"
+  case "$cstate" in
+    absent|dir) ;;
+    *) jq -nc --arg w "the sign-in cache $cdir cannot be looked at ($cstate)" '{readable: false, why: $w, accounts: {}}'; return 0 ;;
+  esac
+  if [ "$cstate" = dir ] && { [ ! -r "$cdir" ] || [ ! -x "$cdir" ]; }; then
+    jq -nc --arg w "the sign-in cache $cdir is a folder this box cannot read" '{readable: false, why: $w, accounts: {}}'
     return 0
   fi
   while IFS=$'\t' read -r vp va _ vf; do
@@ -1468,19 +1492,27 @@ quota_sign_in() {
       state=unknown; why="its credential is not a claude account in the vault listing"
     else
       f="$(_sub_cache_file claude "$acct")"
-      if [ ! -e "$f" ]; then
-        state=not_read
-      elif [ ! -f "$f" ] || [ ! -r "$f" ] || ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
-        state=unknown; why="its last reading cannot be read"
-      elif [ "$(jq -r '.extra.state // ""' "$f" 2>/dev/null)" = needs_login ]; then
-        state=needs_login; since="at an unknown time"
-        # a file whose age cannot be read still says the login is dead: only its age is unknown
-        mt="$(stat -c %Y "$f" 2>/dev/null)" || mt=""
-        if [ -n "$mt" ]; then
-          since="$(jq -nr --argjson s "$(( $(date +%s) - mt ))" "$_QUOTA_JQ_DEFS"' ($s | fmt_age) + " ago"' 2>/dev/null)" \
-            || since="at an unknown time"
-        fi
-      fi
+      fs="$(_sign_path_state "$f")"
+      case "$fs" in
+        absent)
+          # no reading of its own: a new account, or one omp answers for, whose reading is kept under omp's key
+          state=not_read ;;
+        file)
+          if ! rs="$(jq -r 'if type != "object" then error("not a reading")
+              elif (.extra == null or (.extra | type) == "object") then (.extra.state // "")
+              else error("extra is not a map") end' "$f" 2>/dev/null)"; then
+            state=unknown; why="its last reading cannot be read"
+          elif [ "$rs" = needs_login ]; then
+            state=needs_login; since="at an unknown time"
+            # a file whose age cannot be read still says the login is dead: only its age is unknown
+            mt="$(stat -c %Y "$f" 2>/dev/null)" || mt=""
+            if [ -n "$mt" ]; then
+              since="$(jq -nr --argjson s "$(( $(date +%s) - mt ))" "$_QUOTA_JQ_DEFS"' ($s | fmt_age) + " ago"' 2>/dev/null)" \
+                || since="at an unknown time"
+            fi
+          fi ;;
+        *) state=unknown; why="its last reading cannot be looked at ($fs)" ;;
+      esac
     fi
     line="$(jq -nc --arg id "$id" --arg st "$state" --arg since "$since" --arg why "$why" '
       {key: $id, value: ({state: $st} + (if $since == "" then {} else {read: $since} end)
@@ -1728,7 +1760,9 @@ def pool_parts:
   | ($q.resets_at | dash) as $re
   | ($q.overflow | dash) as $ovf
   | [ (if $q.state == "full" then
-         (if $q.usable == 0 then "FULL - no usable account"
+         (if $q.usable == 0 then (if ([$q.unusable[]? | select(.why == "sign-in could not be read")] | length) > 0
+            then "SIGN-IN UNKNOWN - the sign-in could not be read, so no account is known to be usable"
+            else "FULL - no usable account" end)
           elif $re != "-" then "FULL until \($q.resets_at | reset_human)"
           else "FULL - no reset known" end)
        else empty end),

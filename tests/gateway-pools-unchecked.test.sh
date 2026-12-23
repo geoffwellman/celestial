@@ -488,7 +488,7 @@ test_the_real_pools_json_command_answers_when_a_sign_in_reading_cannot_be_read()
   }
   f=""
   while IFS=$'\t' read -r p a l pth; do
-    [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ] && f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
   done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
   [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
   mkdir -p "${f%/*}"; printf 'not json' >"$f"
@@ -497,5 +497,55 @@ test_the_real_pools_json_command_answers_when_a_sign_in_reading_cannot_be_read()
   d="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_dir)"
   rm -rf "$d"; mkdir -p "${d%/*}"; : >"$d"
   _guc_sign_in "a cache that is not a directory" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A reading that is JSON but whose extra is not a map is not "no login dead": it is unknown.
+test_the_real_pools_json_command_says_a_reading_whose_extra_is_not_a_map_is_unknown() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null
+  local f="" p a l pth rc=0 js
+  while IFS=$'\t' read -r p a l pth; do
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
+  done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
+  [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
+  mkdir -p "${f%/*}"; printf '{"provider":"claude","account":"x","extra":"x"}' >"$f"
+  js="$("$CEL_ROOT/bin/cel" gateway pools --json 2>/dev/null)" || rc=$?
+  { [ "$rc" = 0 ] && [[ "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" == *"could not be read"* ]]; } \
+    || { echo "rc $rc, answered: ${js:-nothing}"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A cache whose folder cannot be searched (its parent is closed to us) is not "never read": it cannot be looked at, so unknown.
+test_the_real_pools_json_command_says_a_sign_in_cache_whose_parent_cannot_be_searched_is_unknown() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null
+  local d parent rc=0 js
+  d="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_dir)"
+  mkdir -p "$d"; parent="${d%/*}"
+  chmod 000 "$parent"
+  js="$("$CEL_ROOT/bin/cel" gateway pools --json 2>/dev/null)" || rc=$?
+  chmod 700 "$parent"
+  { [ "$rc" = 0 ] && [[ "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" == *"could not be read"* ]]; } \
+    || { echo "rc $rc, answered: ${js:-nothing}"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# An agent launches on an account whose sign-in cel could not read, so a bot does too; a switched-off one still does not count.
+test_a_bot_counts_an_account_whose_sign_in_could_not_be_read() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null
+  local f="" p a l pth out rc=0
+  while IFS=$'\t' read -r p a l pth; do
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
+  done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
+  [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
+  mkdir -p "${f%/*}"; printf 'not json' >"$f"
+  # seat two is switched off in the fixture, so only seat one can count
+  out="$(/bin/bash "$CEL_ROOT/tools/bots/host.sh" pool alpha 2>&1)" || rc=$?
+  { [ "$rc" = 0 ] && assert_eq "$(jq -c '.pool' <<<"$out")" '{"name":"work","usable":1,"size":2}'; } \
+    || { echo "unknown: rc $rc, answered: $out"; _gw_teardown; return 1; }
+  f="$(gateway_auth_dir)/claude-c0ffee11-seat-one@example.com.json"
+  jq '.disabled = true' "$f" >"$f.new" && mv "$f.new" "$f"
+  out="$(/bin/bash "$CEL_ROOT/tools/bots/host.sh" pool alpha 2>&1)" || rc=$?
+  { [ "$rc" = 0 ] && assert_eq "$(jq -c '.pool' <<<"$out")" '{"name":"work","usable":0,"size":2}'; } \
+    || { echo "one switched off: rc $rc, answered: $out"; _gw_teardown; return 1; }
   _gw_teardown
 }
