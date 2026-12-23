@@ -4339,10 +4339,11 @@ test_claude_gateway_launch_without_a_pool_is_vetoed_once_applied() {
   _pools_clean
 }
 
-# INERT: a claude profile with no via: keeps today's launch exactly - no gateway
-# words, the one static --settings argument, and the same line with pools set
-# and unset.
-test_claude_profile_without_via_is_byte_identical() {
+# A claude profile with no via: keeps today's launch exactly while the pools are
+# set but not applied: no gateway words, the one static --settings argument. Once
+# they apply its launch is refused - the box's own login belongs to no pool
+# (test_a_claude_launch_without_via_is_refused_once_pools_apply).
+test_claude_profile_without_via_is_byte_identical_until_pools_apply() {
   _claude_gw_ws
   local before after
   before="$(_claude_launch gcln)"
@@ -4350,8 +4351,122 @@ test_claude_profile_without_via_is_byte_identical() {
   [ "$(grep -o -- '--settings' <<<"$before" | wc -l)" -eq 1 ] || { echo "not exactly one --settings: $before"; _pools_clean; return 1; }
   assert_contains "$before" "--model claude-opus-5-5" || { _pools_clean; return 1; }
   _pools_apply
-  after="$(_claude_launch gcln)"
-  assert_eq "$after" "$before" || { echo "a non-gateway claude line changed once pools applied"; _pools_clean; return 1; }
+  after="$(_claude_launch gcln)" && { echo "a non-gateway claude launch was admitted once pools applied: $after"; _pools_clean; return 1; }
+  assert_contains "$after" "profile gcln has no via: gateway" || { printf '%s\n' "$after"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# --- the box's own claude login, once pools apply ---------------------------
+# A claude launch with no `via: gateway` runs on the box's own Claude login, which
+# no pool holds. Once the pools apply it is refused before anything moves - no role
+# file, session claim, stop or pane - and the refusal names the agent, the profile,
+# the workspace and its pool, with the fix as its last line (a restart that is
+# refused keeps that line as its reason). A dry run refuses it the same way.
+# A herdr that makes no pane and logs every call but the roster's: a refused
+# launch must leave that log empty.
+_box_login_herdr() {
+  : >"$T/herdr.log"
+  herdr() {
+    case "$1 $2" in
+      "agent list") printf '{"result":{"agents":[]}}' ;;
+      *) printf 'herdr %s\n' "$*" >>"$T/herdr.log"; return 1 ;;
+    esac
+  }
+}
+test_a_claude_launch_without_via_is_refused_once_pools_apply_and_names_the_fix() {
+  _claude_gw_ws; _pools_apply
+  local out rc=0
+  out="$(_claude_launch gcln)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a claude launch on the box's own login was admitted once pools applied: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "cel agent start orchestrator: widget-orch would run claude on the box's own login: profile gcln has no via: gateway" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "workspace alpha bills pool work (gateway.default_pool)" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_eq "$(tail -n 1 <<<"$out")" "Nothing was stopped, claimed, written or started. Fix: add \`via: gateway\` to profile gcln in $T/workspace.yaml, then run this again." \
+    || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  ! grep -q -- '--kind' <<<"$out" || { echo "a refused launch printed a launch line: $out"; _pools_clean; return 1; }
+  _pools_clean
+}
+test_a_refused_claude_launch_stops_writes_and_starts_nothing() {
+  _claude_gw_ws; _pools_apply; _box_login_herdr
+  local out rc=0
+  out="$(cd "$T" && cmd_run orchestrator --repo widget --profile gcln 2>&1)" || rc=$?
+  unset -f herdr
+  [ "$rc" != 0 ] || { echo "a launch went ahead on the box's own login: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "profile gcln has no via: gateway" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  [ ! -s "$T/herdr.log" ] || { echo "a pane call was made for a refused launch: $(cat "$T/herdr.log")"; _pools_clean; return 1; }
+  [ ! -e "$T/.cel" ] || { echo "a refused launch wrote $T/.cel"; _pools_clean; return 1; }
+  _pools_clean
+}
+test_a_claude_restart_without_via_is_refused_before_the_running_agent_is_stopped() {
+  _claude_gw_ws; _pools_apply; _box_login_herdr
+  local orig; orig="$(declare -f _run_orch_agent)"
+  _run_orch_agent() { printf 'widget-orch\tw9:p1\tidle\t/s/orch.jsonl\tclaude\n'; }
+  local out rc=0
+  out="$(cd "$T" && cmd_run orchestrator --repo widget --profile gcln --restart 2>&1)" || rc=$?
+  eval "$orig"; unset -f herdr
+  [ "$rc" != 0 ] || { echo "a restart went ahead on the box's own login: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "profile gcln has no via: gateway" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  [ ! -s "$T/herdr.log" ] || { echo "the running agent was touched: $(cat "$T/herdr.log")"; _pools_clean; return 1; }
+  _pools_clean
+}
+test_a_claude_lane_without_via_is_refused_once_pools_apply() {
+  _ws_products
+  cat >>"$T/workspace.yaml" <<'YAML'
+worker_profiles:
+  ccl: { runtime: claude, model: claude-opus-5-5 }
+YAML
+  _pools_gateway; _pools_config; _pools_apply
+  local out rc=0
+  out="$(cd "$T" && cmd_run solo --product bundle --lane ui --profile ccl --dry-run 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a claude lane on the box's own login was admitted once pools applied: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "cel agent start solo: bundle-ui would run claude on the box's own login: profile ccl has no via: gateway" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "workspace bundled bills pool work (gateway.default_pool)" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  _pools_clean
+}
+test_a_claude_team_member_without_via_is_refused_before_its_worktree_is_made() {
+  _team_fixture builder
+  cat >>"$T/workspace.yaml" <<'YAML'
+worker_profiles:
+  ccl: { runtime: claude, model: claude-opus-5-5 }
+role_profiles:
+  team-builder: ccl
+YAML
+  _pools_gateway; _pools_config; _pools_apply
+  local out rc=0
+  out="$(_member_run)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a claude member on the box's own login was admitted once pools applied: $out"; _pools_clean; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel agent start member: $ALIAS would run claude on the box's own login: profile ccl has no via: gateway" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  [ ! -e "$TD/wt/$ALIAS" ] || { echo "a worktree was made for a refused member"; _pools_clean; return 1; }
+  ! grep -q 'agent start' "$HERDR_LOG" || { echo "an agent started for a refused member"; _pools_clean; return 1; }
+  _pools_clean
+}
+test_a_claude_sandbox_launch_without_via_is_refused_before_the_sandbox_is_made() {
+  _claude_gw_ws; _pools_apply
+  local out rc=0
+  out="$(cd "$T" && cmd_run orchestrator --repo widget --profile gcln --sandbox local-docker --sandbox-models claude-opus-5-5 --dry-run 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a claude sandbox launch on the box's own login was admitted: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "would run claude in sandbox local-docker" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  _pools_clean
+}
+test_a_claude_launch_with_via_gateway_is_admitted_once_pools_apply_as_before() {
+  _claude_gw_ws; _pools_apply
+  local out rc=0
+  out="$(_claude_launch gcl)" || rc=$?
+  [ "$rc" = 0 ] || { echo "a gateway claude launch was refused once pools applied: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "--model work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  ! grep -q "box's own login" <<<"$out" || { echo "a gateway launch named the box's login: $out"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# A launch that names no profile runs the workspace's default runtime, which is
+# claude when it says none (ws-alpha says claude): with pools applied that is the
+# box's own login too, and the refusal says which role keys to bind.
+test_a_claude_launch_with_no_profile_is_refused_once_pools_apply() {
+  _claude_gw_ws; _pools_apply
+  local out rc=0
+  out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a profile-less claude launch was admitted once pools applied: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "widget-orch would run claude on the box's own login: it names no profile, and claude is the default runtime for orchestrator" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "bind a profile with via: gateway to it (role_profiles.solo or role_profiles.orchestrator) in $T/workspace.yaml" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   _pools_clean
 }
 

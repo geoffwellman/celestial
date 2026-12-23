@@ -1937,6 +1937,63 @@ run_core_settings_line() {
     "${def:+$def from agents.yaml defaults.core}"
 }
 
+# CLAUDE ON THE BOX'S OWN LOGIN, REFUSED ONCE POOLS ARE APPLIED. A claude launch
+# with no `via: gateway` route runs on the box's own Claude login, which belongs
+# to no pool: its agent bills outside every pool, and `cel quota` finds it only
+# afterwards ("not in a pool"). Once the pools are applied such a launch is
+# refused here, before any role file, session claim, stop or terminal, on a dry
+# run too, and the refusal names the fix. Pools not applied: nothing changes.
+#   <who>      the agent's name            <role>     solo, orchestrator, lead, member or direct
+#   <wsdir>    its workspace               <profile>  the profile it runs on, or "" (the role's default runtime)
+#   <runtime>  the runtime it runs on      <via>      the profile's via: gateway, or empty
+#   <sandbox>  the sandbox it would run in, or empty
+# The last line of the refusal is the fix, on its own: a restart that is refused
+# keeps that line as its reason (lib/rex.sh, the steward's owed resumes).
+_run_box_login_refuse() { # <who> <role> <wsdir> <profile> <runtime> <via> [sandbox]
+  local who="$1" role="$2" wsdir="$3" profile="$4" runtime="$5" via="$6" sandbox="${7:-}"
+  [ "$runtime" = claude ] && [ "$via" != gateway ] || return 0
+  gateway_pools_applied || return 0
+  local ws settings mapped dp pool from why fix keys
+  ws="$(ws_name "$wsdir")"
+  settings="$(gateway_pool_settings_json)"
+  mapped="$(jq -r --arg w "$ws" '.workspace_pools[$w] // empty' <<<"$settings")"
+  dp="$(jq -r '.default_pool // empty' <<<"$settings")"
+  pool="$(_gateway_pool_of true "$mapped" "$dp")"
+  if [ -n "$mapped" ]; then from="gateway.workspace_pools"
+  elif [ -n "$dp" ]; then from="gateway.default_pool"
+  else from="neither gateway.workspace_pools nor gateway.default_pool names one"; fi
+  if [ -n "$sandbox" ]; then
+    why="$who would run claude in sandbox $sandbox, and a claude gateway route cannot run in a sandbox yet"
+    fix="run it on another runtime, or on the host with a profile that has via: gateway"
+  elif [ -n "$profile" ]; then
+    why="$who would run claude on the box's own login: profile $profile has no via: gateway"
+    fix="add \`via: gateway\` to profile $profile in $wsdir/$(_run_profile_file "$wsdir" "$profile")"
+  else
+    # The role-profile keys the launch reads, in order: a product agent takes
+    # solo's binding, then its orchestrator's (_cmd_run).
+    case "$role" in
+      solo|orchestrator) keys="role_profiles.solo or role_profiles.orchestrator" ;;
+      lead) keys="role_profiles.lead, role_profiles.solo or role_profiles.orchestrator" ;;
+      member) keys="role_profiles.team-$MEMBER_ROLE or role_profiles.member" ;;
+      *) keys="role_profiles.$role" ;;
+    esac
+    why="$who would run claude on the box's own login: it names no profile, and claude is the default runtime for $role"
+    fix="bind a profile with via: gateway to it ($keys) in $wsdir/workspace.yaml"
+  fi
+  die "cel agent start $role: $why - gateway pools are applied, so no pool would bill it.
+  workspace $ws bills pool ${pool:-none} ($from)
+Nothing was stopped, claimed, written or started. Fix: $fix, then run this again."
+}
+
+# The workspace file that names a profile: workspace.yaml, or workspace.local.yaml
+# when only the per-box file names it (the refusal's fix points at that file).
+_run_profile_file() { # <wsdir> <profile>
+  local base
+  base="$(_yaml_json "$1/workspace.yaml")" \
+    && jq -e --arg n "$2" "$_WS_PROFILES | has(\$n)" "$base" >/dev/null 2>&1 \
+    && printf workspace.yaml || printf workspace.local.yaml
+}
+
 # A RUNTIME THAT CANNOT START REFUSES THE LAUNCH BEFORE ANYTHING MOVES. An
 # npm-global runtime (pi) whose package is under a node that is no longer
 # active leaves a mise shim that resolves on PATH and dies at exec with "No
@@ -4670,6 +4727,23 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       printf '%s' "$member_roster" | jq -e --arg n "$member" '[.result.agents[] | select(.name == $n)] | length == 0' >/dev/null \
         || die "cel agent start member: an agent named $member is already live - nothing started"
       budget_why="$(budget_admit team-member "$member_roster")" || die "cel agent start member: $budget_why"
+      # A CLAUDE MEMBER ON THE BOX'S OWN LOGIN is refused before its worktree is
+      # made: the general check below refuses it too, but after that worktree
+      # exists. Its profile is the launch's own (role_profiles.team-<role>, else
+      # role_profiles.member), read the way the launch reads it.
+      local mprofile mrt mvia=""
+      mprofile="$(role_profile_for "$wsdir" "team-$MEMBER_ROLE" "$bind")"
+      [ -n "$mprofile" ] || mprofile="$(role_profile_for "$wsdir" member "$bind")"
+      mrt="$runtime"
+      if [ -n "$mprofile" ]; then
+        if profile_exists "$wsdir" "$mprofile"; then
+          mrt="$(profile_get "$wsdir" "$mprofile" runtime)"; [ -n "$mrt" ] || mrt="$runtime"
+          mvia="$(profile_get "$wsdir" "$mprofile" via)"
+        else
+          mrt=""   # no such profile: the profile resolution below names it
+        fi
+      fi
+      _run_box_login_refuse "$(_run_agent_name "$alias_name")" member "$wsdir" "$mprofile" "$mrt" "$mvia"
       if [ "$MEMBER_ROLE" = builder ]; then
         cwd="$MEMBER_WT"
         _run_member_worktree "$wsdir/repos/$repo" "$MEMBER_WT" "$MEMBER_BRANCH" "$MEMBER_BASE" "$dry_run"
@@ -4831,6 +4905,12 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     _run_lane_remember_current_model "$cwd" "$(_run_agent_name "$alias_name")" "$runtime" "$model" "$remember_model_pid" "$dry_run"
     return $?
   fi
+  # ONCE POOLS ARE APPLIED a claude launch on the box's own login is refused
+  # here (_run_box_login_refuse), before anything moves: the same refusal for a
+  # dry run, a restart and a resume, all of which come through this point.
+  local box_role="$tag"
+  if [ "$solo_forced" = 1 ]; then box_role=solo; fi
+  _run_box_login_refuse "$(_run_agent_name "$alias_name")" "$box_role" "$wsdir" "$profile" "$runtime" "${PROFILE_VIA:-}" "$sandbox"
   # Before any role file, session claim, stop or terminal: a runtime whose
   # bin is a dead mise shim is refused here, not after its terminal closed.
   _run_runtime_runnable "$runtime" "$cwd"

@@ -62,6 +62,28 @@ _steward_wait_lock_held() { # <lock file>
   done
 }
 
+# A steward launch that is refused says WHY on the tick, as its last line: the
+# refusal's reason and its fix (lib/run.sh _run_box_login_refuse). The launch's own
+# output is kept back, so the tick shows only that line. Tested through the
+# orchestrator launch helper, which every steward launch goes through.
+test_steward_launch_says_a_refusals_reason_and_fix_on_the_tick() {
+  local d rc=0 out err
+  d="$(mktemp -d)"; mkdir -p "$d/bin"
+  cat >"$d/bin/cel" <<'SH'
+#!/usr/bin/env bash
+printf 'cel agent start orchestrator: widget-orch would run claude on the box'\''s own login\n'
+printf 'Nothing was stopped, claimed, written or started. Fix: add `via: gateway` to profile x, then run this again.\n'
+exit 1
+SH
+  chmod +x "$d/bin/cel"
+  out="$(PATH="$d/bin:$PATH" _steward_launch_orch widget alpha 2>"$d/err")" || rc=$?
+  err="$(cat "$d/err")"
+  rm -rf "$d"
+  assert_eq "$rc" 1 || return 1
+  assert_eq "$out" "" || return 1
+  assert_eq "$err" 'Nothing was stopped, claimed, written or started. Fix: add `via: gateway` to profile x, then run this again.' || return 1
+}
+
 # The dedup window is what separates a reminder from spam: first call for a
 # key fires and records, an immediate second call for the same key does not,
 # a different key does.
