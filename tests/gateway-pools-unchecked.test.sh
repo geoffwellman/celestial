@@ -15,6 +15,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/gateway.sh"
 source "$CEL_ROOT/lib/run.sh"
+source "$CEL_ROOT/tests/lib/run-cmd-helpers.sh"
 
 GW_FIXTURE_SECRET='gw-fixture-secret-do-not-print'
 
@@ -299,4 +300,136 @@ test_a_claude_launch_from_a_checked_workspace_is_not_refused_as_unchecked() {
   out="$( _run_box_login_refuse alpha-orch orchestrator "$d" gcl claude gateway 2>&1 )" || rc=$?
   assert_eq "$rc" 0 || { printf '%s\n' "$out"; _gw_teardown; return 1; }
   _gw_teardown
+}
+
+# --- review round 2 (#844): pipelines, lanes, folders, runtime, local overlay, save, refusal line -----------
+
+_guc_profile_claude() { # a claude profile with no via: gateway, bound to the orchestrator of workspace <dir>
+  printf '%s\n' 'worker_profiles:' '  opus: { runtime: claude, model: claude-opus-5-5 }' 'role_profiles:' '  orchestrator: opus' >>"$1/workspace.yaml"
+}
+
+test_pools_check_names_a_pipeline_whose_step_is_not_a_map() {
+  _guc_fixture; local d; d="$(_gw_ws alpha hustle)"; _guc_profile_claude "$d"
+  mkdir -p "$d/.cel/pipelines"; printf 'steps:\n  - plain\n  - profile: opus\n' >"$d/.cel/pipelines/p1.yaml"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 1 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha: alpha could not be checked - pipeline p1.yaml: step 1 is not a map" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_pools_check_names_a_pipeline_whose_root_is_a_list() {
+  _guc_fixture; local d; d="$(_gw_ws alpha hustle)"; _guc_profile_claude "$d"
+  mkdir -p "$d/.cel/pipelines"; printf -- '- profile: opus\n' >"$d/.cel/pipelines/p2.yaml"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 1 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "pipeline p2.yaml is not a map" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_pools_check_names_an_unreadable_lane_launch_profile() {
+  _guc_fixture; local d; d="$(_gw_ws alpha hustle)"; _guc_profile_claude "$d"
+  mkdir -p "$d/.cel/solo/prod/lane-a"; printf 'opus\n' >"$d/.cel/solo/prod/lane-a/launch-profile"
+  chmod 000 "$d/.cel/solo/prod/lane-a/launch-profile"
+  _gw_pools_check
+  chmod 600 "$d/.cel/solo/prod/lane-a/launch-profile"
+  assert_eq "$POOLS_RC" 1 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha: alpha could not be checked - the launch-profile of lane prod/a cannot be read" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_pools_check_names_an_unlistable_pipelines_folder() {
+  _guc_fixture; local d; d="$(_gw_ws alpha hustle)"
+  mkdir -p "$d/.cel/pipelines"; chmod 000 "$d/.cel/pipelines"
+  _gw_pools_check
+  chmod 700 "$d/.cel/pipelines"
+  assert_eq "$POOLS_RC" 1 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha: alpha could not be checked - the .cel/pipelines folder cannot be listed" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_pools_check_names_a_runtime_that_is_not_a_map_and_leaks_no_jq_error() {
+  _guc_fixture; local d; d="$(_gw_ws alpha hustle)"
+  sed -i 's/^runtime: .*$/runtime: oops/' "$d/workspace.yaml"
+  local err; _gw_pools_check
+  assert_eq "$POOLS_RC" 1 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha: alpha could not be checked - runtime is not a map (it is string)" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  case "$POOLS_OUT" in *jq*) echo "a jq error reached the owner: $POOLS_OUT"; _gw_teardown; return 1 ;; esac
+  _gw_teardown
+}
+
+test_a_broken_workspace_local_yaml_is_a_warning_and_leaves_the_check_passing() {
+  _guc_fixture; local d; d="$(_gw_ws alpha hustle)"
+  printf 'role_profiles: [oops\n' >"$d/workspace.local.yaml"
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha: its workspace.local.yaml is not YAML, so its overrides are ignored; checked with workspace.yaml alone" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.ok, [.faults[].field]]')" '[true,[]]' || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_pools_set_saves_past_a_workspace_that_cannot_be_checked() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null; _guc_shape
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\"],\"personal\":[\"$SOLO\"]},\"default_pool\":\"work\"}" >"$T/keep.json"
+  local js rc=0
+  js="$(cmd_gateway pools set --file "$T/keep.json" --json)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$js"; _gw_teardown; return 1; }
+  assert_eq "$(jq -c '[.ok, .saved]' <<<"$js")" '[true,true]' || { printf '%s\n' "$js"; _gw_teardown; return 1; }
+  assert_contains "$(jq -r '[.warnings[].line] | join(" ")' <<<"$js")" "workspace.shape: shape could not be checked" || { printf '%s\n' "$js"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_pools_check_with_no_pools_configured_names_it_but_faults_nothing() {
+  _gw_setup; cmd_gateway install --no-start >/dev/null; _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_ws alpha hustle >/dev/null; _guc_shape
+  _gw_pools_check
+  assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "could not be checked" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_a_refused_claude_launch_ends_with_the_workspace_and_key_sentence() {
+  _guc_fixture; _guc_shape
+  local d out rc=0 last; d="$(registry_path shape)"
+  printf '{}' >"$CEL_GATEWAY_STATE/pools-applied.json"
+  out="$( _run_box_login_refuse shape-orch orchestrator "$d" gcl claude gateway 2>&1 )" || rc=$?
+  [ "$rc" != 0 ] || { echo "a claude launch from an unchecked workspace was admitted"; _gw_teardown; return 1; }
+  last="$(printf '%s\n' "$out" | tail -n 1)"
+  assert_contains "$last" "workspace.shape: shape could not be checked - role_profiles of repo widget is not a map (it is string)" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# --- a broken overlay, as the launch sees it (Main's rule) ---------------------------------------------
+# The committed workspace.yaml binds the orchestrator to gcl (claude via the gateway). A workspace.local.yaml
+# that names gcln (claude, no via:) is broken, so the merge ignores it: the launch resolves to gcl and is not
+# refused. Once the overlay is mended, its gcln binding is in the merged view and the box-login rule refuses it.
+
+_b254_gateway_launch_fixture() { # the run-cmd fixture: pools applied, the orchestrator bound to gcl
+  _claude_gw_ws
+  printf 'role_profiles:\n  orchestrator: gcl\n' >>"$T/workspace.yaml"
+  _pools_apply
+}
+
+test_a_broken_overlay_that_named_a_claude_profile_does_not_refuse_the_committed_launch() {
+  _b254_gateway_launch_fixture
+  printf 'role_profiles: [\n  orchestrator: gcln\n' >"$T/workspace.local.yaml"
+  local out rc=0
+  out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>&1)" || rc=$?
+  if [ "$rc" != 0 ] || [[ "$out" == *"box's own login"* ]]; then
+    echo "a launch with a broken overlay was refused, or named the overlay's claude profile: rc=$rc: $out"
+    _ws_gateway_clean; return 1
+  fi
+  # the committed profile gcl is via the gateway: its launch carries the gateway door's base URL, which the
+  # box's own login (gcln, no via:) never does. gcl and gcln share a model, so the route is what tells them apart.
+  assert_contains "$out" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { printf '%s\n' "$out"; _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+
+test_mending_the_overlay_brings_back_the_box_login_refusal() {
+  _b254_gateway_launch_fixture
+  printf 'role_profiles:\n  orchestrator: gcln\n' >"$T/workspace.local.yaml"
+  local out rc=0
+  out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>&1)" || rc=$?
+  if [ "$rc" = 0 ]; then echo "a mended overlay naming a claude profile with no via: was admitted: $out"; _ws_gateway_clean; return 1; fi
+  assert_contains "$out" "would run claude on the box's own login: profile gcln has no via: gateway" || { printf '%s\n' "$out"; _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
 }

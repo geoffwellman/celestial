@@ -64,7 +64,7 @@ impl Skip {
 /// One take of the lock, `try_lock` being what asks it (a parameter so a failure that cannot be
 /// forced on a real file can be tested): held by another waits and tries again until `wait` is
 /// out; any other error ends it at once.
-fn take_with(
+pub(crate) fn take_with(
     mut try_lock: impl FnMut() -> Result<(), TryLockError>,
     wait: Duration,
 ) -> Result<(), Skip> {

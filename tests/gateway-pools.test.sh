@@ -742,7 +742,7 @@ test_gateway_pools_check_faults_a_review_pool_that_contradicts_its_mapped_pool()
   # a profiles: that is not a map takes no profile lines with it, and never the review's
   local d; d="$(registry_path alpha)"
   printf 'profiles: [1, 2]\n' >> "$d/workspace.yaml"
-  assert_eq "$(cmd_gateway pools --json 2>/dev/null | jq -c '[.faults[].field]')" '["workspace.alpha.review.pool"]'
+  assert_eq "$(cmd_gateway pools --json 2>/dev/null | jq -c '[.faults[].field] | sort')" '["workspace.alpha","workspace.alpha.review.pool"]'
   _gw_teardown
 }
 

@@ -2083,8 +2083,10 @@ _run_box_login_refuse() { # <who> <role> <wsdir> <profile> <runtime> <via> [sand
   # settings that would say which pool it bills are the ones that cannot be read (lib/gateway.sh).
   local unchecked
   if ! unchecked="$(_gateway_settings_why "$wsdir")"; then
-    die "cel agent start $role: $who cannot launch on claude - $(_gateway_unchecked_line "$(ws_name "$wsdir")" "$unchecked")
-Nothing was stopped, claimed, written or started. Fix the workspace, then run this again."
+    # The sentence that names the workspace and the key is the LAST line: a refused restart keeps only the last line
+    # (lib/rex.sh, _steward_launch_quiet).
+    die "cel agent start $role: $who cannot launch on claude, and nothing was stopped, claimed, written or started.
+$(_gateway_unchecked_line "$(ws_name "$wsdir")" "$unchecked")"
   fi
   [ "$via" != gateway ] || return 0
   local ws settings mapped dp pool from why fix keys

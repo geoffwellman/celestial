@@ -447,6 +447,30 @@ fn a_changed_identity_or_another_boot_restarts_the_clock() {
 }
 
 #[test]
+fn a_reap_waits_out_a_lock_held_for_a_moment_and_leaves_one_held_throughout() {
+    let b = fixture("lock");
+    b.runtime(false);
+    let agents = b.agents("idle", "\"s1\"", 3);
+    let mut w = b.world(&[100]);
+    let mut name = b.idle_file().into_os_string();
+    name.push(".lock");
+    std::fs::create_dir_all(b.idle_file().parent().unwrap()).unwrap();
+    let held = std::fs::File::create(&name).unwrap();
+    held.lock().unwrap();
+    // held throughout: this sweep is left to the one that holds it, and nothing is written
+    assert_eq!(b.reap(&mut w, "1", false, &agents), Reaped::default());
+    assert!(!b.idle_file().exists());
+    // held for a moment: the sweep runs once it is free
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    assert_eq!(b.reap(&mut w, "1", false, &agents), Reaped::default());
+    other.join().unwrap();
+    assert!(b.idle_file().exists(), "the clock was not started");
+}
+
+#[test]
 fn the_reap_rechecks_the_roster_right_before_its_signal() {
     let b = fixture("recheck");
     b.runtime(false);
