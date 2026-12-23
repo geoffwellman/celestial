@@ -208,6 +208,30 @@ test("the keyboard walks the steps with arrow keys, the details follow, and the 
   expect(yaml()).toHaveFocus()
 })
 
+test("Steps says when the saved file it shows is not valid, and where its problems are; a valid one has no such line", async () => {
+  files["alpha/widget"] = pipelineFile({ valid: false, problems: [MAYBE, BUDGET] })
+  history.replaceState(null, "", "/pipelines")
+  const { unmount } = render(<App />)
+  expect(await screen.findByText(/^Showing the saved file\. It is not valid \(2 problems\)/)).toHaveTextContent("The problems are listed in YAML and Canvas.")
+  unmount()
+  files["alpha/widget"] = pipelineFile()
+  render(<App />)
+  expect(await screen.findByText("Showing the saved file.")).toBeInTheDocument()
+  expect(screen.queryByText(/It is not valid/)).toBeNull()
+})
+
+test("while an invalid draft is open over an invalid saved file, Steps names no count and no list: YAML and Canvas hold the draft's problems", async () => {
+  files["alpha/widget"] = pipelineFile({ valid: false, problems: [MAYBE, BUDGET] })
+  history.replaceState(null, "", "/pipelines")
+  render(<App />)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole("tab", { name: "YAML" }))
+  await user.type(yaml(), "colour: red")
+  await screen.findByRole("region", { name: /is not valid - 1 problem/ }, { timeout: 3000 })
+  await user.click(screen.getByRole("tab", { name: "Steps" }))
+  expect(await screen.findByText(/^Showing the saved file/)).toHaveTextContent(/^Showing the saved file\. It is not valid\.$/)
+})
+
 test("an edit is checked by cel: its problems show in validate's words, at their line, and Save waits until it is valid", async () => {
   const user = userEvent.setup()
   await open()
