@@ -511,6 +511,11 @@ _checkpoint_model_post() { # <seconds> <body on stdin> -> the answer's JSON; the
   _triage_bearer_post "$1" "$api" "$key"
 }
 
+# The explanation's model and data-collection setting, as the box config holds them. Their own functions so the settings
+# screen reads the same answers the explanation uses.
+_checkpoint_explain_model() { cel_config_get checkpoint explain_model; }
+_checkpoint_explain_data_collection() { cel_config_get checkpoint explain_data_collection; }
+
 # ONE CALL'S EXPLANATION, MADE NOW: the diff at its head (cut at _CK_EXPLAIN_MAX_DIFF), the prompt
 # (explain.py prompt: tools/checkpoint/explain.txt, then the PR's text, the signals and the diff), the model's
 # answer, checked with every sensitive path named (explain.py parse). Prints {explanation, touches, model} and
@@ -520,9 +525,9 @@ _checkpoint_model_post() { # <seconds> <body on stdin> -> the answer's JSON; the
 # collection denied unless checkpoint.explain_data_collection says allow.
 _checkpoint_explain_call() { # <wsdir> <row JSON> <seconds left> -> the explanation JSON
   local wsdir="$1" row="$2" left="$3" tmp trunc rc model dc body answer text parsed
-  model="$(cel_config_get checkpoint explain_model)"
+  model="$(_checkpoint_explain_model)"
   [ -n "$model" ] || model=deepseek/deepseek-v4.1-flash
-  dc="$(cel_config_get checkpoint explain_data_collection)"
+  dc="$(_checkpoint_explain_data_collection)"
   [ "$dc" = allow ] || dc=deny
   tmp="$(mktemp -d)" || return 1
   trunc="$(CEL_CHECKPOINT_GIT_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" "$left")" \

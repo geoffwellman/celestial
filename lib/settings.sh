@@ -87,6 +87,7 @@ _settings_file_set() { # <file> -> true | false
 # readable by every process of this user). Secret values pass through here in memory and those files only; the
 # jq program below decides what is shown.
 _settings_facts() {
+  [ "$(type -t daytona_key_source)" = function ] || . "${BASH_SOURCE[0]%/*}/daytona-keys.sh"
   local tmp facts w p q prods repos names pr_map plmap bridge gw
   tmp="$(mktemp -d)" || return 1
   chmod 700 "$tmp"
@@ -94,9 +95,9 @@ _settings_facts() {
   _settings_json_of "${CEL_MANIFEST:-$CEL_ROOT/agents.yaml}" >"$tmp/plane.json"
   bridge="$(declare -F _decide_bridge_dir >/dev/null && _decide_bridge_dir || printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/decide-bridge")"
   gw="$(gateway_state_dir 2>/dev/null || printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/gateway")"
-  facts="$(jq -nc --slurpfile box "$tmp/box.json" --slurpfile plane "$tmp/plane.json" --arg dk "${DAYTONA_API_KEY:+1}" \
+  facts="$(jq -nc --slurpfile box "$tmp/box.json" --slurpfile plane "$tmp/plane.json" --arg dk "${DAYTONA_API_KEY:+1}" --arg dks "$(daytona_key_source DAYTONA_API_KEY 2>/dev/null || true)" --arg tn "$(tailnet_ip 2>/dev/null || true)" --arg mx "$(_rex_agent_memory max_mb 1 40 MemTotal 2>/dev/null || true)" --arg sh "$(_rex_agent_memory slice_high_mb 1 75 MemTotal 2>/dev/null || true)" --arg sm "$(_rex_agent_memory slice_max_mb 1 85 MemTotal 2>/dev/null || true)" --arg sw "$(_rex_agent_memory swap_max_mb 0 25 SwapTotal 2>/dev/null || true)" \
     --argjson bt "$(_settings_file_set "$bridge/token")" --argjson ak "$(_settings_file_set "$gw/api-key")" --argjson mk "$(_settings_file_set "$gw/management-key")" \
-    '{box: $box[0], plane: $plane[0], env_set: {DAYTONA_API_KEY: ($dk != "")}, file_set: {"decide-bridge/token": $bt, "gateway/api-key": $ak, "gateway/management-key": $mk}, workspaces: []}')"
+    '{box: $box[0], plane: $plane[0], env_set: {DAYTONA_API_KEY: (($dk != "") or ($dks != ""))}, file_set: {"decide-bridge/token": $bt, "gateway/api-key": $ak, "gateway/management-key": $mk}, tailnet_ip: $tn, rexmem: {max_mb: $mx, slice_high_mb: $sh, slice_max_mb: $sm, swap_max_mb: $sw}, workspaces: []}')"
   while IFS= read -r w; do
     [ -n "$w" ] || continue
     p="$(registry_path "$w" 2>/dev/null || true)"
@@ -132,7 +133,9 @@ def prod($doc; $n): [$doc.products[]? | select(type == "object" and .name == $n)
 def rep($doc; $n): [$doc.repos[]? | select(type == "object" and .name == $n)][0];
 def present($v): $v != null and $v != "" and $v != [] and $v != {};
 def shown($r; $v):
-  if $v == null then null
+  if $v == null or $v == [] or $v == {} or $v == "" then null
+  elif ($r.validated == true) and ($r.opts != null) and (($v | type) == "string") and (($r.opts | index([$v])) == null)
+    then "\($v) (refused by cel: it must be \($r.opts | join(" or ")))"
   elif $r.private then (if ($v | type) == "array" then "\($v | length) set" else "set" end)
   elif ($v | type) == "array" then
     (if length == 0 then null
@@ -173,25 +176,44 @@ def layered($r; $w; $getter):  # the overlay first, then the committed file
     | (if $r.k == "classifier.key" then (getp($f.box; $p) | type == "string" and length > 0)
        elif $r.k == "DAYTONA_API_KEY" then ($f.env_set.DAYTONA_API_KEY // false)
        elif $r.file == "secretfile" then ($f.file_set[$r.k] // false)
+       elif $r.k == "dash.host" then (if present(getp($f.box; ["dash", "host"])) then getp($f.box; ["dash", "host"]) else $f.tailnet_ip end)
+       elif ($r.k | startswith("core.")) then
+         (if present(getp($f.box; $p)) then getp($f.box; $p) else getp($f.plane; ["defaults", "core", ($r.k | sub("core."; ""))]) end)
+       elif ($r.k | IN("agent_memory.max_mb", "agent_memory.slice_high_mb", "agent_memory.slice_max_mb", "agent_memory.swap_max_mb")) then
+         (if present(getp($f.box; $p)) then getp($f.box; $p) else (($f.rexmem[$r.k | sub("agent_memory."; "")] // "") | if . == "" then null else tonumber end) end)
        elif $r.file == "plane" then getp($f.plane; $p)
        else (getp($f.box; $p) as $own
              | if present($own) or ($r.alt == null) then $own else getp($f.box; pathof($r.alt)) end) end) as $v
-    | row($r; "box"; $v; (if $r.file == "env" or $r.file == "secretfile" then "env" elif $r.file == "plane" then "plane" else "box" end)) ]
+    | row($r; "box"; $v; (if $r.file == "env" or $r.file == "secretfile" then "env" elif $r.file == "plane" then "plane"
+        elif present(getp($f.box; $p)) or ($r.alt != null and present(getp($f.box; pathof($r.alt)))) then "box" else "def" end)) ]
   + [ $f.workspaces[] as $w | $keys[] | select(.scope == "workspace") as $r
     | (pathof($r.k)) as $p
     | (if $r.k == "env.local" then (($w.envnames | length) > 0)
        elif $r.k == "services" then (($w.ws.services // []) | length > 0)
        else null end) as $special
     | if $r.secret then row($r; $w.name; $special; "env")
-      else (layered($r; $w; {local: getp($w.local; $p), ws: getp($w.ws; $p)})) as $x
+      else (layered($r; $w; {
+              local: (if $r.committed == true then null
+                      elif $r.k == "profiles" then ((getp($w.local; ["worker_profiles"]) // {}) + (getp($w.local; ["profiles"]) // {}))
+                      else getp($w.local; $p) end),
+              ws: (if $r.k == "profiles" then ((getp($w.ws; ["worker_profiles"]) // {}) + (getp($w.ws; ["profiles"]) // {}))
+                   else getp($w.ws; $p) end)})) as $x
         | row($r; $w.name; $x[0]; $x[1]) end ]
   + [ $f.workspaces[] as $w | $w.products[] as $pn | $keys[] | select(.scope == "product") as $r
     | (pathof($r.k | sub("^products\\[\\]\\."; ""))) as $p
-    | (layered($r; $w; {local: getp(prod($w.local; $pn); $p), ws: getp(prod($w.ws; $pn); $p)})) as $x
+    | (if $r.k == "products[].name" then layered($r; $w; {local: null, ws: $pn})
+       elif $r.k == "products[].repos" then layered($r; $w; {local: null, ws: ($w.product_repos[$pn] // null)})
+       elif $r.repo_fallback == true and prod($w.ws; $pn) == null then layered($r; $w; {local: null, ws: getp(rep($w.ws; $pn); $p)})
+       elif $r.k == "products[].backlog.archive_after_days" and getp(prod($w.ws; $pn); $p) == null then
+         layered($r; $w; {local: null, ws: getp($w.ws; ["backlog", "archive_after_days"])})
+       else layered($r; $w; {local: (if prod($w.ws; $pn) != null then getp(prod($w.local; $pn); $p) else null end), ws: getp(prod($w.ws; $pn); $p)}) end) as $x
     | row($r; "\($w.name)/\($pn)"; $x[0]; $x[1]) ]
   + [ $f.workspaces[] as $w | $w.repos[] as $rn | $keys[] | select(.scope == "repo") as $r
     | (pathof($r.k | sub("^repos\\[\\]\\."; ""))) as $p
-    | (layered($r; $w; {local: getp(rep($w.local; $rn); $p), ws: getp(rep($w.ws; $rn); $p)})) as $x
+    | (if $r.k == "repos[].pr" then
+         layered($r; $w; {local: (if rep($w.ws; $rn) != null then getp(rep($w.local; $rn); $p) else null end),
+                          ws: (if present(getp(rep($w.ws; $rn); $p)) then getp(rep($w.ws; $rn); $p) else getp($w.ws; ["policy", "pr"]) end)})
+       else layered($r; $w; {local: (if rep($w.ws; $rn) != null then getp(rep($w.local; $rn); $p) else null end), ws: getp(rep($w.ws; $rn); $p)}) end) as $x
     | row($r; "\($w.name)/\($rn)"; $x[0]; $x[1]) ]
   + [ $f.workspaces[] as $w | $w.products[] as $pn | $keys[] | select(.scope == "pipeline") as $r
     | ($w.pipelines[$pn] // null) as $doc
