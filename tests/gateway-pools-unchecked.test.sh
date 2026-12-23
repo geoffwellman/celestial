@@ -433,3 +433,44 @@ test_mending_the_overlay_brings_back_the_box_login_refusal() {
   assert_contains "$out" "would run claude on the box's own login: profile gcln has no via: gateway" || { printf '%s\n' "$out"; _ws_gateway_clean; return 1; }
   _ws_gateway_clean
 }
+
+# --- review round 3 (#844): the real command, and lane folders -----------------------------------------------
+
+# `cel gateway pools --json` feeds the Accounts screen, and bin/cel runs under set -euo pipefail: a look that says no
+# must not end the command. The other tests call the function without those options, so this one runs bin/cel.
+test_the_real_pools_json_command_answers_for_every_workspace_that_cannot_be_checked() {
+  _guc_fixture; _gw_ws alpha hustle >/dev/null
+  local js rc d
+  _guc_json() { # <what> <field> <words>: bin/cel answers, is not ok, and names the field with the words
+    rc=0; js="$("$CEL_ROOT/bin/cel" gateway pools --json 2>/dev/null)" || rc=$?
+    [ "$rc" = 0 ] && [ "$(jq -r .ok <<<"$js" 2>/dev/null)" = false ] \
+      && [[ "$(jq -r --arg f "$2" '[.faults[] | select(.field == $f) | .line] | join(" ")' <<<"$js")" == *"$3"* ]] \
+      || { echo "$1: rc $rc, answered: ${js:-nothing}"; return 1; }
+  }
+  rc=0; js="$("$CEL_ROOT/bin/cel" gateway pools --json 2>/dev/null)" || rc=$?
+  { [ "$rc" = 0 ] && [ "$(jq -r .ok <<<"$js")" = true ]; } || { echo "a sound box: rc $rc, answered: ${js:-nothing}"; _gw_teardown; return 1; }
+  d="$(_gw_ws lanes hustle)"; mkdir -p "$d/.cel/pipelines"; printf -- '- profile: opus\n' >"$d/.cel/pipelines/p.yaml"
+  _guc_json "a pipeline of the wrong shape" workspace.lanes "pipeline p.yaml is not a map" || { _gw_teardown; return 1; }
+  _guc_shape
+  _guc_json "a key of the wrong shape" workspace.shape "could not be checked" || { _gw_teardown; return 1; }
+  _guc_gone
+  _guc_json "a missing folder" workspace.gone "is missing" || { _gw_teardown; return 1; }
+  printf 'workspaces: [oops\n' >"$CEL_REGISTRY"
+  _guc_json "an unreadable registry" workspace.registry "cannot be read" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_pools_check_names_a_lane_folder_that_cannot_be_opened() {
+  _guc_fixture; local d; d="$(_gw_ws alpha hustle)"; _guc_profile_claude "$d"
+  mkdir -p "$d/.cel/solo/prod/lane-a"; printf 'opus\n' >"$d/.cel/solo/prod/lane-a/launch-profile"
+  chmod 000 "$d/.cel/solo/prod/lane-a"
+  local why wrc=0 look lrc=0
+  why="$(_gateway_settings_why "$d")" || wrc=$?
+  look="$(_gateway_claude_profile_unbilled alpha "$d" 2>&1)" || lrc=$?
+  _gw_pools_check
+  chmod 700 "$d/.cel/solo/prod/lane-a"
+  assert_eq "$wrc $lrc $POOLS_RC" "1 1 1" || { printf '%s\n%s\n%s\n' "$why" "$look" "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$look" "the folder of lane prod/a cannot be listed" || { _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha: alpha could not be checked - the folder of lane prod/a cannot be listed" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}

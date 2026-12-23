@@ -1777,8 +1777,10 @@ _gateway_claude_profile_unbilled() { # <workspace> <wsdir> -> the rows; a look t
   done
   for d in "$wsdir"/.cel/solo/*/lane-*; do
     p=""
-    [ -s "$d/launch-profile" ] || continue
+    [ -d "$d" ] || continue
     prod="${d%/lane-*}"; prod="${prod##*/}"
+    _gateway_listable "$d" || { echo "the folder of lane $prod/${d##*/lane-} cannot be listed" >&2; exec {wf}<&-; return 1; }
+    [ -s "$d/launch-profile" ] || continue
     if ! IFS= read -r p < "$d/launch-profile" && [ -z "$p" ]; then
       echo "the launch-profile of lane $prod/${d##*/lane-} cannot be read" >&2; exec {wf}<&-; return 1
     fi
@@ -1870,8 +1872,7 @@ _gateway_settings_why() { # <wsdir>
   # as a warning.
   _yaml_pin _ws_effective_json "$wsdir" || { printf 'its workspace.yaml and workspace.local.yaml cannot be merged'; return 2; }
   fd="$_YAML_PIN_FD"; exec {fd}<&-
-  shape="$(_yaml_with _ws_effective_json "$wsdir" jq -r "$_GATEWAY_SHAPE_JQ" 2>/dev/null)"
-  if [ $? -ne 0 ]; then why="${why:+$why; }its settings cannot be read as a map"
+  if ! shape="$(_yaml_with _ws_effective_json "$wsdir" jq -r "$_GATEWAY_SHAPE_JQ" 2>/dev/null)"; then why="${why:+$why; }its settings cannot be read as a map"
   elif [ -n "$shape" ]; then why="${why:+$why; }$shape"; fi
   for dir in "$wsdir/.cel" "$wsdir/.cel/pipelines" "$wsdir/.cel/solo"; do
     [ -e "$dir" ] || continue
@@ -1885,8 +1886,7 @@ _gateway_settings_why() { # <wsdir>
     [ -f "$f" ] || continue
     if ! _yaml_pin _yaml_json "$f"; then why="${why:+$why; }pipeline ${f##*/} cannot be read or parsed as YAML"; continue; fi
     fd="$_YAML_PIN_FD"; exec {fd}<&-
-    shape="$(_yaml_with _yaml_json "$f" jq -r "$_GATEWAY_PIPELINE_JQ" 2>/dev/null)"
-    if [ $? -ne 0 ]; then why="${why:+$why; }pipeline ${f##*/} cannot be read"
+    if ! shape="$(_yaml_with _yaml_json "$f" jq -r "$_GATEWAY_PIPELINE_JQ" 2>/dev/null)"; then why="${why:+$why; }pipeline ${f##*/} cannot be read"
     else
       case "$shape" in
         "") ;;
@@ -1896,8 +1896,11 @@ _gateway_settings_why() { # <wsdir>
     fi
   done
   for lane in "$wsdir"/.cel/solo/*/lane-*; do
-    [ -s "$lane/launch-profile" ] || continue
+    [ -d "$lane" ] || continue
     prod="${lane%/lane-*}"; prod="${prod##*/}"
+    # a lane folder that cannot be opened hides its launch-profile: -s would read it as absent
+    _gateway_listable "$lane" || { why="${why:+$why; }the folder of lane $prod/${lane##*/lane-} cannot be listed"; continue; }
+    [ -s "$lane/launch-profile" ] || continue
     [ -r "$lane/launch-profile" ] \
       || why="${why:+$why; }the launch-profile of lane $prod/${lane##*/lane-} cannot be read"
   done
@@ -1939,7 +1942,7 @@ _gateway_unchecked_line() {
 # unreadable.
 gateway_pools_json() {
   local base names wmap dp dov set_on applied accounts login corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn="" chk=""
-  local name path kind mapped pool from p pp po why look c u w ovl=""
+  local name path kind mapped pool from p pp po why wrc look c u w errf ovl=""
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
   declare -F registry_names >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/registry.sh"
@@ -1947,13 +1950,13 @@ gateway_pools_json() {
   wmap="$(jq -c '.workspace_pools // {}' <<<"$base")"
   dp="$(jq -r '.default_pool // empty' <<<"$base")"
   dov="$(jq -r '.default_overflow // empty' <<<"$base")"
-  names="$(registry_names 2>/dev/null | jq -Rc 'select(length > 0)' | jq -sc '.')"
   # a registry that cannot be read names no workspace: nothing would be checked, so that is said
+  names="$( { registry_names 2>/dev/null || true; } | jq -Rc 'select(length > 0)' | jq -sc '.')"
   registry_names >/dev/null 2>&1 \
     || chk="$(printf 'workspace.registry\t%s' "workspace.registry: the workspace registry cannot be read, so no workspace is checked - fix or restore it, then run --check again")"$'\n'
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    path="$(registry_path "$name" 2>/dev/null)"
+    path="$(registry_path "$name" 2>/dev/null)" || path=""
     kind=""; [ -z "$path" ] || kind="$(ws_kind "$path" 2>/dev/null)" || kind=""
     mapped=""
     [ "$set_on" != true ] || mapped="$(jq -r --arg w "$name" '.[$w] // empty' <<<"$wmap")"
@@ -1974,7 +1977,8 @@ gateway_pools_json() {
     # A workspace whose settings cannot be read is named whether or not the pools are set. Where the settings
     # parse, the looks still run and answer for the keys that are sound: a look that fails because of a key the
     # settings already named adds no second row for it.
-    why="$(_gateway_settings_why "$path")"; wrc=$?
+    # `|| wrc=$?`: bin/cel runs under set -e, where a bare assignment from a look that says no ends cel with nothing said
+    wrc=0; why="$(_gateway_settings_why "$path")" || wrc=$?
     if [ "$wrc" != 0 ]; then
       chk="$chk$(printf 'workspace.%s\t%s' "$name" "$(_gateway_unchecked_line "$name" "$why")")"$'\n'
     fi
@@ -2024,7 +2028,7 @@ gateway_pools_json() {
   applied=false; gateway_pools_applied && applied=true
   # an account whose login is dead (the last quota reading says needs_login) is as unusable as a disabled one
   command -v quota_needs_login_ids >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"
-  login="$(quota_needs_login_ids 2>/dev/null)"; jq -e 'type == "array"' <<<"$login" >/dev/null 2>&1 || login='[]'
+  login="$(quota_needs_login_ids 2>/dev/null)" || login=""; jq -e 'type == "array"' <<<"$login" >/dev/null 2>&1 || login='[]'
   # core launches on core_pool (core.pool, else the agents.yaml default), else the box default pool
   corepool=""
   if [ "$set_on" = true ]; then
