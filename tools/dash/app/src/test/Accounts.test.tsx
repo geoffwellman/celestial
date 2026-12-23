@@ -421,7 +421,7 @@ test("turning off the last usable account of an applied pool names who will be r
   await open()
   await user.click(screen.getByRole("switch", { name: "Switch five@example.invalid" }))
   const dialog = await screen.findByRole("alertdialog")
-  expect(dialog).toHaveTextContent("Pool personal stops serving this account: only the workspaces and core that bill it lose it: bundle and beta.")
+  expect(dialog).toHaveTextContent("Pool personal stops serving this account. It is lost to what bills personal (bundle and beta) and to any workspace that overflows to personal.")
   expect(within(dialog).getByRole("alert")).toHaveTextContent("It is the last usable account in personal, so bundle and beta will be refused.")
 })
 

@@ -2664,14 +2664,14 @@ gateway_account_cmd() {
       if [ "$want" = true ]; then lines+=("Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill $pool.")
       else warns+=("Until the pools are applied, every agent on this box can use this account, whatever its pool."); fi
     elif [ "$want" = true ]; then
-      if [ -n "$names" ]; then lines+=("Pool $pool stops serving this account: only the workspaces and core that bill it lose it: $names.")
-      else lines+=("Pool $pool stops serving this account, and no workspace or core bills it, so no agent loses it."); fi
+      if [ -n "$names" ]; then lines+=("Pool $pool stops serving this account. It is lost to what bills $pool ($names) and to any workspace that overflows to $pool.")
+      else lines+=("Pool $pool stops serving this account. No workspace or core is mapped to $pool, but any workspace that overflows to it loses this account."); fi
       if [ -n "$names" ] && [ "$acc_usable" = true ] && [ "$usable_now" = 1 ]; then
         warns+=("It is the last usable account in $pool, so $names will be refused.")
       fi
     else
-      if [ -n "$names" ]; then lines+=("Pool $pool may serve this account again, to the workspaces and core that bill it: $names.")
-      else lines+=("Pool $pool may serve this account again, but no workspace or core bills it."); fi
+      if [ -n "$names" ]; then lines+=("Pool $pool may serve this account again, to what bills $pool ($names) and to any workspace that overflows to $pool.")
+      else lines+=("Pool $pool may serve this account again. No workspace or core is mapped to $pool, but a workspace may overflow to it."); fi
     fi
   fi
   _GWA_LINES="$(printf '%s\n' "${lines[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"

@@ -196,10 +196,10 @@ export function switchQuestion(feed: AccountsFeed, a: GatewayAccount, on: boolea
     if (on) warnings.push("Until the pools are applied, every agent on this box can use this account, whatever its pool.")
     else lines.push(`Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill ${pool}.`)
   } else if (!on) {
-    lines.push(names ? `Pool ${pool} stops serving this account: only the workspaces and core that bill it lose it: ${names}.` : `Pool ${pool} stops serving this account, and no workspace or core bills it, so no agent loses it.`)
+    lines.push(names ? `Pool ${pool} stops serving this account. It is lost to what bills ${pool} (${names}) and to any workspace that overflows to ${pool}.` : `Pool ${pool} stops serving this account. No workspace or core is mapped to ${pool}, but any workspace that overflows to it loses this account.`)
     if (names && a.usable && usable === 1) warnings.push(`It is the last usable account in ${pool}, so ${names} will be refused.`)
   } else {
-    lines.push(names ? `Pool ${pool} may serve this account again, to the workspaces and core that bill it: ${names}.` : `Pool ${pool} may serve this account again, but no workspace or core bills it.`)
+    lines.push(names ? `Pool ${pool} may serve this account again, to what bills ${pool} (${names}) and to any workspace that overflows to ${pool}.` : `Pool ${pool} may serve this account again. No workspace or core is mapped to ${pool}, but a workspace may overflow to it.`)
   }
   return { title, lines, warnings }
 }
