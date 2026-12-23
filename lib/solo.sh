@@ -224,26 +224,8 @@ solo_extra_gaps() { # <extra-approvals-json> <repo> <pr> <head>
       (.blocking[] | "\(.alias) (\(extra_what); started by hand, not required by policy) asked for changes at \($h) - a finding at the head being merged blocks it: address it, push, and ask it to re-review")'
 }
 
-# WHOSE PR THIS IS: the one answer to "is it ours to review and land".
-# `own` when the workspace's account on the forge (<me>) opened it, `listed`
-# when its author is one repos[].pr_authors names for <repo> (committed
-# workspace.yaml only, lib/workspace.sh ws_repo_pr_authors); else nothing and
-# status 1. EXACT MATCH, never normalised: GitHub reports an App's PRs as
-# `app/<name>`, and a human whose login is `<name>` must not pass as the App.
-# `cel pr review`, `cel pr land` and the steward's PR lists
-# (solo_owned_prs) all ask this, so none of them can disagree.
-solo_pr_author_ok() { # <wsdir> <repo> <author> <me> -> own|listed, or status 1
-  [ -n "$3" ] || return 1
-  if [ -n "$4" ] && [ "$3" = "$4" ]; then printf own; return 0; fi
-  local listed; listed="$(ws_repo_pr_authors "$1" "$2" 2>/dev/null)" || return 1
-  grep -qxF -- "$3" <<<"$listed" || return 1
-  printf listed
-}
-# What an unlisted author's refusal says to do about it.
-solo_pr_author_hint() { # <repo> <author>
-  printf "if this workspace should review and land %s's PRs, list it in workspace.yaml under the repo: repos: [{name: %s, pr_authors: [%s]}]" \
-    "${2:-that author}" "$1" "${2:-<login>}"
-}
+# solo_pr_author_ok and solo_pr_author_hint live in lib/workspace.sh: the one rule that cel pr review, cel pr land, the
+# steward's lists, the risk checkpoint, and the preview and QA recorder all ask.
 # The authors whose open PRs are ours, as a forge's PR list takes them: the
 # account as @me, then each listed login. Read into an array by the callers
 # (mapfile), never word-split: a login is data, not a pattern.

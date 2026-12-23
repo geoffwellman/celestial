@@ -31,6 +31,9 @@
 #           - { name: risk,  path: /risk,   when: [app/src/screens/Risk.tsx], default: true }
 #           - { name: rail,  path: /rail }             # no when, no default: a plain default page
 #
+# A path may hold one `#` for a hash-routed screen (/admin#tune/x); no host, space, control character, `..` or leading `//`
+# is allowed, and each side's preview is its own origin, so the recorder visits a hash route like any other URL.
+# On Forgejo a PR of another author (a stranger's) is not recorded: its code never runs on this box. GitHub is unchanged.
 # A page's path is taken from the preview's origin. A page with `when` is shot when a changed file matches one of its
 # globs; when no page matches, the defaults (`default: true`, or a page with no `when`) are shot. At most four pages a
 # PR, in declared order (tools/qa-record/pages.py). The UI decision is the risk checkpoint's own (tools/checkpoint,
@@ -130,7 +133,8 @@ _qa_pages() { # <wsdir> <repo>
     | to_entries | map(.value + {name: (.value.name // "page-\(.key + 1)")})' "$1/workspace.yaml" 2>/dev/null \
   | jq -ce 'if type == "array" and length >= 1 and length <= 32 and all(.[];
       (.name | type == "string" and test("^[a-z0-9][a-z0-9-]{0,30}$") and (test("before|after") | not))
-      and (.path | type == "string" and test("^/[A-Za-z0-9._~/?=&%+-]*$"))
+      and (.path | type == "string" and test("^/[A-Za-z0-9._~/?=&%+-]*(#[A-Za-z0-9._~/?=&%+-]*)?$")
+           and (test("\\.\\.|%2e|^//"; "i") | not))
       and ((.when // []) | type == "array" and all(.[]; type == "string"))
       and ((.default // false) | type == "boolean"))
     then . else error("pages") end' 2>/dev/null
@@ -189,7 +193,7 @@ qa_record_pr() { # <wsdir> <repo> <pr> [expected-head]
 }
 
 _qa_record_body() { # <wsdir> <repo> <pr> <expected-head>
-  local wsdir="$1" repo="$2" pr="$3" want="$4" view state head base files ui
+  local wsdir="$1" repo="$2" pr="$3" want="$4" view state head base files ui author
   view="$(forge_pr_view "$wsdir" "$repo" "$pr")" || { c_err "qa record: cannot read $repo#$pr from its forge" >&2; return 2; }
   state="$(jq -r '.state // ""' <<<"$view")"; head="$(jq -r '.head_sha // ""' <<<"$view")"; base="$(jq -r '.base_ref // ""' <<<"$view")"
   if [ "$state" != open ]; then c_ok "qa record: $repo#$pr is ${state:-unreadable} - nothing to record"; return 0; fi
@@ -197,6 +201,9 @@ _qa_record_body() { # <wsdir> <repo> <pr> <expected-head>
   if [ -n "$want" ] && [ "$head" != "$want" ]; then
     c_ok "qa record: $repo#$pr is at ${head:0:12}, not ${want:0:12} - the next tick records the new head"; return 0
   fi
+  author="$(jq -r '.author // ""' <<<"$view")"
+  _preview_ours "$wsdir" "$repo" "$author" \
+    || { c_ok "qa record: $repo#$pr was opened by '${author:-?}', not this workspace's account nor an author repos[].pr_authors lists - its code does not run on this box, so nothing is recorded"; return 0; }
   files="$(forge_pr_files "$wsdir" "$repo" "$pr")" || { c_err "qa record: cannot read $repo#$pr's changed files" >&2; return 2; }
   files="$(jq -r '.files[]' <<<"$files")"
   ui="$(_qa_ui_of "$wsdir" "$repo" "$files")"
@@ -224,16 +231,18 @@ _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
   name_b="$(_qa_name "$repo" "$pr" base)"; name_h="$(_qa_name "$repo" "$pr" head)"
   [ -n "$(ws_repo_preview "$wsdir" "$repo" cmd)" ] \
     || { _qa_fail "$wsdir" "$repo" "$pr" "$head" preview "no preview declared for $repo - add a preview: block (cmd, url, optional pages) under $repo in workspace.yaml so its UI PRs get a QA recording"; return 1; }
+  bad="$(ws_repo_preview_unknown "$wsdir" "$repo" 2>/dev/null | tr '\n' ' ')"
+  [ -z "$bad" ] || { _qa_fail "$wsdir" "$repo" "$pr" "$head" preview "the preview block has key(s) cel does not read: ${bad}- it takes cmd, setup, seed, env, url and pages (a page takes name, path, when, default)"; return 1; }
   pages="$(_qa_pages "$wsdir" "$repo")" \
     || { _qa_fail "$wsdir" "$repo" "$pr" "$head" pages "the preview's pages must be one to 32 declared, each with a short lowercase name and a path from /, and any when is a list of globs"; return 1; }
   chosen="$(_qa_select_pages "$pages" "$changed")" \
     || { _qa_fail "$wsdir" "$repo" "$pr" "$head" pages "cannot choose the pages this PR's recording shoots"; return 1; }
   c_ok "qa record: $repo#$pr shoots $(jq -r '[.[].name] | join(", ")' <<<"$chosen")"
-  slug="$(ws_repo_github_slug "$wsdir" "$repo" "$repodir" 2>/dev/null)" \
-    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" slug "cannot tell which GitHub repo $repo is"; return 1; }
+  slug="$(_preview_slug "$wsdir" "$repo")" \
+    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" slug "cannot tell which forge $repo is"; return 1; }
   git -C "$repodir" -c maintenance.auto=false fetch -q origin "+refs/pull/$pr/head:refs/cel/qa-record/$repo-pr$pr" 2>/dev/null \
     && git -C "$repodir" -c maintenance.auto=false fetch -q origin "+refs/heads/$base:refs/cel/qa-record/$repo-pr$pr-base" 2>/dev/null \
-    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" fetch "could not fetch $slug#$pr or its base $base from GitHub"; return 1; }
+    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" fetch "could not fetch $slug#$pr or its base $base from its origin"; return 1; }
   if [ "$(git -C "$repodir" rev-parse -q --verify "refs/cel/qa-record/$repo-pr$pr^{commit}" 2>/dev/null)" != "$head" ]; then
     c_ok "qa record: $repo#$pr moved while it was fetched - the next tick records the new head"; return 0
   fi
@@ -334,21 +343,23 @@ _qa_launch() { # <ws> <wsdir> <repo> <pr> <head>
 _qa_workspaces() { registry_names 2>/dev/null; }
 _qa_wsdir()      { registry_path "$1" 2>/dev/null; }
 qa_record_tick() {
-  local ws wsdir repo pr head draft ui
+  local ws wsdir repo pr head draft ui author
   for ws in $(_qa_workspaces); do
     wsdir="$(_qa_wsdir "$ws")" && [ -n "$wsdir" ] || continue
     for repo in $(ws_repo_names "$wsdir" 2>/dev/null); do
-      while IFS=$'\t' read -r pr head draft; do
+      while IFS=$'\t' read -r pr head draft author; do
         [ -n "$pr" ] && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || continue
         [ "$draft" = false ] || continue
         [ "$(cat -- "$(_qa_checked_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$head" ] || continue
         [ "$(jq -r '(.repo // "") + " " + (.head // "")' "$(_qa_status_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$repo $head" ] || continue
+        # after the two local reads: on Forgejo this asks the forge who we are
+        _preview_ours "$wsdir" "$repo" "$author" || continue
         _qa_free || return 0
         ui="$(_qa_ui_files "$wsdir" "$repo" "$pr")" || continue
         if [ -z "$ui" ]; then _qa_mark_checked "$wsdir" "$repo" "$pr" "$head"; continue; fi
         _qa_launch "$ws" "$wsdir" "$repo" "$pr" "$head" && c_ok "qa record: $repo#$pr at ${head:0:12} - recording started"
         return 0
-      done < <(forge_pr_list "$wsdir" "$repo" open --limit 30 2>/dev/null | jq -r '.[] | "\(.number)\t\(.head_sha)\t\(.draft)"' 2>/dev/null)
+      done < <(forge_pr_list "$wsdir" "$repo" open --limit 30 2>/dev/null | jq -r '.[] | "\(.number)\t\(.head_sha)\t\(.draft)\t\(.author // "")"' 2>/dev/null)
     done
   done
   return 0

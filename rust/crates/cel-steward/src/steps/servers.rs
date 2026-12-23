@@ -12,7 +12,7 @@
 //! `_serve_state`, `_serve_file`, `cel_config_get`, `boxguard_pressure`,
 //! `_serve_mark_request`, `_serve_pid_live`, `_serve_unit_state`,
 //! `serve_unit_stop`), and a preview's teardown and its PR's state
-//! (`_preview_state`, `_preview_teardown`, `_preview_gh`, `cel_agent_list`).
+//! (`_preview_state`, `_preview_teardown`, `_preview_pr_state`, `cel_agent_list`).
 
 use super::{done, raw, raw_or, Step};
 use crate::say::{err, ok, warn};
@@ -645,20 +645,9 @@ fn preview_sweep_(t: &mut Tick) -> Step<()> {
             }
         }
         let (slug, pr) = (raw(&meta, "slug"), raw(&meta, "pr"));
-        let state = t
-            .ask_quiet(&[
-                "_preview_gh",
-                "pr",
-                "view",
-                &pr,
-                "--repo",
-                &slug,
-                "--json",
-                "state",
-                "--jq",
-                ".state",
-            ])?
-            .out;
+        // The PR's state through the forge, GitHub or Forgejo (lib/preview.sh _preview_pr_state): OPEN, CLOSED or MERGED.
+        let (wsdir, repo) = (raw(&meta, "wsdir"), raw(&meta, "repo"));
+        let state = t.ask_quiet(&["_preview_pr_state", &wsdir, &repo, &pr])?.out;
         if matches!(state.as_str(), "CLOSED" | "MERGED") && teardown(t, &name)? {
             ok(&format!(
                 "steward: stopped preview of {slug}#{pr} - the PR is {state}"

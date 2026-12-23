@@ -1109,7 +1109,7 @@ warns about an invalid value and about a lane with no lane-state record
 
 ### Whose PRs are the product's own (`repos[].pr_authors`)
 
-`solo_pr_author_ok` (`lib/solo.sh`) is the one answer to "is this PR ours to
+`solo_pr_author_ok` (`lib/workspace.sh`) is the one answer to "is this PR ours to
 review and land": `own` when the workspace's account on the forge opened it,
 `listed` when its author is a login `repos[].pr_authors` names for the repo
 (`ws_repo_pr_authors`, `lib/workspace.sh`), else no. It reads the committed
@@ -1125,6 +1125,8 @@ and `doctor_repo_pr_authors_lines` fails it. Its callers:
 - `cel pr land` refuses any other PR the same way, and for a `listed` one
   adds `PR-author: <login> (allowed by repos[].pr_authors)` to the squash
   body above `Landed-by:`; every other check is unchanged;
+- `cel serve preview` and `cel qa record` (`lib/preview.sh`, `lib/qa-record.sh`) refuse a stranger's PR the same way on Forgejo,
+  before any of its code is fetched, and the steward's QA tick skips it; on GitHub they do not ask this (unchanged);
 - the steward lists open PRs once per repo per tick (`solo_owned_prs_load`):
   one forge list per author - `@me` and each listed login
   (`solo_pr_list_authors`, read into an array, never word-split) - merged by

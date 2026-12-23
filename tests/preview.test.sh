@@ -4,6 +4,7 @@
 # are stubs; git is real (a bare origin carrying refs/pull/7/head).
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/preview.sh"
+source "$CEL_ROOT/tests/lib/forgejo-stub.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 rt_fixture_install  # the steward's preview sweep is the Rust runtime
 source "$CEL_ROOT/tests/lib/ports.sh"
@@ -47,14 +48,14 @@ repos:
       env: { MODE: mock, API: "http://{host}:{port+1}" }
       url: "http://{host}:{port}/app"
 YAML
-  export CEL_SERVE_STATE="$T/state" CEL_PREVIEW_GH="$T/gh" CEL_SERVE_SYSTEMD_RUN="$T/systemd-run" \
+  export CEL_SERVE_STATE="$T/state" CEL_FORGE_GH="$T/gh" CEL_SERVE_SYSTEMD_RUN="$T/systemd-run" \
     CEL_SERVE_SYSTEMCTL="$T/systemctl" CEL_PREVIEW_HOST=127.0.0.1 CEL_PREVIEW_PORT_BASE=46100
   cat > "$T/gh" <<EOF
 #!/usr/bin/env bash
 st="\$(cat "$T/pr-state" 2>/dev/null || echo OPEN)"
 case "\$*" in
-  *"--jq .state"*) echo "\$st" ;;
-  *) printf '{"state":"%s","headRefOid":"%s"}\n' "\$st" "\$(cat "$T/pr-head")" ;;
+  "api user --jq .login") echo geoff ;;
+  *) printf '{"number":7,"title":"Widget","state":"%s","headRefOid":"%s","author":{"login":"%s"}}\n' "\$st" "\$(cat "$T/pr-head")" "\$(cat "$T/pr-author" 2>/dev/null || echo geoff)" ;;
 esac
 EOF
   printf '%s' "$PV_HEAD" > "$T/pr-head"
@@ -64,7 +65,7 @@ EOF
   chmod +x "$T/gh" "$T/systemd-run" "$T/systemctl"
 }
 _pv_down() {
-  unset CEL_SERVE_STATE CEL_PREVIEW_GH CEL_SERVE_SYSTEMD_RUN CEL_SERVE_SYSTEMCTL CEL_PREVIEW_HOST CEL_PREVIEW_PORT_BASE
+  unset CEL_SERVE_STATE CEL_FORGE_GH CEL_SERVE_SYSTEMD_RUN CEL_SERVE_SYSTEMCTL CEL_PREVIEW_HOST CEL_PREVIEW_PORT_BASE
   rm -rf "$T"
 }
 _pv_wt() { printf '%s/ws/.cel/previews/preview-widget-pr7' "$T"; }
@@ -190,6 +191,31 @@ test_preview_stop_removes_server_checkout_and_ref() {
     || { echo "ref left"; _pv_down; return 1; }
   assert_eq "$(preview_list_json)" "[]"
   _pv_down
+}
+
+# On GitHub nothing changes: a colleague's PR, by another account with write access, still previews as it always has.
+test_github_pr_by_another_account_with_write_access_still_previews() {
+  _pv_setup
+  printf 'colleague\n' > "$T/pr-author"
+  local out
+  out="$(cd "$T/ws" && cmd_preview widget#7 --no-wait 2>&1)" || { printf '%s\n' "$out"; _pv_down; return 1; }
+  assert_eq "$(git -C "$(_pv_wt)" rev-parse HEAD)" "$(cat "$T/pr-head")" || { _pv_down; return 1; }
+  _pv_down
+}
+
+# The steward's sweep reads a PR's state through _preview_pr_state (the forge seam): OPEN, CLOSED or MERGED for GitHub, and
+# the same for a Forgejo PR, with nothing for a repo no forge names.
+test_preview_pr_state_is_the_forges_state_for_github_and_forgejo() {
+  _pv_setup
+  assert_eq "$(_preview_pr_state "$T/ws" widget 7)" "OPEN" || { _pv_down; return 1; }
+  echo MERGED > "$T/pr-state"
+  assert_eq "$(_preview_pr_state "$T/ws" widget 7)" "MERGED" || { _pv_down; return 1; }
+  _pv_down
+  _pvf_setup
+  assert_eq "$(_preview_pr_state "$T/ws" gizmo 31)" "OPEN" || { _pvf_down; return 1; }
+  assert_eq "$(STUB_FJ_STATE=closed _preview_pr_state "$T/ws" gizmo 31)" "CLOSED" || { _pvf_down; return 1; }
+  assert_eq "$(_preview_pr_state "$T/ws" nowhere 31)" "" || { _pvf_down; return 1; }
+  _pvf_down
 }
 
 test_preview_sweep_stops_merged_prs_and_keeps_open_ones() {
@@ -356,6 +382,116 @@ test_preview_stop_keeps_another_checkouts_entry_while_its_folder_is_out_of_view(
   git -C "$other" rev-parse --git-dir >/dev/null 2>&1 \
     || { echo "stopping a preview pruned another checkout's entry"; _pv_down; return 1; }
   _pv_down
+}
+
+# ---- a Forgejo repo, through the forge stub (tests/lib/forgejo-stub.sh) ----
+# gizmo's PR 31 sits at a real commit, served as refs/pull/31/head the way Forgejo serves every PR's head. The stub
+# answers the forge: the author is geoff, who is also GET /user (this workspace's account); STUB_FJ_HEAD, STUB_FJ_STATE
+# and STUB_FJ_LOGIN move the PR. gh is a stub that logs and fails: no Forgejo call may reach GitHub.
+_pvf_setup() { # [YAML lines appended to the repo's block]
+  T="$(mktemp -d)"
+  local o="$T/origin.git" w="$T/seedrepo"
+  git init -q --bare "$o"; git --git-dir="$o" symbolic-ref HEAD refs/heads/main
+  git init -q "$w"; git -C "$w" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+  git -C "$w" push -q "$o" HEAD:refs/heads/main
+  printf 'pr work\n' > "$w/app.txt"; git -C "$w" add app.txt
+  git -C "$w" -c user.email=t@t -c user.name=t commit -q -m pr
+  git -C "$w" push -q "$o" HEAD:refs/pull/31/head
+  PVF_HEAD="$(git -C "$w" rev-parse HEAD)"
+  mkdir -p "$T/ws/repos"; git clone -q "$o" "$T/ws/repos/gizmo"
+  cat > "$T/ws/workspace.yaml" <<YAML
+name: alpha
+repos:
+  - name: gizmo
+    url: git@forgejo-ct.internal:geoff/gizmo.git
+    forge: forgejo
+    host: http://forgejo.internal
+    preview:
+      setup: "echo setup-ran > {data}/setup"
+      cmd: "env > {data}/env.txt; echo {port}/{host} > {data}/args"
+      env: { MODE: mock }
+      url: "http://{host}:{port}/app"
+${1:-}
+YAML
+  _forgejo_stub "$T/fj"
+  printf '#!/usr/bin/env bash\necho "gh was called: $*" >> "%s/gh.log"\nexit 9\n' "$T" > "$T/gh"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/systemd-calls"\n' "$T" > "$T/systemd-run"
+  printf '#!/usr/bin/env bash\ncase "$*" in *is-active*) exit 3 ;; esac\nexit 0\n' > "$T/systemctl"
+  chmod +x "$T/gh" "$T/systemd-run" "$T/systemctl"
+  export CEL_FORGE_GH="$T/gh" CEL_SERVE_STATE="$T/state" CEL_SERVE_SYSTEMD_RUN="$T/systemd-run" \
+    CEL_SERVE_SYSTEMCTL="$T/systemctl" CEL_PREVIEW_HOST=127.0.0.1 CEL_PREVIEW_PORT_BASE=46300
+  export STUB_FJ_HEAD="$PVF_HEAD"
+}
+_pvf_down() {
+  unset CEL_FORGE_GH CEL_SERVE_STATE CEL_SERVE_SYSTEMD_RUN CEL_SERVE_SYSTEMCTL CEL_PREVIEW_HOST CEL_PREVIEW_PORT_BASE
+  unset STUB_FJ_HEAD STUB_FJ_STATE STUB_FJ_LOGIN CEL_FORGE_CURL CEL_TESTING FJ_TOKEN
+  rm -rf "$T"
+}
+
+test_forgejo_pr_is_previewed_at_its_exact_head_and_its_token_stays_out_of_argv_logs_and_env() {
+  _pvf_setup
+  local out wt hit
+  out="$(cd "$T/ws" && cmd_preview gizmo#31 --no-wait 2>&1)" || { printf '%s\n' "$out"; _pvf_down; return 1; }
+  wt="$T/ws/.cel/previews/preview-gizmo-pr31"
+  assert_eq "$(git -C "$wt" rev-parse HEAD)" "$PVF_HEAD" || { _pvf_down; return 1; }
+  assert_eq "$(printf '%s' "$out" | tail -1)" "http://127.0.0.1:46300/app" || { _pvf_down; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "GET http://forgejo.internal/api/v1/repos/geoff/gizmo/pulls/31" || { _pvf_down; return 1; }
+  [ ! -s "$T/gh.log" ] || { echo "a Forgejo PR reached gh: $(cat "$T/gh.log")"; _pvf_down; return 1; }
+  # the unit's script, run as the unit runs it, by a caller full of keys
+  OPENROUTER_API_KEY=sk-live GH_TOKEN=ghp-x bash "$wt.state/run.sh" >/dev/null 2>&1 \
+    || { echo "the preview's run script failed"; _pvf_down; return 1; }
+  assert_eq "$(cat "$wt.state/data/args")" "46300/127.0.0.1" || { _pvf_down; return 1; }
+  # THE TOKEN: in no argv, no log and no environment a preview ran in. It went to curl on stdin, and only there.
+  printf '%s\n' "$out" > "$T/out.txt"
+  hit="$(grep -rlF -- "$FJ_TOKEN" "$FJ_ARGV_LOG" "$T/systemd-calls" "$T/out.txt" "$wt.state" "$T/state" 2>/dev/null || true)"
+  [ -z "$hit" ] || { echo "the forge token reached: $hit"; _pvf_down; return 1; }
+  assert_contains "$(cat "$FJ_STDIN_LOG")" "$FJ_TOKEN" || { _pvf_down; return 1; }
+  _pvf_down
+}
+
+test_forgejo_preview_refuses_a_closed_a_moved_and_a_strangers_pr_and_starts_nothing() {
+  _pvf_setup
+  local out
+  out="$(cd "$T/ws" && STUB_FJ_STATE=closed cmd_preview gizmo#31 --no-wait 2>&1)" && { echo "previewed a closed PR"; _pvf_down; return 1; }
+  assert_contains "$out" "only an open PR is previewed" || { _pvf_down; return 1; }
+  out="$(cd "$T/ws" && STUB_FJ_LOGIN=stranger cmd_preview gizmo#31 --no-wait 2>&1)" && { echo "previewed a stranger's PR"; _pvf_down; return 1; }
+  assert_contains "$out" "opened by 'stranger'" || { _pvf_down; return 1; }
+  # the forge names a head the ref does not hold: the fetched head is checked against it, and refused
+  out="$(cd "$T/ws" && STUB_FJ_HEAD=1111111111111111111111111111111111111111 cmd_preview gizmo#31 --no-wait 2>&1)" \
+    && { echo "previewed a head the forge moved past"; _pvf_down; return 1; }
+  assert_contains "$out" "the PR moved" || { _pvf_down; return 1; }
+  # a caller started for an older head: refused, the new head not run
+  out="$(cd "$T/ws" && cmd_preview gizmo#31 --no-wait --head 2222222222222222222222222222222222222222 2>&1)" \
+    && { echo "ran a head other than the one asked for"; _pvf_down; return 1; }
+  assert_contains "$out" "the PR moved since that head" || { _pvf_down; return 1; }
+  [ ! -e "$T/systemd-calls" ] || { echo "a refused preview started a unit: $(cat "$T/systemd-calls")"; _pvf_down; return 1; }
+  [ ! -e "$T/ws/.cel/previews/preview-gizmo-pr31" ] || { echo "a refused preview left a checkout"; _pvf_down; return 1; }
+  _pvf_down
+}
+
+test_forgejo_preview_runs_a_pr_by_an_author_pr_authors_lists() {
+  _pvf_setup "    pr_authors: [stranger]"
+  local out
+  out="$(cd "$T/ws" && STUB_FJ_LOGIN=stranger cmd_preview gizmo#31 --no-wait 2>&1)" || { printf '%s\n' "$out"; _pvf_down; return 1; }
+  assert_eq "$(git -C "$T/ws/.cel/previews/preview-gizmo-pr31" rev-parse HEAD)" "$PVF_HEAD" || { _pvf_down; return 1; }
+  _pvf_down
+}
+
+test_preview_block_key_cel_does_not_read_is_refused_by_name_before_any_forge_call() {
+  _pvf_setup "      page: [{name: home, path: /}]"
+  local out
+  out="$(cd "$T/ws" && cmd_preview gizmo#31 --no-wait 2>&1)" && { echo "previewed with a key cel does not read"; _pvf_down; return 1; }
+  assert_contains "$out" "preview.page" || { _pvf_down; return 1; }
+  assert_contains "$out" "cel does not read" || { _pvf_down; return 1; }
+  [ ! -s "$FJ_LOG" ] || { echo "the refusal came after a forge call: $(cat "$FJ_LOG")"; _pvf_down; return 1; }
+  _pvf_down
+}
+
+test_preview_unknown_keys_are_named_per_block_and_per_page() {
+  _pvf_setup "      pages:
+        - {name: home, path: /, whn: [app.txt]}"
+  assert_eq "$(ws_repo_preview_unknown "$T/ws" gizmo | paste -sd' ' -)" "preview.pages[].whn" || { _pvf_down; return 1; }
+  _pvf_down
 }
 
 # A PREVIEW'S FIXED PATH IS CUT AGAIN AFTER ITS FOLDER WAS REMOVED BEHIND CEL'S BACK: a new head tears the old checkout down

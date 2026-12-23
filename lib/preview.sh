@@ -23,6 +23,11 @@
 # {port}, {port+N}, {host} (the box's tailnet address) and {data} are
 # substituted in all of them.
 #
+# WHOSE PR. On Forgejo a preview runs the PR head's own code only when the PR is this workspace's own (solo_pr_author_ok):
+# opened by the workspace's account, or by a login repos[].pr_authors lists; a stranger's PR is refused before its head is
+# fetched. GitHub is unchanged. The PR is read through the forge (forge_pr_view), GitHub or Forgejo, and its head is fetched
+# from the workspace's own remote as refs/pull/<n>/head and must be the head the forge named. A key the preview: block does
+# not read is refused before any forge call.
 # NO SPEND BY CONSTRUCTION. Every step runs under `env -i`: the caller's
 # environment - provider keys, gateway tokens, GH_TOKEN, the workspace env -
 # never reaches it; only PATH, HOME, LANG and the block's own env do. A
@@ -54,9 +59,39 @@ _CEL_PREVIEW=1
 . "${BASH_SOURCE[0]%/*}/serve.sh"
 # shellcheck source=lib/review-policy.sh
 . "${BASH_SOURCE[0]%/*}/review-policy.sh"   # review_focus_valid: a QA agent's focus
+. "${BASH_SOURCE[0]%/*}/forge.sh"          # forge_pr_view, forge_whoami, forge_repo: the PR, through GitHub or Forgejo
 
 _preview_state() { printf '%s/previews' "$(_serve_state)"; }
-_preview_gh() { "${CEL_PREVIEW_GH:-gh}" "$@"; }
+# WHOSE PR'S CODE RUNS HERE, on Forgejo. A preview runs the PR head's own code, so on Forgejo it runs only a PR that is
+# this workspace's own (solo_pr_author_ok, lib/workspace.sh): opened by its account, or by a login repos[].pr_authors
+# lists. A stranger's PR is refused, the refusal cel pr land gives. GitHub is unchanged: its PRs run here as they always
+# have, colleagues' included. <me> is the account (forge_whoami); when it cannot be read, only the listed authors pass.
+_preview_me() { # <wsdir> <repo> -> the workspace's login on that repo's forge, or nothing
+  forge_whoami "$1" "$2" 2>/dev/null | jq -r '.login // ""' 2>/dev/null || true
+}
+_preview_ours() { # <wsdir> <repo> <author> -> 0 when the PR may run here
+  local desc
+  desc="$(forge_repo "$1" "$2" "$1/repos/$2" 2>/dev/null)" || return 1
+  [ "$(jq -r .provider <<<"$desc")" = forgejo ] || return 0
+  solo_pr_author_ok "$1" "$2" "$3" "$(_preview_me "$1" "$2")" >/dev/null
+}
+# owner/name as the repo's forge names it (forge_repo); fails when no forge does.
+_preview_slug() { # <wsdir> <repo>
+  local d
+  d="$(forge_repo "$1" "$2" "$1/repos/$2")" || return 1
+  jq -r '"\(.owner)/\(.repo)"' <<<"$d"
+}
+# The PR's state as the steward's preview sweep reads it: OPEN, CLOSED or MERGED; nothing when the forge cannot say.
+_preview_pr_state() { # <wsdir> <repo> <pr>
+  forge_pr_view "$1" "$2" "$3" 2>/dev/null | jq -r '(.state // "") | ascii_upcase'
+}
+# A block with a key cel does not read is refused before any forge call: a typo such as `page:` would otherwise drop the
+# block without a word (ws_repo_preview_unknown, lib/workspace.sh).
+_preview_check_keys() { # <wsdir> <repo>
+  local bad
+  bad="$(ws_repo_preview_unknown "$1" "$2")" || die "cel serve preview: cannot read $2's preview block in workspace.yaml - nothing started"
+  [ -z "$bad" ] || die "cel serve preview: $2's preview block has key(s) cel does not read: $(tr '\n' ' ' <<<"$bad")- it takes cmd, setup, seed, env, url and pages (a page takes name, path, when, default). Fix workspace.yaml - nothing started"
+}
 _preview_host() { # the address a phone or laptop on the tailnet reaches
   if [ -n "${CEL_PREVIEW_HOST:-}" ]; then printf '%s' "$CEL_PREVIEW_HOST"; return; fi
   # shellcheck source=lib/dash.sh
@@ -155,18 +190,22 @@ preview_qa_stop() { # <repo> <pr> <qa-focus>
 preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-focus] [head]
   local wsdir="$1" repo="$2" pr="$3" port="$4" ttl="$5" wait="$6" qa="${7:-}" want="${8:-}"
   local cmd; cmd="$(ws_repo_preview "$wsdir" "$repo" cmd)"
+  _preview_check_keys "$wsdir" "$repo"
   [ -n "$cmd" ] || die "cel serve preview: repo '$repo' declares no preview.cmd in workspace.yaml - add
     preview: { cmd: \"<how to start it, with --mock>\", url: \"http://{host}:{port}\" }
   under that repo (optional: setup, seed, env)."
   local repodir="$wsdir/repos/$repo"
   [ -d "$repodir" ] || die "cel serve preview: no checkout of '$repo' at $repodir"
-  local slug; slug="$(ws_repo_github_slug "$wsdir" "$repo" "$repodir")" \
-    || die "cel serve preview: cannot tell which GitHub repo '$repo' is"
-  local info state head
-  info="$(_preview_gh pr view "$pr" --repo "$slug" --json state,headRefOid 2>/dev/null)" \
-    || die "cel serve preview: $slug#$pr not found"
-  state="$(jq -r .state <<<"$info")"; head="$(jq -r .headRefOid <<<"$info")"
-  [ "$state" = OPEN ] || die "cel serve preview: $slug#$pr is $state - only an open PR is previewed"
+  local slug; slug="$(_preview_slug "$wsdir" "$repo")" \
+    || die "cel serve preview: cannot tell which forge '$repo' is - nothing started"
+  local view state head author shown
+  view="$(forge_pr_view "$wsdir" "$repo" "$pr")" || die "cel serve preview: $slug#$pr not found"
+  state="$(jq -r '.state // ""' <<<"$view")"; head="$(jq -r '.head_sha // ""' <<<"$view")"
+  author="$(jq -r '.author // ""' <<<"$view")"; shown="$(jq -r '(.state // "unreadable") | ascii_upcase' <<<"$view")"
+  [ "$state" = open ] || die "cel serve preview: $slug#$pr is $shown - only an open PR is previewed"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || die "cel serve preview: $slug#$pr names no head commit - nothing started"
+  _preview_ours "$wsdir" "$repo" "$author" \
+    || die "cel serve preview: $slug#$pr was opened by '${author:-?}', not this workspace's account nor an author repos[].pr_authors lists - on Forgejo its code does not run on this box; $(solo_pr_author_hint "$repo" "$author"). Nothing started"
   [ -z "$want" ] || [ "$head" = "$want" ] \
     || die "cel serve preview: $slug#$pr is at ${head:0:12}, not ${want:0:12} - the PR moved since that head; run the head you were started for, or say so and ask for a new round. Nothing started"
 
