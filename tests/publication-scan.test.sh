@@ -14,7 +14,8 @@ scan = yaml.safe_load(open(d + '/publication-scan.yml'))
 ci_on = (ci.get('on') or ci.get(True))['push']
 scan_on = (scan.get('on') or scan.get(True))['push']
 assert ci_on == {'branches': ['main']}, ci_on
-assert scan_on == {'branches-ignore': ['main']}, scan_on
+# tags too: ci.yml's branch filter leaves a pushed tag to this workflow
+assert scan_on == {'branches-ignore': ['main'], 'tags': ['**']}, scan_on
 for branch in ['main', 'feature/x', 'CEL-b246-ci-shards', 'release-1.2.3', 'x']:
     by_ci = branch in ci_on['branches']
     by_scan = branch not in scan_on['branches-ignore']

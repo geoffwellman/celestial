@@ -1,6 +1,6 @@
 name: Publication scan (pushed branches)
 
-# Every push to a branch other than main is scanned when it is pushed: the same scans as the hygiene job of ci.yml
+# Every push to a branch other than main, and every pushed tag, is scanned when it is pushed: the same scans as the hygiene job of ci.yml
 # (tools/ci/publication-scan.sh), and nothing else - no test suite, so about half a minute of runner time. A pull
 # request's head is tested by its own pull_request run in ci.yml; this run never carries that run's required check, and
 # its job name (below) is none of the names a land, a check listing or the steward reads for the required check.
@@ -8,6 +8,7 @@ name: Publication scan (pushed branches)
 on:
   push:
     branches-ignore: [main]
+    tags: ['**']
 
 permissions:
   contents: read

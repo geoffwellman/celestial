@@ -7,7 +7,9 @@ import sys, yaml
 spec = yaml.safe_load(open(sys.argv[1]))
 on = spec.get('on', spec.get(True))
 assert on['push'] == {'branches': ['main']}, on['push']
-assert 'pull_request' in on, sorted(on)
+# only PRs into main, on the default events: a run against another base would stay green on the head after the PR is
+# retargeted to main, and an `edited` run whose jobs skip would report the required check as passed
+assert on['pull_request'] == {'branches': ['main']}, on['pull_request']
 PY
 }
 

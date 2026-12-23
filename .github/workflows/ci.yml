@@ -7,10 +7,15 @@ on:
   # head sha, a fork's included (a fork's push never reaches this repository).
   # A push to the PR branch used to start the same run again, so every head
   # paid for two suites. A branch with no PR gets no suite until its PR opens;
-  # publication-scan.yml scans every branch but main as it is pushed.
+  # publication-scan.yml scans every branch but main, and every tag, as it is pushed.
   push:
     branches: [main]
+  # Only a PR into main: a run judges the head merged with its base, so a run
+  # against another branch would leave the required check green on a head never
+  # tested on main once the PR is retargeted (retargeting starts no run). A
+  # stacked PR gets its suite on the first push, or reopen, after it is retargeted.
   pull_request:
+    branches: [main]
   # The release workflow runs exactly these checks before it cuts a version,
   # by calling this file rather than copying it - two definitions of "green"
   # drift, and the one nobody looks at is the release one.
