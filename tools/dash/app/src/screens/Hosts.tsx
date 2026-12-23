@@ -28,7 +28,6 @@ export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
   const accounts = useAccounts()
   const feed: HostsFeed | null = hosts.data
   const box = feed?.box ?? null
-  const reading = !!feed && feed.loading.includes("hosts")
   const pools = accounts.data?.usage?.pools ?? null
   const openrouter = home?.usage?.balances.find((b) => b.provider.toLowerCase() === "openrouter") ?? null
   return (
@@ -43,12 +42,12 @@ export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
           {box ? <BoxHead box={box} /> : <h2 id="hosts-box-h">This box</h2>}
           {box ? <BoxCard box={box} /> : <p className="meta">Reading this box.</p>}
         </section>
-        <Sandboxes feed={feed} reading={reading} />
+        <Sandboxes feed={feed} reading={!feed || feed.loading.includes("sandboxes")} />
         <ModelAccounts ws={ws} home={home} pools={pools} poolsError={accounts.error} openrouter={openrouter} />
       </div>
       <BoxDetail box={box} sandboxes={feed?.sandboxes ?? null} pools={pools} openrouter={openrouter} />
       <Services />
-      <Week feed={feed} reading={reading} />
+      <Week feed={feed} reading={!feed || feed.loading.includes("week")} />
     </div>
   )
 }
@@ -254,6 +253,12 @@ function BoxFacts({ box }: { box: BoxFacts }) {
   )
 }
 
+// How old a part's read is, in words: a saved copy shows its own age, a fresh one "just now".
+function readAgo(at: string): string {
+  const t = Date.parse(at)
+  return Number.isFinite(t) ? monitorAgeText(Math.max(0, (Date.now() - t) / 1000)) : "at an unknown time"
+}
+
 // How old the box's own read is: the feed answers from its last read, so the load says when it was taken.
 function ageText(at: string): string {
   const t = Date.parse(at)
@@ -304,6 +309,7 @@ function Sandboxes({ feed, reading }: { feed: HostsFeed | null; reading: boolean
       ) : (
         <p className="meta">{reading ? "Reading the sandboxes." : "The sandboxes could not be read."}</p>
       )}
+      {sb && feed?.sandboxes_at && <p className="meta">Read {readAgo(feed.sandboxes_at)}.</p>}
     </section>
   )
 }
@@ -396,6 +402,7 @@ function Week({ feed, reading }: { feed: HostsFeed | null; reading: boolean }) {
       ) : (
         <p className="meta">{reading ? "Reading the week." : "The week could not be read."}</p>
       )}
+      {week && feed?.week_at && <p className="meta">Read {readAgo(feed.week_at)}.</p>}
     </section>
   )
 }

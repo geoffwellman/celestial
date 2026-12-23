@@ -57,6 +57,9 @@ export interface HostRow {
 export interface HostsFeed {
   at: string | null
   box: BoxFacts | null
+  // each part is read on its own: when its answer was read (a saved copy keeps its own time), and `loading` names a part
+  // still being read ("sandboxes", "week"); a part with no value and not loading could not be read
+  sandboxes_at: string | null
   sandboxes: {
     running: SandboxRow[]
     // every sandbox not destroyed, running or stopped
@@ -65,6 +68,7 @@ export interface HostsFeed {
     ceiling_usd: number
     offloads_today: { count: number; why: string | null } | null
   } | null
+  week_at: string | null
   week: { since: string; rows: HostRow[]; runs_read: number; runs_unread: number } | null
   loading: string[]
 }

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { BacklogFeed, SearchFeed } from "../backlog"
+import type { BacklogFeed, Item, SearchFeed } from "../backlog"
 import { backlogFeed, backlogItems, home, shellFeed } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
@@ -14,6 +14,10 @@ const posted: string[] = []
 const acts: Record<string, unknown>[] = []
 let reply = { status: 200, text: "ok" }
 let searched: SearchFeed = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
+// per query: a held answer (released by the test), or a failing status; the page's own feed is not held
+let searchedBy: Record<string, SearchFeed> = {}
+let searchGates: Record<string, Promise<void>> = {}
+let searchStatus = 200
 
 // the zone and the day are pinned: New York is five hours behind UTC in December, and the year is judged against 22 Dec 2026
 beforeEach(() => {
@@ -30,6 +34,10 @@ beforeEach(() => {
   feed = backlogFeed()
   asked.length = 0
   posted.length = 0
+  searchedBy = {}
+  searchGates = {}
+  searchStatus = 200
+  searched = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
   acts.length = 0
   reply = { status: 200, text: "ok" }
   vi.stubGlobal(
@@ -45,7 +53,12 @@ beforeEach(() => {
         throw new Error(`the backlog screen sent ${init.method} to ${url}`)
       }
       asked.push(url)
-      if (url.startsWith("/api/v2/backlog/search")) return Response.json(searched)
+      if (url.startsWith("/api/v2/backlog/search")) {
+        const q = new URL(url, "http://localhost").searchParams.get("q") ?? ""
+        await searchGates[q]
+        if (searchStatus !== 200) return new Response("the server failed", { status: searchStatus })
+        return Response.json(searchedBy[q] ?? searched)
+      }
       if (url.startsWith("/api/v2/backlog")) {
         if (feed === "hang") return new Promise<Response>(() => {})
         if (feed instanceof Error) throw feed
@@ -287,6 +300,118 @@ test("search finds an archived item by its words and says where it is", async ()
   expect(asked).toContain("/api/v2/backlog/search?ws=all&q=magic")
   const result = screen.getByRole("option", { name: /Magic link sign-in/ })
   expect([...result.querySelectorAll(".meta, b")].map((e) => e.textContent)).toEqual(["widget (alpha) · rank 2", "Magic link sign-in", "b9 · dropped · no verdict yet · archived"])
+})
+
+// --- search as the owner types ----------------------------------------------------------------------------------
+
+const searchBox = () => screen.getByRole("searchbox", { name: "Search the backlog and its archive, by id or words" })
+const status = () => screen.getByRole("status")
+// the rows of whichever list is showing: the page's, or the search's
+const shownTitles = () => within(screen.getByRole("listbox", { name: /^(Backlog items|Search:)/ })).getAllByRole("option").map((o) => o.querySelector("b")!.textContent)
+const archiveAnswer = (q: string, items: Item[], unavailable: string[] = []): SearchFeed => ({
+  at: "2026-12-05T10:00:00.000Z",
+  words: [q],
+  items,
+  unavailable,
+})
+
+test("the page's own matches show as he types, before the archive has answered, and the one status line says it is still being searched", async () => {
+  const user = userEvent.setup()
+  searchGates = { remembers: Promise.withResolvers<void>().promise }
+  await open()
+  await user.type(searchBox(), "remembers")
+  expect(await screen.findByRole("listbox", { name: "Search: remembers" })).toBeInTheDocument()
+  expect(shownTitles()).toEqual(["Sign-in remembers the last workspace"])
+  expect(within(status()).getByText("The archive is still being searched.")).toBeInTheDocument()
+  // nothing is said about no matches while the archive is unanswered
+  expect(screen.queryByText(/Nothing in a backlog/)).not.toBeInTheDocument()
+})
+
+test("a search with no match says so only after the archive has answered too", async () => {
+  const user = userEvent.setup()
+  const gate = Promise.withResolvers<void>()
+  searchGates = { zzqx: gate.promise }
+  await open()
+  await user.type(searchBox(), "zzqx")
+  await screen.findByText("Searching the backlog and its archive for zzqx.")
+  expect(screen.queryByText(/Nothing in a backlog or its archive matches/)).not.toBeInTheDocument()
+  gate.resolve()
+  const pause = Promise.withResolvers<void>()
+  setTimeout(pause.resolve, 600)
+  await pause.promise
+  expect(screen.getByText("Nothing in a backlog or its archive matches zzqx.")).toBeInTheDocument()
+  expect(within(status()).getByText("0 matches in the backlog and its archive.")).toBeInTheDocument()
+})
+
+test("the archive's matches are added after the page's own, and no row already shown moves or vanishes", async () => {
+  const user = userEvent.setup()
+  const gate = Promise.withResolvers<void>()
+  searchGates = { re: gate.promise }
+  const magic = { ...backlogFeed().items[1], id: "b9", title: "Release notes for the report", status: "dropped", verdict: null, prs: [], archived: true }
+  // the server answers with every match it has, the page's own working items too: "re" holds in two of them
+  searchedBy = { re: archiveAnswer("re", [backlogFeed().items[0], backlogFeed().items[1], magic], []) }
+  await open()
+  await user.type(searchBox(), "re")
+  await screen.findByRole("listbox", { name: "Search: re" })
+  const before = shownTitles()
+  expect(before).toEqual(["Sign-in remembers the last workspace", "Export the report as CSV"])
+  gate.resolve()
+  await waitFor(() => expect(shownTitles()).toHaveLength(3))
+  expect(shownTitles().slice(0, 2)).toEqual(before)
+  expect(shownTitles()[2]).toBe("Release notes for the report")
+  expect(within(status()).getByText("3 matches in the backlog and its archive.")).toBeInTheDocument()
+})
+
+test("a slower answer to an older query never replaces the newer one", async () => {
+  const user = userEvent.setup()
+  const old = Promise.withResolvers<void>()
+  searchGates = { aaa: old.promise, bbb: Promise.resolve() }
+  const stale = { ...backlogFeed().items[2], id: "b8", title: "Stale answer for aaa", archived: true }
+  searchedBy = { aaa: archiveAnswer("aaa", [stale]), bbb: archiveAnswer("bbb", []) }
+  await open()
+  await user.type(searchBox(), "aaa")
+  await screen.findByText("Searching the backlog and its archive for aaa.")
+  await user.clear(searchBox())
+  await user.type(searchBox(), "bbb")
+  await screen.findByText("Nothing in a backlog or its archive matches bbb.")
+  old.resolve()
+  const pause = Promise.withResolvers<void>()
+  setTimeout(pause.resolve, 50)
+  await pause.promise
+  expect(screen.queryByText("Stale answer for aaa")).not.toBeInTheDocument()
+  expect(screen.queryByRole("listbox", { name: "Search: aaa" })).not.toBeInTheDocument()
+})
+
+test("a failed archive search says so and keeps the page's own matches", async () => {
+  const user = userEvent.setup()
+  searchGates = { remembers: Promise.resolve() }
+  searchStatus = 500
+  await open()
+  await user.type(searchBox(), "remembers")
+  expect(await screen.findByText(/The archive search did not answer/)).toBeInTheDocument()
+  expect(shownTitles()).toEqual(["Sign-in remembers the last workspace"])
+  expect(screen.queryByText(/Nothing in a backlog/)).not.toBeInTheDocument()
+})
+
+test("an archive that could not be searched for a workspace is named, and an empty answer then says the archive is unknown", async () => {
+  const user = userEvent.setup()
+  searchGates = { zzqx: Promise.resolve() }
+  searchedBy = { zzqx: archiveAnswer("zzqx", [], ["archive:alpha"]) }
+  await open()
+  await user.type(searchBox(), "zzqx")
+  expect(await screen.findByText("The archive search could not be searched for alpha. The backlog's own matches are shown.")).toBeInTheDocument()
+  expect(screen.getByText(/so a match there is unknown/)).toBeInTheDocument()
+  expect(screen.queryByText(/Nothing in a backlog or its archive matches/)).not.toBeInTheDocument()
+})
+
+test("typing asks the server once when the words settle, not once per keystroke", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.type(searchBox(), "remembers")
+  const pause = Promise.withResolvers<void>()
+  setTimeout(pause.resolve, 400)
+  await pause.promise
+  expect(asked.filter((u) => u.startsWith("/api/v2/backlog/search"))).toHaveLength(1)
 })
 
 // --- acting on an item (b127) ---------------------------------------------------------------------------------------

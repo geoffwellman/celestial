@@ -165,14 +165,14 @@ export function createHosts({ sources, env = process.env, now = () => Date.now()
     return steps;
   };
 
-  return async function hosts() {
+  // the sandboxes and their spend: read on their own, so the week's runs never hold them back
+  const sandboxesPart = async () => {
     const nowMs = now();
     const nowS = nowMs / 1000;
-    const start = nowS - WEEK_S;
-    const [listed, ceiling, runs] = await Promise.all([sources.sandboxList(), sources.ceiling(), sources.runs()]);
+    const [listed, ceiling] = await Promise.all([sources.sandboxList(), sources.ceiling()]);
     const ledger = readLedger(env);
     const totals = ledger ? ledgerTotals(ledger, nowS, new Date(nowMs)) : null;
-    const sandboxes = listed
+    return listed
       ? {
           running: sandboxesOf(listed),
           kept: listed.length,
@@ -181,6 +181,14 @@ export function createHosts({ sources, env = process.env, now = () => Date.now()
           offloads_today: totals ? totals.offloads_today : null,
         }
       : null;
+  };
+
+  // the week per host: the runs and each one's steps (the slow part: one `show` per run that changed)
+  const weekPart = async () => {
+    const nowMs = now();
+    const nowS = nowMs / 1000;
+    const start = nowS - WEEK_S;
+    const runs = await sources.runs();
 
     // the week's runs, newest first: open ones too, so a run still going counts the steps that have ended in
     // it; each run's steps are read again only when its updated_at moves. At most SHOWS_PER_REFRESH a refresh.
@@ -206,8 +214,16 @@ export function createHosts({ sources, env = process.env, now = () => Date.now()
     const week = Array.isArray(runs)
       ? { since: new Date(start * 1000).toISOString(), rows: weekOf({ steps, nowS }), runs_read: read, runs_unread: unread }
       : null;
+    return week;
+  };
+
+  const combined = async () => {
+    const nowMs = now();
+    const [sandboxes, week] = await Promise.all([sandboxesPart(), weekPart()]);
     return { at: new Date(nowMs).toISOString(), sandboxes, week };
   };
+  // each part on its own too: the Hosts feed serves the sandboxes while the week is still being read
+  return Object.assign(combined, { sandboxes: sandboxesPart, week: weekPart });
 }
 
 // The box card's agent count, as the last one read. `read()` gives { count, at } - the count and when the roster

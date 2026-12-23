@@ -1760,37 +1760,40 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     logAct(ws.name, `dashboard: ${b.product} ${b.id} ${b.action}`);
     return [200, 'ok'];
   };
-  // the Backlog screen's search: `cel backlog search --all --json` per workspace,
-  // archive included, and each hit marked `archived` when it is one. Read only.
-  const searchAll = async (wss, words) => {
-    const per = await Promise.all(wss.map(async (ws) => {
-      const out = await run(CEL(), ['backlog', 'search', ...words, '--all', '--json', '--workspace', ws.name], 20000).catch(() => null);
-      let v = null;
-      try { const doc = JSON.parse(out || ''); if (Array.isArray(doc)) v = doc; } catch { /* a failed search */ }
-      return { ws, v, links: await prLinks(ws, v || []) };
-    }));
-    return {
-      at: new Date().toISOString(),
-      words,
-      items: per.flatMap((p) => (p.v || []).filter((it) => isObj(it) && isStr(it.id) && isStr(it.product))
-        .map((it) => ({ ...blItem(p.ws, it, soloReviews(p.ws) || {}, p.links), archived: it.archived === true }))),
-      unavailable: per.filter((p) => !p.v).map((p) => `backlog:${p.ws.name}`),
-    };
+  // THE BACKLOG SEARCH, over the backlog the page holds: the same read the Backlog screen draws (working items and the archive,
+  // each read as the backlog feed reads them), so no cel process runs per search. THE RULE is cel's `backlog search`
+  // (lib/backlog.sh _backlog_do_search), mirrored in tools/dash/app/src/backlog.ts (searchHit, searchSort): each word must hold,
+  // ignoring ASCII case, in an item's id, title, why, criteria text and evidence, or verdict note; one word b<n> names one item.
+  // The order: working items before the archive, each group by workspace, product, then rank (unranked last) or id.
+  const asciiLower = (s) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+  const searchHit = (it, words) => {
+    const w = words.map(asciiLower);
+    if (w.length === 1 && /^b[1-9][0-9]*$/.test(w[0])) return it.id === w[0];
+    const text = asciiLower([it.id, it.title, it.why ?? '', ...(it.acceptance || []).flatMap((a) => [a.text, a.evidence ?? '']), it.verdict?.note ?? ''].join('\n'));
+    return w.every((x) => text.includes(x));
   };
-  // A search is kept per query and workspace set (kept): the same search again
-  // within 30 s is answered from the last run, with its own time `at`.
-  const SEARCH_TTL = 30000;
+  const searchSort = (items, order) => {
+    const num = (i) => Number(i.id.slice(1));
+    return [...items].sort((a, b) =>
+      Number(a.archived === true) - Number(b.archived === true) ||
+      order.workspaces.indexOf(a.ws) - order.workspaces.indexOf(b.ws) ||
+      order.products.findIndex((p) => p.ws === a.ws && p.name === a.product) - order.products.findIndex((p) => p.ws === b.ws && p.name === b.product) ||
+      (a.archived === true ? 0 : Number(a.rank === null) - Number(b.rank === null) || (a.rank ?? 0) - (b.rank ?? 0)) ||
+      num(a) - num(b));
+  };
   const backlogSearch = async (wss, words) => {
-    // a query not asked again within its time is let go, so the kept searches stay few
-    for (const key of Object.keys(keptOf)) {
-      const e = keptOf[key];
-      if (key.startsWith('search:') && !e.p && Date.now() - Math.max(e.at, e.retryAt) > SEARCH_TTL) delete keptOf[key];
-    }
-    const k = kept(`search:${wss.map((w) => w.name).join(',')}:${words.join(' ')}`, {
-      ttlMs: SEARCH_TTL, backoffMs: 10000, fn: () => searchAll(wss, words),
-    });
-    const got = k.v !== undefined ? k.v : await (k.p || Promise.resolve(null));
-    return got || { at: new Date().toISOString(), words, items: [], unavailable: wss.map((w) => `backlog:${w.name}`) };
+    const got = await answer('backlog', null, new URL('http://localhost/'), wss);
+    const b = got && got.v;
+    const at = new Date().toISOString();
+    if (!b) return { at, words, items: [], unavailable: wss.map((w) => `backlog:${w.name}`), loading: [] };
+    const hits = (b.items || []).filter((it) => isObj(it) && isStr(it.id) && isStr(it.product) && searchHit(it, words));
+    return {
+      at,
+      words,
+      items: searchSort(hits, { workspaces: b.workspaces || [], products: b.products || [] }),
+      unavailable: (b.unavailable || []).filter((u) => /^(backlog|archive):/.test(u)),
+      loading: (b.loading || []).filter((u) => u.startsWith('backlog:')),
+    };
   };
 
   // ---- pipeline runs (tools/dash/app's Runs screen) --------------------------
@@ -3129,12 +3132,24 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'backlog': return { v: await sharedOf('backlog', wss, 15000, productBacklogFiles, () => backlogFeed(wss), { env: 'CEL_DASH_BACKLOG_TTL_MS', fresh: backlogFresh, keyed: (wss) => wss.every(fileBacked) }), at: Date.now() };
       // the Hosts & spend screen: the sandboxes and the week per host (one cached feed); the box's figures as they are now
       case 'hosts': {
-        // the last answer at once (a refresh past its TTL starts behind it); the first read is started, not waited for
-        const h = await feed('hosts:all', () => hostsOf(), 'now');
-        if (!h) feed('hosts:all', () => hostsOf()).catch(() => {});
+        // each part is kept on its own: its last good answer, or at a cold start the saved copy with its time (kept's
+        // savedAs), and a part still being read is named in `loading`. So the sandboxes never wait for the week's runs,
+        // and neither waits for the other. Nothing here waits: kept starts a read behind the answer it has.
+        const sb = kept('hosts:sandboxes', { ttlMs: 30000, fn: () => hostsOf.sandboxes(), savedAs: { kind: 'hosts', key: 'sandboxes' } });
+        const wk = kept('hosts:week', { ttlMs: 30000, fn: () => hostsOf.week(), savedAs: { kind: 'hosts', key: 'week' } });
         const box = { ...(cfg.previewBox ?? boxFacts()), agents: agentCount() };
-        if (!h || h.v === undefined) return { v: { at: null, box, sandboxes: null, week: null, loading: ['hosts'] }, at: Date.now() };
-        return { v: { ...h.v, box, loading: [] }, at: h.at };
+        const has = (e) => e.v !== undefined;
+        const when = (e) => (has(e) && e.at ? new Date(e.at).toISOString() : null);
+        return {
+          v: {
+            at: new Date().toISOString(), box,
+            sandboxes: has(sb) ? sb.v : null, sandboxes_at: when(sb),
+            week: has(wk) ? wk.v : null, week_at: when(wk),
+            // a part with no value and a failed read is not still being read: it is said as not read
+            loading: [...(has(sb) || sb.failing ? [] : ['sandboxes']), ...(has(wk) || wk.failing ? [] : ['week'])],
+          },
+          at: Date.now(),
+        };
       }
       // the open PRs as cards (pulls.mjs): each head's review, checks and merge state, its risk call, explanation and visuals, and its backlog item
       case 'pulls': return feed(key, () => pullCards.feed(wss, { state: q.get('state'), days: Number(q.get('days')) || 30 }), peek);

@@ -170,47 +170,127 @@ export interface SearchFeed {
   at: string
   words: string[]
   items: Item[]
+  // the parts that could not be searched: backlog:<ws> (no read) and archive:<ws> (its archive unread)
   unavailable: string[]
+  // backlog:<ws> parts still being read: the search is asked again
+  loading?: string[]
 }
+
+// THE SEARCH RULE. cel's `backlog search` (lib/backlog.sh _backlog_do_search) and the dashboard's own search
+// (v2.mjs searchAll) are this rule: the words are the query split on spaces, each one must hold, ignoring ASCII case,
+// in the item's id, title, why, each criterion's text and evidence, and its verdict's note; one word that is a
+// backlog id (b<n>) names that item instead. The order is the one searchAll gives: the working items before the
+// archive, each group by workspace, product, then rank (unranked last) or id.
+export const SEARCH_WORD_MAX = 200
+export const searchWords = (query: string): string[] => query.slice(0, SEARCH_WORD_MAX).split(/\s+/).filter(Boolean)
+
+// lower case for ASCII letters only, as jq's ascii_downcase and the server's rule do
+const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase())
+
+export function searchHit(item: Item, words: string[]): boolean {
+  const w = words.map(asciiLower)
+  if (w.length === 1 && /^b[1-9][0-9]*$/.test(w[0])) return item.id === w[0]
+  const text = asciiLower(
+    [item.id, item.title, item.why ?? "", ...item.acceptance.flatMap((a) => [a.text, a.evidence ?? ""]), item.verdict?.note ?? ""].join("\n"),
+  )
+  return w.every((x) => text.includes(x))
+}
+
+export interface SearchOrder {
+  workspaces: string[]
+  products: { ws: string; name: string }[]
+}
+
+export function searchSort(items: Item[], order: SearchOrder): Item[] {
+  const num = (i: Item) => Number(i.id.slice(1))
+  return [...items].sort(
+    (a, b) =>
+      Number(a.archived === true) - Number(b.archived === true) ||
+      order.workspaces.indexOf(a.ws) - order.workspaces.indexOf(b.ws) ||
+      order.products.findIndex((p) => p.ws === a.ws && p.name === a.product) - order.products.findIndex((p) => p.ws === b.ws && p.name === b.product) ||
+      (a.archived === true ? 0 : Number(a.rank === null) - Number(b.rank === null) || (a.rank ?? 0) - (b.rank ?? 0)) ||
+      num(a) - num(b),
+  )
+}
+
+// The rows already on screen keep their order; a row new to the list follows them, in the search's order. So a late answer
+// adds rows after the ones shown and never moves one.
+export function keepOrder(shown: string[], rows: Item[]): string[] {
+  const have = new Set(rows.map(itemKey))
+  const kept = shown.filter((k) => have.has(k))
+  const seen = new Set(kept)
+  return [...kept, ...rows.map(itemKey).filter((k) => !seen.has(k))]
+}
+
+export type ArchiveSearch = "idle" | "pending" | "done" | "failed"
 
 export interface SearchState {
-  data: SearchFeed | null
+  // the archive part: pending until the server has answered for every workspace in scope
+  archive: ArchiveSearch
+  // the server's matches (working items and archive), in its order; empty until it answers
+  items: Item[]
+  // the parts the server could not search, named as the feed names them
+  unavailable: string[]
+  // what the server refused or could not be reached for, in its words
   error: string | null
-  pending: boolean
 }
 
-// The words of a search over every product's backlog, the archive included.
-// Asked when the words change, once: a search is not a poll.
+const SEARCH_DEBOUNCE_MS = 250
+
+// The archive's half of a search: asked of the server once the words stop changing for a moment, never per keystroke. The
+// answer for an older query is dropped the moment the words change (the request is aborted and its result ignored), and a
+// server still reading a workspace's backlog is asked again. The page's own matches are computed by the screen from its feed.
 export function useBacklogSearch(ws: string, query: string): SearchState {
-  const words = query.trim()
-  const key = `${ws} ${words}`
-  const [state, setState] = useState<SearchState & { key: string }>({ data: null, error: null, pending: false, key: "" })
+  const words = searchWords(query)
+  const key = `${ws} ${words.join(" ")}`
+  const [state, setState] = useState<{ key: string; data: SearchFeed | null; error: string | null }>({ key: "", data: null, error: null })
   useEffect(() => {
-    if (!words) return
+    if (!words.length) return
     let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
     const controller = new AbortController()
-    setState({ data: null, error: null, pending: true, key })
-    fetch(`/api/v2/backlog/search?ws=${encodeURIComponent(ws)}&q=${encodeURIComponent(words)}`, {
-      signal: controller.signal,
-      headers: { accept: "application/json" },
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
-        return (await response.json()) as SearchFeed
+    const ask = () => {
+      fetch(`/api/v2/backlog/search?ws=${encodeURIComponent(ws)}&q=${encodeURIComponent(words.join(" "))}`, {
+        signal: controller.signal,
+        headers: { accept: "application/json" },
       })
-      .then((data) => {
-        if (alive) setState({ data, error: null, pending: false, key })
-      })
-      .catch((error) => {
-        if (!alive || controller.signal.aborted) return
-        setState({ data: null, error: error instanceof Error ? error.message : String(error), pending: false, key })
-      })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
+          return (await response.json()) as SearchFeed
+        })
+        .then((data) => {
+          if (!alive) return
+          if (data.loading?.length) {
+            timer = setTimeout(ask, LOADING_REFRESH_MS)
+            return
+          }
+          setState({ key, data, error: null })
+        })
+        .catch((error) => {
+          if (!alive || controller.signal.aborted) return
+          setState({ key, data: null, error: error instanceof Error ? error.message : String(error) })
+        })
+    }
+    timer = setTimeout(ask, SEARCH_DEBOUNCE_MS)
     return () => {
       alive = false
       controller.abort()
+      clearTimeout(timer)
     }
-  }, [key, ws, words])
-  return state.key === key ? { data: state.data, error: state.error, pending: state.pending } : { data: null, error: null, pending: !!words }
+    // words is derived from query, which key already names
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, ws])
+  if (!words.length) return { archive: "idle", items: [], unavailable: [], error: null }
+  if (state.key !== key) return { archive: "pending", items: [], unavailable: [], error: null }
+  if (state.error !== null) return { archive: "failed", items: [], unavailable: [], error: state.error }
+  const data = state.data
+  if (!data) return { archive: "pending", items: [], unavailable: [], error: null }
+  return {
+    archive: data.unavailable.length ? "failed" : "done",
+    items: data.items,
+    unavailable: data.unavailable,
+    error: null,
+  }
 }
 
 export const DONE_STATUSES = ["accepted", "landed", "dropped"]

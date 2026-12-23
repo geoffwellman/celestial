@@ -1,0 +1,34 @@
+{
+  "_about": "One fixture for three checks: cel's `backlog search` (lib/backlog.sh), the dashboard's route (v2.mjs searchAll) and the page's rule (backlog.ts searchHit/searchSort). tests/dash-v2.test.sh writes `items` as cel's own files and compares `cases` with the cel answer and the route's; the vitest suite runs the same `cases` against the page's rule. `expect` is ws/product/id in the order both answer in: working items before the archive, each by workspace, product, then rank (unranked last) or id.",
+  "items": [
+    { "ws": "alpha", "product": "widget", "id": "b1", "rank": 1, "status": "building", "title": "Sign-in remembers the last workspace", "why": "Problem: sign-ins land on the default workspace.", "acceptance": [{ "id": "a1", "text": "Signing in opens the last workspace", "evidence": "unit test" }, { "id": "a2", "text": "A removed workspace falls back to the default", "evidence": "Screenshot" }], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-02T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "alpha", "product": "widget", "id": "b2", "rank": 2, "status": "ready", "title": "Export the report as CSV", "why": null, "acceptance": [{ "id": "a1", "text": "The report downloads as CSV", "evidence": "test" }], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-02T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "alpha", "product": "widget", "id": "b3", "rank": null, "status": "proposed", "title": "Dark Mode for the Settings page", "why": null, "acceptance": [], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "alpha", "product": "widget", "id": "b4", "rank": null, "status": "accepted", "title": "Naïve café wording", "why": "Keep the café label.", "acceptance": [], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": { "result": "accepted", "by": "widget-lead", "at": "2026-12-03T10:00:00Z", "heads": {}, "note": "nothing blocks the release", "evidence": [] }, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-03T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "alpha", "product": "widget", "id": "b8", "rank": null, "status": "dropped", "title": "Old magic link sign-in", "why": "Legacy login.", "acceptance": [{ "id": "a1", "text": "Retire the legacy login", "evidence": "Exported to the report" }], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-11-01T10:00:00Z", "updated_at": "2026-11-20T10:00:00Z", "rev": 2, "url": null, "archived": true },
+    { "ws": "alpha", "product": "gadget", "id": "b1", "rank": 1, "status": "ready", "title": "Offline queue for uploads", "why": null, "acceptance": [{ "id": "a1", "text": "Uploads wait while offline", "evidence": "unit test" }], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-02T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "alpha", "product": "gadget", "id": "b2", "rank": null, "status": "proposed", "title": "Tune the gadget footer", "why": null, "acceptance": [], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "alpha", "product": "gadget", "id": "b7", "rank": null, "status": "landed", "title": "Gadget theme swap", "why": null, "acceptance": [], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-20T10:00:00Z", "rev": 3, "url": null, "archived": true },
+    { "ws": "bundle", "product": "hinge", "id": "b1", "rank": 1, "status": "building", "title": "Hinge spring test", "why": null, "acceptance": [], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-02T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "bundle", "product": "hinge", "id": "b2", "rank": 2, "status": "proposed", "title": "Spring steel review", "why": "Spring rates.", "acceptance": [], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-02T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "bundle", "product": "spring", "id": "b1", "rank": null, "status": "proposed", "title": "Spring tension study", "why": null, "acceptance": [], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z", "rev": 1, "url": null, "archived": false },
+    { "ws": "bundle", "product": "spring", "id": "b9", "rank": null, "status": "dropped", "title": "Spring old notes", "why": null, "acceptance": [], "ready": null, "assignee": null, "builder": null, "prs": [], "verdict": null, "created_at": "2026-09-01T10:00:00Z", "updated_at": "2026-09-20T10:00:00Z", "rev": 2, "url": null, "archived": true }
+  ],
+  "cases": [
+    { "query": "remembers", "expect": ["alpha/widget/b1"] },
+    { "query": "screenshot", "expect": ["alpha/widget/b1"] },
+    { "query": "remembers screenshot", "expect": ["alpha/widget/b1"] },
+    { "query": "default workspace", "expect": ["alpha/widget/b1"] },
+    { "query": "blocks", "expect": ["alpha/widget/b4"] },
+    { "query": "café", "expect": ["alpha/widget/b4"] },
+    { "query": "CAFÉ", "expect": [] },
+    { "query": "dark mode", "expect": ["alpha/widget/b3"] },
+    { "query": "b2", "expect": ["alpha/gadget/b2", "alpha/widget/b2", "bundle/hinge/b2"] },
+    { "query": "B1", "expect": ["alpha/gadget/b1", "alpha/widget/b1", "bundle/hinge/b1", "bundle/spring/b1"] },
+    { "query": "magic", "expect": ["alpha/widget/b8"] },
+    { "query": "exported", "expect": ["alpha/widget/b8"] },
+    { "query": "SPRING", "expect": ["bundle/hinge/b1", "bundle/hinge/b2", "bundle/spring/b1", "bundle/spring/b9"] },
+    { "query": "the", "expect": ["alpha/gadget/b2", "alpha/widget/b1", "alpha/widget/b2", "alpha/widget/b3", "alpha/widget/b4", "alpha/gadget/b7", "alpha/widget/b8"] },
+    { "query": "zzqx", "expect": [] }
+  ]
+}

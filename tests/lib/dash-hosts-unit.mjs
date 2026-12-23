@@ -273,6 +273,22 @@ await checkAsync('the hosts feed: a run outside the week is not read, an unchang
   assert.equal(none.week, null, 'runs that could not be read are unknown');
 });
 
+checkAsync('the hosts parts: the sandboxes answer while the week\'s runs are still unread, never behind them', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'hosts-parts-'));
+  const runsHeld = Promise.withResolvers();
+  const feed = hosts.createHosts({
+    env: { XDG_DATA_HOME: d },
+    now: () => NOW * 1000,
+    sources: { sandboxList: async () => [], ceiling: async () => 50, runs: () => runsHeld.promise, show: async () => null },
+  });
+  const sb = await feed.sandboxes();
+  assert.deepEqual(sb.running, [], 'the sandbox list answers with the runs still held');
+  assert.equal(sb.ceiling_usd, 50);
+  runsHeld.resolve([]);
+  const wk = await feed.week();
+  assert.deepEqual(wk.rows.map((r) => r.host), ['dev'], 'the week answers once its runs arrive');
+});
+
 check('the monitor status: a torn status.json is not cached, so the rewrite is read (same size and mtime)', () => {
   const d = dir();
   const torn = '{"target_bytes":2000000000,';

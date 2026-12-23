@@ -10,6 +10,8 @@ const GIB = 1073741824
 
 const hostsFeed = (over: Partial<HostsFeed> = {}): HostsFeed => ({
   at: "2026-12-17T09:00:00Z",
+  sandboxes_at: "2026-12-17T09:00:00Z",
+  week_at: "2026-12-17T09:00:00Z",
   box: {
     host: "box-1",
     at: "2026-12-17T09:00:00Z",
@@ -271,4 +273,32 @@ test("sandbox spend and the account pools sit in their own section, not inside t
   expect(acc).toHaveTextContent("$4.10 of $100.00 this month")
   expect(acc).toHaveTextContent("Subscription pools have usable accounts")
   expect(card("This box in detail")).not.toHaveTextContent("Subscription pools")
+})
+
+// --- each part on its own: the sandboxes do not wait for the week's runs ----------------------------------------
+
+test("while the week's runs are still being read, the sandboxes show and the week says it is being read, not that it failed", async () => {
+  hosts = hostsFeed({ week: null, week_at: null, loading: ["week"] })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  expect(await waitFor(() => card("Sandboxes"))).toHaveTextContent("$4.10 of $100.00")
+  const week = card("Where work ran this week")
+  expect(week).toHaveTextContent("Reading the week.")
+  expect(week).not.toHaveTextContent("could not be read")
+})
+
+test("a saved sandbox list from before a restart shows with its age while the rest is read", async () => {
+  hosts = hostsFeed({ sandboxes_at: "2026-12-22T09:00:00Z", week: null, week_at: null, loading: ["week"] })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const sb = await waitFor(() => card("Sandboxes"))
+  expect(sb).toHaveTextContent("$4.10 of $100.00")
+  expect(sb).toHaveTextContent("Read 3 h ago.")
+})
+
+test("nothing read yet says each part is being read: never none, zero or failed", async () => {
+  hosts = hostsFeed({ sandboxes: null, sandboxes_at: null, week: null, week_at: null, loading: ["sandboxes", "week"] })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const sb = await waitFor(() => card("Sandboxes"))
+  expect(sb).toHaveTextContent("Reading the sandboxes.")
+  expect(sb).not.toHaveTextContent("could not be read")
+  expect(card("Where work ran this week")).toHaveTextContent("Reading the week.")
 })
