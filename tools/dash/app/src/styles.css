@@ -5081,6 +5081,8 @@ main a:not([data-slot]) {
   .run-table.phone-stack td[data-label]::before { display: inline; margin-inline-end: 0.5rem; }
   .sk-kinds,
   .talk .toolbar [data-slot="segmented-control"] { flex-wrap: wrap; max-width: 100%; height: auto; }
+  /* what was said may hold a long link: it wraps, never widening the page */
+  .talk > * { min-width: 0; overflow-wrap: anywhere; }
   /* Talk's choices each take a line under their label, so Start talking is on the screen */
   .talk .toolbar > * { min-width: 0; max-width: 100%; }
   .talk .toolbar .tk-to,
