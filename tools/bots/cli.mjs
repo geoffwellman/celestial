@@ -81,6 +81,13 @@ const goodOrFail = (id) => {
   if (row.bad.length) { for (const l of explain(row.bad)) process.stderr.write(`${file(id)}: ${l}\n`); fail(`${id} is not valid, so nothing was changed`); }
   return row.bot;
 };
+// a declared bot as its file says now, for a run that has just taken its lock; null when it is gone, doubled or not valid
+const rereadBot = ({ id }) => {
+  const named = yamls(BOTS).filter((f) => basename(f).replace(/\.ya?ml$/, '') === id);
+  if (named.length !== 1) return null;
+  const [row] = check(named);
+  return row.bad.length ? null : row.bot;
+};
 // The JS entry point is executable directly too. Use the same role/ancestry
 // test as bin/cel, before opening any declaration or state.
 function requireOwner() {
@@ -111,7 +118,7 @@ async function owned(v) {
   } else if (v === 'run') {
     const bot = goodOrFail(rest[0]);
     const store = openStore(STATE, bot.id);
-    const row = await runBot({ bot, store, ...live(bot, store), trigger: 'manual' });
+    const row = await runBot({ bot, store, services: live, reread: rereadBot, trigger: 'manual' });
     say(`${bot.id}: ${row.outcome}${row.said ? ` - ${row.said}` : ''}${row.spent ? ` (spent $${row.spent.toFixed(4)})` : ''}`);
     if (!['reported', 'unchanged'].includes(row.outcome)) process.exitCode = 1;
   } else if (v === 'add') {
@@ -159,7 +166,7 @@ async function owned(v) {
     for (const id of duplicate) process.stderr.write(`duplicate declarations for ${id}; skipped\n`);
     const bots = rows.filter(r => !r.bad.length && !duplicate.has(r.id)).map(r => r.bot);
     if (args.length) fail('usage: cel bot tick');
-    const done = await tick({ bots, root: STATE, services: live });
+    const done = await tick({ bots, root: STATE, services: live, reread: (b) => { const now = rereadBot(b); return now && now.enabled === true ? now : null; } });
     for (const d of done) say(`${d.id || '-'}: ${d.outcome}${d.trigger ? ` (${d.trigger})` : ''}${d.said ? ` - ${d.said}` : ''}`);
   } else if (v === 'event') {
     const name = rest[0];
