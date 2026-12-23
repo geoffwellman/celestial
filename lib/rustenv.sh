@@ -13,14 +13,20 @@
 #
 # CARGO_HOME also holds the registry cache and the credentials. The real home
 # is taken only when the passwd entry is this uid's own folder: anything else
-# is refused, never written to.
+# is refused, never written to. A CI container whose HOME is its own, and holds
+# the toolchain, uses that HOME's rustup when the caller set no RUSTUP_HOME.
 #
-# rust_toolchain_check <dir>: under a scratch HOME a build runs only when the
-# pinned toolchain (the nearest rust-toolchain file above <dir>) is installed in
-# RUSTUP_HOME, with the components and targets that file names. It reads
-# rustup's own files and never runs rustup, so nothing can be downloaded. When
-# it is not there it refuses, says why and what to run. A real HOME is not
-# checked, as before.
+# Under a scratch HOME rustup is told never to install (RUSTUP_AUTO_INSTALL=0,
+# which rustup reads at ensure_active_toolchain in its src/config.rs), so a
+# cargo reached through bash -c or make cannot download either. The rustup
+# commands that would install are refused there outright.
+#
+# rust_toolchain_check <dir> <program> [args...]: under a scratch HOME a build
+# runs only when the toolchain it needs is installed - the `+name` argument's
+# when there is one, else the pinned one (the nearest rust-toolchain file above
+# <dir>) with the components and targets that file names. It reads rustup's own
+# files and never runs rustup, so nothing can be downloaded. When it is not there
+# it refuses, says why and what to run. A real HOME is not checked, as before.
 [ -n "${_CEL_RUSTENV:-}" ] && return 0
 _CEL_RUSTENV=1
 
@@ -33,8 +39,9 @@ rust_real_home() {
 
 # Sets RUSTUP_HOME and CARGO_HOME for this process and its children, when they
 # are unset or empty and HOME is not this user's home, and _RUST_SCRATCH=1 then
-# (0 for a real HOME). 1 when the real home cannot be used: no passwd entry
-# (the homes cannot be named), or one this uid does not own; said on stderr.
+# (0 for a real HOME). _RUST_RUSTUP_DEFAULT and _RUST_CARGO_DEFAULT are 1 for
+# each of them this set. 1 when the real home cannot be used: one this uid does
+# not own; said on stderr.
 rust_homes() {
   local real home="${HOME%/}"
   real="$(rust_real_home)"
@@ -45,6 +52,7 @@ rust_homes() {
     printf 'cel: your home directory %s is not owned by this user - cargo and rustup homes are not taken from it; set RUSTUP_HOME and CARGO_HOME\n' "$real" >&2
     return 1
   fi
+  export RUSTUP_AUTO_INSTALL=0
   if [ -n "$real" ]; then
     if [ -z "${RUSTUP_HOME:-}" ]; then export RUSTUP_HOME="$real/.rustup"; _RUST_RUSTUP_DEFAULT=1; fi
     if [ -z "${CARGO_HOME:-}" ]; then export CARGO_HOME="$real/.cargo"; _RUST_CARGO_DEFAULT=1; fi
@@ -105,11 +113,47 @@ _rust_installed() { # <rustup home> <channel>
   return 1
 }
 
-rust_toolchain_check() { # <dir the build runs in> -> 0 when it may build; 1 refused, said on stderr
-  local dir="$1" file ch="" d="" base="" host="" c t miss=""
-  local -a comps=() targets=()
+# The rustup home that holds <channel>, printed: RUSTUP_HOME (else HOME's) first; then, when the caller set no
+# RUSTUP_HOME and HOME is this uid's, HOME's own rustup (a CI container whose HOME is not the passwd home). When
+# neither holds it, the home first looked in is printed and 1 returned.
+_rust_home_for() { # <channel>
+  local rh="${RUSTUP_HOME:-$HOME/.rustup}"
+  if _rust_installed "$rh" "$1" >/dev/null; then printf '%s' "$rh"; return 0; fi
+  if [ "${_RUST_RUSTUP_DEFAULT:-0}" = 1 ] && [ "$(stat -c %u -- "$HOME" 2>/dev/null)" = "$(id -u)" ] \
+    && _rust_installed "$HOME/.rustup" "$1" >/dev/null; then
+    printf '%s' "$HOME/.rustup"; return 0
+  fi
+  printf '%s' "$rh"; return 1
+}
+
+# Makes <rustup home> the one this process and its children use, when it is not already, and CARGO_HOME with it
+# when the caller left CARGO_HOME to the default.
+_rust_use_home() { # <rustup home>
+  [ "$1" = "${RUSTUP_HOME:-$HOME/.rustup}" ] && return 0
+  export RUSTUP_HOME="$1"
+  [ "${_RUST_CARGO_DEFAULT:-0}" != 1 ] || export CARGO_HOME="$HOME/.cargo"
+}
+
+rust_toolchain_check() { # <dir> <program> [args...] -> 0 when it may run; 1 refused, said on stderr
+  local dir="$1" prog="${2##*/}" file ch="" d="" base="" host="" c t miss="" rh
+  local -a comps=() targets=() rest=("${@:3}")
   rust_homes || return 1
   [ "$_RUST_SCRATCH" = 1 ] || return 0
+  # rustup commands that would install a toolchain or a component are not run here at all
+  if [ "$prog" = rustup ]; then
+    case "${rest[0]:-} ${rest[1]:-}" in
+      "update "*|"self "*|"toolchain install"|"toolchain add"|"target add"|"component add"|"default "*)
+        _rust_refuse "rustup ${rest[*]} would install a toolchain or a component" ; return 1 ;;
+    esac
+  fi
+  # `cargo +name`: that toolchain must be installed; the pinned one is not what runs
+  case "${rest[0]:-}" in
+    +*)
+      ch="${rest[0]#+}"
+      rh="$(_rust_home_for "$ch")" || { _rust_refuse "toolchain $ch is not installed in $rh"; return 1; }
+      _rust_use_home "$rh"
+      return 0 ;;
+  esac
   if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
     ch="${RUSTUP_TOOLCHAIN%% *}"
   else
@@ -122,19 +166,9 @@ rust_toolchain_check() { # <dir the build runs in> -> 0 when it may build; 1 ref
       mapfile -t targets < <(_rust_array "$file" targets) ;;
     esac
   fi
-  # where rustup looks: RUSTUP_HOME, else HOME's (no passwd entry gives an unset one). When the passwd
-  # home has no such toolchain, a CI container's own HOME may: it is used only when the caller set no
-  # RUSTUP_HOME, and it is this uid's, so nothing is written into another user's home.
-  local rh="${RUSTUP_HOME:-$HOME/.rustup}"
-  d="$(_rust_installed "$rh" "$ch")" || {
-    if [ "${_RUST_RUSTUP_DEFAULT:-0}" = 1 ] && [ "$(stat -c %u -- "$HOME" 2>/dev/null)" = "$(id -u)" ] \
-      && d="$(_rust_installed "$HOME/.rustup" "$ch")"; then
-      rh="$HOME/.rustup"; export RUSTUP_HOME="$rh"
-      [ "${_RUST_CARGO_DEFAULT:-0}" != 1 ] || export CARGO_HOME="$HOME/.cargo"
-    else
-      _rust_refuse "toolchain $ch is not installed in $rh"; return 1
-    fi
-  }
+  rh="$(_rust_home_for "$ch")" || { _rust_refuse "toolchain $ch is not installed in $rh"; return 1; }
+  _rust_use_home "$rh"
+  d="$(_rust_installed "$rh" "$ch")"
   base="${d##*/}"; host="${base#"$ch"-}"
   # the minimal profile's cargo and rustc, then the components and targets the file names
   for c in cargo rustc "${comps[@]}"; do

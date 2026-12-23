@@ -7,17 +7,21 @@
 //! - it is a folder, not a link: a link is named and kept, and never followed;
 //! - the whole folder can be read, following no link (a link is sized and aged as the
 //!   link), and nothing in it changed in the last day ([`MIN_AGE`]);
-//! - no process of this user has it as a working directory, a root, an open file or a
-//!   mapped file ([`Proof`]), and every such process could be read. One process whose
-//!   proof cannot be read keeps every folder: nothing is then provably unused;
-//! - a second read of /proc, taken just before the removals, still shows it unused.
+//! - no process of this user holds it, by path or by identity (see [`Proof`]), and
+//!   every such process could be read. One process whose proof cannot be read keeps
+//!   every folder: nothing is then provably unused;
+//! - it is renamed to a private name first, and judged again under that name, just
+//!   before it is removed. A folder whose judgement changed is put back under its name.
 //!
 //! Removal is `remove_dir_all`, which removes a link inside a folder as a link and never
 //! the file it points to.
 
 use crate::procs::{overlaps, Shares};
 use cel_proc::procfs::Proc;
+use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -27,110 +31,113 @@ pub const ROOT: &str = ".cache/cel-tmp";
 /// A folder is swept only when nothing in it changed for this long.
 pub const MIN_AGE: Duration = Duration::from_secs(86_400);
 
-/// mkdtemp prefixes the node tests make (tests/bots*.test.mjs, tools/dash/pulls.test.mjs),
-/// each followed by the six characters mkdtemp adds.
+/// The folders the node tests make, each named with the `cel-test-` marker and a test
+/// name, then the six characters mkdtemp adds (tests/bots*.test.mjs,
+/// tools/dash/pulls.test.mjs).
 const NODE_PREFIXES: &[&str] = &[
-    "botsession-",
-    "botsreaders-",
-    "botsrun-",
-    "bots-",
-    "risk-media-",
-    "risk-broken-",
-    "risk-branches-",
-    "pv-state-",
+    "cel-test-bots-",
+    "cel-test-botsreaders-",
+    "cel-test-botsrun-",
+    "cel-test-botsession-",
+    "cel-test-risk-media-",
+    "cel-test-risk-broken-",
+    "cel-test-risk-branches-",
+    "cel-test-pv-state-",
 ];
 
-/// The literal prefixes of the folders cel's Rust tests make under `std::env::temp_dir()`, each as
-/// written in its `format!`, up to the first placeholder. The scan test in scratch/tests.rs finds
-/// every such literal in rust/crates and fails when one is not listed here, so a new test cannot
-/// be forgotten; and it fails when a listed prefix is no longer made by any test.
-const RUST_PREFIXES: &[&str] = &[
-    "cel-a2a-proc-",
-    "cel-a2a-runs-",
-    "cel-a2a-start-",
-    "cel-adopt-",
-    "cel-bridge-",
-    "cel-clock-",
-    "cel-collect-",
-    "cel-dead-",
-    "cel-df-",
-    "cel-dispatch-",
-    "cel-engine-",
-    "cel-example-",
-    "cel-gateway-door-",
-    "cel-gc-cache-",
-    "cel-gc-glob-",
-    "cel-gc-ident-",
-    "cel-gc-panes-",
-    "cel-gc-procs-",
-    "cel-gc-retire-",
-    "cel-gc-scratch-",
-    "cel-gc-skips-",
-    "cel-gc-smb-",
-    "cel-gc-state-",
-    "cel-hands-",
-    "cel-headroom-test-",
-    "cel-hooks-",
-    "cel-inbox-flock-",
-    "cel-inbox-launch-",
-    "cel-inbox-race-",
-    "cel-index-",
-    "cel-index-cache-",
-    "cel-index-same-",
-    "cel-journal-",
-    "cel-lock-",
-    "cel-mail-",
-    "cel-mbs-",
-    "cel-mbx-",
-    "cel-notice-",
-    "cel-notice-bad-",
-    "cel-notice-q-",
-    "cel-notice-talk-",
-    "cel-offload-",
-    "cel-orch-dir-",
-    "cel-proc-",
-    "cel-proxy-ka-",
-    "cel-recurring-",
-    "cel-relay-",
-    "cel-run-",
-    "cel-say-",
-    "cel-sbx-test-",
-    "cel-shared-",
-    "cel-start-",
-    "cel-state-",
-    "cel-steps-",
-    "cel-steward-beside-",
-    "cel-steward-bg-",
-    "cel-steward-claim-",
-    "cel-steward-gradlew-",
-    "cel-steward-mem-",
-    "cel-steward-meminfo-",
-    "cel-steward-ring-",
-    "cel-steward-runner-",
-    "cel-steward-sbx-",
-    "cel-steward-serial-",
-    "cel-steward-term-",
-    "cel-suite-",
-    "cel-verdicts-",
-    "cel-watch-",
-    "cel-watchdog-flock-",
-    "cel-watchdog-race-",
-    "cel-wd-conf-",
-    "cel-wd-suite-",
+/// The folder-name formats the Rust tests give their folders under `std::env::temp_dir()`,
+/// each as written in its `format!`: `{}` is a pid (or a counter), `{tag}` and `{name}` a
+/// word the test passes. The scan test in scratch/tests.rs finds every such format in
+/// rust/crates and fails when one is not listed here, and when a listed one is no longer
+/// made by any test, so a new test cannot be forgotten.
+const RUST_TEMPLATES: &[&str] = &[
+    "cel-a2a-proc-{}",
+    "cel-a2a-runs-{}-{name}",
+    "cel-a2a-start-{}-{name}",
+    "cel-adopt-{}-{name}",
+    "cel-bridge-{}-{tag}",
+    "cel-clock-{}",
+    "cel-dead-{}",
+    "cel-df-{}",
+    "cel-engine-{}-{name}",
+    "cel-example-{}",
+    "cel-gateway-door-{name}-{}",
+    "cel-gc-cache-{}-{}",
+    "cel-gc-glob-{}",
+    "cel-gc-ident-{tag}-{}",
+    "cel-gc-panes-{}",
+    "cel-gc-procs-{}-{tag}",
+    "cel-gc-retire-{tag}-{}",
+    "cel-gc-scratch-{}-{tag}",
+    "cel-gc-skips-{}",
+    "cel-gc-smb-{tag}-{}",
+    "cel-gc-state-{}",
+    "cel-hands-{}",
+    "cel-headroom-test-{}-{}",
+    "cel-hooks-{}-{tag}",
+    "cel-inbox-flock-{}",
+    "cel-inbox-launch-{}",
+    "cel-inbox-race-{}",
+    "cel-index-cache-{}",
+    "cel-index-same-{}",
+    "cel-index-{tag}-{}",
+    "cel-index-{}",
+    "cel-journal-{tag}-{}",
+    "cel-lock-{}",
+    "cel-mail-{}",
+    "cel-mbs-{tag}-{}",
+    "cel-mbx-{}",
+    "cel-notice-bad-{}",
+    "cel-notice-q-{}",
+    "cel-notice-talk-{}",
+    "cel-notice-{}",
+    "cel-offload-{}-{name}",
+    "cel-orch-dir-{}",
+    "cel-proc-{}-{}",
+    "cel-proxy-ka-{}",
+    "cel-recurring-{}-{name}",
+    "cel-relay-{tag}-{}",
+    "cel-run-{}-{name}",
+    "cel-say-{}",
+    "cel-sbx-test-{}",
+    "cel-shared-{}-{name}",
+    "cel-start-{}-{name}",
+    "cel-state-{}-{tag}",
+    "cel-steps-{}-{name}",
+    "cel-steward-beside-{}",
+    "cel-steward-bg-{}",
+    "cel-steward-claim-{}-{tag}",
+    "cel-steward-gradlew-{}",
+    "cel-steward-mem-{}",
+    "cel-steward-meminfo-{}",
+    "cel-steward-ring-{}",
+    "cel-steward-runner-{}",
+    "cel-steward-sbx-{}",
+    "cel-steward-serial-{}",
+    "cel-steward-term-{}",
+    "cel-suite-{tag}-{}",
+    "cel-verdicts-{}-{name}",
+    "cel-watch-{}",
+    "cel-watchdog-flock-{}",
+    "cel-watchdog-race-{}",
+    "cel-wd-conf-{tag}-{}",
+    "cel-wd-suite-{tag}-{}",
 ];
+
+/// Where a folder moved to is named with this, then the pid of the sweep that moved it, then
+/// the folder's own name. It is never a candidate; a sweep that died leaves it, and the next
+/// sweep puts it back ([`restore_moved`]).
+const MOVED: &str = ".cel-moved-";
 
 fn six_alnum(s: &str) -> bool {
     s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// The family of a folder name cel's own tests and probes make, or None. Each rule is a
-/// literal in a test or probe, cited where it is made:
+/// The family of a folder name cel's own tests and probes make, or None:
 /// - `cel-tests.XXXXXX`: the run's folder (tests/run.sh, `mktemp -d $TMPDIR/cel-tests.XXXXXX`);
 /// - `cel-chrome-XXXXXX`: a browser profile of the QA probe (tools/qa-record/chrome.mjs);
-/// - the NODE_PREFIXES: the node tests' folders (`mkdtempSync`);
-/// - a `cel-` prefix from RUST_PREFIXES, then a pid, a tag or 12 hex (see rust_test_name): the
-///   Rust tests' folders under `std::env::temp_dir()`. A name with a dot is a file the product
-///   writes (a `.bundle`), so it never matches.
+/// - the NODE_PREFIXES, then six characters: the node tests' folders (`mkdtempSync`);
+/// - a RUST_TEMPLATES format, filled in as the test fills it (see [`rust_test_name`]).
 pub fn name_family(name: &str) -> Option<&'static str> {
     if let Some(s) = name.strip_prefix("cel-tests.") {
         return six_alnum(s).then_some("suite run");
@@ -146,26 +153,76 @@ pub fn name_family(name: &str) -> Option<&'static str> {
     rust_test_name(name).then_some("rust test")
 }
 
-/// What a Rust test appends after its listed prefix: one to three `-`-joined words (a pid, a tag,
-/// a test name), each of lowercase letters, digits or `_`, and at least one of them a pid (all
-/// digits) or 12 hex digits. The prefix decides whose folder it is; this only checks the rest has
-/// the shape the test makes, so `cel-notes-261223` or `cel-gc-notes-261223` is not one of cel's.
+/// One piece of a Rust test's folder-name format.
+#[derive(Debug, PartialEq, Eq)]
+enum Piece {
+    Text(&'static str),
+    Pid,
+    Word,
+}
+
+fn pieces(template: &'static str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let mut rest = template;
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("{}") {
+            out.push(Piece::Pid);
+            rest = r;
+        } else if let Some(r) = rest
+            .strip_prefix("{name}")
+            .or_else(|| rest.strip_prefix("{tag}"))
+        {
+            out.push(Piece::Word);
+            rest = r;
+        } else {
+            let end = 1 + rest[1..].find('{').unwrap_or(rest.len() - 1);
+            out.push(Piece::Text(&rest[..end]));
+            rest = &rest[end..];
+        }
+    }
+    out
+}
+
+/// The lengths a pid (one to ten digits) or 12 hex digits can have at the start of `s`.
+fn pid_lens(s: &str) -> Vec<usize> {
+    let b = s.as_bytes();
+    let mut lens: Vec<usize> = (1..=b.len().min(10))
+        .filter(|&k| b[..k].iter().all(u8::is_ascii_digit))
+        .collect();
+    if b.len() >= 12 && b[..12].iter().all(u8::is_ascii_hexdigit) {
+        lens.push(12);
+    }
+    lens
+}
+
+/// The lengths of the words (lowercase letters, digits, `_` and `-`) at the start of `s`.
+fn word_lens(s: &str) -> Vec<usize> {
+    let n = s
+        .bytes()
+        .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+        .count();
+    (1..=n).collect()
+}
+
+/// Whether `name` is exactly what the pieces make.
+fn matches(name: &str, ps: &[Piece]) -> bool {
+    match ps.split_first() {
+        None => name.is_empty(),
+        Some((Piece::Text(t), rest)) => name.strip_prefix(t).is_some_and(|r| matches(r, rest)),
+        Some((Piece::Pid, rest)) => pid_lens(name)
+            .into_iter()
+            .any(|k| matches(&name[k..], rest)),
+        Some((Piece::Word, rest)) => word_lens(name)
+            .into_iter()
+            .any(|k| matches(&name[k..], rest)),
+    }
+}
+
+/// A folder name a Rust test makes: one of RUST_TEMPLATES, filled in. What the test appends
+/// is exactly its format: a pid, a word, or 12 hex digits where the format says so. A name
+/// with words the test does not put there (`cel-mail-backup-261223`) is not one of cel's.
 fn rust_test_name(name: &str) -> bool {
-    RUST_PREFIXES.iter().any(|p| {
-        name.strip_prefix(p).is_some_and(|rest| {
-            let parts: Vec<&str> = rest.split('-').collect();
-            parts.len() <= 3
-                && parts.iter().all(|q| {
-                    !q.is_empty()
-                        && q.bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                })
-                && parts.iter().any(|q| {
-                    q.bytes().all(|b| b.is_ascii_digit())
-                        || (q.len() == 12 && q.bytes().all(|b| b.is_ascii_hexdigit()))
-                })
-        })
-    })
+    RUST_TEMPLATES.iter().any(|t| matches(name, &pieces(t)))
 }
 
 /// One folder's outcome: what it is, its size and why it went or stayed.
@@ -194,20 +251,48 @@ pub struct Held {
     pub path: String,
 }
 
-/// Every hold of this user's processes on the scratch folder, read from /proc. `unreadable`
-/// names the first proof that could not be read from a process still running: then nothing
-/// is provably unused, and every folder stays.
+/// A hold by identity: a file a process has, as the inode it is. `dev` is known where the
+/// process stats the file (its cwd, root, open files); a mapped file's maps line gives its
+/// inode only, so that is matched alone, which keeps more folders when unsure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ident {
+    pub pid: u32,
+    pub how: &'static str,
+    pub dev: Option<u64>,
+    pub ino: u64,
+}
+
+/// A mount whose source is a subtree of its filesystem (its root is not `/`). A process can
+/// show a folder through such a mount under no path and no identity this module reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subtree {
+    pub pid: u32,
+    pub dev: (u32, u32),
+    pub fstype: String,
+    pub root: String,
+    pub point: String,
+}
+
+/// Every hold of this user's processes on the scratch folder, read from /proc: by path, by
+/// identity and by a subtree mount. `unreadable` names the first proof that could not be read
+/// from a process still running: then nothing is provably unused, and every folder stays.
+///
+/// Processes of another user cannot be read through /proc, and their holds are not in the
+/// proof, except that their mount tables are read where the kernel allows it.
 #[derive(Debug, Default)]
 pub struct Proof {
     pub held: Vec<Held>,
+    pub idents: Vec<Ident>,
+    pub subtrees: Vec<Subtree>,
     pub unreadable: Option<String>,
 }
 
 impl Proof {
-    /// Reads the holds of every process of `uid`. `root` is the scratch folder's real path
-    /// (/proc names real paths), and only paths under it are kept. A Samba worker that cannot be
-    /// read holds only what the shares it exports name: when they are known and none overlaps
-    /// `root`, it cannot hold a folder here (the worktree pass's own rule, procs.rs).
+    /// Reads the holds of every process of `uid`, and the mounts of every process whose mount
+    /// table can be read. `root` is the scratch folder's real path (/proc names real paths), and
+    /// only paths under it are kept. A Samba worker that cannot be read holds only what the
+    /// shares it exports name: when they are known and none overlaps `root`, it cannot hold a
+    /// folder here (the worktree pass's own rule, procs.rs).
     pub fn load(proc: &Proc, uid: u32, root: &str, shares: &mut dyn Shares) -> Proof {
         let mut p = Proof::default();
         let pids = match proc.pids_of(uid) {
@@ -218,9 +303,32 @@ impl Proof {
             }
         };
         let samba_outside = matches!(shares.samba_shares(), Some(list) if !overlaps(root, &list));
-        for pid in pids {
-            if let Err(why) = hold(proc, pid, root, &mut p.held, samba_outside) {
+        for &pid in &pids {
+            if let Err(why) = hold(proc, pid, root, &mut p, samba_outside) {
                 p.unreadable.get_or_insert(why);
+            }
+        }
+        let own: HashSet<u32> = pids.iter().copied().collect();
+        if let Ok(rd) = fs::read_dir(proc.root()) {
+            for e in rd.flatten() {
+                let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                    continue;
+                };
+                match fs::read_to_string(proc.root().join(pid.to_string()).join("mountinfo")) {
+                    Ok(text) => {
+                        for line in text.lines() {
+                            mount_line(line, pid, root, &mut p);
+                        }
+                    }
+                    Err(e) => {
+                        if own.contains(&pid)
+                            && runs(proc, pid)
+                            && !exempt(proc, pid, samba_outside)
+                        {
+                            p.unreadable.get_or_insert(format!("pid {pid} mounts: {e}"));
+                        }
+                    }
+                }
             }
         }
         p
@@ -243,8 +351,7 @@ fn runs(proc: &Proc, pid: u32) -> bool {
 /// The processes whose unreadable proofs do not count: those that cannot sit in a folder of ours
 /// (procs.rs's own list), and a Samba worker when its exports lie outside `samba_outside`'s root.
 fn exempt(proc: &Proc, pid: u32, samba_outside: bool) -> bool {
-    crate::procs::is_system(&proc.comm(pid))
-        || (samba_outside && crate::procs::is_smbd(proc, pid))
+    crate::procs::is_system(&proc.comm(pid)) || (samba_outside && crate::procs::is_smbd(proc, pid))
 }
 
 /// Records one hold when `path` is under the scratch folder (a " (deleted)" suffix is part of
@@ -257,6 +364,16 @@ fn note(path: &str, pid: u32, how: &'static str, root: &str, held: &mut Vec<Held
             how,
             path: p.to_string(),
         });
+    }
+}
+
+/// The identity of what a process stats.
+fn ident(m: &fs::Metadata, pid: u32, how: &'static str) -> Ident {
+    Ident {
+        pid,
+        how,
+        dev: Some(m.dev()),
+        ino: m.ino(),
     }
 }
 
@@ -273,13 +390,87 @@ fn map_path(line: &str) -> Option<&str> {
     p.starts_with('/').then_some(p)
 }
 
-/// Reads one process's holds into `held`. Err names the first proof that could not be read
-/// from a process that still runs and is not exempt.
+/// The inode a `maps` line names (its fifth field); None for an anonymous mapping.
+fn map_inode(line: &str) -> Option<u64> {
+    line.split_whitespace()
+        .nth(4)?
+        .parse::<u64>()
+        .ok()
+        .filter(|&i| i != 0)
+}
+
+/// The device number a `major:minor` mountinfo field names, as glibc's st_dev encodes it.
+fn parse_mm(s: &str) -> Option<(u32, u32)> {
+    let (a, b) = s.split_once(':')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+/// The (major, minor) of a st_dev value, glibc's encoding.
+fn mm(dev: u64) -> (u32, u32) {
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    (major as u32, minor as u32)
+}
+
+/// mountinfo writes a space, tab, newline or backslash as an octal escape (`\040`).
+fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let oct = |c: u8| (b'0'..=b'7').contains(&c);
+        if b[i] == b'\\' && i + 3 < b.len() && oct(b[i + 1]) && oct(b[i + 2]) && oct(b[i + 3]) {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The fields of one mountinfo line the holds are judged on: the device (`major:minor`), the
+/// root of the mount in its filesystem, the mount point, and the filesystem type.
+fn parse_mountinfo(line: &str) -> Option<(String, String, String, String)> {
+    let (left, right) = line.split_once(" - ")?;
+    let f: Vec<&str> = left.split(' ').collect();
+    Some((
+        f.get(2)?.to_string(),
+        unescape(f.get(3)?),
+        unescape(f.get(4)?),
+        right.split(' ').next()?.to_string(),
+    ))
+}
+
+/// Records one mountinfo line of `pid`: a subtree mount is a hold on its filesystem, and a mount
+/// point under the scratch folder is a path hold.
+fn mount_line(line: &str, pid: u32, root: &str, p: &mut Proof) {
+    let Some((dev, mroot, point, fstype)) = parse_mountinfo(line) else {
+        return;
+    };
+    if mroot != "/" {
+        if let Some(d) = parse_mm(&dev) {
+            p.subtrees.push(Subtree {
+                pid,
+                dev: d,
+                fstype,
+                root: mroot,
+                point: point.clone(),
+            });
+        }
+    }
+    note(&point, pid, "mount point", root, &mut p.held);
+}
+
+/// Reads one process's holds into `p`. Err names the first proof that could not be read
+/// from a process that still runs and is not exempt. A file that closed between the listing
+/// and the read (NotFound) held nothing; any other error on an entry keeps everything.
 fn hold(
     proc: &Proc,
     pid: u32,
     root: &str,
-    held: &mut Vec<Held>,
+    p: &mut Proof,
     samba_outside: bool,
 ) -> Result<(), String> {
     // a process that no longer runs holds nothing, whatever its links still say
@@ -288,7 +479,7 @@ fn hold(
     }
     let base = proc.root().join(pid.to_string());
     let lenient = exempt(proc, pid, samba_outside);
-    let unreadable = |what: String, e: std::io::Error| -> Result<(), String> {
+    let fail = |what: &str, e: std::io::Error| -> Result<(), String> {
         if lenient || !runs(proc, pid) {
             Ok(())
         } else {
@@ -297,39 +488,72 @@ fn hold(
     };
     for (name, how) in [("cwd", "working directory"), ("root", "root")] {
         match fs::read_link(base.join(name)) {
-            Ok(p) => note(&p.to_string_lossy(), pid, how, root, held),
-            Err(e) => unreadable(name.to_string(), e)?,
+            Ok(t) => note(&t.to_string_lossy(), pid, how, root, &mut p.held),
+            Err(e) => fail(name, e)?,
+        }
+        match fs::metadata(base.join(name)) {
+            Ok(m) => p.idents.push(ident(&m, pid, how)),
+            Err(e) => fail(name, e)?,
         }
     }
     match fs::read_dir(base.join("fd")) {
         Ok(rd) => {
-            for ent in rd.flatten() {
-                match fs::read_link(ent.path()) {
-                    Ok(p) => note(&p.to_string_lossy(), pid, "open file", root, held),
-                    Err(e) => unreadable("open files".to_string(), e)?,
+            for ent in rd {
+                let path = match ent {
+                    Ok(e) => e.path(),
+                    Err(e) => {
+                        fail("open files", e)?;
+                        continue;
+                    }
+                };
+                match fs::read_link(&path) {
+                    Ok(t) => note(&t.to_string_lossy(), pid, "open file", root, &mut p.held),
+                    Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        fail("open files", e)?;
+                        continue;
+                    }
+                }
+                match fs::metadata(&path) {
+                    Ok(m) => p.idents.push(ident(&m, pid, "open file")),
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => fail("open files", e)?,
                 }
             }
         }
-        Err(e) => unreadable("open files".to_string(), e)?,
+        Err(e) => fail("open files", e)?,
     }
     match fs::read_to_string(base.join("maps")) {
         Ok(text) => {
             for line in text.lines() {
-                if let Some(p) = map_path(line) {
-                    note(p, pid, "mapped file", root, held);
+                if let Some(path) = map_path(line) {
+                    note(path, pid, "mapped file", root, &mut p.held);
+                }
+                if let Some(ino) = map_inode(line) {
+                    p.idents.push(Ident {
+                        pid,
+                        how: "mapped file",
+                        dev: None,
+                        ino,
+                    });
                 }
             }
         }
-        Err(e) => unreadable("mapped files".to_string(), e)?,
+        Err(e) => fail("mapped files", e)?,
     }
     Ok(())
 }
 
-/// How long a folder has been untouched, and what it holds. `Young` as soon as anything in
-/// it changed within [`MIN_AGE`]; `Err` when some of it cannot be read.
+/// How long a folder has been untouched, what it holds, and the identity of every entry in it
+/// (the folder itself included). `Young` as soon as anything in it changed within [`MIN_AGE`];
+/// `Err` when some of it cannot be read.
 enum Age {
     Young,
-    Old { bytes: u64, days: u64 },
+    Old {
+        bytes: u64,
+        days: u64,
+        ids: Vec<(u64, u64)>,
+    },
 }
 
 fn age_and_size(dir: &Path, now: SystemTime) -> Result<Age, String> {
@@ -340,6 +564,7 @@ fn age_and_size(dir: &Path, now: SystemTime) -> Result<Age, String> {
     if is_young(now, newest) {
         return Ok(Age::Young);
     }
+    let mut ids = vec![(top.dev(), top.ino())];
     let mut bytes = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -356,6 +581,7 @@ fn age_and_size(dir: &Path, now: SystemTime) -> Result<Age, String> {
                 return Ok(Age::Young);
             }
             newest = newest.max(m);
+            ids.push((md.dev(), md.ino()));
             if md.is_dir() {
                 stack.push(p);
             } else {
@@ -366,7 +592,7 @@ fn age_and_size(dir: &Path, now: SystemTime) -> Result<Age, String> {
     let days = now
         .duration_since(newest)
         .map_or(0, |d| d.as_secs() / 86_400);
-    Ok(Age::Old { bytes, days })
+    Ok(Age::Old { bytes, days, ids })
 }
 
 /// Changed within the last day - or in the future, which is no proof of age.
@@ -377,17 +603,125 @@ fn is_young(now: SystemTime, m: SystemTime) -> bool {
     }
 }
 
-/// Why a folder must stay for its holds, or None when nothing holds it.
-fn blocked(proof: &Proof, dir: &str) -> Option<String> {
+/// Where the scratch folder sits: its device, and its path inside that filesystem, worked out
+/// from this process's mount table (the mount it lies under, and that mount's root). None when
+/// no mount table names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub dev: (u32, u32),
+    pub fs_path: Option<String>,
+}
+
+/// One line of a mount table: the device, the root of the mount in its filesystem, the point.
+type Mount = ((u32, u32), String, String);
+
+/// The mounts this process sees, from its own mount table.
+fn own_mounts(proc: &Proc) -> Vec<Mount> {
+    let Ok(text) = fs::read_to_string(proc.root().join("self/mountinfo")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(parse_mountinfo)
+        .filter_map(|(dev, root, point, _)| Some((parse_mm(&dev)?, root, point)))
+        .collect()
+}
+
+/// Where `real` lies: the longest mount point that contains it, its device, and the path it has
+/// inside that mount's filesystem.
+fn place_of(mounts: &[Mount], real: &str, root_dev: u64) -> Place {
+    let dev = mm(root_dev);
+    let under = mounts
+        .iter()
+        .filter(|(_, _, point)| contains(point, real))
+        .max_by_key(|(_, _, point)| point.len());
+    let fs_path = under.map(|(_, root, point)| {
+        let rest = real[point.trim_end_matches('/').len()..].to_string();
+        format!("{}{rest}", root.trim_end_matches('/'))
+    });
+    Place { dev, fs_path }
+}
+
+/// Whether the path `inner` is `outer` or lies under it (on a `/` boundary).
+fn contains(outer: &str, inner: &str) -> bool {
+    let o = outer.trim_end_matches('/');
+    inner == o || inner.strip_prefix(o).is_some_and(|r| r.starts_with('/')) || o.is_empty()
+}
+
+/// Whether two paths in one filesystem overlap: one is the other or lies under it.
+fn overlaps_path(a: &str, b: &str) -> bool {
+    contains(a, b) || contains(b, a)
+}
+
+/// Why a folder must stay for its holds, or None when nothing holds it. `dir` is its real path,
+/// `ids` the identity of every entry in its tree, and `place` where the folder sits. A process
+/// holds the folder by identity when it has one of its inodes (the device too, where the process
+/// stats it). A subtree mount holds it when its source overlaps the folder's path in its
+/// filesystem and it is on the folder's device, or is btrfs or overlay, whose device numbers do
+/// not compare reliably; when the folder's path cannot be worked out, any such mount on the
+/// folder's device or on btrfs or overlay holds it.
+fn blocked(proof: &Proof, dir: &str, ids: &[(u64, u64)], place: &Place) -> Option<String> {
     if let Some(why) = &proof.unreadable {
         return Some(format!("proof unreadable: {why}"));
     }
-    proof
-        .holder(dir)
-        .map(|h| format!("in use: pid {} ({})", h.pid, h.how))
+    if let Some(h) = proof.holder(dir) {
+        return Some(format!("in use: pid {} ({})", h.pid, h.how));
+    }
+    let by_id = proof.idents.iter().find(|i| {
+        ids.iter()
+            .any(|&(d, n)| n == i.ino && i.dev.is_none_or(|x| x == d))
+    });
+    if let Some(i) = by_id {
+        return Some(format!("in use: pid {} ({})", i.pid, i.how));
+    }
+    let portable = |s: &&Subtree| s.fstype == "btrfs" || s.fstype == "overlay";
+    let hit = proof.subtrees.iter().find(|s| match &place.fs_path {
+        Some(fs) => (s.dev == place.dev || portable(s)) && overlaps_path(&s.root, fs),
+        None => s.dev == place.dev || portable(s),
+    });
+    hit.map(|s| {
+        format!(
+            "in use: pid {} (a bind mount of {} at {})",
+            s.pid, s.root, s.point
+        )
+    })
 }
 
-/// The sweep of `home`'s scratch folder. Nothing is removed when `dry` is set: the same
+/// Puts back the folders an earlier sweep moved away and did not finish with: a name
+/// `.cel-moved-<pid>-<name>` whose pid no longer exists. A folder whose name is taken stays
+/// where it is. Not done by a dry run.
+fn restore_moved(root: &Path, proc: &Proc) {
+    let Ok(rd) = fs::read_dir(root) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let Some(n) = ent.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some((pid, orig)) = n
+            .strip_prefix(MOVED)
+            .and_then(|r| r.split_once('-'))
+            .and_then(|(p, o)| Some((p.parse::<u32>().ok()?, o.to_string())))
+        else {
+            continue;
+        };
+        if proc.exists(pid) || fs::symlink_metadata(root.join(&orig)).is_ok() {
+            continue;
+        }
+        let _ = fs::rename(root.join(&n), root.join(&orig));
+    }
+}
+
+/// Keeps a moved folder: back under its own name, with why it stays. A folder that cannot be
+/// put back stays where it is, and says so.
+fn keep_back(s: &mut Sweep, root: &Path, r: Removed, moved: &str, why: String) {
+    let why = match fs::rename(root.join(moved), root.join(&r.name)) {
+        Ok(()) => why,
+        Err(e) => format!("{why}; left as {moved}: {e}"),
+    };
+    s.kept.push((r.name, why));
+}
+
+/// The sweep of `home`'s scratch folder. Nothing is removed or moved when `dry` is set: the same
 /// folders are listed as the real run would remove.
 pub fn sweep(
     home: &Path,
@@ -397,10 +731,25 @@ pub fn sweep(
     dry: bool,
     shares: &mut dyn Shares,
 ) -> Sweep {
+    sweep_checked(home, proc, uid, now, dry, shares, &mut |_| {})
+}
+
+/// [`sweep`], with `between` run once after every folder has been moved to its private name and
+/// before the second read of /proc: the point at which a process that entered a folder since the
+/// first look is seen. Only the tests pass anything but nothing there.
+pub(crate) fn sweep_checked(
+    home: &Path,
+    proc: &Proc,
+    uid: u32,
+    now: SystemTime,
+    dry: bool,
+    shares: &mut dyn Shares,
+    between: &mut dyn FnMut(&Path),
+) -> Sweep {
     let mut s = Sweep::default();
     let root = home.join(ROOT);
     match fs::symlink_metadata(&root) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return s,
+        Err(e) if e.kind() == ErrorKind::NotFound => return s,
         Err(e) => {
             s.note = Some(format!("{}: cannot be read ({e})", root.display()));
             return s;
@@ -419,6 +768,17 @@ pub fn sweep(
             return s;
         }
     };
+    let root_dev = match fs::metadata(&root) {
+        Ok(m) => m.dev(),
+        Err(e) => {
+            s.note = Some(format!("{}: cannot be read ({e})", root.display()));
+            return s;
+        }
+    };
+    let mounts = own_mounts(proc);
+    if !dry {
+        restore_moved(&root, proc);
+    }
     let rd = match fs::read_dir(&root) {
         Ok(rd) => rd,
         Err(e) => {
@@ -447,9 +807,10 @@ pub fn sweep(
         match age_and_size(&root.join(&name), now) {
             Err(why) => s.kept.push((name, format!("cannot be read ({why})"))),
             Ok(Age::Young) => s.kept.push((name, "changed within the last day".into())),
-            Ok(Age::Old { bytes, days }) => {
+            Ok(Age::Old { bytes, days, ids }) => {
                 let dir = format!("{real}/{name}");
-                match blocked(&proof, &dir) {
+                let place = place_of(&mounts, &dir, root_dev);
+                match blocked(&proof, &dir, &ids, &place) {
                     Some(why) => s.kept.push((name, why)),
                     None => old.push((name, bytes, days)),
                 }
@@ -471,25 +832,45 @@ pub fn sweep(
         s.removed = go;
         return s;
     }
-    // THE SECOND LOOK: /proc is read again for the removals, so a process that entered a
-    // folder since the first read is seen, and nothing is removed on the first read's word.
-    let fresh = Proof::load(proc, uid, &real, shares);
+    // THE MOVE: every folder left is renamed to a private name, which no process can enter by its
+    // old name, before any of them is judged again.
+    let me = std::process::id();
+    let mut moved: Vec<(Removed, String)> = Vec::new();
     for r in go {
-        let dir = format!("{real}/{}", r.name);
-        if let Some(why) = blocked(&fresh, &dir) {
-            s.kept.push((r.name, why));
-            continue;
+        let to = format!("{MOVED}{me}-{}", r.name);
+        match fs::rename(root.join(&r.name), root.join(&to)) {
+            Ok(()) => moved.push((r, to)),
+            Err(e) => s.kept.push((r.name, format!("could not be moved: {e}"))),
         }
-        let path = root.join(&r.name);
-        // a folder replaced by a link in the meantime is not ours to remove
-        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
-            s.kept
-                .push((r.name, "changed while it was looked at".into()));
-            continue;
-        }
-        match fs::remove_dir_all(&path) {
-            Ok(()) => s.removed.push(r),
-            Err(e) => s.kept.push((r.name, format!("could not be removed: {e}"))),
+    }
+    between(&root);
+    // THE SECOND LOOK: /proc is read once more, and each moved folder's age and identities are
+    // read again under its private name, just before it is removed or put back.
+    let fresh = Proof::load(proc, uid, &real, shares);
+    for (r, to) in moved {
+        let dir = format!("{real}/{to}");
+        let place = place_of(&mounts, &dir, root_dev);
+        let verdict = match age_and_size(&root.join(&to), now) {
+            Err(why) => Some(format!("cannot be read ({why})")),
+            Ok(Age::Young) => Some("changed within the last day".into()),
+            Ok(Age::Old { ids, .. }) => blocked(&fresh, &dir, &ids, &place),
+        };
+        let path = root.join(&to);
+        let is_dir =
+            fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        match verdict {
+            None if is_dir => match fs::remove_dir_all(&path) {
+                Ok(()) => s.removed.push(r),
+                Err(e) => keep_back(&mut s, &root, r, &to, format!("could not be removed: {e}")),
+            },
+            None => keep_back(
+                &mut s,
+                &root,
+                r,
+                &to,
+                "changed while it was looked at".into(),
+            ),
+            Some(why) => keep_back(&mut s, &root, r, &to, why),
         }
     }
     s

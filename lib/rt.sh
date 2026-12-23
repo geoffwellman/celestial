@@ -602,7 +602,7 @@ _rt_lock_holder() { # <lock file> -> "pid <pid>: <command line>[; ...]", or a fa
 rt_cargo() ( # <cargo args...>
   local t="${CARGO_TARGET_DIR:?rt_cargo needs CARGO_TARGET_DIR}" a prev="" mp="" ws commit rec fd d p why="" rc=0
   local -a opt=() fps=() at=()
-  rust_toolchain_check "$PWD" || exit 1
+  rust_toolchain_check "$PWD" cargo "$@" || exit 1
   [ "${CEL_RT_CARGO_HELD:-}" != "$t" ] || exec cargo "$@"
   ! _rt_lock_open_above "$t/.cel-checkout.lock" || exec cargo "$@"
   export CEL_RT_CARGO_HELD="$t"
@@ -676,7 +676,7 @@ rt_build() { # [<commit>]
     if [ "${#RT_PORTED[@]}" -eq 0 ]; then c_warn "runtime not built: cargo not found, run cel setup"; return 2; fi
     c_err "cargo not found: run cel setup"; return 1
   fi
-  rust_toolchain_check "$CEL_ROOT/rust" || return 1
+  rust_toolchain_check "$CEL_ROOT/rust" cargo || return 1
   log="$(mktemp)"
   # Only the copy's and cargo's output goes to the log: the build slot's own
   # line - waiting, and behind whom - reaches the caller's stderr while

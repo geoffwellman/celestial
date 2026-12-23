@@ -333,7 +333,7 @@ cmd_build_slot() { # [--] <cmd...>
   # THE RUST HOMES: whatever runs here finds the box's toolchain, and a cargo, rustc or rustup is
   # refused under a scratch HOME unless that toolchain is installed - never downloaded.
   case "${1##*/}" in
-    cargo|rustc|rustup) rust_toolchain_check "$PWD" || return 1 ;;
+    cargo|rustc|rustup) rust_toolchain_check "$PWD" "$@" || return 1 ;;
     *) rust_homes || return 1 ;;
   esac
   # RE-ENTRANT: a heavy command that itself calls build-slot (a make target

@@ -42,7 +42,7 @@ exit 0
 EOF
   cat > "$1/cargo" <<EOF
 #!/bin/bash
-printf 'cargo %s RUSTUP_HOME=%s CARGO_HOME=%s HOME=%s\n' "\$*" "\${RUSTUP_HOME-}" "\${CARGO_HOME-}" "\$HOME" >> "$2"
+printf 'cargo %s RUSTUP_HOME=%s CARGO_HOME=%s HOME=%s AUTO=%s\n' "\$*" "\${RUSTUP_HOME-}" "\${CARGO_HOME-}" "\$HOME" "\${RUSTUP_AUTO_INSTALL-}" >> "$2"
 [ "\$1" != locate-project ] || printf '%s/Cargo.toml\n' "\$PWD"
 exit 0
 EOF
@@ -113,6 +113,63 @@ test_a_pinned_toolchain_missing_a_target_or_component_is_refused() {
   assert_eq "$rc" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$T/out")" "lacks rustfmt rust-std-x86_64-unknown-linux-musl" || { cat "$T/out"; rm -rf "$T"; return 1; }
   [ ! -s "$LOG" ] || { echo "a stand-in ran: $(cat "$LOG")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Under a scratch HOME rustup may never install: a cargo reached through bash -c, make or a proxy sees the setting.
+test_a_bash_c_under_a_scratch_home_never_lets_rustup_install() {
+  _rh_setup
+  local rc=0
+  _rh_in "$SCR" "$REAL" "$BIN:/usr/bin:/bin" "cd '$WS' && cmd_build_slot -- bash -c 'cargo --version'" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$LOG"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$LOG")" "AUTO=0" || { cat "$LOG"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A real HOME exports nothing: the setting is for a scratch HOME only.
+test_a_real_home_does_not_set_the_auto_install_switch() {
+  _rh_setup
+  _rh_toolchain "$REAL" "1.98.1-x86_64-unknown-linux-gnu" "${_RH_FULL[@]}"
+  local rc=0
+  _rh_in "$REAL" "$REAL" "$BIN:/usr/bin:/bin" "cd '$WS' && cmd_build_slot -- cargo --version" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$LOG"; rm -rf "$T"; return 1; }
+  grep -q ' AUTO=$' "$LOG" || { echo "the real home set the switch: $(cat "$LOG")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# cargo +nightly: the named toolchain must be installed; the pinned one is not what runs.
+test_a_plus_toolchain_that_is_not_installed_is_refused_and_nothing_is_downloaded() {
+  _rh_setup
+  _rh_toolchain "$REAL" "1.98.1-x86_64-unknown-linux-gnu" "${_RH_FULL[@]}"
+  local rc=0
+  _rh_in "$SCR" "$REAL" "$BIN:/usr/bin:/bin" "cd '$WS' && cmd_build_slot -- cargo +nightly --version" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 1 || { cat "$T/out" "$LOG"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "toolchain nightly is not installed" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  ! grep -q '^cargo' "$LOG" || { echo "cargo ran"; cat "$LOG"; rm -rf "$T"; return 1; }
+  ! grep -q downloaded "$LOG" || { echo "a toolchain was downloaded"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+test_a_plus_toolchain_that_is_installed_runs_from_the_homes_that_hold_it() {
+  _rh_setup
+  _rh_toolchain "$REAL" "nightly-x86_64-unknown-linux-gnu" "${_RH_FULL[@]}"
+  local rc=0
+  _rh_in "$SCR" "$REAL" "$BIN:/usr/bin:/bin" "cd '$WS' && cmd_build_slot -- cargo +nightly --version" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out" "$LOG"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$LOG")" "cargo +nightly --version RUSTUP_HOME=$REAL/.rustup" || { cat "$LOG"; rm -rf "$T"; return 1; }
+  ! grep -q downloaded "$LOG" || { echo "a toolchain was downloaded"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# rustup commands that would install are not run under a scratch HOME, whatever toolchain is installed.
+test_a_rustup_that_would_install_is_refused_under_a_scratch_home() {
+  _rh_setup
+  _rh_toolchain "$REAL" "1.98.1-x86_64-unknown-linux-gnu" "${_RH_FULL[@]}"
+  local rc=0
+  _rh_in "$SCR" "$REAL" "$BIN:/usr/bin:/bin" "cd '$WS' && cmd_build_slot -- rustup toolchain install stable" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 1 || { cat "$T/out" "$LOG"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "would install" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  ! grep -q downloaded "$LOG" || { echo "a toolchain was downloaded"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

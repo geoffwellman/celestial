@@ -24,7 +24,7 @@ const fields = (bot) => validateBot(bot).map((b) => b.field);
 // folder, and run on their own they would be left in ~/.cache/cel-tmp for cel gc (lib/..., rust/crates/cel-gc/src/scratch.rs).
 const made = [];
 after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
-const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'bots-')); made.push(d); return d; };
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'cel-test-bots-')); made.push(d); return d; };
 
 // ---- a1: the config check, one per way of running ----
 test('a1 a good bot of each way of running passes', () => {

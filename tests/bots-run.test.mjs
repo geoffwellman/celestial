@@ -19,7 +19,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // THE SCRATCH FOLDERS THIS FILE MAKES ARE REMOVED WHEN IT ENDS (see tests/bots.test.mjs).
 const made = [];
 after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
-const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'botsrun-')); made.push(d); return d; };
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'cel-test-botsrun-')); made.push(d); return d; };
 const MIN = 60000;
 const at = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi).getTime();
 const base = {

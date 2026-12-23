@@ -17,7 +17,7 @@ const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 
 const fixture = () => {
-  const root = scratch('risk-media-');
+  const root = scratch('cel-test-risk-media-');
   const repo = join(root, 'repos', 'widget');
   mkdirSync(join(repo, 'docs'), { recursive: true });
   writeFileSync(join(repo, 'docs', 'shot.png'), PNG);
@@ -79,7 +79,7 @@ test('a call with no head has unknown pictures, never none', async () => {
 
 test('a checkpoint folder that cannot be read makes every picture unknown, never none', async () => {
   const { head } = fixture();
-  const broken = { name: 'broken', path: scratch('risk-broken-') };
+  const broken = { name: 'broken', path: scratch('cel-test-risk-broken-') };
   writeFileSync(join(broken.path, '.cel'), 'not a folder');
   const pulls = createPulls({ workspaces: async () => [broken], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, withheldPr: async () => false });
   assert.deepEqual(await pulls.visualsAt([{ ws: 'broken', product: 'widget', repo: 'widget', number: 12, branch: '', head }]), [null]);
@@ -87,7 +87,7 @@ test('a checkpoint folder that cannot be read makes every picture unknown, never
 
 test("a legacy call's branch is looked up once, kept in the state, and its .shots folder listed from then on", async () => {
   const { ws, head } = fixture();
-  const state = join(scratch('risk-branches-'), 'dash-pr-branches.json');
+  const state = join(scratch('cel-test-risk-branches-'), 'dash-pr-branches.json');
   const item = { ws: 'alpha', product: 'widget', repo: 'widget', number: 12, branch: 'refs/pull/12/head', head };
   let lookups = 0;
   const branchOf = async () => { lookups += 1; return { state: 'merged', head_ref: 'refs/pull/12/head', head_label: 'CEL-x' }; };
@@ -310,7 +310,7 @@ test('a preview shows with no checkpoint record, and writes none', async () => {
 
 test('answers are kept in the dashboard state, so a restart asks only for heads it has no answer for', async () => {
   const { ws } = fixture();
-  const state = join(scratch('pv-state-'), 'dash-pr-previews.json');
+  const state = join(scratch('cel-test-pv-state-'), 'dash-pr-previews.json');
   const b = batchFake();
   const make = () => createPulls({ workspaces: async () => [ws], withheldPr: async () => false, homeOf: async () => ({ ...home, prs: openRows(4, 'widget', 1) }), checkpointOf: async () => null, backlogOf: async () => null, batchOf: b.batchOf, previewFile: state });
   const first = make();

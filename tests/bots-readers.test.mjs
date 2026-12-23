@@ -17,7 +17,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // THE SCRATCH FOLDERS THIS FILE MAKES ARE REMOVED WHEN IT ENDS (see tests/bots.test.mjs).
 const made = [];
 after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
-const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'botsreaders-')); made.push(d); return d; };
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'cel-test-botsreaders-')); made.push(d); return d; };
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
 const DAY = 86400000;
 const NOW = Date.parse('2026-12-20T12:00:00Z');

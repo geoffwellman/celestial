@@ -30,7 +30,7 @@ if [ -z "$real" ]; then
   printf 'cargo: no cargo for this reviewer - none in %s (rustup'"'"'s; CARGO_HOME, else ~/.cargo) or on PATH; install the toolchain: cel setup\n' "$home_bin" >&2
   exit 127
 fi
-rust_toolchain_check "$PWD" || exit 1
+rust_toolchain_check "$PWD" cargo "$@" || exit 1
 export PATH="${real%/*}:$path"
 [ -n "${CARGO_TARGET_DIR:-}" ] || exec "$real" "$@"
 # shellcheck source=lib/rt.sh

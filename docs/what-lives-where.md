@@ -230,28 +230,69 @@ what it leaves behind.
 
 `cel gc` removes a folder under `~/.cache/cel-tmp` only when all of these hold:
 
-- Its name is one cel makes: `cel-tests.` and `cel-chrome-`, each with six
-  letters or digits (`mktemp`); the node tests' `botsession-`, `botsreaders-`,
-  `botsrun-`, `bots-`, `risk-media-`, `risk-broken-`, `risk-branches-` and
-  `pv-state-`, each with six letters or digits (`mkdtemp`); or one of the
-  prefixes the Rust tests make under the temp folder (`RUST_PREFIXES` in
-  `rust/crates/cel-gc/src/scratch.rs`, `cel-a2a-proc-` through `cel-wd-suite-`),
-  followed only by what the test appends: a pid, a tag, a test name, or 12 hex
-  digits. A test that makes a new `cel-` folder without a listed prefix
-  fails the suite until its prefix is listed. Your own folder is swept only if
-  its name starts with a listed prefix and has that shape, so `cel-notes-261223`
-  is never touched.
+- Its name is one cel makes, and only these:
+  - `cel-tests.` and `cel-chrome-`, each with six letters or digits (`mktemp`);
+  - the node tests' folders, which carry the marker `cel-test-` (`cel-test-bots-`,
+    `cel-test-botsreaders-`, `cel-test-botsrun-`, `cel-test-botsession-`,
+    `cel-test-risk-media-`, `cel-test-risk-broken-`, `cel-test-risk-branches-`,
+    `cel-test-pv-state-`), then six letters or digits (`mkdtemp`);
+  - the Rust tests' folders: one of the formats their tests give them
+    (`RUST_TEMPLATES` in `rust/crates/cel-gc/src/scratch.rs`), filled in exactly
+    as the test fills it. A pid, a counter or 12 hex digits sit where the format
+    puts them; a tag or a name sits only where the format has one. So
+    `cel-mail-backup-261223` is not one of cel's, and `cel-gc-procs-4242-tag` is.
+    A test that makes a folder under a name with no listed format fails the suite
+    until its format is listed, and a listed format no test makes fails it too.
+
+  Folders the node tests made before the marker (`botsession-XXXXXX`, `bots-XXXXXX`,
+  and the rest of that family) are not swept by any rule. See "Removing the old
+  node folders" below.
 - It is a real folder, not a link. Nothing inside it is followed out of it, and
   a link named like a folder is kept.
 - Nothing in it changed for a day.
-- No process of your user has its working directory, its root, an open file or
-  a mapped file in it. A process whose holds cannot be read keeps the folder. A
-  Samba worker that cannot be read holds only what its exported shares name; it
-  keeps the folder only when those are unknown or one of them covers it.
+- No process of your user holds it. A hold is found three ways, and any one
+  keeps the folder: by path (a working directory, root, open file, mapped file
+  or mount point under the folder); by identity (the device and inode a process
+  stats through its working directory, root or open files, or the inode of a
+  mapped file, which is matched alone because a maps line does not give a device
+  that compares reliably on btrfs or overlay); and by mount (a bind mount whose
+  source overlaps the folder's path inside its filesystem, or any bind mount on
+  btrfs or overlay, whose device numbers do not compare reliably). A process
+  whose holds cannot be read keeps the folder, as does a mount table of your own
+  processes that cannot be read. A fd entry that closed between the listing and
+  the read is skipped; any other error keeps the folder.
+- Processes of another user cannot be read through /proc. Their mount tables
+  are read where the kernel allows it; their open files and working directories
+  are not in the proof. A root-run container's holds on a folder are therefore
+  not seen, and that is a limit of this sweep. A Samba worker that cannot be read
+  holds only what its exported shares name; it keeps the folder only when those
+  are unknown or one of them covers it.
+- It is judged again just before it goes. The sweep first moves every folder it
+  would remove to a private name (`.cel-moved-<pid>-<name>`), which no process can
+  enter by its old name, reads /proc once more, and reads the folder's age and
+  identities again under that name. A folder still unused is removed; any other
+  is moved back under its own name, with the reason it stayed. A sweep that dies
+  after moving leaves the folders under their private names; the next sweep puts
+  back those whose sweep is gone.
 
 Files you keep there as plain files are never touched, and neither are folders
 with any other name. `cel gc --dry-run` lists each folder it would remove with
-its size and why, and each one it keeps with why.
+its size and why, and each one it keeps with why, and moves nothing.
+
+### Removing the old node folders
+
+The node tests' folders from before the marker (`botsession-XXXXXX` and the
+rest of that family: 1,771 on the box when this landed, 1,065 of them untouched
+for more than a day) are not swept. Remove them once by hand:
+
+1. List them: `find ~/.cache/cel-tmp -maxdepth 1 -type d \( -name 'botsession-??????' -o -name 'botsreaders-??????' -o -name 'botsrun-??????' -o -name 'bots-??????' -o -name 'risk-media-??????' -o -name 'risk-broken-??????' -o -name 'risk-branches-??????' -o -name 'pv-state-??????' \) -mtime +1 > ~/.cache/cel-old-node-folders.txt`
+2. Check that no process of yours holds any of them: a folder is unused when no
+   process's working directory, root, open file or mapped file is under it. The
+   sweep's own proof does this for you, but it only reads folders with the marker;
+   so check by hand, for example with `find /proc/[0-9]*/cwd /proc/[0-9]*/fd -lname "$HOME/.cache/cel-tmp/*" 2>/dev/null` and `grep -l "$HOME/.cache/cel-tmp" /proc/[0-9]*/maps 2>/dev/null` (both empty when nothing holds one).
+3. Remove the listed folders, one name at a time, with `rm -rf` (not a glob).
+
+Keep the list file; it is yours and is not under the folder.
 
 ## Private HTTP services
 
