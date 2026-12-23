@@ -323,13 +323,13 @@ export function Bots({ ws }: { ws: string }) {
           {feed.unavailable}
         </p>
       )}
-      {feed?.gateway_pools.set === false && (
+      {feed?.gateway_pools?.set === false && (
         <p role="status" className="st-bad bots-pools">
           No gateway pools are set up on this box. No bot can start without them, so a bot switched on now will not run.{" "}
           <Link href={hrefFor("/accounts", ws)}>Set up the pools on the Accounts page</Link>.
         </p>
       )}
-      {feed?.gateway_pools.set === true && feed.gateway_pools.applied === false && (
+      {feed?.gateway_pools?.set === true && feed.gateway_pools.applied === false && (
         <p role="status" className="st-bad bots-pools">
           The gateway pools are set but not applied yet. No bot can start until they are applied, so a bot switched on now will not run until then.{" "}
           <Link href={hrefFor("/accounts", ws)}>Apply the pools on the Accounts page</Link>.

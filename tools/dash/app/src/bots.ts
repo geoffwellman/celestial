@@ -77,8 +77,9 @@ export interface BotsFeed {
   at: string
   bots: Bot[]
   templates: BotTemplate[]
-  // the gateway pools as the Accounts page reads them: set, and applied. A bot starts only once they are applied.
-  gateway_pools: { set: boolean | null; applied: boolean | null }
+  // the gateway pools as the Accounts page reads them: set, and applied. A bot starts only once they are applied. A dashboard
+  // from before this field was added does not send it: then the page says nothing about pools rather than failing.
+  gateway_pools?: { set: boolean | null; applied: boolean | null }
   // why the templates could not be read: the page shows this in place of the templates, never an empty list
   unavailable: string | null
   error: string | null

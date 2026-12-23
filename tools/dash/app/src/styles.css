@@ -4732,6 +4732,9 @@ main a:not([data-slot]) {
 .bots-table tr.bots-main > * { border-bottom: 0; }
 .bots-table .bots-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .bots-table .bots-act > * { flex: none; }
+/* the workspace picker in a template's action cell may shrink and wrap inside the cell, never widen the table */
+.bots-table .bots-act > label { flex: 0 1 auto; min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.bots-table .bots-act select { max-width: 100%; min-width: 0; }
 .bots-table .bots-report-row > td { padding-top: 0; }
 .bots-table .bots-report-row > td > span { display: inline; }
 .bots-table .bots-report-row > td > span + span { margin-inline-start: 0.5em; }

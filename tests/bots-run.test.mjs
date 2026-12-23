@@ -155,9 +155,12 @@ test('a tick never overlaps another pass', async () => {
 });
 
 // ---- a5: the owner's verbs, through the real cel ----
+// the registry names one workspace, alpha, so an add can name it; it sits outside the bots and state folders the tests read
 const world = () => {
-  const bots = tmp(); const state = tmp();
-  const env = { ...process.env, CEL_ROOT: root, CEL_BOTS_DIR: bots, CEL_BOTS_STATE_DIR: state, CEL_ROLE: '', CEL_ROLE_FILE: '' };
+  const bots = tmp(); const state = tmp(); const reg = tmp();
+  const registry = join(reg, 'registry.yaml');
+  writeFileSync(registry, JSON.stringify({ workspaces: { alpha: { path: reg } } }));
+  const env = { ...process.env, CEL_ROOT: root, CEL_BOTS_DIR: bots, CEL_BOTS_STATE_DIR: state, CEL_REGISTRY: registry, CEL_ROLE: '', CEL_ROLE_FILE: '' };
   const cel = (args, extra = {}, input, cwd) => spawnSync(join(root, 'bin/cel'), ['bot', ...args], { encoding: 'utf8', env: { ...env, ...extra }, input, cwd });
   return { bots, state, cel };
 };
@@ -225,7 +228,7 @@ test('a4 report-only changes are delivered, a failed sink still bills and retrie
 
 test('a5 invalid add writes nothing and inline YAML can be toggled', () => {
   const w = world();
-  assert.notEqual(w.cel(['add', 'docs', '--id', 'Not-valid']).status, 0);
+  assert.notEqual(w.cel(['add', 'docs', '--workspace', 'alpha', '--id', 'Not-valid']).status, 0);
   assert.notEqual(w.cel(['add', 'docs', '--id']).status, 0);
   assert.deepEqual(readdirSync(w.state), []); assert.deepEqual(readdirSync(w.bots), []);
   const file = join(w.bots, `${base.id}.yaml`); writeFileSync(file, JSON.stringify(base));
@@ -235,17 +238,17 @@ test('a5 invalid add writes nothing and inline YAML can be toggled', () => {
 
 test('a5 add takes a template by its bare name even where a folder of that name is in the working directory', () => {
   const w = world(); const dir = tmp(); mkdirSync(join(dir, 'docs'));
-  const r = w.cel(['add', 'docs'], {}, undefined, dir);
+  const r = w.cel(['add', 'docs', '--workspace', 'alpha'], {}, undefined, dir);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(readFileSync(join(w.bots, 'docs.yaml'), 'utf8'), /^enabled: false$/m);
 });
 test('a5 add copies a template in, off; refuses one that exists, one that is not valid, and one that is not there', () => {
   const w = world();
-  const ok = w.cel(['add', 'housekeeper']);
+  const ok = w.cel(['add', 'housekeeper', '--workspace', 'alpha']);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   const text = readFileSync(join(w.bots, 'housekeeper.yaml'), 'utf8');
   assert.match(text, /^enabled: false$/m); assert.match(text, /# Housekeeper: a small bot/); // comments kept
-  const again = w.cel(['add', 'housekeeper']);
+  const again = w.cel(['add', 'housekeeper', '--workspace', 'alpha']);
   assert.equal(again.status, 1); assert.match(again.stderr, /already exists/);
   assert.equal(w.cel(['add', 'no-such-template']).status, 1);
   const badFile = join(tmp(), 'bad.yaml'); writeFileSync(badFile, 'id: bad\nrun: {mode: heartbeat}\n');
@@ -253,12 +256,12 @@ test('a5 add copies a template in, off; refuses one that exists, one that is not
   assert.equal(bad.status, 1); assert.match(bad.stderr, /not a valid bot/);
   assert.ok(!existsSync(join(w.bots, 'bad.yaml')));
   // under another id
-  assert.equal(w.cel(['add', 'housekeeper', '--id', 'tidy']).status, 0);
+  assert.equal(w.cel(['add', 'housekeeper', '--workspace', 'alpha', '--id', 'tidy']).status, 0);
   assert.match(readFileSync(join(w.bots, 'tidy.yaml'), 'utf8'), /^id: tidy$/m);
 });
 test('a5 enable and disable change the file and the owner\'s stop; an invalid bot is refused and left as it was', () => {
   const w = world();
-  assert.equal(w.cel(['add', 'housekeeper']).status, 0);
+  assert.equal(w.cel(['add', 'housekeeper', '--workspace', 'alpha']).status, 0);
   const f = join(w.bots, 'housekeeper.yaml');
   assert.equal(w.cel(['enable', 'housekeeper']).status, 0);
   assert.match(readFileSync(f, 'utf8'), /^enabled: true$/m);
@@ -277,9 +280,9 @@ test('a5 enable and disable change the file and the owner\'s stop; an invalid bo
 });
 test('a5 an agent is refused every owner verb, before anything is read or written', () => {
   const w = world();
-  assert.equal(w.cel(['add', 'housekeeper']).status, 0);
+  assert.equal(w.cel(['add', 'housekeeper', '--workspace', 'alpha']).status, 0);
   const f = join(w.bots, 'housekeeper.yaml'); const before = readFileSync(f, 'utf8');
-  for (const verb of [['enable', 'housekeeper'], ['disable', 'housekeeper'], ['run', 'housekeeper'], ['add', 'docs'], ['tick'], ['event', 'release']]) {
+  for (const verb of [['enable', 'housekeeper'], ['disable', 'housekeeper'], ['run', 'housekeeper'], ['add', 'docs', '--workspace', 'alpha'], ['tick'], ['event', 'release']]) {
     const r = w.cel(verb, { CEL_ROLE: 'solo' });
     assert.equal(r.status, 1, verb.join(' ')); assert.match(r.stdout + r.stderr, /only the owner/, verb.join(' '));
   }

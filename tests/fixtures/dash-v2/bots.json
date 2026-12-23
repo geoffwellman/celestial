@@ -2,6 +2,7 @@
   "at": "2026-12-21T10:00:00.000Z",
   "error": null,
   "unavailable": null,
+  "gateway_pools": { "set": true, "applied": true },
   "bots": [
     {
       "id": "housekeeper",
