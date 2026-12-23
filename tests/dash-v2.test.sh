@@ -1878,6 +1878,29 @@ EOF
   _v2_down
 }
 _v2_review_of_n_is() { [ "$(_v2_review_of_n "$1")" = "$2" ]; }
+# ONLY A READ THAT BROUGHT SOMETHING IS SAID (b131): while a cold approvals run goes on, Home names it in `loading` and the
+# live feed says nothing of it; when it lands, the feed says so. A page asking on each news would else ask for ever.
+test_v2_home_says_a_slow_approvals_run_once_when_it_lands() {
+  _v2_boot; _v2_approvals_fixture; echo 20 > "$T/approvals-slow"
+  local i n0 n1 seen="" stream
+  curl -fsSN -m 60 "$(_v2_url 'live?w=/api/v2/home')" > "$T/live" & stream=$!
+  for i in $(seq 1 60); do
+    seen="$(_v2_get "$(_v2_url home)" | jq -c '.loading')"
+    [ "$seen" = '["approvals"]' ] && break
+    sleep 0.2
+  done
+  assert_eq "$seen" '["approvals"]' || { echo "Home never named the approvals run as its one read under way"; kill "$stream"; _v2_down; return 1; }
+  sleep 4 # what landed before is said again once, 3 s on
+  n0="$(grep -c '^event: changed' "$T/live")"
+  for i in 1 2 3 4; do _v2_get "$(_v2_url home)" >/dev/null; done
+  [ ! -s "$T/approvals.outcome" ] || { echo "the run ended before the test did: raise its 20 s"; kill "$stream"; _v2_down; return 1; }
+  n1="$(grep -c '^event: changed' "$T/live")"
+  assert_eq "$((n1 - n0))" 0 || { echo "the live feed spoke while the run was still going"; kill "$stream"; _v2_down; return 1; }
+  for i in $(seq 1 100); do [ "$(grep -c '^event: changed' "$T/live")" -gt "$n1" ] && break; sleep 0.2; done
+  [ "$(grep -c '^event: changed' "$T/live")" -gt "$n1" ] || { echo "the run landed and the live feed never said so"; kill "$stream"; _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq -c '.loading | index("approvals")')" null || { kill "$stream"; _v2_down; return 1; }
+  kill "$stream" 2>/dev/null; _v2_down
+}
 # The classic page's /api/state never waits on a slow approvals run: it answers within the fast wait, and a PR the forge calls
 # approved with no cel answer says its approval is still being read (b239 round 3).
 test_v2_api_state_never_waits_on_a_slow_approvals_run() {

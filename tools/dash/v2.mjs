@@ -600,10 +600,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!ws) return null;
     // each row's review is the one every reader shows (review.mjs), read from the same approvals answer as the cards
     const rows = await open([ws]);
-    const appr = await approvals([ws], rows);
-    // a run still going has not answered these rows: when it does, the classic page's kept list is read again
-    const run1 = keptOf[`approvals:${ws.name}`]?.p;
-    if (run1) run1.then((v) => { if (v !== null) delete cache[`prs:${ws.name}`]; });
+    // the classic page and Talk have no "still loading": they wait the fast wait for the run, then show what is kept
+    const got = await within(approvals([ws], rows), FAST_WAIT());
+    const appr = got ? got.v : await approvals([ws], rows, true);
+    // a run still going has not answered these rows: when it ends, either way, the classic page's kept list is read again
+    keptOf[`approvals:${ws.name}`]?.p?.then(() => { delete cache[`prs:${ws.name}`]; });
     const cel = celOfFor([ws]);
     const reviewed = rows.map((p) => ({ ...p, review: reviewFor(p, appr, cel, answerOf(p, appr)) }));
     return { rows: reviewed, unreadable: openAccess([ws]), reading: openReading([ws]), repos: ws.repos.filter((r) => r && r.name).length };
@@ -1004,9 +1005,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           return heldRows(keptOf[`approvals:${ws.name}`], rows);
         },
       });
-      // a cold read waits at most the fast wait; the run goes on behind it and its answer is there for the next read
-      const waited = k.v === undefined && !peek ? await within(k.p || Promise.resolve(null), FAST_WAIT()) : null;
-      const got = k.v !== undefined ? k.v : waited ? waited.v : null;
+      const got = k.v !== undefined ? k.v : peek ? null : await (k.p || Promise.resolve(null));
       // A failing run keeps serving the last good rows with their time, and the source is named
       // unavailable; rows older than APPROVALS_MAX_MS are dropped, and stay unavailable unless a run
       // is in flight to replace them: then they are still being read.
