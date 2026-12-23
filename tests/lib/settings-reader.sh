@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+[ "${BASH_SOURCE[0]}" = "$0" ] || source "${BASH_SOURCE[0]%/*}/suite-only.sh" || return 2
 # The settings test's plumbing. It runs a registry row's reader the way cel runs it, and adapts the answer to the feed's
 # shape. It reads nothing itself: every answer comes from a function of cel's own libraries. The adapter only turns a
 # status into true or false, lines into set or nothing, a member check into the name, and a tail of lines into a list.

@@ -5,7 +5,7 @@ Read-only inventory for the dashboard's settings screen. Nothing in the repo was
 **Values (revised for b104).** The screen's one jq program reads the files; a test runs cel's own reader for every row (`lib/settings-registry.json` `reader`) and fails when the two differ. Three meanings changed:
 - A repo's `lead: true` (in a product that is the repo itself, undeclared) makes the product's lead row on. The row's source is the workspace file, the repo entry's `lead`.
 - `worker_profiles:` counts as the workspace's profiles, so `profiles` reads set (source: workspace file), whichever spelling the file uses.
-- `DAYTONA_API_KEY` is set when the environment or the lifecycle key file (`~/.local/share/cel/sandbox/keys/lifecycle.env`) holds a non-empty value, checked by `lib/daytona-keys.sh`. The value is never shown; the row's source is `env` or the key file.
+- `DAYTONA_API_KEY` is set when the environment or the lifecycle key file (`~/.local/share/cel/sandbox/keys/lifecycle.env`) holds a non-empty value, checked by `lib/daytona-keys.sh`. The value is never shown; the row's source is `env` when the environment holds it, `file` when only the key file does.
 
 - **Source checkout:** `<plane checkout>`, HEAD `6c5360f`, read 2026-12-12.
 - **Method:** each key is taken from the code that reads it (`cel_config_get`, the `_yqr` / `_wsy` / `ws_*` helpers, Rust `boxconfig::get` and the steward's `cel_config_get` asks, the pipeline checker's key lists). Docs were used only to cross-check.

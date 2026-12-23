@@ -16,7 +16,11 @@
    "eff": "next check",
    "env": "CEL_BOX_MIN_AVAIL_MB",
    "alt": "host.min_available_mb",
-   "reader": "boxguard_min_avail_mb"
+   "reader": "boxguard_min_avail_mb",
+   "default_in": {
+    "file": "lib/boxguard.sh",
+    "text": "_boxguard_box_cfg MIN_AVAIL_MB min_available_mb 3072"
+   }
   },
   {
    "k": "box.warn_available_mb",
@@ -34,7 +38,11 @@
    "eff": "next check",
    "env": "CEL_BOX_WARN_AVAIL_MB",
    "alt": "host.warn_available_mb",
-   "reader": "boxguard_warn_avail_mb"
+   "reader": "boxguard_warn_avail_mb",
+   "default_in": {
+    "file": "lib/boxguard.sh",
+    "text": "_boxguard_box_cfg WARN_AVAIL_MB warn_available_mb 5120"
+   }
   },
   {
    "k": "box.max_swap_pct",
@@ -52,7 +60,11 @@
    "eff": "next check",
    "env": "CEL_BOX_MAX_SWAP_PCT",
    "alt": "host.max_swap_pct",
-   "reader": "boxguard_max_swap_pct"
+   "reader": "boxguard_max_swap_pct",
+   "default_in": {
+    "file": "lib/boxguard.sh",
+    "text": "_boxguard_box_cfg MAX_SWAP_PCT max_swap_pct 80"
+   }
   },
   {
    "k": "box.psi_some_pct",
@@ -70,7 +82,11 @@
    "eff": "next check",
    "env": "CEL_BOX_PSI_SOME_PCT",
    "alt": "host.psi_some_pct",
-   "reader": "boxguard_psi_some_pct"
+   "reader": "boxguard_psi_some_pct",
+   "default_in": {
+    "file": "lib/boxguard.sh",
+    "text": "_boxguard_box_cfg PSI_SOME_PCT psi_some_pct 10"
+   }
   },
   {
    "k": "box.psi_full_pct",
@@ -88,7 +104,11 @@
    "eff": "next check",
    "env": "CEL_BOX_PSI_FULL_PCT",
    "alt": "host.psi_full_pct",
-   "reader": "boxguard_psi_full_pct"
+   "reader": "boxguard_psi_full_pct",
+   "default_in": {
+    "file": "lib/boxguard.sh",
+    "text": "_boxguard_box_cfg PSI_FULL_PCT psi_full_pct 10"
+   }
   },
   {
    "k": "memory.restart_mb",
@@ -105,7 +125,11 @@
    "by": "mem_restart step (rust/crates/cel-steward)",
    "eff": "next steward tick",
    "reader": "cel_config_get memory restart_mb",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "rust/crates/cel-steward/src/steps/mem_restart.rs",
+    "text": "const DEFAULT_MB: u64 = 2560;"
+   }
   },
   {
    "k": "memory.restart_every_hours",
@@ -122,7 +146,11 @@
    "by": "mem_restart step (rust/crates/cel-steward)",
    "eff": "next steward tick",
    "reader": "cel_config_get memory restart_every_hours",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "rust/crates/cel-steward/src/steps/mem_restart.rs",
+    "text": "const DEFAULT_HOURS: u64 = 12;"
+   }
   },
   {
    "k": "memory.ceiling_mb",
@@ -155,7 +183,11 @@
    "by": "boxguard_build_slots (lib/boxguard.sh)",
    "eff": "next build",
    "env": "CEL_BUILD_SLOTS",
-   "reader": "boxguard_build_slots"
+   "reader": "boxguard_build_slots",
+   "default_in": {
+    "file": "lib/boxguard.sh",
+    "text": "_boxguard_cfg \"${CEL_BUILD_SLOTS:-}\" build slots 1"
+   }
   },
   {
    "k": "agent_memory.oom_policy",
@@ -173,7 +205,11 @@
    ],
    "by": "_rex_agent_scope (lib/rex.sh)",
    "eff": "next agent start",
-   "reader": "_rex_oom_policy"
+   "reader": "_rex_oom_policy",
+   "default_in": {
+    "file": "lib/rex.sh",
+    "text": "*) pol=continue ;; esac"
+   }
   },
   {
    "k": "fleet.cache_secs",
@@ -190,7 +226,11 @@
    "by": "_fleet_cache_secs (lib/fleet.sh), the steward warm step",
    "eff": "next listing",
    "env": "CEL_FLEET_CACHE_SECS",
-   "reader": "_fleet_cache_secs"
+   "reader": "_fleet_cache_secs",
+   "default_in": {
+    "file": "lib/fleet.sh",
+    "text": "''|*[!0-9]*) v=30 ;; esac"
+   }
   },
   {
    "k": "budget.max_live_agents",
@@ -206,7 +246,11 @@
    "by": "budget_max_live_agents (lib/budget.sh)",
    "eff": "next start",
    "env": "CEL_BUDGET_MAX_LIVE_AGENTS",
-   "reader": "budget_max_live_agents"
+   "reader": "budget_max_live_agents",
+   "default_in": {
+    "file": "lib/budget.sh",
+    "text": "_boxguard_cfg \"${CEL_BUDGET_MAX_LIVE_AGENTS:-}\" budget max_live_agents 8"
+   }
   },
   {
    "k": "budget.max_team_members",
@@ -222,7 +266,11 @@
    "by": "budget_max_team_members (lib/budget.sh)",
    "eff": "next start",
    "env": "CEL_BUDGET_MAX_TEAM_MEMBERS",
-   "reader": "budget_max_team_members"
+   "reader": "budget_max_team_members",
+   "default_in": {
+    "file": "lib/budget.sh",
+    "text": "_boxguard_cfg \"${CEL_BUDGET_MAX_TEAM_MEMBERS:-}\" budget max_team_members 4"
+   }
   },
   {
    "k": "sandbox.monthly_ceiling_usd",
@@ -239,7 +287,12 @@
    "by": "spend ceiling (rust/crates/cel-sandbox)",
    "eff": "next sandbox",
    "reader": "cel_config_get sandbox monthly_ceiling_usd",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "rust/crates/cel-sandbox/src/spend.rs",
+    "text": "pub const CEILING_DEFAULT_USD: f64 = 100.0;"
+   },
+   "default_literal": "100.0"
   },
   {
    "k": "talk.monthly_cap_usd",
@@ -257,7 +310,11 @@
    "eff": "next talk",
    "reader": "cel_config_get talk monthly_cap_usd",
    "reader_kind": "value",
-   "reader_note": "the talk server clamps this to the row's min and max; the screen shows the raw value"
+   "reader_note": "the talk server clamps this to the row's min and max; the screen shows the raw value",
+   "default_in": {
+    "file": "tools/dash/talk.mjs",
+    "text": "DEFAULTS = { provider: 'gemini', monthly_cap_usd: 20, session_minutes: 10, model: 'gemini-4-live', voice: 'Kore' };"
+   }
   },
   {
    "k": "sandbox.offload_provider",
@@ -275,7 +332,11 @@
    "by": "cel box offload (lib/offload.sh)",
    "eff": "next offload",
    "reader": "cel_config_get sandbox offload_provider",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "lib/offload.sh",
+    "text": "provider=\"${provider:-daytona}\""
+   }
   },
   {
    "k": "sandbox.idle_stop_min",
@@ -292,7 +353,11 @@
    "by": "agentlife (rust/crates/cel-sandbox)",
    "eff": "next pass",
    "reader": "cel_config_get sandbox idle_stop_min",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "rust/crates/cel-sandbox/src/agentlife.rs",
+    "text": "const IDLE_DEFAULT: u64 = 5 * 60;"
+   }
   },
   {
    "k": "sandbox.max_lifetime_days",
@@ -309,7 +374,11 @@
    "by": "agentlife (rust/crates/cel-sandbox)",
    "eff": "next pass",
    "reader": "cel_config_get sandbox max_lifetime_days",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "rust/crates/cel-sandbox/src/agentlife.rs",
+    "text": "const MAX_LIFE_DEFAULT: u64 = 7 * 86400;"
+   }
   },
   {
    "k": "serve.idle_hours",
@@ -327,7 +396,11 @@
    "eff": "next steward tick",
    "env": "CEL_SERVE_IDLE_HOURS",
    "reader": "cel_config_get serve idle_hours",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "rust/crates/cel-steward/src/steps/servers.rs",
+    "text": "\"idle_hours\", 6)?"
+   }
   },
   {
    "k": "serve.ignore",
@@ -371,7 +444,11 @@
    "by": "gateway (lib/gateway.sh)",
    "eff": "restart the gateway",
    "alt": "gateway.gateway_port",
-   "reader": "gateway_port"
+   "reader": "gateway_port",
+   "default_in": {
+    "file": "lib/gateway.sh",
+    "text": "_GATEWAY_DEFAULT_PORT=8317"
+   }
   },
   {
    "k": "gateway.door_port",
@@ -387,7 +464,11 @@
    "restart": true,
    "by": "gateway_door_port (lib/gateway.sh)",
    "eff": "restart the door",
-   "reader": "gateway_door_port"
+   "reader": "gateway_door_port",
+   "default_in": {
+    "file": "lib/gateway.sh",
+    "text": "_GATEWAY_DOOR_DEFAULT_PORT=8319"
+   }
   },
   {
    "k": "gateway.omp_exclude",
@@ -416,7 +497,9 @@
    "by": "_gateway_omp_include_all (lib/gateway.sh)",
    "eff": "next plan",
    "reader": "_gateway_omp_include_all",
-   "reader_kind": "status"
+   "reader_kind": "status",
+   "default_waiver": "The reader is true only when the value is true: any other value, or none, is false. The code writes no word for the false default.",
+   "default_in": null
   },
   {
    "k": "gateway.models_without_capabilities",
@@ -545,7 +628,11 @@
    ],
    "by": "_update_channel (lib/update.sh)",
    "eff": "next update",
-   "reader": "_update_channel"
+   "reader": "_update_channel",
+   "default_in": {
+    "file": "lib/update.sh",
+    "text": "*) printf 'release' ;; esac"
+   }
   },
   {
    "k": "update.hold",
@@ -576,7 +663,11 @@
    "by": "tools/dash/talk.mjs",
    "eff": "next talk",
    "reader": "cel_config_get talk provider",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "tools/dash/talk.mjs",
+    "text": "DEFAULTS = { provider: 'gemini', monthly_cap_usd: 20, session_minutes: 10, model: 'gemini-4-live', voice: 'Kore' };"
+   }
   },
   {
    "k": "talk.voice",
@@ -591,7 +682,11 @@
    "eff": "next talk",
    "re": "^[A-Za-z0-9._-]{1,80}$",
    "reader": "cel_config_get talk voice",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "tools/dash/talk.mjs",
+    "text": "DEFAULTS = { provider: 'gemini', monthly_cap_usd: 20, session_minutes: 10, model: 'gemini-4-live', voice: 'Kore' };"
+   }
   },
   {
    "k": "talk.session_minutes",
@@ -609,7 +704,11 @@
    "eff": "next talk",
    "reader": "cel_config_get talk session_minutes",
    "reader_kind": "value",
-   "reader_note": "the talk server clamps this to the row's min and max; the screen shows the raw value"
+   "reader_note": "the talk server clamps this to the row's min and max; the screen shows the raw value",
+   "default_in": {
+    "file": "tools/dash/talk.mjs",
+    "text": "DEFAULTS = { provider: 'gemini', monthly_cap_usd: 20, session_minutes: 10, model: 'gemini-4-live', voice: 'Kore' };"
+   }
   },
   {
    "k": "talk.model",
@@ -624,7 +723,11 @@
    "eff": "next talk",
    "re": "^[A-Za-z0-9._-]{1,80}$",
    "reader": "cel_config_get talk model",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "tools/dash/talk.mjs",
+    "text": "DEFAULTS = { provider: 'gemini', monthly_cap_usd: 20, session_minutes: 10, model: 'gemini-4-live', voice: 'Kore' };"
+   }
   },
   {
    "k": "core.pool",
@@ -655,7 +758,11 @@
    "restart": true,
    "by": "dash_port (lib/dash.sh)",
    "eff": "restart the dashboard",
-   "reader": "dash_port"
+   "reader": "dash_port",
+   "default_in": {
+    "file": "lib/dash.sh",
+    "text": "\"${p:-7770}\""
+   }
   },
   {
    "k": "dash.host",
@@ -685,7 +792,11 @@
    "max": 50,
    "by": "triage_top_n (lib/triage.sh)",
    "eff": "next ranking",
-   "reader": "triage_top_n"
+   "reader": "triage_top_n",
+   "default_in": {
+    "file": "lib/triage.sh",
+    "text": "''|*[!0-9]*) v=3 ;; esac"
+   }
   },
   {
    "k": "triage.min_confidence",
@@ -700,7 +811,11 @@
    "max": 1,
    "by": "triage_min_confidence (lib/triage.sh)",
    "eff": "next ranking",
-   "reader": "triage_min_confidence"
+   "reader": "triage_min_confidence",
+   "default_in": {
+    "file": "lib/triage.sh",
+    "text": "|| v=0.6"
+   }
   },
   {
    "k": "classifier.router.provider",
@@ -755,7 +870,11 @@
    "file": "box",
    "by": "_checkpoint_explain_call (lib/checkpoint.sh)",
    "eff": "next risk check",
-   "reader": "_checkpoint_explain_model"
+   "reader": "_checkpoint_explain_model",
+   "default_in": {
+    "file": "lib/checkpoint.sh",
+    "text": "|| model=deepseek/deepseek-v4.1-flash"
+   }
   },
   {
    "k": "checkpoint.explain_data_collection",
@@ -772,7 +891,11 @@
    ],
    "by": "_checkpoint_explain_call (lib/checkpoint.sh)",
    "eff": "next risk check",
-   "reader": "_checkpoint_explain_data_collection"
+   "reader": "_checkpoint_explain_data_collection",
+   "default_in": {
+    "file": "lib/checkpoint.sh",
+    "text": "[ \"$dc\" = allow ] || dc=deny"
+   }
   },
   {
    "k": "rex.extra_listen",
@@ -805,7 +928,11 @@
    ],
    "by": "ws_policy (lib/workspace.sh), cel pr land",
    "eff": "next land",
-   "reader": "ws_policy {ws} merge"
+   "reader": "ws_policy {ws} merge",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "- merge: humans-only - open a PR and stop"
+   }
   },
   {
    "k": "policy.pr_open",
@@ -823,7 +950,11 @@
    ],
    "by": "ws_policy (lib/workspace.sh), cel pr open",
    "eff": "next PR",
-   "reader": "ws_policy {ws} pr_open"
+   "reader": "ws_policy {ws} pr_open",
+   "default_in": {
+    "file": "lib/forge.sh",
+    "text": "local draft=1"
+   }
   },
   {
    "k": "review.model",
@@ -870,7 +1001,11 @@
    ],
    "by": "ws_orchestrator_modes (lib/workspace.sh)",
    "eff": "next steward tick",
-   "reader": "ws_layout_declared {ws} orchestrators"
+   "reader": "ws_layout_declared {ws} orchestrators",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "ws_orchestrators_default() { printf 'manual'; }"
+   }
   },
   {
    "k": "session_backend",
@@ -889,7 +1024,10 @@
    "by": "lib/run.sh (_wsy .session_backend)",
    "eff": "next start",
    "reader": "_wsy {ws} .session_backend",
-   "committed": true
+   "default_in": {
+    "file": "lib/run.sh",
+    "text": "${session_backend:-herdr}"
+   }
   },
   {
    "k": "sandbox.allowed",
@@ -904,7 +1042,12 @@
    "by": "ws_sandbox_allows (lib/workspace.sh)",
    "eff": "next sandbox",
    "reader": "ws_sandbox_allows {ws} daytona",
-   "reader_kind": "status"
+   "reader_kind": "status",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "if $s == null then \"ok\""
+   },
+   "default_literal": "ok"
   },
   {
    "k": "env",
@@ -1042,7 +1185,11 @@
    "by": "ws_orchestrator_modes (lib/workspace.sh)",
    "eff": "next steward tick",
    "reader": "ws_orchestrator_mode {ws} {product}",
-   "source": true
+   "source": true,
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "ws_orchestrators_default() { printf 'manual'; }"
+   }
   },
   {
    "k": "products[].lead",
@@ -1057,7 +1204,11 @@
    "by": "ws_product_lead (lib/workspace.sh)",
    "eff": "next start",
    "reader": "ws_product_lead {ws} {product}",
-   "repo_fallback": true
+   "repo_fallback": true,
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "printf '%s' \"${v:-false}\""
+   }
   },
   {
    "k": "products[].role_profiles",
@@ -1065,7 +1216,7 @@
    "page": "Agents",
    "label": "Profile for each role",
    "help": "Which profile each role uses.",
-   "type": "struct",
+   "type": "map",
    "def": null,
    "file": "ws",
    "hand": "workspace.yaml",
@@ -1087,7 +1238,11 @@
    "by": "ws_build_mode (lib/workspace.sh)",
    "eff": "next start",
    "reader": "ws_build_mode {ws} {product}",
-   "repo_fallback": true
+   "repo_fallback": true,
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "printf '%s' \"${m:-solo}\""
+   }
   },
   {
    "k": "products[].checkpoint",
@@ -1133,7 +1288,11 @@
    "unit": "days",
    "by": "lib/backlog.sh",
    "eff": "next archive",
-   "reader": "backlog_archive_days {ws} {product}"
+   "reader": "backlog_archive_days {ws} {product}",
+   "default_in": {
+    "file": "lib/backlog.sh",
+    "text": "else [\"the default\", 7] end"
+   }
   },
   {
    "k": "repos[].pr",
@@ -1152,7 +1311,11 @@
    "by": "ws_repo_pr (lib/workspace.sh)",
    "eff": "per PR",
    "reader": "ws_repo_pr {ws} {repo}",
-   "validated": true
+   "validated": true,
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "case \"${v:-required}\" in"
+   }
   },
   {
    "k": "repos[].prefix_aliases",
@@ -1367,7 +1530,7 @@
    "page": "Agents",
    "label": "Profile for each role",
    "help": "Which profile each role uses in this workspace.",
-   "type": "struct",
+   "type": "map",
    "def": null,
    "by": "profile_role (lib/profiles.sh)",
    "eff": "next launch",
@@ -1489,7 +1652,12 @@
    "file": "ws",
    "hand": "workspace.yaml",
    "reader": "ws_repo_read_only {ws} {repo}",
-   "reader_kind": "status"
+   "reader_kind": "status",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "else \"off\" end"
+   },
+   "default_literal": "off"
   },
   {
    "k": "repos[].seed",
@@ -1511,7 +1679,7 @@
    "page": "Repos",
    "label": "Profile for each role",
    "help": "Which profile each role uses for this repo.",
-   "type": "struct",
+   "type": "map",
    "def": null,
    "by": "profile_role (lib/profiles.sh)",
    "eff": "next launch",
@@ -1532,7 +1700,11 @@
    "hand": "agents.yaml",
    "by": "lib/profiles.sh",
    "eff": "next launch",
-   "reader": "manifest_default thinking"
+   "reader": "manifest_default thinking",
+   "default_in": {
+    "file": "agents.yaml",
+    "text": "thinking: high"
+   }
   },
   {
    "k": "defaults.core",
@@ -1664,7 +1836,11 @@
    "eff": "per call",
    "file": "box",
    "hand": "box config",
-   "reader": "offload_min_avail_mb"
+   "reader": "offload_min_avail_mb",
+   "default_in": {
+    "file": "lib/offload.sh",
+    "text": "_boxguard_box_cfg OFFLOAD_AVAIL_MB offload_available_mb 4096"
+   }
   },
   {
    "k": "serve.pressure_idle_hours",
@@ -1679,7 +1855,11 @@
    "file": "box",
    "hand": "box config",
    "reader": "cel_config_get serve pressure_idle_hours",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_in": {
+    "file": "rust/crates/cel-steward/src/steps/servers.rs",
+    "text": "\"pressure_idle_hours\", 1)?"
+   }
   },
   {
    "k": "memory.restart",
@@ -1693,7 +1873,9 @@
    "eff": "next steward tick",
    "file": "box",
    "reader": "cel_config_get memory restart",
-   "reader_kind": "value"
+   "reader_kind": "value",
+   "default_waiver": "The steward skips a restart only when the value is one of false, no, off or 0. Any other value, or none, is on, so the code writes no word for the true default.",
+   "default_in": null
   },
   {
    "k": "talk.usd_per_minute",
@@ -1846,7 +2028,12 @@
    "eff": "per PR",
    "file": "ws",
    "hand": "workspace.yaml",
-   "reader": "ws_policy {ws} pr"
+   "reader": "ws_policy {ws} pr",
+   "validated": true,
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "case \"${v:-required}\" in"
+   }
   },
   {
    "k": "thinking",
@@ -1860,7 +2047,11 @@
    "eff": "next launch",
    "file": "ws",
    "hand": "workspace.yaml",
-   "reader": "ws_thinking {ws}"
+   "reader": "ws_thinking {ws}",
+   "default_in": {
+    "file": "lib/profiles.sh",
+    "text": "${t:-high}"
+   }
   },
   {
    "k": "runtime.orchestrator",
@@ -1874,7 +2065,11 @@
    "eff": "next launch",
    "file": "ws",
    "hand": "workspace.yaml",
-   "reader": "ws_runtime {ws} orchestrator"
+   "reader": "ws_runtime {ws} orchestrator",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "${r:-claude}"
+   }
   },
   {
    "k": "skill_sets",
@@ -1997,7 +2192,11 @@
    "eff": "next archive",
    "file": "ws",
    "hand": "workspace.yaml",
-   "reader": "backlog_archive_days {ws} {product}"
+   "reader": "backlog_archive_days {ws} {product}",
+   "default_in": {
+    "file": "lib/backlog.sh",
+    "text": "else [\"the default\", 7] end"
+   }
   },
   {
    "k": "backlog.backend",
@@ -2011,7 +2210,11 @@
    "eff": "per call",
    "file": "ws",
    "hand": "workspace.yaml",
-   "reader": "backlog_backend {ws} {product}"
+   "reader": "backlog_backend {ws} {product}",
+   "default_in": {
+    "file": "lib/backlog.sh",
+    "text": "$v.backend // \"file\""
+   }
   },
   {
    "k": "tickets.system",
@@ -2081,7 +2284,11 @@
    "eff": "per call",
    "file": "ws",
    "hand": "workspace.yaml",
-   "reader": "backlog_backend {ws} {product}"
+   "reader": "backlog_backend {ws} {product}",
+   "default_in": {
+    "file": "lib/backlog.sh",
+    "text": "$v.backend // \"file\""
+   }
   },
   {
    "k": "products[].mode",
@@ -2096,7 +2303,11 @@
    "file": "ws",
    "hand": "workspace.yaml",
    "reader": "ws_build_mode {ws} {product}",
-   "repo_fallback": true
+   "repo_fallback": true,
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "printf '%s' \"${m:-solo}\""
+   }
   },
   {
    "k": "repos[].forge",
@@ -2152,7 +2363,11 @@
    "eff": "per read",
    "file": "ws",
    "hand": "workspace.yaml",
-   "reader": "ws_repo_get {ws} {repo} lead"
+   "reader": "ws_repo_get {ws} {repo} lead",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "printf '%s' \"${v:-false}\""
+   }
   },
   {
    "k": "repos[].linear_team",

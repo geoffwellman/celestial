@@ -413,7 +413,7 @@ test_a_daytona_key_only_in_the_key_file_is_set_and_its_value_is_never_shown() {
   printf 'DAYTONA_API_KEY=PLANTED-KEYFILE\n' > "$data/cel/sandbox/keys/lifecycle.env"
   feed="$(XDG_DATA_HOME="$data" _st list --json)" || return 1
   case "$feed" in *PLANTED-KEYFILE*) echo "the key file's value reached the feed"; return 1;; esac
-  assert_eq "$(jq -c '.keys[] | select(.key == "DAYTONA_API_KEY") | [.set, .from, has("value")]' <<<"$feed")" '[true,"env",false]' || return 1
+  assert_eq "$(jq -c '.keys[] | select(.key == "DAYTONA_API_KEY") | [.set, .from, has("value")]' <<<"$feed")" '[true,"file",false]' || return 1
   # a line that sets it to nothing is no key
   printf 'DAYTONA_API_KEY=""\n' > "$data/cel/sandbox/keys/lifecycle.env"
   feed="$(XDG_DATA_HOME="$data" _st list --json)"
@@ -443,15 +443,21 @@ repos:
   - {name: app, pr: required, read_only: false, pr_authors: [bot-a], seed: [apps/x/.dev.vars, {path: apps/y/out, copy: true}]}
   - {name: gadget, pr: none, lead: true, mode: solo, home: sam, owns_paths: [apps/y], prefix: GD, prefix_aliases: [GE]}
 Y
+  # The overlay sets keys cel's merge carries (role_profiles, products, repos, env, me) and keys it does not carry (policy,
+  # review, kind, session_backend): a reader must answer from the merged view or from the committed file as cel does.
   cat > "$T/alpha/workspace.local.yaml" <<'Y'
 session_backend: herdr
 me: sam
+kind: personal
+policy: {pr: none, merge: humans}
+review: {model: local-review}
+env: {NODE_OPTIONS: local-node, LOCAL_ONLY: "1"}
 role_profiles: {orchestrator: astra}
 products:
-  - {name: widget, orchestrator: manual}
+  - {name: widget, orchestrator: auto, lead: false, home: sam}
   - {name: gadget, role_profiles: {solo: deepseek}}
 repos:
-  - {name: app, role_profiles: {solo: deepseek}}
+  - {name: app, role_profiles: {solo: deepseek}, pr: none, lead: true, home: sam}
 Y
   mkdir -p "$T/alpha/.cel/pipelines"
   printf 'pipeline: widget\nversion: 1\nabout: Moves a widget change\nlimits: {budget_usd: 6, active_time: 3h, back_edges: 3}\nsteps:\n  - {id: intake}\n' \
@@ -473,14 +479,16 @@ test_every_row_agrees_with_its_reader_on_a_fixture_with_every_spelling() {
   _st_fixture
   _st_every_spelling
   local reg="$CEL_ROOT/lib/settings-registry.json" bad
-  XDG_DATA_HOME="$T/data" CEL_GATEWAY_STATE="$T/data/cel/gateway" _st list --json > "$T/feed.json" || return 1
+  # no tailnet address on either side: a `tailscale` that answers nothing, as on a runner with no tailnet
+  mkdir -p "$T/notailnet" && printf '#!/bin/sh\nexit 1\n' > "$T/notailnet/tailscale" && chmod +x "$T/notailnet/tailscale"
+  ( export PATH="$T/notailnet:$PATH" XDG_DATA_HOME="$T/data" CEL_GATEWAY_STATE="$T/data/cel/gateway"; _st list --json > "$T/feed.json" ) || return 1
   case "$(cat "$T/feed.json")" in *PLANTED*) echo "a planted value reached the feed"; return 1;; esac
   bad="$(jq -r '.keys[] | select(.reader == null and ((.reader_reason // "") == "")) | "\(.k): a row with no reader and no reason"' "$reg")"
   [ -z "$bad" ] || { printf '%s\n' "$bad"; return 1; }
   jq -r '.keys[] | [.key, .where] | @tsv' "$T/feed.json" > "$T/places.tsv"
   jq -r '.keys[] | [.k, (.reader // "-"), (.scope // "-"), (.reader_kind // "value")] | @tsv' "$reg" > "$T/readers.tsv"
   (
-    export XDG_DATA_HOME="$T/data" CEL_GATEWAY_STATE="$T/data/cel/gateway" CEL_CONFIG_FILE="$T/config.yaml"
+    export PATH="$T/notailnet:$PATH" XDG_DATA_HOME="$T/data" CEL_GATEWAY_STATE="$T/data/cel/gateway" CEL_CONFIG_FILE="$T/config.yaml"
     # a row's environment override is read by its own reader; the comparison is of the config and the files, so unset them
     local v
     for v in $(jq -r '.keys[] | .env // empty' "$reg"); do unset "$v"; done
@@ -508,11 +516,21 @@ test_every_row_agrees_with_its_reader_on_a_fixture_with_every_spelling() {
     | .[] | . as $c | ($shown[$c.key + "@" + $c.where]) as $s | ($rows[$c.key] // {}) as $row
     | ($row.type // "") as $t
     | if $s == null then "\($c.key) @ \($c.where): the reader answers, the feed has no row here"
-      elif ($row.secret // false) or ($row.private // false) or ($t | IN("list", "map", "struct")) then
+      elif $t == "map" then
+        # a map shows its names: compare the reader names (JSON keys, or one name a line) with the feed names
+        ((if ($c.raw | startswith("{")) then ($c.raw | fromjson | keys) else ($c.raw | split("\n") | map(select(. != ""))) end) | sort) as $want
+        | ((if $s.ev == null then [] else ($s.ev | tostring | split(", ")) end) | sort) as $got
+        | (if $want == $got then empty
+           else "\($c.key) @ \($c.where): the reader names [\($want | join(", "))], the feed shows [\($got | join(", "))]" end)
+      elif ($row.secret // false) or ($row.private // false) or ($t | IN("list", "struct")) then
         (if ((if $s | has("set") then $s.set else $s.ev != null end) == (($c.raw == "" or $c.raw == "[]" or $c.raw == "{}" or $c.raw == "null") | not)) then empty
          else "\($c.key) @ \($c.where): the reader says set=\(($c.raw == "" or $c.raw == "[]" or $c.raw == "{}" or $c.raw == "null") | not), the feed says set=\(if $s | has("set") then $s.set else $s.ev != null end)" end)
       elif ($c.raw == "" or $c.raw == "[]" or $c.raw == "{}" or $c.raw == "null") then
         (if $s.ev == $row.def then empty else "\($c.key) @ \($c.where): the reader answers nothing, the feed shows \($s.ev | tostring), default \($row.def | tostring)" end)
+      elif ($row.validated == true) and ($row.opts != null) and ($c.raw != "") and ($c.raw | startswith("INVALID:") | not) and (($row.opts | index([$c.raw])) == null) then
+        # cel refuses a value outside the registry opts, as ws_repo_pr does: the feed shows it with the refusal
+        (if $s.ev == "\($c.raw) (refused by cel: it must be \($row.opts | join(" or ")))" then empty
+         else "\($c.key) @ \($c.where): cel refuses \($c.raw), the feed shows \($s.ev | tostring)" end)
       elif ($c.raw | startswith("INVALID:")) then
         (if $s.ev == (($c.raw | ltrimstr("INVALID:")) + " (refused by cel: it must be \($row.opts | join(" or ")))") then empty
          else "\($c.key) @ \($c.where): the reader refuses \($c.raw | ltrimstr("INVALID:")), the feed shows \($s.ev | tostring)" end)
@@ -527,6 +545,29 @@ test_every_row_agrees_with_its_reader_on_a_fixture_with_every_spelling() {
          else "\($c.key) @ \($c.where): the reader says \($c.raw | .[0:60]), the feed shows \($s.ev | tostring | .[0:60])" end)
       else "\($c.key) @ \($c.where): the row has no type the test knows (\($t))" end' "$T/readers.jsonl")"
   [ -z "$bad" ] || { printf 'rows that disagree with their reader:\n%s\n' "$bad"; return 1; }
+}
+
+# EVERY DEFAULT IS APPLIED WHERE ITS ROW SAYS (ongoing). A row's default is the value the screen shows when nothing is set,
+# so it must be the value the code applies. Each row with a default names the source that applies it: default_in gives
+# the file and a piece of its text (the line that applies the fallback). The test asserts that text is in that file, and
+# that the default (default_literal where the code writes another word for it, such as off for a read-only false) is a
+# whole word in it. A row whose code writes no word for its default carries default_waiver, with the reason.
+test_each_default_is_applied_where_its_default_says() {
+  local reg="$CEL_ROOT/lib/settings-registry.json" row key din file text literal path bad=""
+  while IFS= read -r row; do
+    key="$(jq -r '.k' <<<"$row")"
+    din="$(jq -c '.default_in // null' <<<"$row")"
+    if [ "$din" = null ]; then
+      [ -n "$(jq -r '.default_waiver // ""' <<<"$row")" ] || bad+="$key: default has no default_in and no default_waiver"$'\n'
+      continue
+    fi
+    file="$(jq -r '.file' <<<"$din")"; text="$(jq -r '.text' <<<"$din")"; path="$CEL_ROOT/$file"
+    [ -f "$path" ] || { bad+="$key: default_in file $file is missing"$'\n'; continue; }
+    grep -qF -- "$text" "$path" || { bad+="$key: default_in text is not in $file"$'\n'; continue; }
+    literal="$(jq -r '.default_literal // (.def | tostring)' <<<"$row")"
+    printf '%s\n' "$text" | grep -qwF -- "$literal" || bad+="$key: default_in text does not show the default $literal"$'\n'
+  done <<<"$(jq -c '.keys[] | select(.def != null)' "$reg")"
+  [ -z "$bad" ] || { printf 'defaults not applied where their row says:\n%s' "$bad"; return 1; }
 }
 
 # THE FEED'S CHILD PROCESSES ARE BOUNDED (ongoing). Every external program the list runs is a PATH shim that logs its name
