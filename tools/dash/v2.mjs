@@ -20,6 +20,7 @@ import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs'
 import { agentMarkOf } from './actions.mjs';
 import { boxFacts } from './box-facts.mjs';
 import { stampOf } from './cached.mjs';
+import { keepBody } from './compress.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 import { reviewOf } from './review.mjs';
@@ -3585,7 +3586,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const SKILLS_TTL = () => Number(process.env.CEL_DASH_SKILLS_TTL_MS) || 5000;
   // the row the feed keeps: the fields the page reads from it (the list, and the detail
   // it opens from a row); the row's bytes and learned.updated are not shown, so they are left out
-  const skillRow = ({ bytes: _bytes, learned, ...s }) => ({ ...s, learned: isObj(learned) ? { created: learned.created ?? null, projects: Array.isArray(learned.projects) ? learned.projects : [] } : null });
+  // the list's row: nothing the page never reads (off_honoured_by is read by no part of it, so it is not sent)
+  const skillRow = ({ bytes: _bytes, learned, off_honoured_by: _honoured, ...s }) => ({ ...s, learned: isObj(learned) ? { created: learned.created ?? null, projects: Array.isArray(learned.projects) ? learned.projects : [] } : null });
   // `cel skills <args>` with argv, no shell: { code, out, err }. The timeout outlasts
   // the write lock's own wait (lib/skills.sh flock -w 20), so a busy lock is an answer.
   const skillCel = (args, timeout = 45000) => new Promise((done) => {
@@ -3599,15 +3601,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the list and the sets, read at most once per SKILLS_TTL and shared by every ask. A write the
   // server makes moves skillsGen on: a read that began before it is read again, so a list from
   // before the write is never kept, saved or served as its result.
-  // the audit as the page reads it: the unread by name, the cost, the card, the trash. A skill's path and text stay in cel.
+  // the audit as the page reads it: the unread by name, the cost, the card, the trash. A skill's path and text stay in cel,
+  // and so does its `at`: cel stamps it with the time of each read, so an unchanged list would never read the same twice.
   const auditRow = (a) => !isObj(a) || !Array.isArray(a.unread) ? null : {
-    days: a.days, at: a.at, reads: isObj(a.reads) ? a.reads : null, count: a.count, learned: a.learned, cost: isObj(a.cost) ? a.cost : null,
+    days: a.days, reads: isObj(a.reads) ? a.reads : null, count: a.count, learned: a.learned, cost: isObj(a.cost) ? a.cost : null,
     unread: a.unread.filter(isObj).map((u) => ({ name: u.name, scope: u.scope, last_read: u.last_read ?? null, created: u.created ?? null, tokens: u.tokens })),
     trash: Array.isArray(a.trash) ? a.trash.filter(isObj) : [],
     card: isObj(a.card) ? { id: a.card.id, state: a.card.state, count: a.card.count, filed_at: a.card.filed_at, moved: a.card.moved ?? null, answer: a.card.answer ?? null, answered_at: a.card.answered_at ?? null, reason: a.card.reason ?? null } : null,
   };
   let skillsGen = 0;
   let skillsDone = 0;
+  // the last read, and its text: a read that finds the same list gives back the same object, so its answer stands (skillsFeed)
+  let skillsLast = null;
   const skillsRead = async () => {
     for (;;) {
       const gen = skillsGen;
@@ -3630,7 +3635,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         saveSkillsFeed(out, Array.isArray(places) ? places.map(placeOf) : null);
       }
       skillsDone = gen;
-      return out;
+      const text = JSON.stringify(out);
+      if (skillsLast?.text !== text) skillsLast = { text, out };
+      return skillsLast.out;
     }
   };
   // The warm copy: the list is read in the background after each write the server makes,
@@ -3807,6 +3814,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a read still running is named in `loading`, never drawn as none. The registry's last answer
   // serves at once; with none yet, the saved list does, and the ask waits for the registry only
   // when there is neither.
+  // THE SKILLS ANSWER IS ONE OBJECT FOR AS LONG AS ITS LIST, ITS WORKSPACES AND ITS LOADING SAY THE SAME, however often cel is read. The page polls it, so
+  // an answer built per ask would be a new body each time (its `at` moved) and a new compressed copy each time. `at` is when
+  // this answer was made, which is when the list, the workspaces or the loading last changed. The compressed copy is kept by
+  // this object (keepBody), so an unchanged list is neither compressed nor hashed again.
+  let skillsEnv = null;
   const skillsFeed = async () => {
     skillsAskedAt = Date.now();
     checkSkills();
@@ -3820,15 +3832,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // slower than the wait: the skills from before it, still named in `loading`
     const read = got ? got.v : flights.skills?.v;
     const ws = places && places.v;
-    return {
+    const listed = ws ? ws.map(placeOf) : copyPlaces || [];
+    const src = JSON.stringify(listed);
+    const loading = [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])].join(',');
+    const error = read ? read.error : got ? 'the skills could not be read' : null;
+    if (skillsEnv && skillsEnv.read === read && skillsEnv.src === src && skillsEnv.loading === loading && skillsEnv.error === error) return skillsEnv.out;
+    const out = {
       at: new Date().toISOString(),
       skills: read ? read.skills : [],
       sets: read ? read.sets : [],
       audit: read ? read.audit ?? null : null,
-      error: read ? read.error : got ? 'the skills could not be read' : null,
-      workspaces: ws ? ws.map(placeOf) : copyPlaces || [],
-      loading: [...(got ? [] : ['skills']), ...(ws || copyPlaces ? [] : ['workspaces'])],
+      error,
+      workspaces: listed,
+      loading: loading ? loading.split(',') : [],
     };
+    skillsEnv = { read, src, loading, error, out };
+    return out;
   };
   // a skill's folder path, which a page names it by when several places hold its name
   const SKILL_PATH = (v) => (typeof v === 'string' && v.length <= 4096 && /^\/[^\u0000\n]*$/.test(v) ? v : null);
@@ -4120,7 +4139,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // the task classes and their models, for the Subagent models screen: box-wide, whatever ?ws=
     if (name === 'subagents') { json(res, 200, await subFeed()); return true; }
     // the box's skills and their sets, for the Skills screen: box-wide, whatever ?ws=
-    if (name === 'skills') { json(res, 200, await skillsFeed()); return true; }
+    if (name === 'skills') { const env = await skillsFeed(); keepBody(res, env); json(res, 200, env); return true; }
     // one skill's text and files (cel skills show --json), for the Skills screen
     if (name === 'skill') {
       const pathQ = url.searchParams.get('path');
