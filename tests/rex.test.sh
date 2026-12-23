@@ -1499,6 +1499,19 @@ test_rex_log_level_table_each_step_from_the_disk_before() {
   _rexlog_step 'warn again' "$T/bin/rex server run --log-format json --log-level warn" || return 1
 }
 
+test_rex_log_level_names_an_owners_line_whose_rex_does_not_know_the_flag() {
+  _rexlog_setup
+  rex_log_level_units >/dev/null || return 1 # the flag is on the owner's line
+  local before out; before="$(cat "$DROPIN")"
+  out="$(rex_log_level_units 2>&1)" || return 1
+  [ -z "$out" ] || { echo "a rex that knows the flag: $out"; return 1; }
+  export REX_FAKE_NO_LOG=1
+  out="$(rex_log_level_units 2>&1)" || { unset REX_FAKE_NO_LOG; return 1; }
+  unset REX_FAKE_NO_LOG
+  assert_contains "$out" "$DROPIN starts $T/bin/rex with --log-level, which that rex does not know, so Rex would not start" || return 1
+  assert_eq "$(cat "$DROPIN")" "$before"
+}
+
 # A REFUSAL LEAVES NOTHING OF CEL'S IN FORCE: cel wrote its drop-in for a package-only unit, then something changed that
 # cel refuses to act on. Its drop-in still holds the old command, so it goes, and the command that runs is the owner's.
 test_rex_log_level_a_refusal_removes_cels_own_dropin_so_the_owners_command_runs() {

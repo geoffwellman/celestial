@@ -3270,6 +3270,13 @@ _rex_has_log_level() { [[ "$1" =~ (^|[[:space:]])--log-level([[:space:]=]|$) ]];
 # Whether the binary names --log-level in its own help (within 3 seconds): an
 # older rex refuses the flag, so cel never writes it into a command that binary
 # runs. A binary that does not answer in time does not name it.
+# rc 0 only when the binary answers its help and the help does not name the flag; no answer proves nothing.
+_rex_binary_lacks_log_level() { # <binary>
+  local out
+  if [ -n "${CEL_TESTING:-}" ] && [ "$1" != "${CEL_REX_BIN:-}" ]; then return 1; fi
+  out="$(/usr/bin/timeout 3 "$1" server run --help 2>/dev/null || true)"
+  [ -n "$out" ] && ! grep -q -- '--log-level' <<<"$out"
+}
 _rex_binary_has_log_level() { # <binary> <run|start>
   local out
   # Under the suite only the stand-in named by CEL_REX_BIN is ever run.
@@ -3305,19 +3312,6 @@ _rex_server_cmdline() { # <pid>
 # package-only unit). --dry-run prints exactly what would change, as a diff, and
 # writes nothing. Quiet when the unit already has the setting. rc 1 when it
 # refuses or cannot write; a failed daemon-reload puts the file back as it was.
-# Removes cel's own drop-in once the owner has an ExecStart of his own: a copy is
-# kept, systemd reloaded, and the copy put back if the reload fails.
-_rex_remove_ours() { # <file>
-  local f="$1" bak
-  bak="$(_rex_unit_copies)/${f##*/}.$(date +%s).$$.bak"
-  cp -p "$f" "$bak" || return 1
-  rm -f "$f" || return 1
-  if have systemctl && ! systemctl --user daemon-reload >/dev/null 2>&1; then
-    cp -p "$bak" "$f" || true
-    _rex_log_refuse "systemctl --user daemon-reload failed, so $f was put back as it was"
-    return 1
-  fi
-}
 # Writes the log level into the owner's Rex unit, under a lock on the state
 # folder: two runs at once never both read the line before either writes it.
 rex_log_level_units() { # [--dry-run]
@@ -3366,7 +3360,8 @@ _rex_txn_undo() {
 # makes the disk match: the flag on the owner's line; cel's own drop-in with that
 # command and the flag; or nothing (rex.log_level keep, or a command that already
 # names a level, in which case cel's drop-in goes). Quiet when the disk already
-# matches. A refusal changes nothing.
+# matches. A refusal changes nothing of the owner's, and cel's own drop-in goes
+# (_rex_log_level_withdraw).
 _rex_log_level_units() { # [--dry-run]
   local dry=0 dir ours f loaded bfile bsrc bline bcmd bin want line newline tmp body
   local ours_now="" owner_change=0 ours_must_be=0 ours_must_go=0 desired verb
@@ -3419,6 +3414,11 @@ _rex_log_level_units() { # [--dry-run]
   fi
 
   # What should be on disk.
+  # A line that names a level is left as it is, whoever wrote it. When the rex it runs answers and does not know the
+  # flag, that line keeps Rex from starting: only the owner may change it, so it is named every time.
+  if _rex_has_log_level "$bcmd" && _rex_binary_lacks_log_level "${bcmd%% *}"; then
+    c_warn "Rex's log level: $bfile starts ${bcmd%% *} with --log-level, which that rex does not know, so Rex would not start - take --log-level out of that line"
+  fi
   if _rex_has_log_level "$bcmd" || [ "$want" = keep ]; then desired=none
   elif [ "$bsrc" = owner ]; then desired=owner
   else desired=unit
