@@ -11,6 +11,7 @@ import { ORDER, WITH, post, usd, useTalkStatus, type Check, readTranscript, type
 import { Markdown } from "../markdown"
 import { useTalkSession } from "../talkSession"
 import { useLocation } from "../router"
+import { plainLine } from "./Agents"
 
 const keyOf = (ws: string, name: string) => `${ws}/${name}`
 const when = (at: string) => dayTime(at)
@@ -24,6 +25,16 @@ const resetDay = (day: string) => dayOnly(`${day}T12:00:00`)
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
 
 const who = (c: Check) => (c.provider === "openai" ? "OpenAI" : c.provider === "qwen" ? "Alibaba" : "Google")
+
+// A talk's name is what was talked about, from its own record and nothing else: its first draft's title, else the first line
+// of what the agent answered. Null when the record holds neither; the talk is then named by its date, never by its id.
+const talkName = (t: TalkRecord) => {
+  const draft = t.drafts[0]?.title.trim()
+  if (draft) return draft
+  const answer = t.news.find((n) => n.kind === "reply")?.text ?? t.reply?.text ?? ""
+  // a reply opens with its talk's own id ("talk 0a1b2c3d: ..."), which the name leaves out
+  return plainLine(answer).replace(/^talk [0-9a-f]{4,}:\s*/i, "") || null
+}
 
 function checkLine(c: Check) {
   if (c.ok) return `Last connection check ${when(c.at)}: ${who(c)} answered in ${((c.firstReplyMs ?? 0) / 1000).toFixed(1)} s${c.reply ? ` ("${c.reply.trim()}")` : ""}.`
@@ -150,11 +161,14 @@ function Talks({ product }: { product: TalkProduct }) {
           <li key={t.id}>
             <Collapsible aria-label={`Talk ${t.id}`}>
               <p>
-                <b>{when(t.at)}</b>{" "}
-                <span className="meta">
-                  {t.test ? "test talk" : "talk"} {t.id} with {agent}, {plural(t.drafts.length, w.draft)}
-                  {t.ended ? `, ${ran(t.at, t.ended)}` : ""}
-                </span>{" "}
+                <span className="tk-date meta">{dayOnly(t.at)}</span>
+                <span className="tk-name">
+                  <b>{talkName(t) ?? `Talk at ${when(t.at).slice(-5)}`}</b>
+                  <span className="meta">
+                    {t.test ? "test talk" : "talk"} with {agent}, {plural(t.drafts.length, w.draft)}
+                    {t.ended ? `, ${ran(t.at, t.ended)}` : ""}
+                  </span>
+                </span>
                 <CollapsibleTrigger className="tk-openbtn" aria-label={`Open talk ${t.id}`}>
                   Open
                 </CollapsibleTrigger>
@@ -271,6 +285,8 @@ export function Talk({ ws }: { ws: string }) {
   const checking = checks[voiceNow?.name ?? data?.provider ?? ""] ?? null
   const voiceReady = voiceNow ? voiceNow.configured : !!data?.configured
   const canStart = !!product && !!to && voiceReady && secure && !busy
+  // a talk starts with the voice the owner picked (none when it is the box's own voice)
+  const provider = voiceNow && voiceNow.name !== data?.provider ? { provider: voiceNow.name } : {}
   // the talk on the screen is labelled by who it was started with; before one, by the choice
   const shown = WITH[on?.to ?? to ?? "lead"]
   const voice = `${shown.name(on?.product ?? product?.name ?? "")}'s voice`
@@ -290,6 +306,19 @@ export function Talk({ ws }: { ws: string }) {
         <p>Talk an idea through by voice.</p>
       </header>
       <div className="toolbar">
+        {product && (
+          <Field className="tk-to">
+            <FieldLabel>Talk to</FieldLabel>
+            <SegmentedControl value={to} disabled={busy} onValueChange={(v) => setToPick(v as Recipient | null)}>
+              <SegmentedControlIndicator />
+              {ORDER.map((r) => (
+                <SegmentedControlItem key={r} value={r} disabled={!offered.includes(r)}>
+                  {WITH[r].pick}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          </Field>
+        )}
         {choices.length > 0 && (
           <Select
             items={choices}
@@ -311,19 +340,6 @@ export function Talk({ ws }: { ws: string }) {
               ))}
             </SelectContent>
           </Select>
-        )}
-        {product && (
-          <Field className="tk-to">
-            <FieldLabel>Talk to</FieldLabel>
-            <SegmentedControl value={to} disabled={busy} onValueChange={(v) => setToPick(v as Recipient | null)}>
-              <SegmentedControlIndicator />
-              {ORDER.map((r) => (
-                <SegmentedControlItem key={r} value={r} disabled={!offered.includes(r)}>
-                  {WITH[r].pick}
-                </SegmentedControlItem>
-              ))}
-            </SegmentedControl>
-          </Field>
         )}
         {voices.length > 1 && (
           <Field className="tk-voice">
@@ -347,7 +363,7 @@ export function Talk({ ws }: { ws: string }) {
             className="tk-mic"
             disabled={!canStart}
             onClick={() => {
-              if (product && to) session.start({ ws: product.ws, product: product.name, to, ...(voiceNow && voiceNow.name !== data?.provider ? { provider: voiceNow.name } : {}) })
+              if (product && to) session.start({ ws: product.ws, product: product.name, to, ...provider })
             }}
           >
             Start talking
@@ -365,6 +381,43 @@ export function Talk({ ws }: { ws: string }) {
         <p className="empty">No workspace here builds a product yet.</p>
       ) : (
         <>
+          <section className="panel tk-start" aria-labelledby="tk-start-h">
+            <header>
+              <h2 id="tk-start-h">Start a talk</h2>
+              <p>Each agent has its own talk. Talking starts it with the voice picked above.</p>
+            </header>
+            {product ? (
+              <ul className="tk-agents">
+                {ORDER.filter((r) => offered.includes(r)).map((r) => {
+                  const name = WITH[r].name(product.name)
+                  const picked = r === to
+                  // a row's Talk starts that agent with the voice picked, exactly as Start talking does for the Talk to choice
+                  const start = () => {
+                    setToPick(r)
+                    session.start({ ws: product.ws, product: product.name, to: r, ...provider })
+                  }
+                  return (
+                    <li key={r} data-picked={picked || undefined}>
+                      <span>{name}</span>
+                      <Button className={picked ? "primary" : undefined} aria-label={`Talk to ${name}`} disabled={!voiceReady || !secure || busy} onClick={start}>
+                        Talk
+                      </Button>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="empty">No agent to talk to yet.</p>
+            )}
+          </section>
+          <section className="panel tk-earlier" aria-labelledby="tk-talks-h">
+            <header>
+              <h2 id="tk-talks-h">Earlier talks</h2>
+              <p>By product, newest first. Open one for its transcript, what it drafted and where that went.</p>
+            </header>
+            <Earlier products={products} first={product} all={ws === "all"} />
+          </section>
+          {(busy || ended || lines.length > 0) && (
           <div className="tk-columns">
             <section className="panel" aria-labelledby="tk-transcript-h">
               <header>
@@ -392,6 +445,7 @@ export function Talk({ ws }: { ws: string }) {
               <Said news={news} />
             </section>
           </div>
+          )}
           {ended && (
             <section className="panel" aria-labelledby="tk-sent-h">
               <header>
@@ -411,13 +465,6 @@ export function Talk({ ws }: { ws: string }) {
               </div>
             </section>
           )}
-          <section className="panel" aria-labelledby="tk-talks-h">
-            <header>
-              <h2 id="tk-talks-h">Earlier talks</h2>
-              <p>By product, newest first. Open one for its transcript, what it drafted and where that went.</p>
-            </header>
-            <Earlier products={products} first={product} all={ws === "all"} />
-          </section>
           {budget && (
             <section className="panel tk-budget" aria-labelledby="tk-budget-h">
               <header>

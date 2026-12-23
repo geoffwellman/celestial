@@ -225,12 +225,24 @@ test("the screen offers a talk per product with its lead, its orchestrator or co
   expect(budget).toHaveTextContent("Rate: https://ai.google.dev/gemini-api/docs/pricing (Gemini 4 Live)")
   expect(budget).toHaveTextContent("Resets 1 Jan 2027.")
   const talks = within(screen.getByRole("region", { name: "Earlier talks" })).getAllByRole("listitem")
-  expect(talks[0]).toHaveTextContent("6 Dec 04:00 talk 0a1b2c3d with widget-lead, 0 drafts")
-  expect(talks[0]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
-  expect(talks[1]).toHaveTextContent("talk 0c0de0c0 with core, 1 request")
-  expect(talks[1]).toHaveTextContent("talk 0c0de0c0: asked gadget-lead to rank the launch first")
-  expect(talks[2]).toHaveTextContent("talk 0bc4e570 with widget-orch, 1 request")
-  expect(talks[2]).toHaveTextContent("talk 0bc4e570: rebased widget#5, its checks are green")
+  // each talk is named by what was talked about, its date beside it, and never by its id
+  expect(talks[0]).toHaveTextContent("added b7 Magic link at rank 2")
+  expect(talks[0]).toHaveTextContent("6 Dec")
+  expect(talks[0]).toHaveTextContent("talk with widget-lead, 0 drafts")
+  expect(talks[1]).toHaveTextContent("Put gadget first")
+  expect(talks[1]).toHaveTextContent("talk with core, 1 request")
+  expect(talks[2]).toHaveTextContent("rebased widget#5, its checks are green")
+  expect(talks[2]).toHaveTextContent("talk with widget-orch, 1 request")
+})
+
+test("an earlier talk with nothing on record to name it says when it was, once", async () => {
+  const base = talkStatus()
+  const [first] = base.products[0].talks
+  status = talkStatus({ products: [{ ...base.products[0], talks: [{ ...first, at: "2026-12-06T12:04:00Z", drafts: [], news: [], reply: null }] }] })
+  await open()
+  const [row] = within(screen.getByRole("region", { name: "Earlier talks" })).getAllByRole("listitem")
+  expect(row.querySelector(".tk-date")?.textContent).toBe("6 Dec")
+  expect(row.querySelector(".tk-name > b")?.textContent).toMatch(/^Talk at \d\d:\d\d$/)
 })
 
 test("a talk: the voice is heard, a draft is relayed through the server, and ending sends it to the lead", async () => {
@@ -714,8 +726,9 @@ test("an earlier talk opens by keyboard to its transcript, its drafts with where
   expect(within(region).getByRole("button", { name: "Open talk 0bc4e570" })).toBeVisible()
   // how long each ran, start to end, not the ten minutes it was granted
   const row = within(region).getAllByRole("listitem")[0]
-  expect(row).toHaveTextContent("talk 0c0de0c0 with core, 2 requests, 4 min")
-  expect(region).toHaveTextContent("talk 0bc4e570 with plain-orch, 1 request, under a minute")
+  expect(row).toHaveTextContent("Put gadget first")
+  expect(row).toHaveTextContent("talk with core, 2 requests, 4 min")
+  expect(region).toHaveTextContent("talk with plain-orch, 1 request, under a minute")
   expect(within(region).queryByText("Put gadget first.")).toBeNull()
   const opener = within(region).getByRole("button", { name: "Open talk 0c0de0c0" })
   opener.focus()
@@ -1104,7 +1117,8 @@ test("a talk with core: the choice goes with the grant, the voice and what it no
   const start = await open()
   await user.click(screen.getByRole("radio", { name: "Core" }))
   expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
-  expect(screen.getByRole("region", { name: "Requests" })).toHaveTextContent("No requests yet. Tell the voice what you want core to do")
+  // before a talk starts its Transcript and Requests panels are not shown: nothing is said and nothing drafted yet
+  expect(screen.queryByRole("region", { name: "Requests" })).toBeNull()
   grantReply = { status: 200, body: { ...grant, to: "core" } }
   await user.click(start)
   await waitFor(() => expect(events).not.toBeNull())
@@ -1134,7 +1148,7 @@ test("a talk with the orchestrator: the choice goes with the grant, the voice an
   const start = await open()
   await user.click(screen.getByRole("radio", { name: "Orchestrator" }))
   expect(screen.getByRole("radio", { name: "Orchestrator" })).toBeChecked()
-  expect(screen.getByRole("region", { name: "Requests" })).toHaveTextContent("No requests yet. Tell the voice what you want the orchestrator to do")
+  expect(screen.queryByRole("region", { name: "Requests" })).toBeNull()
   grantReply = { status: 200, body: { ...grant, to: "orchestrator" } }
   await user.click(start)
   await waitFor(() => expect(events).not.toBeNull())

@@ -336,6 +336,47 @@ a {
   gap: calc(var(--ui-spacing) * 2);
 }
 
+/* Desktop: the rail is the window's height. Its screens, workspace and products scroll in the middle; Settings and this
+   box are a footer that never scrolls away, at 1280 x 800 and 1440 x 900 alike */
+@media (min-width: 721px) {
+  .rail {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .rail .rail-screens {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .rail .rail-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* a scroller clips both ways: room for the focus ring (2px, 2px out) on every side, also for a link tabbed into view */
+    padding: 4px;
+    margin: -4px;
+    scroll-padding-block: 4px;
+  }
+  .rail .rail-foot {
+    flex: none;
+    display: grid;
+    gap: calc(var(--ui-spacing) * 2);
+    border-top: 1px solid var(--ui-border);
+    padding-top: calc(var(--ui-spacing) * 2);
+  }
+}
+
+.rail-foot {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
 .rail [data-slot="navigation-menu-list"] {
   display: flex;
   flex-direction: column;
@@ -1935,23 +1976,76 @@ td.meta {
   border-bottom: 1px solid var(--ui-border);
 }
 
+/* an earlier talk: its date in a short column, its name bold with its meta beneath, and Open at the right, as the mock has them */
 .talk > [aria-labelledby="tk-talks-h"] .tk-talks > li > [data-slot="collapsible"] > p:first-child {
   display: grid;
-  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
-  align-items: center;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  grid-template-areas: "date name open";
+  align-items: start;
   gap: calc(var(--ui-spacing) * 2);
+}
+.talk > [aria-labelledby="tk-talks-h"] .tk-talks .tk-date {
+  grid-area: date;
+  margin: 0;
+}
+.talk > [aria-labelledby="tk-talks-h"] .tk-talks .tk-name {
+  grid-area: name;
+  display: grid;
+  min-width: 0;
+}
+.talk > [aria-labelledby="tk-talks-h"] .tk-talks .tk-name > b {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.talk > [aria-labelledby="tk-talks-h"] .tk-talks .tk-name > .meta {
+  margin-top: 2px;
+}
+.talk > [aria-labelledby="tk-talks-h"] .tk-talks > li > [data-slot="collapsible"] > p:first-child > .tk-openbtn {
+  grid-area: open;
 }
 
 /* the mock's two columns: the transcript and drafts beside the talks about the product, the spend under them */
 .talk {
+  display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(16rem, 1fr);
   grid-template-areas:
     "head head"
     "tool tool"
     "note note"
+    "start talks"
     "main talks"
     "sent budg";
   align-items: start;
+}
+
+/* Start a talk: each agent with its own Talk, beside the earlier talks named by what was talked about */
+.talk > .tk-start {
+  grid-area: start;
+}
+.tk-agents {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tk-agents > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--ui-spacing) * 2);
+  padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 4);
+  border-top: 1px solid var(--ui-border);
+}
+.tk-agents > li:first-child {
+  border-top: 0;
+}
+.tk-agents > li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tk-agents > li[data-picked] > span {
+  font-weight: 600;
 }
 
 .talk > .screen-head {
@@ -1974,7 +2068,8 @@ td.meta {
   grid-area: main;
 }
 
-.talk > [aria-labelledby="tk-talks-h"] {
+.talk > [aria-labelledby="tk-talks-h"],
+.talk > .tk-earlier {
   grid-area: talks;
 }
 
@@ -1993,6 +2088,7 @@ td.meta {
       "head"
       "tool"
       "note"
+      "start"
       "main"
       "talks"
       "sent"
@@ -3784,6 +3880,30 @@ main a:not([data-slot]) {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+/* a link drawn as a button (Answer, Land, Talk) is a button: no underline, the button's own edge and text */
+main a[data-slot="button"] {
+  text-decoration: none;
+}
+/* a page's back link is a muted crumb, as the mock draws it: its text colour, no underline (its focus ring stays) */
+main a.pr-crumb {
+  color: var(--ui-muted-foreground);
+  text-decoration: none;
+}
+/* a PR page's card headings are the size the other pages' card headings are */
+.pr-page .card h2 {
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+/* the product breadcrumb sits above its name, on its own line, as the mock draws it */
+.product-crumb {
+  margin: 0;
+}
+/* Land is the accent button, as in the mock */
+.prod-overview .card .primary,
+.prod-overview [data-slot="button"].primary {
+  background: var(--accent);
+  color: var(--ui-primary-foreground);
+}
 
 .screen.product {
   min-width: 0;
@@ -3887,8 +4007,8 @@ main a:not([data-slot]) {
   margin-inline-start: 6px;
 }
 
-/* A product's Overview row is one line: its title is cut with an ellipsis and its whole text is the title; the action
-   and the status beside it never shrink, so a long title cannot hide a row's Answer, Land or reason */
+/* A product's Overview row keeps its whole title, wrapping onto as many lines as it needs; the action and the status
+   beside it never shrink, so a long title cannot hide a row's Answer, Land or reason */
 .prod-overview .ov-rows {
   display: flex;
   flex-direction: column;
@@ -3910,12 +4030,39 @@ main a:not([data-slot]) {
 .prod-overview .ov-title {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+.prod-overview .ov-more {
+  margin: 8px 0 0;
+}
+main .prod-overview a:not([data-slot="button"]) {
+  color: var(--ui-muted-foreground);
+  text-decoration: none;
+}
+main .prod-overview a:not([data-slot="button"]):hover {
+  text-decoration: underline;
 }
 .prod-overview .ov-row > :not(.ov-title) {
   flex: none;
+}
+
+/* Home's links read in the ink colour; the underline shows on hover and focus, not all the time. This wins over the
+   page-wide link rule (main a), so a PR row's fallback external link is ink too */
+main .home-card a,
+.home-card a {
+  color: var(--ui-foreground);
+  text-decoration: none;
+}
+/* a card's head link (All N in Inbox) is a muted text link, as the mock shows it */
+.home-card .card-head a.next {
+  color: var(--ui-muted-foreground);
+  text-decoration: none;
+}
+.home-card a:hover {
+  text-decoration: underline;
+}
+.home-card .card-count {
+  font-weight: 600;
 }
 
 .home-card .urgent {
@@ -3939,32 +4086,55 @@ main a:not([data-slot]) {
 }
 
 .act-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr) auto;
+  align-items: center;
   gap: 12px;
-  padding: 8px 0;
+  padding: 10px 0;
   border-bottom: 1px solid var(--ui-border);
 }
 
-.act-row > time {
-  order: -1;
-  flex: none;
-  width: 4rem;
+.act-time {
   margin: 0;
 }
 
-.act-row > :not(time):not(.tag) {
-  flex: 1 1 14rem;
+.act-text {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
+/* a row's text is plain: its link keeps the focus ring, not the link colour or underline */
+.act-row .act-text a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.act-product {
+  margin-top: 2px;
+}
+
 .act-row > .tag {
-  order: 2;
   min-width: 5.5rem;
-  margin-inline-start: auto;
   text-align: center;
+}
+.act-row > .tag[data-kind="landed"] {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.act-row > .tag[data-kind="built"] {
+  color: var(--info);
+  border-color: var(--info);
+}
+.act-row > .tag[data-kind="incident"] {
+  color: var(--blocked);
+  border-color: var(--blocked);
+}
+.act-row > .tag[data-kind="added"],
+.act-row > .tag[data-kind="ask"] {
+  color: var(--warn);
+  border-color: var(--warn);
 }
 
 .act-marker {
@@ -4112,10 +4282,10 @@ main a:not([data-slot]) {
   margin-top: 0.5rem;
 }
 
-/* Product overview: four cards in a row, as in the mock; a card's heading is the mock's small bold label */
+/* Product overview: three cards in a row, as the mock has them; a card's heading is the mock's small bold label */
 .screen.product .grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
 }
@@ -4582,6 +4752,14 @@ main a:not([data-slot]) {
 .pr-row .actions {
   display: flex;
   gap: 6px;
+}
+
+/* the PR title is a screen heading: the mock's size, so it wraps to one line where it fits */
+.pr-page > h1 {
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
 }
 
 .pr-page {

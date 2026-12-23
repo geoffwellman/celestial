@@ -85,6 +85,7 @@ export interface Agent {
   sandbox?: string
   pane?: string | null
   rex_window?: string
+  rex_host?: string | null
   memory_mb?: number | null
   pool?: string | null
   pool_applied?: boolean

@@ -51,14 +51,16 @@ export const modelName = (model: string) => model.split("/").pop() || model
 
 function runsOn(a: Agent) {
   const host = a.sandbox ? `sandbox ${a.sandbox}` : a.host === "box" ? "the box" : "host not reported"
-  const where = a.pane ? "a Herdr pane" : a.rex_window ? `Rex window ${a.rex_window}` : null
+  // a Rex window is named by the label its product's session was opened under, never by its id
+  const where = a.pane ? "a Herdr pane" : a.rex_window ? (a.rex_host ? `Rex window in "${a.rex_host}"` : "a Rex window") : null
   return [a.runtime ?? "runtime not reported", a.model ? modelName(a.model) : "model not reported", host, where].filter(Boolean).join(" · ")
 }
 
 // where a Rex agent's terminal is, named: its session, its window and the block the command focuses
 function placeOf(a: Agent, open: Open) {
   const block = open.target?.split("/").pop()
-  return `${a.name} is in ${open.app} session ${a.rex_session ?? "not recorded"}, window ${a.rex_window ?? "not recorded"}, block ${block ?? "not recorded"}.`
+  const window = a.rex_host ? `window "${a.rex_host}"` : "its Rex window"
+  return `${a.name} is in ${open.app} session ${a.rex_session ?? "not recorded"}, ${window}, block ${block ?? "not recorded"}.`
 }
 
 function billsOf(a: Agent) {
@@ -70,7 +72,7 @@ function billsOf(a: Agent) {
 interface TailEvent {
   kind: string
   text?: string
-  tool?: string | { name?: string }
+  tool?: string | { name?: string; summary?: string; isError?: boolean }
 }
 interface Recent {
   lines: string[]
@@ -98,17 +100,21 @@ export function plainLine(text: string): string {
     .slice(0, 200)
 }
 
+// What the agent did, newest first, as its recorded steps say it: a tool step by what it was run on (its recorded summary),
+// a message by its first line. A line the feed already shows is not shown again, so a repeated step reads once.
 export function recentLines(events: TailEvent[]): string[] {
   const out: string[] = []
   for (let i = events.length - 1; i >= 0 && out.length < 5; i--) {
     const e = events[i]
+    let line: string | null = null
     if (e.kind === "tool") {
-      const name = typeof e.tool === "string" ? e.tool : e.tool?.name
-      out.push(`ran ${name ?? "a tool"}`)
+      const tool = typeof e.tool === "string" ? { name: e.tool } : (e.tool ?? {})
+      const what = plainLine(tool.summary ?? tool.name ?? "a tool")
+      line = tool.isError ? `failed: ${what}` : `ran ${what}`
     } else if (e.kind === "assistant" && e.text?.trim()) {
-      const line = plainLine(e.text)
-      if (line) out.push(line)
+      line = plainLine(e.text) || null
     }
+    if (line && !out.includes(line)) out.push(line)
   }
   return out
 }

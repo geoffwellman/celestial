@@ -265,6 +265,20 @@ test("a card carries its review, CI, risk and item tags", async () => {
   expect(within(article).getByText("b103")).toBeInTheDocument()
 })
 
+test("Home's Stuck link opens only the stuck PRs of every product, and Show every PR brings the rest back", async () => {
+  history.replaceState(null, "", "/pulls?show=stuck")
+  feed = pulls([
+    card({ repo: "celestial", number: 582, mergeable: "CONFLICTING" }),
+    card({ repo: "gadget", number: 861, product: "gadget", review: "CHANGES_REQUESTED" }),
+    card({ repo: "gadget", number: 862, product: "gadget" }),
+  ])
+  render(<PullRequests ws="all" />)
+  expect(await screen.findByRole("link", { name: "celestial#582" })).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "gadget#861" })).toBeInTheDocument()
+  expect(screen.queryByRole("link", { name: "gadget#862" })).toBeNull()
+  expect(screen.getByRole("link", { name: "Show every PR" })).toHaveAttribute("href", "/pulls")
+})
+
 test("the product in the address shows only that product's PRs", async () => {
   history.replaceState(null, "", "/pulls?product=gadget")
   feed = pulls([card({ repo: "celestial", number: 582 }), card({ repo: "gadget", number: 861, product: "gadget" })])

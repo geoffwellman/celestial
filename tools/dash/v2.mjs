@@ -1284,6 +1284,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       a.host = c.sandbox ? 'sandbox' : 'box';
       if (c.sandbox) a.sandbox = c.sandbox;
       if (c.rexWindow) a.rex_window = c.rexWindow;
+      if (c.rexHost) a.rex_host = c.rexHost;
       // a Herdr pane is what the page can focus (/api/focus); a Rex agent's terminal is opened by the owner himself,
       // with the command the run page gives (openOf), in the Rex session its receipt names
       a.pane = c.backend === 'herdr' ? c.pane : null;

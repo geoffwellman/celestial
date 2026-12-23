@@ -46,12 +46,12 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
   const chosen = query.get("product") ?? "all"
   const product = chosen === "all" || products.includes(chosen) ? chosen : "all"
   const withVisuals = query.get("visuals") === "1"
-  const show = scope && state === "open" ? query.get("show") : null
+  const show = state === "open" ? query.get("show") : null
   const filters: Filters = { state, days, product, visuals: withVisuals, scope, show }
   // An empty product is not the standalone picker's fallback to all products.
   const matching = prs.filter((p) => scope ? p.ws === scope.ws && p.product === scope.name : product === "all" || p.product === product)
   const inView = show === "approved" ? matching.filter((p) => groupOf(p) === "Ready to land")
-    : show === "stuck" ? matching.filter((p) => p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED") : matching
+    : show === "stuck" ? matching.filter((p) => !p.draft && (p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED")) : matching
   const shown = inView.filter((p) => !withVisuals || p.visuals.length > 0)
   // no PR in the view has a picture: one line says why, and only a UI PR's card or row keeps its own note
   const bare = inView.length > 0 && inView.every((p) => p.visuals.length === 0)
