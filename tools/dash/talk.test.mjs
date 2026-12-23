@@ -217,6 +217,25 @@ test('h1 a cancel while a hand-off is on its way records the wish: the send that
   assert.ok(end.head().includes('Requests not yet sent:\nNone.'), end.head());
 });
 
+for (const goes of [true, false]) {
+  test(`h1 a cancel while a hand-off is on its way, then a restart: the end never carries the request, and ${goes ? 'the agent gets the follow-up' : 'the end message carries the cancellation'}`, async () => {
+    const f = setup();
+    const s = f.open('core');
+    await f.tool(s, 'draft_request', { title: T_CANCEL, why: 'It died after the cancel.' });
+    f.put(s, (x) => { x.drafts[0].sending = iso(T0); });
+    const cancel = await f.tool(s, 'cancel_draft', { draft: 1 });
+    assert.equal(cancel.on_its_way, true, cancel.error);
+    // the restart: nobody is left to finish that send, and its claim is long dead when the talk ends
+    f.put(s, (x) => { x.drafts[0].sending = iso(T0 - 600000); });
+    if (!goes) f.control.fail = /^FOLLOW-UP/;
+    const end = await f.end(s, [{ who: 'owner', text: 'That is all.' }]);
+    assert.equal(f.followUps().length, 1);
+    assert.ok(!end.head().includes('Perhaps already with you'), end.head());
+    assert.match(end.head(), /Requests( not yet sent)?:\nNone\./);
+    assert.equal(/do not act/i.test(end.head()), !goes, end.head());
+  });
+}
+
 test('h2 two cancels of one sent request at once send one follow-up', async () => {
   const f = setup();
   const s = f.open('core');

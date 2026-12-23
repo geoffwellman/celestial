@@ -1035,7 +1035,11 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     let timer = null;
     const late = new Promise((done) => { timer = setTimeout(() => { over = true; done(null); }, prDeadlineMs); });
     const unknownFor = (pr) => {
-      prMemo.set(`${ws}/${pr.repo}#${pr.number}`, { at: now(), v: null });
+      const key = `${ws}/${pr.repo}#${pr.number}`;
+      const known = prMemo.get(key);
+      // an answer that came in meanwhile stands: a late ask never turns a merged PR back to unknown
+      if (known && known.v) { out.set(`${pr.repo}#${pr.number}`, known.v); return; }
+      prMemo.set(key, { at: now(), v: null });
       out.set(`${pr.repo}#${pr.number}`, null);
     };
     let next = 0;
@@ -1860,11 +1864,11 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const unended = unendedLine(s);
     const numbered = s.drafts.map((d, i) => ({ d, n: i + 1 }));
     const gone = numbered.filter((x) => x.d.sent);
-    const unsure = numbered.filter((x) => !x.d.sent && x.d.sending);
+    const unsure = numbered.filter((x) => !x.d.sent && x.d.sending && !x.d.cancelled);
     // a cancelled one is never sent: not now, not at the end
     const left = numbered.filter((x) => !x.d.sent && !x.d.sending && !x.d.cancelled);
     // cancelled after it may have reached the agent, and no follow-up has: the message itself says so
-    const pending = numbered.filter((x) => x.d.cancelled && (x.d.sent || x.d.cancelled.maybe) && !x.d.told);
+    const pending = numbered.filter((x) => x.d.cancelled && (x.d.sent || x.d.sending || x.d.cancelled.maybe) && !x.d.told);
     const whole = (rows) => (rows.length ? rows.map((x) => draftLines(x.d, x.n)).join('\n') : 'None.');
     const live = gone.length + unsure.length;
     const head = [
@@ -1902,7 +1906,16 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     // fails too, the end message itself says so
     const r = RECIPIENTS[toOf(s)];
     if (s.who === 'owner') {
-      const before = await settled(s);
+      await settled(s);
+      // cancelled while its hand-off was on its way, and that send never came back (the dashboard restarted): it may have
+      // gone, so its dead claim is dropped and the agent is told, as cancelDraftNow does for a claim it finds dead
+      const before = update(s.id, (x) => {
+        if (!x) return s.drafts;
+        const dead = x.drafts.filter((d) => d.cancelled && !d.sent && d.sending && !flying(d));
+        for (const d of dead) { d.cancelled.maybe = true; delete d.sending; }
+        if (dead.length) save(x);
+        return x.drafts;
+      });
       for (const [i, d] of before.entries()) if (d.cancelled && (d.sent || d.cancelled.maybe) && !d.told) await tellAgent(s, r, i + 1, d, d.cancelled.replaced ?? null);
     }
     const out = await handoff({ ...s, drafts: (load(s.id) || s).drafts }, lines);
