@@ -198,6 +198,18 @@ test('an open todo item keeps the reviewer', () => {
   assert.equal(parseWith(['rpiv-todo-state', { action: 'clear', params: { action: 'clear' }, tasks: [], nextId: 1 }]).final, 'final');
 });
 
+// Pi's own codemode tool appends one of these after a script that finished, with what it stored for a later script.
+test('what a finished codemode script stored is not work', () => {
+  const stored = { set: { r: ['a file as read'], n: 2, none: null }, delete: [] };
+  const entries = settled();
+  entries.splice(1, 0, custom('stored', 'user', 1, 'codemode-store', stored));
+  entries[2].parentId = 'stored';
+  assert.equal(parseNative(bytes(entries), cwd, 0).final, 'final');
+  assert.equal(parseWith(['codemode-store', stored], ['codemode-store', { set: {}, delete: ['r'] }]).final, 'final');
+  // it proves nothing about the round: a plan or a todo still open keeps the reviewer
+  refusal(() => parseWith(['plannotator', { ...plannotatorIdle, phase: 'planning' }], ['codemode-store', stored]), 'plannotator_plan_mode_active', 'protected');
+});
+
 test('extension state in any other shape, or from any other writer, is unknown', () => {
   const todoDone = realCustom.filter(e => e.customType === 'rpiv-todo-state')[1].data;
   const { idleNoticePending, ...missing } = plannotatorIdle;
@@ -228,6 +240,11 @@ test('extension state in any other shape, or from any other writer, is unknown',
     ['rpiv-todo-state', task({ subject: 3 })],
     ['rpiv-todo-state', task({ blockedBy: ['1'] })],
     ['rpiv-todo-state', task({ extra: true })],
+    ['codemode-store', { set: {} }],
+    ['codemode-store', { set: [], delete: [] }],
+    ['codemode-store', { set: {}, delete: 'r' }],
+    ['codemode-store', { set: {}, delete: [1] }],
+    ['codemode-store', { set: {}, delete: [], running: true }],
     // pi-subagents: a reply to a child's request, a watchdog warning
     ['subagent_supervisor_reply', { requestId: 'r1', reason: 'question', runId: 'run-1', agent: 'worker', childIndex: 0, message: 'Go on.', createdAt: 1 }],
     ['subagent_watchdog_warning', { severity: 'high', summary: 'Edits outside the task.' }],
