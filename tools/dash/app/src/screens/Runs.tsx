@@ -888,9 +888,9 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
           ))}
         {!empty && !shown.length && <p className="empty">None of the runs matches these filters.</p>}
         {shown.length > 0 && (
-          // the eight columns keep their width: at a phone's width the table scrolls inside its own box, not the page
+          // the eight columns keep their width in their own scroll box; at a phone's width each run stacks
           <div className="table-scroll">
-          <table className="run-table" aria-label="Runs">
+          <table className="run-table phone-stack" aria-label="Runs">
             <thead>
               <tr>
                 <th scope="col">Product</th>
@@ -1039,7 +1039,7 @@ function RecurringJobs({ jobs, ws, loading, unread }: { jobs: RecurringJob[]; ws
         <p className="empty">Reading the recurring jobs.</p>
       ) : jobs.length ? (
         <>
-          <table className="small" aria-label="Recurring jobs">
+          <table className="small phone-stack" aria-label="Recurring jobs">
             <thead>
               <tr>
                 <th scope="col">Product</th>
@@ -1052,12 +1052,12 @@ function RecurringJobs({ jobs, ws, loading, unread }: { jobs: RecurringJob[]; ws
               {jobs.map((j) => (
                 <tr key={`${j.ws}/${j.product}/${j.id}`}>
                   <th scope="row">{ws === "all" ? `${j.product} (${j.ws})` : j.product}</th>
-                  <td>
+                  <td data-label="Job">
                     {j.id}
                     {j.about && <div className="meta">{j.about}</div>}
                   </td>
-                  <td>{TRIGGER(j.trigger)}</td>
-                  <td className="meta">-</td>
+                  <td data-label="Trigger">{TRIGGER(j.trigger)}</td>
+                  <td data-label="Last" className="meta">-</td>
                 </tr>
               ))}
             </tbody>
@@ -1098,9 +1098,9 @@ function RunTableRow({ ws, run, href, onNote, onOpen }: { ws: string; run: RunRo
           </span>
         )}
       </td>
-      <td>{run.start === "owner" ? "you" : run.start || "-"}</td>
-      <td className="num">{`${usd(run.cost_usd)} / ${usd(run.budget_usd)}`}</td>
-      <td className="num">{span(run.active_secs)}</td>
+      <td data-label="Started by">{run.start === "owner" ? "you" : run.start || "-"}</td>
+      <td data-label="Cost" className="num">{`${usd(run.cost_usd)} / ${usd(run.budget_usd)}`}</td>
+      <td data-label="Time" className="num">{span(run.active_secs)}</td>
       <td>
         <RunActions r={{ ws: run.ws, product: run.product, id: run.id }} status={run.status} ask={ask} compact onNote={onNote} />
       </td>

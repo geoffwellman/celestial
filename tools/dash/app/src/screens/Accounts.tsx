@@ -405,7 +405,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
       {feed && current && (
         <section aria-labelledby="ac-accounts-h">
           <h2 id="ac-accounts-h">Accounts</h2>
-          <table aria-label="Accounts">
+          <table aria-label="Accounts" className="phone-stack">
             <thead>
               <tr>
                 <th scope="col">Provider</th>
@@ -421,11 +421,11 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                 const pool = Object.keys(current.pools).find((n) => current.pools[n].includes(a.id)) ?? NO_POOL
                 return (
                   <tr key={`${a.provider}/${a.id}`}>
-                    <td>{a.provider}</td>
+                    <td data-label="Provider">{a.provider}</td>
                     <th scope="row">{a.id}</th>
-                    <td>{a.email ?? <span className="meta">no email</span>}</td>
-                    <td>{a.disabled ? "Disabled" : a.usable ? "Enabled" : "Enabled, not usable"}</td>
-                    <td>
+                    <td data-label="Email">{a.email ?? <span className="meta">no email</span>}</td>
+                    <td data-label="Status">{a.disabled ? "Disabled" : a.usable ? "Enabled" : "Enabled, not usable"}</td>
+                    <td data-label="Pool">
                       {a.provider === "claude" ? (
                         <Select
                           items={accountChoices}
@@ -461,7 +461,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
       {feed && current && feed.workspaces.length > 0 && (
         <section aria-labelledby="ac-ws-h">
           <h2 id="ac-ws-h">Workspaces</h2>
-          <table aria-label="Workspaces">
+          <table aria-label="Workspaces" className="phone-stack">
             <thead>
               <tr>
                 <th scope="col">Workspace</th>
@@ -477,8 +477,8 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                 return (
                   <tr key={w.name}>
                     <th scope="row">{w.name}</th>
-                    <td>{w.kind ?? <span className="meta">none</span>}</td>
-                    <td>
+                    <td data-label="Kind">{w.kind ?? <span className="meta">none</span>}</td>
+                    <td data-label="Pool">
                       <Select
                         items={workspaceChoices}
                         value={mapped ?? BOX_DEFAULT}
@@ -499,7 +499,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                         </SelectContent>
                       </Select>
                     </td>
-                    <td>{from}</td>
+                    <td data-label="Where it comes from">{from}</td>
                   </tr>
                 )
               })}
