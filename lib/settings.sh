@@ -64,9 +64,8 @@ _settings_person() {
 }
 
 _settings_json_of() { # <file> -> its content as compact JSON, {} when absent or unreadable
-  local j
   [ -f "$1" ] || { printf '{}'; return 0; }
-  j="$(_yaml_json "$1" 2>/dev/null)" && [ -f "$j" ] && jq -c 'if type == "object" then . else {} end' "$j" 2>/dev/null || printf '{}'
+  _yaml_with _yaml_json "$1" jq -c 'if type == "object" then . else {} end' 2>/dev/null || printf '{}'
 }
 
 # The names (never the values) an env.local file sets.
@@ -119,8 +118,8 @@ _settings_facts() {
     _settings_json_of "$p/workspace.yaml" >"$tmp/ws.json"
     # cel's own merge of the committed file and this box's overlay: the values come from it, so no rule about
     # what an overlay may change is written here a second time
-    q="$(_ws_effective_json "$p" 2>/dev/null)" && [ -f "$q" ] \
-      && jq -c 'if type == "object" then . else {} end' "$q" >"$tmp/eff.json" 2>/dev/null || cp "$tmp/ws.json" "$tmp/eff.json"
+    _yaml_with _ws_effective_json "$p" jq -c 'if type == "object" then . else {} end' >"$tmp/eff.json" 2>/dev/null \
+      || cp "$tmp/ws.json" "$tmp/eff.json"
     prods="$(ws_product_names "$p" 2>/dev/null | jq -R . | jq -sc .)" || prods='[]'
     repos="$(ws_repo_names "$p" 2>/dev/null | jq -R . | jq -sc .)" || repos='[]'
     names="$(_settings_env_names "$p/env.local")"

@@ -1044,7 +1044,13 @@ _image_plan_recipe() {
   IMG_RECIPE_NAME=".cel/images/$IMG_PRODUCT.yaml"
   IMG_RECIPE="$IMG_WS/$IMG_RECIPE_NAME"
   [ -f "$IMG_RECIPE" ] || _image_fail "$IMG_PRODUCT has no image recipe: write $IMG_RECIPE (docs/agent-images.md)"
-  j="$(_yaml_json "$IMG_RECIPE")" || _image_fail "$IMG_RECIPE is not YAML yq can read"
+  # THE RECIPE IS READ THROUGH ITS DESCRIPTOR (_yaml_pin), and every later read of it in this process takes
+  # /dev/fd/N: the text stays whole however often gc runs in the meantime. The descriptor is closed when the
+  # next recipe is planned, and at exit.
+  _yaml_pin _yaml_json "$IMG_RECIPE" || _image_fail "$IMG_RECIPE is not YAML yq can read"
+  [ -z "${IMG_RECIPE_FD:-}" ] || exec {IMG_RECIPE_FD}<&-
+  IMG_RECIPE_FD="$_YAML_PIN_FD"
+  j="/dev/fd/$IMG_RECIPE_FD"
   repos="$(ws_product_repos "$IMG_WS" "$IMG_PRODUCT")"
   problems="$(_image_recipe_problems "$j" "$repos")"
   if [ -n "$problems" ]; then

@@ -55,16 +55,26 @@ SH
 cmd_gc() { "$CEL_ROOT/bin/cel" gc "$@"; }
 _gcc_asked() { grep -c '^pr list' "$GC_LOG" || true; }   # how often the PR state was asked
 
-# A reviewer's shared cargo target (lib/run.sh _run_reviewer_cargo_target)
-# is nobody's to sweep: a whole `cel gc` leaves it, however old.
-test_gc_leaves_a_reviewers_shared_cargo_target() {
-  _gcc_fixture
-  local rv="${XDG_CACHE_HOME:-$HOME/.cache}/cel/target-review-x/debug/deps"
-  mkdir -p "$rv"; : >"$rv/libold-1.rlib"; touch -d '30 days ago' "$rv/libold-1.rlib" "$rv"
-  cmd_gc >/dev/null 2>&1
-  [ -e "$rv/libold-1.rlib" ] || { echo "cel gc removed a reviewer's shared cargo target"; rm -rf "$T"; return 1; }
-  rm -rf "$rv"; rm -rf "$T"
+# A reviewer's shared cargo target (lib/run.sh _run_reviewer_cargo_target, caches.rs): cel gc keeps it while
+# its repo has an open review in the reviewer registry, and removes it once no review of the repo is open
+# and nothing in it was written for a day.
+_gcc_review_target() { # -> rv: an old build folder of repo x, with a lock file in its profile
+  export CEL_REVIEWERS_STATE="$T/reviewers.json"
+  rv="${XDG_CACHE_HOME:-$HOME/.cache}/cel/target-review-x"
+  mkdir -p "$rv/debug/deps"; : >"$rv/debug/deps/libold-1.rlib"
+  find "$rv" -exec touch -h -d '30 days ago' {} +
 }
+test_gc_keeps_a_reviewers_shared_cargo_target_while_its_repo_has_an_open_review() {
+  _gcc_fixture
+  local rv
+  _gcc_review_target
+  printf '[{"repo":"x","pane":"p1","pr":12}]\n' >"$CEL_REVIEWERS_STATE"
+  cmd_gc >/dev/null 2>&1
+  [ -e "$rv/debug/deps/libold-1.rlib" ] || { echo "cel gc removed a target of a repo with an open review"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The removal side (an idle folder goes, and the line says how much) is proven in caches/tests.rs, under a
+# fake /proc: the suite runs each test in a pid namespace of its own, where a sweep refuses and says so.
 
 test_gc_cache_hit_skips_the_pr_recheck() {
   _gcc_fixture

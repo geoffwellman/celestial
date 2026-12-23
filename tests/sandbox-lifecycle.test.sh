@@ -26,7 +26,9 @@ case "$1" in
   new-session)
     while [ $# -gt 0 ] && [ "$1" != bash ]; do shift; done
     touch "$TMUXF/agent"
-    ( "$@" ) >/dev/null 2>&1 </dev/null &
+    # its own session, so the pid recorded here leads everything it starts
+    # (its `cel sessions wake` child too): _lc_down stops and waits for all of it.
+    setsid "$@" >/dev/null 2>&1 </dev/null &
     printf '%s\n' "$!" >>"$TMUXF/pids" ;;
   has-session) [ ! -f "$TMUXF/slow" ] || sleep "$(cat "$TMUXF/slow")"; [ -f "$TMUXF/agent" ] ;;
   kill-session) rm -f "$TMUXF/agent" ;;
@@ -55,10 +57,24 @@ _lc_down() {
   # process already gone, which under the suite's set -e must not end the
   # test silently.
   if [ -n "${LIFE:-}" ]; then kill "$LIFE" 2>/dev/null || true; wait "$LIFE" 2>/dev/null || true; fi
-  if [ -f "$TMUXF/pids" ]; then while read -r p; do kill "$p" 2>/dev/null || true; done <"$TMUXF/pids"; fi
+  if [ -f "$TMUXF/pids" ]; then while read -r p; do _lc_stop_session "$p"; done <"$TMUXF/pids"; fi
   export PATH="$LC_OLD_PATH"
   unset CEL_SANDBOX_FAKE_DIR CEL_CONFIG_FILE TMUXF LIFE
   rm -rf "$T"
+}
+# Ends the session led by <pid> (a fake launch, its children included) and waits until
+# none of it runs. A child that outlived its launch shell was the test's flake: it
+# wrote into $T while rm -rf removed it. Bounded: 10 s, then the test fails loudly.
+_lc_stop_session() { # <pid of a session leader>
+  local p="$1" i
+  kill -TERM -- "-$p" 2>/dev/null || true
+  timeout 10 tail --pid="$p" -f /dev/null 2>/dev/null || true
+  for i in $(seq 1 200); do
+    kill -0 -- "-$p" 2>/dev/null || return 0
+    sleep 0.05
+  done
+  echo "launch session $p still runs after 10 s" >&2
+  return 1
 }
 _cel() { "$CEL_ROOT/bin/cel" "$@"; }
 _agent() { # [create flags...] -> an agent sandbox for w1 in demo
