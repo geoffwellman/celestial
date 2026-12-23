@@ -49,7 +49,8 @@ const main = async () => {
       if (!at) throw new Error(`nothing to click: ${expr}`);
       for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
     };
-    const button = (text) => `[...document.querySelectorAll('#main button')].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
+    // a button by its accessible name: its label when it has one, else its text
+    const button = (name) => `[...document.querySelectorAll('#main button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent.trim()) === ${JSON.stringify(name)} && !b.disabled)`;
     const voice = async () => (await (await fetch(`${standin}/control/state`)).json()).talks[0];
 
     await send('Page.navigate', { url: `${base}/talk?ws=alpha` });

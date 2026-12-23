@@ -77,7 +77,8 @@ const main = async () => {
     const served = async () => (await (await fetch(`${base}/api/talk/status?ws=alpha`)).json()).products.find((p) => p.name === 'widget').talks;
     const BAR = `document.querySelector('section[aria-label="Talk session"]')`;
     const STATE = `(${BAR} && ${BAR}.querySelector('[role=status]').textContent)`;
-    const button = (text) => `[...document.querySelectorAll('#main button')].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
+    // a button by its accessible name: its label when it has one, else its text
+    const button = (name) => `[...document.querySelectorAll('#main button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent.trim()) === ${JSON.stringify(name)} && !b.disabled)`;
     const nav = (label) => `[...document.querySelectorAll('nav a')].find((a) => a.textContent.trim().startsWith(${JSON.stringify(label)}))`;
     const said = () => ev(`[...document.querySelectorAll('.tk-lines li')].map((l) => l.textContent)`);
     const listening = () => until(`String(${STATE}).startsWith('Listening: talking with widget-lead')`);
