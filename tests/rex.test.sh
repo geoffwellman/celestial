@@ -1543,6 +1543,7 @@ test_rex_log_level_a_refusal_removes_cels_own_dropin_so_the_owners_command_runs(
     [ "$rc" = 1 ] || { echo "$what: rc $rc: $out"; return 1; }
     [ ! -e "$own" ] || { echo "$what: cel's drop-in still overrides the owner's unit"; return 1; }
     assert_contains "$out" "removed cel's own drop-in" || return 1
+    case "$what:$out" in reload:*"systemd did not reload"*) ;; reload:*) echo "a failed reload was not said: $out"; return 1 ;; *"systemd did not reload"*) echo "$what: said a reload failed"; return 1 ;; esac
     cmp -s "$ovr" "$T/ovr.orig" || { echo "$what: the owner's unit was changed"; return 1; }
     assert_eq "$(_rexlog_effective)" "$(sed -n 's/^ExecStart=//p' "$ovr")" || { echo "$what: not the owner's command"; return 1; }
   done

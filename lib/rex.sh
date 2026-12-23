@@ -3333,7 +3333,10 @@ _rex_log_level_withdraw() { # [--dry-run]
   [[ "$(head -n 1 "$ours" 2>/dev/null)" == "# Written by cel (b253)"* ]] || return 0
   if [ "${1:-}" = --dry-run ]; then echo "would remove $ours (cel's own drop-in: the unit's own command takes over)"; return 0; fi
   rm -f "$ours" || { c_warn "Rex's log level: cannot remove $ours, which holds an older command - remove it by hand before Rex restarts"; return 0; }
-  if have systemctl; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
+  if have systemctl && ! systemctl --user daemon-reload >/dev/null 2>&1; then
+    c_warn "Rex's log level: removed cel's own drop-in $ours, but systemd did not reload: it keeps the old command until it does - run systemctl --user daemon-reload before Rex restarts"
+    return 0
+  fi
   c_warn "Rex's log level: removed cel's own drop-in $ours, so the unit's own command runs as it is written"
 }
 # Records a file before a change, so a failed reload puts it back. An absent
