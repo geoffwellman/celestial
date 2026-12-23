@@ -463,7 +463,8 @@ EOF
 }
 # A PAGE KEEPS ITS LIST WHILE THE NEW ONE LOADS (b238). Each feed holds two rows; its read then takes 3 s, past the page's
 # wait of 1 s, and one change is made. Every ask until the new list is in answers two rows or more and names what it is
-# still reading, and the last one is the new list.
+# still reading, and the last one is the new list. The list it holds is shown at once (b108): the quickest of those answers
+# takes under 700 ms, where waiting out the page's wait takes 1 s. Skills waits for its own write, so it is not timed.
 _live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is there; gh answers as it was when asked
   local W; W="$(mktemp -d)"
   printf '#!/usr/bin/env bash\necho "$*" >> "$CEL_DASH_STATE_DIR/cel.asks"\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
@@ -471,20 +472,21 @@ _live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is
   printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json" 2>/dev/null || echo "[]")" ;; *) l="[]" ;; esac\n[ ! -f "%s/state/slow" ] || sleep 3\nprintf "%%s" "$l"\n' "$T" "$T" | _live_stub gh
 }
 _live_keeps() { # <url path> <jq: the rows' names, sorted> <the names before> <the names after> <the change...>
-  local path="$1" names="$2" before="$3" after="$4" i body got asks=0 behind=0; shift 4
+  local path="$1" names="$2" before="$3" after="$4" i body got asks=0 behind=0 t0 took quickest=99999; shift 4
   for i in {1..60}; do curl -fsS "$base/$path" | jq -e "(.loading == []) and ($names) == $before" >/dev/null && break; sleep 0.2; done
   [ "$i" -lt 60 ] || { echo "$path never held $before: $(curl -fsS "$base/$path" | cut -c1-600)"; return 1; }
   sleep 3.2; touch "$T/state/slow"
   "$@" || return 1
   local end=$((SECONDS + 15))
   while [ "$SECONDS" -lt "$end" ]; do
-    body="$(curl -fsS "$base/$path")"; asks=$((asks + 1)); got="$(jq -c "$names" <<<"$body")"
+    t0="$(date +%s%3N)"; body="$(curl -fsS "$base/$path")"; took=$(( $(date +%s%3N) - t0 )); asks=$((asks + 1)); got="$(jq -c "$names" <<<"$body")"
     [ "$(jq length <<<"$got")" -ge 2 ] || { echo "$path, ask $asks: $got, loading $(jq -c .loading <<<"$body")"; return 1; }
-    if jq -e '.loading != []' <<<"$body" >/dev/null; then behind=$((behind + 1)); elif [ "$got" = "$after" ]; then break; fi
+    if jq -e '.loading != []' <<<"$body" >/dev/null; then behind=$((behind + 1)); [ "$took" -ge "$quickest" ] || quickest="$took"; elif [ "$got" = "$after" ]; then break; fi
     sleep 0.2
   done
   assert_eq "$got" "$after" || return 1
   [ "$behind" -gt 0 ] || { echo "$path never said it was still reading"; return 1; }
+  [ "$path" = skills ] || [ "$quickest" -lt 700 ] || { echo "$path held its list back: the quickest answer took $quickest ms"; return 1; }
 }
 test_live_the_backlog_keeps_its_items_during_a_slow_read() {
   _live_slow_boot; mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget' 'A red widget'

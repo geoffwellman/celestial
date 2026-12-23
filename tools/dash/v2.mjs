@@ -468,15 +468,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // what forge_repo and ws_github_user read: the workspace's files, and the checkout's origin for a repo with no url
   const accessFilesOf = (ws, r) => (ws.path ? [join(ws.path, 'workspace.yaml'), join(ws.path, 'workspace.local.yaml'), join(ws.path, 'repos', r.name, '.git', 'config')] : []);
   const accessOf = (ws, r) => repoRead(`access:${ws.name}/${r.name}`, DAY, () => forge.access(ws, r), () => stampOf(accessFilesOf(ws, r)));
-  // each item's answer, or null for one not answered within the ask's budget
-  const readAll = (items, fn) => {
+  // each item's answer, or null for one not answered within the ask's budget; one that has a list from before (`held`)
+  // is waited for only shortly (b108)
+  const readAll = (items, fn, held = () => false) => {
     let running = 0; const waiting = [];
     const next = () => { running--; const go = waiting.shift(); if (go) go(); };
     const slot = () => (running < 4 ? (running++, Promise.resolve()) : new Promise((go) => waiting.push(() => { running++; go(); })));
     const deadline = sleep(REPO_BUDGET()).then(() => null);
+    const soon = sleep(HELD_WAIT()).then(() => null);
     return Promise.all(items.map((it) => {
       const p = slot().then(() => fn(it)).finally(next);
-      return Promise.race([p.then((v) => ({ v }), () => ({ v: null })), deadline]);
+      return Promise.race([p.then((v) => ({ v }), () => ({ v: null })), held(it) ? soon : deadline]);
     }));
   };
   const pairs = (wss) => wss.flatMap((ws) => ws.repos.filter((r) => r && r.name).map((r) => [ws, r]));
@@ -498,13 +500,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const HELD_MAX = 300000;
   const repoHeld = new Map();
   const heldList = (key) => { const h = repoHeld.get(key); return h && Date.now() - h.at <= HELD_MAX ? h.v : null; };
-  const readRepos = async (kind, ps, keyOf, fn) => {
+  // `quick`: the caller names the repos still being read, so a repo with a list from before is waited for only shortly and
+  // that list stands in. Any other caller would take it as the answer (the news, the approvals), so it waits for the read.
+  const readRepos = async (kind, ps, keyOf, fn, quick = false) => {
     let over = false;
+    const done = new Map(); // what came in, also after its own short wait but before the others were done
     const got = await readAll(ps, ([ws, r]) => {
       const key = keyOf(ws, r);
       // a denial lets go of the held list whoever asked for the read, a refresh behind a kept answer too
       const read = async () => { const v = await fn(ws, r); if (v && v.denied) repoHeld.delete(key); return v; };
       return repoRead(key, repoTtl(key), read).then((v) => {
+        done.set(key, v);
         if (v && v.rows && flights[key]?.v === v) repoHeld.set(key, { v, at: Date.now() });
         // past the budget the lists were made without this read: what was composed from them goes, and the pages ask again
         if (over && v && (v.rows || v.denied)) {
@@ -513,9 +519,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         }
         return v;
       });
-    });
+    }, ([ws, r]) => quick && !!heldList(keyOf(ws, r)));
     over = true;
-    return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
+    return ps.map(([ws, r], j) => { const key = keyOf(ws, r); return settle(kind, ws, r, key, got[j] || (done.has(key) ? { v: done.get(key) } : null)); });
   };
   // the fields the fleet, the home and the classic page's list all read
   const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,baseRefName,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author,body';
@@ -548,11 +554,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // per repo: the PRs listed, the repos "no access" (no account the workspace declares can read it, with why), "unavailable"
   // (the read failed and there is no earlier answer to stand on) or "reading" (past the budget, still being read)
-  const listedInfo = async (kind, wss, days = 0) => {
+  const listedInfo = async (kind, wss, days = 0, quick = false) => {
     const window = days > SHARED_WINDOW ? Math.min(365, days) : SHARED_WINDOW;
     const list = []; const access = []; const unavailable = []; const reading = [];
     const ps = pairs(wss);
-    const got = await readRepos(kind, ps, listedKey(kind, window), listedRead(kind, window));
+    const got = await readRepos(kind, ps, listedKey(kind, window), listedRead(kind, window), quick);
     ps.forEach(([ws, r], i) => {
       const v = got[i];
       if (!v) unavailable.push(r.name);
@@ -1141,8 +1147,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the same for a page of its own: one answered "loading" is told when that read is done, if it brought something (`good`).
   // A PAGE KEEPS ITS LIST WHILE THE NEW ONE LOADS (b238): `held` gives what the read before this one brought, or null. It is
   // the answer meanwhile, marked `behind`, and the feed still names the read in `loading`, so the page asks again.
-  const withinSaid = async (p, good, held = () => null) => {
-    const r = await within(p, FAST_WAIT());
+  // With something held the wait is short (b108): he sees the list from before at once, and the new one when it is in.
+  const has = (v) => v !== null && v !== undefined;
+  const withinSaid = async (p, good, held = () => null, wait = has(held()) ? HELD_WAIT() : FAST_WAIT()) => {
+    const r = await within(p, wait);
     if (r) return r;
     Promise.resolve(p).then((v) => { if (good(v)) arrived(); }, () => {});
     const had = held();
@@ -1155,8 +1163,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const home = async (wss, all) => {
     const wait = FAST_WAIT();
     const loading = []; const unavailable = [];
-    const read = async (name, p) => {
-      const r = await within(p, wait);
+    // `held`: the part has an answer from before, which stands in for a slower read (still named in `loading`)
+    const read = async (name, p, held = false) => {
+      const r = await within(p, held ? HELD_WAIT() : wait);
       if (!r) {
         loading.push(name);
         // some answer when their command failed too: usage and approvals with an object, decisions with an empty list
@@ -1181,7 +1190,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     });
     const readIds = async () => {
       const had = homeIds.get(k);
-      const r = await within(idP, wait);
+      const r = await within(idP, had && Date.now() - had.at <= HOME_IDS_MAX ? HELD_WAIT() : wait);
       if (!r) {
         // a roster that failed answers with the last one, or none
         idP.then(() => { if (goodRead('agents')) arrived(); }, () => {});
@@ -1193,8 +1202,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return r.v;
     };
     const [who, doc, needsRead, pullsRead, use, apprRead] = await Promise.all([
-      readIds(), read('fleet', boxFleet()), read('decisions', Promise.resolve(decisions()).then(visibleCards)),
-      read('prs', prsP), read('usage', usage(wss)), read('approvals', apprP),
+      readIds(), read('fleet', boxFleet()), read('decisions', Promise.resolve(decisions()).then(visibleCards), has(cache?.decisions?.v)),
+      read('prs', prsP, has(openHeld(wss))), read('usage', usage(wss)), read('approvals', apprP),
     ]);
     // open PRs read slower than the wait: the ones from before, with the approvals held for them, both still in `loading`
     const pulls = pullsRead ?? openHeld(wss);
@@ -1359,7 +1368,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // The reader answers its `empty` [] when no read has ever succeeded: that is
   // no answer, never "nothing waiting", so it is unavailable here.
   const decisionsFeed = async (wss, all) => {
-    const r = await withinSaid(decisions(), () => goodRead('decisions'));
+    const r = await withinSaid(decisions(), () => goodRead('decisions'), () => null, has(cache?.decisions?.v) ? HELD_WAIT() : FAST_WAIT());
     const read = !!cache && !!cache.decisions && cache.decisions.v !== undefined;
     // a read slower than the wait: the list from before it, with its time, still named in `loading`
     const got = r ? r.v : read ? cache.decisions.v : null;
@@ -3054,7 +3063,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     homeOf: (wss) => slow(`pulls:home:${wsKey(wss)}`, 3000, () => home(wss, false)),
     checkpointOf: (wss) => checkpointFeed(wss),
     backlogOf: (wss) => backlogFeed(wss),
-    listedOf: (kind, wss, days) => listedInfo(kind, wss, days),
+    listedOf: (kind, wss, days) => listedInfo(kind, wss, days, true),
     withheldPr,
     // A legacy call can need the original head label as well as the forge's ref.
     branchOf: (ws, repo, number) => run(CEL(), ['pr', 'view', `${repo}#${number}`, '--json', '--workspace', ws.name], 20000).then((out) => JSON.parse(out || '{}')),
@@ -3204,6 +3213,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // (`stale` here; /api/state, whose `stale` already lists stale worktrees,
   // marks its saved answer `saved: true` - both carry `as_of`.)
   const FAST_FEEDS = ['load', 'teams', 'services'];
+  // how long an answer waits for a new read when it holds the one from before
+  const HELD_WAIT = () => Math.min(FAST_WAIT(), Number(process.env.CEL_DASH_HELD_WAIT_MS) || 150);
   const FAST_WAIT = () => Number(process.env.CEL_DASH_SNAPSHOT_FAST_MS) || 1000;
   const whole = new Set();
   const builds = new Map();

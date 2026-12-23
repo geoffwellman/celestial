@@ -736,7 +736,8 @@ done | jq -sc '.'
 EOF
   chmod +x "$T/runlist"
 }
-_v2_run_status() { _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[] | select(.id == "261208-090000-a1b2") | .status'; }
+# once nothing is still being read: an ask just after a change may answer with the list from before, and says so (b108)
+_v2_run_status() { _v2_runs_settled; _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[] | select(.id == "261208-090000-a1b2") | .status'; }
 
 
 

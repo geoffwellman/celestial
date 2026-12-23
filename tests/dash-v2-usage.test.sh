@@ -849,6 +849,7 @@ test_v2_home_cost_runs_and_pipeline_metadata_refresh_independently() {
   _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null
   v="$(_v2_spawned 'pipeline validate')"; r="$(_v2_spawned 'pipeline run')"
   sleep 0.2; printf 'pipeline: widget\n' > "$p/widget.yaml"
+  _v2_runs_settled || _v2_fail 'the changed pipeline did not settle'
   assert_eq "$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.products[] | select(.name == "widget") | .pipeline')" invalid
   assert_eq "$(_v2_spawned 'pipeline run')" "$r"
   assert_eq "$(_v2_spawned 'pipeline validate')" "$((v + 1))"
