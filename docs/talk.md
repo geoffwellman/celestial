@@ -124,9 +124,10 @@ minutes: the talk still ends when it was always going to (see
 | `list_open_prs` | the open PRs in the product's repos, each with its review and CI state |
 | `draft_item` | collects a draft (title, why, criteria) for the lead and gives the read-back to say to him; sends and writes nothing |
 | `hand_off` | sends one draft he said yes to, to the lead, now ([Live](#live-requests-and-answers-during-the-talk)) |
+| `cancel_draft` | cancels a draft he does not want, so it is never sent; one already sent is told it was cancelled ([Cancel or replace](#cancel-or-replace)) |
 | `list_decisions`, `read_decision` | the owner's open decision cards about the product, and one card whole in plain English (below) |
 | `propose_answer`, `confirm_answer` | record his answer to a card, in two steps (below) |
-| `in_flight` | each building or built item with its PRs' state, review and CI, and what waits on him |
+| `in_flight` | each building or built item with each PR's state from the forge (open, with its review and CI; merged, with the day; closed without merging; or unknown), and what waits on him. The PRs are read together, at most 8 at once and under about 6 seconds; one that is not answered in time is unknown, and an unknown is not asked again for 30 seconds. When the open list failed, only the first 8 PRs are asked. |
 | `show_screen` | opens the owner's Backlog, Decisions or Risk checkpoint screen on the item the voice is reading, so he watches it. It only shows: it changes nothing, labels no call, and answers no card |
 | `send_note` | his note, in his words, to the product's lead or builder |
 
@@ -182,10 +183,11 @@ starts is a run of it he said yes to:
 | `list_pages`, `read_page` | the product's plan and spec pages |
 | `list_open_prs` | the open PRs in the product's repos, each with its review and CI state |
 | `show_screen` | opens his Backlog, Decisions or Risk checkpoint screen on the item the voice is reading; it only shows, and changes nothing |
-| `in_flight` | each building or built item with its PRs' state, review and CI, and what waits on him |
+| `in_flight` | each building or built item with each PR's state from the forge (open, with its review and CI; merged, with the day; closed without merging; or unknown), and what waits on him. The PRs are read together, at most 8 at once and under about 6 seconds; one that is not answered in time is unknown, and an unknown is not asked again for 30 seconds. When the open list failed, only the first 8 PRs are asked. |
 | `list_decisions`, `read_decision` | his open decision cards about the product, and one card whole; it says where he answers it, and records no answer |
 | `draft_request` | collects something he wants the orchestrator to do (title, what and why) and gives the read-back to say to him; sends and does nothing |
 | `hand_off` | sends one request he said yes to, to `<product>-orch`, now ([Live](#live-requests-and-answers-during-the-talk)) |
+| `cancel_draft` | cancels a request he does not want, so it is never sent; one already sent is told it was cancelled ([Cancel or replace](#cancel-or-replace)) |
 | `start_run` | only when the product's saved pipeline's `start` names `owner`: starts a run of that pipeline from his ask, after its read-back and his yes ([Runs by voice](#runs-by-voice)) |
 
 `<product>-orch` acts on a request with the authority it already has
@@ -210,6 +212,7 @@ request the owner said yes to, to core:
 | `list_decisions`, `read_decision` | his open decision cards in every workspace, and one card whole; it says where he answers it, and records no answer |
 | `draft_request` | collects something he wants core to do (title, what and why) and gives the read-back to say to him; sends and does nothing |
 | `hand_off` | sends one request he said yes to, to core, now ([Live](#live-requests-and-answers-during-the-talk)) |
+| `cancel_draft` | cancels a request he does not want, so it is never sent; one already sent is told it was cancelled ([Cancel or replace](#cancel-or-replace)) |
 
 A call names the workspace and product it is about; left out, they are the
 ones the talk was started from. A workspace or product the box does not have
@@ -232,6 +235,34 @@ now?" Say yes and it is in that agent's inbox within seconds, as its own
 message from you, and the voice tells you it is sending it. The talk goes
 on. You can send several in one talk, each after its own read-back and its
 own yes. Say no, or change your mind, and nothing is sent.
+
+### Cancel or replace
+
+When you cancel a request, or say a new version replaces it, the voice calls
+`cancel_draft {draft: <n>}`, or the draft tool with `replaces: <n>`, and says
+only what the answer says happened. A request cancelled before it is sent is
+never sent: not when you say yes to another, and not when the talk ends. The
+Talk screen shows it as cancelled, or as replaced by the request that replaces
+it, and not sent. A request that already went to the agent during the talk
+cannot be unsent: the agent gets one follow-up saying you cancelled it (or
+replaced it), and the answer says so. A cancel that arrives after the talk has
+ended changes nothing: a request the end-of-talk message already carried is
+said to be with the agent. A hand-off that died mid-send leaves a claim behind;
+that claim is no longer in flight after the hand-off's own window, so a cancel
+of it is taken, and the agent is told once in case the send had landed. A
+cancel while a hand-off is on its way is kept as a wish: nothing resends the
+request at the end of the talk, and if the send lands, the agent is sent the
+follow-up. The follow-up is claimed before it is sent, so two cancels at once
+send one, and a follow-up that does not go is tried again. The talk shows a
+follow-up as told only when it went: if it did not, the end of the talk tries
+once more, and if that fails too, the end message itself names the cancelled
+request, since it is the last chance to tell the agent.
+
+**The answer is formatted.** An agent's answer shows on the Talk screen as
+Markdown: its **bold**, its lists, its `code` and its http(s) links. No HTML in
+an answer is rendered; a tag shows as the text it is. A fenced code block
+(three backticks) shows as its lines as written, in a box that scrolls
+sideways on a phone; a fence never closed runs to the end of the answer.
 
 **The answer is spoken.** When the agent answers, the voice tells you what
 it said, whichever screen of the dashboard you are on. If the agent says it

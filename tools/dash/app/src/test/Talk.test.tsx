@@ -1319,3 +1319,88 @@ test("what Check said about one voice is shown only while that voice is picked",
   await user.click(screen.getByRole("radio", { name: "ChatGPT Realtime" }))
   expect(screen.getByText(/OpenAI answered in 0.9 s/)).toBeInTheDocument()
 })
+
+// an agent's answer is Markdown on the Talk page (a3): its bold, lists, code and links show formatted, and no HTML in it is
+// ever rendered - a tag shows as the text it is, and only an http(s) link is a link
+test("an agent's answer shows its bold, lists, code and links formatted, and no HTML in it is rendered", async () => {
+  const talks = talkStatus().products[0].talks
+  const text = [
+    "**A correction first.** Built means merged.",
+    "",
+    "- Item `b2` is built",
+    '- Use <b onclick="alert(1)">this</b> and <img src=x onerror="alert(1)">',
+    "",
+    "1. Open [the pull request](https://example.test/widget/3)",
+    "2. Open [a bad link](javascript:alert(1))",
+    "",
+    "<script>window.hacked = true</script>",
+  ].join("\n")
+  status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], news: [{ ...answer, text }] }] }] })
+  await open()
+  const region = await screen.findByRole("region", { name: "Earlier talks" })
+  const quote = region.querySelector("blockquote")!
+  expect(quote.querySelector("strong")).toHaveTextContent("A correction first.")
+  expect(quote.querySelector("code")).toHaveTextContent("b2")
+  expect([...quote.querySelectorAll("ul > li")].map((li) => li.textContent)).toEqual(["Item b2 is built", 'Use <b onclick="alert(1)">this</b> and <img src=x onerror="alert(1)">'])
+  expect([...quote.querySelectorAll("ol > li")].map((li) => li.textContent)).toEqual(["Open the pull request", "Open a bad link"])
+  expect([...quote.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://example.test/widget/3"])
+  expect(quote.querySelector("img, script, b, [onclick]")).toBeNull()
+  expect(quote.textContent).toContain("<script>window.hacked = true</script>")
+  expect((window as unknown as { hacked?: boolean }).hacked).toBeUndefined()
+})
+
+// what became of a request the owner cancelled or replaced in a talk: never sent, and said so (a1 on the page)
+test("a request cancelled or replaced in a talk shows as not sent, and one that went before it was cancelled says so", async () => {
+  const user = userEvent.setup()
+  const talks = talkStatus().products[0].talks
+  const at = "2026-12-05T09:02:00.000Z"
+  const drafts: Draft[] = [
+    { title: "Drop the old banner", why: "It is stale.", criteria: [], at, cancelled: { at: "2026-12-05T09:03:00.000Z" } },
+    { title: "Put gadget first", why: "Its launch comes first.", criteria: [], at, cancelled: { at: "2026-12-05T09:03:10.000Z", replaced: 3 } },
+    { title: "Fix the sign-in", why: "It fails.", criteria: [], at, sent: "2026-12-05T09:02:30.000Z", told: "2026-12-05T09:04:00.000Z", cancelled: { at: "2026-12-05T09:04:00.000Z" } },
+    { title: "Rank the queue", why: "It died on the way.", criteria: [], at, cancelled: { at: "2026-12-05T09:05:00.000Z", maybe: true } },
+    { title: "Ask for a report", why: "A new version went.", criteria: [], at, sent: "2026-12-05T09:05:30.000Z", cancelled: { at: "2026-12-05T09:06:00.000Z", replaced: 6 } },
+  ]
+  status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], drafts }, talks[0]] }] })
+  await open()
+  const region = await screen.findByRole("region", { name: "Earlier talks" })
+  await user.click(within(region).getByRole("button", { name: "Open talk 0c0de0c0" }))
+  const list = await within(region).findByRole("list", { name: "Requests of talk 0c0de0c0" })
+  expect(list).toHaveTextContent(/Drop the old banner[\s\S]*Cancelled during the talk; not sent\./)
+  expect(list).toHaveTextContent(/Put gadget first[\s\S]*Replaced by request 3 during the talk; not sent\./)
+  expect(list).toHaveTextContent(/Fix the sign-in[\s\S]*Cancelled after it was sent to core during the talk; a follow-up told core\./)
+  expect(list).toHaveTextContent(/Rank the queue[\s\S]*Cancelled during the talk, when it may already have gone to core; core has not been told yet\./)
+  expect(list).toHaveTextContent(/Ask for a report[\s\S]*Replaced by request 6 after it was sent to core during the talk; core has not been told yet\./)
+  expect(list).not.toHaveTextContent("Sent to core during the talk")
+})
+
+// a fenced code block in an answer is its lines as written: no lists, marks or links are read inside it, and a fence that
+// is never closed runs to the end of the answer (the box scrolls sideways inside itself at a phone's width)
+test("an answer's fenced code shows as a code block: its lines as written, and an unclosed fence runs to the end", async () => {
+  const talks = talkStatus().products[0].talks
+  const text = [
+    "Run this:",
+    "```sh",
+    "- not a list",
+    "**not bold** and `not code`",
+    "```",
+    "After the block.",
+    "",
+    "```",
+    "- kept to the end",
+    "[no link](https://example.test)",
+  ].join("\n")
+  status = talkStatus({ products: [{ ...talkStatus().products[0], talks: [{ ...talks[1], news: [{ ...answer, text }] }] }] })
+  await open()
+  const region = await screen.findByRole("region", { name: "Earlier talks" })
+  const quote = region.querySelector("blockquote")!
+  const blocks = quote.querySelectorAll("pre.tk-code")
+  expect(blocks).toHaveLength(2)
+  expect(blocks[0].textContent).toBe("- not a list\n**not bold** and `not code`")
+  expect(blocks[1].textContent).toBe("- kept to the end\n[no link](https://example.test)")
+  expect(blocks[0].querySelector("strong")).toBeNull()
+  expect(blocks[1].querySelector("a")).toBeNull()
+  expect(quote.querySelector("ul")).toBeNull()
+  expect(quote.querySelector("a")).toBeNull()
+  expect(quote).toHaveTextContent("After the block.")
+})

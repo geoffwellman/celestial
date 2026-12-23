@@ -140,7 +140,7 @@ test_talk_grant_locks_the_session_and_never_hands_out_the_key() {
   assert_eq "$(jq -r "$s.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName" <<<"$g")" "Kore"
   assert_eq "$(jq -c "$s | [has(\"inputAudioTranscription\"), has(\"outputAudioTranscription\")]" <<<"$g")" "[true,true]"
   assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g")" \
-    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note cancel_draft hand_off"
   assert_eq "$(jq -r "$s.tools[0].functionDeclarations[1].parameters.type" <<<"$g")" "OBJECT"
   assert_contains "$(jq -r "$s.systemInstruction.parts[0].text" <<<"$g")" 'the lead of the product "widget"'
   # short-lived: a minute to start, the session's ten minutes to talk
@@ -464,7 +464,7 @@ test_talk_resume_keeps_one_session_one_transcript_and_one_reservation() {
   assert_eq "$(jq -cS "$s | del(.sessionResumption)" <<<"$g2")" "$(jq -cS "$s | del(.sessionResumption)" <<<"$g1")"
   assert_contains "$(jq -r "$s.systemInstruction.parts[0].text" <<<"$g2")" 'the lead of the product "widget"'
   assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g2")" \
-    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note cancel_draft hand_off"
   assert_eq "$(jq -r .body.expireTime <<<"$g2")" "$(jq -r .body.expireTime <<<"$g1")"
   assert_eq "$(jq -r .body.expireTime <<<"$g2")" "$expires"
   assert_eq "$(jq -c '[.body.uses, (.body | has("fieldMask")), .key]' <<<"$g2")" "[1,false,\"$TK_KEY\"]"
@@ -548,7 +548,7 @@ out.asks = resumed.length;
   # only once the pick-up token's minute has passed
   assert_eq "$(jq -c .window <<<"$out")" '[0.1,0.06]'
   assert_eq "$(jq -c .r1 <<<"$out")" '[200,true,"r2",true]'
-  assert_eq "$(jq -c '.asked | [.handle, .tools, .model, .voice]' <<<"$out")" '["h1",14,"gemini-4-live","Kore"]'
+  assert_eq "$(jq -c '.asked | [.handle, .tools, .model, .voice]' <<<"$out")" '["h1",15,"gemini-4-live","Kore"]'
   assert_contains "$(jq -r .asked.system <<<"$out")" 'You are the voice of widget-lead, the lead of the product "widget"'
   assert_eq "$(jq -r .sameEnd <<<"$out")" "true"
   assert_eq "$(jq -r .refused <<<"$out")" "502"
@@ -795,7 +795,7 @@ console.log(JSON.stringify({ grant: g.code, provider: g.body.provider, url: g.bo
 JS
   local out; out="$(node "$T/fake.mjs")"
   rm -rf "$T"
-  assert_eq "$out" '{"grant":200,"provider":"fake","url":"fake://voice","usd":0.1,"tools":14,"drafted":1,"end":200,"line":"fake says no","mailed":1}'
+  assert_eq "$out" '{"grant":200,"provider":"fake","url":"fake://voice","usd":0.1,"tools":15,"drafted":1,"end":200,"line":"fake says no","mailed":1}'
 }
 
 # DECISIONS BY VOICE (docs/talk.md): the owner's own talk reads his cards
@@ -926,9 +926,9 @@ test_talk_never_answers_without_his_yes_nor_a_decide_first_card_nor_for_a_test_o
 }
 
 # ---- Talk to (docs/talk.md, "Talk to"): the lead, the orchestrator, or core --
-TK_LEAD_TOOLS="list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
-TK_CORE_TOOLS="list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request hand_off"
-TK_ORCH_TOOLS="list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request hand_off"
+TK_LEAD_TOOLS="list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note cancel_draft hand_off"
+TK_CORE_TOOLS="list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request cancel_draft hand_off"
+TK_ORCH_TOOLS="list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request cancel_draft hand_off"
 TK_CORE='{"ws":"alpha","product":"widget","to":"core","webdriver":false,"activated":true}'
 TK_ORCH='{"ws":"alpha","product":"widget","to":"orchestrator","webdriver":false,"activated":true}'
 _tk_grant_core() { _tk_post grant "$TK_CORE" >/dev/null; jq -r .session "$T/out"; }

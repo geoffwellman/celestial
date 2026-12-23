@@ -1910,6 +1910,19 @@ td.meta {
   color: var(--ui-muted-foreground);
 }
 
+/* an answer's code block: its own box, which scrolls sideways inside itself and never widens the page at a phone's width */
+.tk-talks pre.tk-code,
+.tk-open pre.tk-code {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0;
+  padding: calc(var(--ui-spacing) * 2);
+  border-radius: 6px;
+  background: rgb(127 127 127 / 0.12);
+  white-space: pre;
+  font-size: 0.8125rem;
+}
+
 .tk-talks blockquote {
   padding-inline-start: calc(var(--ui-spacing) * 3);
   border-inline-start: 2px solid var(--working);

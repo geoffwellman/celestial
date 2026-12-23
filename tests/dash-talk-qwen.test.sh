@@ -160,7 +160,7 @@ await b.closed;
 ')"
   assert_eq "$(jq -c .grant <<<"$out")" '[200,"qwen","Qwen realtime","/api/talk/relay",true,"blocking","qwen3.8-omni-flash-realtime"]'
   assert_eq "$(jq -c .upstream <<<"$out")" "[1,\"/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime\",\"Bearer $TQ_KEY\"]"
-  assert_eq "$(jq -c .setup <<<"$out")" '["session.update","Tina",true,14,"function","list_backlog","qwen3-asr-flash-realtime",["text","audio"]]'
+  assert_eq "$(jq -c .setup <<<"$out")" '["session.update","Tina",true,15,"function","list_backlog","qwen3-asr-flash-realtime",["text","audio"]]'
   assert_eq "$(jq -c .ready <<<"$out")" '["session.created","session.updated"]'
   assert_eq "$(jq -c .forwarded <<<"$out")" '[{"type":"input_audio_buffer.append","audio":"AAAA"},{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"c1","output":"{}"}},{"type":"response.create"}]'
   assert_eq "$(jq -c .heard <<<"$out")" '["Hello"]'

@@ -90,7 +90,8 @@ const fake = {
 };
 const starts = [];
 let startAnswer = null;
-const talk = createTalk({ run, visibleCards: async (list) => list, withheldPr: async () => false, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
+const talk = createTalk({ run, visibleCards: async (list) => list, withheldPr: async () => false, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state',   now: () => t,
+  prView: async (ws, repo, n) => ((fx.views || {})[repo + '#' + n] ?? null),
   workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }, { name: 'beta', wsdir: '$T/beta' }], openPrs: async () => (fx.prs === null ? null : fx.prs || []),
   agents: async () => (fx.agents === null ? undefined : (fx.agents || []).map((a) => ({ ...a, workspace: a.ws === 'alpha' ? '$T/ws' : a.ws === 'beta' ? '$T/beta' : null }))),
   pipelines: {
@@ -304,27 +305,27 @@ test_talk_voice_says_what_is_in_flight_from_the_backlog_and_the_forge() {
     {"repo":"widget","number":7,"title":"Themes","reviewDecision":"CHANGES_REQUESTED","review":"CHANGES_REQUESTED","isDraft":false,"statusCheckRollup":[{"conclusion":"FAILURE","status":"COMPLETED"},{"status":"IN_PROGRESS"}]},
     {"repo":"gadget","number":1,"title":"Not widget","reviewDecision":"APPROVED","review":"APPROVED","isDraft":false,"statusCheckRollup":[]}]'
   out="$(TV_REVIEWS='{"widget#5":{"verdict":"approved","by":"widget-pr-5-review","head":"abcdef1234567","at":"2026-12-07T09:00:00Z"}}' \
-    TV_FIXTURE="{\"decisions\":$TV_DECISIONS,\"items\":$items,\"prs\":$prs}" _tv_run '
+    TV_FIXTURE="{\"decisions\":$TV_DECISIONS,\"items\":$items,\"prs\":$prs,\"views\":{\"widget#3\":{\"state\":\"merged\",\"merged_at\":\"2026-12-06T09:00:00Z\",\"closed_at\":\"2026-12-06T09:00:00Z\"}}}" _tv_run '
 const g = await grant();
 out.flight = await tool(g, "in_flight", {});
 out.asked = cels.find((a) => a[0] === "backlog");
 ')" || return 1
   assert_eq "$(jq -r .flight.read <<<"$out")" "$(cat <<'EOF'
 b1 "Sign-in" is building (builder widget-orch): widget#5 is open, review approved by widget-pr-5-review at abcdef1, CI green.
-b2 "Export" is built (builder widget-orch): widget#3 is not open (merged or closed), review unknown, CI unknown.
+b2 "Export" is built (builder widget-orch): widget#3 is merged on 2026-12-06.
 b3 "Search" is building (builder widget-orch): no pull request yet.
 b4 "Themes" is built (builder widget-orch): widget#7 is open, review changes requested, CI failing.
 Waiting on him: 6 cards - "Pick a style" (urgent), "Keep nightly backups", "Add the payments key" (a to-do), "Label yesterday's calls", "Routed for widget", "Short labels".
 EOF
 )"
   assert_eq "$(jq -c .asked <<<"$out")" '["backlog","list","--status","building,built","--product","widget","--workspace","alpha","--json"]'
-  assert_eq "$(jq -c '[.flight.items[] | .prs[] | [.pr, .ci]]' <<<"$out")" '[["widget#5","green"],["widget#3","unknown"],["widget#7","failing"]]'
+  assert_eq "$(jq -c '[.flight.items[] | .prs[] | [.pr, .state]]' <<<"$out")" '[["widget#5","open"],["widget#3","merged"],["widget#7","open"]]'
   # the forge not answering is said, never drawn as merged
   out="$(TV_FIXTURE="{\"decisions\":[],\"items\":$items,\"prs\":null}" _tv_run '
 const g = await grant();
 out.flight = await tool(g, "in_flight", {});
 ')" || return 1
-  assert_contains "$(jq -r .flight.read <<<"$out")" "widget#5 is unknown: the forge did not answer, review unknown, CI unknown."
+  assert_contains "$(jq -r .flight.read <<<"$out")" "widget#5 is unknown: the forge did not answer"
   assert_contains "$(jq -r .flight.read <<<"$out")" "Nothing waits on him."
 }
 
@@ -369,7 +370,7 @@ out.merge = await tool(g, "merge_pr", { number: 5 });
     "[[\"widget-lead\",\"NOTE from the owner, by voice (talk $g): Rank export first.\",\"owner\",\"owner\"],[\"widget-orch\",\"NOTE from the owner, by voice (talk $g): Ping me when CI is green.\",\"owner\",\"owner\"],[\"widget-lane-export\",\"NOTE from the owner, by voice (talk $g): Keep the CSV columns.\",\"owner\",\"owner\"]]"
   assert_eq "$(jq -r '.mail | length' <<<"$out")" "5"
   assert_eq "$(jq -r '.tools | join(" ")' <<<"$out")" \
-    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note cancel_draft hand_off"
   assert_eq "$(jq -r '[.tools[] | select(test("land|merge|close|start|stop|spawn|kill|add|edit|rank|drop|sign|accept|reject|update|delete"))] | length' <<<"$out")" "0"
   assert_eq "$(jq -r .merge.error <<<"$out")" "There is no tool called merge_pr."
 }
@@ -423,10 +424,10 @@ out.lead_card = await tool(l, "read_decision", { id: "1765100000000000021" });
 out.lead_list = await tool(l, "list_decisions", {});
 ')" || return 1
   assert_eq "$(jq -r '.tools | join(" ")' <<<"$out")" \
-    "list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request hand_off"
+    "list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request cancel_draft hand_off"
   assert_eq "$(jq -r '[.tools[] | select(test("land|merge|close|start|stop|spawn|kill|add|edit|rank|drop|sign|accept|reject|update|delete|send|answer|confirm|propose|note|restart"))] | length' <<<"$out")" "0"
   assert_eq "$(jq -r '.leadTools | join(" ")' <<<"$out")" \
-    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note cancel_draft hand_off"
   assert_eq "$(jq -c '[.products.workspaces[] | [.workspace, [.products[] | [.name, .lead]]]]' <<<"$out")" \
     '[["alpha",[["widget",true],["widget-x",true],["gadget",true]]],["beta",[["kiosk",false]]]]'
   assert_eq "$(jq -c '[.agents.agents[] | [.name, .runs_on, .status, .workspace]]' <<<"$out")" '[["root","omp","idle",null],["kiosk-orch","pi","working","beta"]]'
@@ -504,7 +505,7 @@ out.draft = await tool(g, "draft_request", { title: "Fix CI on the sign-in PR", 
 out.calls = [...new Set(cels.map((a) => a.slice(0, 2).join(" ")))].sort();
 ')" || return 1
   assert_eq "$(jq -r '.tools | join(" ")' <<<"$out")" \
-    "list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request hand_off"
+    "list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request cancel_draft hand_off"
   assert_eq "$(jq -r '[.tools[] | select(test("land|merge|close|start|stop|spawn|kill|add|edit|rank|drop|sign|accept|reject|update|delete|send|answer|confirm|propose|note|restart|rerun|push"))] | length' <<<"$out")" "0"
   assert_eq "$(jq -c '.backlog | [.product, .items[0].id]' <<<"$out")" '["widget","b1"]'
   assert_eq "$(jq -r .item.title <<<"$out")" "Sign in"
@@ -585,17 +586,17 @@ out.gadget_tools = granted.tools.map((y) => y.name);
 out.gadget_start = await tool(gd, "start_run", { ask }, [said], 1);
 out.final_starts = starts.length;
 ')" || return 1
-  local orch="list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request hand_off"
+  local orch="list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request cancel_draft hand_off"
   # offered to widget's orchestrator, whose pipeline is his to start, and to no other talk
   assert_eq "$(jq -r '.tools | join(" ")' <<<"$out")" "$orch start_run"
   assert_contains "$(jq -r .system <<<"$out")" "When he asks for a run, call start_run with his ask in his words."
   assert_eq "$(jq -r '.gadget_tools | join(" ")' <<<"$out")" "$orch"
   assert_eq "$(jq -r .gadget_start.error <<<"$out")" "There is no tool called start_run."
   assert_eq "$(jq -r '.lead_tools | join(" ")' <<<"$out")" \
-    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off"
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note cancel_draft hand_off"
   assert_eq "$(jq -r .lead.error <<<"$out")" "There is no tool called start_run."
   assert_eq "$(jq -r '.core_tools | join(" ")' <<<"$out")" \
-    "list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request hand_off"
+    "list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request cancel_draft hand_off"
   # the first call starts nothing: it gives the read-back
   assert_eq "$(jq -r .first.read_back <<<"$out")" "I will start a run of widget's pipeline, asked by you: Export the audit log as CSV. Shall I start it now?"
   assert_contains "$(jq -r .first.next <<<"$out")" "Nothing is started yet."
@@ -788,9 +789,9 @@ What was said just before:
 Voice: Here is what I will send widget-orch: Magic link sign in. Shall I send it now?
 Owner: Yes, go ahead'
   # a6: the whole tool set of each choice; the one that sends is the hand-off, and the only `cel` these talks ran wrote mail
-  assert_eq "$(jq -r '.tools[]' <<<"$out")" "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note hand_off
-list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request hand_off
-list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request hand_off"
+  assert_eq "$(jq -r '.tools[]' <<<"$out")" "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight show_screen send_note cancel_draft hand_off
+list_backlog show_item list_pages read_page list_open_prs in_flight show_screen list_decisions read_decision draft_request cancel_draft hand_off
+list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request cancel_draft hand_off"
   assert_eq "$(jq -c .writes <<<"$out")" '["inbox send"]'
 }
 
