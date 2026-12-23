@@ -725,10 +725,12 @@ fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
     let bad = |e: std::ffi::NulError| std::io::Error::new(std::io::ErrorKind::InvalidInput, e);
     let a = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(bad)?;
     let b = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(bad)?;
+    // The system call itself: musl, which the installed runtime links, has no renameat2 wrapper.
     // SAFETY: both paths are NUL-terminated and live across the call; AT_FDCWD resolves them against
     // the working directory, as rename(2) does.
     let r = unsafe {
-        libc::renameat2(
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             a.as_ptr(),
             libc::AT_FDCWD,
