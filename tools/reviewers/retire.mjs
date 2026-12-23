@@ -322,6 +322,8 @@ function nativeStructure(bytes, cwd) {
 //   unknown. (A running subagent or background task is also a live
 //   descendant, or a background-store task, and keeps the reviewer there.)
 // pi-statusline, pi-memory, pi-web-search and pi-anthropic-auth append none.
+// Pi itself appends `codemode-store` ({ set, delete }): the values a codemode
+// script stored for a later one, written only once that script has finished.
 const PLANNOTATOR_KEYS = ['framingDelivered', 'idleNoticePending', 'lastSubmittedPath', 'phase', 'phaseAddedTools', 'savedState'];
 const TODO_STATUSES = ['pending', 'in_progress', 'completed', 'deleted'];
 const TODO_ACTIONS = ['create', 'update', 'list', 'get', 'delete', 'clear'];
@@ -346,6 +348,9 @@ function extensionState(e) {
       && (d.savedState === null || object(d.savedState)))) return false;
     // returnToIdle leaves nothing of a phase behind
     return d.phase !== 'idle' || (!d.framingDelivered && d.lastSubmittedPath === null && d.savedState === null && d.phaseAddedTools.length === 0);
+  }
+  if (e.customType === 'codemode-store') {
+    return onlyKeys(d, ['set', 'delete']) && object(d.set) && Array.isArray(d.delete) && d.delete.every(k => typeof k === 'string');
   }
   if (e.customType === 'rpiv-todo-state') {
     return onlyKeys(d, ['action', 'params', 'tasks', 'nextId'], ['error']) && TODO_ACTIONS.includes(d.action) && object(d.params)
