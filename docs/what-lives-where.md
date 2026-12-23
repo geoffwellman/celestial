@@ -40,7 +40,9 @@ its repo has no open review in the reviewer registry (`~/.local/state/cel/review
 review); nothing in it was written for a day; no cargo build holds its lock (a `.cel-checkout.lock`, or a
 profile's `.cargo-lock`); and no process has a working directory, file or mapping in it. The sweep judges it
 again after moving it to a private name, so a review that starts while gc looks keeps it. If the registry
-cannot be read, no folder is removed and gc says so. The shared `target` (the runtime's), a `target-review`
+cannot be read, every folder is kept and the kept line says so. A `--job` or `--shared` reviewer writes no
+registry row, so a folder it shares is kept by the lock, the holds and the day, which cover it; a miss costs
+a rebuild. The shared `target` (the runtime's), a `target-review`
 without a repo, and `rt-src` are never removed. `cel gc --dry-run` lists each folder it would remove.
 
 ## The parsed settings cache
@@ -49,11 +51,14 @@ without a repo, and `rt-src` are never removed. `cel gc --dry-run` lists each fo
 A read makes the entry it needs, and a hit records its use without starting a process: the shell reads the
 entry's first byte, and the kernel sets the access time under the mount's rule (relatime, the usual mount,
 updates it once a day). `cel gc` removes an entry whose access time is a week old. On a noatime mount no read
-records a use, so an entry is made again once a week instead: harmless, one conversion. A pass examines at most 5,000 entries and runs for at
-most 3 seconds, and resumes where the last pass stopped (`gc-yaml-json.cursor` in the gc state), so
+records a use, so an entry is made again once a week instead: harmless, one conversion. A pass examines at
+most 5,000 entries, and its walk stops at 3 seconds (the clock starts after the folder is listed), but never
+before 500 entries, so a spent budget still advances the cursor. A pass cut by time says so in its line. The
+pass resumes where the last one stopped (`gc-yaml-json.cursor` in the gc state), so
 successive passes cover the whole folder. A temp file a killed writer left is removed once it is a day
 old. A reader whose entry is removed under it opens the entry on a descriptor, and when it is already gone,
-makes it again. `CEL_YAML_CACHE` moves the folder.
+makes it again; a moved copy of an entry a reader made again is removed, since an entry is keyed by its
+content. `CEL_YAML_CACHE` moves the folder.
 
 ## Cleanup safety
 

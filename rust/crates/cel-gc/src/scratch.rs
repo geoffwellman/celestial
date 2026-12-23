@@ -779,11 +779,7 @@ pub(crate) fn restore_moved(root: &Path, proc: &Proc, dry: bool) -> Vec<(String,
         let Some(n) = ent.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        let Some((pid, orig)) = n
-            .strip_prefix(MOVED)
-            .and_then(|r| r.split_once('-'))
-            .and_then(|(p, o)| Some((p.parse::<u32>().ok()?, o.to_string())))
-        else {
+        let Some((pid, orig)) = parse_moved(&n) else {
             continue;
         };
         if proc.exists(pid) && proc.comm(pid).starts_with("cel") {
@@ -803,6 +799,12 @@ pub(crate) fn restore_moved(root: &Path, proc: &Proc, dry: bool) -> Vec<(String,
         }
     }
     stuck
+}
+
+/// The pid that moved `name` aside, and the name it had, for a name a sweep made with [`MOVED`].
+pub(crate) fn parse_moved(name: &str) -> Option<(u32, String)> {
+    let (pid, orig) = name.strip_prefix(MOVED)?.split_once('-')?;
+    Some((pid.parse().ok()?, orig.to_string()))
 }
 
 /// Keeps a moved folder: back under its own name when that name is still free, with why it stays.

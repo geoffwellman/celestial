@@ -45,6 +45,9 @@ pub const BOUNDS: Bounds = Bounds {
     budget: Duration::from_secs(3),
 };
 
+/// The fewest entries a yaml-json pass examines, whatever its time budget says, so every pass advances.
+pub const MIN_BATCH: usize = 500;
+
 /// The prefix a reviewer's build folder carries, then the repo's name.
 pub const REVIEW_PREFIX: &str = "target-review-";
 
@@ -152,6 +155,8 @@ pub struct YamlPass {
     pub listed: usize,
     pub examined: usize,
     pub elapsed: Duration,
+    /// The walk stopped at its time budget with entries left, so the next pass goes on from the cursor.
+    pub cut_by_time: bool,
 }
 
 /// Why an entry goes, or None when it stays. An entry is in use while its access time is within
@@ -196,7 +201,12 @@ pub fn sweep_yaml(
         Ok(m) if !m.is_dir() => return p,
         Ok(_) => {}
     }
-    p.sweep.kept.extend(scratch::restore_moved(dir, proc, dry));
+    let redundant = drop_redundant_moved(dir, proc, dry, &mut p.sweep);
+    p.sweep.kept.extend(
+        scratch::restore_moved(dir, proc, dry)
+            .into_iter()
+            .filter(|(n, _)| !redundant.contains(n)),
+    );
     let mut names: Vec<String> = match fs::read_dir(dir) {
         Ok(rd) => rd
             .flatten()
@@ -210,6 +220,8 @@ pub fn sweep_yaml(
     };
     names.sort_unstable();
     p.listed = names.len();
+    // The budget clock starts after the listing, so a slow listing cannot spend the walk's time.
+    let walk = Instant::now();
     // The cursor names the last entry the previous pass examined; the walk resumes after it and
     // wraps once, so no entry waits behind the others. An empty cursor starts at the first.
     let after = fs::read_to_string(cursor)
@@ -219,7 +231,11 @@ pub fn sweep_yaml(
     let mut go = Vec::new();
     let mut last = None;
     for i in (start..names.len()).chain(0..start) {
-        if p.examined >= b.entries || started.elapsed() >= b.budget {
+        if p.examined >= b.entries {
+            break;
+        }
+        if p.examined >= MIN_BATCH && walk.elapsed() >= b.budget {
+            p.cut_by_time = true;
             break;
         }
         p.examined += 1;
@@ -254,7 +270,7 @@ pub fn sweep_yaml(
         }
     }
     if dry {
-        p.sweep.removed = go;
+        p.sweep.removed.extend(go);
     } else {
         remove_checked(
             dir,
@@ -339,19 +355,100 @@ fn remove_checked(
                 match res {
                     Ok(()) => s.removed.push(r),
                     Err(e) => {
-                        scratch::keep_back(s, root, r, &to, format!("could not be removed: {e}"))
+                        keep_moved(shape, s, root, r, &to, format!("could not be removed: {e}"))
                     }
                 }
             }
-            None => scratch::keep_back(s, root, r, &to, "changed while it was looked at".into()),
-            Some(why) => scratch::keep_back(s, root, r, &to, why),
+            None => keep_moved(
+                shape,
+                s,
+                root,
+                r,
+                &to,
+                "changed while it was looked at".into(),
+            ),
+            Some(why) => keep_moved(shape, s, root, r, &to, why),
         }
     }
 }
 
+/// Keeps a moved candidate under its own name. For an entry, a name a reader has made again in the
+/// meantime means the moved copy is redundant: it goes, since an entry is keyed by its content. A folder
+/// keeps the scratch sweep's rule, and stays moved when its name is taken.
+fn keep_moved(shape: Shape, s: &mut Sweep, root: &Path, r: Removed, moved: &str, why: String) {
+    if shape == Shape::Dir {
+        return scratch::keep_back(s, root, r, moved, why);
+    }
+    match scratch::rename_noreplace(&root.join(moved), &root.join(&r.name)) {
+        Ok(()) => s.kept.push((r.name, why)),
+        Err(e)
+            if e.raw_os_error() == Some(libc::EEXIST) && drop_moved_copy(root, moved, &r.name) =>
+        {
+            s.kept.push((
+                r.name,
+                format!("{why}; a reader made it again, so the moved copy is removed"),
+            ));
+        }
+        Err(e) => {
+            let msg = format!(
+                "{why}; left as {moved}: {}",
+                scratch::no_replace_reason(&e, &r.name)
+            );
+            s.kept.push((r.name, msg));
+        }
+    }
+}
+
+/// Removes a moved entry whose name is a regular file again. Both are regular files, and an entry is keyed
+/// by its content, so the file standing under the name is the same text. Anything else stays.
+fn drop_moved_copy(root: &Path, moved: &str, name: &str) -> bool {
+    regular(root, moved) && regular(root, name) && fs::remove_file(root.join(moved)).is_ok()
+}
+
+fn regular(root: &Path, name: &str) -> bool {
+    fs::symlink_metadata(root.join(name)).is_ok_and(|m| m.is_file())
+}
+
+/// Removes the moved copies a killed sweep left whose entry a reader has made again ([`keep_moved`]'s rule).
+/// A copy whose sweep may still be running is left to [`scratch::restore_moved`], which says so. A dry run
+/// lists them and removes nothing. Returns the names it handled.
+fn drop_redundant_moved(dir: &Path, proc: &Proc, dry: bool, s: &mut Sweep) -> Vec<String> {
+    let mut handled = Vec::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return handled;
+    };
+    for ent in rd.flatten() {
+        let Some(n) = ent.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some((pid, orig)) = scratch::parse_moved(&n) else {
+            continue;
+        };
+        if kind(&orig).is_none() || (proc.exists(pid) && proc.comm(pid).starts_with("cel")) {
+            continue;
+        }
+        if !regular(dir, &orig) || !regular(dir, &n) {
+            continue;
+        }
+        let bytes = fs::symlink_metadata(dir.join(&n)).map_or(0, |m| m.len());
+        if dry || fs::remove_file(dir.join(&n)).is_ok() {
+            let reason = format!("{orig} was made again; the moved copy is redundant");
+            handled.push(n.clone());
+            s.removed.push(Removed {
+                name: n,
+                bytes,
+                reason,
+            });
+        }
+    }
+    handled
+}
+
 /// The repos that have an open review, from the reviewer registry (lib/run.sh's `_reviewers_state`, a
 /// JSON array of rows with a string `repo` and `pane` and a non-null `pr`). A missing file is no review.
-/// A file that is not such a registry is an error: the caller keeps every folder.
+/// A file that is not such a registry is an error: the caller keeps every folder. The rows are the reviews
+/// `cel agent start reviewer --repo` launched; a `--job` or `--shared` reviewer writes none, so a folder it
+/// shares is kept by the build lock, the holds and the day untouched, not by this list.
 pub fn open_repos(path: &Path) -> Result<BTreeSet<String>, String> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
@@ -470,36 +567,6 @@ pub fn sweep_reviews(
         Ok(m) if !m.is_dir() => return s,
         Ok(_) => {}
     }
-    // A process whose holds cannot be seen from here (a pid namespace of its own) proves nothing.
-    if let Some(why) = scratch::nested_pid_namespace(proc) {
-        s.note = Some(why);
-        return s;
-    }
-    let open = match open {
-        Ok(o) => o,
-        Err(why) => {
-            s.note = Some(format!(
-                "the reviewer registry cannot be read ({why}), so no review build folder is removed"
-            ));
-            return s;
-        }
-    };
-    let real = match fs::canonicalize(root) {
-        Ok(p) => p.to_string_lossy().into_owned(),
-        Err(e) => {
-            s.note = Some(format!("{}: cannot be resolved ({e})", root.display()));
-            return s;
-        }
-    };
-    let root_dev = match fs::metadata(root) {
-        Ok(m) => m.dev(),
-        Err(e) => {
-            s.note = Some(format!("{}: cannot be read ({e})", root.display()));
-            return s;
-        }
-    };
-    let mounts = scratch::own_mounts(proc);
-    s.kept.extend(scratch::restore_moved(root, proc, dry));
     let rd = match fs::read_dir(root) {
         Ok(rd) => rd,
         Err(e) => {
@@ -525,6 +592,46 @@ pub fn sweep_reviews(
         }
     }
     cands.sort();
+    // A pid namespace of its own cannot see the holds of the others: nothing is removed there, and it is
+    // said only when there is a folder it would have looked at.
+    if let Some(why) = scratch::nested_pid_namespace(proc) {
+        if !cands.is_empty() {
+            s.note = Some(why);
+        }
+        return s;
+    }
+    s.kept.extend(scratch::restore_moved(root, proc, dry));
+    if cands.is_empty() {
+        return s;
+    }
+    let open = match open {
+        Ok(o) => o,
+        Err(why) => {
+            // a folder is kept because the registry cannot be read, so each candidate says so
+            for name in cands {
+                s.kept.push((
+                    name,
+                    format!("the reviewer registry cannot be read ({why}), so it is kept"),
+                ));
+            }
+            return s;
+        }
+    };
+    let real = match fs::canonicalize(root) {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => {
+            s.note = Some(format!("{}: cannot be resolved ({e})", root.display()));
+            return s;
+        }
+    };
+    let root_dev = match fs::metadata(root) {
+        Ok(m) => m.dev(),
+        Err(e) => {
+            s.note = Some(format!("{}: cannot be read ({e})", root.display()));
+            return s;
+        }
+    };
+    let mounts = scratch::own_mounts(proc);
     let proof = Proof::load(proc, uid, &real, shares);
     let mut old = Vec::new();
     for name in cands {
@@ -631,8 +738,13 @@ fn yaml_lines(y: &YamlPass, dir: &str, dry: bool) -> Vec<String> {
     }
     let total: u64 = y.sweep.removed.iter().map(|r| r.bytes).sum();
     let n = y.sweep.removed.len();
+    let cut = if y.cut_by_time {
+        ", cut by its time budget; the next pass goes on from there"
+    } else {
+        ""
+    };
     let reach = format!(
-        "{} of {} entries checked this pass in {:.2?}",
+        "{} of {} entries checked this pass in {:.2?}{cut}",
         y.examined, y.listed, y.elapsed
     );
     let mut out = Vec::new();

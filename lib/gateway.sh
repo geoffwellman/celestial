@@ -1752,7 +1752,12 @@ _gateway_pools_contradictions() { # <workspace> <wsdir> <mapped pool>
 # `pools --apply` refuses until it is fixed. Reads only: the merged workspace, its
 # pipelines and its lanes' files.
 _gateway_claude_profile_unbilled() { # <workspace> <wsdir>
-  local name="$1" wsdir="$2" extra="" f d p prod pn
+  local name="$1" wsdir="$2" wf extra="" f d p prod pn rc=0
+  # The merged workspace, read through its descriptor (_yaml_pin). Settings that cannot be produced are no
+  # check: 0. A check that runs returns jq's own status, so a workspace that could not be checked never reads
+  # as clean.
+  _yaml_pin _ws_effective_json "$wsdir" || return 0
+  wf="$_YAML_PIN_FD"
   for f in "$wsdir"/.cel/pipelines/*.yaml; do
     [ -f "$f" ] || continue
     pn="${f##*/}"; pn="${pn%.yaml}"
@@ -1772,7 +1777,7 @@ _gateway_claude_profile_unbilled() { # <workspace> <wsdir>
   # (run.sh: solo, orchestrator, lead, member and lane each take it, and
   # profile_resolve fills an empty runtime from it). A reviewer's binding is
   # excluded above, since it runs on pi. A profile nothing defines is no profile.
-  _yaml_with _ws_effective_json "$wsdir" jq -r --arg w "$name" --arg extra "$extra" --arg dr "$(ws_runtime "$wsdir" orchestrator)" --slurpfile c %FILE% '
+  jq -r --arg w "$name" --arg extra "$extra" --arg dr "$(ws_runtime "$wsdir" orchestrator)" --slurpfile c "/dev/fd/$wf" '
     def binds($scope; $rp):
       ($rp // {}) | to_entries[] | select(.key != "reviewer" and .key != "qa") | [.value, "\($scope).\(.key)"];
     $c[0] as $ws
@@ -1784,7 +1789,9 @@ _gateway_claude_profile_unbilled() { # <workspace> <wsdir>
     | group_by(.[0])[]
     | (.[0][0]) as $pn
     | select($P[$pn] != null and ((($P[$pn].runtime // "") | if . == "" then $dr else . end) == "claude") and (($P[$pn].via // "") != "gateway"))
-    | "workspace.\($w).profiles.\($pn)\tworkspace.\($w).profiles.\($pn): profile \($pn) runs claude on the box\u0027s own login (no via: gateway), and \($w) uses it (\(map(.[1]) | unique | join(", "))) - once pools apply its launches are refused; add via: gateway to profile \($pn)"' %FILE% 2>/dev/null || return 0
+    | "workspace.\($w).profiles.\($pn)\tworkspace.\($w).profiles.\($pn): profile \($pn) runs claude on the box\u0027s own login (no via: gateway), and \($w) uses it (\(map(.[1]) | unique | join(", "))) - once pools apply its launches are refused; add via: gateway to profile \($pn)"' "/dev/fd/$wf" 2>/dev/null || rc=$?
+  exec {wf}<&-
+  return "$rc"
 }
 
 # A product agent that would launch on claude with no profile bound runs on the
@@ -1797,16 +1804,20 @@ _gateway_claude_profile_unbilled() { # <workspace> <wsdir>
 # ws_product_names lists: a declared one, or a bare repo, whose bindings are its repos[] entry's.
 # A warning only - it does not stop an apply.
 _gateway_product_unbound_warnings() { # <workspace> <wsdir>
-  local name="$1" wsdir="$2" names
+  local name="$1" wsdir="$2" names wf rc=0
   [ "$(ws_runtime "$wsdir" orchestrator)" = claude ] || return 0
   names="$(ws_product_names "$wsdir" | jq -Rnc '[inputs | select(length > 0)]')" || return 0
-  _yaml_with _ws_effective_json "$wsdir" jq -nr --arg w "$name" --argjson names "$names" --slurpfile c %FILE% '
+  _yaml_pin _ws_effective_json "$wsdir" || return 0
+  wf="$_YAML_PIN_FD"
+  jq -nr --arg w "$name" --argjson names "$names" --slurpfile c "/dev/fd/$wf" '
     $c[0] as $ws
     | $names[] as $n
     | ([($ws.products // [])[]?, ($ws.repos // [])[]?] | map(select(.name == $n) | .role_profiles // {})) as $own
     | select(([$own[].solo, $own[].orchestrator, $ws.role_profiles.solo, $ws.role_profiles.orchestrator]
         | map(select(. != null and . != "")) | length) == 0)
-    | "workspace.\($w).products[\($n)]\tworkspace.\($w).products[\($n)]: product \($n) would launch on claude with no profile bound, so it runs on the box\u0027s own login (outside every pool) - bind role_profiles.solo (or role_profiles.orchestrator) to a profile with via: gateway"' %FILE% 2>/dev/null || return 0
+    | "workspace.\($w).products[\($n)]\tworkspace.\($w).products[\($n)]: product \($n) would launch on claude with no profile bound, so it runs on the box\u0027s own login (outside every pool) - bind role_profiles.solo (or role_profiles.orchestrator) to a profile with via: gateway"' "/dev/fd/$wf" 2>/dev/null || rc=$?
+  exec {wf}<&-
+  return "$rc"
 }
 
 # The whole picture, read only, for `cel gateway pools --json` and the

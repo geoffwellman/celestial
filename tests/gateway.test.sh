@@ -1636,6 +1636,23 @@ _gw_ws() { # <name> <kind> [workspace.yaml lines to append] -> its dir
   printf '%s' "$d"
 }
 
+# A workspace whose settings are the wrong shape cannot be checked: the unbilled check returns jq's own
+# status for it, as it did before the reader moved to a descriptor, and 0 only when the settings cannot be
+# produced at all (no file). A zero for a check that failed would read as clean.
+test_gateway_unbilled_check_returns_jq_status_for_wrong_shape_and_zero_for_no_settings() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  local d; d="$(_gw_ws alpha hustle)"
+  sed -i 's/^    gate: bun test$/    gate: bun test\n    role_profiles: oops/' "$d/workspace.yaml"
+  local rc=0
+  _gateway_claude_profile_unbilled alpha "$d" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 5 || { _gw_teardown; return 1; }
+  rc=0
+  _gateway_claude_profile_unbilled alpha "$T/no-such-workspace" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 # A map to an unknown pool is a fault naming its field; a workspace this box
 # does not have is a warning only - the owner may map before creating it.
 test_gateway_pools_workspace_map_faults_an_unknown_pool_and_warns_on_an_unknown_workspace() {

@@ -238,15 +238,16 @@ fn the_bound_holds_and_successive_passes_go_on_through_the_folder() {
 }
 
 #[test]
-fn a_zero_time_budget_examines_nothing_and_keeps_the_cursor() {
+fn a_spent_time_budget_still_examines_the_minimum_batch_and_the_cursor_moves_past_it() {
     let t = fixture("budget");
     let dir = t.0.join("yaml-json");
     fs::create_dir_all(&dir).unwrap();
-    entry(&dir, &entry_name(1), 30);
+    for i in 0..(MIN_BATCH + 10) {
+        entry(&dir, &entry_name(i), 1);
+    }
     let cursor = t.0.join("cursor");
-    fs::write(&cursor, format!("{}\n", entry_name(0))).unwrap();
     let b = Bounds {
-        entries: 100,
+        entries: 100_000,
         budget: Duration::ZERO,
     };
     let s = sweep_yaml(
@@ -258,12 +259,12 @@ fn a_zero_time_budget_examines_nothing_and_keeps_the_cursor() {
         b,
         &mut no_between,
     );
-    assert_eq!(s.examined, 0);
+    assert_eq!(s.examined, MIN_BATCH);
+    assert!(s.cut_by_time);
     assert!(s.sweep.removed.is_empty());
-    assert!(dir.join(entry_name(1)).exists());
     assert_eq!(
         fs::read_to_string(&cursor).unwrap(),
-        format!("{}\n", entry_name(0))
+        format!("{}\n", entry_name(MIN_BATCH - 1))
     );
 }
 
@@ -328,6 +329,87 @@ fn a_use_in_the_window_between_the_look_and_the_removal_keeps_the_entry() {
 }
 
 #[test]
+fn an_entry_a_reader_makes_again_while_gc_holds_it_leaves_no_moved_copy() {
+    let t = fixture("remade");
+    let dir = t.0.join("yaml-json");
+    fs::create_dir_all(&dir).unwrap();
+    entry(&dir, &entry_name(7), 30);
+    // The reader reads the entry after the first look, then makes it again under its name before the
+    // put-back: the moved copy is redundant, since an entry is keyed by its content.
+    let mut remade = |root: &Path| {
+        let moved = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with(MOVED))
+            .unwrap()
+            .path();
+        set_times(&moved, SystemTime::now());
+        fs::write(root.join(entry_name(7)), "{}\n").unwrap();
+    };
+    let s = sweep_yaml(
+        &dir,
+        &t.0.join("cursor"),
+        &no_processes(&t),
+        SystemTime::now(),
+        false,
+        BOUNDS,
+        &mut remade,
+    );
+    assert!(s.sweep.removed.is_empty(), "{s:?}");
+    assert!(dir.join(entry_name(7)).is_file());
+    let left = moved_names(&dir);
+    assert!(left.is_empty(), "no moved copy is left behind: {left:?}");
+}
+
+#[test]
+fn a_moved_copy_left_by_a_killed_sweep_goes_once_its_entry_is_made_again() {
+    let t = fixture("leftover");
+    let dir = t.0.join("yaml-json");
+    fs::create_dir_all(&dir).unwrap();
+    // A sweep was killed after moving the entry aside; a reader then made the entry again.
+    let moved = dir.join(format!("{MOVED}999999-{}", entry_name(8)));
+    fs::write(&moved, "{}\n").unwrap();
+    set_times(&moved, days_ago(30));
+    entry(&dir, &entry_name(8), 0);
+    let cursor = t.0.join("cursor");
+    let dry = sweep_yaml(
+        &dir,
+        &cursor,
+        &no_processes(&t),
+        SystemTime::now(),
+        true,
+        BOUNDS,
+        &mut no_between,
+    );
+    assert_eq!(names(&dry.sweep.removed), vec![moved_name(8).as_str()]);
+    assert!(moved.exists(), "a dry run removes nothing");
+    let s = sweep_yaml(
+        &dir,
+        &cursor,
+        &no_processes(&t),
+        SystemTime::now(),
+        false,
+        BOUNDS,
+        &mut no_between,
+    );
+    assert!(moved_names(&dir).is_empty(), "{s:?}");
+    assert!(dir.join(entry_name(8)).is_file());
+}
+
+fn moved_names(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(MOVED))
+        .collect()
+}
+
+fn moved_name(i: usize) -> String {
+    format!("{MOVED}999999-{}", entry_name(i))
+}
+
+#[test]
 fn a_registry_that_cannot_be_read_keeps_every_folder() {
     let t = fixture("registry-unreadable");
     let root = t.0.join("cel");
@@ -346,11 +428,12 @@ fn a_registry_that_cannot_be_read_keeps_every_folder() {
         &mut no_between,
     );
     assert!(s.removed.is_empty());
+    assert_eq!(s.note, None);
     assert!(s
-        .note
-        .as_deref()
-        .unwrap()
-        .contains("no review build folder is removed"));
+        .kept
+        .iter()
+        .any(|(n, why)| n == "target-review-widget"
+            && why.contains("reviewer registry cannot be read")));
     assert!(root.join("target-review-widget").is_dir());
 }
 
@@ -596,6 +679,77 @@ fn an_unreadable_folder_permission_is_kept_not_removed() {
     );
     assert!(s.removed.is_empty(), "{s:?}");
     fs::set_permissions(d.join("sub"), fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// A fake /proc whose own pid namespace is one of its own (not the host's), as a container's is.
+fn nested_proc(t: &Dir) -> Proc {
+    let fp = t.0.join("proc");
+    fs::create_dir_all(fp.join("self/ns")).unwrap();
+    symlink("pid:[4026532000]", fp.join("self/ns/pid")).unwrap();
+    Proc::new(&fp)
+}
+
+#[test]
+fn a_nested_pid_namespace_says_nothing_when_no_review_folder_is_there() {
+    let t = fixture("nested-none");
+    let root = t.0.join("cache");
+    fs::create_dir_all(root.join("yaml-json")).unwrap();
+    let s = sweep_reviews(
+        &root,
+        &t.0.join("registry.json"),
+        &Ok(BTreeSet::new()),
+        &nested_proc(&t),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut NoShares,
+        &mut no_between,
+    );
+    assert_eq!(s.note, None, "{s:?}");
+}
+
+#[test]
+fn a_nested_pid_namespace_says_so_when_a_review_folder_would_be_looked_at() {
+    let t = fixture("nested-some");
+    let root = t.0.join("cache");
+    fs::create_dir_all(root.join("target-review-widget")).unwrap();
+    let s = sweep_reviews(
+        &root,
+        &t.0.join("registry.json"),
+        &Ok(BTreeSet::new()),
+        &nested_proc(&t),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut NoShares,
+        &mut no_between,
+    );
+    assert!(
+        s.note
+            .as_deref()
+            .is_some_and(|n| n.contains("pid namespace")),
+        "{s:?}"
+    );
+    assert!(s.removed.is_empty());
+}
+
+#[test]
+fn an_unreadable_registry_says_nothing_when_no_review_folder_is_there() {
+    let t = fixture("registry-none");
+    let root = t.0.join("cache");
+    fs::create_dir_all(root.join("yaml-json")).unwrap();
+    let s = sweep_reviews(
+        &root,
+        &t.0.join("registry.json"),
+        &Err("not a registry".to_string()),
+        &no_processes(&t),
+        euid(),
+        SystemTime::now(),
+        false,
+        &mut NoShares,
+        &mut no_between,
+    );
+    assert_eq!(s.note, None, "{s:?}");
 }
 
 /// An idle build folder of repo `widget`, a day and more untouched, in a cel cache root with a registry beside it.

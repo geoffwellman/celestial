@@ -5446,6 +5446,9 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     mkdir -p "$cwd"
     _rex_launch "$agent_name" "$runtime" "$cwd" "$label" "$envprefix" "${AGENT_ARGS[@]}" || return $?
     [ -z "$lane" ] || _run_lane_choices_commit "$cwd" "$lane_profile_explicit" "$lane_model_explicit" "$runtime" "$dry_run" || return $?
+    # A --job or --shared reviewer writes no registry row: the build folder it shares with its repo is kept by
+    # the build lock, the holds and the day untouched, which cover it (rust/crates/cel-gc/src/caches.rs). A miss
+    # costs a rebuild, never a loss.
     if [ "$role" = reviewer ]; then
       [ -n "$review_job$review_shared" ] || reviewers_record "$wsdir" "$repo" "$pr" "$_REX_PANE" "$agent_name" "$review_path" "$repodir" "$review_head" "$review_focus" "$review_kind"
     fi
