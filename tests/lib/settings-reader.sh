@@ -43,6 +43,8 @@ _st_read_row() {
     member)
       name="${p:-$r}"
       out="$("${w[@]}" 2>/dev/null)" && grep -qxF -- "$name" <<<"$out" && printf '%s' "$name" ;;
+    names)
+      "${w[@]}" 2>/dev/null ;;
     lines_tail)
       out="$("${w[@]}" 2>/dev/null)" && tail -n +2 <<<"$out" | awk 'NF { printf "%s%s", (n++ ? ", " : ""), $0 }' ;;
     *) printf 'no kind %s\n' "$kind" >&2; return 1 ;;

@@ -30,7 +30,13 @@ Y
   printf 'classifier:\n  key: PLANTED-CLASSIFIER\nbox:\n  min_available_mb: 4000\ngateway:\n  broker_port: 1\n  omp_exclude: planted-account@example.com\n' > "$CEL_CONFIG_FILE"
   export DAYTONA_API_KEY=PLANTED-DAYTONA
 }
-_st() { "$CEL_ROOT/bin/cel" settings "$@"; }
+# the feed runs with none of the registry's environment overrides set: a CEL_* variable in the caller's shell must not
+# change what the fixture shows (the readers below are run the same way)
+_st() {
+  local v
+  for v in $(jq -r '.keys[] | .env // empty' "$CEL_ROOT/lib/settings-registry.json"); do unset "$v"; done
+  "$CEL_ROOT/bin/cel" settings "$@"
+}
 
 test_every_key_in_the_registry_is_in_the_feed_with_its_facts() {
   _st_fixture
@@ -55,7 +61,9 @@ test_values_come_from_the_file_that_holds_them() {
   assert_eq "$(jq -r '.keys[] | select(.key == "policy.merge") | "\(.where) \(.value) \(.from)"' <<<"$feed")" "alpha self ws" || return 1
   # session_backend is read from workspace.yaml alone (run.sh): the overlay's herdr is not what the launch uses
   assert_eq "$(jq -r '.keys[] | select(.key == "session_backend") | "\(.value) \(.from)"' <<<"$feed")" "rex ws" || return 1
-  assert_eq "$(jq -r '.keys[] | select(.key == "products[].orchestrator") | "\(.where) \(.value) \(.from)"' <<<"$feed")" "alpha/widget manual local" || return 1
+  # no layout in this fixture and no committed product mode: the resolver answers its default (a local manual is not
+  # applied to a default manual), so the feed's source is def
+  assert_eq "$(jq -r '.keys[] | select(.key == "products[].orchestrator") | "\(.where) \(.value // .default) \(.from)"' <<<"$feed")" "alpha/widget manual def" || return 1
   assert_eq "$(jq -r '.keys[] | select(.key == "products[].lead") | "\(.value) \(.from)"' <<<"$feed")" "true ws" || return 1
   # an env block shows its names, never its values
   assert_eq "$(jq -r '.keys[] | select(.key == "env") | .value' <<<"$feed")" "NODE_OPTIONS" || return 1
@@ -430,6 +438,8 @@ name: alpha
 policy: {merge: self}
 session_backend: rex
 backlog: {archive_after_days: 9, backend: file}
+layout: {orchestrators: auto}
+skills_off: [widget-skill]
 review: {model: widget-model, runtime: pi, pool: pool-a, thinking: low}
 env: {NODE_OPTIONS: --max-old-space-size=4096}
 services:
@@ -438,9 +448,9 @@ worker_profiles:
   deepseek: {runtime: pi, model: deepseek/deepseek-v4-flash}
 role_profiles: {orchestrator: deepseek}
 products:
-  - {name: widget, repos: [app], lead: true, backlog: {archive_after_days: 4}}
+  - {name: widget, repos: [app], lead: true, backlog: {archive_after_days: 4}, skills_off: [gadget-skill]}
 repos:
-  - {name: app, pr: required, read_only: false, pr_authors: [bot-a], seed: [apps/x/.dev.vars, {path: apps/y/out, copy: true}]}
+  - {name: app, pr: required, read_only: false, pr_authors: [bot-a], seed: [apps/x/.dev.vars, {path: apps/y/out, copy: true}], skills_off: [app-skill]}
   - {name: gadget, pr: none, lead: true, mode: solo, home: sam, owns_paths: [apps/y], prefix: GD, prefix_aliases: [GE]}
 Y
   # The overlay sets keys cel's merge carries (role_profiles, products, repos, env, me) and keys it does not carry (policy,
@@ -522,6 +532,12 @@ test_every_row_agrees_with_its_reader_on_a_fixture_with_every_spelling() {
         | ((if $s.ev == null then [] else ($s.ev | tostring | split(", ")) end) | sort) as $got
         | (if $want == $got then empty
            else "\($c.key) @ \($c.where): the reader names [\($want | join(", "))], the feed shows [\($got | join(", "))]" end)
+      elif ($row.reader_kind // "") == "names" then
+        # a list the reader names one a line: the feed joins the same names, in the same order
+        ((($c.raw | split("\n")) | map(select(. != ""))) | join(", ")) as $want
+        | (if ($s.ev | type) == "string" then $s.ev else "" end) as $got
+        | (if $want == $got then empty
+           else "\($c.key) @ \($c.where): the reader names [\($want)], the feed shows [\($got)]" end)
       elif ($row.secret // false) or ($row.private // false) or ($t | IN("list", "struct")) then
         (if ((if $s | has("set") then $s.set else $s.ev != null end) == (($c.raw == "" or $c.raw == "[]" or $c.raw == "{}" or $c.raw == "null") | not)) then empty
          else "\($c.key) @ \($c.where): the reader says set=\(($c.raw == "" or $c.raw == "[]" or $c.raw == "{}" or $c.raw == "null") | not), the feed says set=\(if $s | has("set") then $s.set else $s.ev != null end)" end)
@@ -570,6 +586,28 @@ test_each_default_is_applied_where_its_default_says() {
   [ -z "$bad" ] || { printf 'defaults not applied where their row says:\n%s' "$bad"; return 1; }
 }
 
+# AN ENVIRONMENT OVERRIDE IS THE VALUE ITS READER TAKES (ongoing). The box, budget and fleet readers take a CEL_* variable
+# before the file: a number there wins, anything else that is set gives the default (the file is not read), and an empty
+# variable is no answer. The feed must show the same value, and say the variable set it. The readers run here with the
+# variables set, so the test proves the feed and the reader agree on an override, not only on the file.
+test_an_environment_override_is_the_value_its_reader_takes() {
+  _st_fixture
+  _st_every_spelling
+  mkdir -p "$T/notailnet" && printf '#!/bin/sh\nexit 1\n' > "$T/notailnet/tailscale" && chmod +x "$T/notailnet/tailscale"
+  ( export PATH="$T/notailnet:$PATH" XDG_DATA_HOME="$T/data" CEL_GATEWAY_STATE="$T/data/cel/gateway" CEL_BUILD_SLOTS=7 CEL_BUDGET_MAX_LIVE_AGENTS=junk CEL_BOX_MAX_SWAP_PCT=55; "$CEL_ROOT/bin/cel" settings list --json > "$T/feed-env.json" ) || return 1
+  local got want reader
+  got="$(jq -c '[.keys[] | select(.key == "build.slots" or .key == "budget.max_live_agents" or .key == "box.max_swap_pct") | [.key, .value, .from]] | sort' "$T/feed-env.json")"
+  want='[["box.max_swap_pct",55,"env"],["budget.max_live_agents",null,"def"],["build.slots",7,"env"]]'
+  [ "$(jq -cS . <<<"$got")" = "$(jq -cS . <<<"$want")" ] || { printf 'the feed shows %s, want %s\n' "$got" "$want"; return 1; }
+  reader="$(
+    export CEL_BUILD_SLOTS=7 CEL_BUDGET_MAX_LIVE_AGENTS=junk CEL_BOX_MAX_SWAP_PCT=55 XDG_DATA_HOME="$T/data" CEL_CONFIG_FILE="$T/config.yaml"
+    sed "1,2d" "$CEL_ROOT/tests/lib/settings-reader.sh" > "$T/reader-fns.sh"; . "$T/reader-fns.sh"; _st_load_libs
+    printf '%s|%s|%s' "$(_st_read_row value boxguard_build_slots '' '' '')" "$(_st_read_row value budget_max_live_agents '' '' '')" \
+      "$(_st_read_row value boxguard_max_swap_pct '' '' '')"
+  )"
+  [ "$reader" = "7|8|55" ] || { printf 'the readers give %s, want 7|8|55\n' "$reader"; return 1; }
+}
+
 # THE FEED'S CHILD PROCESSES ARE BOUNDED (ongoing). Every external program the list runs is a PATH shim that logs its name
 # and arguments and then runs the real program, so the count is what the feed spawns, not what it times. The bound is a
 # ratchet on the fixture: main's program runs about 95 children here; the bound is that plus 10 per cent.
@@ -591,4 +629,14 @@ test_the_feed_runs_at_most_the_bounded_number_of_children_on_the_fixture() {
   _st list --json > "$T/feed.json" ) || return 1
   n="$(wc -l < "$log")"
   [ "$n" -le 105 ] || { echo "the list ran $n children on the fixture (bound 105: main's program plus 10 per cent)"; return 1; }
+}
+
+test_an_update_channel_cel_does_not_know_shows_as_release() {
+  _st_fixture
+  local v got
+  for v in main release nightly; do
+    printf 'update: {channel: %s}\n' "$v" > "$CEL_CONFIG_FILE"
+    got="$(_st list --json | jq -r '.keys[] | select(.key == "update.channel") | "\(.value) \(.from)"')"
+    assert_eq "$got" "$([ "$v" = main ] && echo main || echo release) box" || return 1
+  done
 }

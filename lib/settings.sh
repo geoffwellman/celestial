@@ -95,9 +95,20 @@ _settings_facts() {
   _settings_json_of "${CEL_MANIFEST:-$CEL_ROOT/agents.yaml}" >"$tmp/plane.json"
   bridge="$(declare -F _decide_bridge_dir >/dev/null && _decide_bridge_dir || printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/decide-bridge")"
   gw="$(gateway_state_dir 2>/dev/null || printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/gateway")"
-  facts="$(jq -nc --slurpfile box "$tmp/box.json" --slurpfile plane "$tmp/plane.json" --arg dk "${DAYTONA_API_KEY:+1}" --arg dks "$(daytona_key_source DAYTONA_API_KEY 2>/dev/null || true)" --arg tn "$(tailnet_ip 2>/dev/null || true)" --arg mx "$(_rex_agent_memory max_mb 1 40 MemTotal 2>/dev/null || true)" --arg sh "$(_rex_agent_memory slice_high_mb 1 75 MemTotal 2>/dev/null || true)" --arg sm "$(_rex_agent_memory slice_max_mb 1 85 MemTotal 2>/dev/null || true)" --arg sw "$(_rex_agent_memory swap_max_mb 0 25 SwapTotal 2>/dev/null || true)" \
+  # the environment the box and budget readers take first (lib/boxguard.sh, lib/fleet.sh): a set variable is read
+  # as the reader reads it, the box's CEL_BOX_ name falling back to CEL_HOST_ only when CEL_BOX_ is unset
+  local envv='{}' en alt ev
+  while IFS= read -r en; do
+    [ -n "$en" ] || continue
+    alt="${en/CEL_BOX_/CEL_HOST_}"
+    if [ -n "${!en+x}" ]; then ev="${!en}"
+    elif [ "$alt" != "$en" ] && [ -n "${!alt+x}" ]; then ev="${!alt}"
+    else continue; fi
+    envv="$(jq -c --arg k "$en" --arg v "$ev" '. + {($k): $v}' <<<"$envv")"
+  done < <(jq -r '.keys[] | select(.env != null and ((.reader // "") | startswith("cel_config_get") | not)) | .env' "$(_settings_registry)")
+  facts="$(jq -nc --argjson envv "$envv" --slurpfile box "$tmp/box.json" --slurpfile plane "$tmp/plane.json" --arg dk "${DAYTONA_API_KEY:+1}" --arg dks "$(daytona_key_source DAYTONA_API_KEY 2>/dev/null || true)" --arg tn "$(tailnet_ip 2>/dev/null || true)" --arg mx "$(_rex_agent_memory max_mb 1 40 MemTotal 2>/dev/null || true)" --arg sh "$(_rex_agent_memory slice_high_mb 1 75 MemTotal 2>/dev/null || true)" --arg sm "$(_rex_agent_memory slice_max_mb 1 85 MemTotal 2>/dev/null || true)" --arg sw "$(_rex_agent_memory swap_max_mb 0 25 SwapTotal 2>/dev/null || true)" \
     --argjson bt "$(_settings_file_set "$bridge/token")" --argjson ak "$(_settings_file_set "$gw/api-key")" --argjson mk "$(_settings_file_set "$gw/management-key")" \
-    '{box: $box[0], plane: $plane[0], env_set: {DAYTONA_API_KEY: (($dk != "") or ($dks != ""))}, daytona_src: (if $dk != "" then "env" else "file" end), file_set: {"decide-bridge/token": $bt, "gateway/api-key": $ak, "gateway/management-key": $mk}, tailnet_ip: $tn, rexmem: {max_mb: $mx, slice_high_mb: $sh, slice_max_mb: $sm, swap_max_mb: $sw}, workspaces: []}')"
+    '{envv: $envv, box: $box[0], plane: $plane[0], env_set: {DAYTONA_API_KEY: (($dk != "") or ($dks != ""))}, daytona_src: (if $dk != "" then "env" else "file" end), file_set: {"decide-bridge/token": $bt, "gateway/api-key": $ak, "gateway/management-key": $mk}, tailnet_ip: $tn, rexmem: {max_mb: $mx, slice_high_mb: $sh, slice_max_mb: $sm, swap_max_mb: $sw}, workspaces: []}')"
   while IFS= read -r w; do
     [ -n "$w" ] || continue
     p="$(registry_path "$w" 2>/dev/null || true)"
@@ -193,10 +204,14 @@ def profiles: (getp(.; ["worker_profiles"]) // {}) + (getp(.; ["profiles"]) // {
        elif ($r.k | IN("agent_memory.max_mb", "agent_memory.slice_high_mb", "agent_memory.slice_max_mb", "agent_memory.swap_max_mb")) then
          (if present(getp($f.box; $p)) then getp($f.box; $p) else (($f.rexmem[$r.k | sub("agent_memory."; "")] // "") | if . == "" then null else tonumber end) end)
        elif $r.file == "plane" then getp($f.plane; $p)
+       # _update_channel reads anything but main as release
+       elif $r.k == "update.channel" and present(getp($f.box; $p)) then (if getp($f.box; $p) == "main" then "main" else "release" end)
+       elif (($f.envv[$r.env // ""] // "") != "") then ($f.envv[$r.env] | if test("^[0-9]+$") then tonumber else null end)
        else (getp($f.box; $p) as $own
              | if present($own) or ($r.alt == null) then $own else getp($f.box; pathof($r.alt)) end) end) as $v
     | row($r; "box"; $v; (if $r.k == "DAYTONA_API_KEY" then $f.daytona_src
         elif $r.file == "env" or $r.file == "secretfile" then "env" elif $r.file == "plane" then "plane"
+        elif (($f.envv[$r.env // ""] // "") != "") then "env"
         elif present(getp($f.box; $p)) or ($r.alt != null and present(getp($f.box; pathof($r.alt)))) then "box" else "def" end)) ]
   + [ $f.workspaces[] as $w | $keys[] | select(.scope == "workspace") as $r
     | (pathof($r.k)) as $p
@@ -213,6 +228,18 @@ def profiles: (getp(.; ["worker_profiles"]) // {}) + (getp(.; ["profiles"]) // {
        elif $r.repo_fallback == true and prod($w.ws; $pn) == null then both($w; getp(rep(.; $pn); $p))
        elif $r.k == "products[].backlog.archive_after_days" and getp(prod($w.ws; $pn); $p) == null then
          both($w; getp(.; ["backlog", "archive_after_days"]))
+       elif $r.k == "products[].orchestrator" then
+         # ws_orchestrator_modes' own precedence: the product's committed value when it names a mode, else the layout's,
+         # else the default; a local overlay's manual turns an auto into manual, as there
+         ((getp(prod($w.ws; $pn); $p) | tostring) as $c
+          | (getp($w.ws; ["layout", "orchestrators"]) | tostring) as $lay
+          | (getp(prod($w.eff; $pn); $p) | tostring) as $e
+          | (if ($c | IN("auto", "manual", "none")) then [$c, "ws"]
+             elif ($lay | IN("auto", "manual", "none")) then [$lay, "ws"]
+             else [null, "def"] end) as $b
+          | if $b[0] == "auto" and $e == "manual" then ["manual", "local"] else $b end)
+       elif $r.k == "products[].backlog.backend" and getp(prod($w.ws; $pn); ["backlog"]) == null then
+         both($w; getp(.; ["backlog", "backend"]))
        else both($w; getp(prod(.; $pn); $p)) end) as $x
     | row($r; "\($w.name)/\($pn)"; $x[0]; $x[1]) ]
   + [ $f.workspaces[] as $w | $w.repos[] as $rn | $keys[] | select(.scope == "repo") as $r

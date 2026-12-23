@@ -1840,7 +1840,8 @@
    "default_in": {
     "file": "lib/offload.sh",
     "text": "_boxguard_box_cfg OFFLOAD_AVAIL_MB offload_available_mb 4096"
-   }
+   },
+   "env": "CEL_BOX_OFFLOAD_AVAIL_MB"
   },
   {
    "k": "serve.pressure_idle_hours",
@@ -2092,11 +2093,17 @@
    "label": "Skills switched off",
    "help": "Skill names left out of this workspace's agents (cel skills off|on); a product's own list adds to it.",
    "type": "list",
-   "def": null,
+   "def": [],
    "by": "ws_skills_off (lib/workspace.sh)",
    "eff": "next launch",
    "file": "ws",
-   "hand": "workspace.yaml"
+   "hand": "workspace.yaml",
+   "reader": "ws_skills_own {ws} workspace",
+   "reader_kind": "names",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "if . == null then {names: [], bad: null}"
+   }
   },
   {
    "k": "products[].skills_off",
@@ -2105,24 +2112,36 @@
    "label": "Skills switched off for the product",
    "help": "Skill names left out of this product's agents only (cel skills off|on --product).",
    "type": "list",
-   "def": null,
+   "def": [],
    "by": "ws_skills_off (lib/workspace.sh)",
    "eff": "next launch",
    "file": "ws",
-   "hand": "workspace.yaml"
+   "hand": "workspace.yaml",
+   "reader": "ws_skills_own {ws} product {product}",
+   "reader_kind": "names",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "if . == null then {names: [], bad: null}"
+   }
   },
   {
    "k": "repos[].skills_off",
-   "scope": "product",
+   "scope": "repo",
    "page": "Agents",
    "label": "Skills switched off for a bare repo",
    "help": "Skill names left out of this bare repo's agents only (cel skills off|on --product, for a repo with no products block entry).",
    "type": "list",
-   "def": null,
+   "def": [],
    "by": "ws_skills_off (lib/workspace.sh)",
    "eff": "next launch",
    "file": "ws",
-   "hand": "workspace.yaml"
+   "hand": "workspace.yaml",
+   "reader": "ws_skills_own {ws} repo {repo}",
+   "reader_kind": "names",
+   "default_in": {
+    "file": "lib/workspace.sh",
+    "text": "if . == null then {names: [], bad: null}"
+   }
   },
   {
    "k": "sandbox.providers",
