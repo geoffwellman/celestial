@@ -55,6 +55,20 @@ test_shards_balance_by_recorded_seconds_not_file_count() {
   assert_eq "light1.test.sh light2.test.sh light3.test.sh light4.test.sh" "$two"
 }
 
+# A file that runs alone after the pool (SERIAL_FILES) is charged its whole time; a pool file, half of its own, since two
+# run side by side. The 30-second serial file fills one part; the three 20-second pool files (10 each) fill the other.
+test_a_serial_file_is_charged_its_whole_time_and_a_pool_file_half() {
+  local T one two
+  T="$(mktemp -d)"
+  _rs_suite "$T" suite-lock alpha beta gamma
+  printf '30\tsuite-lock.test.sh\n20\talpha.test.sh\n20\tbeta.test.sh\n20\tgamma.test.sh\n' > "$T/tests/shard-times.txt"
+  one="$(bash "$T/tests/run.sh" --shard 1/2 --list)"
+  two="$(bash "$T/tests/run.sh" --shard 2/2 --list | LC_ALL=C sort | paste -sd' ')"
+  rm -rf "$T"
+  assert_eq "suite-lock.test.sh" "$one" || return 1
+  assert_eq "alpha.test.sh beta.test.sh gamma.test.sh" "$two"
+}
+
 test_a_shard_runs_only_its_own_files() {
   local T mine out rc=0 f
   T="$(mktemp -d)"

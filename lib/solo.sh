@@ -333,6 +333,11 @@ solo_owned_prs_github() { # <wsdir> <repo> -> JSON array
   printf '%s\n' "${_SOLO_OWNED_GH[$1|$2]}"
 }
 
+# The job name of .github/workflows/publication-scan.yml, the scan of a pushed branch. A cancelled run of it is no verdict
+# (a newer push superseded it, or it was stopped): it must not keep a green PR off the ready list. A red or still-running
+# one still counts, as every check does; land refuses a red one, and waits for a running one.
+_SOLO_PUSH_SCAN_CHECK="Scan a pushed branch (publication and credentials)"
+
 # A solo product's PRs that `cel pr land` would merge right now - by the
 # same rules, never looser, or the steward would nag about a PR land refuses:
 # merge: self, the PR opened by this workspace's account on its forge or by
@@ -359,8 +364,9 @@ solo_ready_prs() { # <wsdir> <product>
       [ "$(solo_plain_approval "$wsdir" "$repo" "$num" "$head")" = approved ] || continue
       solo_extra_approvals "$wsdir" "$repo" "$num" "$head" 2>/dev/null | jq -e '.ok' >/dev/null 2>&1 || continue
       checks="$(_solo_forge forge_pr_checks "$wsdir" "$repo" "$num" 2>/dev/null)" || continue
-      printf '%s' "$checks" | jq -e --arg h "$head" '.head_sha == $h and (.checks | length > 0)
-        and all(.checks[]; .status == "completed" and (.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral"))' >/dev/null 2>&1 \
+      printf '%s' "$checks" | jq -e --arg h "$head" --arg scan "$_SOLO_PUSH_SCAN_CHECK" '.head_sha == $h and (.checks | length > 0)
+        and all(.checks[]; .status == "completed" and (.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral"
+          or (.conclusion == "cancelled" and .name == $scan)))' >/dev/null 2>&1 \
         || continue
       land_ci_gate "$wsdir" "$repo" "$pr" >/dev/null || continue
       printf '%s\t%s\t%s\n' "$repo" "$num" "$head"

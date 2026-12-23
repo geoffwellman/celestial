@@ -610,14 +610,27 @@ done
 # mean of those it does. Parts are always computed over the whole suite, so a
 # file filter narrows a part rather than moving a file into another one.
 SHARD_TIMES="$CEL_ROOT/tests/shard-times.txt"
+# THE FILES THAT RUN ALONE. Independent files run side by side in the pool, a
+# few do not: they share something - a wall clock they measure, a box-wide
+# process table they sweep - and run alone after the pool has drained. Each is
+# listed here with the reason (SERIAL_FILES), and the planner below charges a
+# serial file its whole time, where a pool file costs half of its own (two run
+# side by side on a two-CPU runner), so a shard's modelled time is its pool
+# share halved plus its serial files.
+#   suite-lock.test.sh - asserts wall-clock overlap of two suites; load from
+#                        neighbours turns "did they queue" into noise
+#   orphans.test.sh    - sweeps and counts processes box-wide
+#   memory.test.sh     - measures process memory and trees box-wide
+SERIAL_FILES=" suite-lock.test.sh orphans.test.sh memory.test.sh "
 _suite_shard_of() { # <n> <file basename>... -> "<part>\t<file>" per file
   local n="$1"; shift
-  printf '%s\n' "$@" | LC_ALL=C awk -v n="$n" -v times="$SHARD_TIMES" '
+  printf '%s\n' "$@" | LC_ALL=C awk -v n="$n" -v times="$SHARD_TIMES" -v serial="$SERIAL_FILES" '
     BEGIN {
       while ((getline line < times) > 0) {
         if (line ~ /^[ \t]*(#|$)/) continue
         split(line, a, /[ \t]+/); w[a[2]] = a[1] + 0
       }
+      m = split(serial, sx, " "); for (i = 1; i <= m; i++) ser[sx[i]] = 1
     }
     { f[NR] = $0 }
     END {
@@ -634,7 +647,7 @@ _suite_shard_of() { # <n> <file basename>... -> "<part>\t<file>" per file
       for (i = 1; i <= NR; i++) {
         best = 1
         for (s = 2; s <= n; s++) if (load[s] < load[best]) best = s
-        load[best] += wt[ord[i]]
+        load[best] += (f[ord[i]] in ser) ? wt[ord[i]] : wt[ord[i]] / 2
         print best "\t" f[ord[i]]
       }
     }'
@@ -1487,11 +1500,6 @@ if [ -z "${CEL_TEST_JOBS:-}" ]; then
   [ "$CEL_TEST_JOBS" -le 6 ] || CEL_TEST_JOBS=6
 fi
 case "$CEL_TEST_JOBS" in ''|*[!0-9]*|0) CEL_TEST_JOBS=1 ;; esac
-#   suite-lock.test.sh - asserts wall-clock overlap of two suites; load from
-#                        neighbours turns "did they queue" into noise
-#   orphans.test.sh    - sweeps and counts processes box-wide
-#   memory.test.sh     - measures process memory and trees box-wide
-SERIAL_FILES=" suite-lock.test.sh orphans.test.sh memory.test.sh "
 
 RESULTS="$TMPDIR/.results"; mkdir -p "$RESULTS"
 
