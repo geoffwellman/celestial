@@ -5079,7 +5079,12 @@ main a:not([data-slot]) {
   .run-table.phone-stack .run-ask [data-slot="button"],
   .run-table.phone-stack .run-ask .ro { white-space: normal; overflow-wrap: anywhere; }
   .run-table.phone-stack td[data-label]::before { display: inline; margin-inline-end: 0.5rem; }
-  .sk-kinds { flex-wrap: wrap; max-width: 100%; height: auto; }
+  .sk-kinds,
+  .talk .toolbar [data-slot="segmented-control"] { flex-wrap: wrap; max-width: 100%; height: auto; }
+  /* Talk's choices each take a line under their label, so Start talking is on the screen */
+  .talk .toolbar > * { min-width: 0; max-width: 100%; }
+  .talk .toolbar .tk-to,
+  .talk .toolbar .tk-voice { flex: 1 1 100%; flex-direction: column; align-items: flex-start; }
   /* a scroll box takes its column's width, never its table's: the table scrolls inside the box, and the page stays put */
   .table-scroll { contain: inline-size; }
   /* the recurring jobs grid stretches its table to the column; start-aligned, the table took its longest job's width */
