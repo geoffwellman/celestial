@@ -12,7 +12,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendF
 import { join, dirname, resolve, basename } from 'node:path';
 import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
-import { execFileSync, execFile as execFileCb } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { crashed, errorLine, execFile, logSaid } from './childerr.mjs';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
@@ -2991,7 +2991,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // make (the same slow keys), so the cards add no forge read.
   // one command's answer with its standard input, as the command reads it (the batch preview's item list)
   const runWithInput = (cmd, args, input, timeout) => new Promise((resolve, reject) => {
-    const child = execFileCb(cmd, args, { timeout, maxBuffer: 64 * 1024 * 1024 }, (err, out) => (err ? reject(err) : resolve(out)));
+    const child = execFile(cmd, args, { timeout, maxBuffer: 64 * 1024 * 1024 }, (err, out) => (err ? reject(err) : resolve(out)));
     child.stdin.end(input);
   });
   const pullCards = createPulls({
