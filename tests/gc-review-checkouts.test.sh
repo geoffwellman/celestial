@@ -646,7 +646,8 @@ test_rc_a_drop_with_no_repo_folder_clears_the_checkouts_own_record() {
 _rc_lost_base() { # -> the repo's HEAD after a commit of that lockfile
   local r="$T/ws/repos/widget"
   printf '{}\n' > "$r/package.json"; printf 'lock\n' > "$r/bun.lock"
-  git -C "$r" add package.json bun.lock
+  printf 'target/\n*.log\n' >> "$r/.gitignore"
+  git -C "$r" add package.json bun.lock .gitignore
   git -C "$r" -c user.email=t@t -c user.name=t commit -q -m 'lockfile beside node_modules'
   git -C "$r" rev-parse HEAD
 }
@@ -786,5 +787,174 @@ test_rc_lost_entry_dry_run_removes_nothing_and_writes_nothing() {
   assert_eq "$(_rc_removed)" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$T/out")" "would remove review checkout $co (widget#71 MERGED " || { cat "$T/out"; rm -rf "$T"; return 1; }
   [ "$before" = "$(_rc_snap)" ] || { echo "a dry run changed the state"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A PACKET THAT CANNOT BE READ MAY NAME THE CHECKOUT. Its file name carries the reviewer's alias, and so the PR it is for.
+# An unreadable packet for this PR keeps the checkout, and says why: its record may be the one that disagrees.
+test_rc_keeps_a_lost_entry_checkout_when_an_unreadable_packet_for_its_pr_may_name_it() {
+  local mode head co
+  for mode in badmode badjson; do
+    _rc_fixture
+    head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+    _rc_retired_packet "$co" widget-pr-71-review "$head" done
+    if [ "$mode" = badmode ]; then chmod 644 "$T/rex/retirements/widget-pr-71-review.json"
+    else printf '{"version":' > "$T/rex/retirements/widget-pr-71-review.json"; fi
+    _rc_expect_kept "$co" evidence || { echo "$mode"; rm -rf "$T"; return 1; }
+    rm -rf "$T"
+  done
+}
+
+# AN UNREADABLE PACKET SHOWN TO BE ANOTHER PR'S DOES NOT KEEP THIS CHECKOUT FOR EVER: its file name is for PR 72.
+test_rc_removes_a_lost_entry_checkout_past_an_unreadable_packet_for_another_pr() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  printf '{"version":' > "$T/rex/retirements/widget-pr-72-review.json"
+  _rc_run 0
+  _rc_gone "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A PROCESS THAT ENTERS THE CHECKOUT WHILE ITS FILES ARE COMPARED KEEPS IT. The comparison is the node call
+# rex_reviewer_checkout_matches_head; a node shim starts a process in the folder just before that call runs, so the
+# process is there for the comparison deterministically, and the live checks must come after it, before the remove.
+test_rc_keeps_a_lost_entry_checkout_a_process_enters_during_the_comparison() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  export REAL_NODE RC_CO="$co"; REAL_NODE="$(command -v node)"
+  cat > "$T/bin/node" <<'SH'
+#!/usr/bin/env bash
+if [ "$2" = --checkout-matches-head ] && [ ! -e "$T/entered" ]; then
+  : > "$T/entered"
+  ( cd "$RC_CO" && exec sleep 30 ) >/dev/null 2>&1 & echo "$!" > "$T/entered.pid"
+  sleep 0.3
+fi
+exec "$REAL_NODE" "$@"
+SH
+  chmod +x "$T/bin/node"
+  _rc_run 0
+  [ ! -s "$T/entered.pid" ] || kill "$(cat "$T/entered.pid")" 2>/dev/null || true
+  [ -d "$co" ] || { echo "removed under a process that entered during the comparison"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 live" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A LOST CHECKOUT HOLDING ONLY IGNORED BUILD FOLDERS GOES: a cargo target dir (tagged) and its node_modules.
+test_rc_removes_a_lost_entry_checkout_holding_only_ignored_build_folders() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  mkdir -p "$co/target/debug"
+  printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$co/target/CACHEDIR.TAG"
+  printf 'bin\n' > "$co/target/debug/app"
+  _rc_run 0
+  _rc_gone "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN IGNORED FILE OUTSIDE THOSE FOLDERS IS THE CHECKOUT'S OWN: it keeps it, and the summary names it.
+test_rc_keeps_a_lost_entry_checkout_with_an_ignored_file_outside_the_build_folders() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  printf 'log\n' > "$co/debug.log"
+  _rc_expect_kept "$co" differs || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "debug.log (extra)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A RETARGETED LINK THAT THE COMMIT TRACKS KEEPS THE CHECKOUT: the link now names another file.
+test_rc_keeps_a_lost_entry_checkout_whose_tracked_link_was_retargeted() {
+  _rc_fixture
+  local head co r="$T/ws/repos/widget"
+  _rc_lost_base >/dev/null
+  ln -s README "$r/link"; git -C "$r" add link; git -C "$r" -c user.email=t@t -c user.name=t commit -q -m link
+  head="$(git -C "$r" rev-parse HEAD)"
+  co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  ln -sfn .gitignore "$co/link"
+  _rc_expect_kept "$co" differs || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "link (changed)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A MODE CHANGE ON A TRACKED FILE KEEPS THE CHECKOUT: the file is executable, the commit's is not.
+test_rc_keeps_a_lost_entry_checkout_whose_tracked_file_changed_mode() {
+  _rc_fixture
+  local head co; head="$(_rc_lost_base)"; co="$(_rc_lost_checkout widget-pr-71)"
+  _rc_retired_packet "$co" widget-pr-71-review "$head" done
+  chmod +x "$co/README"
+  _rc_expect_kept "$co" differs || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "README (changed)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN UNREADABLE PACKET THAT MAY NAME ONE CHECKOUT KEEPS THAT CHECKOUT, AND NO OTHER. A bad packet for PR 70 (sorted
+# before PR 71, which is removable) must not stop 71, nor an ordinary removable checkout sorted after it.
+test_rc_a_bad_packet_for_one_pr_keeps_only_that_checkout() {
+  _rc_fixture
+  local head a b c
+  head="$(_rc_lost_base)"
+  a="$(_rc_lost_checkout widget-pr-70)"; touch -d '-3 days' "$a"
+  b="$(_rc_lost_checkout widget-pr-71)"; touch -d '-2 days' "$b"
+  c="$(_rc_checkout widget-pr-72)"; touch -d '-1 days' "$c"
+  _rc_retired_packet "$b" widget-pr-71-review "$head" done
+  printf '{"version":' > "$T/rex/retirements/widget-pr-70-review.json"
+  _rc_run 0
+  _rc_gone "$b" || { echo "71 was kept by a packet for 70"; cat "$T/out"; rm -rf "$T"; return 1; }
+  [ -d "$a" ] || { echo "70 was removed under its unreadable packet"; cat "$T/out"; rm -rf "$T"; return 1; }
+  _rc_gone "$c" || { echo "an ordinary checkout behind 70 was kept"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 evidence" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "$a" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE SAME FOR AN ORDINARY REMOVABLE CHECKOUT SORTED AFTER THE BAD PACKET'S: a healthy checkout of PR 72 goes.
+test_rc_a_bad_packet_for_one_pr_does_not_stop_an_ordinary_checkout_after_it() {
+  _rc_fixture
+  local a c
+  _rc_lost_base >/dev/null
+  a="$(_rc_lost_checkout widget-pr-70)"; touch -d '-3 days' "$a"
+  (umask 077 && mkdir -p "$T/rex/retirements")
+  printf '{"version":' > "$T/rex/retirements/widget-pr-70-review.json"
+  c="$(_rc_checkout widget-pr-72)"; touch -d '-1 days' "$c"
+  _rc_run 0
+  _rc_gone "$c" || { echo "an ordinary checkout after an unreadable packet was kept"; cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN UNREADABLE PACKET NAMING NO PR MAY NAME ANY LOST CHECKOUT: every lost checkout is kept, with the reason, and an
+# ordinary removable checkout is not.
+test_rc_a_bad_packet_naming_no_pr_keeps_every_lost_checkout_and_no_ordinary_one() {
+  _rc_fixture
+  local head l1 l2 c
+  head="$(_rc_lost_base)"
+  l1="$(_rc_lost_checkout widget-pr-71)"; touch -d '-3 days' "$l1"
+  l2="$(_rc_lost_checkout widget-pr-73)"; touch -d '-2 days' "$l2"
+  _rc_retired_packet "$l1" widget-pr-71-review "$head" done
+  printf '{"version":' > "$T/rex/retirements/unlabelled.json"
+  c="$(_rc_checkout widget-pr-72)"; touch -d '-1 days' "$c"
+  _rc_run 0
+  [ -d "$l1" ] && [ -d "$l2" ] || { echo "a lost checkout was removed under an unreadable packet"; cat "$T/out"; rm -rf "$T"; return 1; }
+  _rc_gone "$c" || { echo "an ordinary checkout was kept by an unreadable packet naming no PR"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "2 evidence" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A RETIREMENT FOLDER THAT CANNOT BE READ IN FULL STILL KEEPS EVERY CHECKOUT, lost or not, and says so once.
+test_rc_an_unreadable_retirement_folder_keeps_every_checkout() {
+  _rc_fixture
+  local head l c
+  head="$(_rc_lost_base)"
+  l="$(_rc_lost_checkout widget-pr-71)"; touch -d '-3 days' "$l"
+  _rc_retired_packet "$l" widget-pr-71-review "$head" done
+  c="$(_rc_checkout widget-pr-72)"; touch -d '-1 days' "$c"
+  chmod 755 "$T/rex/retirements"
+  _rc_run 0
+  chmod 700 "$T/rex/retirements"
+  [ -d "$l" ] && [ -d "$c" ] || { echo "a checkout was removed while the folder could not be read"; cat "$T/out"; rm -rf "$T"; return 1; }
+  [ "$(grep -c 'could not be read in full' "$T/out")" = 1 ] || { echo "not said once"; cat "$T/out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

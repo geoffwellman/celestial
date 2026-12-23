@@ -1805,7 +1805,8 @@ export const lookupCited = (state, dry = false) => lookupScan(state, dry).cited;
 // A CHECKOUT WHOSE GIT ENTRY IS LOST. Git cannot say whose it is (its record is gone), so the retained reviewer packets
 // that name its path do. retiredCheckout answers for that one path with each such packet's identity (workspace, repo,
 // PR), the head its retirement recorded, and whether that retirement completed: a .retired.json that names the packet by
-// its path and its hash. Only the packets that name the path are read in full. {unknown: <why>} when the folder cannot be
+// its path and its hash. Only the packets that name the path are read in full. {blocked: <why>} when an unreadable packet
+// may name this path: only this checkout is kept for it. {unknown: <why>} when the folder as a whole cannot be
 // read in full, so the caller keeps the checkout. A dry run writes nothing.
 const retirementCompleted = (directory, files, prepared, preparedHash) => files.some(filename => {
   if (!filename.endsWith('.retired.json')) return false;
@@ -1815,6 +1816,9 @@ const retirementCompleted = (directory, files, prepared, preparedHash) => files.
       && path.resolve(c.prepared) === path.resolve(prepared) && c.preparedHash === preparedHash;
   } catch { return false; } // an unreadable completion completes nothing
 });
+// The repo and PR a checkout or packet name marks as a review: the text before the first -pr-<n>, and <n>.
+const PR_MARK = /-pr-(\d+)(?=[-.]|$)/;
+const reviewMark = name => { const m = PR_MARK.exec(name); return m ? { repo: name.slice(0, m.index), pr: m[1] } : null; };
 export function retiredCheckout(state, checkout, { readOnly = false, racyMs } = {}) {
   try {
     requireProof(path.isAbsolute(state) && path.isAbsolute(checkout), 'invalid_preservation_lookup');
@@ -1825,15 +1829,22 @@ export function retiredCheckout(state, checkout, { readOnly = false, racyMs } = 
     const { directory, files } = safeDirectory(state);
     const index = new CiteIndex(directory, state, { readOnly, racyMs });
     const records = [];
+    // A packet that cannot be read names no checkout, so it cannot be ruled out as this one's record. It is
+    // about another checkout only when its own file name says so: the reviewer's alias carries <repo>-pr-<n>.
+    const own = reviewMark(path.basename(checkout));
+    const aboutAnother = name => { const m = reviewMark(name); return !!(m && own && (m.repo !== own.repo || m.pr !== own.pr)); };
+    const unreadable = [];
     for (const filename of files) {
       if (!isPacketName(filename)) continue;
       let facts;
       try { facts = packetFacts(directory, filename, state, index); } catch (error) {
         // a packet mid-rewrite could be one of ours: it was not read, so the answer is not whole
         if (error instanceof Refusal && error.message === 'evidence_changed_during_read') throw error;
-        if (error instanceof Refusal || error instanceof SyntaxError) continue; // not a packet of ours
+        if (error instanceof Refusal || error instanceof SyntaxError) { unreadable.push(filename); continue; }
         throw error;
       }
+      // a readable file that does not parse to an object names nothing; bad JSON is unreadable, as above
+      if (facts.skip === 'syntax') { unreadable.push(filename); continue; }
       if (facts.skip || !facts.reviewer || facts.checkout !== checkout) continue;
       const prepared = path.join(directory, filename), saved = jsonFile(prepared, true), packet = saved.value;
       records.push({
@@ -1841,7 +1852,10 @@ export function retiredCheckout(state, checkout, { readOnly = false, racyMs } = 
         head: packet.remote?.headRefOid ?? '', completed: retirementCompleted(directory, files, prepared, saved.hash),
       });
     }
+    const named = unreadable.find(name => !aboutAnother(name));
     if (!readOnly) index.save();
+    // blocked is this checkout's alone: the folder as a whole was read, and only this checkout is kept for it
+    if (named !== undefined) return { blocked: `retirement packet ${named} cannot be read, and it may name this checkout` };
     return { records };
   } catch (error) {
     return { unknown: error?.message || error?.code || 'unreadable' };
