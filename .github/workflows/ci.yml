@@ -34,12 +34,12 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # THE REQUIRED CHECK IS "Tests and publication hygiene" (branch protection
-# names it exactly). It is now the `verify` gate job below, which passes only
-# when the suite, the scans and the plain-cargo Rust job all passed - so renaming it, or letting it
-# pass while either is skipped or cancelled, silently drops the gate.
-# The suite and the scans are separate jobs with their own time limits, so a
-# slow suite can no longer get the scans cancelled. None of them runs on the
-# nightly schedule; that is the every-ref job's alone.
+# names it exactly). It is the `verify` gate job below, which needs every job
+# that runs on a PR or a push directly and passes only when each one succeeded -
+# so renaming it, or letting it pass while any of them is skipped or cancelled,
+# silently drops the gate. Each job has its own time limit, so a slow shard
+# cannot get the scans cancelled. None of them runs on the nightly schedule;
+# that is the every-ref job's alone.
 #
 # THE SUITE RUNS AS SIXTEEN SHARDS SIDE BY SIDE (tests/run.sh --shard i/16), not
 # as one job: whole, it had grown to 35-40 minutes against a 45-minute limit,
@@ -49,8 +49,8 @@ concurrency:
 # test file under tests/ is left out of them (tests/run.sh --check-shards),
 # before any of them starts; `runtime` builds the Rust runtime the shards
 # share once; `dash` builds the dashboard and runs the HTTP regressions once.
-# "Regression suite" is now the job that gathers them, and it is red unless
-# every one of them passed - a failed or cancelled shard included.
+# `verify` is red unless every one of them passed - a failed or cancelled shard
+# included - so there is no summary job between the shards and the gate.
 #
 # Every job runs on Ubicloud's runners (ubicloud-standard-2: Ubuntu 24.04 x64,
 # 2 vCPU, 8 GB), whose image is built from GitHub's own runner-images
@@ -86,7 +86,9 @@ jobs:
   runtime:
     name: Runtime build (musl release)
     if: github.event_name != 'schedule'
-    runs-on: ubicloud-standard-2
+    # ubicloud-standard-4 (four CPUs), not -2: this job's cargo build is 105 s of its 141 s on two CPUs, and every shard
+    # waits for it. One job at twice the rate is about half the time for the whole run, and nothing else changes size.
+    runs-on: ubicloud-standard-4
     # About 2 minutes cold; the restored cargo cache leaves only this
     # checkout's crates to build.
     timeout-minutes: 15
@@ -164,9 +166,10 @@ jobs:
     needs: [plan, runtime]
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # About 8 minutes each with setup, modelled from tests/shard-times.txt (23 Dec 2026 times, sixteen shards, two
-    # files at a time: a shard's pool share halved, plus its serial files). Refresh the times when a shard drifts;
-    # the largest single file is about 7 minutes, so no one file sets the floor.
+    # About 7 minutes each with setup, modelled from tests/shard-times.txt (sixteen shards, two files at a time, longest
+    # first, plus each shard's serial files and the setups its files need, tests/run.sh): the slowest modelled shard is
+    # about 6.5 minutes of suite, and the largest single file (dash-live) is about 6.5 minutes too, so it sets the floor.
+    # Refresh the times when a shard drifts.
     # Far above that, so a slow runner passes and a hung one does not sit
     # for the 6-hour default.
     timeout-minutes: 25
@@ -311,25 +314,6 @@ jobs:
           elapsed=$(( $(date +%s) - SHARD_START ))
           bash tools/ci/shard-report.sh "$elapsed" "$RUNNER_TEMP/test-times" tests/shard-times.txt
 
-  suite:
-    name: Regression suite
-    needs: [plan, runtime, dash, shard]
-    # always(): a failed or cancelled shard must turn this check RED, not
-    # skip it - GitHub counts a skipped check as passing.
-    if: always() && github.event_name != 'schedule'
-    runs-on: ubicloud-standard-2
-    timeout-minutes: 5
-    steps:
-      - name: Require the plan, the runtime, the dashboard and every shard to have passed
-        env:
-          PLAN: ${{ needs.plan.result }}
-          RUNTIME: ${{ needs.runtime.result }}
-          DASH: ${{ needs.dash.result }}
-          SHARDS: ${{ needs.shard.result }}
-        run: |
-          echo "plan: $PLAN, runtime: $RUNTIME, dashboard: $DASH, shards: $SHARDS"
-          [ "$PLAN" = success ] && [ "$RUNTIME" = success ] && [ "$DASH" = success ] && [ "$SHARDS" = success ]
-
   hygiene:
     name: Publication and credential scans
     if: github.event_name != 'schedule'
@@ -391,21 +375,25 @@ jobs:
 
   verify:
     name: Tests and publication hygiene
-    needs: [suite, hygiene, rust]
+    needs: [plan, runtime, dash, shard, hygiene, rust]
     # always(): a failed or cancelled dependency must turn this check RED, not
     # skip it - GitHub counts a skipped required check as passing.
     if: always() && github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     steps:
-      - name: Require both the suite and the scans to have passed
+      - name: Require the plan, the runtime, the dashboard, every shard, the scans and the plain-cargo Rust job to have passed
         env:
-          SUITE: ${{ needs.suite.result }}
+          PLAN: ${{ needs.plan.result }}
+          RUNTIME: ${{ needs.runtime.result }}
+          DASH: ${{ needs.dash.result }}
+          SHARDS: ${{ needs.shard.result }}
           HYGIENE: ${{ needs.hygiene.result }}
           RUST: ${{ needs.rust.result }}
         run: |
-          echo "suite: $SUITE, scans: $HYGIENE, rust: $RUST"
-          [ "$SUITE" = success ] && [ "$HYGIENE" = success ] && [ "$RUST" = success ]
+          echo "plan: $PLAN, runtime: $RUNTIME, dashboard: $DASH, shards: $SHARDS, scans: $HYGIENE, rust: $RUST"
+          [ "$PLAN" = success ] && [ "$RUNTIME" = success ] && [ "$DASH" = success ] && [ "$SHARDS" = success ] \
+            && [ "$HYGIENE" = success ] && [ "$RUST" = success ]
 
   every-ref-hygiene:
     name: Every-ref publication hygiene (nightly)

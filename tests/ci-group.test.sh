@@ -21,3 +21,37 @@ assert concurrency['group'] == "ci-${{ github.ref == 'refs/heads/main' && format
 assert concurrency['cancel-in-progress'] == "${{ github.ref != 'refs/heads/main' }}", concurrency['cancel-in-progress']
 PY
 }
+
+# THE REQUIRED CHECK NAMES EVERY JOB THAT RUNS ON A PR OR A PUSH, AND A JOB ADDED LATER CANNOT BE LEFT OUT. verify ("Tests
+# and publication hygiene", the only required check) needs every job gated off the schedule, and its step requires each
+# one's result to be success; a job it does not need, or whose result it does not read, would let a red job pass the
+# gate unseen. It runs always(), so a failed or cancelled need turns it red rather than skipping it.
+test_verify_needs_every_non_schedule_job_and_requires_each_to_succeed() {
+  python3 - "$CEL_ROOT/.github/workflows/ci.yml" <<'PY'
+import os, re, subprocess, sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))['jobs']
+gated = {n for n, j in jobs.items() if n != 'verify' and "github.event_name == 'schedule'" not in str(j.get('if', ''))}
+verify = jobs['verify']
+needs = verify.get('needs', [])
+needs = {needs} if isinstance(needs, str) else set(needs)
+assert needs == gated, ('verify needs', sorted(needs), 'the jobs gated off the schedule', sorted(gated))
+assert 'always()' in str(verify.get('if', '')), verify.get('if')
+# The gate is RUN, as GitHub runs it (bash -e), once with every job green and once for each job and each other result:
+# reading its text would miss a job whose result is taken into env and never tested.
+def gate(results):
+    for step in verify['steps']:
+        env = {'PATH': os.environ['PATH']}
+        for k, v in step.get('env', {}).items():
+            m = re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', str(v))
+            assert m, f'verify env {k} is not the result of one job: {v}'
+            env[k] = results[m[1]]
+        if subprocess.run(['bash', '-e', '-c', step['run']], env=env, stdout=subprocess.DEVNULL).returncode:
+            return False
+    return True
+green = dict.fromkeys(gated, 'success')
+assert gate(green), 'verify is red though every job succeeded'
+for n in sorted(gated):
+    for result in ('failure', 'cancelled', 'skipped', ''):
+        assert not gate({**green, n: result}), f'verify passes though {n} is {result or "missing"}'
+PY
+}
