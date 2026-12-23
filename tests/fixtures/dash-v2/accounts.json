@@ -12,6 +12,7 @@
   ],
   "default_pool": "personal",
   "default_overflow": null,
+  "core": { "pool": "personal", "from": "box default" },
   "pools": [
     { "name": "work", "accounts": [
       { "id": "a21332", "org": "bfdc73", "usable": true },

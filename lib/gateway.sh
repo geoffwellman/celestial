@@ -1647,6 +1647,7 @@ _gateway_pools_base_json() {
     || { c_err "$f is unreadable, so gateway.pools is unknown"; return 1; }
   jq -nc --argjson acc "$(gateway_accounts_json)" --argjson P "${pools:-null}" \
       --argjson dp "${dp:-null}" --argjson dov "${dov:-null}" --argjson wp "${wp:-null}" \
+      --argjson cp "$(_gateway_core_config_json)" \
       --arg re "$_GATEWAY_POOL_NAME_RE" '
     def fault($f; $m): {field: $f, line: "\($f): \($m)"};
     def n($k; $w): "\($k) \($w)\(if $k == 1 then "" else "s" end)";
@@ -1694,7 +1695,11 @@ _gateway_pools_base_json() {
            | if (.value | type) != "string" then fault("gateway.workspace_pools.\(.key)"; "must be a pool name")
              elif (.value as $v | $names | index($v)) == null then fault("gateway.workspace_pools.\(.key)"; "\u0027\(.value)\u0027 is no pool in gateway.pools")
              else empty end) end ]) as $wfaults
-    | ($shape + $acc_check.faults + $defaults + $wfaults) as $faults
+    | ([ if $cp == null then empty
+         elif $P == null then fault("core.pool"; "names a pool, but gateway.pools is not set")
+         elif ($names | index($cp)) == null then fault("core.pool"; "\u0027\($cp)\u0027 is no pool in gateway.pools")
+         else empty end ]) as $cfaults
+    | ($shape + $acc_check.faults + $defaults + $wfaults + $cfaults) as $faults
     | [ $E[] | select((.key | test($re)) and .key != "omp" and (.value | type) == "object" and (.value.accounts | type) == "array")
         | {name: .key, accounts: [($acc_check.members[.key] // [])[]
             | {id, org, usable: (.ok != false and .disabled != true)}]} ] as $pools
@@ -1810,7 +1815,7 @@ _gateway_product_unbound_warnings() { # <workspace> <wsdir>
 # one is a fault, as the launch would refuse it. rc 1 when the config is
 # unreadable.
 gateway_pools_json() {
-  local base names wmap dp dov set_on applied accounts login corepool ws_rows="" contra="" warns="" unp="" cunb="" pwarn=""
+  local base names wmap dp dov set_on applied accounts login corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn=""
   local name path kind mapped pool from p pp po
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
@@ -1836,6 +1841,10 @@ gateway_pools_json() {
       '{name: $n, kind: (if $k == "" then null else $k end), mapped: (if $m == "" then null else $m end),
         pool: (if $p == "" then null else $p end), from: $f}')
 "
+    # a workspace off the map bills the box default pool: named, so the owner maps it or knows it is there (a warning, not a fault)
+    if [ "$set_on" = true ] && [ -z "$mapped" ] && [ -n "$pool" ]; then
+      mapwarn="$mapwarn$(printf 'gateway.workspace_pools.%s\t%s' "$name" "gateway.workspace_pools.$name: $name is not on gateway.workspace_pools - it bills the box default pool $pool; map it to a pool to say which pool its agents bill")"$'\n'
+    fi
     if [ -n "$mapped" ] && [ -f "$path/workspace.yaml" ]; then
       contra="$contra$(_gateway_pools_contradictions "$name" "$path" "$mapped")"$'\n'
     fi
@@ -1846,8 +1855,13 @@ gateway_pools_json() {
   done < <(jq -r '.[]' <<<"$names")
   # core launches on core.pool, else gateway.default_pool (run.sh _run_core_default): with neither, it would get no pool
   # core.pool is the box config's, else agents.yaml defaults.core.pool - the same two places a launch reads
-  local core_pool; core_pool="$(cel_config_get core pool)"
-  [ -n "$core_pool" ] || core_pool="$(manifest_default core 2>/dev/null | jq -r '.pool // empty' 2>/dev/null)" || core_pool=""
+  local core_pool core_from=""
+  core_pool="$(cel_config_get core pool)"
+  if [ -n "$core_pool" ]; then core_from="core.pool"
+  else
+    core_pool="$(manifest_default core 2>/dev/null | jq -r '.pool // empty' 2>/dev/null)" || core_pool=""
+    [ -z "$core_pool" ] || core_from="agents.yaml default"
+  fi
   if [ "$set_on" = true ] && [ -z "$core_pool" ] && [ -z "$dp" ]; then
     unp="$unp"$'core.pool\tcore.pool: core would get no pool - set core.pool, or set gateway.default_pool\n'
   fi
@@ -1857,6 +1871,7 @@ gateway_pools_json() {
     | "gateway.workspace_pools.\(.)\tgateway.workspace_pools.\(.): no workspace named \(.) on this box - it maps nothing until one is registered (cel ws list)"' <<<"$wmap")"
   [ -z "$warns" ] || warns+=$'\n'
   warns+="$pwarn"
+  warns+="$mapwarn"
   if [ "$set_on" = true ] && [ -n "$dov" ] && [ "$(jq 'length' <<<"$wmap")" -gt 0 ]; then
     warns="$warns$(printf 'gateway.default_overflow\tgateway.default_overflow: %s does not reach a workspace on gateway.workspace_pools - a mapped workspace never overflows (strict pools)' "$dov")"$'\n'
   fi
@@ -1866,17 +1881,24 @@ gateway_pools_json() {
   login="$(quota_needs_login_ids 2>/dev/null)"; jq -e 'type == "array"' <<<"$login" >/dev/null 2>&1 || login='[]'
   # core launches on core_pool (core.pool, else the agents.yaml default), else the box default pool
   corepool=""
-  if [ "$set_on" = true ]; then corepool="$core_pool"; [ -n "$corepool" ] || corepool="$dp"; fi
+  if [ "$set_on" = true ]; then
+    if [ -n "$core_pool" ]; then corepool="$core_pool"; corefrom="$core_from"
+    elif [ -n "$dp" ]; then corepool="$dp"; corefrom="box default"
+    else corefrom="none"; fi
+  fi
+  # the configured core.pool is reported whether or not pools are set: a save reads it as the owner's, never as absent
+  if [ "$set_on" != true ] && [ "$core_from" = "core.pool" ]; then corepool="$core_pool"; corefrom="core.pool"; fi
   accounts="$(gateway_accounts_json | jq -c 'map({provider, id, org,
     email: (if .email == "" then null else .email end), plan: (if .plan == "" then null else .plan end),
     disabled, usable: (.ok != false and .disabled != true), pool})')"
-  jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" --argjson login "$login" --arg corepool "$corepool" \
+  jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" --argjson login "$login" --arg corepool "$corepool" --arg corefrom "$corefrom" \
       --argjson ws "$(printf '%s' "$ws_rows" | jq -sc '.')" \
       --argjson wf "$(printf '%s' "$contra" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson wv "$(printf '%s' "$warns" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson cu "$(printf '%s' "$cunb" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson up "$(printf '%s' "$unp" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" '
     $base
+    | .core = {pool: ($corepool | if . == "" then null else . end), from: ($corefrom | if . == "" then null else . end)}
     | .applied = $applied | .workspaces = ($ws | sort_by(.name))
     | .accounts = ($accounts | map(if .provider == "claude" and (.id | IN($login[].id)) then .usable = false else . end))
     | .pools |= map(.accounts |= map(if (.id | IN($login[].id)) then .usable = false else . end))
@@ -1916,6 +1938,7 @@ gateway_pools_check() {
     printf '  %-10s %s\n' POOL ACCOUNTS
     jq -r '.pools[] | "  \(.name | .[0:10] | . + (" " * (10 - length))) " +
       ([.accounts[] | "\(.id) (org \(.org)\(if .usable then "" else ", not usable" end))"] | join("  ") | if . == "" then "-" else . end)' <<<"$js"
+    jq -r '"  core: pool \(.core.pool // "none") (\(.core.from // "none"))"' <<<"$js"
     printf '  default pool %s, overflow %s\n' \
       "$(jq -r '.default_pool // "- (each profile names its pool:)"' <<<"$js")" "$(jq -r '.default_overflow // "-"' <<<"$js")"
     jq -r '.workspaces[] | select(.pool != null)
@@ -2398,9 +2421,9 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
     _gwp_err "the settings are not a JSON object ({pools, default_pool, default_overflow, workspace_pools}) - nothing saved"
     _gwp_set_done 1 false; return 1
   fi
-  unknown="$(jq -r '[keys[] | select(. as $k | ["pools", "default_pool", "default_overflow", "workspace_pools"] | index($k) | not)] | join(", ")' <<<"$raw")"
+  unknown="$(jq -r '[keys[] | select(. as $k | ["pools", "default_pool", "default_overflow", "workspace_pools", "core_pool"] | index($k) | not)] | join(", ")' <<<"$raw")"
   if [ -n "$unknown" ]; then
-    _gwp_err "unknown setting(s) $unknown - the settings are pools, default_pool, default_overflow and workspace_pools - nothing saved"
+    _gwp_err "unknown setting(s) $unknown - the settings are pools, default_pool, default_overflow, workspace_pools and core_pool - nothing saved"
     _gwp_set_done 1 false; return 1
   fi
   # pools: a list of account ids is the config's { accounts: [...] }
@@ -2411,6 +2434,11 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
   ops+=("$(_gwp_op default_pool "$(jq -c '.default_pool' <<<"$raw")")")
   ops+=("$(_gwp_op default_overflow "$(jq -c '.default_overflow' <<<"$raw")")")
   ops+=("$(_gwp_op workspace_pools "$(jq -c '.workspace_pools' <<<"$raw")")")
+  # core_pool is core.pool in the box config: absent leaves it as it is, null or "" clears it (back to the default)
+  local -a core_ops=()
+  if jq -e 'has("core_pool")' <<<"$raw" >/dev/null; then
+    core_ops+=("$(_gwp_op pool "$(jq -c '.core_pool | if . == "" then null else . end' <<<"$raw")")")
+  fi
   f="$(cel_config_file)"
   mkdir -p "$(dirname "$f")" 2>/dev/null \
     || { _gwp_err "cannot create $(dirname "$f") - nothing saved"; _gwp_set_done 1 false; return 1; }
@@ -2421,6 +2449,15 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
     rm -f "$cand"; _gwp_err "cannot read $f - nothing saved"; _gwp_set_done 1 false; return 1
   fi
   chmod 600 "$cand"
+  if [ "${#core_ops[@]}" -gt 0 ]; then
+    local cand2
+    cand2="$(mktemp "$(dirname "$f")/.config.XXXXXX")" \
+      || { rm -f "$cand"; _gwp_err "cannot make a candidate beside $f - nothing saved"; _gwp_set_done 1 false; return 1; }
+    if ! CEL_CONFIG_FILE="$cand" cel_config_section_rewrite core "${core_ops[@]}" >"$cand2"; then
+      rm -f "$cand" "$cand2"; _gwp_err "cannot read $f - nothing saved"; _gwp_set_done 1 false; return 1
+    fi
+    mv -f "$cand2" "$cand"
+  fi
   # the candidate is checked exactly as --check checks the real file
   js="$(CEL_CONFIG_FILE="$cand" gateway_pools_json)" \
     || { rm -f "$cand"; _gwp_err "the candidate settings could not be read - nothing saved"; _gwp_set_done 1 false; return 1; }
@@ -2495,6 +2532,180 @@ _gateway_pools_cmd() {
   # the read: --json exits 0 even with faults, so a dashboard can show them
   if [ "$json" = 1 ]; then gateway_pools_json; return; fi
   gateway_pools_check
+}
+
+# The box config's core.pool as JSON (a string, or null when unset): the one core pool the config names.
+_gateway_core_config_json() {
+  local v; v="$(cel_config_get core pool)"
+  jq -nc --arg v "$v" 'if $v == "" then null else $v end'
+}
+
+# --- cel gateway account on|off <id> ---------------------------------------
+#
+# One gateway account's disabled flag, through the gateway's management API:
+# PATCH /v0/management/auth-files/status with {name, disabled}, the call the
+# web panel makes. The key rides stdin, never argv, and never a proxy
+# (curl_direct). The file name is the gateway's own: the vault file that holds
+# the account, found by its account id. After the PATCH the state is READ BACK
+# from the gateway's own listing (GET /v0/management/auth-files), so the answer
+# is what is true, not what was asked. Refused in words, sending nothing: an
+# unknown or ambiguous id, an organisation id, a gateway that is down or whose
+# list cannot be read, a file it does not list, a state already the one asked
+# for. A pool that a workspace or core uses and that the switch would leave
+# with no usable account is named before the change, as a warning: the owner
+# decides with the names in front of him. --check reads all of it and changes
+# nothing; it is the one form an agent may run.
+_GWA_JSON=0 _GWA_ACTION="" _GWA_ID="" _GWA_PROVIDER="" _GWA_POOL="" _GWA_DISABLED=null _GWA_CHANGED=false
+_GWA_APPLIED=false _GWA_USES='[]' _GWA_WARN='[]' _GWA_REFUSED="" _GWA_SAY=""
+
+_gwa_word() { if [ "$1" = true ]; then printf off; else printf on; fi; }
+
+# The gateway's listing of its auth files (GET /v0/management/auth-files), read with the key on stdin;
+# nothing when it cannot be read.
+_gateway_account_list() { # <management key>
+  printf 'Authorization: Bearer %s\n' "$1" \
+    | curl_direct -sf -m 5 "$(gateway_url)/v0/management/auth-files" -H @- 2>/dev/null
+}
+
+# The answer: as words, or as one object under --json. rc is the verb's exit status.
+_gwa_finish() { # <rc>
+  local rc="$1" w
+  if [ "$_GWA_JSON" = 1 ]; then
+    jq -nc --argjson ok "$([ "$rc" = 0 ] && echo true || echo false)" --arg action "$_GWA_ACTION" --arg id "$_GWA_ID" \
+      --arg provider "$_GWA_PROVIDER" --arg pool "$_GWA_POOL" --argjson disabled "$_GWA_DISABLED" \
+      --argjson changed "$_GWA_CHANGED" --argjson applied "$_GWA_APPLIED" --argjson uses "$_GWA_USES" \
+      --argjson warnings "$_GWA_WARN" --argjson lines "$_GWA_LINES" --argjson sent "$_GWA_SENT" \
+      --arg read_back "$_GWA_READ_BACK" --arg refused "$_GWA_REFUSED" \
+      '{ok: $ok, action: $action, id: $id, provider: ($provider | if . == "" then null else . end),
+        pool: ($pool | if . == "" then null else . end), disabled: $disabled, changed: $changed,
+        applied: $applied, uses: $uses, lines: $lines, warnings: $warnings, sent: $sent,
+        read_back: ($read_back | if . == "" then null else . end),
+        refused: ($refused | if . == "" then null else . end)}'
+  else
+    while IFS= read -r w; do [ -z "$w" ] || printf '%s\n' "$w"; done < <(jq -r '.[]' <<<"$_GWA_LINES")
+    while IFS= read -r w; do [ -z "$w" ] || c_warn "$w"; done < <(jq -r '.[]' <<<"$_GWA_WARN")
+    if [ -n "$_GWA_REFUSED" ]; then c_err "$_GWA_REFUSED"
+    elif [ -n "$_GWA_SAY" ]; then printf '%s\n' "$_GWA_SAY"
+    fi
+  fi
+  return "$rc"
+}
+
+gateway_account_cmd() {
+  local action="${1:-}" id="" check=0 json=0 a
+  case "$action" in on|off) shift ;; *) die "cel gateway account: name on or off, then the account id (cel gateway status lists them)" ;; esac
+  for a in "$@"; do
+    case "$a" in
+      --check) check=1 ;;
+      --json) json=1 ;;
+      -*) die "cel gateway account: unknown option '$a' (--check, --json)" ;;
+      *) [ -z "$id" ] || die "cel gateway account: one account id at a time"; id="$(printf '%s' "$a" | tr 'A-Z' 'a-z')" ;;
+    esac
+  done
+  [ -n "$id" ] || die "cel gateway account: name the account id (cel gateway status lists them)"
+  _GWA_JSON=$json _GWA_ACTION=$action _GWA_ID=$id _GWA_PROVIDER="" _GWA_POOL="" _GWA_DISABLED=null _GWA_CHANGED=false
+  _GWA_APPLIED=false _GWA_USES='[]' _GWA_WARN='[]' _GWA_REFUSED="" _GWA_SAY="" _GWA_LINES='[]' _GWA_SENT=false _GWA_READ_BACK=""
+  local want=false cur="" now="" file="" hits n js pj pool="" role mk listing="" body
+  local -a warns=() lines=()
+  local acc_usable usable_now uses="[]" names when=""
+  [ "$action" = off ] && want=true
+
+  role="$(_gateway_pools_agent)"
+  if [ -n "$role" ] && [ "$check" = 0 ]; then
+    _GWA_REFUSED="switching a gateway account is the owner's, from his own shell - an agent ($role) may not; cel gateway account $action $id --check says what it would do"
+    _gwa_finish 1; return
+  fi
+
+  js="$(gateway_accounts_json)"
+  hits="$(jq -c --arg i "$id" '[.[] | select(.id == $i)]' <<<"$js")"; n="$(jq length <<<"$hits")"
+  if [ "$n" = 0 ]; then
+    if [ "$(jq --arg i "$id" '[.[] | select(.org == $i)] | length' <<<"$js")" -gt 0 ]; then
+      _GWA_REFUSED="$id is an organisation, not an account - name each account by its own id (cel gateway status lists them)"
+    else
+      _GWA_REFUSED="no account $id in the vault (cel gateway status lists them)"
+    fi
+    _gwa_finish 1; return
+  fi
+  if [ "$n" -gt 1 ]; then _GWA_REFUSED="two vault files share account id $id ($n) - keep one (cel gateway status lists them)"; _gwa_finish 1; return; fi
+  _GWA_PROVIDER="$(jq -r '.[0].provider' <<<"$hits")"
+  file="$(jq -r '.[0].file' <<<"$hits")"
+  pool="$(jq -r '.[0].pool // empty' <<<"$hits")"
+
+  gateway_ready || { _GWA_REFUSED="the gateway is not answering on $(gateway_url) - nothing changed (cel gateway status)"; _gwa_finish 1; return; }
+  mk="$(_gateway_mgmt_key)"
+  [ -n "$mk" ] || { _GWA_REFUSED="no management key - cel gateway install"; _gwa_finish 1; return; }
+  listing="$(_gateway_account_list "$mk")" || listing=""
+  jq -e 'type == "object"' <<<"${listing:-null}" >/dev/null 2>&1 \
+    || { _GWA_REFUSED="could not read the gateway's account list - nothing changed (cel gateway status)"; _gwa_finish 1; return; }
+  cur="$(jq -r --arg n "$file" '(.files // [])[] | select(.name == $n) | (.disabled == true)' <<<"$listing" | head -1)"
+  if [ -z "$cur" ]; then _GWA_REFUSED="the gateway does not list $id's file - nothing changed (cel gateway status)"; _gwa_finish 1; return; fi
+  _GWA_DISABLED="$cur"
+  if [ "$cur" = "$want" ]; then _GWA_REFUSED="account $id is already $action - nothing changed"; _gwa_finish 1; return; fi
+
+  # The question, by provider, pooled, applied and on or off. Every sentence here is a row of
+  # tests/fixtures/account-questions.json, which the gateway suite and the Accounts dialog both check.
+  # Codex and an account in no pool are never restricted by an apply: any agent can use them, applied or not.
+  pj="$(gateway_pools_json 2>/dev/null)" || pj='{}'
+  _GWA_APPLIED="$(jq -c '.applied // false' <<<"$pj")"
+  local reason=""
+  if [ "$_GWA_PROVIDER" = codex ]; then reason="Codex accounts are never pooled"
+  elif [ -z "$pool" ]; then reason="it is in no pool"; fi
+  if [ -n "$reason" ]; then
+    if [ "$want" = true ]; then lines+=("Any agent on this box loses this account, applied or not, because $reason.")
+    else warns+=("Any agent on this box can use this account, applied or not, because $reason."); fi
+  else
+    _GWA_POOL="$pool"
+    uses="$(jq -c --arg p "$pool" '[.workspaces[] | select(.pool == $p) | .name] + (if .core.pool == $p then ["core"] else [] end)' <<<"$pj")"
+    _GWA_USES="$uses"
+    names=""; [ "$uses" = "[]" ] || names="$(jq -r 'if length == 1 then .[0] else (.[:-1] | join(", ")) + " and " + .[-1] end' <<<"$uses")"
+    acc_usable="$(jq -r --arg i "$id" '[.accounts[] | select(.id == $i) | .usable][0] // false' <<<"$pj")"
+    usable_now="$(jq -r --arg p "$pool" '[.pools[] | select(.name == $p) | .accounts[] | select(.usable)] | length' <<<"$pj")"
+    if [ "$_GWA_APPLIED" != true ]; then
+      if [ "$want" = true ]; then lines+=("Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill $pool.")
+      else warns+=("Until the pools are applied, every agent on this box can use this account, whatever its pool."); fi
+    elif [ "$want" = true ]; then
+      if [ -n "$names" ]; then lines+=("Pool $pool stops serving this account. It is lost to what bills $pool ($names) and to any workspace that overflows to $pool.")
+      else lines+=("Pool $pool stops serving this account. No workspace or core is mapped to $pool, but any workspace that overflows to it loses this account."); fi
+      if [ -n "$names" ] && [ "$acc_usable" = true ] && [ "$usable_now" = 1 ]; then
+        warns+=("It is the last usable account in $pool, so $names will be refused.")
+      fi
+    else
+      if [ -n "$names" ]; then lines+=("Pool $pool may serve this account again, to what bills $pool ($names) and to any workspace that overflows to $pool.")
+      else lines+=("Pool $pool may serve this account again. No workspace or core is mapped to $pool, but a workspace may overflow to it."); fi
+    fi
+  fi
+  _GWA_LINES="$(printf '%s\n' "${lines[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  _GWA_WARN="$(printf '%s\n' "${warns[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+
+  if [ "$check" = 1 ]; then
+    _GWA_SAY="check: $id is $(_gwa_word "$cur") now; $action would change it (nothing sent)"
+    _gwa_finish 0; return
+  fi
+
+  # Once the PATCH is sent it may have taken effect, even when its answer timed out or failed, so the state is read
+  # back from the gateway's listing and the answer says one of three things: read back as asked, read back as not
+  # asked, or not read back at all (then the change may or may not have happened).
+  body="$(jq -nc --arg n "$file" --argjson d "$want" '{name: $n, disabled: $d}')"
+  _GWA_SENT=true
+  printf 'Authorization: Bearer %s\n' "$mk" \
+      | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' -d "$body" "$(gateway_url)/v0/management/auth-files/status" >/dev/null 2>&1 || true
+  listing="$(_gateway_account_list "$mk")" || listing=""
+  now="$(jq -r --arg n "$file" '(.files // [])[] | select(.name == $n) | (.disabled == true)' <<<"${listing:-null}" 2>/dev/null | head -1)"
+  _GWA_DISABLED="${now:-null}"
+  if [ -z "$now" ]; then
+    _GWA_READ_BACK=unknown
+    _GWA_REFUSED="the change was sent but the gateway could not be read back, so $id may have changed - read it with cel gateway status"
+    _gwa_finish 1; return
+  fi
+  if [ "$now" = "$want" ]; then
+    _GWA_READ_BACK=as_asked
+    _GWA_CHANGED=true
+    _GWA_SAY="account $id is $action (read back from the gateway)"
+    _gwa_finish 0; return
+  fi
+  _GWA_READ_BACK=not_as_asked
+  _GWA_REFUSED="the gateway did not keep the change - $id is still $(_gwa_word "$now") (read back from the gateway), nothing changed"
+  _gwa_finish 1
 }
 
 # Logout names an ACCOUNT id, and drops ONE vault file. More than one file
@@ -2716,6 +2927,10 @@ cel gateway - several subscriptions behind one loopback door
   cel gateway pools set [--file f] [--check] [--dry-run] [--json]
                                      save the pool settings as JSON (owner only;
                                      --check and --dry-run are open to agents)
+  cel gateway account on|off <id> [--check] [--json]
+                                     switch one gateway account on or off through the
+                                     gateway's own API, then read it back (owner only;
+                                     --check changes nothing and is open to agents)
   cel gateway panel [--json]         the web panel's loopback URL, and the
                                      ssh tunnel that reaches it from a laptop
   cel gateway omp-scope [--check|--apply|--json]
@@ -2860,6 +3075,7 @@ cmd_gateway() {
         || die "cel gateway logout: name a provider and an account id (cel gateway status lists them)"
       _gateway_logout "$1" "$2" ;;
     pools) _gateway_pools_cmd "$@" ;;
+    account) gateway_account_cmd "$@" ;;
     panel)
       # The URL and the tunnel, never the key: the key is typed into the
       # panel from the 0600 file, by someone already on the box.

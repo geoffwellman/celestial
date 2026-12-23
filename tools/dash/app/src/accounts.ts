@@ -86,6 +86,8 @@ export interface AccountsFeed {
   pools: GatewayPool[]
   accounts: GatewayAccount[]
   workspaces: Workspace[]
+  // core's pool and where it comes from: the box config's core.pool, the agents.yaml default, the box default, or none
+  core: { pool: string | null; from: "core.pool" | "agents.yaml default" | "box default" | "none" | null }
   usage: { pools: PoolUsage[] } | null
 }
 
@@ -95,6 +97,8 @@ export interface Draft {
   default_pool: string | null
   default_overflow: string | null
   workspace_pools: Record<string, string>
+  // core's pool: null is the box default (cel removes core.pool from the box config)
+  core_pool: string | null
 }
 
 // The pool name cel checks (lib/gateway.sh _GATEWAY_POOL_NAME_RE), and why it
@@ -116,13 +120,17 @@ export function savedDraftOf(feed: AccountsFeed): Draft {
     default_pool: feed.default_pool,
     default_overflow: feed.default_overflow,
     workspace_pools: Object.fromEntries(feed.workspaces.flatMap((w) => (w.mapped ? [[w.name, w.mapped]] : []))),
+    core_pool: feed.core.from === "core.pool" ? feed.core.pool : null,
   }
 }
 
 // Drafts are the same when they hold the same pools, maps and default, whatever order their keys were added in.
 export function sameDraft(a: Draft, b: Draft): boolean {
   const pairs = (r: Record<string, unknown>) => Object.keys(r).sort().map((k) => [k, r[k]])
-  return JSON.stringify([pairs(a.pools), a.default_pool, a.default_overflow, pairs(a.workspace_pools)]) === JSON.stringify([pairs(b.pools), b.default_pool, b.default_overflow, pairs(b.workspace_pools)])
+  return (
+    JSON.stringify([pairs(a.pools), a.default_pool, a.default_overflow, pairs(a.workspace_pools), a.core_pool]) ===
+    JSON.stringify([pairs(b.pools), b.default_pool, b.default_overflow, pairs(b.workspace_pools), b.core_pool])
+  )
 }
 
 // Puts an account in one pool, or in none; each pool keeps its members in the feed's order.
@@ -142,6 +150,73 @@ export function mapWorkspace(d: Draft, workspace: string, pool: string | null): 
 
 export const setDefaultPool = (d: Draft, pool: string | null): Draft => ({ ...d, default_pool: pool })
 
+// Core's pool in the draft: a pool, or null for the box default.
+export const setCorePool = (d: Draft, pool: string | null): Draft => ({ ...d, core_pool: pool })
+
+// The answer to a switch: cel's words, passed on by name.
+export interface SwitchAnswer {
+  ok: boolean
+  action: string | null
+  id: string | null
+  provider: string | null
+  pool: string | null
+  disabled: boolean | null
+  changed: boolean
+  applied: boolean
+  uses: string[]
+  lines: string[]
+  warnings: string[]
+  // whether a PATCH was sent, and what the gateway read back afterwards (null when nothing was read)
+  sent: boolean | null
+  read_back: "as_asked" | "not_as_asked" | "unknown" | null
+  refused: string | null
+}
+
+const listOf = (names: string[]) => (names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`)
+
+// THE QUESTION A SWITCH ASKS. Every sentence is a row of tests/fixtures/account-questions.json (the gateway suite checks the
+// same rows through the verb), keyed by provider, pooled, applied and on or off. Codex and an account in no pool are never
+// restricted by an apply, so they never say "until the pools are applied".
+export function switchQuestion(feed: AccountsFeed, a: GatewayAccount, on: boolean): { title: string; lines: string[]; warnings: string[] } {
+  const title = `Turn ${a.email ?? a.id} ${on ? "on" : "off"}?`
+  const lines: string[] = []
+  const warnings: string[] = []
+  const reason = a.provider === "codex" ? "Codex accounts are never pooled" : a.pool === null ? "it is in no pool" : null
+  if (reason !== null) {
+    if (on) warnings.push(`Any agent on this box can use this account, applied or not, because ${reason}.`)
+    else lines.push(`Any agent on this box loses this account, applied or not, because ${reason}.`)
+    return { title, lines, warnings }
+  }
+  const pool = a.pool as string
+  const users = feed.workspaces.filter((w) => w.pool === pool).map((w) => w.name)
+  if (feed.core.pool === pool) users.push("core")
+  const names = users.length ? listOf(users) : ""
+  const usable = feed.pools.find((p) => p.name === pool)?.accounts.filter((x) => x.usable).length ?? 0
+  if (feed.applied !== true) {
+    if (on) warnings.push("Until the pools are applied, every agent on this box can use this account, whatever its pool.")
+    else lines.push(`Before the pools are applied, every agent on this box loses this account, not only the workspaces that bill ${pool}.`)
+  } else if (!on) {
+    lines.push(names ? `Pool ${pool} stops serving this account. It is lost to what bills ${pool} (${names}) and to any workspace that overflows to ${pool}.` : `Pool ${pool} stops serving this account. No workspace or core is mapped to ${pool}, but any workspace that overflows to it loses this account.`)
+    if (names && a.usable && usable === 1) warnings.push(`It is the last usable account in ${pool}, so ${names} will be refused.`)
+  } else {
+    lines.push(names ? `Pool ${pool} may serve this account again, to what bills ${pool} (${names}) and to any workspace that overflows to ${pool}.` : `Pool ${pool} may serve this account again. No workspace or core is mapped to ${pool}, but a workspace may overflow to it.`)
+  }
+  return { title, lines, warnings }
+}
+
+// The owner's switch of one account, through `cel gateway account on|off`: cel reads the state back and refuses in its own words.
+export async function switchAccount(id: string, on: boolean): Promise<{ ok: true; answer: SwitchAnswer } | { ok: false; text: string; answer?: SwitchAnswer }> {
+  try {
+    const sent = await sendControl("/api/v2/accounts/switch", JSON.stringify({ id, on }))
+    const answer = parseAnswer(sent.text) as SwitchAnswer | null
+    if (sent.ok && answer) return { ok: true, answer }
+    if (sent.status === 409 && answer) return { ok: false, text: "", answer }
+    return { ok: false, text: sent.text || String(sent.status) }
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 export const addPool = (d: Draft, name: string): Draft => ({ ...d, pools: { ...d.pools, [name]: [] } })
 
 // A pool renamed keeps its accounts, and the workspaces, the default and the overflow that name it follow it.
@@ -152,6 +227,7 @@ export function renamePool(d: Draft, from: string, to: string): Draft {
     default_pool: d.default_pool === null ? null : rename(d.default_pool),
     default_overflow: d.default_overflow === null ? null : rename(d.default_overflow),
     workspace_pools: Object.fromEntries(Object.entries(d.workspace_pools).map(([w, pool]) => [w, rename(pool)])),
+    core_pool: d.core_pool === null ? null : rename(d.core_pool),
   }
 }
 
@@ -171,6 +247,7 @@ export function removePool(d: Draft, name: string): Removal {
       default_pool: defaultCleared ? null : d.default_pool,
       default_overflow: d.default_overflow === name ? null : d.default_overflow,
       workspace_pools: Object.fromEntries(Object.entries(d.workspace_pools).filter(([, pool]) => pool !== name)),
+      core_pool: d.core_pool === name ? null : d.core_pool,
     },
     unmapped,
     defaultCleared,
@@ -183,15 +260,19 @@ export interface SaveBody {
   default_pool: string | null
   default_overflow: string | null
   workspace_pools: Record<string, string> | null
+  core_pool?: string | null
 }
 
-export function bodyOf(d: Draft): SaveBody {
-  return {
+// The save body. core_pool is sent only when the owner changed it, so a save never clears a core.pool it did not touch.
+export function bodyOf(d: Draft, saved: Draft): SaveBody {
+  const body: SaveBody = {
     pools: Object.keys(d.pools).length ? d.pools : null,
     default_pool: d.default_pool,
     default_overflow: d.default_overflow,
     workspace_pools: Object.keys(d.workspace_pools).length ? d.workspace_pools : null,
   }
+  if (d.core_pool !== saved.core_pool) body.core_pool = d.core_pool
+  return body
 }
 
 export interface AccountsState {

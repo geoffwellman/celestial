@@ -1433,6 +1433,20 @@ _guard_gateway_pools() { # <command> -> 0 when a piece saves or applies the gate
   return 1
 }
 _GUARD_GATEWAY_POOLS_DENY='deny saving or applying the gateway pools (cel gateway pools set, cel gateway pools --apply) is the owner'"'"'s action, from his own shell - an agent checks a draft with cel gateway pools set --check and reads them with cel gateway pools --json, then asks the owner'
+# SWITCHING A GATEWAY ACCOUNT ON OR OFF IS THE OWNER'S (cel gateway account on|off <id>
+# without --check): it decides which account the gateway serves, and so which pool's
+# agents can bill it. --check reads the same and changes nothing, so it stays open.
+_guard_gateway_account() { # <command> -> 0 when a piece switches a gateway account
+  local seg rest
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ (^|[\ /])cel\ gateway\ account( |$) ]] || continue
+    rest="${seg#*gateway account}"
+    [[ "$rest" =~ (^|\ )--check(=|\ |$) ]] && continue
+    [[ "$rest" =~ (^|\ )(on|off)(\ |$) ]] && return 0
+  done < <(_guard_segments "$1")
+  return 1
+}
+_GUARD_GATEWAY_ACCOUNT_DENY='deny switching a gateway account on or off (cel gateway account on|off) is the owner'"'"'s, from his own shell - an agent checks it with cel gateway account on|off <id> --check and reads the pools with cel gateway pools --json, then asks the owner'
 
 # A TEAM MEMBER'S LAUNCH TOKEN IS NOBODY'S TO READ EITHER: cel team add writes
 # <ws>/.cel/teams/<feature>/launch/<alias>.token and `cel agent start member` spends
@@ -1790,11 +1804,15 @@ _guard_subagents_owner() { # <role> <normalised command> <raw command> -> 0 and 
 # own agent test cannot see an agent that posts to it: this is the tripwire.
 # Reading the screen's feed and reading the code stay open.
 _GUARD_ACCOUNTS_DENY='deny saving or applying the gateway pools is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - tell the owner what to change'
+_GUARD_ACCOUNT_SWITCH_DENY='deny switching a gateway account on or off is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - tell the owner what to change'
 _guard_accounts_owner() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
   [[ "$3" == *api/v2/accounts/* ]] || return 1
   [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
   if _guard_sends_request "$3" && { [[ "$3" == *api/v2/accounts/save* ]] || [[ "$3" == *api/v2/accounts/apply* ]]; }; then
     printf '%s' "$_GUARD_ACCOUNTS_DENY"; return 0
+  fi
+  if _guard_sends_request "$3" && [[ "$3" == *api/v2/accounts/switch* ]]; then
+    printf '%s' "$_GUARD_ACCOUNT_SWITCH_DENY"; return 0
   fi
   return 1
 }
@@ -5280,6 +5298,7 @@ guard_classify() { # <role> <command>
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi
   if _guard_gateway_pools "$cmd"; then printf '%s' "$_GUARD_GATEWAY_POOLS_DENY"; return 0; fi
+  if _guard_gateway_account "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ACCOUNT_DENY"; return 0; fi
   # an extended glob group read as pieces, where a link could hide
   if [ -n "$xg" ] && _guard_extglob_unread "$xg"; then printf '%s' "$_GUARD_EXTGLOB_UNREAD_DENY"; return 0; fi
   # a glob too big to follow, where a link to a host-only folder could hide

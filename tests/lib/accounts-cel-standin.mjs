@@ -39,11 +39,12 @@ function status(s) {
   const poolOf = {};
   for (const [name, ids] of Object.entries(c.pools ?? {})) for (const id of ids) poolOf[id] = name;
   const accounts = FX.accounts.map((a) => ({
-    ...a, pool: a.provider === 'claude' ? (poolOf[a.id] ?? null) : null,
+    ...a, disabled: a.disabled || !!s.disabled?.[a.id], usable: a.usable && !s.disabled?.[a.id],
+    pool: a.provider === 'claude' ? (poolOf[a.id] ?? null) : null,
     token: 'sk-SECRET-token', api_key: 'k-SECRET-key', file: `/vault/${a.provider}-${a.email}.json`,
   }));
   const pools = Object.entries(c.pools ?? {}).map(([name, ids]) => ({
-    name, accounts: ids.map((id) => { const a = FX.accounts.find((x) => x.id === id); return { id, org: a.org, usable: a.usable, token: 'sk-SECRET-token' }; }),
+    name, accounts: ids.map((id) => { const a = FX.accounts.find((x) => x.id === id); return { id, org: a.org, usable: a.usable && !s.disabled?.[id], token: 'sk-SECRET-token' }; }),
   }));
   const workspaces = FX.workspaces.map((w) => {
     const mapped = c.workspace_pools?.[w.name] ?? null;
@@ -56,7 +57,9 @@ function status(s) {
   return {
     set: !!c.pools, ok: true, applied: s.applied, faults: [], warnings,
     default_pool: c.default_pool ?? null, default_overflow: c.default_overflow ?? null,
-    pools, accounts, workspaces, secret: 'sk-SECRET-top',
+    pools, accounts, workspaces,
+    core: { pool: c.core_pool ?? null, from: c.core_pool ? 'core.pool' : (c.default_pool ? 'box default' : 'none') },
+    secret: 'sk-SECRET-top',
   };
 }
 
@@ -91,6 +94,7 @@ if (args === 'gateway pools set --json') {
     ...(draft.default_pool ? { default_pool: draft.default_pool } : {}),
     ...(draft.default_overflow ? { default_overflow: draft.default_overflow } : {}),
     ...(draft.workspace_pools ? { workspace_pools: draft.workspace_pools } : {}),
+    core_pool: 'core_pool' in draft ? (draft.core_pool || null) : (s.config.core_pool ?? null),
   };
   store(s);
   out({ ok: true, saved: true, applied: s.applied, faults: [], warnings: status(s).warnings, changed: [], refused: null });
@@ -108,6 +112,22 @@ if (args === 'gateway pools --apply --json') {
   store(s);
   const changed = Object.entries(s.config.pools).flatMap(([pool, ids]) => ids.map((id) => `claude ${id}: prefix '${pool}'`));
   out({ ok: true, saved: false, applied: true, faults: [], warnings: [], changed, refused: null });
+}
+// one account's disabled flag, as the gateway's on/off answers it (the dashboard's switch)
+const acct = /^gateway account (on|off) (\S+) --json$/.exec(args);
+if (acct) {
+  const [, verb, id] = acct;
+  const s = state();
+  const want = verb === 'off';
+  const known = FX.accounts.find((a) => a.id === id);
+  const pool = known?.provider === 'claude' ? (Object.entries(s.config.pools ?? {}).find(([, ids]) => ids.includes(id))?.[0] ?? null) : null;
+  if (agent()) out({ ok: false, action: verb, id, refused: `gateway account ${verb}: an agent (${agent()}) may not switch an account - nothing written` }, 1);
+  if (!known) out({ ok: false, action: verb, id, provider: null, pool: null, disabled: null, changed: false, applied: s.applied, uses: [], warnings: [], refused: `no account ${id} in the vault (cel gateway status lists them)` }, 1);
+  const before = !!s.disabled?.[id];
+  if (before === want) out({ ok: false, action: verb, id, provider: known.provider, pool, disabled: before, changed: false, applied: s.applied, uses: [], warnings: [], refused: `account ${id} is already ${verb} - nothing changed` }, 1);
+  s.disabled = { ...(s.disabled ?? {}), [id]: want };
+  store(s);
+  out({ ok: true, action: verb, id, provider: known.provider, pool, disabled: want, changed: true, applied: s.applied, uses: [], warnings: [], refused: null });
 }
 if (args === 'quota --json') {
   const s = state();

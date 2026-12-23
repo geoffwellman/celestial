@@ -4,6 +4,7 @@ import { Button } from "@ui-sdk/react/button"
 import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field"
 import { Input } from "@ui-sdk/react/input"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
+import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useState } from "react"
 import type { Usage } from "../api"
 import { Account, ReadingLine } from "../usageAccount"
@@ -20,7 +21,10 @@ import {
   sameDraft,
   saveDraft,
   savedDraftOf,
+  setCorePool,
   setDefaultPool,
+  switchAccount,
+  switchQuestion,
   useAccounts,
   type Draft,
   type GatewayAccount,
@@ -32,6 +36,7 @@ import {
 // The pickers' own values for "no pool" and "the box default": a pool name starts with a letter, so these never clash with one.
 const NO_POOL = "(none)"
 const BOX_DEFAULT = "(box default)"
+const AGENTS_DEFAULT = "(agents.yaml default)"
 
 const windowWords = (w: Window) => `${w.name ?? "window"}${w.scope ? ` ${w.scope}` : ""} ${w.used_pct === null ? "no number" : `${Math.round(w.used_pct)}%`}`
 
@@ -186,6 +191,8 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
   const [said, setSaid] = useState<string[]>([])
   const [newName, setNewName] = useState("")
   const [newFault, setNewFault] = useState<string | null>(null)
+  // an account's switch the owner is asked about: the account and the state it would be set to
+  const [askSwitch, setAskSwitch] = useState<{ account: GatewayAccount; on: boolean } | null>(null)
 
   // The draft starts as the saved pools and is what Save posts; nothing is written until Save. An unreadable
   // gateway has no saved pools to start from, so there is no draft to edit or save.
@@ -201,7 +208,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     if (!feed || !current || busy || !dirty) return
     const sent = current
     setBusy(true)
-    const r = await saveDraft(bodyOf(sent))
+    const r = await saveDraft(bodyOf(sent, savedDraftOf(feed)))
     setBusy(false)
     if (r.ok && r.answer.saved) {
       setDraft((d) => (d === sent ? null : d))
@@ -225,6 +232,29 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     setSaid([`Not applied: ${reasonOf(r)}`])
   }
 
+  // Switch one account on or off: cel's own verb, its answer (the state it reads back, or its words) said as it is.
+  const doSwitch = async () => {
+    if (!askSwitch || busy) return
+    const { account, on } = askSwitch
+    setAskSwitch(null)
+    setBusy(true)
+    const r = await switchAccount(account.id, on)
+    setBusy(false)
+    const label = account.email ?? account.id
+    const word = on ? "on" : "off"
+    // three answers: read back as asked, read back as not asked (cel's words), or not read back, so the state is unknown
+    if (r.ok && r.answer.read_back === "as_asked") {
+      setSaid([`${label} is ${word} (read back from the gateway).`, ...r.answer.warnings])
+    } else if (r.answer?.read_back === "unknown") {
+      setSaid([`The state of ${label} is unknown: the change was sent but the gateway could not be read back, so it may now be ${word}. The page is reading it again.`])
+    } else if (r.answer) {
+      setSaid([`Not switched: ${r.answer.refused ?? "cel did not switch it"}`])
+    } else {
+      setSaid([`The state of ${label} is unknown: cel did not answer (${r.ok ? "" : r.text}), so it may have changed. The page is reading it again.`])
+    }
+    refresh()
+  }
+
   const addNew = () => {
     if (!current) return
     const fault = poolNameFault(newName, Object.keys(current.pools))
@@ -246,16 +276,31 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     setDraft(next)
     const lands = next.default_pool ? `the box default (${next.default_pool})` : "no pool"
     const back = unmapped.length ? ` ${unmapped.join(", ")} ${unmapped.length === 1 ? "goes" : "go"} to ${lands}.` : ""
-    setSaid((s) => [...s.filter((l) => l.startsWith("Removed ")), `Removed ${name}.${back}${defaultCleared ? " It was the box default pool, so there is none now." : ""}`])
+    // core bills the pool it names: when that is the one removed, core lands where its own rule sends it, as workspaces do
+    const coreBills = current.core_pool ?? feed?.core.pool ?? null
+    let coreNote = ""
+    if (coreBills === name) {
+      const agentsPool = feed?.core.from === "agents.yaml default" && feed.core.pool !== name ? feed.core.pool : null
+      const dest = agentsPool ? `agents.yaml's ${agentsPool}` : next.default_pool ? `the box default (${next.default_pool})` : "no pool"
+      coreNote = ` Core billed ${name}, so core goes to ${dest}.`
+    }
+    setSaid((s) => [...s.filter((l) => l.startsWith("Removed ")), `Removed ${name}.${back}${coreNote}${defaultCleared ? " It was the box default pool, so there is none now." : ""}`])
   }
 
   const usageOf = (name: string) => feed?.usage?.pools.find((u) => u.name === name)
+  const coreFrom = feed?.core.from === "core.pool" ? "Set in the box config (core.pool)" : feed?.core.from === "agents.yaml default" ? "From agents.yaml" : feed?.core.from === "box default" ? "From the box default pool" : "No pool"
+  const question = askSwitch && feed ? switchQuestion(feed, askSwitch.account, askSwitch.on) : null
   const savedNames = feed ? feed.pools.map((p) => p.name) : []
   const claudeOrder = feed ? feed.accounts.filter((a) => a.provider === "claude").map((a) => a.id) : []
   const poolChoices = current ? Object.keys(current.pools).map((n) => ({ value: n, label: n })) : []
   const accountChoices = [{ value: NO_POOL, label: "No pool" }, ...poolChoices]
   const defaultChoices = [{ value: NO_POOL, label: "No default pool" }, ...poolChoices]
   const workspaceChoices = [{ value: BOX_DEFAULT, label: `Box default (${current?.default_pool ?? "no pool"})` }, ...poolChoices]
+  // core's picker: when agents.yaml gives core its pool, the choice names that pool and what clearing core.pool does (core
+  // keeps agents.yaml's pool); the box default would only clear core.pool and leave agents.yaml's pool in place
+  const agentsPool = feed?.core.from === "agents.yaml default" ? feed.core.pool : null
+  const coreChoices = agentsPool ? [{ value: AGENTS_DEFAULT, label: `No core.pool: agents.yaml's ${agentsPool}` }, ...poolChoices] : workspaceChoices
+  const coreValue = current?.core_pool ?? (agentsPool ? AGENTS_DEFAULT : BOX_DEFAULT)
 
   const lines: string[] = []
   if (error) lines.push(`The dashboard server did not answer (${error}).`)
@@ -412,6 +457,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                 <th scope="col">Account</th>
                 <th scope="col">Email</th>
                 <th scope="col">Status</th>
+                <th scope="col">Switch</th>
                 <th scope="col">Pool</th>
               </tr>
             </thead>
@@ -425,6 +471,11 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                     <th scope="row">{a.id}</th>
                     <td data-label="Email">{a.email ?? <span className="meta">no email</span>}</td>
                     <td data-label="Status">{a.disabled ? "Disabled" : a.usable ? "Enabled" : "Enabled, not usable"}</td>
+                    <td data-label="Switch">
+                      <Switch checked={!a.disabled} disabled={busy} aria-label={`Switch ${label}`} onCheckedChange={(on) => setAskSwitch({ account: a, on })}>
+                        <SwitchThumb />
+                      </Switch>
+                    </td>
                     <td data-label="Pool">
                       {a.provider === "claude" ? (
                         <Select
@@ -471,9 +522,37 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
               </tr>
             </thead>
             <tbody>
+              <tr key="core">
+                <th scope="row">core</th>
+                <td data-label="Kind">
+                  <span className="meta">box</span>
+                </td>
+                <td data-label="Pool">
+                  <Select
+                    items={coreChoices}
+                    value={coreValue}
+                    onValueChange={(v) => {
+                      if (v) edit((d) => setCorePool(d, v === BOX_DEFAULT || v === AGENTS_DEFAULT ? null : v))
+                    }}
+                  >
+                    <SelectLabel className="vh">Pool for core</SelectLabel>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {coreChoices.map((c) => (
+                        <SelectItem key={c.value} value={c.value}>
+                          {c.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </td>
+                <td data-label="Where it comes from">{coreFrom}</td>
+              </tr>
               {feed.workspaces.map((w) => {
                 const mapped = current.workspace_pools[w.name] ?? null
-                const from = mapped !== null ? "Set in the workspace map" : current.default_pool !== null ? "From the box default" : "No pool"
+                const from = mapped !== null ? "Set in the workspace map" : current.default_pool !== null ? "Not on the map: falls to the box default" : "No pool"
                 return (
                   <tr key={w.name}>
                     <th scope="row">{w.name}</th>
@@ -507,6 +586,32 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
           </table>
         </section>
       )}
+      <AlertDialog open={askSwitch !== null} onOpenChange={(open) => { if (!open) setAskSwitch(null) }}>
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <div data-slot="stack">
+            <AlertDialogTitle>{question?.title ?? "Switch the account?"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {question?.lines.map((l) => (
+                <span key={l} className="ac-line">
+                  {l}{" "}
+                </span>
+              ))}
+              {question?.warnings.map((w) => (
+                <span key={w} className="ac-warn" role="alert">
+                  {w}
+                </span>
+              ))}
+            </AlertDialogDescription>
+          </div>
+          <div data-slot="row">
+            <AlertDialogClose>Cancel</AlertDialogClose>
+            <AlertDialogClose data-variant="solid" value="confirm" onClick={() => void doSwitch()}>
+              {askSwitch?.on ? "Turn on" : "Turn off"}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={askApply} onOpenChange={setAskApply}>
         <AlertDialogBackdrop />
         <AlertDialogContent>
