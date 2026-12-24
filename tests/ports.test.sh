@@ -45,6 +45,9 @@ test_port_0_is_honoured_only_under_the_suite() {
   _p0_orphan dash node --input-type=module -e "$probe"
   assert_eq "$(cat "$P0/dash.out")" "7770 4321" || { _p0_down; return 1; }
   assert_eq "$(node --input-type=module -e "$probe")" "0 4321" || { _p0_down; return 1; }
+  # a dashboard told "any port" by hand never takes the live one's: it says so and does not start
+  _p0_orphan dashboard env HOME="$P0" CEL_DASH_CONFIG="{\"name\":\"alpha\",\"wsdir\":\"$P0\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" timeout 10 node "$CEL_ROOT/tools/dash/server.mjs"
+  assert_contains "$(cat "$P0/dashboard.out")" "port 0 is a test seam, refused" || { _p0_down; return 1; }
   _p0_orphan pages env CEL_PAGES_ROOT="$P0" CEL_PAGES_PORT=0 CEL_PAGES_HOST=127.0.0.1 node "$CEL_ROOT/tools/pages/server.mjs"
   assert_contains "$(cat "$P0/pages.out")" "CEL_PAGES_PORT=0 is a test seam, refused" || { _p0_down; return 1; }
   _p0_down
