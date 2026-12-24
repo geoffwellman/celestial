@@ -491,7 +491,67 @@ test_preview_unknown_keys_are_named_per_block_and_per_page() {
   _pvf_setup "      pages:
         - {name: home, path: /, whn: [app.txt]}"
   assert_eq "$(ws_repo_preview_unknown "$T/ws" gizmo | paste -sd' ' -)" "preview.pages[].whn" || { _pvf_down; return 1; }
+  assert_eq "$(ws_repo_preview_unknown "$T/ws" gizmo say)" "preview.pages[].whn (it may be: default, name, path, when)" || { _pvf_down; return 1; }
   _pvf_down
+}
+
+test_preview_unknown_keys_in_a_sign_in_are_named_with_the_keys_that_may_stand_there() {
+  _pvf_setup "      signin: { sed: x, steps: [{ fil: '#p', with: '{secret}' }] }"
+  assert_eq "$(ws_repo_preview_unknown "$T/ws" gizmo say)" "$(printf '%s\n' \
+    'preview.signin.sed (it may be: done, env, path, seed, steps)' 'preview.signin.steps[].fil (it may be: click, fill, wait, with)')" || { _pvf_down; return 1; }
+  _pvf_down
+}
+
+# A SIGN-IN THAT COULD NOT KEEP ITS LOGIN THE RECORDER'S OWN, or could reach real data, is refused by what is wrong with it.
+test_preview_sign_in_faults_are_named() {
+  T="$(mktemp -d)"; mkdir -p "$T/ws"
+  local good='steps: [{ fill: "#p", with: "{secret}" }, { click: button }], done: nav, env: { PW: "{secret}" }' got fail=0 block want
+  while IFS='|' read -r block want; do
+    printf 'name: alpha\nrepos:\n  - name: widget\n    preview: %s\n' "$block" > "$T/ws/workspace.yaml"
+    got="$(ws_repo_preview_signin_faults "$T/ws" widget)" || { echo "unreadable: $block"; fail=1; continue; }
+    [ "$got" = "$want" ] || { printf 'block  %s\nwanted %s\ngot    %s\n' "$block" "$want" "$got"; fail=1; }
+  done <<CASES
+{ cmd: x }|
+{ cmd: x, signin: { $good } }|
+{ cmd: x, signin: { steps: [{ fill: "#p", with: "{secret}" }], done: nav, seed: 'add "\$CEL_SIGNIN_SECRET"' } }|
+{ cmd: x, signin: [a] }|preview.signin must be a map of path, steps, done, env and seed
+{ cmd: x, signin: { steps: [{ fill: "#p", with: hunter2 }], done: nav, env: { PW: "{secret}" } } }|preview.signin.steps never fill {secret} - a sign-in uses the login cel makes for that one recording, never a fixed one
+{ cmd: x, signin: { steps: [{ fill: "#p", with: "{secret}" }], done: nav, env: { PW: hunter2 } } }|nothing gives the app the test login - put {secret} in preview.signin.env, or read \$CEL_SIGNIN_SECRET in preview.signin.seed
+{ cmd: x, signin: { steps: [{ fill: "#p", with: "{secret}" }, { fill: "#q" }], done: nav, env: { PW: "{secret}" } } }|preview.signin.steps, step 2, must be one of { fill: <selector>, with: <text> }, { click: <selector> } or { wait: <selector> }
+{ cmd: x, signin: { steps: [{ fill: "#p", with: "{secret}" }], env: { PW: "{secret}" } } }|preview.signin.done must name an element that only a signed-in page has
+{ cmd: x, signin: { path: "//elsewhere", $good } }|preview.signin.path must be a path from /
+{ cmd: x, seed: "cp -a $HOME/widget-data/. {data}/", signin: { $good } }|preview.seed names the home folder - a preview that signs in runs on test data only
+{ cmd: "run --config ~/.widget", signin: { $good } }|preview.cmd names the home folder - a preview that signs in runs on test data only
+{ cmd: x, env: { CONF: "\${HOME}/.widget" }, signin: { $good } }|the value of CONF names the home folder - a preview that signs in runs on test data only
+{ cmd: x, env: { CONF: "$HOME" }, signin: { $good } }|the value of CONF names the home folder - a preview that signs in runs on test data only
+{ cmd: x, env: { CONF: "$HOME-of-another/x" }, signin: { $good } }|
+{ cmd: x, env: { HOME: /srv/widget }, signin: { $good } }|a preview that signs in may not set HOME - cel gives it an empty one
+{ cmd: x, seed: "cp -a ~/widget-data {data}" }|
+CASES
+  rm -rf "$T"
+  return "$fail"
+}
+
+# a2: another device can open a plain preview, so it never has a login - nothing of the block's sign-in runs in it.
+test_a_plain_preview_never_has_a_sign_in() {
+  _pv_setup
+  python3 - "$T/ws/workspace.yaml" "$T" <<'PY'
+import sys
+p, t = sys.argv[1:]
+s = open(p).read()
+open(p, "w").write(s + f'''      signin:
+        env: {{ APP_PASSWORD: "{{secret}}" }}
+        seed: "touch {t}/signin-seeded"
+        steps: [{{ fill: "#p", with: "{{secret}}" }}]
+        done: nav
+''')
+PY
+  (cd "$T/ws" && cmd_preview widget#7 --no-wait) >"$T/out" 2>&1 || { cat "$T/out"; _pv_down; return 1; }
+  /bin/bash "$(_pv_wt).state/run.sh" || { echo "the run script failed"; _pv_down; return 1; }
+  assert_eq "$(cat "$(_pv_wt).state/data/seed")" seeded || { _pv_down; return 1; }
+  if grep -qE 'CEL_SIGNIN|APP_PASSWORD' "$(_pv_wt).state/data/env.txt" "$(_pv_wt).state/run.sh"; then echo "a plain preview has a sign-in"; _pv_down; return 1; fi
+  [ ! -e "$T/signin-seeded" ] && [ ! -e "$(_pv_wt).state/signin.env" ] || { echo "a plain preview ran the sign-in's part"; _pv_down; return 1; }
+  _pv_down
 }
 
 # A PREVIEW'S FIXED PATH IS CUT AGAIN AFTER ITS FOLDER WAS REMOVED BEHIND CEL'S BACK: a new head tears the old checkout down

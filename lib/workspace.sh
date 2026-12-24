@@ -544,20 +544,73 @@ ws_repo_preview_env() { # <wsdir> <repo> - one KEY=VALUE per line, raw
     | to_entries[] | "\(.key)=\(.value)"' "$1/workspace.yaml"
 }
 
-# THE PREVIEW BLOCK'S KEYS, read by `cel serve preview` and `cel qa record`: setup, seed, cmd, env, url and pages (a page
-# takes name, path, when and default). Any other key is a typo that would drop the block without a word (`page:` for
-# `pages:`), so each is named here and refused by its caller. One line each - `preview.<key>` or `preview.pages[].<key>`;
-# nothing when the block is clean or absent; `preview` alone when the block is not a map.
-ws_repo_preview_unknown() { # <wsdir> <repo>
-  _yqr -r --arg n "$2" '
-    .repos // [] | map(select(.name == $n))[0].preview as $p
-    | if $p == null then []
-      elif ($p | type) != "object" then ["preview"]
+# THE PREVIEW BLOCK'S KEYS, by where they stand: the one list `cel serve preview`, `cel qa record` and `cel doctor` read.
+_WS_PREVIEW_KEYS='{
+  "preview": ["cmd", "env", "pages", "seed", "setup", "signin", "url"],
+  "preview.pages[]": ["default", "name", "path", "when"],
+  "preview.signin": ["done", "env", "path", "seed", "steps"],
+  "preview.signin.steps[]": ["click", "fill", "wait", "with"]}'
+# Any other key is a typo that would drop the block without a word (`page:` for `pages:`), so each is named here and
+# refused by its caller. One line each - `preview.<key>`, `preview.pages[].<key>`, `preview.signin.<key>` or
+# `preview.signin.steps[].<key>`; nothing when the block is clean or absent; `preview` alone when the block is not a
+# map. With `say`, each line also gives the keys that may stand there.
+ws_repo_preview_unknown() { # <wsdir> <repo> [say]
+  _yqr -r --arg n "$2" --arg say "${3:-}" --argjson may "$_WS_PREVIEW_KEYS" '
+    def unknown($at): if type == "object" then (keys - $may[$at])[] | {at: $at, key: .} else empty end;
+    def each_of: if type == "array" then .[] else empty end;
+    .repos // [] | map(select(.name == $n))[0].preview
+    | if . == null then empty
+      elif type != "object" then "preview" + (if $say == "" then "" else " (it must be a map)" end)
       else
-        [(($p | keys) - ["cmd", "env", "pages", "seed", "setup", "url"])[] | "preview.\(.)"]
-        + [(if ($p.pages | type) == "array" then $p.pages[] else empty end)
-           | select(type == "object") | (keys - ["default", "name", "path", "when"])[] | "preview.pages[].\(.)"]
-      end | .[]' "$1/workspace.yaml"
+        (unknown("preview"), (.pages | each_of | unknown("preview.pages[]")), (.signin | unknown("preview.signin")),
+         (.signin | if type == "object" then .steps else null end | each_of | unknown("preview.signin.steps[]")))
+        | "\(.at).\(.key)" + (if $say == "" then "" else " (it may be: \($may[.at] | join(", ")))" end)
+      end' "$1/workspace.yaml"
+}
+
+# THE SIGN-IN A RECORDING DOES (preview.signin, lib/qa-record.sh), as JSON; nothing when the block has none.
+ws_repo_preview_signin() { # <wsdir> <repo>
+  _yqr -c --arg n "$2" '.repos // [] | map(select(.name == $n))[0].preview.signin // empty | .path //= "/"' "$1/workspace.yaml"
+}
+
+ws_repo_preview_signin_env() { # <wsdir> <repo> - one KEY=VALUE per line, raw
+  _yqr -r --arg n "$2" '.repos // [] | map(select(.name == $n))[0].preview.signin.env // {}
+    | to_entries[] | "\(.key)=\(.value)"' "$1/workspace.yaml"
+}
+
+# WHAT IS WRONG WITH A SIGN-IN, one line each; nothing when it is sound or absent. Two of these are what keeps the test
+# login the recorder's own: the steps must fill the login made for the recording ({secret}), never a fixed one, and the
+# app must be given it. The last two keep real data out: a preview that signs in may name nothing in the home folder, nor
+# set HOME.
+ws_repo_preview_signin_faults() { # <wsdir> <repo>
+  _yqr -r --arg n "$2" --arg home "$HOME" '
+    def text: type == "string" and length > 0;
+    def in_home: type == "string" and (test("(^|[\\s=:\"\u0027])~(/|\\s|$)") or test("\\$\\{?HOME\\b")
+      or (split($home)[1:] | any(.[]; test("^[A-Za-z0-9._-]") | not)));
+    .repos // [] | map(select(.name == $n))[0].preview as $p | $p.signin as $s
+    | if ($p | type) != "object" or $s == null then empty
+      elif ($s | type) != "object" then "preview.signin must be a map of path, steps, done, env and seed"
+      else
+        ($s.steps | if type == "array" then . else [] end) as $steps
+        | (if ($steps | length) >= 1 and ($steps | length) <= 12 then empty else "preview.signin.steps must list 1 to 12 steps" end),
+          ($steps | to_entries[] | select(.value | (type == "object"
+              and ([.fill, .click, .wait] | map(select(. != null)) | length == 1 and all(.[]; text))
+              and ((.with != null) == (.fill != null)) and (.with == null or (.with | text))) | not)
+            | "preview.signin.steps, step \(.key + 1), must be one of { fill: <selector>, with: <text> }, { click: <selector> } or { wait: <selector> }"),
+          (if any($steps[]; type == "object" and (.with | type) == "string" and (.with | contains("{secret}"))) then empty
+           else "preview.signin.steps never fill {secret} - a sign-in uses the login cel makes for that one recording, never a fixed one" end),
+          (if $s.done | text then empty else "preview.signin.done must name an element that only a signed-in page has" end),
+          (if ($s.path // "/") | type == "string" and test("^/[A-Za-z0-9._~/?=&%+-]*(#[A-Za-z0-9._~/?=&%+-]*)?$") and (test("\\.\\.|%2e|^//"; "i") | not) then empty
+           else "preview.signin.path must be a path from /" end),
+          (if ($s.env // {}) | type == "object" then empty else "preview.signin.env must be a map" end),
+          (if ([$s.env | if type == "object" then .[] else empty end | tostring | select(contains("{secret}"))] | length) > 0
+              or ([$s.seed, $p.cmd] | any(.[]; type == "string" and contains("CEL_SIGNIN_SECRET"))) then empty
+           else "nothing gives the app the test login - put {secret} in preview.signin.env, or read $CEL_SIGNIN_SECRET in preview.signin.seed" end),
+          ([["preview.setup", $p.setup], ["preview.seed", $p.seed], ["preview.cmd", $p.cmd], ["preview.signin.seed", $s.seed]]
+            + [$p.env, $s.env | if type == "object" then to_entries[] | ["the value of \(.key)", .value] else empty end]
+            | .[] | select(.[1] | in_home) | "\(.[0]) names the home folder - a preview that signs in runs on test data only"),
+          (if any($p.env, $s.env; type == "object" and has("HOME")) then "a preview that signs in may not set HOME - cel gives it an empty one" else empty end)
+      end' "$1/workspace.yaml"
 }
 
 # PRODUCTS. A product is one or more repos with one orchestrator, so work that

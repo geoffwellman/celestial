@@ -315,6 +315,16 @@ test_check_workspaces_runs_the_people_lines() {
   rm -rf "$T"
 }
 
+test_doctor_names_a_preview_key_cel_does_not_read_and_says_nothing_of_a_sound_block() {
+  local d; d="$(mktemp -d)"
+  printf 'name: alpha\nrepos:\n  - name: widget\n    preview: { cmd: x, sead: y }\n  - name: gadget\n    preview: { cmd: x, seed: y, pages: [{ name: home, path: / }] }\n  - name: gizmo\n    preview: { cmd: x, signin: { steps: [{ fill: "#p", with: hunter2 }], done: nav, env: { PW: "{secret}" } } }\n' > "$d/workspace.yaml"
+  assert_eq "$(doctor_repo_preview_lines "$d" alpha)" "$(printf '%s\n' \
+    'alpha/widget: cel does not read preview.sead (it may be: cmd, env, pages, seed, setup, signin, url) - previews and recordings of widget are refused until workspace.yaml is fixed' \
+    'alpha/gizmo: preview.signin.steps never fill {secret} - a sign-in uses the login cel makes for that one recording, never a fixed one - recordings of gizmo are refused until workspace.yaml is fixed')" \
+    || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+}
+
 # A repos[].owns_paths glob that claims the whole home dir (or more) sends
 # every unledgered server under it to that repo's owner: a warning, never a
 # failure. A glob naming dirs under home is fine.
