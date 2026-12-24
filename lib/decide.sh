@@ -380,6 +380,8 @@ _DECIDE_READ_KINDS='decision,update,resolution,confirm,defer,return'
 # those kinds: none when the workspace has no mailbox; a mailbox that cannot be read fails it.
 decide_open_json() { # <ws>
   cmd_inbox export --workspace "$1" --if-exists --kind "$_DECIDE_READ_KINDS" | _decide_open_from "$1"
+  # the export's own status, whatever the caller's shape (errexit, pipefail or neither, $(...), a pipe)
+  [ "${PIPESTATUS[0]}" -eq 0 ]
 }
 
 # The open decisions in the records on stdin, one line each (of the read kinds), for <ws>.

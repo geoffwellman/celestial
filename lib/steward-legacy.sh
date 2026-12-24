@@ -43,8 +43,9 @@ _steward_raise_on_change() { # <ws> <fp> <kind> <message>
   ids="$(cmd_inbox open --fp "$2" --from steward --for root --workspace "$1")" || return 0
   id="${ids##*$'\n'}"
   if [ -n "$id" ]; then
+    # a mailbox that cannot be exported says nothing this tick either: unknown is not absent
     last="$(cmd_inbox export --workspace "$1" 2>/dev/null | jq -r -s --arg i "$id" \
-      '[.[] | select(.id == $i or (.kind == "update" and .ref == $i)) | .message] | last // ""' 2>/dev/null || true)"
+      '[.[] | select(.id == $i or (.kind == "update" and .ref == $i)) | .message] | last // ""' 2>/dev/null)" || return 0
     [ "$last" = "$4" ] && return 0
   fi
   _steward_raise "$@"
