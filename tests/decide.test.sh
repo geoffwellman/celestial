@@ -1441,3 +1441,38 @@ test_several_cards_deferred_together_leave_each_the_lock_and_each_a_record() {
   assert_eq "$(( $(_listed --deferred | wc -w) + $(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l) ))" 4 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# THE READERS TAKE THE MAILBOX FROM CEL, NOT FROM ITS FILE. The mailbox file is not in the
+# folder at all: a stand-in `cmd_inbox` answers `workspaces` and `export` from a copy of it,
+# and answers no `path`. A reader that still opened <ws>.jsonl would find nothing and answer
+# nothing. A mailbox that cannot be exported is a failure of the reader, not an empty queue.
+test_decide_readers_take_the_mailbox_from_export_not_its_file() {
+  (
+    set -o pipefail
+    T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+    COPY="$T/copy"; mkdir -p "$COPY" "$T/inbox"
+    export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"
+    mkdir -p "$HOME"; : > "$CEL_REGISTRY"
+    cmd_inbox() {
+      local sub="$1" ws="" all=0 f; shift
+      while [ $# -gt 0 ]; do
+        case "$1" in --workspace) ws="$2"; shift ;; --all-workspaces) all=1 ;; esac
+        shift
+      done
+      case "$sub" in
+        workspaces) for f in "$COPY"/*.jsonl; do [ -e "$f" ] && basename "$f" .jsonl; done ;;
+        export)
+          if [ "$ws" = broken ]; then echo "cel inbox export: broken: Permission denied (os error 13)"; return 1; fi
+          if [ "$all" = 1 ]; then
+            for f in "$COPY"/*.jsonl; do [ -e "$f" ] && sed "s|^|[$(basename "$f" .jsonl)] |" "$f"; done
+          elif [ -f "$COPY/$ws.jsonl" ]; then cat "$COPY/$ws.jsonl"; fi ;;
+        *) return 1 ;;
+      esac
+    }
+    printf '%s\n' '{"id":"500","ts":"2026-12-20T00:00:00+00:00","to":"owner","from":"alpha-orch","kind":"decision","title":"Pick one","fp":"decide:pick","asker":"alpha-orch","options":[{"label":"a","effect":"x","tradeoff":"y"}],"route":{}}' > "$COPY/alpha.jsonl"
+    assert_eq "$(decide_all_json | jq -r '.id + " " + .workspace')" "500 alpha" || exit 1
+    assert_eq "$(decide_open_json alpha | jq -r .id)" "500" || exit 1
+    decide_open_json broken >/dev/null 2>&1 && { echo "a mailbox that cannot be exported read as no decisions"; exit 1; }
+    exit 0
+  )
+}
