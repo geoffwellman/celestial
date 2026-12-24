@@ -96,12 +96,22 @@ test("Agents from a copy says the list's age in its header", async () => {
   served.home = copy(home()) as Home
   open("/agents")
   expect(await screen.findByText(`Reading the agents again; this is the list from ${clock(AS_OF)}.`)).toBeTruthy()
+  // and the list it speaks of is there, not a line that the agents are being read
+  expect(screen.getAllByText(home().agents[0].name).length).toBeGreaterThan(0)
+  expect(screen.queryByText("Reading the agent roster.")).toBeNull()
+})
+
+test("Agents with nothing in yet still says they are being read", async () => {
+  served.home = { ...home(), agents: [], loading: ["agents"] } as Home
+  open("/agents")
+  expect(await screen.findByText("Reading the agent roster.")).toBeTruthy()
 })
 
 test("Product from a copy says the box's age in its header", async () => {
   served.home = copy(home()) as Home
   open("/product?ws=alpha&product=widget")
   expect(await screen.findByText(`Reading the box again; this is the list from ${clock(AS_OF)}.`)).toBeTruthy()
+  expect(screen.queryByText("Reading the agent roster.")).toBeNull()
 })
 
 test("Pipelines from a copy says the file's age and holds Save until the file is read", async () => {

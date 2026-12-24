@@ -697,6 +697,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return m ? m[1] : null;
   };
   const seenStore = () => { try { return JSON.parse(readFileSync(SEEN(), 'utf8')) || {}; } catch { return {}; } };
+  // when THIS browser last looked: what it asks with, else what is kept for its cookie, else a day ago
+  const seenAt = (req, url) => {
+    const tok = cookieToken(req);
+    return iso(url.searchParams.get('at')) || (tok && iso(seenStore()[tok])) || new Date(Date.now() - DAY).toISOString();
+  };
   const markSeen = (req, res) => {
     let tok = cookieToken(req);
     if (!tok) {
@@ -743,8 +748,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const NEWS_KEEP = 200;
   const NEWS_KIND = { merge: 'landed', decision: 'ask', incident: 'incident', orchestrator: 'notice' };
   const news = async (req, url, wss) => {
-    const tok = cookieToken(req);
-    const at = iso(url.searchParams.get('at')) || (tok && iso(seenStore()[tok])) || new Date(Date.now() - DAY).toISOString();
+    const at = seenAt(req, url);
     const now = Date.now();
     // the activity read waits the wait like the rest (b108): one still reading is named, and it lands behind the answer
     const ap = feed(`activity:${wsKey(wss)}`, () => activity(wss));
@@ -4119,11 +4123,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the answer for a screen with no copy and no live answer within the wait: its parts empty, each named in `loading`
   const placeholderOf = (name, url, req) => {
     const at = new Date().toISOString();
-    if (name === 'news') {
-      const tok = cookieToken(req);
-      const seen = iso(url.searchParams.get('at')) || (tok && iso(seenStore()[tok])) || new Date(Date.now() - DAY).toISOString();
-      return { at, seen, new: 0, items: [], loading: ['news'], unavailable: [] };
-    }
+    if (name === 'news') return { at, seen: seenAt(req, url), new: 0, items: [], loading: ['news'], unavailable: [] };
     if (name === 'decisions') return { at, items: [], deferred: [], loading: ['decisions'], unavailable: [] };
     if (name === 'pipelines') return { at, workspaces: [], products: [], loading: ['pipelines'], unavailable: [] };
     return { at, workspaces: [], registry: [], products: [], agents: [], prs: [], needsYou: null, usage: null, box: { host: '' }, saved: false,
@@ -4133,11 +4133,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const copyAnswer = (name, v, s, url, req) => {
     const out = { ...v, saved: true, as_of: s.at, loading: LOADING_OF(name, v) };
     if (name === 'home') out.away = awayStatus();
-    if (name === 'news') {
-      const tok = cookieToken(req);
-      const at = iso(url.searchParams.get('at')) || (tok && iso(seenStore()[tok])) || new Date(Date.now() - DAY).toISOString();
-      out.seen = at; out.new = v.items.filter((i) => i.ts > at).length;
-    }
+    if (name === 'news') { out.seen = seenAt(req, url); out.new = v.items.filter((i) => i.ts > out.seen).length; }
     return out;
   };
   // what a copy keeps: the answer as it was read - nothing that belongs to this ask or this browser
@@ -4169,9 +4165,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     return { ...v, last_good_as_of: s.at };
   };
-  // the live answer of one screen, once at a time per key: a whole answer settles it and is saved
+  // the live answer of one screen, once at a time per key: a whole answer settles it and is saved. News counts what is new
+  // for the browser that asks, so only asks that last looked at the same time share one.
   const liveRun = (name, key, req, url) => {
-    const sk = `${name}:${key}`;
+    const sk = name === 'news' ? `news:${key}:${seenAt(req, url)}` : `${name}:${key}`;
     if (liveFlight.has(sk)) return liveFlight.get(sk);
     const p = (async () => {
       const wss = name === 'pipeline' ? pick(await workspaces(), url.searchParams.get('ws') || '') : await scope(url);

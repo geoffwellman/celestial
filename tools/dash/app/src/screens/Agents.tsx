@@ -367,7 +367,8 @@ export function AgentsPanel({
   onPick?: () => void
 }) {
   const [picked, setPicked] = useState<string | null>(null)
-  if (reading) return <p className="empty">Reading the agent roster.</p>
+  // a list from a copy is shown while it is read again; its age is said above it
+  if (reading && !agents.length) return <p className="empty">Reading the agent roster.</p>
   if (unavailable) return <p className="empty">The agent roster could not be read, so these agents are unknown.</p>
   if (!agents.length) return <p className="empty">No agents {scope} right now.</p>
   const chosen = agents.find((a) => keyOf(a) === (asked ?? picked)) ?? agents[0]

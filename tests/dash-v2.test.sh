@@ -576,6 +576,24 @@ test_v2_saved_copy_says_a_failed_live_read_with_its_age() {
   _v2_down
 }
 
+# Activity says what is new since THIS browser last looked: browsers that ask at the same moment never get each other's answer.
+test_v2_activity_asked_by_several_browsers_at_once_counts_for_each() {
+  _v2_boot
+  local round s pids
+  for round in 1 2 3 4; do
+    pids=()
+    for s in 60 3600 86400; do
+      printf '%s' "$(_v2_ago "$s")" > "$T/at.$s"
+      curl -sf -m 20 "$(_v2_url "news?ws=alpha&at=$(cat "$T/at.$s")")" > "$T/news.$s" & pids+=("$!")
+    done
+    wait "${pids[@]}" || { echo "round $round: no answer"; _v2_down; return 1; }
+    for s in 60 3600 86400; do
+      assert_eq "$(jq -r '.seen | sub("\\.\\d+Z$"; "Z")' "$T/news.$s")" "$(sed 's/\.[0-9]*Z$/Z/' "$T/at.$s")" || { echo "round $round"; _v2_down; return 1; }
+    done
+  done
+  _v2_down
+}
+
 # With gh failing and no copy, home answers 200 at once: its failed reads named as unavailable, nothing left in `loading` once
 # they have failed. A 502 here would keep a copy up for ever (the page never settles).
 test_v2_home_answers_when_gh_fails_and_there_is_no_copy() {

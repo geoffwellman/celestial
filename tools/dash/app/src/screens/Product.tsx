@@ -166,7 +166,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
       </section>
       <section className="card" aria-labelledby="product-lead-h">
         <h2 id="product-lead-h">Lead and builder</h2>
-        {home.loading.includes("agents") ? (
+        {home.loading.includes("agents") && !home.saved ? (
           <p className="meta">Reading the agent roster.</p>
         ) : home.unavailable.includes("agents") ? (
           <p className="meta">The agent roster could not be read, so this product's agents are unknown.</p>
