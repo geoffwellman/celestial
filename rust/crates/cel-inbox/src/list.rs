@@ -137,29 +137,6 @@ fn kind_wanted(raw: &[u8], kinds: &[String], needles: &[String]) -> bool {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::kind_wanted;
-
-    #[test]
-    fn a_line_is_kept_by_its_kind_only() {
-        let kinds = vec!["decision".to_string(), "resolution".to_string()];
-        let needles: Vec<String> = kinds.iter().map(|k| format!("\"{k}\"")).collect();
-        let wanted = |raw: &[u8]| kind_wanted(raw, &kinds, &needles);
-        assert!(wanted(br#"{"id":"1","kind":"decision","title":"q"}"#));
-        assert!(wanted(br#"{"id":"2","kind":"resolution","ref":"1"}"#));
-        assert!(!wanted(
-            br#"{"id":"3","kind":"status","message":"decision"}"#
-        ));
-        // a line that merely mentions a kind is not a record of it
-        assert!(!wanted(br#"{"id":"4","message":"\"kind\":\"decision\""}"#));
-        // a torn line and a non-object are no record
-        assert!(!wanted(br#"{"id":"5","kind":"decision","ti"#));
-        assert!(!wanted(b"null"));
-        assert!(!wanted(&[0xff, 0xfe]));
-    }
-}
-
 /// `cel inbox cursors`: every cursor of a workspace (or of each one), with its
 /// mark, its holes and its merged names. `--json` gives one object a line.
 pub fn cursors(ctx: &Ctx, args: &[String]) -> i32 {
@@ -256,5 +233,28 @@ pub fn workspaces(ctx: &Ctx, args: &[String]) -> i32 {
             0
         }
         Err(e) => die(&format!("cel inbox workspaces: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kind_wanted;
+
+    #[test]
+    fn a_line_is_kept_by_its_kind_only() {
+        let kinds = vec!["decision".to_string(), "resolution".to_string()];
+        let needles: Vec<String> = kinds.iter().map(|k| format!("\"{k}\"")).collect();
+        let wanted = |raw: &[u8]| kind_wanted(raw, &kinds, &needles);
+        assert!(wanted(br#"{"id":"1","kind":"decision","title":"q"}"#));
+        assert!(wanted(br#"{"id":"2","kind":"resolution","ref":"1"}"#));
+        assert!(!wanted(
+            br#"{"id":"3","kind":"status","message":"decision"}"#
+        ));
+        // a line that merely mentions a kind is not a record of it
+        assert!(!wanted(br#"{"id":"4","message":"\"kind\":\"decision\""}"#));
+        // a torn line and a non-object are no record
+        assert!(!wanted(br#"{"id":"5","kind":"decision","ti"#));
+        assert!(!wanted(b"null"));
+        assert!(!wanted(&[0xff, 0xfe]));
     }
 }
