@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
-import { sendControl } from "./api"
+import { sendControl, type Sent } from "./api"
+import { failedWords } from "./press"
 
 // The Bots page's feed and actions: GET /api/v2/bots (`cel bot list --json`, with each bot's own folder read and never
 // written, and the shipped templates not yet declared from `cel bot templates --json`), GET /api/v2/bots/detail?id= (its
@@ -160,16 +161,14 @@ export interface BotSaid {
   text: string
 }
 
-// The owner's enable, disable, run, add or set-workspace of one bot or template: cel's words back, or the refusal in the server's words.
-// An add, and a set-workspace, names the workspace the bot belongs to: a template bills a placeholder until the owner names one.
-export async function botAction(verb: "enable" | "disable" | "run" | "add" | "set-workspace", id: string, workspace?: string): Promise<BotSaid> {
-  try {
-    const body = workspace === undefined ? { id } : { id, workspace }
-    const sent = await sendControl(`/api/v2/bots/${verb}`, JSON.stringify(body))
-    return { ok: sent.ok, text: sent.text || (sent.ok ? "" : `Refused (${sent.status})`) }
-  } catch (error) {
-    return { ok: false, text: error instanceof Error ? error.message : String(error) }
-  }
+// The owner's enable, disable, run, add or set-workspace of one bot or template, sent as it is. An add, and a set-workspace, names
+// the workspace the bot belongs to: a template bills a placeholder until the owner names one.
+export const sendBot = (verb: "enable" | "disable" | "run" | "add" | "set-workspace", id: string, workspace?: string): Promise<Sent> =>
+  sendControl(`/api/v2/bots/${verb}`, JSON.stringify(workspace === undefined ? { id } : { id, workspace }))
+
+// cel's words back for a bot's verb: its text, or the refusal in the server's words.
+export function botOf(sent: Sent): BotSaid {
+  return { ok: sent.ok, text: sent.ok ? sent.text : failedWords(sent) }
 }
 
 // How a bot runs, in plain words for the Runs column. A cron reads in the box's local time (the bots runtime runs it on

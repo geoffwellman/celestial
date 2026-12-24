@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useEffect, useRef, useState } from "react"
 import { meta, sendControl, type Home, type Product } from "./api"
+import { NO_ANSWER, failedWords, usePress } from "./press"
 import { diskLevelText, gibText, pctText } from "./hosts"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { productKey } from "./backlog"
@@ -110,30 +111,26 @@ export function HostCard({ ws, box }: { ws: string; box: ShellData["box"] | null
 // pages, products and box fold into a menu the page's title opens. A count
 // the screen could not read is unknown ("?"), never zero.
 function AwayMode({ status }: { status: Home["away"] }) {
-  const [pending, setPending] = useState(false)
+  const { pressing, press } = usePress()
   const [error, setError] = useState("")
   const [changed, setChanged] = useState<boolean | null>(null)
   useEffect(() => setChanged(null), [status])
   const on = changed ?? status?.on
   async function toggle() {
-    setPending(true)
     setError("")
-    try {
-      const result = await sendControl("/api/v2/act", JSON.stringify({ action: on ? "afk.off" : "afk.on" }))
-      if (result.ok) setChanged(!on)
-      else setError(result.text || "Could not change away mode.")
-    } catch {
-      setError("Could not reach the dashboard.")
-    } finally {
-      setPending(false)
-    }
+    const pressed = await press(on ? "Turning away mode off." : "Turning away mode on.", () => sendControl("/api/v2/act", JSON.stringify({ action: on ? "afk.off" : "afk.on" })))
+    if (pressed.kind === "busy") return
+    if (pressed.kind === "unknown") return setError(NO_ANSWER)
+    if (pressed.sent.ok) setChanged(!on)
+    else setError(failedWords(pressed.sent))
   }
   return (
     <div>
-      <Button className="navlink" disabled={pending || !status} aria-pressed={on} data-agent-confirm={`Turns away mode ${on ? "off" : "on"}`} onClick={toggle}>
+      <Button className="navlink" disabled={!status} aria-disabled={pressing !== null || undefined} aria-pressed={on} data-agent-confirm={`Turns away mode ${on ? "off" : "on"}`} onClick={toggle}>
         Away mode: {on === undefined ? "unknown" : on ? "on" : "off"}
       </Button>
       {on && status?.on && status.since && <time className="meta" dateTime={status.since}>Since {dayTime(status.since)}</time>}
+      {pressing && <p role="status">{pressing}</p>}
       {error && <p role="alert">{error}</p>}
     </div>
   )

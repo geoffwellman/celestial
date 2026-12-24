@@ -1,6 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { KIND_LABEL, hrefOfRow, markSeen, newsOf, useMarked, type NewsFeed } from "../activity"
+import { KIND_LABEL, hrefOfRow, newsOf, seenOf, sendSeen, useMarked, type NewsFeed } from "../activity"
+import { NO_ANSWER, usePress } from "../press"
 import { useAccounts } from "../accounts"
 import { type Feed, type PullRequest } from "../api"
 import { diskLevelText, gibText } from "../hosts"
@@ -116,6 +117,19 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
   const runs = useRuns(ws)
   const accounts = useAccounts()
   const mark = useMarked()
+  const { pressing, press } = usePress()
+  const [markNote, setMarkNote] = useState("")
+  // the same mark as Activity's: its words show at once and hold the button, and cel's answer or no answer is said
+  const markNow = async () => {
+    setMarkNote("")
+    const pressed = await press("Marking the news as seen.", sendSeen)
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
+      setMarkNote(NO_ANSWER)
+      return
+    }
+    const r = seenOf(pressed.sent)
+    if (!r.ok) setMarkNote(`Not marked as seen: ${r.text}`)
+  }
   const [landing, setLanding] = useState<PullRequest[] | null>(null)
 
   const asks = (Array.isArray(inbox.data?.items) ? inbox.data.items : []).filter((x) => !x.routine)
@@ -380,7 +394,12 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                   )
                 })}
                 <li>
-                  <Button onClick={() => void markSeen()}>Mark as seen</Button>
+                  <Button aria-disabled={pressing !== null || undefined} onClick={() => pressing === null && void markNow()}>
+                    Mark as seen
+                  </Button>
+                  <span className="meta">
+                    {pressing ?? markNote}
+                  </span>
                 </li>
               </Card>
             )}

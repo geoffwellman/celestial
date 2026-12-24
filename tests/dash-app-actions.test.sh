@@ -367,6 +367,130 @@ test_dash_app_pipelines_start_run_through_cel() {
   _da_down
 }
 
+# b108: the outcome header a pipeline write's refusal carries. An agent's dashboard asking for a run, or saving a draft,
+# is refused by cel in its words (403): the header says `refused`, so the page shows the words and never "not sure".
+# (The no-answer case, cel stopped or silent, needs a stub cel and is not checked by this shell test.)
+test_dash_app_pipeline_writes_refused_by_cel_say_refused_in_the_outcome_header() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  local tok hdr i
+  CEL_ROLE=solo CEL_INBOX_ME=widget-orch _dash_launch "$T/agent-dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  hdr="$(curl -s -m 20 -o /dev/null -D - -X POST -H 'content-type: application/json' -H "x-cel-csrf: $tok" \
+    -d '{"ws": "sample", "product": "widget", "request": "Export the audit log"}' "http://127.0.0.1:$DASH_PORT/api/v2/pipeline/start" | tr -d '\r')"
+  assert_contains "$hdr" "HTTP/1.1 403" || { echo "$hdr"; _da_down; return 1; }
+  assert_contains "$hdr" "x-cel-outcome: refused" || { echo "$hdr"; _da_down; return 1; }
+  hdr="$(curl -s -m 20 -o /dev/null -D - -X POST -H 'content-type: application/json' -H "x-cel-csrf: $tok" \
+    -d '{"ws": "sample", "product": "widget", "text": "name: widget\n"}' "http://127.0.0.1:$DASH_PORT/api/v2/pipeline/save" | tr -d '\r')"
+  assert_contains "$hdr" "HTTP/1.1 403" || { echo "$hdr"; _da_down; return 1; }
+  assert_contains "$hdr" "x-cel-outcome: refused" || { echo "$hdr"; _da_down; return 1; }
+  _da_down
+}
+
+# b108: cel killed while it starts a run gave no answer, so the start may have made the run: 502, and the header says
+# `unknown`. CEL_DASH_CEL names a wrapper of cel that kills itself (SIGKILL) on that command; the real cel runs otherwise.
+test_dash_app_pipeline_start_killed_before_its_answer_is_marked_unknown() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  printf '#!/usr/bin/env bash\ncase "$*" in *"pipeline run start"*) kill -KILL $$ ;; esac\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" >"$T/cel-killed"
+  chmod +x "$T/cel-killed"
+  trap '_da_down' EXIT
+  local tok hdr i
+  CEL_DASH_CEL="$T/cel-killed" _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  hdr="$(curl -s -m 60 -o /dev/null -D - -X POST -H 'content-type: application/json' -H "x-cel-csrf: $tok" \
+    -d '{"ws": "sample", "product": "widget", "request": "Export the audit log"}' "http://127.0.0.1:$DASH_PORT/api/v2/pipeline/start" | tr -d '\r')"
+  assert_contains "$hdr" "HTTP/1.1 502" || { echo "$hdr"; _da_down; return 1; }
+  assert_contains "$hdr" "x-cel-outcome: unknown" || { echo "$hdr"; _da_down; return 1; }
+  _da_down
+}
+
+# b108: serve stop with the server list failing: the stop is never sent, so 502 says `refused` and cel's words are the reason.
+# CEL_DASH_CEL names a wrapper that fails every `serve` command (the list the stop checks first).
+test_dash_app_serve_stop_with_the_server_list_failing_is_marked_refused() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  printf '#!/usr/bin/env bash\ncase "$*" in serve*) exit 1 ;; esac\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" >"$T/cel-no-servers"
+  chmod +x "$T/cel-no-servers"
+  trap '_da_down' EXIT
+  local tok hdr i body
+  CEL_DASH_CEL="$T/cel-no-servers" _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  hdr="$(curl -s -m 60 -o "$T/body" -D - -X POST -H 'content-type: application/json' -H "x-cel-csrf: $tok" \
+    -d '{"action":"serve.stop","target":"shop-demo","args":{"ws":"sample","started_at":1,"permanent":false}}' "http://127.0.0.1:$DASH_PORT/api/v2/act" | tr -d '\r')"
+  body="$(cat "$T/body")"
+  assert_contains "$hdr" "HTTP/1.1 502" || { echo "$hdr"; _da_down; return 1; }
+  assert_contains "$hdr" "x-cel-outcome: refused" || { echo "$hdr"; _da_down; return 1; }
+  assert_contains "$body" "Could not check the running servers." || { echo "$body"; _da_down; return 1; }
+  _da_down
+}
+
+# b108: a draft cel refuses in its own words on save (502 with `error`): the header says `refused`, so the page shows
+# the reason and never a not-sure. CEL_DASH_CEL names a wrapper that answers that one save with an error.
+test_dash_app_pipeline_save_refused_by_cel_is_marked_refused() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  {
+    printf '#!/usr/bin/env bash\n'
+    cat <<'WRAP'
+case "$*" in *"pipeline save"*) echo '{"error":"the file is locked by its owner"}'; exit 1 ;; esac
+WRAP
+    printf 'exec "%s/bin/cel" "$@"\n' "$CEL_ROOT"
+  } >"$T/cel-locked"
+  chmod +x "$T/cel-locked"
+  trap '_da_down' EXIT
+  local tok hdr i body
+  CEL_DASH_CEL="$T/cel-locked" _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  hdr="$(curl -s -m 60 -o "$T/body" -D - -X POST -H 'content-type: application/json' -H "x-cel-csrf: $tok" \
+    -d '{"ws": "sample", "product": "widget", "text": "name: widget\n"}' "http://127.0.0.1:$DASH_PORT/api/v2/pipeline/save" | tr -d '\r')"
+  body="$(cat "$T/body")"
+  assert_contains "$hdr" "HTTP/1.1 502" || { echo "$hdr"; _da_down; return 1; }
+  assert_contains "$hdr" "x-cel-outcome: refused" || { echo "$hdr"; _da_down; return 1; }
+  assert_contains "$body" "the file is locked by its owner" || { echo "$body"; _da_down; return 1; }
+  _da_down
+}
+
 # STOP RUN, through the real `cel pipeline run stop` and the real server, on the sample workspace: the owner's dashboard
 # ends a run - its record says so (a stopped event by owner, via the dashboard) and the run is done; refused without the
 # page's token, and when the dashboard is an agent's the run goes on, nothing written.

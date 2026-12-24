@@ -7,6 +7,9 @@ import { backlogFeed, decisionsFeed, home, pipelinesFeed, shellFeed } from "./fi
 let start: { status: number; text: string } = { status: 200, text: "" }
 let act: { status: number; text: string } = { status: 200, text: "ok" }
 const posts: { url: string; csrf: string | null; body: Record<string, unknown> }[] = []
+// a held answer for a POST: while set it waits; `fail` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let fail = false
 
 beforeAll(() => {
   document.head.append(Object.assign(document.createElement("meta"), { name: "cel-csrf-token", content: "page-token-123" }))
@@ -15,6 +18,8 @@ beforeAll(() => {
 beforeEach(() => {
   start = { status: 200, text: JSON.stringify({ ws: "alpha", product: "widget", id: "261209-100000-a1b2", at: "intake" }) }
   act = { status: 200, text: "ok" }
+  gate = null
+  fail = false
   posts.length = 0
   history.replaceState(null, "", "/?ws=alpha")
   vi.stubGlobal(
@@ -24,6 +29,8 @@ beforeEach(() => {
       if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posts.push({ url: u, csrf: new Headers(init.headers).get("x-cel-csrf"), body: JSON.parse(String(init.body)) })
+        if (gate) await gate
+        if (fail) throw new TypeError("Failed to fetch")
         const reply = u === "/api/v2/pipeline/start" ? start : act
         return new Response(reply.text, { status: reply.status })
       }
@@ -59,6 +66,29 @@ test("core routes an ask through the same message the Classic composer sent, and
   })
   expect(await within(box()).findByText("Sent to core, which routes it.")).toBeInTheDocument()
   expect(ask()).toHaveValue("")
+})
+
+test("core's route says it is sending at once, and says it is sent only once cel has answered", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  render(<App />)
+  await user.type(ask(), "add a gadget beta toggle{Enter}")
+  expect(within(box()).getByText("Sending to core.")).toBeInTheDocument()
+  expect(ask()).toHaveValue("add a gadget beta toggle")
+  resolve()
+  expect(await within(box()).findByText("Sent to core, which routes it.")).toBeInTheDocument()
+  expect(ask()).toHaveValue("")
+  expect(posts).toHaveLength(1)
+})
+
+test("when cel gives no answer to an ask, the box says it does not know whether it was sent, and keeps the ask", async () => {
+  const user = userEvent.setup()
+  fail = true
+  render(<App />)
+  await user.type(ask(), "add a gadget beta toggle{Enter}")
+  expect(await within(box()).findByText("Not sure it was sent: cel did not answer. Look at the agent's messages on Agents or Runs before you send it again.")).toBeInTheDocument()
+  expect(ask()).toHaveValue("add a gadget beta toggle")
 })
 
 test("a product's pipeline starts a run from the ask, and the run's id links to it on the Runs screen", async () => {

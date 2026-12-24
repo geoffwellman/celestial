@@ -1,7 +1,8 @@
 import type { Visual } from "./prs"
 import { useCallback, useEffect, useState } from "react"
 import { onTalkLive, refreshMs } from "./liveTalk"
-import { sendControl } from "./api"
+import { sendControl, type Sent } from "./api"
+import { NO_ANSWER } from "./press"
 import { useLive } from "./live"
 
 export interface DecisionOption {
@@ -318,26 +319,70 @@ export type Answer =
 
 // The classic panel's one guarded route: POST /api/decide with the page's
 // control token, as cel decide answer|drop.
-export async function send(body: Answer): Promise<{ ok: boolean; text: string }> {
+// What one card's answer came to: recorded, refused (cel's words), or unknown (no answer: it may or may not have been recorded).
+export interface CardOutcome {
+  ok: boolean
+  text: string
+  unknown: boolean
+}
+
+const UNKNOWN_CARD: CardOutcome = { ok: false, text: NO_ANSWER, unknown: true }
+const RECORDED: CardOutcome = { ok: true, text: "", unknown: false }
+
+// A request's own outcome, as api.ts reads it, for a card: a refusal keeps cel's words.
+const cardOf = (sent: Sent): CardOutcome => (sent.ok ? RECORDED : sent.unknown ? UNKNOWN_CARD : { ok: false, text: sent.text || "Refused.", unknown: false })
+
+export async function send(body: Answer): Promise<CardOutcome> {
   try {
-    const sent = await sendControl("/api/decide", JSON.stringify(body))
-    return { ok: sent.ok, text: sent.text || `${sent.status}` }
-  } catch (error) {
-    return { ok: false, text: error instanceof Error ? error.message : String(error) }
+    return cardOf(await sendControl("/api/decide", JSON.stringify(body)))
+  } catch {
+    // no answer at all: it is not known whether the answer was recorded
+    return UNKNOWN_CARD
   }
 }
 
-// Several cards in one request to POST /api/decide-bulk, each with its own action; the reply says each card's own
-// result. A request that did not go through says so for every card, with the words the server gave.
-export async function sendBatch(items: Answer[]): Promise<{ results: Map<string, { ok: boolean; text: string }>; text: string }> {
+// One result of POST /api/decide-bulk: each card's own, with `outcome` (refused or unknown) when it did not record.
+interface BatchResult {
+  id: string
+  ok: boolean
+  error?: string
+  outcome?: "refused" | "unknown"
+}
+
+// Several cards in one request to POST /api/decide-bulk. Every card of the request gets its own outcome: its result as the
+// server gave it; a card the reply has no result for is unknown; a request that was refused is refused for every card, with
+// its words; a request that gave no answer makes every card unknown.
+export async function sendBatch(items: Answer[]): Promise<Map<string, CardOutcome>> {
+  let sent: Sent
   try {
-    const sent = await sendControl("/api/decide-bulk", JSON.stringify({ items }))
-    if (!sent.ok) return { results: new Map(), text: sent.text || `${sent.status}` }
-    const reply = JSON.parse(sent.text) as { results: { id: string; ok: boolean; error?: string }[] }
-    return { results: new Map(reply.results.map((r) => [r.id, { ok: r.ok, text: r.error ?? "" }])), text: "" }
-  } catch (error) {
-    return { results: new Map(), text: error instanceof Error ? error.message : String(error) }
+    sent = await sendControl("/api/decide-bulk", JSON.stringify({ items }))
+  } catch {
+    return new Map(items.map((item) => [item.id, UNKNOWN_CARD]))
   }
+  if (!sent.ok) return new Map(items.map((item) => [item.id, cardOf(sent)]))
+  // the reply is read as what it is: an unreadable one, or one without results, has none, so every card is unknown below
+  const results = new Map<string, BatchResult>()
+  let reply: unknown = null
+  try {
+    reply = JSON.parse(sent.text)
+  } catch {
+    reply = null
+  }
+  if (reply && typeof reply === "object" && "results" in reply && Array.isArray(reply.results)) {
+    for (const r of reply.results) {
+      if (!r || typeof r !== "object" || !("id" in r) || typeof r.id !== "string") continue
+      const outcome = "outcome" in r && (r.outcome === "refused" || r.outcome === "unknown") ? r.outcome : undefined
+      const error = "error" in r && typeof r.error === "string" ? r.error : undefined
+      results.set(r.id, { id: r.id, ok: "ok" in r && r.ok === true, error, outcome })
+    }
+  }
+  return new Map(items.map((item) => [item.id, cardOfResult(results.get(item.id))]))
+}
+
+const cardOfResult = (r: BatchResult | undefined): CardOutcome => {
+  if (!r) return UNKNOWN_CARD
+  if (r.ok) return RECORDED
+  return r.outcome === "unknown" ? UNKNOWN_CARD : { ok: false, text: r.error || "Refused.", unknown: false }
 }
 
 // The most answers one request to POST /api/decide-bulk takes (the server refuses more); a group's members each count.
@@ -355,16 +400,22 @@ export async function deferProduct(items: Decision[], ws: string, product: strin
   const waiting = waitingOfProduct(items, ws, product, names)
   if (!waiting.length) return `Nothing of ${product} is waiting on you, so nothing was put off.`
   let done = 0
-  let why = ""
+  const notDone: string[] = []
+  const notKnown: string[] = []
   for (let at = 0; at < waiting.length; at += BATCH_MAX) {
-    const part: Answer[] = waiting.slice(at, at + BATCH_MAX).map((d) => ({ id: d.id, action: "defer", value: "tomorrow" }))
-    const reply = await sendBatch(part)
-    for (const b of part) {
-      const got = reply.results.get(b.id) ?? { ok: false, text: reply.text || "not sent" }
+    const part = waiting.slice(at, at + BATCH_MAX)
+    const reply = await sendBatch(part.map((d): Answer => ({ id: d.id, action: "defer", value: "tomorrow" })))
+    for (const d of part) {
+      const got = reply.get(d.id) ?? UNKNOWN_CARD
       if (got.ok) done++
-      else if (!why) why = got.text || "not sent"
+      else if (got.unknown) notKnown.push(d.title)
+      else notDone.push(`${d.title}: ${got.text}`)
     }
   }
-  if (why) return `Put off ${done} of ${waiting.length} of ${product} until tomorrow; not done: ${why}`
-  return `Put off ${done} of ${product} until tomorrow.`
+  if (!notDone.length && !notKnown.length) return `Put off ${done} of ${product} until tomorrow.`
+  // a card cel gave no answer for is named as not known, never counted as not done or left out
+  const lines = [`Put off ${done} of ${waiting.length} of ${product} until tomorrow`]
+  if (notDone.length) lines.push(`not done: ${notDone.join("; ")}`)
+  if (notKnown.length) lines.push(`not known, so it may or may not have been put off: ${notKnown.join("; ")}. Reading them again.`)
+  return `${lines.join("; ")}.`
 }

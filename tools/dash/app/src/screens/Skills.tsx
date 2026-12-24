@@ -11,13 +11,15 @@ import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ago, dayTime, plural } from "../format"
+import { NO_ANSWER, usePress } from "../press"
 import { useListKeys } from "../listDetail"
 import {
   KIND_WORD,
   KINDS,
-  change,
-  changeEach,
   inKind,
+  outcomeOf,
+  sendChange,
+  unknownOutcome,
   kindOf,
   loadSkill,
   loadedIn,
@@ -32,6 +34,7 @@ import {
   type Answer,
   type Audit,
   type KindChoice,
+  type Outcome,
   type Place,
   type Skill,
   type SkillDetail,
@@ -68,6 +71,9 @@ const rememberKind = (choice: KindChoice) => {
   }
 }
 
+// What a change sends through the page's press: its words while cel works, then cel's outcome (null when another change is still on its way).
+type Act = (words: string, verb: string, body: object) => Promise<Outcome | null>
+
 interface Notice {
   tone: "ok" | "bad"
   text: string
@@ -103,14 +109,14 @@ const readWord = (s: Skill) => {
 const when = (iso: string | null | undefined) => (iso ? dayTime(iso) : "unknown")
 
 // What a change did, in cel's words: what went, what was refused and why.
-function movedWords(verb: "trash" | "scope", moved: string[], refused: string[], to?: string) {
+function movedWords(verb: "trash" | "scope", moved: string[], refused: string[], to?: string, unknown = false) {
   const went = moved.length
     ? verb === "trash"
       ? `Moved ${plural(moved.length, "skill")} to the trash: ${moved.join(", ")}.`
       : `Moved ${plural(moved.length, "skill")} to ${scopeWord(to ?? "")}.`
     : ""
   const not = refused.length ? `Not moved: ${refused.join("; ")}.` : ""
-  return [went, not].filter(Boolean).join(" ")
+  return [went, not, unknown ? NO_ANSWER : ""].filter(Boolean).join(" ")
 }
 
 export function Skills() {
@@ -130,6 +136,20 @@ export function Skills() {
   const [addOpen, setAddOpen] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [busy, setBusy] = useState(false)
+  const { pressing, press } = usePress()
+  const working = busy || pressing !== null
+  // One change through the press: its words show on the status line at once, and cel's answer comes back as an outcome. No answer at all is unknown,
+  // so the page says so and reads the skills again.
+  const change: Act = async (words, verb, body) => {
+    const pressed = await press(words, () => sendChange(verb, body))
+    if (pressed.kind === "busy") return null
+    const out = pressed.kind === "answered" ? outcomeOf(pressed.sent) : unknownOutcome()
+    if (out.unknown) {
+      setReread((n) => n + 1)
+      refresh()
+    }
+    return out
+  }
 
   const skills = feed ? feed.skills : NONE
   const sets = feed ? feed.sets : NO_SETS
@@ -241,10 +261,13 @@ export function Skills() {
 
   // one rm call for the rows, each at its own folder: cel names each answer
   const runDelete = async (rowsToDelete: Skill[]) => {
+    if (working) return
     setAskDelete(null)
     setBusy(true)
-    const out = await change("rm", { rows: rowsToDelete.map((r) => ({ name: r.name, path: r.path })) })
+    const words = rowsToDelete.length === 1 ? `Moving ${rowsToDelete[0].name} to the trash.` : `Moving ${plural(rowsToDelete.length, "skill")} to the trash.`
+    const out = await change(words, "rm", { rows: rowsToDelete.map((r) => ({ name: r.name, path: r.path })) })
     setBusy(false)
+    if (!out) return
     const results = out.answer?.results
     if (!results) {
       setNotice({ tone: "bad", text: out.message || "cel did not answer" })
@@ -271,36 +294,41 @@ export function Skills() {
 
   // restore is cel's by name: a trashed skill has no row, so no folder path
   const restore = async (names: string[]) => {
+    if (working) return
     setBusy(true)
-    const failed: string[] = []
-    for (const name of names) {
-      const out = await change("restore", { name })
-      if (!out.ok) failed.push(`${name} (${out.message || "refused"})`)
-    }
+    const outs: { name: string; out: Outcome | null }[] = []
+    for (const name of names) outs.push({ name, out: await change(`Restoring ${name} from the trash.`, "restore", { name }) })
     setBusy(false)
+    const restored = outs.filter((o) => o.out?.ok).length
+    const failed = outs.filter((o) => o.out && !o.out.ok && !o.out.unknown).map((o) => `${o.name} (${o.out?.message || "refused"})`)
+    const unknown = outs.some((o) => o.out?.unknown)
     setNotice({
-      tone: failed.length ? "bad" : "ok",
-      text: failed.length
-        ? `Not restored: ${failed.join("; ")}.`
-        : `Restored ${plural(names.length, "skill")} from the trash. Agents pick this up at their next start.`,
+      tone: failed.length || unknown ? "bad" : "ok",
+      text:
+        failed.length || unknown
+          ? [failed.length ? `Not restored: ${failed.join("; ")}.` : "", unknown ? NO_ANSWER : ""].filter(Boolean).join(" ")
+          : `Restored ${plural(restored, "skill")} from the trash. Agents pick this up at their next start.`,
     })
     refresh()
   }
 
   const move = async (rowsToMove: Skill[], to: string) => {
+    if (working) return
     setBusy(true)
-    const results = await changeEach("scope", rowsToMove, (r) => ({ name: r.name, path: r.path, scope: to }))
+    const outs: { row: Skill; out: Outcome | null }[] = []
+    for (const row of rowsToMove) outs.push({ row, out: await change(`Moving ${row.name} to ${scopeWord(to)}.`, "scope", { name: row.name, path: row.path, scope: to }) })
     setBusy(false)
-    const movedRows = rowsToMove.filter((r) => results.some((x) => x.ok && x.path === r.path))
+    const movedRows = outs.filter((o) => o.out?.ok).map((o) => o.row)
     const movedPaths = movedRows.map((r) => r.path)
-    const refused = results.filter((x) => !x.ok).map((x) => `${labelOf(x.name ?? "a skill", x.path ?? "")} (${x.message || "refused"})`)
+    const refused = outs.filter((o) => o.out && !o.out.ok && !o.out.unknown).map((o) => `${labelOf(o.row.name, o.row.path)} (${o.out?.message || "refused"})`)
+    const unknown = outs.some((o) => o.out?.unknown)
     // a move changes the folder, so the moved rows are deselected and their page closed; the new folder shows on the next read
     setPicked((p) => new Set([...p].filter((path) => !movedPaths.includes(path))))
     if (opened && movedPaths.includes(opened.path)) setOpened(null)
     setNotice({
-      tone: refused.length ? "bad" : "ok",
+      tone: refused.length || unknown ? "bad" : "ok",
       text: [
-        movedWords("scope", movedRows.map((r) => labelOf(r.name, r.path)), refused, to),
+        movedWords("scope", movedRows.map((r) => labelOf(r.name, r.path)), refused, to, unknown),
         movedRows.length ? "Agents pick this up at their next start." : "",
       ]
         .filter(Boolean)
@@ -310,7 +338,8 @@ export function Skills() {
   }
 
   const toggleSet = async (set: string, ws: string, on: boolean) => {
-    const out = await change(on ? "set-on" : "set-off", { set, ws })
+    const out = await change(`Turning ${set} ${on ? "on" : "off"} in ${ws}.`, on ? "set-on" : "set-off", { set, ws })
+    if (!out) return
     setNotice({
       tone: out.ok ? "ok" : "bad",
       text: out.ok ? `${set} is ${on ? "on" : "off"} in ${ws}. Agents pick this up at their next start.` : out.message,
@@ -320,8 +349,13 @@ export function Skills() {
 
   // a skill left out of one workspace or one product (cel skills off|on): its agents pick it up at their next start
   const toggleOff = async (name: string, ws: string, product: string | null, on: boolean) => {
-    const out = await change(on ? "on" : "off", product ? { name, ws, product } : { name, ws })
-    setNotice({ tone: out.ok ? "ok" : "bad", text: out.message })
+    const where = product ? `${ws}/${product}` : ws
+    const out = await change(`Turning ${name} ${on ? "on" : "off"} in ${where}.`, on ? "on" : "off", product ? { name, ws, product } : { name, ws })
+    if (!out) return
+    setNotice({
+      tone: out.ok ? "ok" : "bad",
+      text: out.ok ? `${name} is ${on ? "on" : "off"} in ${where}. Agents pick this up at their next start.` : out.message,
+    })
     refresh()
   }
 
@@ -333,6 +367,7 @@ export function Skills() {
   }
 
   const said: string[] = []
+  if (pressing) said.push(pressing)
   if (!feed && !error) said.push("Reading the skills from cel.")
   if (error) said.push(`Couldn't reach the dashboard for the skills: ${error}. Shown as unknown, not as none.`)
   if (feed?.error) said.push(`cel could not list the skills: ${feed.error}.`)
@@ -436,8 +471,8 @@ export function Skills() {
           </p>
           <Button
             focusableWhenDisabled
-            aria-disabled={!allDeletable || busy}
-            onClick={() => allDeletable && !busy && setAskDelete(chosenRows)}
+            aria-disabled={!allDeletable || working}
+            onClick={() => allDeletable && !working && setAskDelete(chosenRows)}
           >
             Delete {chosenRows.length}
           </Button>
@@ -456,8 +491,8 @@ export function Skills() {
           </Select>
           <Button
             focusableWhenDisabled
-            aria-disabled={!bulkTo || !allScopable || busy}
-            onClick={() => bulkTo && allScopable && !busy && void move(chosenRows, bulkTo)}
+            aria-disabled={!bulkTo || !allScopable || working}
+            onClick={() => bulkTo && allScopable && !working && void move(chosenRows, bulkTo)}
           >
             Move to...
           </Button>
@@ -475,7 +510,7 @@ export function Skills() {
         <div role="status" className="sk-notice" data-tone={notice.tone}>
           <p>{notice.text}</p>
           {notice.restore && (
-            <Button disabled={busy} onClick={() => void restore(notice.restore ?? [])}>
+            <Button aria-disabled={working || undefined} onClick={() => void restore(notice.restore ?? [])}>
               Restore {notice.restore.length === 1 ? notice.restore[0] : `all ${notice.restore.length}`} from the trash
             </Button>
           )}
@@ -534,8 +569,9 @@ export function Skills() {
               moveTo={moveTo ?? openSkill.scope}
               setMoveTo={setMoveTo}
               scopeItems={scopeItems}
-              busy={busy}
-              onDelete={() => setAskDelete([openSkill])}
+              busy={working}
+              act={change}
+              onDelete={() => !working && setAskDelete([openSkill])}
               onMove={(to) => void move([openSkill], to)}
               onSaved={savedEdit}
               places={places}
@@ -559,7 +595,7 @@ export function Skills() {
                 const on = s.workspaces_on.includes(p.name)
                 return (
                   <li key={p.name}>
-                    <Switch aria-label={`${s.set} in ${p.name}`} checked={on} onCheckedChange={(v) => void toggleSet(s.set, p.name, v === true)}>
+                    <Switch aria-label={`${s.set} in ${p.name}`} aria-disabled={working || undefined} checked={on} onCheckedChange={(v) => void toggleSet(s.set, p.name, v === true)}>
                       <SwitchThumb />
                     </Switch>
                     <span>{p.name}</span>
@@ -572,7 +608,7 @@ export function Skills() {
         ))}
       </section>
 
-      {audit && audit.trash.length > 0 && <TrashList rows={audit.trash} busy={busy} onRestore={(name) => void restore([name])} />}
+      {audit && audit.trash.length > 0 && <TrashList rows={audit.trash} busy={working} onRestore={(name) => void restore([name])} />}
 
       <AlertDialog open={askDelete !== null} onOpenChange={(o) => !o && setAskDelete(null)}>
         <AlertDialogBackdrop />
@@ -597,7 +633,7 @@ export function Skills() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <AddSkill open={addOpen} places={places} onOpenChange={setAddOpen} onAdded={addDone} />
+      <AddSkill open={addOpen} places={places} busy={working} act={change} onOpenChange={setAddOpen} onAdded={addDone} />
     </div>
   )
 }
@@ -700,7 +736,7 @@ function TrashList({ rows, busy, onRestore }: { rows: TrashRow[]; busy: boolean;
               {ago(t.deleted_at) && ago(t.deleted_at) !== "just now" ? " ago" : ""}
             </span>
             {t.read_since && <span className="sk-tag">Read again since</span>}
-            <Button disabled={busy} aria-label={`Restore ${t.name}`} onClick={() => onRestore(t.name)}>
+            <Button aria-disabled={busy || undefined} aria-label={`Restore ${t.name}`} onClick={() => !busy && onRestore(t.name)}>
               Restore
             </Button>
           </li>
@@ -714,7 +750,7 @@ function TrashList({ rows, busy, onRestore }: { rows: TrashRow[]; busy: boolean;
 // skill reaches its workspace and that workspace's products, a product's own skill reaches that product alone, and a box,
 // plane, vendored or set skill reaches every place. Each switch shows its effective state: off when its own list or its
 // workspace's list holds the skill, and it says so when the workspace is the one holding it.
-function OffSwitches({ skill, places, onSwitch }: { skill: Skill; places: Place[]; onSwitch: PaneProps["onSwitch"] }) {
+function OffSwitches({ skill, places, onSwitch, busy }: { skill: Skill; places: Place[]; onSwitch: PaneProps["onSwitch"]; busy: boolean }) {
   if (!skill.offable) return null
   const offIn = new Set(skill.off_in ?? [])
   const owner = skill.scope.startsWith("workspace:") ? skill.scope.slice("workspace:".length) : null
@@ -742,7 +778,7 @@ function OffSwitches({ skill, places, onSwitch }: { skill: Skill; places: Place[
           const on = !offIn.has(own) && !throughWs
           return (
             <li key={label(r)}>
-              <Switch aria-label={`${skill.name} in ${label(r)}`} checked={on} onCheckedChange={(v) => onSwitch(skill.name, r.ws, r.product, v === true)}>
+              <Switch aria-label={`${skill.name} in ${label(r)}`} aria-disabled={busy || undefined} checked={on} onCheckedChange={(v) => onSwitch(skill.name, r.ws, r.product, v === true)}>
                 <SwitchThumb />
               </Switch>
               <span>{label(r)}</span>
@@ -756,6 +792,7 @@ function OffSwitches({ skill, places, onSwitch }: { skill: Skill; places: Place[
 }
 
 interface PaneProps {
+  act: Act
   skill: Skill
   detail: Detail | null
   moveTo: string
@@ -769,19 +806,18 @@ interface PaneProps {
   onSwitch: (name: string, ws: string, product: string | null, on: boolean) => void
 }
 
-function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelete, onMove, onSaved, places, onSwitch }: PaneProps) {
+function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, act, onDelete, onMove, onSaved, places, onSwitch }: PaneProps) {
   const [editing, setEditing] = useState<Edit | null>(null)
   const data = detail?.data ?? null
   const save = async () => {
-    if (!editing || !data) return
+    if (!editing || !data || busy) return
     setEditing({ ...editing, saving: true, error: null })
-    const out = await change("edit", { name: data.name, path: skill.path, text: editing.text })
-    if (out.ok) {
+    const out = await act(`Saving ${data.name}.`, "edit", { name: data.name, path: skill.path, text: editing.text })
+    if (!out) setEditing((e) => (e ? { ...e, saving: false } : e))
+    else if (out.ok) {
       setEditing(null)
       onSaved(data.name)
-    } else {
-      setEditing((e) => (e ? { ...e, saving: false, error: out.message } : e))
-    }
+    } else setEditing((e) => (e ? { ...e, saving: false, error: out.message } : e))
   }
   const why = whyNotEdited(skill)
   return (
@@ -831,7 +867,7 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
         )}
       </dl>
       {why && <p className="meta">{why}</p>}
-      <OffSwitches skill={skill} places={places} onSwitch={onSwitch} />
+      <OffSwitches skill={skill} places={places} onSwitch={onSwitch} busy={busy} />
       {detail?.error && (
         <p role="alert" className="sk-error">
           Couldn't read {skill.name}: {detail.error}
@@ -856,9 +892,13 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
             </section>
           )}
           <div className="sk-row">
-            {skill.editable && <Button onClick={() => setEditing({ text: data.text, error: null, saving: false })}>Edit</Button>}
+            {skill.editable && (
+              <Button aria-disabled={busy || undefined} onClick={() => !busy && setEditing({ text: data.text, error: null, saving: false })}>
+                Edit
+              </Button>
+            )}
             {skill.deletable && (
-              <Button disabled={busy} onClick={onDelete}>
+              <Button aria-disabled={busy || undefined} onClick={() => !busy && onDelete()}>
                 Delete
               </Button>
             )}
@@ -884,7 +924,7 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
             {editing.error !== null && <FieldError>{editing.error}</FieldError>}
           </Field>
           <div className="sk-row">
-            <Button type="submit" focusableWhenDisabled aria-disabled={editing.saving}>
+            <Button type="submit" focusableWhenDisabled aria-disabled={editing.saving || busy}>
               Save
             </Button>
             <Button onClick={() => setEditing(null)}>Cancel</Button>
@@ -920,6 +960,8 @@ function SkillPane({ skill, detail, moveTo, setMoveTo, scopeItems, busy, onDelet
 
 interface AddProps {
   open: boolean
+  busy: boolean
+  act: Act
   places: Place[]
   onOpenChange: (open: boolean) => void
   onAdded: (name: string, to: string, path: string) => void
@@ -927,7 +969,7 @@ interface AddProps {
 
 // Add a skill: pasted (its name, description and body, written as SKILL.md) or
 // from a GitHub link, which is previewed by cel's check before it is saved.
-function AddSkill({ open, places, onOpenChange, onAdded }: AddProps) {
+function AddSkill({ open, places, busy, act, onOpenChange, onAdded }: AddProps) {
   const [how, setHow] = useState<"paste" | "url">("paste")
   const [to, setTo] = useState("box")
   const [name, setName] = useState("")
@@ -946,8 +988,9 @@ function AddSkill({ open, places, onOpenChange, onAdded }: AddProps) {
   const check = async () => {
     setChecking(true)
     setError(null)
-    const out = await change("add-check", { url: url.trim() })
+    const out = await act("Checking the link.", "add-check", { url: url.trim() })
     setChecking(false)
+    if (!out) return
     if (out.ok && out.answer) setPreview(out.answer)
     else {
       setPreview(null)
@@ -959,9 +1002,10 @@ function AddSkill({ open, places, onOpenChange, onAdded }: AddProps) {
     setError(null)
     const out =
       how === "paste"
-        ? await change("add", { text: skillMdOf(name.trim(), description.trim(), body), scope: to })
-        : await change("add", { url: url.trim(), scope: to })
+        ? await act(`Adding ${name.trim()} to ${scopeWord(to)}.`, "add", { text: skillMdOf(name.trim(), description.trim(), body), scope: to })
+        : await act(`Adding the skill from the link to ${scopeWord(to)}.`, "add", { url: url.trim(), scope: to })
     setSaving(false)
+    if (!out) return
     if (out.ok) onAdded(out.answer?.name ?? (how === "paste" ? name.trim() : preview?.name ?? ""), to, out.answer?.path ?? "")
     else setError(out.message)
   }
@@ -1028,7 +1072,7 @@ function AddSkill({ open, places, onOpenChange, onAdded }: AddProps) {
                 }}
               />
             </Field>
-            <Button focusableWhenDisabled aria-disabled={url.trim() === "" || checking} onClick={() => url.trim() !== "" && !checking && void check()}>
+            <Button focusableWhenDisabled aria-disabled={url.trim() === "" || checking || busy} onClick={() => url.trim() !== "" && !checking && !busy && void check()}>
               {checking ? "Checking the link…" : "Check the link"}
             </Button>
             {preview && (
@@ -1046,7 +1090,7 @@ function AddSkill({ open, places, onOpenChange, onAdded }: AddProps) {
           </p>
         )}
         <div className="sk-row">
-          <Button focusableWhenDisabled aria-disabled={!canSave || saving} onClick={() => canSave && !saving && void save()}>
+          <Button focusableWhenDisabled aria-disabled={!canSave || saving || busy} onClick={() => canSave && !saving && !busy && void save()}>
             {saving ? "Adding…" : "Add skill"}
           </Button>
           <DialogClose>Cancel</DialogClose>

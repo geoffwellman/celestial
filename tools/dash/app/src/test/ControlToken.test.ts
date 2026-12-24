@@ -41,7 +41,7 @@ afterEach(() => {
 
 test("a refused token takes the current one from the session, keeps it, and sends the action once more", async () => {
   const sent = await sendControl("/api/decide", JSON.stringify({ id: "1" }))
-  expect(sent).toEqual({ ok: true, status: 200, text: '{"saved":true}' })
+  expect(sent).toEqual({ ok: true, status: 200, text: '{"saved":true}', unknown: false })
   expect(calls.map((c) => [c.method, c.url, c.token])).toEqual([
     ["POST", "/api/decide", "token-before-restart"],
     ["GET", "/api/session", null],
@@ -57,7 +57,7 @@ test("a refused token takes the current one from the session, keeps it, and send
 test("a second refusal is sent no third time and is said in plain words, never in the server's", async () => {
   refuseAll = true
   const sent = await sendControl("/api/v2/pipeline/check", JSON.stringify({ ws: "alpha" }))
-  expect(sent).toEqual({ ok: false, status: 403, text: PLAIN })
+  expect(sent).toEqual({ ok: false, status: 403, text: PLAIN, unknown: false })
   expect(calls.map((c) => c.method + " " + c.url)).toEqual(["POST /api/v2/pipeline/check", "GET /api/session", "POST /api/v2/pipeline/check"])
   expect(sent.text).not.toMatch(/CSRF|api\/session/)
 })
@@ -70,14 +70,14 @@ test("a refusal that is not about the token is returned as the server said it, w
       return new Response("cross-origin request refused", { status: 403 })
     })
   )
-  expect(await sendControl("/api/decide", "{}")).toEqual({ ok: false, status: 403, text: "cross-origin request refused" })
+  expect(await sendControl("/api/decide", "{}")).toEqual({ ok: false, status: 403, text: "cross-origin request refused", unknown: false })
   expect(calls).toHaveLength(1)
 })
 
 test("when the session cannot be read the refusal is said plainly after one send", async () => {
   session = "broken"
   const sent = await sendControl("/api/decide", "{}")
-  expect(sent).toEqual({ ok: false, status: 403, text: PLAIN })
+  expect(sent).toEqual({ ok: false, status: 403, text: PLAIN, unknown: false })
   expect(calls.map((c) => c.method + " " + c.url)).toEqual(["POST /api/decide", "GET /api/session"])
   expect(document.querySelector('meta[name="cel-csrf-token"]')?.getAttribute("content")).toBe("token-before-restart")
 })

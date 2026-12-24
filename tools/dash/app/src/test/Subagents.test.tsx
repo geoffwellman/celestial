@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { SubagentsFeed } from "../subagents"
+import { NO_ANSWER } from "../press"
 import { home, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
@@ -23,6 +24,9 @@ const feedOf = (): SubagentsFeed => ({
 
 let feed: SubagentsFeed = feedOf()
 let reply: { status: number; body: object } | null = null
+// a held answer: while `gate` is set a change's POST waits for it; `failing` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let failing = false
 // list answers queued ahead of the feed: a refresh that still answers the list as it was, once
 let answers: SubagentsFeed[] = []
 const posted: { url: string; body: { class: string; model: string; ws?: string }; csrf: string | null }[] = []
@@ -31,6 +35,8 @@ beforeEach(() => {
   feed = feedOf()
   answers = []
   reply = null
+  gate = null
+  failing = false
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
   token.setAttribute("content", "test-token")
@@ -42,6 +48,8 @@ beforeEach(() => {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as { class: string; model: string; ws?: string }
         posted.push({ url, body, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        if (gate) await gate
+        if (failing) throw new TypeError("Failed to fetch")
         if (reply) return new Response(JSON.stringify(reply.body), { status: reply.status })
         return Response.json({ ok: true, message: "saved" })
       }
@@ -186,6 +194,58 @@ test("a saved model stays on its cell until a refreshed list shows it, even when
   await act(() => shown)
   expect(cell("Scouting and search", "beta")).toHaveValue("claude-sonnet-5-5")
   expect(screen.queryByText(/Unsaved changes/)).toBeNull()
+})
+
+test("Check says it is checking at once, holds its buttons until cel answers, and a second press sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await screen.findByRole("table", { name: "Subagent models" })
+  await user.type(cell("Scouting and search", "beta"), "claude-sonnet-5-5")
+  const bar = screen.getByRole("region", { name: "Save changes" })
+  await user.click(within(bar).getByRole("button", { name: "Check" }))
+  expect(within(bar).getByText("Checking the model for Scouting and search in beta.")).toBeInTheDocument()
+  for (const name of ["Check", "Save", "Discard"]) expect(within(bar).getByRole("button", { name })).toHaveAttribute("aria-disabled", "true")
+  await user.click(within(bar).getByRole("button", { name: "Check" }))
+  resolve()
+  expect(await within(bar).findByText("cel checked: valid.")).toBeInTheDocument()
+  expect(posted).toHaveLength(1)
+})
+
+test("Save says it is saving at once, and when cel gives no answer it says so and keeps the model unsaved", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  failing = true
+  await open()
+  await screen.findByRole("table", { name: "Subagent models" })
+  await user.type(cell("Scouting and search", "beta"), "claude-sonnet-5-5")
+  const bar = screen.getByRole("region", { name: "Save changes" })
+  await user.click(within(bar).getByRole("button", { name: "Save" }))
+  expect(within(bar).getByText("Saving the model for Scouting and search in beta.")).toBeInTheDocument()
+  expect(within(bar).getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await within(bar).findByText(NO_ANSWER)).toBeInTheDocument()
+  expect(cell("Scouting and search", "beta")).toHaveValue("claude-sonnet-5-5")
+  expect(within(bar).getByText(/Unsaved changes: 1/)).toBeInTheDocument()
+})
+
+test("a Save held for cel's answer says a refusal in cel's words beside the cell, and the model stays unsaved", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  reply = { status: 409, body: { ok: false, message: "cel subagents set: class scout: claude-nope-9 is refused for workspace beta: the gateway does not serve it; nothing written" } }
+  await open()
+  await screen.findByRole("table", { name: "Subagent models" })
+  await user.type(cell("Scouting and search", "beta"), "claude-nope-9")
+  const bar = screen.getByRole("region", { name: "Save changes" })
+  await user.click(within(bar).getByRole("button", { name: "Save" }))
+  expect(within(bar).getByText("Saving the model for Scouting and search in beta.")).toBeInTheDocument()
+  resolve()
+  expect(await screen.findByRole("alert")).toHaveTextContent("class scout: claude-nope-9 is refused for workspace beta")
+  expect(within(bar).getByText(/Nothing was saved/)).toBeInTheDocument()
+  expect(within(bar).queryByText("Saving the model for Scouting and search in beta.")).toBeNull()
 })
 
 test("until pools apply, a workspace's set pool is named as set, not applied", async () => {

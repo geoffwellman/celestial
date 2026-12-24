@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
+import { NO_ANSWER } from "../press"
 import { App } from "../App"
 import { ago, clock } from "../format"
 import type { Pane, Run, RunsFeed, SharedFeed, Step } from "../runs"
@@ -15,12 +16,20 @@ let term: Pane = pane()
 let shared: SharedFeed | Error = sharedFeed()
 const asked: string[] = []
 const posted: { url: string; body: unknown }[] = []
+// a held answer: while `gate` is set a POST waits for it; `failing` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let failing = false
+// a reply to a write as the server gave it (a refusal or an unknown outcome), when a test sets one
+let postReply: Response | null = null
 
 beforeEach(() => {
   feed = runsFeed()
   one = run()
   term = pane()
   shared = sharedFeed()
+  gate = null
+  failing = false
+  postReply = null
   asked.length = 0
   posted.length = 0
   vi.stubGlobal(
@@ -29,6 +38,9 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posted.push({ url, body: JSON.parse(String(init.body)) })
+        if (gate) await gate
+        if (failing) throw new TypeError("Failed to fetch")
+        if (postReply) return postReply
         return new Response(JSON.stringify({ to: "widget-orch", id: "1765100" }))
       }
       asked.push(url)
@@ -550,6 +562,66 @@ test("each run's row carries its own Stop and Start fresh: Stop is off for a don
   await user.click(screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" }))
   expect(await screen.findByText("Started a fresh run, 1765100, with the same ask.")).toBeInTheDocument()
   expect(posted).toContainEqual({ url: "/api/v2/pipeline/start", body: { ws: "alpha", product: "widget", request: "Export the report as CSV" } })
+})
+
+test("Stop says it is stopping at once, holds its buttons until cel answers, and a second press sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await openList()
+  const stop = screen.getByRole("button", { name: "Stop run 261208-090000-a1b2" })
+  await user.click(stop)
+  expect(screen.getByText("Stopping run 261208-090000-a1b2.")).toBeInTheDocument()
+  expect(stop).toHaveTextContent("Stopping…")
+  expect(stop).toHaveAttribute("aria-disabled", "true")
+  expect(screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(stop)
+  resolve()
+  expect(await screen.findByText("Stopped run 261208-090000-a1b2.")).toBeInTheDocument()
+  expect(screen.queryByText("Stopping run 261208-090000-a1b2.")).toBeNull()
+  expect(posted.filter((p) => p.url === "/api/v2/run/stop")).toHaveLength(1)
+})
+
+test("a start fresh cel refuses shows cel's reason, and the button works again", async () => {
+  const user = userEvent.setup()
+  postReply = new Response("the pipeline is paused by its owner", { status: 503, headers: { "x-cel-outcome": "refused" } })
+  await openList()
+  const fresh = screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })
+  await user.click(fresh)
+  expect(await screen.findByText("the pipeline is paused by its owner")).toBeInTheDocument()
+  expect(screen.queryByText(NO_ANSWER)).toBeNull()
+  expect(fresh).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("Start fresh says it is starting the ask again at once, and when cel gives no answer it says so", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  failing = true
+  await openList()
+  const fresh = screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })
+  await user.click(fresh)
+  expect(screen.getByText("Starting run 261208-090000-a1b2's ask again.")).toBeInTheDocument()
+  expect(fresh).toHaveTextContent("Starting…")
+  resolve()
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  expect(fresh).toHaveTextContent("Start fresh")
+})
+
+test("Send says it is sending to the agent at once, holds Send until cel answers, and when cel gives no answer it says so and keeps the message", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  failing = true
+  await openRun()
+  const panel = screen.getByRole("tabpanel")
+  await user.type(within(panel).getByRole("textbox", { name: "Message to widget-orch" }), "Check the streaming path too")
+  await user.click(within(panel).getByRole("button", { name: "Send" }))
+  expect(within(panel).getByText("Sending your message to widget-orch.")).toBeInTheDocument()
+  expect(within(panel).getByRole("button", { name: "Send" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await within(panel).findByText("Not sure it was sent: cel did not answer. Look at the agent's messages on Agents or Runs before you send it again.")).toBeInTheDocument()
+  expect(within(panel).getByRole("textbox", { name: "Message to widget-orch" })).toHaveValue("Check the streaming path too")
 })
 
 test("the run page offers Stop and Start fresh for the run it shows, and says what cel answered", async () => {

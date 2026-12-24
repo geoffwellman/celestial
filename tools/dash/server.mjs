@@ -35,6 +35,7 @@ import { createGemini } from './talk-gemini.mjs';
 import { createOpenAI } from './talk-openai.mjs';
 import { createQwen } from './talk-qwen.mjs';
 import { checksOf } from './forge.mjs';
+import { callOf, kindOf, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
 const cfg = JSON.parse(process.env.CEL_DASH_CONFIG || '{}');
 // One server carries every workspace; a config without the list (an old
 // launcher, a test fixture) is a list of one.
@@ -547,7 +548,7 @@ const runSaid = (cmd, args, timeout) => new Promise((resolve) =>
     if (!err) return resolve({ ok: true });
     // cel's `die` and its refusals print to stdout, in colour and with a mark; a
     // label refusal prints to stderr: the last line of either is its words
-    resolve({ ok: false, said: errorLine(`${out}\n${errOut}`).replace(/^cel decide [a-z-]+: /, '') });
+    resolve({ ok: false, ...callOf(err), said: errorLine(`${out}\n${errOut}`).replace(/^cel decide [a-z-]+: /, '') });
   }));
 
 // Grouped by workspace, and inside a group: urgent first, then what blocks
@@ -602,6 +603,9 @@ const TODO_OUTCOMES = ['task', 'not_for_me', 'done'];
 // `defer` puts a card off until `value` (later, tomorrow, next-week, an ISO time or landed:<repo>#<n>);
 // `answer` with `ifRecommended` also says the recommendation the page showed: cel refuses it when the question recommends another option.
 const DEFER_UNTIL = /^(later|tomorrow|next-week|landed:[^\s#]{1,100}#\d{1,9}|\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:?\d\d)?)?)$/;
+// one command a write runs: how it ended as a call (outcome.mjs), with its output
+const runCall = (cmd, args, timeout) => new Promise((resolve) =>
+  execFile(cmd, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out) => resolve({ ...callOf(err), out: String(out || '') })));
 const decideOne = async ({ id, action, value, option, label, outcome, ifRecommended }) => {
   const v = String(value || '').trim();
   if (!/^\d{10,25}$/.test(String(id || ''))) return { code: 400, error: 'bad decision id' };
@@ -621,7 +625,7 @@ const decideOne = async ({ id, action, value, option, label, outcome, ifRecommen
   if (!todo && !byIndex && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
   const key = String(id);
   if (!decisionAt.has(key)) {
-    if ((await readDecisions()) === undefined) return { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again' };
+    if ((await readDecisions()) === undefined) return { code: 503, error: 'could not read the open decisions just now - nothing recorded; try again', kind: 'refused' };
     if (!decisionAt.has(key)) return { code: 409, error: 'not recorded: already answered, or no such decision' };
   }
   const at = decisionAt.get(key);
@@ -642,7 +646,8 @@ const decideOne = async ({ id, action, value, option, label, outcome, ifRecommen
   if (!r.ok) {
     // a refusal can mean the question moved on: the next read is a fresh one, never the list read before it
     delete cache.decisions;
-    return { code: 409, error: r.said || 'cel decide did not answer - the answer may or may not have been recorded; look again' };
+    // cel ran and refused in its own words, or never ran; a cel that was stopped or gave no answer may have recorded it
+    return { code: 409, error: r.said || 'cel decide did not answer - the answer may or may not have been recorded; look again', kind: outcomeOfCall(r) };
   }
   decisionAt.delete(key);
   dropServed(key);
@@ -1025,12 +1030,13 @@ const server = createServer(async (req, res) => {
       // the page offers no focus for one, and this says why if asked anyway.
       // Moving the owner's view is his: a dashboard an agent started focuses nothing.
       const mark = agentMarkOf(process.env);
-      if (mark) { res.writeHead(403, { 'content-type': 'text/plain' }).end(`opening a pane is the owner's, and this dashboard is an agent's (${mark}) - nothing focused`); return; }
+      if (mark) { res.writeHead(403, { 'content-type': 'text/plain', ...outcomeHeaders(403) }).end(`opening a pane is the owner's, and this dashboard is an agent's (${mark}) - nothing focused`); return; }
       const { pane } = await readBody(req, 500);
-      if (String(pane || '').startsWith('rex/')) { res.writeHead(400).end('a Rex session has no Herdr pane to focus - open it from Rex'); return; }
-      if (!/^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(pane || ''))) { res.writeHead(400).end('bad pane id'); return; }
-      const out = await run('herdr', ['pane', 'focus', String(pane)], 10000);
-      res.writeHead(out === null ? 502 : 200).end(out === null ? 'focus failed' : 'ok');
+      if (String(pane || '').startsWith('rex/')) { res.writeHead(400, outcomeHeaders(400)).end('a Rex session has no Herdr pane to focus - open it from Rex'); return; }
+      if (!/^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(pane || ''))) { res.writeHead(400, outcomeHeaders(400)).end('bad pane id'); return; }
+      const got = await runCall('herdr', ['pane', 'focus', String(pane)], 10000);
+      if (got.code === 0) res.writeHead(200).end('ok');
+      else res.writeHead(502, outcomeHeaders(502, outcomeOfCall(got))).end('cel did not focus the pane');
     } else if (req.method === 'POST' && req.url === '/api/decide') {
       // POST only, behind the same Host and CSRF guard as every other control
       // (security.allow above). The page confirms the exact text first.
@@ -1040,29 +1046,29 @@ const server = createServer(async (req, res) => {
       // click, another tab) is refused by `cel decide`, which re-checks the
       // record is still open under the mailbox lock.
       let parsed;
-      try { parsed = await readBody(req, 6000); } catch { res.writeHead(400).end('invalid request body'); return; }
+      try { parsed = await readBody(req, 6000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return; }
       const r = await decideOne(parsed || {});
-      res.writeHead(r.code).end(r.error || 'ok');
+      res.writeHead(r.code, outcomeHeaders(r.code, r.kind)).end(r.error || 'ok');
     } else if (req.method === 'POST' && req.url === '/api/decide-bulk') {
       // one batch, each card with its own action: answer (an option, sent with the label the page showed and, when it goes
       // with the recommendation, the recommendation it showed - cel refuses either once the question has moved on), defer
       // (value: until) or drop (value: why). Each goes through decideOne in turn; a refused one stays open, with its reason.
       let parsed;
-      try { parsed = await readBody(req, 20000); } catch { res.writeHead(400).end('invalid request body'); return; }
+      try { parsed = await readBody(req, 20000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return; }
       const items = parsed && Array.isArray(parsed.items) ? parsed.items : null;
-      if (!items || !items.length || items.length > 100) { res.writeHead(400).end('items: 1..100 required'); return; }
+      if (!items || !items.length || items.length > 100) { res.writeHead(400, outcomeHeaders(400)).end('items: 1..100 required'); return; }
       const results = [];
       for (const it of items) {
         const one = String((it && it.id) || '');
         const r = await decideOne({ id: it && it.id, action: (it && it.action) || 'answer', value: it && it.value, option: it && it.option, label: it && it.label, ifRecommended: it && it.ifRecommended });
-        results.push({ id: one, ok: r.code === 200, ...(r.error ? { error: r.error } : {}) });
+        results.push({ id: one, ok: r.code === 200, ...(r.error ? { error: r.error, outcome: kindOf(r.code, r.kind) } : {}) });
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results }));
     } else {
       res.writeHead(404).end('not found');
     }
   } catch (e) {
-    internalError(res);
+    internalError(res, req.method === 'POST' ? outcomeHeaders(500) : {});
   }
 });
 

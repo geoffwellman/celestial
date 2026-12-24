@@ -4,7 +4,8 @@ import { Textarea } from "@ui-sdk/react/textarea"
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { useEffect, useState } from "react"
 import { Attach, type Open } from "../attach"
-import { sendControl, type Agent, type Home } from "../api"
+import { sendControl, type Agent, type Home, type Sent } from "../api"
+import { NO_ANSWER, failedWords, usePress } from "../press"
 import { ago, resetAt } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { Link, hrefFor, navigate, useLocation } from "../router"
@@ -165,12 +166,12 @@ function useRecent(name: string): Recent | null {
 
 function Detail({ a }: { a: Agent }) {
   const state = stateOf(a)
-  const [busy, setBusy] = useState(false)
+  const { pressing, press } = usePress()
   const [note, setNote] = useState<string | null>(null)
   const [messaging, setMessaging] = useState(false)
   const [text, setText] = useState("")
   // the act the owner is asked to confirm first (core's restart, and a Stop): its title, words, button and what it sends
-  const [ask, setAsk] = useState<{ title: string; text: string; confirm: string; body: Record<string, unknown>; done: string } | null>(null)
+  const [ask, setAsk] = useState<{ title: string; text: string; confirm: string; body: Record<string, unknown>; doing: string; done: string } | null>(null)
   // what the box's own record of each role allows: a restart for an orchestrator (a product's or the workspace's), lane,
   // lead or core, Talk for the three that talk, Stop for a reviewer (cel's own retirement), and a conversation read for
   // orchestrators, leads and lanes
@@ -179,16 +180,21 @@ function Detail({ a }: { a: Agent }) {
   const talk = a.role === "product agent" || a.role === "lead" || a.role === "core"
   const recent = useRecent(a.name)
 
-  // one owner act through the dashboard's control path; its answer is said here in cel's words
-  const answer = async (send: Promise<{ ok: boolean; text: string; status: number }>, done: string) => {
-    setBusy(true)
+  // one owner act through the dashboard's control path: the words say at once that it is being done, and cel's answer,
+  // in its own words, comes after. When cel gives no answer at all the page says it does not know.
+  const answer = async (send: () => Promise<Sent>, doing: string, done: string) => {
     setNote(null)
-    const sent = await send
-    setBusy(false)
-    setNote(sent.ok ? done : sent.text || `Refused (${sent.status}).`)
+    const pressed = await press(doing, send)
+    if (pressed.kind === "busy") return false
+    if (pressed.kind === "unknown") {
+      setNote(NO_ANSWER)
+      return false
+    }
+    const sent = pressed.sent
+    setNote(sent.ok ? done : failedWords(sent))
     return sent.ok
   }
-  const act = (body: Record<string, unknown>, done: string) => answer(sendControl("/api/v2/act", JSON.stringify(body)), done)
+  const act = (body: Record<string, unknown>, doing: string, done: string) => answer(() => sendControl("/api/v2/act", JSON.stringify(body)), doing, done)
   const talkTo = a.role === "lead" ? "lead" : a.role === "core" ? "core" : "orchestrator"
   const restartBody = { action: "orch.restart", target: a.name, args: scopeOf(a) }
   const stopBody = { action: "agent.stop", target: a.name, args: scopeOf(a) }
@@ -237,7 +243,7 @@ function Detail({ a }: { a: Agent }) {
       </dl>
       <div className="ag-actions" role="group" aria-label={`Actions for ${a.name}`}>
         {a.pane ? (
-          <Button disabled={busy} onClick={() => void answer(sendControl("/api/focus", JSON.stringify({ pane: a.pane })), "Focused its pane.")}>
+          <Button aria-disabled={pressing !== null || undefined} onClick={() => void answer(() => sendControl("/api/focus", JSON.stringify({ pane: a.pane })), "Focusing its pane.", "Focused its pane.")}>
             Attach
           </Button>
         ) : a.open ? (
@@ -254,23 +260,23 @@ function Detail({ a }: { a: Agent }) {
         )}
         {talk && (
           <Button
-            disabled={busy}
+            aria-disabled={pressing !== null || undefined}
             onClick={() => navigate(`/talk?to=${talkTo}${a.product && a.ws !== "box" ? `&product=${encodeURIComponent(`${a.ws}/${a.product}`)}` : ""}`)}
           >
             Talk
           </Button>
         )}
-        <Button disabled={busy} aria-expanded={messaging} onClick={() => setMessaging(!messaging)}>
+        <Button aria-disabled={pressing !== null || undefined} aria-expanded={messaging} onClick={() => setMessaging(!messaging)}>
           Message
         </Button>
         {restart && (
           <Button
-            disabled={busy}
+            aria-disabled={pressing !== null || undefined}
             data-agent-confirm={`Restarts ${a.name} in its saved session`}
             onClick={() =>
               a.role === "core"
-                ? setAsk({ title: "Restart core?", text: "Restarts core in its saved session with cel agent restart core.", confirm: "Restart core", body: restartBody, done: "Restarted in its saved session." })
-                : void act(restartBody, "Restarted in its saved session.")
+                ? setAsk({ title: "Restart core?", text: "Restarts core in its saved session with cel agent restart core.", confirm: "Restart core", body: restartBody, doing: "Restarting core.", done: "Restarted in its saved session." })
+                : void act(restartBody, `Restarting ${a.name}.`, "Restarted in its saved session.")
             }
           >
             Restart
@@ -278,9 +284,9 @@ function Detail({ a }: { a: Agent }) {
         )}
         {stop && (
           <Button
-            disabled={busy}
+            aria-disabled={pressing !== null || undefined}
             data-agent-confirm={`Stops ${a.name}, a PR's reviewer`}
-            onClick={() => setAsk({ title: `Stop ${a.name}?`, text: "Stops this PR's reviewer with cel agent stop reviewer.", confirm: "Stop reviewer", body: stopBody, done: "Stopped its reviewer." })}
+            onClick={() => setAsk({ title: `Stop ${a.name}?`, text: "Stops this PR's reviewer with cel agent stop reviewer.", confirm: "Stop reviewer", body: stopBody, doing: "Stopping its reviewer.", done: "Stopped its reviewer." })}
           >
             Stop
           </Button>
@@ -293,11 +299,11 @@ function Detail({ a }: { a: Agent }) {
             event.preventDefault()
             const body = text.trim()
             if (!body) return
-            if (await act({ action: "message", target: a.name, args: { ...scopeOf(a), text: body } }, `Sent to ${a.name}'s inbox.`)) setText("")
+            if (await act({ action: "message", target: a.name, args: { ...scopeOf(a), text: body } }, `Sending to ${a.name}'s inbox.`, `Sent to ${a.name}'s inbox.`)) setText("")
           }}
         >
           <Textarea aria-label={`Message to ${a.name}`} rows={2} autoResize value={text} onValueChange={(value) => setText(value)} />
-          <Button type="submit" disabled={busy || !text.trim()} data-agent-confirm={`Sends your message to ${a.name}'s inbox`}>
+          <Button type="submit" disabled={!text.trim()} aria-disabled={pressing !== null || undefined} data-agent-confirm={`Sends your message to ${a.name}'s inbox`}>
             Send
           </Button>
         </form>
@@ -316,7 +322,7 @@ function Detail({ a }: { a: Agent }) {
               onClick={() => {
                 const pending = ask
                 setAsk(null)
-                if (pending) void act(pending.body, pending.done)
+                if (pending) void act(pending.body, pending.doing, pending.done)
               }}
             >
               {ask?.confirm}
@@ -325,7 +331,7 @@ function Detail({ a }: { a: Agent }) {
         </AlertDialogContent>
       </AlertDialog>
       <p role="status" className="meta ag-note">
-        {note ?? ""}
+        {pressing ?? note ?? ""}
       </p>
       <h3 className="ag-recent-h">Recent</h3>
       {recent === null ? (

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import type { HostsFeed } from "../hosts"
 import { Hosts } from "../screens/Hosts"
+import { NO_ANSWER } from "../press"
 import { accountsFeed } from "./fixture"
 
 const GIB = 1073741824
@@ -76,6 +77,11 @@ const homeWith = (balances: Balances): Home => ({
 
 let hosts: HostsFeed = hostsFeed()
 const asked: string[] = []
+// a held answer: while `gate` is set the Stop request waits for it; `failing` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let failing = false
+// a reply to the Stop request as the server gave it (a refusal or an unknown outcome), when a test sets one
+let actReply: (() => Response) | null = null
 
 // the zone and the day are pinned: New York is five hours behind UTC in November, and the year is judged against 22 Dec 2026
 beforeEach(() => {
@@ -87,11 +93,19 @@ beforeEach(() => {
 beforeEach(() => {
   hosts = hostsFeed()
   asked.length = 0
+  gate = null
+  failing = false
+  actReply = null
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       asked.push(String(url))
-      if (url === "/api/v2/act") return new Response("Stopped")
+      if (url === "/api/v2/act") {
+        if (gate) await gate
+        if (failing) throw new TypeError("Failed to fetch")
+        if (actReply) return actReply()
+        return new Response("Stopped")
+      }
       if (url === "/api/v2/services?ws=all") return Response.json({ items: [
         { name: "pages", ws: "box", state: "up", age_seconds: 7200, memory_mb: 34 },
         { kind: "preview", product: "shop", name: "shop-demo", ref: "shop#12", url: "http://dev:5173", owner: "shop-orch", last_request_at: 1700000000, started_at: 123 },
@@ -143,6 +157,54 @@ test.each(["dark", "light"])("services and a keyboard stop in %s mode", async (s
   } finally {
     delete document.documentElement.dataset.scheme
   }
+})
+
+test("Stop says it is stopping at once, holds the row until cel answers, and a second press sends nothing", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const stop = await screen.findByRole("button", { name: "Stop shop-demo" })
+  await userEvent.click(stop)
+  expect(screen.getByText("Stopping shop-demo.")).toBeInTheDocument()
+  expect(stop).toHaveTextContent("Stopping…")
+  expect(stop).toHaveAttribute("aria-disabled", "true")
+  await userEvent.click(stop)
+  resolve()
+  expect(await screen.findByText("Stopped")).toBeDisabled()
+  expect(screen.queryByText("Stopping shop-demo.")).toBeNull()
+  expect(asked.filter((u) => u === "/api/v2/act")).toHaveLength(1)
+})
+
+test("Stop cel refuses shows the server's reason, and Stop works again", async () => {
+  actReply = () => new Response("Could not check the running servers.", { status: 502, headers: { "x-cel-outcome": "refused" } })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const stop = await screen.findByRole("button", { name: "Stop shop-demo" })
+  await userEvent.click(stop)
+  expect(await screen.findByText("Could not check the running servers.")).toBeInTheDocument()
+  expect(screen.queryByText(/not sure/i)).toBeNull()
+  expect(screen.getByRole("button", { name: "Stop shop-demo" })).not.toHaveAttribute("aria-disabled", "true")
+  expect(screen.getByRole("button", { name: "Stop shop-demo" })).toHaveTextContent("Stop")
+})
+
+test("Stop with an unknown outcome says it is not sure, and Stop works again", async () => {
+  actReply = () => new Response("", { status: 409, headers: { "x-cel-outcome": "unknown" } })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const stop = await screen.findByRole("button", { name: "Stop shop-demo" })
+  await userEvent.click(stop)
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  expect(screen.queryByText(/not sent|not started|nothing was landed/i)).toBeNull()
+  expect(screen.getByRole("button", { name: "Stop shop-demo" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("Stop that gets no answer says so, and reads the services again", async () => {
+  failing = true
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const stop = await screen.findByRole("button", { name: "Stop shop-demo" })
+  const before = asked.filter((u) => u === "/api/v2/services?ws=all").length
+  await userEvent.click(stop)
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Stop shop-demo" })).toHaveTextContent("Stop")
+  await waitFor(() => expect(asked.filter((u) => u === "/api/v2/services?ws=all").length).toBeGreaterThan(before))
 })
 
 test("a permanent server needs confirmation before Stop", async () => {

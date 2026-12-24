@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
-import { sendControl } from "./api"
+import { sendControl, type Sent } from "./api"
+import { NO_ANSWER, failedWords } from "./press"
 
 // The Subagent models screen's feed and changes: GET /api/v2/subagents (`cel
 // subagents list --json` and its spend note) and POST /api/v2/subagents/check and
@@ -65,21 +66,25 @@ export function useSubagents() {
 export interface Outcome {
   ok: boolean
   message: string
+  // no answer at all from cel: the change may or may not have been made
+  unknown: boolean
 }
 
-// One class's model, checked or saved by cel. A refusal reads as cel's own words.
-export async function change(verb: "check" | "save", cls: string, model: string, ws: string | null): Promise<Outcome> {
+// One class's model sent to cel to be checked or saved.
+export const sendSubagent = (verb: "check" | "save", cls: string, model: string, ws: string | null): Promise<Sent> =>
+  sendControl(`/api/v2/subagents/${verb}`, JSON.stringify({ class: cls, model, ...(ws ? { ws } : {}) }))
+
+// cel's answer for one class; a refusal reads as cel's own words.
+export function outcomeOf(sent: Sent): Outcome {
+  let answer: { ok?: boolean; message?: string } | null = null
   try {
-    const sent = await sendControl(`/api/v2/subagents/${verb}`, JSON.stringify({ class: cls, model, ...(ws ? { ws } : {}) }))
-    let answer: { ok?: boolean; message?: string } | null = null
-    try {
-      answer = JSON.parse(sent.text) as { ok?: boolean; message?: string }
-    } catch {
-      answer = null
-    }
-    const ok = sent.ok && answer?.ok === true
-    return { ok, message: answer?.message || (ok ? "" : sent.text || `Refused (${sent.status})`) }
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    answer = JSON.parse(sent.text) as { ok?: boolean; message?: string }
+  } catch {
+    answer = null
   }
+  const ok = sent.ok && answer?.ok === true
+  return { ok, message: sent.unknown ? failedWords(sent) : answer?.message || (ok ? "" : failedWords(sent)), unknown: sent.unknown }
 }
+
+// No answer at all: the page says so and reads the subagent models again.
+export const unknownOutcome = (): Outcome => ({ ok: false, message: NO_ANSWER, unknown: true })

@@ -1,8 +1,9 @@
 import { Button } from "@ui-sdk/react/button"
 import { useEffect, useState } from "react"
 import { PageHelp } from "../pageHelp"
+import { NO_ANSWER, usePress } from "../press"
 import { Link, hrefFor } from "../router"
-import { cellKey, change, useSubagents, type Outcome, type SubagentsFeed, type WorkspaceModels } from "../subagents"
+import { cellKey, outcomeOf, sendSubagent, unknownOutcome, useSubagents, type Outcome, type SubagentsFeed, type WorkspaceModels } from "../subagents"
 
 // the model a list shows for one cell key: a workspace's override or the box default, "" when unset
 function shownIn(feed: SubagentsFeed, key: string): string {
@@ -25,6 +26,8 @@ export function Subagents({ ws }: { ws: string }) {
   const [awaiting, setAwaiting] = useState<Record<string, string>>({})
   const [said, setSaid] = useState("")
   const [busy, setBusy] = useState(false)
+  const { pressing, press } = usePress()
+  const working = busy || pressing !== null
   const dirty = Object.keys(drafts)
   // a saved model stays on its cell until a list shows it: a list that still answers the old model does not clear it
   useEffect(() => {
@@ -50,7 +53,9 @@ export function Subagents({ ws }: { ws: string }) {
       return { ...d, [key]: value }
     })
   }
+  // Check or Save for each changed cell in turn: its own words show while cel answers it, and cel's answer (or none) is kept per cell.
   const run = async (verb: "check" | "save") => {
+    if (working) return
     setBusy(true)
     setSaid("")
     const next: Record<string, Outcome> = {}
@@ -58,21 +63,27 @@ export function Subagents({ ws }: { ws: string }) {
     const landed: Record<string, string> = {}
     for (const key of dirty) {
       const [place, cls] = key.split("\u0000")
-      const out = await change(verb, cls, drafts[key].trim(), place || null)
+      const label = feed?.classes.find((c) => c.id === cls)?.label ?? cls
+      const pressed = await press(`${verb === "check" ? "Checking" : "Saving"} the model for ${label} ${place ? `in ${place}` : "as the box default"}.`, () =>
+        sendSubagent(verb, cls, drafts[key].trim(), place || null),
+      )
+      const out = pressed.kind === "answered" ? outcomeOf(pressed.sent) : unknownOutcome()
       next[key] = out
       if (verb === "check" || !out.ok) left[key] = drafts[key]
       if (verb === "save" && out.ok) landed[key] = drafts[key].trim()
     }
     setNotes(next)
+    const unknown = Object.values(next).some((o) => o.unknown)
     if (verb === "save") {
       setDrafts(left)
       setAwaiting((a) => ({ ...a, ...landed }))
       const saved = dirty.length - Object.keys(left).length
-      setSaid(saved ? `Saved through cel: ${saved} ${saved === 1 ? "model" : "models"}. They take effect at each agent's next launch.${Object.keys(left).length ? " The rest were refused and are still unsaved." : ""}` : "Nothing was saved.")
+      setSaid(unknown ? NO_ANSWER : saved ? `Saved through cel: ${saved} ${saved === 1 ? "model" : "models"}. They take effect at each agent's next launch.${Object.keys(left).length ? " The rest were refused and are still unsaved." : ""}` : "Nothing was saved.")
       refresh()
     } else {
       const bad = Object.values(next).filter((o) => !o.ok).length
-      setSaid(bad ? `cel refused ${bad} of ${dirty.length}.` : "cel checked: valid.")
+      setSaid(unknown ? NO_ANSWER : bad ? `cel refused ${bad} of ${dirty.length}.` : "cel checked: valid.")
+      if (unknown) refresh()
     }
     setBusy(false)
   }
@@ -155,17 +166,19 @@ export function Subagents({ ws }: { ws: string }) {
         <div className="sa-savebar" role="region" aria-label="Save changes">
           <span className="sa-saymsg">
             {dirty.length > 0 && <span>Unsaved changes: {dirty.length}. cel checks each model against its pool before anything is written. </span>}
-            <span role="status">{said}</span>
+            <span role="status">{pressing ?? said}</span>
           </span>
-          <Button disabled={busy || dirty.length === 0} onClick={() => void run("check")}>
+          <Button disabled={dirty.length === 0} aria-disabled={working || undefined} onClick={() => !working && void run("check")}>
             Check
           </Button>
-          <Button disabled={busy || dirty.length === 0} onClick={() => void run("save")}>
+          <Button disabled={dirty.length === 0} aria-disabled={working || undefined} onClick={() => !working && void run("save")}>
             Save
           </Button>
           <Button
-            disabled={busy || dirty.length === 0}
+            disabled={dirty.length === 0}
+            aria-disabled={working || undefined}
             onClick={() => {
+              if (working) return
               setDrafts({})
               setNotes({})
               setSaid("")

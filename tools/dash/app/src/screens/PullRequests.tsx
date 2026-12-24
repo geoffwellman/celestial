@@ -6,6 +6,7 @@ import { useState } from "react"
 import { LandAll } from "../landAll"
 import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, callShown, coverOf, isCurrentVisual, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, type Group, type PullCard, type PullState } from "../prs"
 import type { Product } from "../api"
+import { failedWords } from "../press"
 import { productKey } from "../backlog"
 import { Link, PR_PATH, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 
@@ -68,7 +69,7 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
     setAsking(prKey(card))
     const sent = await sendToOrchestrator(card.ws, card.product, `Rebase ${card.repo}#${card.number} onto main: it conflicts.`)
     setAsking(null)
-    setNote(sent.ok ? { text: `Asked ${to} to rebase ${card.repo}#${card.number}.`, ok: true } : { text: sent.text || `${sent.status}`, ok: false })
+    setNote(sent.ok ? { text: `Asked ${to} to rebase ${card.repo}#${card.number}.`, ok: true } : { text: failedWords(sent, "message"), ok: false })
   }
 
   const relevant = (source: string) => !scope || !source.startsWith("prs:") || scope.repos.includes(source.slice(4))

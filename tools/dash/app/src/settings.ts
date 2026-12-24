@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
-import { sendControl } from "./api"
+import { sendControl, type Sent } from "./api"
+import { NO_ANSWER, failedWords } from "./press"
 
 // The Settings screen's feed and changes: GET /api/v2/settings (`cel settings
 // list --json`) and POST /api/v2/settings/check and /save (`cel settings set
@@ -192,22 +193,25 @@ export function useSettings() {
 export interface Outcome {
   ok: boolean
   message: string
+  // no answer at all from cel: the change may or may not have been made
+  unknown: boolean
 }
 
-// One key's value, checked or saved by cel. A refusal reads as cel's own words.
-// `assume` is the other changes in the same save: cel judges a pair (a floor and its warning) together.
-export async function change(verb: "check" | "save", key: string, value: string, assume: Record<string, string> = {}): Promise<Outcome> {
+// One key's value sent to cel to be checked or saved. `assume` is the other changes in the same save: cel judges a pair (a floor and its warning) together.
+export const sendSetting = (verb: "check" | "save", key: string, value: string, assume: Record<string, string> = {}): Promise<Sent> =>
+  sendControl(`/api/v2/settings/${verb}`, JSON.stringify({ key, value, ...(Object.keys(assume).length ? { assume } : {}) }))
+
+// cel's answer to one key; a refusal reads as cel's own words.
+export function outcomeOf(sent: Sent): Outcome {
+  let answer: { ok?: boolean; message?: string } | null = null
   try {
-    const sent = await sendControl(`/api/v2/settings/${verb}`, JSON.stringify({ key, value, ...(Object.keys(assume).length ? { assume } : {}) }))
-    let answer: { ok?: boolean; message?: string } | null = null
-    try {
-      answer = JSON.parse(sent.text) as { ok?: boolean; message?: string }
-    } catch {
-      answer = null
-    }
-    const ok = sent.ok && answer?.ok === true
-    return { ok, message: answer?.message || (ok ? "" : sent.text || `Refused (${sent.status})`) }
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    answer = JSON.parse(sent.text) as { ok?: boolean; message?: string }
+  } catch {
+    answer = null
   }
+  const ok = sent.ok && answer?.ok === true
+  return { ok, message: sent.unknown ? failedWords(sent) : answer?.message || (ok ? "" : failedWords(sent)), unknown: sent.unknown }
 }
+
+// No answer at all: the page says so and reads the settings again.
+export const unknownOutcome = (): Outcome => ({ ok: false, message: NO_ANSWER, unknown: true })

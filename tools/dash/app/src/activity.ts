@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react"
-import { sendControl, type Product } from "./api"
+import { sendControl, type Product, type Sent } from "./api"
+import { failedWords } from "./press"
 import { productKey } from "./backlog"
 import { hrefFor, PRODUCT_PATH } from "./router"
 import { usePoll } from "./runs"
@@ -58,16 +59,15 @@ export const resetMarked = () => {
   marked = null
 }
 
-export async function markSeen(): Promise<boolean> {
-  try {
-    const sent = await sendControl("/api/v2/seen")
-    if (!sent.ok) return false
-    marked = new Date().toISOString()
-    for (const l of listeners) l()
-    return true
-  } catch {
-    return false
-  }
+// The mark sent as it is, so the press holds its control until cel answers.
+export const sendSeen = (): Promise<Sent> => sendControl("/api/v2/seen")
+
+// cel's answer to the mark: an accepted mark moves the time looked; a refusal is said in cel's words.
+export function seenOf(sent: Sent): { ok: boolean; text: string } {
+  if (!sent.ok) return { ok: false, text: failedWords(sent) }
+  marked = new Date().toISOString()
+  for (const l of listeners) l()
+  return { ok: true, text: "" }
 }
 
 // The rows, the time looked last (the later of the feed's and the press) and the ones after it.

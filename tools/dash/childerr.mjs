@@ -42,7 +42,7 @@ const logFailure = (cmd, args, timeout, err, out, errOut) => {
   const said = plain(errOut);
   // a check that answers "no" in JSON with nothing on stderr is an answer (cel pipeline validate)
   if (typeof err.code === 'number' && !said.trim() && String(out ?? '').trim()) return;
-  const how = typeof err.code === 'number' ? `exit ${err.code}`
+  const how = typeof err.code === 'number' && !err.killed && !err.signal ? `exit ${err.code}`
     : err.killed ? `stopped after ${timeout} ms` : err.signal ? `ended by ${err.signal}` : `not run: ${err.code || 'unknown'}`;
   logSaid(nameOf(cmd, args), how, said);
 };

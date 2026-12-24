@@ -12,7 +12,10 @@ let feed: BacklogFeed | Error | "hang" = backlogFeed()
 const asked: string[] = []
 const posted: string[] = []
 const acts: Record<string, unknown>[] = []
-let reply = { status: 200, text: "ok" }
+// a held answer: while set, the act POST waits for it; `fail` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let fail = false
+let reply: { status: number; text: string; headers?: Record<string, string> } = { status: 200, text: "ok" }
 let searched: SearchFeed = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
 // per query: a held answer (released by the test), or a failing status; the page's own feed is not held
 let searchedBy: Record<string, SearchFeed> = {}
@@ -40,13 +43,17 @@ beforeEach(() => {
   searched = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
   acts.length = 0
   reply = { status: 200, text: "ok" }
+  gate = null
+  fail = false
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST" && url === "/api/v2/backlog/act") {
         acts.push(JSON.parse(String(init.body)))
-        return new Response(reply.text, { status: reply.status })
+        if (gate) await gate
+        if (fail) throw new TypeError("Failed to fetch")
+        return new Response(reply.text, { status: reply.status, headers: reply.headers })
       }
       if (init?.method && init.method !== "GET") {
         posted.push(url)
@@ -567,6 +574,108 @@ test("Open, Done and Archived are three lists; the archive is apart from the wor
   for (const name of ["Sign off", "Move up", "Move down", "Drop"]) expect(on(name)).toBeDisabled()
   await user.click(screen.getByRole("radio", { name: "Done 1" }))
   expect(titles()).toEqual(["Export the report as CSV"])
+})
+
+// the proposed item with one criterion, so Sign off and Drop are on (b3 is the item every press below changes)
+const withCriteria = () => {
+  const items = backlogFeed().items
+  feed = backlogFeed({ items: [...items.slice(0, 2), { ...items[2], acceptance: [{ id: "a1", text: "It is dark", evidence: null }] }, items[3]] })
+}
+
+test("a press says what it is doing at once, holds its controls until cel answers, and a second press sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  withCriteria()
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Sign off"))
+  expect(screen.getByText("Signing off b3.")).toBeInTheDocument()
+  expect(on("Sign off")).toHaveAttribute("aria-disabled", "true")
+  expect(on("Sign off")).toHaveFocus()
+  expect(on("Move up")).toHaveAttribute("aria-disabled", "true")
+  await user.click(on("Sign off"))
+  resolve()
+  expect(await screen.findByText("Signed off b3")).toBeInTheDocument()
+  expect(screen.queryByText("Signing off b3.")).toBeNull()
+  expect(acts).toHaveLength(1)
+})
+
+test("a refused press says cel's reason, leaves the row as it was, and the control works again", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  reply = { status: 403, text: "only widget's lead seat (widget-lead, or a person holding product-lead for widget, or an owner) does this - jo holds neither product-lead for widget nor owner" }
+  withCriteria()
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Sign off"))
+  expect(screen.getByText("Signing off b3.")).toBeInTheDocument()
+  resolve()
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not done: only widget's lead seat")
+  expect(screen.queryByText("Signing off b3.")).toBeNull()
+  expect(on("Sign off")).toBeEnabled()
+  expect(on("Sign off")).not.toHaveAttribute("aria-disabled", "true")
+  expect(rowOf("Dark mode for the settings page")).toHaveTextContent("b3 · proposed")
+})
+
+test("a sign-off cel refuses shows cel's words, is not a not-sure, and the control works again", async () => {
+  const user = userEvent.setup()
+  reply = { status: 409, text: "b3 is already signed off", headers: { "x-cel-outcome": "refused" } }
+  withCriteria()
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Sign off"))
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not done: b3 is already signed off")
+  expect(screen.queryByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeNull()
+  expect(on("Sign off")).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("when cel does not answer at all, the page says it does not know whether it was done, and reads the backlog again", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  fail = true
+  withCriteria()
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  const before = asked.filter((u) => u.startsWith("/api/v2/backlog?")).length
+  await user.click(on("Sign off"))
+  expect(screen.getByText("Signing off b3.")).toBeInTheDocument()
+  resolve()
+  expect(await screen.findByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(screen.queryByText("Signed off b3")).toBeNull()
+  await waitFor(() => expect(asked.filter((u) => u.startsWith("/api/v2/backlog?")).length).toBeGreaterThan(before))
+})
+
+test("Alt and an arrow say the move at once, and a second Alt press while it waits sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+  expect(screen.getByText("Moving b3 up.")).toBeInTheDocument()
+  await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+  resolve()
+  expect(await screen.findByText("Moved b3 up")).toBeInTheDocument()
+  expect(acts).toHaveLength(1)
+})
+
+test("Drop it says it is dropping, and its form closes only once cel has answered", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Drop"))
+  await user.type(within(change()).getByRole("textbox", { name: "Why it is not being built" }), "the design changed")
+  await user.click(within(change()).getByRole("button", { name: "Drop it" }))
+  expect(screen.getByText("Dropping b3.")).toBeInTheDocument()
+  expect(within(change()).getByRole("textbox", { name: "Why it is not being built" })).toBeInTheDocument()
+  resolve()
+  expect(await screen.findByText("Dropped b3")).toBeInTheDocument()
+  expect(screen.queryByRole("textbox", { name: "Why it is not being built" })).toBeNull()
 })
 
 test("Sign off sends the item's own verb and says what was done; only a proposed item with criteria has it", async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
-import { sendControl } from "./api"
+import { sendControl, type Sent } from "./api"
+import { failedWords } from "./press"
 import { useLive } from "./live"
 import type { RunsOn } from "./pipelines"
 import type { Open } from "./attach"
@@ -249,13 +250,16 @@ const LOADING_REFRESH_MS = 2000
 export interface Polled<T> {
   data: T | null
   error: string | null
+  // asks the feed again now, after an answer that left the state unknown
+  refresh: () => void
 }
 
 // One poll per URL, as the other screens poll; a feed still reading says
 // so in `loading`, and the next ask comes sooner. A URL of null asks nothing.
 export function usePoll<T>(url: string | null, every = REFRESH_MS): Polled<T> {
   const pushed = useLive(url)
-  const [state, setState] = useState<Polled<T> & { url: string | null }>({ data: null, error: null, url })
+  const [again, setAgain] = useState(0)
+  const [state, setState] = useState<{ data: T | null; error: string | null; url: string | null }>({ data: null, error: null, url })
   useEffect(() => {
     if (!url) return
     let alive = true
@@ -281,8 +285,9 @@ export function usePoll<T>(url: string | null, every = REFRESH_MS): Polled<T> {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [url, every, pushed])
-  return state.url === url ? { data: state.data, error: state.error } : { data: null, error: null }
+  }, [url, every, pushed, again])
+  const refresh = () => setAgain((n) => n + 1)
+  return state.url === url ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
 }
 
 export interface RunRef {
@@ -325,22 +330,21 @@ export function askOf(input: Record<string, unknown>) {
   return typeof text === "string" ? text : ""
 }
 
-// The box: one message, the owner's, to the agent the run record names for
-// the step - the page sends which step, never an address.
-export async function mail(r: RunRef, step: string, text: string): Promise<{ ok: boolean; text: string }> {
-  try {
-    const sent = await sendControl("/api/v2/act", JSON.stringify({ action: "run.mail", args: { ws: r.ws, product: r.product, run: r.id, step, text } }))
-    return { ok: sent.ok, text: sent.text || `${sent.status}` }
-  } catch (error) {
-    return { ok: false, text: error instanceof Error ? error.message : String(error) }
-  }
+// The box: one message, the owner's, to the agent the run record names for the step - the page sends which step, never an address.
+export const sendMail = (r: RunRef, step: string, text: string): Promise<Sent> =>
+  sendControl("/api/v2/act", JSON.stringify({ action: "run.mail", args: { ws: r.ws, product: r.product, run: r.id, step, text } }))
+
+export function mailOf(sent: Sent): { ok: boolean; text: string } {
+  return { ok: sent.ok, text: sent.ok ? sent.text : failedWords(sent, "message") }
 }
 
-// The owner stops a run through cel (`cel pipeline run stop`, which refuses an agent): cel's own words either way.
-export async function stopRunOf(r: RunRef): Promise<{ ok: boolean; text: string }> {
+// The owner stops a run through cel (`cel pipeline run stop`, which refuses an agent).
+export const sendStop = (r: RunRef): Promise<Sent> => sendControl("/api/v2/run/stop", JSON.stringify({ ws: r.ws, product: r.product, id: r.id }))
+
+// cel's own words for the stop: what it said, or its refusal in its words.
+export function stopOf(r: RunRef, sent: Sent): { ok: boolean; text: string } {
+  if (!sent.ok) return { ok: false, text: failedWords(sent) }
   try {
-    const sent = await sendControl("/api/v2/run/stop", JSON.stringify({ ws: r.ws, product: r.product, id: r.id }))
-    if (!sent.ok) return { ok: false, text: sent.text || `${sent.status}` }
     const parsed: unknown = JSON.parse(sent.text)
     const said = typeof parsed === "object" && parsed !== null && "said" in parsed ? parsed.said : undefined
     return { ok: true, text: typeof said === "string" && said ? said : `Stopped run ${r.id}.` }
@@ -350,10 +354,11 @@ export async function stopRunOf(r: RunRef): Promise<{ ok: boolean; text: string 
 }
 
 // The owner's ask again, as a new run of the same product (`cel pipeline run start`, which refuses an agent).
-export async function startFreshOf(r: RunRef, ask: string): Promise<{ ok: boolean; text: string }> {
+export const sendFresh = (r: RunRef, ask: string): Promise<Sent> => sendControl("/api/v2/pipeline/start", JSON.stringify({ ws: r.ws, product: r.product, request: ask }))
+
+export function freshOf(sent: Sent): { ok: boolean; text: string } {
+  if (!sent.ok) return { ok: false, text: failedWords(sent) }
   try {
-    const sent = await sendControl("/api/v2/pipeline/start", JSON.stringify({ ws: r.ws, product: r.product, request: ask }))
-    if (!sent.ok) return { ok: false, text: sent.text || `${sent.status}` }
     const parsed: unknown = JSON.parse(sent.text)
     const id = typeof parsed === "object" && parsed !== null && "id" in parsed ? parsed.id : undefined
     return { ok: true, text: typeof id === "string" ? `Started a fresh run, ${id}, with the same ask.` : "Started a fresh run with the same ask." }

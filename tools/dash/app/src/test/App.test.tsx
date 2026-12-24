@@ -56,6 +56,15 @@ const ready = async () => {
   render(<App />)
   return screen.findByRole("region", { name: "Needs you" })
 }
+test("an away mode change that gets no answer says it is not sure, and shows none of the body cel sent", async () => {
+  feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
+  await ready()
+  vi.mocked(fetch).mockResolvedValueOnce(new Response("cel could not change away mode", { status: 502 }))
+  await userEvent.click(screen.getByRole("button", { name: "Away mode: on" }))
+  expect(await screen.findByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(screen.queryByText("cel could not change away mode")).toBeNull()
+})
+
 test("the rail shows when away mode started and switches it off", async () => {
   vi.stubEnv("TZ", "America/New_York")
   vi.useFakeTimers({ toFake: ["Date"] })
@@ -69,6 +78,36 @@ test("the rail shows when away mode started and switches it off", async () => {
   await userEvent.click(toggle)
   expect(fetch).toHaveBeenCalledWith("/api/v2/act", expect.objectContaining({ body: JSON.stringify({ action: "afk.off" }) }))
   expect(await screen.findByRole("button", { name: "Away mode: off" })).toBeEnabled()
+})
+
+test("away mode says it is turning off at once, holds its button until cel answers, and says what cel said", async () => {
+  feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
+  await ready()
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  const { promise, resolve } = Promise.withResolvers<void>()
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/v2/act") await promise
+    return inner(url, init)
+  })
+  await userEvent.click(screen.getByRole("button", { name: "Away mode: on" }))
+  expect(screen.getByText("Turning away mode off.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Away mode: on" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByRole("button", { name: "Away mode: off" })).toBeEnabled()
+  expect(screen.queryByText("Turning away mode off.")).toBeNull()
+})
+
+test("when cel gives no answer to away mode, the rail says it does not know whether it changed, and the button works again", async () => {
+  feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
+  await ready()
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/v2/act") throw new TypeError("Failed to fetch")
+    return inner(url, init)
+  })
+  await userEvent.click(screen.getByRole("button", { name: "Away mode: on" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not sure it was done: the dashboard did not answer. Reading it again.")
+  expect(screen.getByRole("button", { name: "Away mode: on" })).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("folded on a phone, the menu names the settings page that is open, not Home", async () => {

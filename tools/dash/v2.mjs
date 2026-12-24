@@ -14,6 +14,7 @@ import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces,
 import { connect } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { crashed, errorLine, execFile, logSaid } from './childerr.mjs';
+import { codeOf, notRun, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs';
@@ -1780,7 +1781,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       args = ['drop', b.id, '--why', why];
     } else return [400, 'action must be rank, ready or drop'];
     const r = await celIn(ws, ['backlog', ...args, '--product', b.product, '--workspace', ws.name]);
-    if (r.code === null) return [502, 'cel backlog did not answer - the change may or may not have been recorded; look again'];
+    if (r.code === null) { const [words, kind] = noAnswer(r, 'cel backlog did not answer - the change may or may not have been recorded; look again'); return [502, words, kind]; }
     if (r.code !== 0) {
       const said = (errorLine(`${r.out}\n${r.err}`) || 'cel backlog refused it').replace(/^cel backlog [a-z-]+: /, '');
       return [BL_REFUSED.test(said) ? 403 : 409, said];
@@ -1843,9 +1844,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // they stand in): { code, out, err }; code null when it never ended
   const celIn = (ws, args, timeout = 20000) => new Promise((done) => {
     execFile(CEL(), args, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   const jsonOf = (r) => { if (r.code !== 0 && r.code !== 1) return null; try { return JSON.parse(r.out); } catch { return null; } };
+  // A cel call that gave no usable answer: its words (cel's own, when it ran and refused in words) or the sentence given,
+  // and its outcome (outcome.mjs). A refusal the page can show; an unknown one says what may have happened.
+  const noAnswer = (r, sentence) => {
+    const kind = outcomeOfCall(r);
+    if (kind === 'unknown') return [sentence, kind];
+    return [errorLine(`${r.out}\n${r.err}`) || (r.notRun ? 'cel could not be run - nothing changed' : sentence), kind];
+  };
   // a readable pipeline's recurring jobs as `cel pipeline validate --json` gives them (also for a file the box refuses, which
   // cel still runs by its own rules); null when no pipeline is read, so the screen says the jobs are not known, never none
   const jobsOf = (p) => !isObj(p) ? null : (Array.isArray(p.recurring) ? p.recurring : []).filter((j) => isObj(j) && isStr(j.id))
@@ -1983,7 +1991,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // own words, never drawn as no shared agents.
   const sharedRead = () => new Promise((done) => {
     execFile(CEL(), ['shared', 'list', '--json'], { timeout: 20000, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
-      const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
+      const code = codeOf(err);
       let v = null;
       try { v = JSON.parse(String(out || '')); } catch { /* said below */ }
       if (isObj(v) && Array.isArray(v.agents) && (code === 0 || (code === 1 && isStr(v.error)))) {
@@ -2079,7 +2087,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // `cel` in a workspace's folder with `input` piped in: { code, out, err }
   const celPipe = (ws, args, input, timeout = 20000) => new Promise((done) => {
     const child = execFile(CEL(), args, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
     // a refusal can end cel before it reads what is piped in
     child.stdin.on('error', () => {});
     child.stdin.end(input);
@@ -2144,9 +2152,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const r = await celPipe(q.ws, ['pipeline', 'save', q.product, '--json', ...(write ? [] : ['--check'])], text);
     let v = null;
     try { v = JSON.parse(r.out); } catch { /* answered below */ }
-    if (!isObj(v)) return [502, 'cel pipeline save did not answer'];
+    // a save that gave no answer may have been written; a check writes nothing, and it is no answer either way
+    if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel pipeline save did not answer'); return [502, words, kind]; }
     if (isStr(v.refused)) return [403, v.refused];
-    if (isStr(v.error)) return [502, v.error];
+    if (isStr(v.error)) return [502, v.error, 'refused'];
     const out = { ws: q.ws.name, product: q.product, file: String(v.file || ''), valid: v.valid === true, saved: v.saved === true,
       problems: ckArr(v.problems).filter(isObj), pipeline: isObj(v.pipeline) ? v.pipeline : null };
     if (write && out.saved) {
@@ -2170,10 +2179,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const r = await celIn(q.ws, ['pipeline', 'run', 'start', q.product, '--request', request, '--json']);
     let v = null;
     try { v = JSON.parse(r.out); } catch { /* answered below */ }
-    if (!isObj(v)) return [502, 'cel pipeline run start did not answer'];
+    // no answer: cel may have started the run, so it is unknown unless cel never ran or refused in words
+    if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel pipeline run start did not answer'); return [502, words, kind]; }
     if (isStr(v.refused)) return [403, v.refused];
-    if (isStr(v.error)) return [503, v.error];
-    if (v.started !== true || !isStr(v.id)) return [502, 'cel pipeline run start did not answer'];
+    if (isStr(v.error)) return [503, v.error, 'refused'];
+    if (v.started !== true || !isStr(v.id)) return [502, 'cel pipeline run start did not answer', 'unknown'];
     readDrop(`runs:${q.ws.name}`);
     feedDrop();
     logAct(q.ws.name, `dashboard: started ${q.product} run ${v.id}, asked by the owner`);
@@ -2190,10 +2200,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const r = await celIn(q.ws, ['pipeline', 'run', 'stop', q.product, id, '--json']);
     let v = null;
     try { v = JSON.parse(r.out); } catch { /* answered below */ }
-    if (!isObj(v)) return [502, 'cel pipeline run stop did not answer'];
+    if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel pipeline run stop did not answer'); return [502, words, kind]; }
     if (isStr(v.refused)) return [403, v.refused];
     if (isStr(v.error)) return [409, v.error];
-    if (v.stopped !== true) return [502, 'cel pipeline run stop did not answer'];
+    if (v.stopped !== true) return [502, 'cel pipeline run stop did not answer', 'unknown'];
     readDrop(`runs:${q.ws.name}`);
     feedDrop();
     logAct(q.ws.name, `dashboard: stopped ${q.product} run ${id}`);
@@ -2238,7 +2248,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // `cel` on the box, not in a workspace's folder, with `input` piped in
   const celBox = (args, input = '', timeout = 20000) => new Promise((done) => {
     const child = execFile(CEL(), args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
     child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
@@ -2335,7 +2345,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (Buffer.byteLength(text) > ACCOUNTS_MAX) return [400, `a save is the pool settings, at most ${ACCOUNTS_MAX / 1024} KiB`];
     const r = await celBox(['gateway', 'pools', 'set', '--json'], text);
     const v = jsonOf(r);
-    if (!isObj(v)) return [502, errorLine(r.err) || 'cel gateway pools set did not answer'];
+    if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools set did not answer'); return [502, words, kind]; }
     const a = WRITE_ANSWER(v);
     if (a.refused) return [403, a.refused];
     await gatewayReread();
@@ -2352,18 +2362,19 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // gateway's state is read again before anything is said
     await gatewayReread();
     const v = jsonOf(r);
-    if (!isObj(v)) return [502, errorLine(r.err) || 'cel gateway account did not answer - the state is read again'];
+    if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway account did not answer - the state is read again'); return [502, words, kind]; }
     const a = { ok: v.ok === true, action: strOf(v.action), id: strOf(v.id), provider: strOf(v.provider), pool: strOf(v.pool),
       disabled: typeof v.disabled === 'boolean' ? v.disabled : null, changed: v.changed === true, applied: v.applied === true,
       sent: typeof v.sent === 'boolean' ? v.sent : null, read_back: ['as_asked', 'not_as_asked', 'unknown'].includes(v.read_back) ? v.read_back : null,
       uses: ckArr(v.uses).filter(isStr), lines: ckArr(v.lines).filter(isStr), warnings: ckArr(v.warnings).filter(isStr), refused: strOf(v.refused) };
-    if (!a.ok) return [409, JSON.stringify(a)];
+    // cel sent the change and could not read it back: it may have changed, so that is unknown, and its words say so
+    if (!a.ok) return [409, JSON.stringify(a), a.sent === true && a.read_back === 'unknown' ? 'unknown' : 'refused'];
     return [200, JSON.stringify(a)];
   };
   const accountsApply = async () => {
     const r = await celBox(['gateway', 'pools', '--apply', '--json']);
     const v = jsonOf(r);
-    if (!isObj(v)) return [502, errorLine(r.err) || 'cel gateway pools --apply did not answer'];
+    if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools --apply did not answer'); return [502, words, kind]; }
     const a = WRITE_ANSWER(v);
     if (a.refused) return [403, a.refused];
     await gatewayReread();
@@ -2913,8 +2924,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!NAME.test(String(target || '')) || !text || text.length > 4000) return [400, 'drive.send needs an orchestrator and text'];
       const live = ((await driveList()) || []).some((o) => o.name === target);
       if (!live) return [400, 'not a running orchestrator'];
-      const out = await run(CEL(), ['agent', 'send', String(target), text, '--json'], 30000);
-      if (out === null) return [502, 'send failed'];
+      const got = await celBox(['agent', 'send', String(target), text, '--json'], '', 30000);
+      if (got.code !== 0) { const [words, kind] = noAnswer(got, 'cel did not send it'); return [502, words, kind]; }
+      const out = got.out;
       // log under a workspace we know, never a name the request made up
       let sent = {}; try { sent = JSON.parse(out); } catch { /* plain id */ }
       const known = (await workspaces()).map((w) => w.name);
@@ -2925,7 +2937,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const all = await workspaces();
     const wsName = String(args.ws || cfg.name);
     if (!all.some((w) => w.name === wsName)) return [400, 'unknown workspace'];
-    const cel = (argv) => run(CEL(), argv, 30000);
+    const cel = (argv) => celBox(argv, '', 30000);
     // A mailbox is only one somebody reads. `cel inbox send`
     // will write to any name, so the dashboard checks first: one of the
     // workspace's main agents, a solo lane it has made, a live
@@ -2944,14 +2956,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const product = String(args.product || ''), id = String(args.run || ''), stepId = String(args.step || '');
       if (!WORD.test(product) || !RUN_ID.test(id) || !WORD.test(stepId)) return [400, 'run.mail names a run by its product, id and step'];
       const e = await showRun(ws, product, id, true);
-      if (e.failed) return [502, 'cel pipeline run show did not answer'];
+      if (e.failed) return [502, 'cel pipeline run show did not answer', 'refused'];
       if (e.gone) return [404, e.gone];
       const step = ckArr(e.run.steps).find((s) => isObj(s) && s.id === stepId);
       if (!step) return [404, 'the run has no such step'];
       if (!(e.run.status === 'running' && e.run.at === step.id && step.state === 'running')) return [409, `${step.id} is not running, so its agent has no box`];
       if (step.kind !== 'agent' || !isStr(step.agent)) return [409, `${step.id} has no agent to write to`];
       const sent = await celIn(ws, ['inbox', 'send', step.agent, text, '--from', 'owner', '--workspace', wsName, '--kind', 'owner'], 30000);
-      if (sent.code !== 0) return [502, 'inbox send failed'];
+      if (sent.code !== 0) { const [words, kind] = noAnswer(sent, 'cel did not send the message'); return [502, words, kind]; }
       logAct(wsName, `dashboard: message to ${step.agent} (run ${id}, ${step.id})`);
       return [200, JSON.stringify({ to: step.agent, id: sent.out.trim() })];
     }
@@ -2965,7 +2977,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // the recipient knows a reply is wanted
       const kind = args.urgent ? 'escalation' : 'status';
       const body = args.kind === 'ask' ? `[ask] ${text}` : text;
-      if (await cel(['inbox', 'send', String(target), body, '--from', 'dashboard', '--workspace', wsName, '--kind', kind]) === null) return [502, 'inbox send failed'];
+      const sent = await cel(['inbox', 'send', String(target), body, '--from', 'dashboard', '--workspace', wsName, '--kind', kind]);
+      if (sent.code !== 0) { const [words, k] = noAnswer(sent, 'cel did not send the message'); return [502, words, k]; }
       logAct(wsName, `dashboard: message to ${target}`);
       return [200, 'ok'];
     }
@@ -2989,9 +3002,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       else if (standing && standing.role === 'core') argv = ['agent', 'restart', 'core'];
       else if (standing && standing.role === 'lead' && leadProductOf(standing, ws)) argv = ['agent', 'restart', 'lead', '--product', leadProductOf(standing, ws), '--workspace', wsName];
       else return [400, 'not a main agent, solo lane, lead or core of this workspace'];
-      const ok = await run(CEL(), argv, 120000) !== null;
+      const got = await celBox(argv, '', 120000);
+      const ok = got.code === 0;
       forgetAgents();
-      if (!ok) return [502, 'restart failed'];
+      if (!ok) { const [words, kind] = noAnswer(got, 'cel did not restart it'); return [502, words, kind]; }
       logAct(wsName, `dashboard: restarted ${name}`);
       return [200, 'ok'];
     }
@@ -2999,13 +3013,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (agentMarkOf(process.env)) return [403, 'Only the owner can stop a server.'];
       if (typeof target !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(target)) return [400, 'Invalid server name.'];
       const lists = await Promise.all([serveList('list'), serveList('preview', '--list')]).catch(() => null);
-      if (!lists) return [502, 'Could not check the running servers.'];
+      if (!lists) return [502, 'Could not check the running servers.', 'refused'];
       const row = lists[0].find((s) => s.name === target);
       if (!row) return [400, 'Not a registered server.'];
       if (row.started_at !== args.started_at || (row.permanent === true && args.permanent !== true)) return [400, 'This server changed. Check the list again.'];
       const pr = lists[1].find((p) => p.name === target);
       const argv = pr ? ['serve', 'preview', `${pr.repo}#${pr.pr}`, '--stop', ...(pr.qa ? ['--qa', pr.qa] : [])] : ['serve', 'stop', target];
-      if (await cel(argv) === null) return [502, 'Could not stop this server.'];
+      const got = await cel(argv);
+      if (got.code !== 0) { const [words, kind] = noAnswer(got, 'Could not stop this server.'); return [502, words, kind]; }
       logAct(wsName, `dashboard: stopped ${target}`);
       return [200, 'Stopped'];
     }
@@ -3022,7 +3037,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       argv.push('--workspace', wsName);
       const sent = await celIn(ws, argv, 120000);
       forgetAgents();
-      if (sent.code !== 0) return [502, (sent.err || sent.out).trim() || 'cel did not stop the reviewer'];
+      if (sent.code !== 0) { const [words, kind] = noAnswer(sent, 'cel did not stop the reviewer'); return [502, words, kind]; }
       logAct(wsName, `dashboard: stopped reviewer ${name}`);
       return [200, sent.out.trim() || 'ok'];
     }
@@ -3033,7 +3048,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         if (!/^[A-Za-z0-9:+.\- TZ]{1,40}$/.test(String(args.until))) return [400, 'bad until'];
         argv.push('--until', String(args.until));
       }
-      if (await cel(argv) === null) return [502, 'afk failed'];
+      const got = await cel(argv);
+      if (got.code !== 0) { const [words, kind] = noAnswer(got, 'cel did not change away mode'); return [502, words, kind]; }
       logAct(wsName, `dashboard: AFK ${action === 'afk.on' ? 'on' : 'off'}`);
       return [200, 'ok'];
     }
@@ -3044,7 +3060,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const repo = String(target).split('/')[0];
       if (!repos.has(repo)) return [400, 'unknown repo'];
       const msg = `stuck: ${target} ${STUCK[sm[1]]} (from the dashboard)`;
-      if (await cel(['inbox', 'send', `${repo}-orch`, msg, '--from', 'dashboard', '--workspace', wsName, '--kind', 'status']) === null) return [502, 'inbox send failed'];
+      const sent = await cel(['inbox', 'send', `${repo}-orch`, msg, '--from', 'dashboard', '--workspace', wsName, '--kind', 'status']);
+      if (sent.code !== 0) { const [words, kind] = noAnswer(sent, 'cel did not send the message'); return [502, words, kind]; }
       logAct(wsName, `dashboard: ${sm[1]} on ${target} sent to ${repo}-orch`);
       return [200, 'ok'];
     }
@@ -3333,7 +3350,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   let settingsGen = 0;
   const settingsCel = (args) => new Promise((done) => {
     execFile(CEL(), ['settings', ...args], { timeout: 45000, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   // ONE READ AT A TIME: concurrent asks share the read in flight, and a read that failed is kept for a few
   // seconds, so a page polling a broken cel (or many tabs) never starts a full `cel settings list` each.
@@ -3384,7 +3401,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     try { v = JSON.parse(r.out); } catch { /* said below */ }
     if (!check) { settingsKept = null; settingsFlight = null; settingsGen++; }
     if (isObj(v) && typeof v.ok === 'boolean') return [v.ok ? 200 : 409, v];
-    return [502, { ok: false, key: body.key, message: errorLine(r.err) || 'cel settings did not answer; nothing written' }];
+    const [words, kind] = noAnswer(r, check ? 'cel settings did not answer; nothing written' : 'cel settings did not answer - the change may or may not have been written; look before saving again');
+    return [502, { ok: false, key: body.key, message: words }, kind];
   };
 
   // ---- subagent models (tools/dash/app's Subagent models screen) --------------
@@ -3397,7 +3415,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const SUB_MODEL = /^claude-[a-z0-9.-]{1,60}(:[a-z]{1,12})?$/;
   const subCel = (args) => new Promise((done) => {
     execFile(CEL(), ['subagents', ...args], { timeout: 45000, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   const subFeed = async () => {
     const [l, sp] = await Promise.all([subCel(['list', '--json']), subCel(['spend', '--json'])]);
@@ -3424,7 +3442,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     let v = null;
     try { v = JSON.parse(r.out); } catch { /* said below */ }
     if (isObj(v) && typeof v.ok === 'boolean') return [v.ok ? 200 : 409, v];
-    return [502, { ok: false, message: errorLine(r.err) || 'cel subagents did not answer; nothing written' }];
+    const [words, kind] = noAnswer(r, check ? 'cel subagents did not answer; nothing written' : 'cel subagents did not answer - the change may or may not have been written; look before saving again');
+    return [502, { ok: false, message: words }, kind];
   };
 
   // ---- bots (tools/dash/app's Bots page, under Settings > Agents & models) ----
@@ -3440,7 +3459,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const BOT_TEXT_MAX = 20000;
   const botCel = (args, timeout = 60000) => new Promise((done) => {
     execFile(CEL(), ['bot', ...args], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   const botLastLine = (text) => String(text || '').trim().split('\n').filter(Boolean).pop() || '';
   // a report's file name is its time, as the store writes it (2026-12-21T09-00-00-000Z.md)
@@ -3574,12 +3593,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const id = isObj(body) ? body.id : undefined;
     if (typeof id !== 'string' || !BOT_ID.test(id)) return [400, 'a bot is named by its id (lower case, letters, digits and dashes); nothing changed'];
     const raw = await botsRead();
-    if (!raw) return [502, 'cel bot list did not answer; nothing changed'];
+    if (!raw) return [502, 'cel bot list did not answer; nothing changed', 'refused'];
     if (!raw.rows.some((r) => r.id === id && r.valid === true)) return [400, `no valid bot '${id}' is declared here; nothing changed`];
     const r = await botCel([verb, id], verb === 'run' ? BOT_RUN_MS : 60000);
     delete flights['bots:read'];
     if (r.code === 0) return [200, botLastLine(r.out) || `${id}: ${verb} done`];
-    if (r.code === null) return [502, `cel bot ${verb} did not answer: ${errorLine(r.err) || 'no answer in time'}`];
+    if (r.code === null) return [502, `cel bot ${verb} did not answer: ${errorLine(r.err) || 'no answer in time'}`, outcomeOfCall(r)];
     return [409, errorLine(r.out) || errorLine(r.err) || `cel bot ${verb} refused it`];
   };
   const BOT_WS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -3592,12 +3611,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const workspace = isObj(body) ? body.workspace : undefined;
     if (typeof workspace !== 'string' || !BOT_WS.test(workspace)) return [400, 'name the workspace this bot belongs to; nothing changed'];
     const tpl = await botTemplatesRead();
-    if (!tpl) return [502, 'cel bot templates did not answer; nothing changed'];
+    if (!tpl) return [502, 'cel bot templates did not answer; nothing changed', 'refused'];
     if (!tpl.rows.some((r) => r.id === id && r.valid === true)) return [400, `no valid template '${id}' ships here; nothing changed`];
     const r = await botCel(['add', id, '--workspace', workspace]);
     delete flights['bots:read'];
     if (r.code === 0) return [200, botLastLine(r.out) || `${id}: added`];
-    if (r.code === null) return [502, `cel bot add did not answer: ${errorLine(r.err) || 'no answer in time'}`];
+    if (r.code === null) return [502, `cel bot add did not answer: ${errorLine(r.err) || 'no answer in time'}`, outcomeOfCall(r)];
     return [409, errorLine(r.out) || errorLine(r.err) || 'cel bot add refused it'];
   };
   // the owner's change of the workspace one declared bot belongs to (the Bots page's row): cel's own verb, which checks the
@@ -3608,12 +3627,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const workspace = isObj(body) ? body.workspace : undefined;
     if (typeof workspace !== 'string' || !BOT_WS.test(workspace)) return [400, 'name the workspace this bot belongs to; nothing changed'];
     const raw = await botsRead();
-    if (!raw) return [502, 'cel bot list did not answer; nothing changed'];
+    if (!raw) return [502, 'cel bot list did not answer; nothing changed', 'refused'];
     if (!raw.rows.some((r) => r.id === id && r.valid === true)) return [400, `no valid bot '${id}' is declared here; nothing changed`];
     const r = await botCel(['set-workspace', id, workspace]);
     delete flights['bots:read'];
     if (r.code === 0) return [200, botLastLine(r.out) || `${id} belongs to ${workspace}`];
-    if (r.code === null) return [502, `cel bot set-workspace did not answer: ${errorLine(r.err) || 'no answer in time'}`];
+    if (r.code === null) return [502, `cel bot set-workspace did not answer: ${errorLine(r.err) || 'no answer in time'}`, outcomeOfCall(r)];
     return [409, errorLine(r.out) || errorLine(r.err) || 'cel bot set-workspace refused it'];
   };
 
@@ -3640,7 +3659,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the write lock's own wait (lib/skills.sh flock -w 20), so a busy lock is an answer.
   const skillCel = (args, timeout = 45000) => new Promise((done) => {
     execFile(CEL(), ['skills', ...args], { timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   const parsedOf = (text) => { try { return JSON.parse(text); } catch { return null; } };
   // cel's last words on stderr, without the verb's prefix
@@ -3935,7 +3954,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // did not make as 409 with its words, no JSON at all as 502
   const changeAnswer = (r) => {
     const v = parsedOf(r.out);
-    if (!isObj(v)) return [502, { ok: false, message: skillSaid(r) }];
+    if (!isObj(v)) return [502, { ok: false, message: skillSaid(r) }, outcomeOfCall(r)];
     if (isStr(v.refused)) return [403, { ok: false, message: v.refused }];
     if (v.ok !== true) return [409, { ok: false, message: isStr(v.message) ? v.message : skillSaid(r) }];
     return [200, v];
@@ -3976,11 +3995,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         if (!rows || rows.includes(null)) return bad('a removal names one to 200 skills, each with its folder path');
         const results = [];
         for (const { name, path } of rows) {
-          const [code, answer] = changeAnswer(await skillCel(['rm', name, '--path', path, '--json']));
-          results.push({ name, path, ok: code === 200, message: code === 200 ? '' : answer.message });
+          const [code, answer, kind] = changeAnswer(await skillCel(['rm', name, '--path', path, '--json']));
+          results.push({ name, path, ok: code === 200, message: code === 200 ? '' : answer.message, ...(code === 200 ? {} : { outcome: kind }) });
         }
         const ok = results.every((x) => x.ok);
-        return [ok ? 200 : 409, { ok, results, message: ok ? '' : results.filter((x) => !x.ok).map((x) => `${x.name}: ${x.message || 'refused'}`).join('; ') }];
+        // a row cel gave no answer for may have been removed: the whole answer is then unknown; each row says its own
+        return [ok ? 200 : 409, { ok, results, message: ok ? '' : results.filter((x) => !x.ok).map((x) => `${x.name}: ${x.message || 'refused'}`).join('; ') }, results.some((x) => x.outcome === 'unknown') ? 'unknown' : 'refused'];
       }
       case 'restore': {
         const name = skill(body.name);
@@ -4039,7 +4059,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return answer;
   };
 
-  const json = (res, code, v) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(v));
+  // x-cel-outcome says what a write that did not succeed did (api.ts reads it; no screen reads the status for it). refused:
+  // nothing was done, and the words are the reason. unknown: cel was started and gave no answer, so it may have been done.
+  // A route says which when it knows; without one, a 5xx is unknown and any other refused.
+  const json = (res, code, v, kind) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(JSON.stringify(v));
 
   // true when the request was ours
   const handle = async (req, res, readBody) => {
@@ -4051,80 +4074,80 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (name === 'seen') { const at = markSeen(req, res); json(res, 200, { at }); return true; }
       if (name === 'act') {
         let body;
-        try { body = await readBody(req, 8000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = await act(req, res, body);
+        try { body = await readBody(req, 8000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, text, kind] = await act(req, res, body);
         if (code === 200) feedDrop();
-        res.writeHead(code, { 'content-type': 'text/plain' }).end(text);
+        res.writeHead(code, { 'content-type': 'text/plain', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // a draft of a product's pipeline file: checked, or saved (the owner's)
       if (name === 'pipeline/check' || name === 'pipeline/save') {
         let body;
-        try { body = await readBody(req, DRAFT_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = await pipelineDraft(body, name === 'pipeline/save');
+        try { body = await readBody(req, DRAFT_MAX * 2); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, text, kind] = await pipelineDraft(body, name === 'pipeline/save');
         if (code === 200 && name === 'pipeline/save') feedDrop();
-        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner's ask made a run of a product's pipeline (the owner's)
       if (name === 'pipeline/start') {
         let body;
-        try { body = await readBody(req, ASK_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = await pipelineStart(body);
-        res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        try { body = await readBody(req, ASK_MAX * 2); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, text, kind] = await pipelineStart(body);
+        res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner stops a run from the Runs screen (the owner's alone: cel refuses an agent)
       if (name === 'run/stop') {
         let body;
-        try { body = await readBody(req, 8000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = await runStop(body);
-        res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        try { body = await readBody(req, 8000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, text, kind] = await runStop(body);
+        res.writeHead(code, { 'content-type': code === 200 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner's rank, sign-off and drop of a backlog item (the Backlog screen), through cel backlog
       if (name === 'backlog/act') {
         // the owner's writes only: a dashboard an agent started is refused, as Land all approved is (actions.mjs agentMarkOf)
         const mark = agentMarkOf(process.env);
-        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(`a backlog change is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
+        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(403) }).end(`a backlog change is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
         let body;
-        try { body = await readBody(req, 8000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = await backlogAct(body);
-        res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(text);
+        try { body = await readBody(req, 8000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, text, kind] = await backlogAct(body);
+        res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner's Save and Apply of the gateway pools (the Accounts screen)
       if (name === 'accounts/save') {
         let body;
-        try { body = await readBody(req, ACCOUNTS_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        if (!isObj(body)) { res.writeHead(400, { 'content-type': 'text/plain' }).end('a save is the pool settings as an object'); return true; }
-        const [code, text] = await accountsSave(Object.fromEntries(POOL_KEYS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]])));
-        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        try { body = await readBody(req, ACCOUNTS_MAX * 2); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        if (!isObj(body)) { res.writeHead(400, { 'content-type': 'text/plain', ...outcomeHeaders(400) }).end('a save is the pool settings as an object'); return true; }
+        const [code, text, kind] = await accountsSave(Object.fromEntries(POOL_KEYS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]])));
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner's switch of one gateway account on or off (the Accounts screen): cel's verb; a dashboard an agent started refuses it
       if (name === 'accounts/switch') {
         const mark = agentMarkOf(process.env);
-        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(`an account switch is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
+        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(403) }).end(`an account switch is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
         let body;
-        try { body = await readBody(req, 2000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = await accountSwitch(body);
-        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        try { body = await readBody(req, 2000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, text, kind] = await accountSwitch(body);
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       if (name === 'accounts/apply') {
-        const [code, text] = await accountsApply();
-        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        const [code, text, kind] = await accountsApply();
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner's enable, disable, run, add and set-workspace of a bot (the Bots page): cel's own verb; a dashboard an agent started refuses each
       if (name === 'bots/enable' || name === 'bots/disable' || name === 'bots/run' || name === 'bots/add' || name === 'bots/set-workspace') {
         const mark = agentMarkOf(process.env);
-        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(`a bot is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
+        if (mark) { res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(403) }).end(`a bot is the owner's, and this dashboard is an agent's (${mark}) - nothing changed`); return true; }
         let body;
-        try { body = await readBody(req, 4000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, text] = name === 'bots/add' ? await botAdd(body) : name === 'bots/set-workspace' ? await botSetWorkspace(body) : await botAct(name.slice('bots/'.length), body);
-        res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(text);
+        try { body = await readBody(req, 4000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, text, kind] = name === 'bots/add' ? await botAdd(body) : name === 'bots/set-workspace' ? await botSetWorkspace(body) : await botAct(name.slice('bots/'.length), body);
+        res.writeHead(code, { 'content-type': 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // a change to one setting, or the check of it (the Settings screen): one cel verb, the owner's
@@ -4134,9 +4157,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           if (mark) { json(res, 403, { ok: false, message: `a settings change is the owner's, and this dashboard is an agent's (${mark}) - nothing changed` }); return true; }
         }
         let body;
-        try { body = await readBody(req, 4000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, answer] = await settingsWrite(body, name === 'settings/check');
-        json(res, code, answer);
+        try { body = await readBody(req, 4000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, answer, kind] = await settingsWrite(body, name === 'settings/check');
+        json(res, code, answer, kind);
         return true;
       }
       // a change to a subagent model, or the check of it (the Subagent models screen): one cel verb, the owner's
@@ -4146,18 +4169,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           if (mark) { json(res, 403, { ok: false, message: `a subagent model change is the owner's, and this dashboard is an agent's (${mark}) - nothing changed` }); return true; }
         }
         let body;
-        try { body = await readBody(req, 4000); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, answer] = await subWrite(body, name === 'subagents/check');
-        json(res, code, answer);
+        try { body = await readBody(req, 4000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, answer, kind] = await subWrite(body, name === 'subagents/check');
+        json(res, code, answer, kind);
         return true;
       }
       // a change to the skills (the Skills screen): one cel verb, the owner's
       if (name.startsWith('skills/')) {
         let body;
-        try { body = await readBody(req, SKILL_TEXT_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
-        const [code, answer] = await skillsWrite(name.slice('skills/'.length), body);
+        try { body = await readBody(req, SKILL_TEXT_MAX * 2); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const [code, answer, kind] = await skillsWrite(name.slice('skills/'.length), body);
         dropSkillKept();
-        json(res, code, answer);
+        json(res, code, answer, kind);
         return true;
       }
       res.writeHead(404).end('not found');

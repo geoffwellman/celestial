@@ -20,10 +20,16 @@ let feed: Home = withLeadAndCore()
 let tail: unknown = { events: [] }
 let actAnswer: Response | null = null
 const posts: { url: string; body: Record<string, unknown> }[] = []
+// a held answer for an owner act: while set it waits; `fail` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let fail = false
 
 beforeEach(() => {
   feed = withLeadAndCore()
   tail = { events: [] }
+  actAnswer = null
+  gate = null
+  fail = false
   actAnswer = null
   posts.length = 0
   history.replaceState(null, "", "/agents")
@@ -33,6 +39,8 @@ beforeEach(() => {
       const u = String(url)
       if (init?.method === "POST") {
         posts.push({ url: u, body: JSON.parse(String(init.body ?? "{}")) as Record<string, unknown> })
+        if (gate) await gate
+        if (fail) throw new TypeError("Failed to fetch")
         return actAnswer ?? new Response("ok", { status: 200 })
       }
       if (u.startsWith("/api/v2/shell")) return Response.json(shellFeed())
@@ -172,9 +180,66 @@ test("Message sends the owner's text to that agent's inbox, and a refused act sa
   await user.click(within(screen.getByRole("region", { name: "widget-orch, detail" })).getByRole("button", { name: "Send" }))
   await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Sent to widget-orch's inbox."))
   expect(posts[0].body).toEqual({ action: "message", target: "widget-orch", args: { ws: "alpha", text: "Check the PR" } })
-  actAnswer = new Response("cel did not restart it", { status: 502 })
+  actAnswer = new Response("cel did not restart it", { status: 502, headers: { "x-cel-outcome": "refused" } })
   await user.click(screen.getByRole("button", { name: "Restart" }))
   await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("cel did not restart it"))
+})
+
+test("Restart says it is restarting at once, holds its buttons until cel answers, and sends once", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await openAgents()
+  await user.click(screen.getByRole("button", { name: "Restart" }))
+  expect(noteOf("widget-orch")).toHaveTextContent("Restarting widget-orch.")
+  expect(screen.getByRole("button", { name: "Restart" })).toHaveAttribute("aria-disabled", "true")
+  expect(screen.getByRole("button", { name: "Message" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(screen.getByRole("button", { name: "Restart" }))
+  resolve()
+  await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Restarted in its saved session."))
+  expect(posts).toHaveLength(1)
+})
+
+test("a message says it is sending at once, and says it is sent only once cel has answered", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await openAgents()
+  await user.click(screen.getByRole("button", { name: "Message" }))
+  await user.type(screen.getByRole("textbox", { name: "Message to widget-orch" }), "Check the PR")
+  await user.click(within(screen.getByRole("region", { name: "widget-orch, detail" })).getByRole("button", { name: "Send" }))
+  expect(noteOf("widget-orch")).toHaveTextContent("Sending to widget-orch's inbox.")
+  expect(noteOf("widget-orch")).not.toHaveTextContent("Sent to widget-orch's inbox.")
+  resolve()
+  await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Sent to widget-orch's inbox."))
+})
+
+test("a restart with no answer says it is not sure, and shows none of the body cel's route sent", async () => {
+  const user = userEvent.setup()
+  await openAgents()
+  actAnswer = new Response("cel did not restart it", { status: 502 })
+  await user.click(screen.getByRole("button", { name: "Restart" }))
+  await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Not sure it was done: the dashboard did not answer. Reading it again."))
+  expect(noteOf("widget-orch")).not.toHaveTextContent("cel did not restart it")
+})
+
+test("a restart cel refuses shows cel's words, and the agent's buttons come back", async () => {
+  const user = userEvent.setup()
+  actAnswer = new Response("cel did not restart it", { status: 502, headers: { "x-cel-outcome": "refused" } })
+  await openAgents()
+  await user.click(screen.getByRole("button", { name: "Restart" }))
+  await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("cel did not restart it"))
+  expect(noteOf("widget-orch")).not.toHaveTextContent("Not sure")
+  expect(screen.getByRole("button", { name: "Restart" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("when cel gives no answer, the agent's buttons come back and the note says it does not know whether it was done", async () => {
+  const user = userEvent.setup()
+  fail = true
+  await openAgents()
+  await user.click(screen.getByRole("button", { name: "Restart" }))
+  await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Not sure it was done: the dashboard did not answer. Reading it again."))
+  expect(screen.getByRole("button", { name: "Restart" })).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("Attach focuses a Herdr pane", async () => {

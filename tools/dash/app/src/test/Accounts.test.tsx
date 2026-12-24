@@ -6,6 +6,7 @@ import { App } from "../App"
 import type { AccountsFeed } from "../accounts"
 import { accountsFeed, home, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
+import { NO_ANSWER } from "../press"
 
 const agent = createAgent({ allow: (step) => !step.confirm })
 
@@ -19,6 +20,9 @@ const switchAnswer = (b: unknown) => {
 }
 const asked: string[] = []
 const posted: { url: string; body: unknown; csrf: string | null }[] = []
+// a held answer: while `gate` is set a POST waits for it; `failing` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let failing = false
 
 // the zone is pinned: 15:40 UTC is 10:40 in New York, so the clock reads the same on any box
 beforeEach(() => vi.stubEnv("TZ", "America/New_York"))
@@ -29,6 +33,8 @@ beforeEach(() => {
   saveReply = null
   applyReply = null
   switchReply = null
+  gate = null
+  failing = false
   asked.length = 0
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
@@ -40,6 +46,8 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posted.push({ url, body: init.body ? JSON.parse(String(init.body)) : null, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        if (gate) await gate
+        if (failing) throw new TypeError("Failed to fetch")
         if (url.endsWith("/switch")) {
           const sw = switchReply ?? { status: 200, body: JSON.stringify(switchAnswer(posted[posted.length - 1].body)) }
           return new Response(sw.body, { status: sw.status })
@@ -481,14 +489,92 @@ test("a switch whose read-back fails says the state is unknown and reads the gat
   await waitFor(() => expect(asked.filter((u) => u === "/api/v2/accounts").length).toBeGreaterThan(before))
 })
 
-test("a switch cel never answered says the state is unknown, and the page reads the gateway again", async () => {
+test("a switch cel never answered says so in the page's words, and the page reads the gateway again", async () => {
   switchReply = { status: 502, body: "cel gateway account did not answer" }
   const user = userEvent.setup()
   await open()
   const before = asked.filter((u) => u === "/api/v2/accounts").length
   await user.click(screen.getByRole("switch", { name: "Switch one@example.invalid" }))
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Turn off" }))
-  expect(await screen.findByText("The state of one@example.invalid is unknown: cel did not answer (cel gateway account did not answer), so it may have changed. The page is reading it again.")).toBeInTheDocument()
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  await waitFor(() => expect(asked.filter((u) => u === "/api/v2/accounts").length).toBeGreaterThan(before))
+})
+
+test("Save says it is saving at once, holds Save and Apply until cel answers, and a second press sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  const save = screen.getByRole("button", { name: "Save" })
+  await user.click(save)
+  expect(screen.getByText("Saving the gateway pools.")).toBeInTheDocument()
+  expect(save).toHaveAttribute("aria-disabled", "true")
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(save)
+  resolve()
+  expect(await screen.findByText("Saved.")).toBeInTheDocument()
+  expect(screen.queryByText("Saving the gateway pools.")).toBeNull()
+  expect(saves()).toHaveLength(1)
+})
+
+test("Save says it is saving at once, and when cel gives no answer it says so and keeps the draft", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  failing = true
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(screen.getByText("Saving the gateway pools.")).toBeInTheDocument()
+  resolve()
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  expect(screen.getByRole("combobox", { name: "Pool of four@example.invalid" })).toHaveTextContent("personal")
+  expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("Apply says it is applying the saved pools at once, and holds until cel answers", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  expect(screen.getByText("Applying the saved gateway pools.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(applies()).toHaveLength(1)
+})
+
+test("a switch says what it is switching at once, does not flip until cel answers, and a second press asks nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  const sw = screen.getByRole("switch", { name: "Switch one@example.invalid" })
+  await user.click(sw)
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Turn off" }))
+  expect(screen.getByText("Switching one@example.invalid off.")).toBeInTheDocument()
+  expect(sw).toHaveAttribute("aria-checked", "true")
+  expect(sw).toHaveAttribute("aria-disabled", "true")
+  await user.click(sw)
+  expect(screen.queryByRole("alertdialog")).toBeNull()
+  resolve()
+  expect(await screen.findByRole("status")).toHaveTextContent("one@example.invalid is off (read back from the gateway).")
+  expect(switches()).toHaveLength(1)
+})
+
+test("a switch that gets no answer at all says so in the page's words, and reads the gateway again", async () => {
+  failing = true
+  const user = userEvent.setup()
+  await open()
+  const before = asked.filter((u) => u === "/api/v2/accounts").length
+  await user.click(screen.getByRole("switch", { name: "Switch one@example.invalid" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Turn off" }))
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
   await waitFor(() => expect(asked.filter((u) => u === "/api/v2/accounts").length).toBeGreaterThan(before))
 })
 

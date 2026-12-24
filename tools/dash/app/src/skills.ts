@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
-import { sendControl } from "./api"
+import { sendControl, type Sent } from "./api"
+import { NO_ANSWER, failedWords } from "./press"
 import { useLive } from "./live"
 
 // The Skills screen's feeds and changes: GET /api/v2/skills (`cel skills list`
@@ -239,6 +240,8 @@ export interface Outcome {
   ok: boolean
   answer: Answer | null
   message: string
+  // no answer at all from cel: the change may or may not have been made
+  unknown: boolean
 }
 
 const answerOf = (text: string): Answer | null => {
@@ -250,26 +253,15 @@ const answerOf = (text: string): Answer | null => {
   }
 }
 
-// One change through its verb. Its answer is cel's own, a refusal included: a
-// refusal reads as its message, never as a generic failure.
-export async function change(verb: string, body: object): Promise<Outcome> {
-  try {
-    const sent = await sendControl(`/api/v2/skills/${verb}`, JSON.stringify(body))
-    const answer = answerOf(sent.text)
-    const ok = sent.ok && answer?.ok === true
-    return { ok, answer, message: ok ? "" : answer?.message || sent.text || `Refused (${sent.status})` }
-  } catch (error) {
-    return { ok: false, answer: null, message: error instanceof Error ? error.message : String(error) }
-  }
+// One change's call to cel, sent as it is. cel's answer comes back as a Sent; no answer at all throws.
+export const sendChange = (verb: string, body: object): Promise<Sent> => sendControl(`/api/v2/skills/${verb}`, JSON.stringify(body))
+
+// cel's own answer to a change, a refusal included: a refusal reads as its message, never as a generic failure.
+export function outcomeOf(sent: Sent): Outcome {
+  const answer = answerOf(sent.text)
+  const ok = sent.ok && answer?.ok === true
+  return { ok, answer, message: ok ? "" : sent.unknown ? failedWords(sent) : answer?.message || failedWords(sent), unknown: sent.unknown }
 }
 
-// The same change to each skill's own folder in turn, one cel call each; cel
-// answers each on its own, so the results say which went through.
-export async function changeEach(verb: string, rows: Skill[], body: (row: Skill) => object): Promise<Result[]> {
-  const results: Result[] = []
-  for (const row of rows) {
-    const out = await change(verb, body(row))
-    results.push({ name: row.name, path: row.path, ok: out.ok, message: out.message })
-  }
-  return results
-}
+// No answer at all: the page says so and reads the skills again.
+export const unknownOutcome = (): Outcome => ({ ok: false, answer: null, message: NO_ANSWER, unknown: true })

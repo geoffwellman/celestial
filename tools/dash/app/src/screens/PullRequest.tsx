@@ -3,6 +3,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { LandAll } from "../landAll"
+import { NOT_SURE_SENT, failedWords, usePress } from "../press"
 import { CI, REVIEW, callShown, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
 
@@ -20,8 +21,8 @@ export function PullRequest({ ws }: { ws: string }) {
   const feed = usePulls(key?.ws ?? ws, state, days)
   const [landing, setLanding] = useState(false)
   const [text, setText] = useState("")
-  const [sending, setSending] = useState(false)
-  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null)
+  const { pressing, press } = usePress()
+  const [note, setNote] = useState<{ text: string; ok: boolean | null } | null>(null)
   if (!key) {
     return (
       <div className="screen pr-page">
@@ -58,20 +59,27 @@ export function PullRequest({ ws }: { ws: string }) {
   const shown = callShown(card)
   const to = orchestratorOf(card.product)
   const held = landHeld(card)
-  const send = async (prefix: string, ask: boolean) => {
-    if (!to || !card.product) return
-    setSending(true)
-    const sent = await sendToOrchestrator(card.ws, card.product, `${prefix}${text.trim()}`, ask)
-    setSending(false)
-    setNote(sent.ok ? { text: `Sent to ${to}.`, ok: true } : { text: sent.text || `${sent.status}`, ok: false })
+  // the words say at once what is being sent; cel's own answer, or that it gave none, comes after
+  const send = async (prefix: string, ask: boolean, words: string) => {
+    const product = card.product
+    if (!to || !product) return
+    setNote(null)
+    const pressed = await press(words, () => sendToOrchestrator(card.ws, product, `${prefix}${text.trim()}`, ask))
+    if (pressed.kind === "busy") return
+    if (pressed.kind === "unknown") return setNote({ text: NOT_SURE_SENT, ok: null })
+    const sent = pressed.sent
+    setNote(sent.ok ? { text: `Sent to ${to}.`, ok: true } : { text: failedWords(sent, "message"), ok: false })
     if (sent.ok) setText("")
   }
   const askVisuals = async () => {
-    if (!to || !card.product) return
-    setSending(true)
-    const sent = await sendToOrchestrator(card.ws, card.product, `Attach before and after screenshots and a short clip to ${card.repo}#${card.number}.`)
-    setSending(false)
-    setNote(sent.ok ? { text: `Asked ${to} for visuals.`, ok: true } : { text: sent.text || `${sent.status}`, ok: false })
+    const product = card.product
+    if (!to || !product) return
+    setNote(null)
+    const pressed = await press(`Asking ${to} for visuals.`, () => sendToOrchestrator(card.ws, product, `Attach before and after screenshots and a short clip to ${card.repo}#${card.number}.`))
+    if (pressed.kind === "busy") return
+    if (pressed.kind === "unknown") return setNote({ text: NOT_SURE_SENT, ok: null })
+    const sent = pressed.sent
+    setNote(sent.ok ? { text: `Asked ${to} for visuals.`, ok: true } : { text: failedWords(sent, "message"), ok: false })
   }
   return (
     <div className="screen pr-page">
@@ -82,7 +90,7 @@ export function PullRequest({ ws }: { ws: string }) {
       <p className="pr-summary">{card.summary ?? "cel has not written a summary for this head yet."}</p>
       <div className="pr-cols">
         <div className="pr-main">
-          <Visuals card={card} canAsk={open && to !== null && !sending} onAsk={askVisuals} />
+          <Visuals card={card} canAsk={open && to !== null} busy={pressing !== null} onAsk={askVisuals} />
           <Criteria card={card} ws={ws} />
         </div>
         <div className="pr-side">
@@ -108,16 +116,16 @@ export function PullRequest({ ws }: { ws: string }) {
                 <Textarea rows={3} autoResize value={text} onValueChange={(value) => setText(value)} />
               </Field>
               <div className="actions">
-                <Button disabled={!to || !text.trim() || sending} onClick={() => void send(`Changes requested on ${card.repo}#${card.number}: `, false)}>
+                <Button disabled={!to || !text.trim()} aria-disabled={pressing !== null || undefined} onClick={() => void send(`Changes requested on ${card.repo}#${card.number}: `, false, `Sending the changes request to ${to}.`)}>
                   Request changes
                 </Button>
-                <Button disabled={!to || !text.trim() || sending} onClick={() => void send(`About ${card.repo}#${card.number}: `, true)}>
+                <Button disabled={!to || !text.trim()} aria-disabled={pressing !== null || undefined} onClick={() => void send(`About ${card.repo}#${card.number}: `, true, `Sending your question to ${to}.`)}>
                   Ask a question
                 </Button>
               </div>
-              {note && (
-                <p role={note.ok ? "status" : "alert"} className="meta">
-                  {note.text}
+              {(pressing ?? note?.text) && (
+                <p role={note?.ok === false && pressing === null ? "alert" : "status"} className="meta">
+                  {pressing ?? note?.text}
                 </p>
               )}
             </section>
@@ -153,7 +161,7 @@ export function PullRequest({ ws }: { ws: string }) {
 
 // the PR's pictures and video: the video inline with its own controls, the before and after pair side by side, any other
 // screenshot below them; or what it lacks, with the ask for visuals when it changes what users see and is open
-function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onAsk: () => void }) {
+function Visuals({ card, canAsk, busy, onAsk }: { card: PullCard; canAsk: boolean; busy: boolean; onAsk: () => void }) {
   if (!card.visuals.length) {
     return (
       <section className="card" aria-labelledby="pr-visuals-h">
@@ -165,7 +173,7 @@ function Visuals({ card, canAsk, onAsk }: { card: PullCard; canAsk: boolean; onA
             </p>
             <p className="meta">This PR changes what users see, so it needs before and after screenshots and a short clip before it can be approved.</p>
             <div className="actions">
-              <Button disabled={!canAsk} onClick={() => void onAsk()}>
+              <Button disabled={!canAsk} aria-disabled={busy || undefined} onClick={() => void onAsk()}>
                 Ask for visuals
               </Button>
             </div>

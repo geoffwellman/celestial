@@ -98,8 +98,8 @@ export const controlSecurity = ({ host, port, trustedOrigins = '', csrfToken }) 
 
 // Never try to replace headers after a response has started. Callers should
 // finish fallible body work before writeHead; this also contains late errors.
-export const internalError = (res) => {
+export const internalError = (res, headers = {}) => {
   if (res.writableEnded || res.destroyed) return;
   if (res.headersSent) { res.destroy(); return; }
-  res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' }).end('internal server error');
+  res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8', ...headers }).end('internal server error');
 };

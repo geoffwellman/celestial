@@ -11,6 +11,7 @@
 import { errorLine, execFile } from './childerr.mjs';
 import { readFileSync } from 'node:fs';
 import { underSuite } from '../under-suite.mjs';
+import { callOf, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
 
 const NAME = /^[A-Za-z0-9._-]{1,80}$/;
 const PRS_MAX = 50;
@@ -31,9 +32,13 @@ export const wordsOf = (out, errOut, ok) => {
   return refused.replace(/^✗\s*/, '').replace(/^cel pr [a-z-]+: /, '');
 };
 
+// One `cel pr land`, as it ended: landed; refused in cel's words (a call that exited with its own words, or never ran);
+// or unknown when it was stopped (timed out, killed), or when the forge's own merge request failed - it may have merged.
+export const mayHaveMerged = (said) => /\bmerge of #\d+ failed\b/.test(said);
 const runCel = (bin, args, timeout) => new Promise((resolve) => {
   execFile(bin, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, errOut) => {
-    resolve({ ok: !err, said: wordsOf(out, errOut, !err) });
+    const said = wordsOf(out, errOut, !err);
+    resolve({ ok: !err, said, unknown: !!err && (outcomeOfCall(callOf(err)) === 'unknown' || mayHaveMerged(said)) });
   });
 });
 
@@ -107,7 +112,7 @@ export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, 
         pr.state = 'landing';
         try {
           const got = await runCelFn(bin, ['pr', 'land', pr.ref, '--workspace', pr.ws], landMs);
-          pr.state = got.ok ? 'landed' : 'refused';
+          pr.state = got.ok ? 'landed' : got.unknown ? 'unknown' : 'refused';
           pr.said = got.said;
         } catch (e) {
           pr.state = 'refused';
@@ -126,19 +131,19 @@ export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, 
     if (req.method === 'GET') { json(res, 200, { run }); return true; }
     if (req.method !== 'POST') return false;
     const mark = agentMarkOf(env);
-    if (mark) { res.writeHead(403, { 'content-type': 'text/plain' }).end(`land all approved is the owner's, and this dashboard is an agent's (${mark}) - nothing landed`); return true; }
+    if (mark) { res.writeHead(403, { 'content-type': 'text/plain', ...outcomeHeaders(403) }).end(`land all approved is the owner's, and this dashboard is an agent's (${mark}) - nothing landed`); return true; }
     let body;
-    try { body = await readBody(req, 20000); } catch { res.writeHead(400).end('invalid request body'); return true; }
+    try { body = await readBody(req, 20000); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
     const prs = parsePrs(body, workspaces());
-    if (typeof prs === 'string') { res.writeHead(400, { 'content-type': 'text/plain' }).end(prs); return true; }
+    if (typeof prs === 'string') { res.writeHead(400, { 'content-type': 'text/plain', ...outcomeHeaders(400) }).end(prs); return true; }
     // a PR of a repo its workspace only reads is never landed from here (repos[].read_only), nor is one the dashboard withholds
     const held = await Promise.all(prs.map((pr) => withheldPr(pr.ws, pr.repo)));
     const i = held.indexOf(true);
-    if (i !== -1) { res.writeHead(400, { 'content-type': 'text/plain' }).end(`${prs[i].repo} is read_only in workspace.yaml (or its workspace cannot be read) - nothing landed`); return true; }
+    if (i !== -1) { res.writeHead(400, { 'content-type': 'text/plain', ...outcomeHeaders(400) }).end(`${prs[i].repo} is read_only in workspace.yaml (or its workspace cannot be read) - nothing landed`); return true; }
     // checked and claimed with no wait between, so two requests at once never both start one
     if (run && !run.done) {
-      const settled = run.prs.filter((p) => p.state === 'landed' || p.state === 'refused').length;
-      res.writeHead(409, { 'content-type': 'text/plain' }).end(`a Land all approved is already landing (${settled} of ${run.prs.length} done, started ${run.started}) - it goes on, and nothing new started`);
+      const settled = run.prs.filter((p) => p.state !== 'waiting' && p.state !== 'landing').length;
+      res.writeHead(409, { 'content-type': 'text/plain', ...outcomeHeaders(409) }).end(`a Land all approved is already landing (${settled} of ${run.prs.length} done, started ${run.started}) - it goes on, and nothing new started`);
       return true;
     }
     run = { started: new Date().toISOString(), finished: null, done: false,

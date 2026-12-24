@@ -6,10 +6,12 @@ import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useEffect, useRef, useState } from "react"
-import { DONE_STATUSES, STATUSES, actOn, historyOf, itemKey, keepOrder, productKey, searchHit, searchSort, searchWords, useBacklog, useBacklogSearch, type BacklogAct, type Item, type LinkedPr, type SearchState } from "../backlog"
+import { DONE_STATUSES, STATUSES, historyOf, itemKey, keepOrder, productKey, searchHit, searchSort, searchWords, useBacklog, useBacklogSearch, type BacklogAct, type Item, type LinkedPr, type SearchState } from "../backlog"
 import { clock, plural } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { useLocation } from "../router"
+import { sendControl } from "../api"
+import { NO_ANSWER, failedWords, usePress } from "../press"
 import { dayOnly, hhmm } from "../format"
 
 const short = (head: string | null) => (head ? head.slice(0, 7) : "?")
@@ -60,10 +62,20 @@ function PrRef({ pr }: { pr: LinkedPr }) {
 const WORKING = ["proposed", "ready", "building", "built", "accepted", "rejected"]
 const ago = (at: string | null) => (at ? day(at) : "")
 
+// The words a change shows while cel works on it, and the words it shows once cel has said it went through.
+function saying(item: Item, change: BacklogAct): { doing: string; did: string } {
+  if (change.action === "ready") return { doing: `Signing off ${item.id}.`, did: `Signed off ${item.id}` }
+  if (change.action === "drop") return { doing: `Dropping ${item.id}.`, did: `Dropped ${item.id}` }
+  const dir = change.rank < (item.rank ?? 0) ? "up" : "down"
+  return { doing: `Moving ${item.id} ${dir}.`, did: `Moved ${item.id} ${dir}` }
+}
+
 interface Doing {
-  // sends one change; the screen says what came of it
-  act: (item: Item, act: BacklogAct, said: string) => Promise<void>
+  // sends one change; true when cel said it went through
+  act: (item: Item, change: BacklogAct) => Promise<boolean>
   error: string
+  // the words of the change on its way, until cel answers
+  pressing: string | null
 }
 
 function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; unknown: boolean; doing: Doing; rankMax: number }) {
@@ -180,15 +192,16 @@ function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; un
         <div className="actions">
           <Button
             disabled={item.status !== "proposed" || item.acceptance.length === 0}
+            aria-disabled={doing.pressing !== null || undefined}
             data-agent-confirm={`Signs off ${item.id}'s criteria, as you`}
-            onClick={() => void doing.act(item, { action: "ready" }, `Signed off ${item.id}`)}
+            onClick={() => void doing.act(item, { action: "ready" })}
           >
             Sign off
           </Button>
-          <Button disabled={!ranked || (item.rank ?? 0) <= 1} aria-keyshortcuts="Alt+ArrowUp" onClick={() => void doing.act(item, { action: "rank", rank: (item.rank ?? 2) - 1 }, `Moved ${item.id} up`)}>
+          <Button disabled={!ranked || (item.rank ?? 0) <= 1} aria-disabled={doing.pressing !== null || undefined} aria-keyshortcuts="Alt+ArrowUp" onClick={() => void doing.act(item, { action: "rank", rank: (item.rank ?? 2) - 1 })}>
             Move up
           </Button>
-          <Button disabled={!ranked || (item.rank ?? 0) >= rankMax} aria-keyshortcuts="Alt+ArrowDown" onClick={() => void doing.act(item, { action: "rank", rank: (item.rank ?? 0) + 1 }, `Moved ${item.id} down`)}>
+          <Button disabled={!ranked || (item.rank ?? 0) >= rankMax} aria-disabled={doing.pressing !== null || undefined} aria-keyshortcuts="Alt+ArrowDown" onClick={() => void doing.act(item, { action: "rank", rank: (item.rank ?? 0) + 1 })}>
             Move down
           </Button>
           <Button disabled={!live} aria-expanded={dropping} onClick={() => setDropping(!dropping)}>
@@ -204,11 +217,13 @@ function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; un
             <div className="actions">
               <Button
                 disabled={!reason || reason.includes("\n")}
+                aria-disabled={doing.pressing !== null || undefined}
                 data-agent-confirm={`Drops ${item.id}: ${reason}`}
                 onClick={async () => {
-                  await doing.act(item, { action: "drop", why: reason }, `Dropped ${item.id}`)
-                  setDropping(false)
-                  setWhy("")
+                  if (await doing.act(item, { action: "drop", why: reason })) {
+                    setDropping(false)
+                    setWhy("")
+                  }
                 }}
               >
                 Drop it
@@ -249,6 +264,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const [query, setQuery] = useState("")
   const [error, setError] = useState("")
   const [said, setSaid] = useState("")
+  const { pressing, press } = usePress()
   // the page's feed, as a stamp: a change of any item's status, title or archive place asks the server again, quietly
   const pageStamp = (feed.data?.items ?? []).map((i) => `${itemKey(i)}\u0001${i.status}\u0001${i.archived === true ? 1 : 0}\u0001${i.title}`).join("\u0002")
   const search = useBacklogSearch(ws, query, pageStamp)
@@ -320,18 +336,21 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     setStatus(linked.archived === true ? "archived" : DONE_STATUSES.includes(linked.status) ? "done" : "open")
   }, [asked, linked, onlyProduct, showing])
 
-  // One change at a time, sent as cel backlog would: the screen shows what came of it, and a refusal in cel's words
-  const act = async (item: Item, change: BacklogAct, did: string) => {
+  // One change at a time, sent as cel backlog would: the page says it is doing it at once, then what came of it. cel's refusal
+  // comes in its own words; when cel gives no answer at all the page says it does not know, and reads the backlog again.
+  const act = async (item: Item, change: BacklogAct): Promise<boolean> => {
+    const words = saying(item, change)
     setError("")
-    const r = await actOn(item, change)
-    if (r.ok) {
-      setSaid(did)
+    setSaid("")
+    const pressed = await press(words.doing, () => sendControl("/api/v2/backlog/act", JSON.stringify({ ws: item.ws, product: item.product, id: item.id, ...change })))
+    if (pressed.kind === "busy") return false
+    if (pressed.kind === "unknown") setSaid(NO_ANSWER)
+    else if (pressed.sent.ok) {
+      setSaid(words.did)
       setPicked(itemKey(item))
-    } else {
-      setSaid("")
-      setError(r.text)
-    }
+    } else setError(failedWords(pressed.sent))
     feed.refresh()
+    return pressed.kind === "answered" && pressed.sent.ok
   }
   // the item's rank can move as far as its product's last ranked item
   const rankMax = (i: Item) =>
@@ -343,7 +362,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     event.preventDefault()
     const to = (current.rank ?? 0) + (event.key === "ArrowUp" ? -1 : 1)
     if (current.rank === null || current.archived || !WORKING.includes(current.status) || to < 1 || to > rankMax(current)) return
-    void act(current, { action: "rank", rank: to }, `Moved ${current.id} ${event.key === "ArrowUp" ? "up" : "down"}`)
+    void act(current, { action: "rank", rank: to })
   }
 
   const lines: string[] = []
@@ -422,7 +441,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
               setSaid("")
             }}
             detailLabel="Selected item"
-            detail={<Details key={current ? itemKey(current) : ""} item={current ?? undefined} unknown={!!current && reviewsUnknown(current.ws)} doing={{ act, error }} rankMax={current ? rankMax(current) : 0} />}
+            detail={<Details key={current ? itemKey(current) : ""} item={current ?? undefined} unknown={!!current && reviewsUnknown(current.ws)} doing={{ act, error, pressing }} rankMax={current ? rankMax(current) : 0} />}
           />
         )}
         {empty.length > 0 && (
@@ -522,6 +541,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
         {lines.map((l) => (
           <p key={l}>{l}</p>
         ))}
+        {pressing && <p>{pressing}</p>}
         {said && <p>{said}</p>}
         {/* the search's one line: it changes when the archive's state does, never per keystroke */}
         {searching && <p className="meta bl-search-line">{archiveSaid(search, searchRows.length)}</p>}

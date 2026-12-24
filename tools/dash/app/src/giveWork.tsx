@@ -5,7 +5,8 @@ import { useState, type FormEvent, type ReactNode, type RefObject } from "react"
 import { sendControl } from "./api"
 import { productKey } from "./backlog"
 import { runKey } from "./runs"
-import { productsOf, startRun, usePipelines, type Started } from "./pipelines"
+import { productsOf, usePipelines, type Started } from "./pipelines"
+import { NOT_SURE_SENT, NOT_SURE_STARTED, failedWords, usePress } from "./press"
 import { Link, hrefFor } from "./router"
 
 // Give work: one box on every screen. Its destination is core, which routes an ask
@@ -23,31 +24,40 @@ export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInput
   const [picked, setPicked] = useState(CORE)
   const to = destinations.some((d) => d.value === picked) ? picked : CORE
   const [text, setText] = useState("")
-  const [busy, setBusy] = useState(false)
+  const { pressing, press } = usePress()
   const [said, setSaid] = useState<ReactNode>(null)
 
+  // the words say at once what is on its way; cel's answer, or that it gave none, comes after
   const send = async (event: FormEvent) => {
     event.preventDefault()
     const words = text.trim()
-    if (!words || busy) return
-    setBusy(true)
+    if (!words) return
     if (to === CORE) {
-      const sent = await sendControl("/api/v2/act", JSON.stringify({ action: "message", target: "root", args: { ...(ws === "all" ? {} : { ws }), text: words } }))
-      setBusy(false)
-      if (sent.ok) {
+      const pressed = await press("Sending to core.", () => sendControl("/api/v2/act", JSON.stringify({ action: "message", target: "root", args: { ...(ws === "all" ? {} : { ws }), text: words } })))
+      if (pressed.kind === "busy") return
+      if (pressed.kind === "unknown") return setSaid(NOT_SURE_SENT)
+      if (pressed.sent.ok) {
         setText("")
         setSaid("Sent to core, which routes it.")
-      } else setSaid(`Not sent: ${sent.text}`)
+      } else setSaid(pressed.sent.unknown ? NOT_SURE_SENT : `Not sent: ${failedWords(pressed.sent)}`)
       return
     }
     const product = products.find((p) => productKey(p) === to)
     if (!product) return
-    const r = await startRun(product.ws, product.name, words)
-    setBusy(false)
-    if (r.ok) {
-      setText("")
-      setSaid(<RunSaid run={r.run} ws={ws} />)
-    } else setSaid(`Not started: ${r.text}`)
+    const pressed = await press(`Starting ${product.name}'s run.`, () => sendControl("/api/v2/pipeline/start", JSON.stringify({ ws: product.ws, product: product.name, request: words })))
+    if (pressed.kind === "busy") return
+    if (pressed.kind === "unknown") return setSaid(NOT_SURE_STARTED)
+    if (!pressed.sent.ok) return setSaid(pressed.sent.unknown ? NOT_SURE_STARTED : `Not started: ${failedWords(pressed.sent)}`)
+    let run: Started | null = null
+    try {
+      const parsed = JSON.parse(pressed.sent.text) as Started
+      if (typeof parsed?.id === "string") run = parsed
+    } catch {
+      // no run named below
+    }
+    if (!run) return setSaid(NOT_SURE_STARTED)
+    setText("")
+    setSaid(<RunSaid run={run} ws={ws} />)
   }
 
   return (
@@ -80,12 +90,12 @@ export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInput
           value={text}
           onValueChange={setText}
         />
-        <Button type="submit" className="primary" disabled={busy || !text.trim()}>
+        <Button type="submit" className="primary" disabled={!text.trim()} aria-disabled={pressing !== null || undefined}>
           Send
         </Button>
       </form>
       <p aria-live="polite" className="meta">
-        {said}
+        {pressing ?? said}
       </p>
     </section>
   )

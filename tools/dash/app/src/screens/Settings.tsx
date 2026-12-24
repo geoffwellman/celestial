@@ -2,6 +2,7 @@ import { Button } from "@ui-sdk/react/button"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useMemo, useState } from "react"
 import { PageHelp } from "../pageHelp"
+import { NO_ANSWER, usePress } from "../press"
 import { GO_KEYS } from "../shortcuts"
 import { Bots } from "./Bots"
 import { chooseScheme, readScheme, type Scheme } from "../scheme"
@@ -16,7 +17,6 @@ import {
   SKILLS,
   SOURCE,
   UNUSED,
-  change,
   effectWord,
   pageOf,
   rowsOf,
@@ -24,6 +24,9 @@ import {
   treeOf,
   useSettings,
   valueWord,
+  outcomeOf,
+  sendSetting,
+  unknownOutcome,
   type Outcome,
   type Setting,
   type SettingsFeed,
@@ -350,6 +353,8 @@ export function Settings({ ws, product }: { ws: string; product?: string }) {
   const [notes, setNotes] = useState<Record<string, Outcome>>({})
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState("")
+  const { pressing, press } = usePress()
+  const working = busy || pressing !== null
   const tree = useMemo(() => treeOf(feed), [feed])
   const dirty = Object.keys(drafts)
 
@@ -373,7 +378,9 @@ export function Settings({ ws, product }: { ws: string; product?: string }) {
       return { ...d, [key]: value }
     })
   }
+  // Check or Save for each changed key in turn: its own words show while cel answers it, and cel's answer (or none) is kept per key.
   const run = async (verb: "check" | "save") => {
+    if (working) return
     setBusy(true)
     setSaid("")
     const next: Record<string, Outcome> = {}
@@ -381,19 +388,23 @@ export function Settings({ ws, product }: { ws: string; product?: string }) {
     for (const key of dirty) {
       // the other changes in this save, for cel's rules that span keys: a floor and its warning are judged together
       const others = Object.fromEntries(dirty.filter((k) => k !== key && /^[0-9]{1,9}$/.test(drafts[k])).map((k) => [k, drafts[k]]))
-      const out = await change(verb, key, drafts[key], others)
+      const label = feed?.keys.find((s) => s.key === key)?.label ?? key
+      const pressed = await press(`${verb === "check" ? "Checking" : "Saving"} ${label}.`, () => sendSetting(verb, key, drafts[key], others))
+      const out = pressed.kind === "answered" ? outcomeOf(pressed.sent) : unknownOutcome()
       next[key] = out
       if (verb === "check" || !out.ok) left[key] = drafts[key]
     }
     setNotes(next)
+    const unknown = Object.values(next).some((o) => o.unknown)
     if (verb === "save") {
       setDrafts(left)
       const saved = dirty.length - Object.keys(left).length
-      setSaid(saved ? `Saved through cel: ${saved} ${saved === 1 ? "setting" : "settings"}.${Object.keys(left).length ? " The rest were refused and are still unsaved." : ""}` : "Nothing was saved.")
+      setSaid(unknown ? NO_ANSWER : saved ? `Saved through cel: ${saved} ${saved === 1 ? "setting" : "settings"}.${Object.keys(left).length ? " The rest were refused and are still unsaved." : ""}` : "Nothing was saved.")
       refresh()
     } else {
       const bad = Object.values(next).filter((o) => !o.ok).length
-      setSaid(bad ? `cel refused ${bad} of ${dirty.length}.` : "cel checked: valid.")
+      setSaid(unknown ? NO_ANSWER : bad ? `cel refused ${bad} of ${dirty.length}.` : "cel checked: valid.")
+      if (unknown) refresh()
     }
     setBusy(false)
   }
@@ -485,17 +496,19 @@ export function Settings({ ws, product }: { ws: string; product?: string }) {
           <div className="st-savebar" role="region" aria-label="Save changes">
             <span className="st-saymsg">
               {dirty.length > 0 && <span>Unsaved changes: {dirty.length}. cel checks them before anything is written. </span>}
-              <span role="status">{said}</span>
+              <span role="status">{pressing ?? said}</span>
             </span>
-            <Button disabled={busy || dirty.length === 0} onClick={() => void run("check")}>
+            <Button disabled={dirty.length === 0} aria-disabled={working || undefined} onClick={() => !working && void run("check")}>
               Check
             </Button>
-            <Button disabled={busy || dirty.length === 0} onClick={() => void run("save")}>
+            <Button disabled={dirty.length === 0} aria-disabled={working || undefined} onClick={() => !working && void run("save")}>
               Save
             </Button>
             <Button
-              disabled={busy || dirty.length === 0}
+              disabled={dirty.length === 0}
+              aria-disabled={working || undefined}
               onClick={() => {
+                if (working) return
                 setDrafts({})
                 setNotes({})
                 setSaid("")

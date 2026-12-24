@@ -1,7 +1,8 @@
 import { Button } from "@ui-sdk/react/button"
 import { useState } from "react"
-import { sendControl } from "../api"
+import { sendControl, type Sent } from "../api"
 import { age, dayTime } from "../format"
+import { NO_ANSWER, failedWords, usePress, type Pressed } from "../press"
 import { usePoll } from "../runs"
 
 type Service = {
@@ -21,24 +22,32 @@ type Service = {
   permanent?: boolean
 }
 
-function Stop({ server }: { server: Service }) {
+type Press = (words: string, send: () => Promise<Sent>) => Promise<Pressed>
+
+function Stop({ server, press, working, reread }: { server: Service; press: Press; working: boolean; reread: () => void }) {
   const [state, setState] = useState<"ready" | "stopping" | "stopped">("ready")
   const [error, setError] = useState("")
   async function stop() {
+    if (state !== "ready" || working) return
     if (server.permanent && !window.confirm(`Stop permanent server ${server.name}? It will no longer be available.`)) return
     setState("stopping")
     setError("")
-    try {
-      const result = await sendControl("/api/v2/act", JSON.stringify({ action: "serve.stop", target: server.name, args: { started_at: server.started_at, permanent: server.permanent } }))
-      if (result.ok) return setState("stopped")
-      setError(result.text || "Could not stop this server.")
-    } catch {
-      setError("Could not reach the dashboard.")
+    const pressed = await press(`Stopping ${server.name}.`, () =>
+      sendControl("/api/v2/act", JSON.stringify({ action: "serve.stop", target: server.name, args: { started_at: server.started_at, permanent: server.permanent } })),
+    )
+    if (pressed.kind === "busy") return setState("ready")
+    if (pressed.kind === "unknown" || pressed.sent.unknown) {
+      setError(NO_ANSWER)
+      setState("ready")
+      reread()
+      return
     }
+    if (pressed.sent.ok) return setState("stopped")
+    setError(failedWords(pressed.sent))
     setState("ready")
   }
   return <>
-    <Button data-agent-confirm={`Stops ${server.permanent ? "permanent server" : "server"} ${server.name}`} disabled={state !== "ready"} onClick={stop} aria-label={`Stop ${server.name}`}>
+    <Button data-agent-confirm={`Stops ${server.permanent ? "permanent server" : "server"} ${server.name}`} disabled={state === "stopped"} aria-disabled={state === "stopping" || working || undefined} onClick={() => void stop()} aria-label={`Stop ${server.name}`}>
       {state === "ready" ? "Stop" : state === "stopping" ? "Stopping…" : "Stopped"}
     </Button>
     {error && <p role="alert">{error}</p>}
@@ -51,11 +60,13 @@ function Address({ server }: { server: Service }) {
 }
 
 export function Services() {
-  const { data, error } = usePoll<{ items: Service[]; incomplete: boolean }>("/api/v2/services?ws=all", 15000)
+  const { data, error, refresh } = usePoll<{ items: Service[]; incomplete: boolean }>("/api/v2/services?ws=all", 15000)
+  const { pressing, press } = usePress()
   const services = data?.items?.filter((s) => !s.kind) ?? []
   const servers = data?.items?.filter((s) => s.kind) ?? []
   return <section aria-labelledby="services-heading">
     <h2 id="services-heading">Services</h2>
+    {pressing && <p role="status">{pressing}</p>}
     {error && <p role="alert">Could not refresh the services.</p>}
     {!data && !error && <p>Reading the services.</p>}
     {data && <>
@@ -79,7 +90,7 @@ export function Services() {
             <th scope="row">{s.name}{s.permanent && " · permanent"}</th>
             <td>{s.product || "Unknown"}</td><td>{s.ref || "Unknown"}</td><td><Address server={s} /></td>
             <td>{s.last_request_at ? dayTime(s.last_request_at * 1000) : "Unknown"}</td>
-            <td>{s.owner || "Unknown"}</td><td>{s.kind === "preview" ? <Stop server={s} /> : "Not registered"}</td>
+            <td>{s.owner || "Unknown"}</td><td>{s.kind === "preview" ? <Stop server={s} press={press} working={pressing !== null} reread={refresh} /> : "Not registered"}</td>
           </tr>)}</tbody>
         </table>
       </div>}

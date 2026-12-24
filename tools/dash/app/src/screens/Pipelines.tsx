@@ -15,7 +15,9 @@ import {
   pipelineKey,
   placeOf,
   productsOf,
+  draftOf,
   sendDraft,
+  sendDraftRequest,
   usePipelineFile,
   usePipelines,
   whereOf,
@@ -27,6 +29,7 @@ import {
   type Problem,
 } from "../pipelines"
 import { SHARED, sharedOwner, useShared, type RunsProduct, type SharedAgent } from "../runs"
+import { NO_ANSWER, usePress } from "../press"
 import { PipelineCanvas } from "./PipelineCanvas"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
@@ -258,6 +261,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   const [said, setSaid] = useState("")
   const [view, setView] = useState<string | null>("steps")
   const [busy, setBusy] = useState(false)
+  const { press } = usePress()
   const base = useRef<string | null>(null)
   const gutter = useRef<HTMLPreElement>(null)
   const saved = justSaved && justSaved.text !== f.text ? justSaved : null
@@ -267,7 +271,15 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
 
   const validate = async () => {
     const t = text
-    const r = await sendDraft("check", row.ws, row.name, t)
+    setBusy(true)
+    setSaid("Asking cel to check the draft.")
+    const pressed = await press("Asking cel to check the draft.", () => sendDraftRequest("check", row.ws, row.name, t))
+    setBusy(false)
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
+      setSaid(NO_ANSWER)
+      return
+    }
+    const r = draftOf(pressed.sent)
     const c = r.checked
     if (c) setChecked({ text: t, c })
     if (c) setSaid(c.valid ? `Valid: ${plural(c.pipeline?.steps.length ?? 0, "step")}, the same check save makes.` : `Not valid: ${plural(c.problems.length, "problem")}, shown in YAML.`)
@@ -291,8 +303,14 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   const save = async () => {
     if (!canSave || draft === null) return
     setBusy(true)
-    const r = await sendDraft("save", row.ws, row.name, draft)
+    setSaid(`Saving ${f.file}.`)
+    const pressed = await press(`Saving ${f.file}.`, () => sendDraftRequest("save", row.ws, row.name, draft))
     setBusy(false)
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
+      setSaid(NO_ANSWER)
+      return
+    }
+    const r = draftOf(pressed.sent)
     if (r.ok && r.checked.saved) {
       setJustSaved({ text: draft, c: r.checked })
       setDraft(null)
@@ -328,7 +346,9 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   return (
     <>
       <div className="pipe-actions">
-        <Button onClick={() => void validate()}>Validate</Button>
+        <Button aria-disabled={busy || undefined} onClick={() => !busy && void validate()}>
+          Validate
+        </Button>
         <Button
           className="primary"
           disabled={!canSave}
@@ -387,7 +407,14 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
         <TabsPanel value="jobs">{pipeline ? <Jobs jobs={pipeline.recurring} /> : <p className="empty">The file does not validate yet.</p>}</TabsPanel>
         <TabsPanel value="yaml" className="pipe-yaml">
           {f.text === null && draft === null && exampleText && (
-            <Button onClick={() => start(exampleText)}>Start from the example</Button>
+            <Button
+              onClick={() => {
+                setSaid("Started a draft from the example.")
+                start(exampleText)
+              }}
+            >
+              Start from the example
+            </Button>
           )}
           <Field invalid={problems.length > 0}>
             <FieldLabel>{row.name}'s pipeline file (YAML)</FieldLabel>
@@ -420,7 +447,14 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
         </TabsPanel>
         <TabsPanel value="canvas" className="pipe-canvas">
           {f.text === null && draft === null && exampleText && (
-            <Button onClick={() => start(exampleText)}>Start from the example</Button>
+            <Button
+              onClick={() => {
+                setSaid("Started a draft from the example.")
+                start(exampleText)
+              }}
+            >
+              Start from the example
+            </Button>
           )}
           <PipelineCanvas
             draft={drawn}

@@ -20,7 +20,7 @@ const HEARD = (title) => ({
 const MERGED = { state: 'merged', merged_at: '2026-12-18T10:00:00Z' };
 
 // one workspace of one product, a talk held in it, and the stand-in cel: every mail it is given is kept (a failed send too)
-const setup = ({ openRows = [], views = {}, items = [], prView, prDeadlineMs, openNull = false } = {}) => {
+const setup = ({ openRows = [], views = {}, items = [], prView, prDeadlineMs, openNull = false, configured = true, grant = null } = {}) => {
   const root = mkdtempSync(join(tmpdir(), 'talk-test-'));
   const wsdir = join(root, 'alpha');
   mkdirSync(join(wsdir, '.cel', 'products', 'widget', 'core', 'talks'), { recursive: true });
@@ -62,7 +62,7 @@ const setup = ({ openRows = [], views = {}, items = [], prView, prDeadlineMs, op
     visibleCards: async (list) => list,
     withheldPr: async () => false,
     pipelines: { owners: async () => false, start: async () => [500, ''] },
-    providers: { gemini: { name: 'gemini', label: 'Gemini', defaultModel: 'm', defaultVoice: 'v', usdPerMinute: 0.02, rateSource: 'test', configured: () => true, missingLine: '', startMs: 60000, explainClose: () => null } },
+    providers: { gemini: { name: 'gemini', label: 'Gemini', defaultModel: 'm', defaultVoice: 'v', usdPerMinute: 0.02, rateSource: 'test', configured: () => configured, ...(grant ? { grant } : {}), missingLine: 'Talk needs a key.', startMs: 60000, explainClose: () => null } },
     configFile: () => join(root, 'missing.yaml'),
     now: () => T0,
   });
@@ -110,6 +110,18 @@ const sentLive = async (f, s, title = T_NEW) => {
   await f.tool(s, 'draft_request', { title, why: 'Sent live.' });
   assert.equal((await f.tool(s, 'hand_off', { draft: 1 }, HEARD(title))).sent, 'core');
 };
+
+test('a talk that could not start is marked refused with its reason, so the page never reads it as no answer', async () => {
+  const start = async (f) => {
+    const got = {};
+    const res = { writeHead(code, headers) { got.code = code; got.outcome = headers['x-cel-outcome']; return this; }, end(t) { got.line = JSON.parse(t).line; } };
+    await f.talk.handle({ method: 'POST', url: '/api/talk/grant', headers: {} }, res, async () => ({ ws: 'alpha', product: 'widget' }));
+    return got;
+  };
+  assert.deepEqual(await start(setup({ configured: false })), { code: 503, outcome: 'refused', line: 'Talk needs a key.' });
+  const bad = Object.assign(new Error('Google refused the key.'), { code: 502 });
+  assert.deepEqual(await start(setup({ grant: async () => { throw bad; } })), { code: 502, outcome: 'refused', line: 'Google refused the key.' });
+});
 
 test('a1 replay of 17 Dec: a request the owner cancelled is not sent when the talk ends, and the talk shows it cancelled', async () => {
   const f = setup();

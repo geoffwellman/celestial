@@ -26,6 +26,9 @@ const posts: { url: string; csrf: string | null; body: Record<string, unknown> }
 const bulk: { items: { id: string; action: string; value?: string }[] }[] = []
 // the stand-in server: its run, whether it answers at all, and a refusal it gives a POST instead of starting one
 const server: { run: LandRun | null; down: boolean; refuse: { status: number; text: string } | null } = { run: null, down: false, refuse: null }
+// a held answer for the Land all POST: while set it waits; `landFail` makes cel give no answer to it at all
+let landGate: Promise<void> | null = null
+let landFail = false
 
 const changes: PullRequest = { ws: "alpha", repo: "widget", number: 8, title: "Fix the gadget", url: "https://example.invalid/pr/8", branch: "ABC-2-y", review: "CHANGES_REQUESTED", mergeable: "CONFLICTING", draft: false, checks: "green", product: "widget" }
 const approvedWith = (number: number, checks: PullRequest["checks"]): PullRequest => ({ ws: "alpha", repo: "widget", number, title: `Change ${number}`, url: `https://example.invalid/pr/${number}`, branch: `ABC-${number}-z`, review: "APPROVED", mergeable: "MERGEABLE", draft: false, checks, product: "widget" })
@@ -48,6 +51,8 @@ beforeEach(() => {
   server.run = null
   server.down = false
   server.refuse = null
+  landGate = null
+  landFail = false
   history.replaceState(null, "", "/")
   vi.stubGlobal(
     "fetch",
@@ -59,6 +64,8 @@ beforeEach(() => {
         if (init?.method !== "POST") return Response.json({ run: server.run })
         const body = JSON.parse(String(init.body)) as { prs: { ws: string; repo: string; number: number }[] }
         posts.push({ url: u, csrf: new Headers(init.headers).get("x-cel-csrf"), body })
+        if (landGate) await landGate
+        if (landFail) throw new TypeError("Failed to fetch")
         if (server.refuse) return new Response(server.refuse.text, { status: server.refuse.status })
         server.run = { started: "2026-12-05T10:00:00.000Z", finished: null, done: false, prs: body.prs.map((p, i) => ({ ws: p.ws, ref: `${p.repo}#${p.number}`, state: i ? "waiting" : "landing", said: "" })) }
         return Response.json({ run: server.run }, { status: 202 })
@@ -226,6 +233,50 @@ test("an approved PR with red checks alone leaves nothing to land", async () => 
   expect(d).toHaveTextContent("No PR is approved at its head with its checks green right now, so there is nothing to land.")
   expect(within(d).getByRole("button", { name: "Land 0 PRs" })).toBeDisabled()
   expect(posts).toHaveLength(0)
+})
+
+test("a Land all says it is landing the PRs at once, and its confirm is held until cel answers", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  landGate = promise
+  feed = home({ prs: [...home().prs, approvedWith(9, "green")] })
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  const d = await openDialog(user)
+  await waitFor(() => expect(within(d).getByRole("button", { name: "Land 2 PRs" })).toBeEnabled())
+  await user.click(within(d).getByRole("button", { name: "Land 2 PRs" }))
+  expect(within(dialog()).getByText("Landing 2 PRs.")).toBeInTheDocument()
+  expect(within(dialog()).getByRole("button", { name: "Land 2 PRs" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(within(dialog()).getByRole("button", { name: "Land 2 PRs" }))
+  resolve()
+  await waitFor(() => expect(lines("Results")).toEqual(["widget#7: landing now", "widget#9: waiting its turn"]))
+  expect(posts).toHaveLength(1)
+  expect(within(dialog()).queryByText("Landing 2 PRs.")).toBeNull()
+})
+
+test("a refused Land all says cel's reason, and the confirm works again", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  landGate = promise
+  server.refuse = { status: 403, text: "land all approved is the owner's, and this dashboard is an agent's (CEL_ROLE=solo) - nothing landed" }
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  await confirm(user, await openDialog(user), "Land 1 PR")
+  expect(within(dialog()).getByText("Landing 1 PR.")).toBeInTheDocument()
+  resolve()
+  expect(await within(dialog()).findByRole("alert")).toHaveTextContent("Nothing was landed: land all approved is the owner's")
+  expect(within(dialog()).queryByText("Landing 1 PR.")).toBeNull()
+  expect(within(dialog()).getByRole("button", { name: "Land 1 PR" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("when cel gives no answer to a Land all, the dialog says it does not know whether anything landed", async () => {
+  const user = userEvent.setup()
+  landFail = true
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  await confirm(user, await openDialog(user), "Land 1 PR")
+  expect(await within(dialog()).findByText("Not sure it landed: cel did not answer. Look at the PR before you land it again.")).toBeInTheDocument()
+  expect(within(dialog()).queryByRole("alert")).toBeNull()
 })
 
 test("cancel closes the dialog and lands nothing", async () => {
