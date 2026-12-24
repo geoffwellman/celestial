@@ -398,14 +398,15 @@ _doctor_started_box() { # <count now> <minutes ago>:<count>...
 # over the half hour the box is at 100, and the line is green. The sample of two
 # minutes ago alone would say 300.
 test_doctor_one_burst_does_not_turn_the_process_rate_red() {
-  _doctor_started_box 1180000 28:1012000 13:1060000 2:1144000
+  # a little over the round number, here and below, so a few seconds passing before the line is read change nothing
+  _doctor_started_box 1180840 28:1012000 13:1060000 2:1144000
   local out rc=0; out="$(doctor_started_line)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
   assert_eq "$out" "processes started: 100/sec over the last 28 min (bound 200)" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 test_doctor_a_lasting_process_rate_is_red_and_names_who_starts_the_most() {
-  _doctor_started_box 1504000 28:1000000 13:1270000 2:1468000
+  _doctor_started_box 1505600 28:1000000 13:1270000 2:1468000
   local out rc=0; out="$(doctor_started_line)" || rc=$?
   assert_eq "$rc" 1 || { echo "$out"; rm -rf "$T"; return 1; }
   assert_eq "$out" "processes started: 300/sec over the last 28 min (bound 200) - most now from cel-steward 520" || { rm -rf "$T"; return 1; }
