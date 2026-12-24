@@ -164,8 +164,10 @@ pub fn of_files(mb: &dyn Mailboxes, ws: &str) -> io::Result<Meaning> {
 /// The meaning of `ws` as the store reads it: the candidates come from the
 /// store's own indexed columns, the rest by the same rules.
 pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
-    let c = store.connect()?;
-    if !db::mailbox_exists(&c, ws)? {
+    let Some(c) = store.open_read(ws)? else {
+        return Ok(Meaning::default());
+    };
+    if !db::mailbox_exists(&c)? {
         return Ok(Meaning::default());
     }
     let parse = |sql: &str, args: &[&str]| -> io::Result<Vec<Value>> {
@@ -177,16 +179,13 @@ pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
             .map_err(io::Error::other)?;
         Ok(raws.iter().filter_map(|r| db::value_of(r)).collect())
     };
-    let every = parse(
-        "SELECT raw FROM mail WHERE ws = ?1 AND rec = 1 ORDER BY seq",
-        &[ws],
-    )?;
+    let every = parse("SELECT raw FROM mail WHERE rec = 1 ORDER BY seq", &[])?;
     let mut recipients: BTreeSet<String> = {
         let mut st = c
-            .prepare("SELECT DISTINCT to_ FROM mail WHERE ws = ?1 AND rec = 1 AND to_ IS NOT NULL AND to_ <> 'all' AND to_ <> ''")
+            .prepare("SELECT DISTINCT to_ FROM mail WHERE rec = 1 AND to_ IS NOT NULL AND to_ <> 'all' AND to_ <> ''")
             .map_err(io::Error::other)?;
         let set = st
-            .query_map([ws], |r| r.get::<_, String>(0))
+            .query_map([], |r| r.get::<_, String>(0))
             .map_err(io::Error::other)?
             .collect::<rusqlite::Result<BTreeSet<String>>>()
             .map_err(io::Error::other)?;
@@ -205,11 +204,11 @@ pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
     {
         let mut st = c
             .prepare(
-                "SELECT to_, raw FROM mail WHERE ws = ?1 AND rec = 1 AND to_ IS NOT NULL \
+                "SELECT to_, raw FROM mail WHERE rec = 1 AND to_ IS NOT NULL \
                  AND kind IS NOT 'resolution' ORDER BY seq",
             )
             .map_err(io::Error::other)?;
-        let mut rows = st.query([ws]).map_err(io::Error::other)?;
+        let mut rows = st.query([]).map_err(io::Error::other)?;
         let mut at = 0;
         while let Some(r) = rows.next().map_err(io::Error::other)? {
             let to: String = r.get(0).map_err(io::Error::other)?;

@@ -1,10 +1,15 @@
-//! The store's file: where it lives, how each connection is set up, its
-//! schema, and the rows of a mailbox as the traits read them.
+//! The store's files: one `<folder>/<ws>.db` per workspace, how each is opened,
+//! its schema, and the rows of a mailbox as the traits read them.
 //!
 //! Every connection is short. A read is one statement in autocommit mode, so
 //! no read transaction stays open; each change is one `BEGIN IMMEDIATE`,
 //! committed before its call returns. What keeps a mailbox to one writer from
 //! its look to its last change is [`Store::lock`], not a transaction.
+//!
+//! A read creates nothing. A workspace with no file, an empty file, or a file
+//! with no schema yet reads as a missing mailbox, and only a write makes a
+//! file. A file that cannot be opened, or whose schema or name is wrong, fails
+//! with an error that names it; no other workspace's file is touched.
 
 use cel_format::json::Value;
 use cel_format::mailbox::{parse_line, Entry, Scan};
@@ -17,21 +22,21 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The store's file name, beside the mailboxes it holds.
-pub const STORE_FILE: &str = "cel.db";
+/// The extension of a workspace's store file: `<folder>/<ws>.db`.
+pub const DB_EXT: &str = "db";
 
 /// `PRAGMA user_version` of the schema below.
 const SCHEMA_VERSION: i64 = 1;
 
 /// How long a connection waits for another writer's transaction (an import's
-/// is the longest) before it gives up.
+/// is the longest), or for a file another opener is making a WAL one, before
+/// it gives up.
 const BUSY: Duration = Duration::from_secs(30);
 
 const SCHEMA: &str = r#"
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE mail (
   seq   INTEGER PRIMARY KEY AUTOINCREMENT, -- never used again: a watcher asks for what is past the last it saw
-  ws    TEXT NOT NULL,
   raw   TEXT NOT NULL,
   rec   INTEGER NOT NULL DEFAULT 1 CHECK (rec IN (0, 1)),
   nl    INTEGER NOT NULL DEFAULT 1 CHECK (nl IN (0, 1)),
@@ -44,23 +49,18 @@ CREATE TABLE mail (
   via   TEXT GENERATED ALWAYS AS (CASE WHEN rec = 1 AND json_type(raw, '$.via') = 'text' THEN json_extract(raw, '$.via') END) STORED,
   CHECK (rec = 0 OR (json_valid(raw) AND json_type(raw) = 'object'))
 );
-CREATE INDEX mail_ws ON mail (ws, seq);
-CREATE INDEX mail_unread ON mail (ws, to_, id) WHERE rec = 1 AND kind IS NOT 'resolution';
-CREATE INDEX mail_ref ON mail (ws, ref, kind) WHERE ref IS NOT NULL;
-CREATE INDEX mail_fp ON mail (ws, fp, from_, to_) WHERE fp IS NOT NULL;
-CREATE INDEX mail_via ON mail (ws, via) WHERE via IS NOT NULL;
+CREATE INDEX mail_unread ON mail (to_, id) WHERE rec = 1 AND kind IS NOT 'resolution';
+CREATE INDEX mail_ref ON mail (ref, kind) WHERE ref IS NOT NULL;
+CREATE INDEX mail_fp ON mail (fp, from_, to_) WHERE fp IS NOT NULL;
+CREATE INDEX mail_via ON mail (via) WHERE via IS NOT NULL;
 CREATE TABLE mail_archive (
   seq INTEGER PRIMARY KEY,
-  ws  TEXT NOT NULL,
   raw TEXT NOT NULL,
   nl  INTEGER NOT NULL DEFAULT 1 CHECK (nl IN (0, 1))
 );
-CREATE INDEX mail_archive_ws ON mail_archive (ws, seq);
 CREATE TABLE cursor (
-  ws   TEXT NOT NULL,
-  name TEXT NOT NULL,
-  body TEXT NOT NULL,
-  PRIMARY KEY (ws, name)
+  name TEXT PRIMARY KEY,
+  body TEXT NOT NULL
 ) WITHOUT ROWID;
 "#;
 
@@ -75,8 +75,13 @@ impl<T> IoExt<T> for rusqlite::Result<T> {
     }
 }
 
-/// The mailboxes of one inbox folder, kept in `<folder>/cel.db`. Opening one
-/// touches nothing until a method runs.
+/// Names `path` in a SQLite failure, so that a damaged file is named.
+fn named<T>(path: &Path, r: rusqlite::Result<T>) -> io::Result<T> {
+    r.map_err(|e| io::Error::other(format!("{}: {e}", path.display())))
+}
+
+/// The mailboxes of one inbox folder: each workspace's mail is `<folder>/<ws>.db`.
+/// Opening one touches nothing until a method runs.
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
@@ -90,34 +95,68 @@ impl Store {
         }
     }
 
-    /// The folder the store and its mailboxes are in.
+    /// The folder the store files and their mailboxes are in.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// The database file: `<folder>/cel.db`.
-    pub fn file(&self) -> PathBuf {
-        self.dir.join(STORE_FILE)
+    /// The store file of `ws`: `<folder>/<ws>.db`.
+    pub fn file(&self, ws: &str) -> PathBuf {
+        self.dir.join(format!("{ws}.{DB_EXT}"))
     }
 
-    /// The lock of the mailbox `ws`, `<folder>/<ws>.mail.lock`, held until
-    /// the file is dropped. Every writer of the mailbox takes it.
+    /// The lock of the mailbox `ws`, `<folder>/<ws>.mail.lock`, held until the
+    /// file is dropped. Every writer of the mailbox takes it.
     pub(crate) fn lock(&self, ws: &str) -> io::Result<File> {
         let f = cel_format::lock::open_append(&self.dir.join(format!("{ws}.mail.lock")))?;
         cel_format::lock::lock(&f)?;
         Ok(f)
     }
 
+    /// The import lock of `ws`, `<folder>/<ws>.import.lock`: one import of a
+    /// workspace at a time, held for that workspace alone.
+    pub(crate) fn import_lock(&self, ws: &str) -> io::Result<File> {
+        let f = cel_format::lock::open_append(&self.dir.join(format!("{ws}.import.lock")))?;
+        cel_format::lock::lock(&f)?;
+        Ok(f)
+    }
+
+    /// The workspaces with a store file in the folder, in name order: every
+    /// `<ws>.db`, whether or not it holds a mailbox.
+    pub fn names(&self) -> io::Result<Vec<String>> {
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut names = BTreeSet::new();
+        for e in rd {
+            let e = e?;
+            if !e.file_type()?.is_file() {
+                continue;
+            }
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
+            if let Some(ws) = name.strip_suffix(".db").filter(|w| !w.is_empty()) {
+                names.insert(ws.to_string());
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
+
     /// The archive of `ws` as the file `<ws>.archive.jsonl` would hold it: the
     /// lines prune moved out of the mailbox, in order.
     pub fn archive_bytes(&self, ws: &str) -> io::Result<Vec<u8>> {
-        let c = self.connect()?;
+        let Some(c) = self.open_read(ws)? else {
+            return Ok(Vec::new());
+        };
         let mut st = c
-            .prepare("SELECT raw, nl FROM mail_archive WHERE ws = ?1 ORDER BY seq")
+            .prepare("SELECT raw, nl FROM mail_archive ORDER BY seq")
             .io()?;
         let mut out = Vec::new();
         for row in st
-            .query_map([ws], |r| {
+            .query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? == 1))
             })
             .io()?
@@ -131,61 +170,75 @@ impl Store {
         Ok(out)
     }
 
-    /// A connection to the store, its schema in place. Creates the file (0600)
-    /// on first use.
-    pub(crate) fn connect(&self) -> io::Result<Connection> {
-        connect_at(&self.file())
-    }
-}
-
-fn connect_at(path: &Path) -> io::Result<Connection> {
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    if !path.exists() {
-        // Made 0600 before SQLite sees it: the file holds the mail.
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(path)?;
-    }
-    // SQLite turns an opener away at once, whatever its busy timeout, while
-    // another connection makes the file a WAL one or tidies up as the last to
-    // close it. Every cel command opens and closes the store, so that is
-    // waited out here.
-    let end = Instant::now() + BUSY;
-    loop {
-        match open(path) {
-            Err(e) if is_busy(&e) && Instant::now() < end => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            r => return r,
+    /// The store of `ws` for reading: None when there is no file, or none with
+    /// a schema yet (an empty file). Creates nothing.
+    pub(crate) fn open_read(&self, ws: &str) -> io::Result<Option<Connection>> {
+        let path = self.file(ws);
+        if !path.is_file() {
+            return Ok(None);
         }
+        let conn = named(&path, Connection::open_with_flags(&path, rw_flags()))?;
+        named(&path, conn.busy_timeout(BUSY))?;
+        let v = named(
+            &path,
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)),
+        )?;
+        if v == 0 {
+            return Ok(None);
+        }
+        check_version(v, &path)?;
+        check_name(&conn, ws, &path)?;
+        Ok(Some(conn))
+    }
+
+    /// The store of `ws` for writing: made (0600, with its schema and its name)
+    /// when there is no file yet.
+    pub(crate) fn open_write(&self, ws: &str) -> io::Result<Connection> {
+        let path = self.file(ws);
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        if !path.exists() {
+            // Made 0600 before SQLite sees it: the file holds the mail.
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(&path)?;
+        }
+        // SQLite turns an opener away at once, whatever its busy timeout, while
+        // another connection makes the file a WAL one or tidies up as the last
+        // to close it. Every cel command opens and closes the store, so that is
+        // waited out here.
+        let end = Instant::now() + BUSY;
+        let conn = loop {
+            match open_wal(&path) {
+                Err(e) if is_busy(&e) && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                r => break named(&path, r)?,
+            }
+        };
+        ensure_schema(&conn, ws, &path)?;
+        restrict(&path)?;
+        Ok(conn)
     }
 }
 
-fn is_busy(e: &io::Error) -> bool {
-    e.get_ref()
-        .and_then(|e| e.downcast_ref::<rusqlite::Error>())
-        .and_then(rusqlite::Error::sqlite_error_code)
-        == Some(rusqlite::ErrorCode::DatabaseBusy)
+fn rw_flags() -> OpenFlags {
+    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
 }
 
-fn open(path: &Path) -> io::Result<Connection> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .io()?;
-    conn.busy_timeout(BUSY).io()?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = OFF;",
-    )
-    .io()?;
-    ensure_schema(&conn)?;
-    restrict(path)?;
+/// A connection in WAL mode, which a write needs and a read does not change.
+fn open_wal(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(path, rw_flags())?;
+    conn.busy_timeout(BUSY)?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
     Ok(conn)
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
 }
 
 /// The database, its write-ahead log and its shared memory file are all
@@ -202,37 +255,62 @@ fn restrict(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn ensure_schema(conn: &Connection) -> io::Result<()> {
-    let v: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .io()?;
+fn check_version(v: i64, path: &Path) -> io::Result<()> {
     if v == SCHEMA_VERSION {
         return Ok(());
     }
-    if v != 0 {
-        return Err(io::Error::other(format!(
-            "the store's schema is version {v}; this cel reads version {SCHEMA_VERSION}"
-        )));
+    Err(io::Error::other(format!(
+        "{}: its schema is version {v}; this cel reads version {SCHEMA_VERSION}",
+        path.display()
+    )))
+}
+
+/// A store file names its workspace in its own `meta`. A file copied or renamed
+/// by hand names another, and is refused, with both names.
+fn check_name(conn: &Connection, ws: &str, path: &Path) -> io::Result<()> {
+    match meta_get(conn, "name")? {
+        Some(n) if n == ws => Ok(()),
+        Some(n) => Err(io::Error::other(format!(
+            "{}: this file is workspace '{n}', not '{ws}' - it was copied or renamed by hand; refused",
+            path.display()
+        ))),
+        None => Err(io::Error::other(format!(
+            "{}: it names no workspace - refused",
+            path.display()
+        ))),
     }
-    // Two first connections may race to create it: the second one waits on
-    // the write lock, then finds the schema there.
-    conn.execute_batch("BEGIN IMMEDIATE").io()?;
-    let made = conn
-        .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-        .and_then(|v| {
-            if v == 0 {
+}
+
+/// Creates the schema in an empty store file, and checks an existing one. Two
+/// first connections may race to create it: the second one waits on the write
+/// lock, then finds the schema there.
+fn ensure_schema(conn: &Connection, ws: &str, path: &Path) -> io::Result<()> {
+    let version = |c: &Connection| {
+        named(
+            path,
+            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)),
+        )
+    };
+    if version(conn)? == 0 {
+        named(path, conn.execute_batch("BEGIN IMMEDIATE"))?;
+        let made = (|| -> rusqlite::Result<()> {
+            if version(conn).is_ok_and(|v| v == 0) {
                 conn.execute_batch(SCHEMA)?;
+                conn.execute("INSERT INTO meta (key, value) VALUES ('name', ?1)", [ws])?;
                 conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
             }
             Ok(())
-        });
-    match made {
-        Ok(()) => conn.execute_batch("COMMIT").io(),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(io::Error::other(e))
+        })();
+        match made {
+            Ok(()) => named(path, conn.execute_batch("COMMIT"))?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(io::Error::other(format!("{}: {e}", path.display())));
+            }
         }
     }
+    check_version(version(conn)?, path)?;
+    check_name(conn, ws, path)
 }
 
 pub(crate) fn meta_get(conn: &Connection, key: &str) -> io::Result<Option<String>> {
@@ -251,37 +329,19 @@ pub(crate) fn meta_put(conn: &Connection, key: &str, value: &str) -> io::Result<
     .map(drop)
 }
 
-/// Every workspace the store holds anything of: a mailbox, an archive or a
-/// cursor.
-pub(crate) fn known(conn: &Connection) -> io::Result<BTreeSet<String>> {
-    let mut st = conn
-        .prepare(
-            "SELECT substr(key, 9) FROM meta WHERE substr(key, 1, 8) = 'mailbox:' \
-             UNION SELECT ws FROM mail UNION SELECT ws FROM mail_archive \
-             UNION SELECT ws FROM cursor",
-        )
-        .io()?;
-    let v = st
-        .query_map([], |r| r.get(0))
+/// Records that the store was changed in itself, so that no import takes the
+/// files over it unasked. An import clears it.
+pub(crate) fn mark_written(conn: &Connection) -> io::Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO meta (key, value) VALUES ('written', '1')")
         .io()?
-        .collect::<rusqlite::Result<_>>()
-        .io()?;
-    Ok(v)
-}
-
-/// Records that `ws` was changed in the store itself, so that no import takes
-/// the files over it unasked. An import clears it.
-pub(crate) fn mark_written(conn: &Connection, ws: &str) -> io::Result<()> {
-    conn.prepare_cached("INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')")
-        .io()?
-        .execute([format!("written:{ws}")])
+        .execute([])
         .io()
         .map(drop)
 }
 
-/// Whether `ws` was changed in the store since it was last imported.
-pub(crate) fn written(conn: &Connection, ws: &str) -> io::Result<bool> {
-    Ok(meta_get(conn, &format!("written:{ws}"))?.is_some())
+/// Whether the store was changed since it was last imported.
+pub(crate) fn written(conn: &Connection) -> io::Result<bool> {
+    Ok(meta_get(conn, "written")?.is_some())
 }
 
 /// Whether SQLite reads `raw` as a JSON object, which the schema asks of a
@@ -294,14 +354,14 @@ pub(crate) fn reads(conn: &Connection, raw: &str) -> io::Result<bool> {
         .io()
 }
 
-/// Whether the mailbox `ws` exists: it was held, imported or created.
-pub(crate) fn mailbox_exists(conn: &Connection, ws: &str) -> io::Result<bool> {
-    Ok(meta_get(conn, &format!("mailbox:{ws}"))?.is_some())
+/// Whether the mailbox exists: it was held, imported or created.
+pub(crate) fn mailbox_exists(conn: &Connection) -> io::Result<bool> {
+    Ok(meta_get(conn, "mailbox")?.is_some())
 }
 
-/// Makes the mailbox `ws` exist (an empty one counts, as a file does).
-pub(crate) fn mailbox_create(conn: &Connection, ws: &str) -> io::Result<()> {
-    meta_put(conn, &format!("mailbox:{ws}"), "1")
+/// Makes the mailbox exist (an empty one counts, as a file does).
+pub(crate) fn mailbox_create(conn: &Connection) -> io::Result<()> {
+    meta_put(conn, "mailbox", "1")
 }
 
 /// One line of a mailbox as the store keeps it: its text without the newline,
@@ -315,13 +375,13 @@ pub(crate) struct Row {
     pub nl: bool,
 }
 
-/// Every line of `ws` in file order.
-pub(crate) fn rows(conn: &Connection, ws: &str) -> io::Result<Vec<Row>> {
+/// Every line of the mailbox in file order.
+pub(crate) fn rows(conn: &Connection) -> io::Result<Vec<Row>> {
     let mut st = conn
-        .prepare_cached("SELECT seq, raw, rec, nl FROM mail WHERE ws = ?1 ORDER BY seq")
+        .prepare_cached("SELECT seq, raw, rec, nl FROM mail ORDER BY seq")
         .io()?;
     let v = st
-        .query_map([ws], |r| {
+        .query_map([], |r| {
             Ok(Row {
                 seq: r.get(0)?,
                 raw: r.get(1)?,
@@ -335,13 +395,11 @@ pub(crate) fn rows(conn: &Connection, ws: &str) -> io::Result<Vec<Row>> {
     Ok(v)
 }
 
-/// Whether `ws` holds any line.
-pub(crate) fn has_rows(conn: &Connection, ws: &str) -> io::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM mail WHERE ws = ?1)",
-        [ws],
-        |r| r.get::<_, bool>(0),
-    )
+/// Whether the mailbox holds any line.
+pub(crate) fn has_rows(conn: &Connection) -> io::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM mail)", [], |r| {
+        r.get::<_, bool>(0)
+    })
     .io()
 }
 
@@ -382,49 +440,49 @@ pub(crate) fn bytes_of(rows: &[Row]) -> Vec<u8> {
     b
 }
 
-/// The length of `ws`'s mailbox file, as the store last recorded it.
-pub(crate) fn len_of(conn: &Connection, ws: &str) -> io::Result<u64> {
-    match meta_get(conn, &format!("len:{ws}"))? {
+/// The length of the mailbox file, as the store last recorded it.
+pub(crate) fn len_of(conn: &Connection) -> io::Result<u64> {
+    match meta_get(conn, "len")? {
         Some(v) => Ok(v.parse().unwrap_or(0)),
         None => Ok(0),
     }
 }
 
-/// Records that `ws` changed: its revision moves, its time is now, and its
-/// file is `len` bytes long. Equal stamps mean the same mail.
-pub(crate) fn mark_changed(conn: &Connection, ws: &str, len: u64) -> io::Result<()> {
-    let rev = meta_get(conn, &format!("rev:{ws}"))?
+/// Records that the mailbox changed: its revision moves, its time is now, and
+/// its file is `len` bytes long. Equal stamps mean the same mail.
+pub(crate) fn mark_changed(conn: &Connection, len: u64) -> io::Result<()> {
+    let rev = meta_get(conn, "rev")?
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0)
         + 1;
-    meta_put(conn, &format!("rev:{ws}"), &rev.to_string())?;
-    meta_put(conn, &format!("len:{ws}"), &len.to_string())?;
+    meta_put(conn, "rev", &rev.to_string())?;
+    meta_put(conn, "len", &len.to_string())?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    meta_put(conn, &format!("changed:{ws}"), &now.to_string())
+    meta_put(conn, "changed", &now.to_string())
 }
 
-/// The stamp of `ws` now: None when it has no mailbox.
-pub(crate) fn stamp_of(conn: &Connection, ws: &str) -> io::Result<Option<Stamp>> {
-    if !mailbox_exists(conn, ws)? {
+/// The stamp of the mailbox now: None when it has none.
+pub(crate) fn stamp_of(conn: &Connection) -> io::Result<Option<Stamp>> {
+    if !mailbox_exists(conn)? {
         return Ok(None);
     }
-    let rev = meta_get(conn, &format!("rev:{ws}"))?
+    let rev = meta_get(conn, "rev")?
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-    let now = meta_get(conn, &format!("changed:{ws}"))?
+    let now = meta_get(conn, "changed")?
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-    Ok(Some(Stamp::new(0, len_of(conn, ws)?, (rev, now))))
+    Ok(Some(Stamp::new(0, len_of(conn)?, (rev, now))))
 }
 
 /// The mailbox's modification time, from the store's record of it.
-pub(crate) fn changed_at(conn: &Connection, ws: &str) -> io::Result<Option<SystemTime>> {
-    if !mailbox_exists(conn, ws)? {
+pub(crate) fn changed_at(conn: &Connection) -> io::Result<Option<SystemTime>> {
+    if !mailbox_exists(conn)? {
         return Ok(None);
     }
-    let nanos = meta_get(conn, &format!("changed:{ws}"))?
+    let nanos = meta_get(conn, "changed")?
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     Ok(Some(UNIX_EPOCH + Duration::from_nanos(nanos)))
@@ -443,11 +501,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_store_file_is_created_owner_only_with_its_schema() {
+    fn a_store_file_is_created_owner_only_with_its_schema_and_name() {
         let d = std::env::temp_dir().join(format!("cel-store-db-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let s = Store::at(&d);
-        let c = s.connect().unwrap();
+        let c = s.open_write("w").unwrap();
         let n: i64 = c
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
@@ -456,8 +514,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 4, "meta, mail, mail_archive and cursor");
+        assert_eq!(meta_get(&c, "name").unwrap().as_deref(), Some("w"));
         drop(c);
-        for f in ["cel.db", "cel.db-wal", "cel.db-shm"] {
+        for f in ["w.db", "w.db-wal", "w.db-shm"] {
             let p = d.join(f);
             if p.exists() {
                 let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;

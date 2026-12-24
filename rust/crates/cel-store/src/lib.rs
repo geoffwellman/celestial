@@ -1,5 +1,5 @@
-//! `cel-store`: the inbox's mailboxes and cursors in one SQLite file,
-//! `<inbox folder>/cel.db` (design CEL-b37-sqlite-store.design.md, section 2).
+//! `cel-store`: the inbox's mailboxes and cursors, one SQLite file per
+//! workspace, `<inbox folder>/<ws>.db`.
 //!
 //! The store implements the [`cel_format::mailboxes`] traits, so a program
 //! given either implementation behaves the same way. Nothing uses it by
@@ -16,5 +16,5 @@ mod semantics;
 mod verify;
 
 pub use cli::main;
-pub use db::{Store, STORE_FILE};
+pub use db::Store;
 pub use mailboxes::{StoreFollow, StoreHeld};

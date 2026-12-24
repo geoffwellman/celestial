@@ -172,3 +172,107 @@ fn an_archive_whose_workspace_left_the_files_is_not_passed_over() {
     assert_eq!(b.cel("import", "files", "store", &gone), 0);
     assert_eq!(b.cel("verify", "files", "store", &[]), 0);
 }
+
+/// The folder's entries, sorted.
+fn listing(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn each_verb_names_one_workspace_at_a_time() {
+    let b = Box2::new("only");
+    b.put("alpha.jsonl", &rec("1"));
+    b.put("beta.jsonl", &rec("2"));
+    assert_eq!(
+        b.cel("import", "files", "store", &["--workspace", "alpha"]),
+        0
+    );
+    assert_eq!(
+        b.store().names().unwrap(),
+        ["alpha"],
+        "only alpha has a store file"
+    );
+    assert_ne!(
+        b.cel("import", "files", "store", &["--workspace", "nobody"]),
+        0,
+        "an unknown workspace is refused"
+    );
+    assert_eq!(
+        b.store().names().unwrap(),
+        ["alpha"],
+        "and nothing was done"
+    );
+    assert_eq!(b.cel("import", "files", "store", &[]), 0);
+    assert_eq!(b.store().names().unwrap(), ["alpha", "beta"]);
+    b.put("beta.jsonl", &(rec("2") + &rec("3")));
+    assert_eq!(
+        b.cel("verify", "files", "store", &["--workspace", "alpha"]),
+        0
+    );
+    assert_eq!(
+        b.cel("verify", "files", "store", &["--workspace", "beta"]),
+        1
+    );
+    assert_eq!(b.cel("verify", "files", "store", &[]), 1);
+    assert_eq!(
+        b.cel("export", "store", "out", &["--workspace", "alpha"]),
+        0
+    );
+    assert!(b.at("out").join("alpha.jsonl").exists());
+    assert!(
+        !b.at("out").join("beta.jsonl").exists(),
+        "beta was not asked for"
+    );
+}
+
+/// A damaged store file refuses its own workspace, named, and the others are
+/// still verified, exported and read. The damaged workspace comes first in
+/// name order, so a run that stopped at its refusal would leave the rest out.
+#[test]
+fn a_damaged_store_file_is_refused_alone() {
+    let b = Box2::new("damage");
+    b.put("alpha.jsonl", &rec("1"));
+    b.put("beta.jsonl", &rec("2"));
+    assert_eq!(b.cel("import", "files", "store", &[]), 0);
+    std::fs::write(b.at("store").join("alpha.db"), b"not a store\n").unwrap();
+    assert_eq!(
+        b.cel("verify", "files", "store", &["--workspace", "beta"]),
+        0
+    );
+    assert_eq!(
+        b.cel("verify", "files", "store", &[]),
+        1,
+        "alpha is refused"
+    );
+    assert_eq!(b.cel("export", "store", "out", &[]), 1, "alpha is refused");
+    assert!(
+        b.at("out").join("beta.jsonl").exists(),
+        "beta, after alpha, is exported"
+    );
+    assert_eq!(b.mail("beta"), rec("2"));
+}
+
+/// Verify reads: a workspace that is only in the files is reported, and no
+/// store file is made for it.
+#[test]
+fn verify_makes_no_store_file_for_a_workspace_it_only_reads() {
+    let b = Box2::new("noread");
+    b.put("alpha.jsonl", &rec("1"));
+    b.put("beta.jsonl", &rec("2"));
+    assert_eq!(
+        b.cel("import", "files", "store", &["--workspace", "alpha"]),
+        0
+    );
+    let before = listing(&b.at("store"));
+    assert_eq!(
+        b.cel("verify", "files", "store", &[]),
+        1,
+        "beta is in the files only"
+    );
+    assert_eq!(listing(&b.at("store")), before, "verify made no file");
+}

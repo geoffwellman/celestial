@@ -1,55 +1,68 @@
-//! `cel store verify`: the store against the folder of files it came from.
+//! `cel store verify`: the store files against the folder of files they came
+//! from, one workspace at a time.
 //!
-//! Two passes, and the first difference ends the run with its name. First the
-//! bytes, record by record: each mailbox's lines and their newlines, each
-//! archive's lines, each cursor's bytes, and the set of names on each side.
-//! Then the meaning: what each reader sees unread and what each recipient has
-//! open, computed once from the files (cel-format's own scan and cursors) and
-//! once from the store's rows (its SQL), and compared.
+//! Two comparisons per workspace, and a difference names the workspace and the
+//! line, reader or recipient. First the bytes, record by record: the mailbox's
+//! lines and their newlines, the archive's lines, each cursor's bytes, and the
+//! set of names on each side. Then the meaning: what each reader sees unread
+//! and what each recipient has open, computed once from the files (cel-format's
+//! own scan and cursors) and once from the store's rows (its SQL), and compared.
+//! A workspace that differs does not stop the others: each is checked, and the
+//! total says how many differ. Nothing is created: a workspace with no store
+//! file is compared as an empty store, and reported as missing.
 
-use crate::db::{self, Store};
+use crate::db::{self, IoExt, Store};
 use crate::import::{cursor_files, file_workspaces};
 use crate::mailboxes::{cursor_body, text_lines};
 use crate::semantics::{self, Meaning};
 use cel_format::mailboxes::{Files, Mailboxes};
+use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-/// What verify found: one line per mailbox that was checked, and the first
-/// difference, if there was one (the run stops there).
+/// What verify found: one line per workspace that matched, the differences
+/// (one per workspace that did not), and the total.
 #[derive(Debug, Default)]
 pub struct Verdict {
     pub lines: Vec<String>,
-    pub difference: Option<String>,
+    pub differences: Vec<String>,
     pub total: String,
 }
 
-pub fn verify(src: &Path, store: &Store) -> io::Result<Verdict> {
+/// Every workspace of `src` and of `store` (or those named in `only`), each
+/// checked once.
+pub fn verify(src: &Path, store: &Store, only: &BTreeSet<String>) -> io::Result<Verdict> {
     let files = Files::open(src);
     let mut wss = file_workspaces(src)?;
-    wss.extend(db::known(&store.connect()?)?);
-    let (mut boxes, mut records, mut cursors) = (0usize, 0usize, 0usize);
+    wss.extend(store.names()?);
+    let (mut boxes, mut records, mut cursors, mut checked) = (0usize, 0usize, 0usize, 0usize);
     let mut v = Verdict::default();
-    for ws in wss {
-        match check_one(src, &*files, store, &ws)? {
-            Ok(c) => {
+    for ws in wss.iter().filter(|w| only.is_empty() || only.contains(*w)) {
+        checked += 1;
+        match check_one(src, &*files, store, ws) {
+            Ok(Ok(c)) => {
                 boxes += usize::from(c.mailbox);
                 records += c.records;
                 cursors += c.cursors;
                 v.lines.push(c.line);
             }
-            Err(diff) => {
-                v.difference = Some(diff);
-                return Ok(v);
-            }
+            Ok(Err(diff)) => v.differences.push(diff),
+            Err(e) => v.differences.push(format!("{ws}: {e}")),
         }
     }
-    v.total = format!("total: {boxes} mailboxes, {records} records, {cursors} cursors - identical");
+    v.total = if v.differences.is_empty() {
+        format!("total: {boxes} mailboxes, {records} records, {cursors} cursors - identical")
+    } else {
+        format!(
+            "total: {checked} workspaces checked, {} different",
+            v.differences.len()
+        )
+    };
     Ok(v)
 }
 
-/// What one checked mailbox counted, for the total.
+/// What one checked workspace counted, for the total.
 struct Checked {
     line: String,
     mailbox: bool,
@@ -57,25 +70,55 @@ struct Checked {
     cursors: usize,
 }
 
-/// One mailbox: the bytes first, then the meaning. The outer `Result` is for
-/// a failure that stops the run; the inner one is the difference found.
+/// The archive of a store file as its bytes, and how many lines it holds.
+fn archive_of(c: Option<&Connection>) -> io::Result<(Vec<u8>, usize)> {
+    let Some(c) = c else {
+        return Ok((Vec::new(), 0));
+    };
+    let mut st = c
+        .prepare("SELECT raw, nl FROM mail_archive ORDER BY seq")
+        .io()?;
+    let mut bytes = Vec::new();
+    let mut n = 0usize;
+    for row in st
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? == 1))
+        })
+        .io()?
+    {
+        let (raw, nl) = row.io()?;
+        bytes.extend_from_slice(raw.as_bytes());
+        if nl {
+            bytes.push(b'\n');
+        }
+        n += 1;
+    }
+    Ok((bytes, n))
+}
+
+/// One workspace: the bytes first, then the meaning. The outer `Result` is for
+/// a failure of this workspace's store (reported as its difference); the inner
+/// one is the difference found.
 fn check_one(
     src: &Path,
     files: &dyn Mailboxes,
     store: &Store,
     ws: &str,
 ) -> io::Result<Result<Checked, String>> {
-    let c = store.connect()?;
+    let c = store.open_read(ws)?;
     let file_mail = match std::fs::read(src.join(format!("{ws}.jsonl"))) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let in_store = db::mailbox_exists(&c, ws)?;
+    let in_store = match &c {
+        Some(c) => db::mailbox_exists(c)?,
+        None => false,
+    };
     match (&file_mail, in_store) {
         (Some(_), false) => {
             return Ok(Err(format!(
-                "{ws}: the mailbox is in the files but not in the store - run cel store import"
+                "{ws}: the mailbox is in the files but not in the store - run cel store import --workspace {ws}"
             )))
         }
         (None, true) => {
@@ -85,9 +128,12 @@ fn check_one(
         }
         _ => {}
     }
+    let rows = match &c {
+        Some(c) => db::rows(c)?,
+        None => Vec::new(),
+    };
     let mut records = 0usize;
     if let Some(bytes) = &file_mail {
-        let rows = db::rows(&c, ws)?;
         records = rows.iter().filter(|r| r.rec).count();
         let Ok(want) = text_lines(bytes) else {
             return Ok(Err(format!("{ws}: the file is not UTF-8 text")));
@@ -128,31 +174,7 @@ fn check_one(
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let mut arc_store = Vec::new();
-    {
-        let mut st = c
-            .prepare("SELECT raw, nl FROM mail_archive WHERE ws = ?1 ORDER BY seq")
-            .map_err(io::Error::other)?;
-        for row in st
-            .query_map([ws], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? == 1))
-            })
-            .map_err(io::Error::other)?
-        {
-            let (raw, nl) = row.map_err(io::Error::other)?;
-            arc_store.extend_from_slice(raw.as_bytes());
-            if nl {
-                arc_store.push(b'\n');
-            }
-        }
-    }
-    let arc_lines = c
-        .query_row(
-            "SELECT COUNT(*) FROM mail_archive WHERE ws = ?1",
-            [ws],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(io::Error::other)? as usize;
+    let (arc_store, arc_lines) = archive_of(c.as_ref())?;
     let arc_file_bytes = arc_file.unwrap_or_default();
     if arc_file_bytes != arc_store {
         let at = arc_file_bytes
@@ -181,7 +203,10 @@ fn check_one(
     }
     for (name, path) in &src_cursors {
         let want = std::fs::read(path)?;
-        let have = cursor_body(&c, ws, name)?.unwrap_or_default();
+        let have = match &c {
+            Some(c) => cursor_body(c, name)?.unwrap_or_default(),
+            None => String::new(),
+        };
         if want != have.as_bytes() {
             return Ok(Err(format!(
                 "{ws}: cursor {name} differs: the file has {} bytes, the store {}",
@@ -196,16 +221,15 @@ fn check_one(
     if let Some(why) = meaning_difference(ws, &fm, &sm) {
         return Ok(Err(why));
     }
-    let archive = arc_lines;
-    let cursors = store_names.len();
     Ok(Ok(Checked {
         line: format!(
-            "{ws}: {records} records, {archive} archive, {cursors} cursors - identical; unread identical for {} readers; open identical",
+            "{ws}: {records} records, {arc_lines} archive, {} cursors - identical; unread identical for {} readers; open identical",
+            store_names.len(),
             fm.unread.len()
         ),
         mailbox: in_store,
         records,
-        cursors,
+        cursors: store_names.len(),
     }))
 }
 
