@@ -829,8 +829,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return p && (w.products || []).some((x) => x.name === p) ? p : null;
   };
   const soloProducts = (w) => w.products.filter((p) => p.mode === 'solo').map((p) => p.name);
-  const identities = async (wss) => {
-    const ag = await agents();
+  const identities = async (wss, list = null) => { // `list`: the roster the caller has read, for an answer that shows both
+    const ag = list || await agents();
     const mains = []; const lanes = []; const reviewers = []; const rest = []; const keys = [];
     for (const a of ag) {
       const cwd = a.cwd;
@@ -1208,8 +1208,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const apprP = prsP.then((p) => (p ? approvals(wss, p) : new Map()));
     // a roster that failed is said so (`failed`): not an answer of no agents, and not kept as a whole copy
     const rosterP = agentsCold().then((l) => ({ l, failed: false }), () => ({ l: cache.agents?.v || [], failed: true }));
-    const idP = Promise.all([identities(wss), rosterP]).then(([v, { l: list, failed }]) => {
-      const got = { id: v, roster: list || [], failed };
+    // read once and used for both: a second ask, made while the first one's read runs, is given the roster from before it
+    const idP = rosterP.then(async ({ l: list, failed }) => {
+      const got = { id: await identities(wss, list || []), roster: list || [], failed };
       homeIds.set(k, { v: got, at: Date.now() });
       return got;
     });
