@@ -1685,10 +1685,10 @@ _decide_migrate() {
       *) die "cel decide migrate: unknown argument '$1'" ;;
     esac
   done
-  local ws f n=0 id to msg
+  local ws mail n=0 id to msg
   for ws in $(_decide_all_ws); do
-    f="$(cmd_inbox path --workspace "$ws")" || continue
-    [ -f "$f" ] || continue
+    mail="$(cmd_inbox export --workspace "$ws" --if-exists --kind decision,blocked,resolution)" \
+      || { c_err "cel decide migrate: the mailbox of $ws cannot be read - nothing is migrated there: $mail"; return 1; }
     while IFS=$'\t' read -r id to msg; do
       [ -n "$id" ] || continue
       n=$((n + 1))
@@ -1701,13 +1701,13 @@ _decide_migrate() {
       else
         printf 'would resolve [%s] %s %s: %s\n' "$ws" "$id" "$to" "$msg"
       fi
-    done < <(jq -rs --arg re "$_DECIDE_REMINDER_RE" '
+    done < <(printf '%s\n' "$mail" | jq -rs --arg re "$_DECIDE_REMINDER_RE" '
         ([.[] | select(.kind == "resolution") | .ref]) as $done
         | .[] | select(.kind == "decision" or .kind == "blocked")
         | select(.from == "steward")
         | select((.fp // "" | startswith("remind-")) or ((.message // "") | test($re)))
         | select([.id] | inside($done) | not)
-        | [.id, .to, ((.message // "") | split("\n")[0] | .[0:120])] | @tsv' "$f" 2>/dev/null || true)
+        | [.id, .to, ((.message // "") | split("\n")[0] | .[0:120])] | @tsv' 2>/dev/null || true)
   done
   if [ "$apply" -eq 1 ]; then c_ok "resolved $n reminder item(s)" >&2
   else c_ok "$n reminder item(s) would be resolved - rerun with --apply" >&2; fi
