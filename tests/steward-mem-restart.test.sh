@@ -590,6 +590,15 @@ test_steward_tells_an_asked_agent_whose_fresh_restart_was_refused_to_carry_on() 
   assert_eq "$(_mr_told alpha-orch alpha 'This is a new session')" 0 || { sp_teardown; return 1; }
   _mr >/dev/null 2>&1; _mr >/dev/null 2>&1
   assert_eq "$(_restarts) $(_mr_told alpha-orch alpha 'This is a new session')" "alpha-orch fresh alpha-orch fresh 1" || { sp_teardown; return 1; }
+  # memory restarts turned off before that word was sent: it still says a fresh session, and root no "not restarted"
+  printf 'mem-ceiling-alpha-orch owed 5632 fresh\n' > "$CEL_STEWARD_STATE"; printf 'memory:\n  restart: false\n' > "$CEL_CONFIG_FILE"
+  _mr >/dev/null 2>&1; rm -f "$CEL_CONFIG_FILE"
+  assert_eq "$(_mr_told alpha-orch alpha 'This is a new session') $(_mr_told alpha-orch) $(_mr_told root alpha 'is not restarted after all')" "2 0 0" || { sp_teardown; return 1; }
+  # being stopped by its owner: nothing is said, and nothing kept
+  printf 'mem-ceiling-alpha-orch owed 5632 fresh\n' > "$CEL_STEWARD_STATE"
+  mkdir -p "$CEL_REX_STATE/retirements"; : > "$CEL_REX_STATE/retirements/alpha-orch-4988-100000-1.json"; _mr >/dev/null 2>&1
+  assert_eq "$(_mr_told alpha-orch alpha 'This is a new session') $(grep -c '^mem-ceiling-alpha-orch ' "$CEL_STEWARD_STATE")" "2 0" || { sp_teardown; return 1; }
+  rm -rf "$CEL_REX_STATE/retirements"
   # the steward's state cannot be written: not told, or it would be told on every tick
   printf 'mem-ceiling-alpha-orch asked 1000 5632\n' > "$CEL_STEWARD_STATE"
   _mr_proc 4988 1 100000 1800000 /usr/bin/omp --resume x
