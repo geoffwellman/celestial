@@ -329,7 +329,7 @@ export function Bots({ ws }: { ws: string }) {
     const pressed = await press(doing(verb, id, workspace), () => sendBot(verb, id, workspace))
     if (pressed.kind === "busy") return
     // a server error or a dropped request is no answer from cel: the change may or may not have been made, so the page says so and reads the bots again
-    const got: BotSaid = pressed.kind === "answered" && pressed.sent.status < 500 ? botOf(pressed.sent) : { ok: false, text: NO_ANSWER }
+    const got: BotSaid = pressed.kind === "answered" && !pressed.sent.unknown ? botOf(pressed.sent) : { ok: false, text: NO_ANSWER }
     setSaid(got)
     if (verb === "add" && got.ok) setFocus(id)
     refresh()

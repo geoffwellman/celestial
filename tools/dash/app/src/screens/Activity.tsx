@@ -57,7 +57,7 @@ export function Activity({ feed, ws, home }: { feed: { data: NewsFeed | null; er
   const markNow = async () => {
     setMarkNote("")
     const pressed = await press("Marking the news as seen.", sendSeen)
-    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
       setMarkNote(NO_ANSWER)
       return
     }

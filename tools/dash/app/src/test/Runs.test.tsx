@@ -19,6 +19,8 @@ const posted: { url: string; body: unknown }[] = []
 // a held answer: while `gate` is set a POST waits for it; `failing` makes cel give no answer at all
 let gate: Promise<void> | null = null
 let failing = false
+// a reply to a write as the server gave it (a refusal or an unknown outcome), when a test sets one
+let postReply: Response | null = null
 
 beforeEach(() => {
   feed = runsFeed()
@@ -27,6 +29,7 @@ beforeEach(() => {
   shared = sharedFeed()
   gate = null
   failing = false
+  postReply = null
   asked.length = 0
   posted.length = 0
   vi.stubGlobal(
@@ -37,6 +40,7 @@ beforeEach(() => {
         posted.push({ url, body: JSON.parse(String(init.body)) })
         if (gate) await gate
         if (failing) throw new TypeError("Failed to fetch")
+        if (postReply) return postReply
         return new Response(JSON.stringify({ to: "widget-orch", id: "1765100" }))
       }
       asked.push(url)
@@ -576,6 +580,17 @@ test("Stop says it is stopping at once, holds its buttons until cel answers, and
   expect(await screen.findByText("Stopped run 261208-090000-a1b2.")).toBeInTheDocument()
   expect(screen.queryByText("Stopping run 261208-090000-a1b2.")).toBeNull()
   expect(posted.filter((p) => p.url === "/api/v2/run/stop")).toHaveLength(1)
+})
+
+test("a start fresh cel refuses shows cel's reason, and the button works again", async () => {
+  const user = userEvent.setup()
+  postReply = new Response("the pipeline is paused by its owner", { status: 503, headers: { "x-cel-outcome": "refused" } })
+  await openList()
+  const fresh = screen.getByRole("button", { name: "Start fresh: run 261208-090000-a1b2's ask again" })
+  await user.click(fresh)
+  expect(await screen.findByText("the pipeline is paused by its owner")).toBeInTheDocument()
+  expect(screen.queryByText(NO_ANSWER)).toBeNull()
+  expect(fresh).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("Start fresh says it is starting the ask again at once, and when cel gives no answer it says so", async () => {

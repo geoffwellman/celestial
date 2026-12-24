@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
+import { noWords } from "./press"
 
 // The Accounts screen's feed: GET /api/v2/accounts (the box's gateway accounts
 // and pools as `cel gateway pools --json` gives them, each pool's usage as
@@ -221,8 +222,8 @@ export type SwitchResult = { ok: true; answer: SwitchAnswer } | { ok: false; tex
 export function switchOf(sent: Sent): SwitchResult {
   const answer = parseAnswer(sent.text) as SwitchAnswer | null
   if (sent.ok && answer) return { ok: true, answer }
-  if (sent.status === 409 && answer) return { ok: false, text: "", answer }
-  return { ok: false, text: sent.text || String(sent.status) }
+  if (answer) return { ok: false, text: "", answer }
+  return { ok: false, text: sent.text || noWords(sent) }
 }
 
 export const addPool = (d: Draft, name: string): Draft => ({ ...d, pools: { ...d.pools, [name]: [] } })
@@ -353,8 +354,8 @@ function parseAnswer(text: string): WriteAnswer | null {
 export function writeOf(sent: Sent): WriteResult {
   const answer = parseAnswer(sent.text)
   if (sent.ok && answer) return { ok: true, answer }
-  if (sent.status === 409 && answer) return { ok: false, text: "", answer }
-  return { ok: false, text: sent.text || String(sent.status) }
+  if (answer) return { ok: false, text: "", answer }
+  return { ok: false, text: sent.text || noWords(sent) }
 }
 
 // The owner's Save, sent as it is: the whole draft, through `cel gateway pools set`, which checks it, refuses an agent and

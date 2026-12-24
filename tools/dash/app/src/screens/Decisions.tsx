@@ -25,6 +25,7 @@ import {
   recommendedAnswers,
   send,
   sendBatch,
+  type CardOutcome,
   BATCH_MAX,
   urgencyOf,
   type DecisionsState,
@@ -635,13 +636,13 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
     setClosed((c) => ({ ...c, ...Object.fromEntries(bodies.map((b) => [b.id, true as const])) }))
     setMarked(new Set())
     setPicking(false)
-    const results = new Map<string, { ok: boolean; text: string; unknown?: true }>()
+    const results = new Map<string, CardOutcome>()
     setSaid(`Sending ${groups.length} ${groups.length === 1 ? "card" : "cards"}.`)
     for (let at = 0; at < bodies.length; at += BATCH_MAX) {
       const part = bodies.slice(at, at + BATCH_MAX)
+      // sendBatch gives every card of the part its own outcome; a card with no result is unknown
       const reply = await sendBatch(part)
-      // a card cel never answered is unknown on its own, not the whole batch's
-      for (const b of part) results.set(b.id, reply.results.get(b.id) ?? { ok: false, text: reply.text || "not sent", unknown: reply.unknown })
+      for (const b of part) results.set(b.id, reply.get(b.id) ?? { ok: false, text: NO_ANSWER, unknown: true })
       setSaid(`Sending: ${at + part.length} of ${bodies.length} sent.`)
     }
     const failedIds = new Set<string>()
@@ -665,7 +666,9 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
       [
         `${verb}: ${groups.length - refused.length} done`,
         notDone.length ? `not done: ${notDone.map((r) => `${r.entry.lead.title}: ${r.why}`).join("; ")}` : "",
-        notKnown.length ? `${notKnown.length} not known: ${NO_ANSWER}` : "",
+        notKnown.length
+          ? `not known, so it may or may not have been recorded: ${notKnown.map((r) => r.entry.lead.title).join("; ")}. Reading them again.`
+          : "",
       ]
         .filter(Boolean)
         .join("; "),

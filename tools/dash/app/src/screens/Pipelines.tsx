@@ -275,7 +275,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
     setSaid("Asking cel to check the draft.")
     const pressed = await press("Asking cel to check the draft.", () => sendDraftRequest("check", row.ws, row.name, t))
     setBusy(false)
-    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
       setSaid(NO_ANSWER)
       return
     }
@@ -306,7 +306,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
     setSaid(`Saving ${f.file}.`)
     const pressed = await press(`Saving ${f.file}.`, () => sendDraftRequest("save", row.ws, row.name, draft))
     setBusy(false)
-    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
       setSaid(NO_ANSWER)
       return
     }

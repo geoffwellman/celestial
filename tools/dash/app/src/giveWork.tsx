@@ -5,8 +5,8 @@ import { useState, type FormEvent, type ReactNode, type RefObject } from "react"
 import { sendControl } from "./api"
 import { productKey } from "./backlog"
 import { runKey } from "./runs"
-import { productsOf, usePipelines, type Started } from "./pipelines"
-import { NO_ANSWER, usePress } from "./press"
+import { NOT_SURE_STARTED, productsOf, usePipelines, type Started } from "./pipelines"
+import { NO_ANSWER, noWords, usePress } from "./press"
 import { Link, hrefFor } from "./router"
 
 // Give work: one box on every screen. Its destination is core, which routes an ask
@@ -47,7 +47,7 @@ export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInput
     const pressed = await press(`Starting ${product.name}'s run.`, () => sendControl("/api/v2/pipeline/start", JSON.stringify({ ws: product.ws, product: product.name, request: words })))
     if (pressed.kind === "busy") return
     if (pressed.kind === "unknown") return setSaid(NO_ANSWER)
-    if (!pressed.sent.ok) return setSaid(`Not started: ${pressed.sent.text || pressed.sent.status}`)
+    if (!pressed.sent.ok) return setSaid(pressed.sent.unknown ? NOT_SURE_STARTED : `Not started: ${pressed.sent.text || noWords(pressed.sent)}`)
     let run: Started | null = null
     try {
       const parsed = JSON.parse(pressed.sent.text) as Started

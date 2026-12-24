@@ -216,7 +216,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     const pressed = await press("Saving the gateway pools.", () => sendSave(bodyOf(sent, savedDraftOf(feed))))
     setBusy(false)
     // a server error is no answer from cel either: the change may or may not have been made
-    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
       setSaid([NO_ANSWER])
       refresh()
       return
@@ -236,7 +236,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     setBusy(true)
     const pressed = await press("Applying the saved gateway pools.", sendApply)
     setBusy(false)
-    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
       setSaid([NO_ANSWER])
       refresh()
       return
@@ -261,12 +261,18 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     const pressed = await press(`Switching ${label} ${word}.`, () => sendSwitch(account.id, on))
     setBusy(false)
     // no answer at all, or a server error: the change may or may not have been made, so the page says so and reads the gateway again
-    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+    if (pressed.kind !== "answered") {
       setSaid([NO_ANSWER])
       refresh()
       return
     }
     const r = switchOf(pressed.sent)
+    // no answer at all says so; cel's own answer, even one that could not read the change back, is said as it is
+    if (!r.ok && !r.answer && pressed.sent.unknown) {
+      setSaid([NO_ANSWER])
+      refresh()
+      return
+    }
     // three answers: read back as asked, read back as not asked (cel's words), or not read back, so the state is unknown
     if (r.ok && r.answer.read_back === "as_asked") {
       setSaid([`${label} is ${word} (read back from the gateway).`, ...r.answer.warnings])

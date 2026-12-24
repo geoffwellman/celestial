@@ -624,6 +624,65 @@ test("a server that does not answer the post is a failure too", async () => {
   expect(screen.queryByText(/connection refused/)).toBeNull()
 })
 
+test("a single answer cel refuses comes back with its reason, and is not a not-sure", async () => {
+  const user = userEvent.setup()
+  await open()
+  vi.mocked(fetch).mockImplementationOnce(async () => new Response("the question moved on: option 1 is now another", { status: 503, headers: { "x-cel-outcome": "refused" } }))
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  expect(await within(card()).findByRole("alert")).toHaveTextContent("Not sent: the question moved on: option 1 is now another")
+  expect(within(card()).queryByText(/not sure/i)).toBeNull()
+  // and he can answer again: the same answer goes out a second time
+  const posts = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/decide").map(([, init]) => String(init?.body))
+  expect(posts()).toHaveLength(1)
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  await waitFor(() => expect(posts()).toHaveLength(2))
+  expect(posts()[1]).toBe(posts()[0])
+})
+
+test("a bulk answer the whole request of which cel refuses brings every card back with the reason, and says nothing is not sure", async () => {
+  const user = userEvent.setup()
+  const titles = ["case 000", "case 001"]
+  feed = decisionsFeed({ items: titles.map((t, i) => pick(`${1500 + i}`, t)) })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  for (const t of titles) await user.click(chosen(t))
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/decide-bulk") return new Response("the box is paused by its owner", { status: 503, headers: { "x-cel-outcome": "refused" } })
+    return inner(url, init)
+  })
+  await user.click(within(bar()).getByRole("button", { name: "Put off until tomorrow" }))
+  expect(await screen.findByText("Put off until tomorrow: 0 done; not done: case 000: the box is paused by its owner; case 001: the box is paused by its owner")).toBeInTheDocument()
+  expect(screen.queryByText(/not sure/i)).toBeNull()
+  expect(screen.getAllByText("case 000").length).toBeGreaterThan(0)
+  expect(screen.getAllByText("case 001").length).toBeGreaterThan(0)
+})
+
+test("a batch with one done, one refused, one unknown and one missing from the results names the refused and the not-known cards, and only the done one leaves", async () => {
+  const user = userEvent.setup()
+  const titles = ["case 000", "case 001", "case 002", "case 003"]
+  feed = decisionsFeed({ items: titles.map((t, i) => pick(`${1500 + i}`, t)) })
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  for (const t of titles) await user.click(chosen(t))
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/decide-bulk") {
+      return Response.json({
+        results: [
+          { id: "1500", ok: true },
+          { id: "1501", ok: false, error: "not recorded: already answered, or no such decision", outcome: "refused" },
+          { id: "1502", ok: false, error: "Not sure it was done: the dashboard did not answer. Reading it again.", outcome: "unknown" },
+        ],
+      })
+    }
+    return inner(url, init)
+  })
+  await user.click(within(bar()).getByRole("button", { name: "Put off until tomorrow" }))
+  expect(await screen.findByText("Put off until tomorrow: 1 done; not done: case 001: not recorded: already answered, or no such decision; not known, so it may or may not have been recorded: case 002; case 003. Reading them again.")).toBeInTheDocument()
+  expect(screen.queryByText("Not sent: case 001")).toBeNull()
+})
+
 test("a delayed refusal restores the question, count and reason after the next card opened", async () => {
   const user = userEvent.setup()
   await open()
@@ -1245,7 +1304,7 @@ test("a batch with one card refused and one part unanswered gives each card its 
     return inner(url, init)
   })
   await user.click(within(bar()).getByRole("button", { name: "Put off until tomorrow" }))
-  expect(await screen.findByText("Put off until tomorrow: 99 done; not done: case 000: not recorded: already answered, or no such decision; 1 not known: Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(await screen.findByText("Put off until tomorrow: 99 done; not done: case 000: not recorded: already answered, or no such decision; not known, so it may or may not have been recorded: case 100. Reading them again.")).toBeInTheDocument()
 }, 60000)
 
 // The server takes at most 100 answers a request, so 101 picked cards go as a batch of 100 and then one; the second waits

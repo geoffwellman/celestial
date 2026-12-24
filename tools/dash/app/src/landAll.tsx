@@ -3,13 +3,13 @@ import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle }
 import { useEffect, useState } from "react"
 import { sendControl, type PullRequest } from "./api"
 import { clock, plural } from "./format"
-import { NO_ANSWER, usePress } from "./press"
+import { NO_ANSWER, noWords, usePress } from "./press"
 
 // One PR of a Land all as the server keeps it: waiting its turn, landing now, landed or refused, with cel's words.
 interface Landing {
   ws: string
   ref: string
-  state: "waiting" | "landing" | "landed" | "refused"
+  state: "waiting" | "landing" | "landed" | "refused" | "unknown"
   said: string
 }
 
@@ -40,6 +40,7 @@ function lineOf(p: Landing) {
   if (p.state === "landed") return p.said || `landed ${p.ref}`
   if (p.state === "refused") return `${p.ref}: not landed${p.said ? ` - ${p.said}` : ""}`
   if (p.state === "landing") return `${p.ref}: landing now`
+  if (p.state === "unknown") return `${p.ref}: not sure it landed - cel did not answer. Look at the PR before you land it again.`
   return `${p.ref}: waiting its turn`
 }
 
@@ -122,11 +123,13 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
       return
     }
     const sent = pressed.sent
-    if (sent.status === 409) {
-      setFollowing(true)
+    // a refusal is cel's words, and the run is read again: a run already landing is refused with its progress in the words
+    if (sent.unknown) {
+      setUnknown(true)
       setReads((n) => n + 1)
     } else if (!sent.ok) {
-      setFailed(sent.text || String(sent.status))
+      setFailed(sent.text || noWords(sent))
+      setReads((n) => n + 1)
     } else {
       // the server's own answer to its own route: the run it started
       try {

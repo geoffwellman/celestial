@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
+import { noWords } from "./press"
 import { useLive } from "./live"
 import type { RunsOn } from "./pipelines"
 import type { Open } from "./attach"
@@ -334,7 +335,7 @@ export const sendMail = (r: RunRef, step: string, text: string): Promise<Sent> =
   sendControl("/api/v2/act", JSON.stringify({ action: "run.mail", args: { ws: r.ws, product: r.product, run: r.id, step, text } }))
 
 export function mailOf(sent: Sent): { ok: boolean; text: string } {
-  return { ok: sent.ok, text: sent.text || `${sent.status}` }
+  return { ok: sent.ok, text: sent.text || noWords(sent) }
 }
 
 // The owner stops a run through cel (`cel pipeline run stop`, which refuses an agent).
@@ -342,7 +343,7 @@ export const sendStop = (r: RunRef): Promise<Sent> => sendControl("/api/v2/run/s
 
 // cel's own words for the stop: what it said, or its refusal in its words.
 export function stopOf(r: RunRef, sent: Sent): { ok: boolean; text: string } {
-  if (!sent.ok) return { ok: false, text: sent.text || `${sent.status}` }
+  if (!sent.ok) return { ok: false, text: sent.text || noWords(sent) }
   try {
     const parsed: unknown = JSON.parse(sent.text)
     const said = typeof parsed === "object" && parsed !== null && "said" in parsed ? parsed.said : undefined
@@ -356,7 +357,7 @@ export function stopOf(r: RunRef, sent: Sent): { ok: boolean; text: string } {
 export const sendFresh = (r: RunRef, ask: string): Promise<Sent> => sendControl("/api/v2/pipeline/start", JSON.stringify({ ws: r.ws, product: r.product, request: ask }))
 
 export function freshOf(sent: Sent): { ok: boolean; text: string } {
-  if (!sent.ok) return { ok: false, text: sent.text || `${sent.status}` }
+  if (!sent.ok) return { ok: false, text: sent.text || noWords(sent) }
   try {
     const parsed: unknown = JSON.parse(sent.text)
     const id = typeof parsed === "object" && parsed !== null && "id" in parsed ? parsed.id : undefined

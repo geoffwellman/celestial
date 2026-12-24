@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react"
 import { sendControl, type Product, type Sent } from "./api"
+import { noWords } from "./press"
 import { productKey } from "./backlog"
 import { hrefFor, PRODUCT_PATH } from "./router"
 import { usePoll } from "./runs"
@@ -63,7 +64,7 @@ export const sendSeen = (): Promise<Sent> => sendControl("/api/v2/seen")
 
 // cel's answer to the mark: an accepted mark moves the time looked; a refusal is said in cel's words.
 export function seenOf(sent: Sent): { ok: boolean; text: string } {
-  if (!sent.ok) return { ok: false, text: sent.text || `${sent.status}` }
+  if (!sent.ok) return { ok: false, text: sent.text || noWords(sent) }
   marked = new Date().toISOString()
   for (const l of listeners) l()
   return { ok: true, text: "" }

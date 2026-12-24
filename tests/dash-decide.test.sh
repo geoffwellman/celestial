@@ -127,6 +127,20 @@ test_dash_option_with_a_stale_label_is_refused() {
   _dd_down
 }
 
+# b108: a 409 cel gives in its own words (here, a label the question no longer has) is `refused` in x-cel-outcome: cel
+# answered, so nothing was recorded and the page says the words. The mark is the page's only read of the outcome.
+test_dash_decide_409_from_cel_words_says_refused_in_the_outcome_header() {
+  _dd_boot
+  CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$DD_CTX" \
+    --title "pick a style" --option "glossy::pretty" --option "flat::quick" >/dev/null 2>&1
+  local hdr
+  hdr="$(curl -s -m 20 -o /dev/null -D - -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" \
+    -d "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":2,\"label\":\"glossy\"}" "http://127.0.0.1:$DASH_PORT/api/decide" | tr -d '\r')"
+  assert_contains "$hdr" "HTTP/1.1 409" || { echo "$hdr"; _dd_down; return 1; }
+  assert_contains "$hdr" "x-cel-outcome: refused" || { echo "$hdr"; _dd_down; return 1; }
+  _dd_down
+}
+
 # Go with the recommendation sends the option, its label AND the recommendation the page showed (ifRecommended). A
 # re-ask that moved the recommendation - the options, and so the label, unchanged - is refused by cel, nothing is
 # recorded, the card stays open, and the feed the page reads next already says what it recommends now.

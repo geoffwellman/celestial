@@ -3,7 +3,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { NO_ANSWER, usePress } from "../press"
+import { NO_ANSWER, noWords, usePress } from "../press"
 import { CI, REVIEW, callShown, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
 
@@ -68,7 +68,7 @@ export function PullRequest({ ws }: { ws: string }) {
     if (pressed.kind === "busy") return
     if (pressed.kind === "unknown") return setNote({ text: NO_ANSWER, ok: null })
     const sent = pressed.sent
-    setNote(sent.ok ? { text: `Sent to ${to}.`, ok: true } : { text: sent.text || `${sent.status}`, ok: false })
+    setNote(sent.ok ? { text: `Sent to ${to}.`, ok: true } : { text: sent.text || noWords(sent), ok: false })
     if (sent.ok) setText("")
   }
   const askVisuals = async () => {
@@ -79,7 +79,7 @@ export function PullRequest({ ws }: { ws: string }) {
     if (pressed.kind === "busy") return
     if (pressed.kind === "unknown") return setNote({ text: NO_ANSWER, ok: null })
     const sent = pressed.sent
-    setNote(sent.ok ? { text: `Asked ${to} for visuals.`, ok: true } : { text: sent.text || `${sent.status}`, ok: false })
+    setNote(sent.ok ? { text: `Asked ${to} for visuals.`, ok: true } : { text: sent.text || noWords(sent), ok: false })
   }
   return (
     <div className="screen pr-page">

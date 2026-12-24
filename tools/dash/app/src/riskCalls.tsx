@@ -4,6 +4,7 @@ import { useState } from "react"
 import type { Call, CallRecord, Row } from "./checkpoint"
 import { send, type Decision, type DecisionsState } from "./decisions"
 import { age } from "./format"
+import { NO_ANSWER } from "./press"
 import { Linked } from "./linked"
 import type { Visual } from "./prs"
 import { VisualStrip } from "./visuals"
@@ -126,10 +127,14 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
     setErrors(({ [it.key]: _, ...rest }) => rest)
     setSaid(`Answered ${it.ref}: ${a.name}`)
     const r = await send({ id: it.d.id, action: "answer", option: o.n, label: o.label })
-    if (!r.ok) {
+    if (!r.ok && !r.unknown) {
+      // refused: nothing was recorded, so the card comes back with cel's words
       setClosed(({ [it.d.id]: _, ...rest }) => rest)
       setErrors((e) => ({ ...e, [it.key]: r.text }))
       setSaid(`Not sent: ${it.ref}`)
+    } else if (!r.ok) {
+      // no answer: it may have been recorded, so the card stays answered and the page reads the decisions again
+      setSaid(NO_ANSWER)
     }
     feed.refresh()
   }

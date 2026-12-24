@@ -31,10 +31,24 @@ async function renewToken(): Promise<boolean> {
   }
 }
 
+// What a write answered. `unknown` is the one thing a screen reads about a failure: true when cel was started and
+// gave no answer, so the change may or may not have been made. Otherwise the failure is a refusal, and `text` is cel's
+// reason. The status is never read for this.
 export interface Sent {
   ok: boolean
   status: number
   text: string
+  unknown: boolean
+}
+
+// THE OUTCOME HEADER. The server marks every write that did not succeed with x-cel-outcome: `refused` (nothing was
+// done; the words are the reason) or `unknown` (cel was started and gave no answer; it may have been done). With no mark,
+// a 5xx is unknown and anything else a refusal.
+const outcomeOf = (response: Response): boolean => {
+  const mark = response.headers.get("x-cel-outcome")
+  if (mark === "unknown") return true
+  if (mark === "refused") return false
+  return response.status >= 500
 }
 
 // One POST to a control with the page's token. A refusal for the token is sent
@@ -49,8 +63,9 @@ export async function sendControl(url: string, body?: string, keepalive = false)
     })
     const refused = response.headers.get("x-cel-refusal") === "token"
     if (!refused || sent === 1 || !(await renewToken())) {
-      if (refused) return { ok: false, status: response.status, text: TOKEN_REFUSED }
-      return { ok: response.ok, status: response.status, text: (await response.text()).trim() }
+      if (refused) return { ok: false, status: response.status, text: TOKEN_REFUSED, unknown: false }
+      const unknown = !response.ok && outcomeOf(response)
+      return { ok: response.ok, status: response.status, text: (await response.text()).trim(), unknown }
     }
   }
 }

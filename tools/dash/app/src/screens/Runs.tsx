@@ -405,7 +405,7 @@ function Box({ r, s }: { r: RunRef; s: Step }) {
         setSaid(`Sending your message to ${s.agent}.`)
         const pressed = await press(`Sending your message to ${s.agent}.`, () => sendMail(r, s.id, words))
         setBusy(false)
-        if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+        if (pressed.kind !== "answered" || pressed.sent.unknown) {
           setSaid(NO_ANSWER)
           return
         }
@@ -1143,7 +1143,7 @@ function RunActions({
     onNote(words)
     const pressed = await press(words, () => (what === "stop" ? sendStop(r) : sendFresh(r, ask)))
     setBusy(null)
-    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
       onNote(NO_ANSWER)
       return
     }

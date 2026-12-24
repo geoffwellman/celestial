@@ -30,6 +30,7 @@ beforeEach(() => {
   actAnswer = null
   gate = null
   fail = false
+  actAnswer = null
   posts.length = 0
   history.replaceState(null, "", "/agents")
   vi.stubGlobal(
@@ -211,6 +212,16 @@ test("a message says it is sending at once, and says it is sent only once cel ha
   expect(noteOf("widget-orch")).not.toHaveTextContent("Sent to widget-orch's inbox.")
   resolve()
   await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Sent to widget-orch's inbox."))
+})
+
+test("a restart cel refuses shows cel's words, and the agent's buttons come back", async () => {
+  const user = userEvent.setup()
+  actAnswer = new Response("cel did not restart it", { status: 502, headers: { "x-cel-outcome": "refused" } })
+  await openAgents()
+  await user.click(screen.getByRole("button", { name: "Restart" }))
+  await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("cel did not restart it"))
+  expect(noteOf("widget-orch")).not.toHaveTextContent("Not sure")
+  expect(screen.getByRole("button", { name: "Restart" })).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("when cel gives no answer, the agent's buttons come back and the note says it does not know whether it was done", async () => {

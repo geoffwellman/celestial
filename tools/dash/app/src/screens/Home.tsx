@@ -123,7 +123,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
   const markNow = async () => {
     setMarkNote("")
     const pressed = await press("Marking the news as seen.", sendSeen)
-    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+    if (pressed.kind !== "answered" || pressed.sent.unknown) {
       setMarkNote(NO_ANSWER)
       return
     }

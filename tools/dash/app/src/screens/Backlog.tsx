@@ -11,7 +11,7 @@ import { clock, plural } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { useLocation } from "../router"
 import { sendControl } from "../api"
-import { NO_ANSWER, usePress } from "../press"
+import { NO_ANSWER, noWords, usePress } from "../press"
 import { dayOnly, hhmm } from "../format"
 
 const short = (head: string | null) => (head ? head.slice(0, 7) : "?")
@@ -348,7 +348,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     else if (pressed.sent.ok) {
       setSaid(words.did)
       setPicked(itemKey(item))
-    } else setError(pressed.sent.text || `${pressed.sent.status}`)
+    } else setError(pressed.sent.text || noWords(pressed.sent))
     feed.refresh()
     return pressed.kind === "answered" && pressed.sent.ok
   }

@@ -20,7 +20,7 @@ const BUDGET = { field: "limits.budget_usd", reason: "missing: every run needs a
 
 let feed: PipelinesFeed = pipelinesFeed()
 let files: Record<string, PipelineFile> = {}
-let saveReply: { status: number; body: string } | null = null
+let saveReply: { status: number; body: string; headers?: Record<string, string> } | null = null
 // a pipeline file read held until the test lets it go: a slow load, forced (a loaded box makes one by itself)
 let fileHeld: Promise<void> | null = null
 // a held answer: while `gate` is set a POST waits for it; `failing` makes cel give no answer at all
@@ -85,7 +85,7 @@ beforeEach(() => {
         if (failing) throw new TypeError("Failed to fetch")
         const c = judge(body.text)
         if (url === "/api/v2/pipeline/save") {
-          if (saveReply) return new Response(saveReply.body, { status: saveReply.status })
+          if (saveReply) return new Response(saveReply.body, { status: saveReply.status, headers: saveReply.headers })
           return Response.json({ ...c, saved: c.valid }, { status: c.valid ? 200 : 409 })
         }
         return Response.json(c, { status: c.valid ? 200 : 409 })
@@ -300,6 +300,20 @@ test("Validate says it is asking cel at once, holds Validate and Save until cel 
   expect(await screen.findByText("Valid: 5 steps, the same check save makes.")).toBeInTheDocument()
   expect(screen.queryByText("Asking cel to check the draft.")).toBeNull()
   expect(checks()).toBe(before + 1)
+})
+
+test("a save cel refuses shows cel's reason, is not a not-sure, and Save works again", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("tab", { name: "YAML" }))
+  await user.type(yaml(), "# a note")
+  const save = screen.getByRole("button", { name: "Save" })
+  await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled"), { timeout: 3000 })
+  saveReply = { status: 502, body: "cel pipeline save: the file is locked by its owner", headers: { "x-cel-outcome": "refused" } }
+  await user.click(save)
+  await waitFor(() => expect(document.body).toHaveTextContent("cel pipeline save: the file is locked by its owner"))
+  expect(screen.queryByText(NO_ANSWER)).toBeNull()
+  expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled")
 })
 
 test("Save says it is saving the file at once, and when cel gives no answer it says so and keeps the draft", async () => {

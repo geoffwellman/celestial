@@ -36,7 +36,7 @@ function Stop({ server, press, working, reread }: { server: Service; press: Pres
       sendControl("/api/v2/act", JSON.stringify({ action: "serve.stop", target: server.name, args: { started_at: server.started_at, permanent: server.permanent } })),
     )
     if (pressed.kind === "busy") return setState("ready")
-    if (pressed.kind === "unknown" || pressed.sent.status >= 500) {
+    if (pressed.kind === "unknown" || pressed.sent.unknown) {
       setError(NO_ANSWER)
       setState("ready")
       reread()

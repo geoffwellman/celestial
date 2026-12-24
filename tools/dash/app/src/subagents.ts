@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
-import { NO_ANSWER } from "./press"
+import { NO_ANSWER, noWords } from "./press"
 
 // The Subagent models screen's feed and changes: GET /api/v2/subagents (`cel
 // subagents list --json` and its spend note) and POST /api/v2/subagents/check and
@@ -83,7 +83,7 @@ export function outcomeOf(sent: Sent): Outcome {
     answer = null
   }
   const ok = sent.ok && answer?.ok === true
-  return { ok, message: answer?.message || (ok ? "" : sent.text || `Refused (${sent.status})`), unknown: false }
+  return { ok, message: answer?.message || (ok ? "" : sent.text || noWords(sent)), unknown: sent.unknown }
 }
 
 // No answer at all: the page says so and reads the subagent models again.

@@ -15,7 +15,7 @@ const acts: Record<string, unknown>[] = []
 // a held answer: while set, the act POST waits for it; `fail` makes cel give no answer at all
 let gate: Promise<void> | null = null
 let fail = false
-let reply = { status: 200, text: "ok" }
+let reply: { status: number; text: string; headers?: Record<string, string> } = { status: 200, text: "ok" }
 let searched: SearchFeed = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
 // per query: a held answer (released by the test), or a failing status; the page's own feed is not held
 let searchedBy: Record<string, SearchFeed> = {}
@@ -53,7 +53,7 @@ beforeEach(() => {
         acts.push(JSON.parse(String(init.body)))
         if (gate) await gate
         if (fail) throw new TypeError("Failed to fetch")
-        return new Response(reply.text, { status: reply.status })
+        return new Response(reply.text, { status: reply.status, headers: reply.headers })
       }
       if (init?.method && init.method !== "GET") {
         posted.push(url)
@@ -617,6 +617,18 @@ test("a refused press says cel's reason, leaves the row as it was, and the contr
   expect(on("Sign off")).toBeEnabled()
   expect(on("Sign off")).not.toHaveAttribute("aria-disabled", "true")
   expect(rowOf("Dark mode for the settings page")).toHaveTextContent("b3 · proposed")
+})
+
+test("a sign-off cel refuses shows cel's words, is not a not-sure, and the control works again", async () => {
+  const user = userEvent.setup()
+  reply = { status: 409, text: "b3 is already signed off", headers: { "x-cel-outcome": "refused" } }
+  withCriteria()
+  await open()
+  await user.click(rowOf("Dark mode for the settings page"))
+  await user.click(on("Sign off"))
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not done: b3 is already signed off")
+  expect(screen.queryByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeNull()
+  expect(on("Sign off")).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("when cel does not answer at all, the page says it does not know whether it was done, and reads the backlog again", async () => {
