@@ -529,7 +529,7 @@ const readDecisions = async () => {
 const KEYED_TTL = () => Number(process.env.CEL_DASH_KEYED_TTL_MS) || 300000;
 const inboxFilesNow = () => { try { return readdirSync(INBOX_DIR).filter((n) => n.endsWith('.jsonl')).sort().map((n) => join(INBOX_DIR, n)); } catch { return []; } };
 const inboxStamp = () => inboxFilesNow().map((f) => { try { const st = statSync(f); return `${f}:${st.mtimeMs}:${st.size}`; } catch { return `${f}:-`; } }).join('|');
-const decisions = () => cached('decisions', liveTtl(inboxFilesNow().length ? KEYED_TTL() : REFRESH_MS), readDecisions, [], inboxStamp);
+const decisions = () => cached('decisions', liveTtl(inboxFilesNow().length ? KEYED_TTL() : REFRESH_MS), readDecisions, [], inboxStamp, { join: true });
 // The decisions answer is current for the inbox files when its last good read began at their stamp now: a failed read
 // never moves that stamp, so a failed read of files that have moved is not current. v2's sharedOf keeps a composed
 // answer only while this holds (one source of truth for the stamp: inboxStamp).
