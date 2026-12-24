@@ -1355,7 +1355,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       prs: f.prs.map((p) => ({ ...p, product: (products.find((x) => x.ws === p.ws && x.repos.includes(p.repo)) || {}).name || null })),
       needsYou: needs ? needsOf(needs, wss, all) : null,
       usage: use && !failing.has('quota') ? { summary: use.summary, groups: use.groups.map((g) => ({ provider: g.provider, title: g.title,
-        accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, at_risk: a.at_risk, tags: a.tags,
+        accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, ...(a.read_failed ? { read_failed: a.read_failed } : {}), at_risk: a.at_risk, tags: a.tags,
           windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances, reading: use.reading } : null,
       box, loading, unavailable, reasons, approvals_as_of: appr && appr.asOf ? new Date(appr.asOf).toISOString() : null,
     };
@@ -2826,7 +2826,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         if (w.at_risk) atRisk.push({ who, provider: s.provider, window: w.label, used_pct: w.used_pct, projected_pct: w.projected_pct, resets: w.resets });
       }
       const g = groups[s.provider] || (groups[s.provider] = { provider: s.provider, title: PROVIDER_TITLE[s.provider] || s.provider, accounts: [] });
+      const missed = (s.extra || {}).failed; // its newest read failed, whatever its state (lib/quota.sh _sub_carry_last)
       g.accounts.push({ who, account: s.account || who, tags, state: (s.extra || {}).state || '', reason: (s.extra || {}).reason || '',
+        ...(missed && typeof missed === 'object' ? { read_failed: { why: String(missed.why || ''), read_at: isoOf(epochMs(missed.read_at)) } } : {}),
         at_risk: windows.some((w) => w.at_risk), windows: windows.map(({ len, ...w }) => w) });
     }
     const glist = Object.values(groups).sort((a, b) => {

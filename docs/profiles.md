@@ -266,6 +266,15 @@ instead that the account has `not read since <time>`, why, and what to do —
 and an unread window at 100% stays at risk, said as `100% spent (last known,
 not read since <time>)`.
 
+A read that fails says what happened: `rate limited (HTTP 429)`, `it answered
+HTTP <status>`, `no answer within 10 seconds`, or `no connection`. It does not make a
+working account look broken: the account keeps the state it had, with its last
+reading, that reading's time and what went wrong, until its reads have failed for
+`CEL_SUB_FAILING_AFTER_MIN` minutes (default 30). Then it reads `unreadable`. A
+sign-in the provider refuses (401 or 403) is said at once. When a rate limit says
+when to ask again, nothing asks for that account before then, `cel quota
+--refresh` included, and the reading names the time.
+
 A vault account whose access token has expired is not refreshed here —
 CLIProxyAPI is the only refresher on the box; Celestial never refreshes a
 credential itself. It reads `token stale - refreshed next time this account

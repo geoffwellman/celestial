@@ -364,6 +364,21 @@ test_v2_usage_does_not_flag_a_window_whose_reset_has_passed() {
   _v2_down
 }
 
+# b267: an account whose newest read failed keeps the state cel gives it, and the card is told why the read failed and when
+# one last worked - on the usage feed and on the Factory page's.
+test_v2_usage_says_an_accounts_newest_read_failed() {
+  _v2_boot; _v2_quota_fixture
+  jq '.subscriptions[1].extra = {state: "enabled", reason: "", failed: {why: "it answered HTTP 503", since: "2026-01-02T03:10:00Z", read_at: "2026-01-02T03:04:05Z"}}' \
+    "$T/quota.json" > "$T/q.json" && mv "$T/q.json" "$T/quota.json"
+  local pick='.groups[0].accounts[] | select(.who == "ben@alpha.test") | [.state, .reason, .read_failed]' want
+  want='["enabled","",{"why":"it answered HTTP 503","read_at":"2026-01-02T03:04:05.000Z"}]'
+  local u; u="$(_v2_get "$(_v2_url usage)")"
+  assert_eq "$(jq -c "$pick" <<<"$u")" "$want" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.groups[].accounts[] | select(has("read_failed")) | .who]' <<<"$u")" '["ben@alpha.test"]' || { _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url home)" | jq -c ".usage | $pick")" "$want" || { _v2_down; return 1; }
+  _v2_down
+}
+
 # AH-261116: nor does it draw the old number. The card holds its last `cel
 # quota` answer for a minute (longer while that read fails), so a reset can
 # pass under it; that window - like one `cel quota` already marked reset - is
