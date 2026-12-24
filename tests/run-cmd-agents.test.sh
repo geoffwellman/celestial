@@ -885,18 +885,24 @@ test_a_claude_lane_names_only_a_pool_its_workspace_may_bill() {
 test_the_restart_line_an_apply_prints_for_a_claude_agent_starts_it_on_a_served_id() {
   _claude_line_ws; _pools_apply
   local fail=0 name line list lanedir="$T/.cel/solo/bundle/lane-ui" lane='"agent","start","solo","--product","bundle","--lane","ui"'
-  local start='"agent","start","orchestrator","--product","bundle"'; local orch="$start,\"--profile\",\"gcl\"" own="$start,\"--profile\",\"own\""
+  local start='"agent","start","orchestrator","--product","bundle"' lead='"agent","start","lead","--product","bundle"'
+  local orch="$start,\"--profile\",\"gcl\"" own="$start,\"--profile\",\"own\""
   local -a words=()
   mkdir -p "$lanedir"; printf '{"runtime":"claude","model":"gone/claude-opus-5-5[1m]"}\n' > "$lanedir/launch-model"
   _gateway_box_rows() {
-    jq -nc --arg w "$T" --arg d "$lanedir" "{agent: \"claude\", workspace: \$w} as \$r | (\$r + {name: \"bare\", relaunch: [$orch,\"--model\",\"claude-opus-5-5\"]}),
+    jq -nc --arg w "$T" --arg d "$lanedir" "{agent: \"claude\", role: \"solo\", workspace: \$w} as \$r | (\$r + {name: \"bare\", relaunch: [$orch,\"--model\",\"claude-opus-5-5\"]}),
       (\$r + {name: \"alias\", gateway_model: \"opus\", relaunch: [$orch,\"--model\",\"opus\"]}), (\$r + {name: \"gone\", relaunch: [$orch,\"--model\",\"gone/claude-opus-5-5\"]}),
       (\$r + {name: \"route\", gateway_model: \"gone/claude-opus-5-5\", relaunch: [$own,\"--model\",\"ompgw-claude/gone/claude-opus-5-5\"]}),
-      (\$r + {name: \"own\", relaunch: [$own,\"--model\",\"claude-opus-5-5\"]}), (\$r + {name: \"unbound\", relaunch: [$start,\"--model\",\"opus\"]}),
+      (\$r + {name: \"bound\", relaunch: [$start,\"--model\",\"opus\"]}), (\$r + {name: \"lead\", role: \"lead\", relaunch: [$lead,\"--model\",\"opus\"]}),
+      (\$r + {name: \"own\", relaunch: [$own,\"--model\",\"claude-opus-5-5\"]}), (\$r + {name: \"unbound\", role: \"orchestrator\", relaunch: [$start,\"--model\",\"opus\"]}),
+      (\$r + {name: \"core\", role: \"core\", relaunch: [\"agent\",\"start\",\"core\",\"--model\",\"claude-opus-5-5\"]}),
+      (\$r + {name: \"lost\", workspace: \"\(\$w)/gone\", relaunch: [$start,\"--model\",\"opus\"]}),
       (\$r + {name: \"lane\", cwd: \$d, relaunch: [$lane]})"
   }
   list="$(_gateway_affected_compute '[{"pool":"work"},{"pool":"personal"}]'; printf '%s' "$_GWP_AFFECTED")"
-  assert_eq "$(jq -r '[.agents[] | .restart as $r | .name + (if (.text | endswith($r)) then "" else " says more: " + .text end)] | join(" ")' <<<"$list")" "bare alias gone route lane" || fail=1
+  assert_eq "$(jq -r '[.agents[] | .restart as $r | .name + (if (.text | endswith($r)) then "" else " says more: " + .text end)] | join(" ")' <<<"$list")" "bare alias gone route bound lead lane" || fail=1
+  # on the box's own login: own, unbound and core. Its workspace is gone, so nobody can say: lost
+  assert_eq "$(jq -r '[.unread[].text] | join("; ")' <<<"$list")" "cannot tell about agent lost: its model is not recorded" || fail=1
   while IFS=$'\t' read -r name line; do
     read -ra words <<<"$line"
     [ "${words[*]:0:3} ${words[-1]}" = "cel agent start --restart" ] || { echo "$name: not a restart line: $line"; fail=1; continue; }

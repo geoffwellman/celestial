@@ -104,7 +104,7 @@ ROWS
 # rest on the workspace's pool: tests/run-cmd-rest.test.sh starts these); a model no launch puts on a pool is said to need one.
 test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
   _ga_setup
-  local start='"agent","start","orchestrator","--product","alpha"' js d
+  local start='"agent","start","orchestrator","--product","alpha"' js d b
   _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/omp/claude-opus-5-6\",\"--thinking\",\"low\"]"
   _ga_rex b-pi pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/claude-opus-5-6\"]"
   _ga_rex c-gone pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/gone/claude-opus-5-6\"]"
@@ -112,9 +112,12 @@ test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
   _ga_rex d-gone claude "$T/ws-none" "[$start,\"--model\",\"gone/claude-opus-5-5\"]" gone/claude-opus-5-5
   _ga_rex d-plan claude "$T/ws-none" "[$start,\"--model\",\"opusplan\"]" opusplan
   _ga_rex d-route claude "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/gone/claude-opus-5-5\"]" gone/claude-opus-5-5
-  # no gateway id on its receipt: it runs on the box's own login, which the apply does not touch, so it is not listed
-  _ga_rex d-own claude "$T/ws-none" "[$start,\"--model\",\"claude-opus-5-5\"]"
   d="$(_gw_ws lane-omp hustle '')"
+  # no gateway id on either receipt. Nothing is bound to d-own's role, so it runs on the box's own login, which the apply does
+  # not touch: not listed. d-bound's role has a gateway profile, so it is on the gateway since before the id was kept.
+  _ga_rex d-own claude "$d" "[$start,\"--model\",\"claude-opus-5-5\"]"
+  b="$(_gw_ws bound hustle $'worker_profiles:\n  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }\nrole_profiles: { solo: gcl }')"
+  _ga_rex d-bound claude "$b" "[$start,\"--model\",\"claude-opus-5-5\"]"
   _ga_rex e-lane omp "$d" '["agent","start","solo","--product","alpha","--lane","e-lane"]'
   printf '{"runtime":"omp","model":"celgw/omp/claude-opus-5-6"}\n' >"$d/launch-model"
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
@@ -123,6 +126,7 @@ a-omp: cel agent start orchestrator --product alpha --model celgw/claude-opus-5-
 b-pi: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart
 c-gone: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart
 d-bare: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart
+d-bound: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart
 d-gone: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart
 d-plan: cel agent start orchestrator --product alpha --model opusplan --restart; that line starts it on opusplan again, which is refused, so give it --model with a pool's own id (<pool>/<id>)
 d-route: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-5 --restart

@@ -2610,6 +2610,34 @@ _gateway_row_named() { # <row json>
   printf 'none\t'
 }
 
+# Where a Claude Code agent's launch sends it: `gateway`, `own` (the box's own login), or nothing when that cannot be told. Its
+# line's profile says, else the one bound to its role, read in the order the launch reads them (cel_run_role, lib/run.sh).
+_gateway_row_route() { # <row json> <the profile its line names, or ""> <workspace dir>
+  local role product key via profile="$2"; local -a keys=()
+  IFS=$'\x1f' read -r role product < <(jq -r '(.relaunch // []) as $a | ($a | index("--product")) as $i
+    | [(.role // ""), (if $i == null then .product // "" else $a[$i + 1] // "" end)] | join("\u001f")' <<<"$1")
+  case "$role" in
+    # core has a gateway route on omp and pi only (_run_core_check)
+    core) printf own; return 0 ;;
+    solo) keys=(solo orchestrator) ;;
+    orchestrator) keys=(orchestrator) ;;
+    lead) keys=(lead solo orchestrator) ;;
+  esac
+  [ -d "$3" ] || return 0
+  if [ -z "$profile" ]; then
+    [ "${#keys[@]}" -gt 0 ] || return 0
+    for key in "${keys[@]}"; do
+      profile="$(role_profile_for "$3" "$key" "$product" 2>/dev/null)" || return 0
+      [ -z "$profile" ] || break
+    done
+    # nothing bound: Claude Code is there as the default runtime, which has no route
+    [ -n "$profile" ] || { printf own; return 0; }
+  fi
+  profile_exists "$3" "$profile" 2>/dev/null || return 0
+  via="$(profile_get "$3" "$profile" via 2>/dev/null)" || return 0
+  if [ "$via" = gateway ]; then printf gateway; else printf own; fi
+}
+
 # A box agent's model spelling, from its receipt: "gw<TAB><spelling>" for a launch
 # through the gateway, "direct<TAB>" for one that runs on the box's own login
 # (its profile is not via gateway), or "unknown<TAB>" when the receipt names no
@@ -2625,13 +2653,14 @@ _gateway_row_spelling() { # <row json>
   IFS=$'\t' read -r kind model < <(_gateway_row_named "$row")
   profile="$(jq -r '(.relaunch // []) as $a | ($a | index("--profile")) as $i | if $i == null then "" else ($a[$i + 1] // "") end' <<<"$row")"
   ws="$(jq -r '.workspace // ""' <<<"$row")"
-  # A CLAUDE CODE AGENT ON THE GATEWAY HAS ITS ID ON ITS RECEIPT, pools applied or not. One with none, whose line names a bare
-  # id or an alias, is on the box's own login (as cel quota tells the two apart), which the apply does not touch - unless its
-  # profile goes through the gateway: a receipt from before the id was kept.
+  # A CLAUDE CODE AGENT WITH NO ID ON ITS RECEIPT, whose line names a bare id or an alias, may be on the box's own login, which
+  # the apply does not touch, or on the gateway since before the id was kept (b265). The missing id proves neither: its route does.
   if [ "$kind" = named ] && [[ "$model" != */* ]] && [ "$(jq -r '.agent // ""' <<<"$row")" = claude ]; then
-    via=""
-    if [ -n "$profile" ] && [ -d "$ws" ] && profile_exists "$ws" "$profile" 2>/dev/null; then via="$(profile_get "$ws" "$profile" via 2>/dev/null || true)"; fi
-    [ "$via" = gateway ] || kind=direct
+    case "$(_gateway_row_route "$row" "$profile" "$ws")" in
+      gateway) ;;
+      own) kind=direct ;;
+      *) kind=unknown ;;
+    esac
   fi
   case "$kind" in
     named) printf 'gw\t%s' "$model"; return 0 ;;
