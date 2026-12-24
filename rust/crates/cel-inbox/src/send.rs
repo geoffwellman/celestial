@@ -168,6 +168,11 @@ pub(crate) fn send(ctx: &Ctx, args: &[String]) -> i32 {
     }
     let to = recipient(&args[0]);
     let message = args[1].as_str();
+    // A text taken from a file still being written comes as an empty string.
+    // Sent, it wakes its reader for nothing, and neither side knows.
+    if message.trim().is_empty() {
+        return die("cel inbox send: the message is empty - nothing was sent");
+    }
     let mut a = Args::new("send", &args[2..]);
     let (mut from, mut ws, mut kind, mut fp) = (String::new(), "", "status", "");
     loop {

@@ -240,8 +240,10 @@ pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
             Arg::Flag(x) => return a.unknown(x),
         }
     }
-    if title.is_empty() {
-        return die(USAGE);
+    if title.trim().is_empty() {
+        return die(&format!(
+            "cel inbox notice: --title is required and cannot be blank - nothing was sent\n{USAGE}"
+        ));
     }
     let Some(ws) = ctx.ws_here(ws) else {
         return die("cel inbox notice: standing here names no workspace - pass --workspace");

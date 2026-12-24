@@ -53,6 +53,11 @@ read or `migrate --apply` finishes it before touching the mailbox.
 Status belongs in `cel fleet` and the dashboard, so nothing reports it to root
 as mail; `cel inbox send root --kind status` warns and still sends.
 
+**A blank message is refused.** `cel inbox send`, `cel talk reply` and `cel
+decide ask`, `todo` and `notice` exit non-zero and say nothing was sent when the
+message, or a text they require, is empty or only white space - usually a file
+read before it was written.
+
 A mailbox nobody reads is a **fault**, not silence. `cel fleet --json` carries
 `mail: {to_root_unread, oldest_secs, reader}` per workspace — `reader` is the
 live pane whose alias matches the mailbox, or a running `cel agent start core`, or empty —

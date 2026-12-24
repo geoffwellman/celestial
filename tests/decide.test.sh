@@ -47,6 +47,31 @@ test_ask_then_list_shows_it_once_with_the_recommendation() {
   assert_eq "$(printf '%s\n' "$j" | jq -r '.asker')" "alpha-orch"
   rm -rf "$T"
 }
+# A text that is only white space is no text: the ask, the to-do and the
+# notice each refuse it, say nothing was sent, and write nothing.
+test_a_blank_required_text_is_refused_and_nothing_is_sent() {
+  _decide_fixture
+  local b out rc c
+  local real="The gateway account ran out of credit, and only the owner can top it up."
+  export CEL_INBOX_ME=alpha-orch
+  for b in "" "   " $'\n \t\n'; do
+    for c in title option context todo happened notice; do
+      rc=0
+      case "$c" in
+        title) out="$( (cmd_decide ask --workspace alpha --context "$DECIDE_CTX" --title "$b" --option "a::x") 2>&1)" || rc=$? ;;
+        option) out="$( (cmd_decide ask --workspace alpha --context "$DECIDE_CTX" --title "pick" --option "$b::x") 2>&1)" || rc=$? ;;
+        context) out="$( (cmd_decide ask --workspace alpha --context "$b" --title "pick" --option "a::x") 2>&1)" || rc=$? ;;
+        todo) out="$( (cmd_decide todo --workspace alpha --title "$b" --happened "$real") 2>&1)" || rc=$? ;;
+        happened) out="$( (cmd_decide todo --workspace alpha --title "Top up" --happened "$b") 2>&1)" || rc=$? ;;
+        notice) out="$( (cmd_decide notice landed --workspace alpha --title "$b") 2>&1)" || rc=$? ;;
+      esac
+      [ "$rc" -ne 0 ] || { echo "$c: a blank text was accepted ('$b'): $out"; rm -rf "$T"; return 1; }
+      case "$out" in *[Nn]"othing was sent"*) ;; *) echo "$c: does not say nothing was sent ('$b'): $out"; rm -rf "$T"; return 1 ;; esac
+    done
+  done
+  [ ! -s "$CEL_INBOX_DIR/alpha.jsonl" ] || { echo "a refused text was written"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # An agent's own questions: --workspace and --asker narrow the list.
 test_list_narrows_to_a_workspace_and_an_asker() {
   _decide_fixture
