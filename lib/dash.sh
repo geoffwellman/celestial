@@ -210,7 +210,7 @@ _dash_unit_install() { # <port> <pinned host, or empty> <log>
     _DASH_UNIT_CHANGED=1
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
-  systemctl --user enable "$DASH_UNIT.service" >/dev/null 2>&1 || true
+  cel_unit_enable "$DASH_UNIT.service" "$_DASH_UNIT_CHANGED"
 }
 
 # _DASH_WAITING=1 when ensure found (or started) a dashboard that waits for
