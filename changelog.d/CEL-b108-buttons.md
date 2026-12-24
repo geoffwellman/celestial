@@ -11,3 +11,7 @@
 - Give work, pipeline run start: when cel gives no answer, the page says it is not sure the run started and names the Runs screen to look at before sending the ask again, instead of "Not started". (b108)
 - Land all: a PR whose land was stopped is shown as not sure it landed, with what to look at, instead of as refused. (b108)
 - Decisions: a bulk answer says each card's own result. A card the server gave no result for is named as not known in the line, so no card vanishes from it. (b108)
+- Calls that need you: an answer cel gives no answer to keeps the call on its card and says "Not sure it was done", naming the call. The call goes only once cel has recorded it. A refusal still brings it back with cel's words. (b108)
+- A command that was stopped by a timeout or a kill is an unknown outcome, even when it exits with a number, so a stopped command is never shown as cel's refusal. (b108)
+- Every failed change says its unknown outcome in one set of words: "Not sure it was sent" for a message, "Not sure it started" for a give-work or run start, "Not sure it landed" for a land, "Not sure it was done" otherwise, each saying where to look before sending again. The words "failed" and "nothing changed" are gone from the unknown answers. (b108)
+- A message, a rebase ask, an away-mode change or a restart that gets no answer no longer shows cel's server text as its answer. (b108)

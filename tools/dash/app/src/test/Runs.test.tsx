@@ -620,7 +620,7 @@ test("Send says it is sending to the agent at once, holds Send until cel answers
   expect(within(panel).getByText("Sending your message to widget-orch.")).toBeInTheDocument()
   expect(within(panel).getByRole("button", { name: "Send" })).toHaveAttribute("aria-disabled", "true")
   resolve()
-  expect(await within(panel).findByText(NO_ANSWER)).toBeInTheDocument()
+  expect(await within(panel).findByText("Not sure it was sent: cel did not answer. Look at the agent's messages on Agents or Runs before you send it again.")).toBeInTheDocument()
   expect(within(panel).getByRole("textbox", { name: "Message to widget-orch" })).toHaveValue("Check the streaming path too")
 })
 

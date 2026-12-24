@@ -87,7 +87,7 @@ test("when cel gives no answer to an ask, the box says it does not know whether 
   fail = true
   render(<App />)
   await user.type(ask(), "add a gadget beta toggle{Enter}")
-  expect(await within(box()).findByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(await within(box()).findByText("Not sure it was sent: cel did not answer. Look at the agent's messages on Agents or Runs before you send it again.")).toBeInTheDocument()
   expect(ask()).toHaveValue("add a gadget beta toggle")
 })
 

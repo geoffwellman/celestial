@@ -5,7 +5,7 @@ import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { useEffect, useState } from "react"
 import { Attach, type Open } from "../attach"
 import { sendControl, type Agent, type Home, type Sent } from "../api"
-import { NO_ANSWER, noWords, usePress } from "../press"
+import { NO_ANSWER, failedWords, usePress } from "../press"
 import { ago, resetAt } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { Link, hrefFor, navigate, useLocation } from "../router"
@@ -191,7 +191,7 @@ function Detail({ a }: { a: Agent }) {
       return false
     }
     const sent = pressed.sent
-    setNote(sent.ok ? done : sent.text || noWords(sent))
+    setNote(sent.ok ? done : failedWords(sent))
     return sent.ok
   }
   const act = (body: Record<string, unknown>, doing: string, done: string) => answer(() => sendControl("/api/v2/act", JSON.stringify(body)), doing, done)

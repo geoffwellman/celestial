@@ -3,7 +3,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle }
 import { useEffect, useState } from "react"
 import { sendControl, type PullRequest } from "./api"
 import { clock, plural } from "./format"
-import { NO_ANSWER, noWords, usePress } from "./press"
+import { NOT_SURE_LANDED, failedWords, usePress } from "./press"
 
 // One PR of a Land all as the server keeps it: waiting its turn, landing now, landed or refused, with cel's words.
 interface Landing {
@@ -128,7 +128,7 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
       setUnknown(true)
       setReads((n) => n + 1)
     } else if (!sent.ok) {
-      setFailed(sent.text || noWords(sent))
+      setFailed(failedWords(sent, "land"))
       setReads((n) => n + 1)
     } else {
       // the server's own answer to its own route: the run it started
@@ -185,7 +185,7 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
           </p>
         )}
         {pressing && <p role="status">{pressing}</p>}
-        {unknown && <p role="status">{NO_ANSWER}</p>}
+        {unknown && <p role="status">{NOT_SURE_LANDED}</p>}
         {failed && <p role="alert">Nothing was landed: {failed}</p>}
         <div className="actions">
           {asking ? (

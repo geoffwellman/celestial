@@ -1,5 +1,5 @@
 import { sendControl, type Sent } from "./api"
-import { noWords } from "./press"
+import { failedWords } from "./press"
 import { usePoll, type Field, type RunsProduct } from "./runs"
 
 // The Pipelines screen's feeds: GET /api/v2/pipelines (each workspace's
@@ -151,7 +151,7 @@ export function draftOf(sent: Sent): DraftAnswer {
   })()
   if (sent.ok && json) return { ok: true, checked: json }
   if (!sent.unknown && json) return { ok: false, status: sent.status, text: "", checked: json }
-  return { ok: false, status: sent.status, text: sent.text || noWords(sent) }
+  return { ok: false, status: sent.status, text: failedWords(sent) }
 }
 
 // The background check of an edit: no press waits on it, so a request that fails is said as a refusal.
@@ -163,8 +163,6 @@ export async function sendDraft(what: "check" | "save", ws: string, product: str
   }
 }
 
-// What a start that gave no answer says. cel may have started the run, so the ask is not sent again until Runs shows it.
-export const NOT_SURE_STARTED = "Not sure it started: cel did not answer. Look at the run list on Runs before you send the ask again."
 
 // A run the owner's ask started: its id and the step it is at.
 export interface Started {
@@ -182,7 +180,7 @@ export type StartAnswer = { ok: true; run: Started } | { ok: false; text: string
 export async function startRun(ws: string, product: string, request: string): Promise<StartAnswer> {
   try {
     const sent = await sendControl("/api/v2/pipeline/start", JSON.stringify({ ws, product, request }))
-    if (!sent.ok) return { ok: false, text: sent.unknown ? NOT_SURE_STARTED : sent.text || noWords(sent) }
+    if (!sent.ok) return { ok: false, text: failedWords(sent, "start") }
     try {
       const run = JSON.parse(sent.text) as Started
       if (typeof run?.id === "string") return { ok: true, run }

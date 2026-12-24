@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
-import { NO_ANSWER, noWords } from "./press"
+import { NO_ANSWER, failedWords } from "./press"
 import { useLive } from "./live"
 
 // The Skills screen's feeds and changes: GET /api/v2/skills (`cel skills list`
@@ -260,7 +260,7 @@ export const sendChange = (verb: string, body: object): Promise<Sent> => sendCon
 export function outcomeOf(sent: Sent): Outcome {
   const answer = answerOf(sent.text)
   const ok = sent.ok && answer?.ok === true
-  return { ok, answer, message: ok ? "" : answer?.message || sent.text || noWords(sent), unknown: sent.unknown }
+  return { ok, answer, message: ok ? "" : sent.unknown ? failedWords(sent) : answer?.message || failedWords(sent), unknown: sent.unknown }
 }
 
 // No answer at all: the page says so and reads the skills again.

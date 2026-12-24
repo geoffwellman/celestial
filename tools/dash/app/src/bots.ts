@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
-import { noWords } from "./press"
+import { failedWords } from "./press"
 
 // The Bots page's feed and actions: GET /api/v2/bots (`cel bot list --json`, with each bot's own folder read and never
 // written, and the shipped templates not yet declared from `cel bot templates --json`), GET /api/v2/bots/detail?id= (its
@@ -168,7 +168,7 @@ export const sendBot = (verb: "enable" | "disable" | "run" | "add" | "set-worksp
 
 // cel's words back for a bot's verb: its text, or the refusal in the server's words.
 export function botOf(sent: Sent): BotSaid {
-  return { ok: sent.ok, text: sent.text || (sent.ok ? "" : noWords(sent)) }
+  return { ok: sent.ok, text: sent.ok ? sent.text : failedWords(sent) }
 }
 
 // How a bot runs, in plain words for the Runs column. A cron reads in the box's local time (the bots runtime runs it on

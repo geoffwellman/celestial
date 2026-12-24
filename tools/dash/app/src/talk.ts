@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl } from "./api"
-import { noWords } from "./press"
+import { failedWords } from "./press"
 
 export interface Draft {
   title: string
@@ -283,8 +283,9 @@ export async function post<T>(name: string, body: unknown, keepalive = false): P
       value = null
     }
     if (sent.ok) return { ok: true, value: value as T }
+    if (sent.unknown) return { ok: false, line: failedWords(sent, "message"), status: sent.status }
     const line = value && typeof value === "object" && "line" in value ? String(value.line) : sent.text
-    return { ok: false, line: line || noWords(sent), status: sent.status }
+    return { ok: false, line: line || failedWords(sent), status: sent.status }
   } catch (error) {
     return { ok: false, line: `The dashboard server did not answer (${error instanceof Error ? error.message : String(error)}).`, status: 0 }
   }

@@ -1036,7 +1036,7 @@ const server = createServer(async (req, res) => {
       if (!/^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(pane || ''))) { res.writeHead(400, outcomeHeaders(400)).end('bad pane id'); return; }
       const got = await runCall('herdr', ['pane', 'focus', String(pane)], 10000);
       if (got.code === 0) res.writeHead(200).end('ok');
-      else res.writeHead(502, outcomeHeaders(502, outcomeOfCall(got))).end('focus failed');
+      else res.writeHead(502, outcomeHeaders(502, outcomeOfCall(got))).end('cel did not focus the pane');
     } else if (req.method === 'POST' && req.url === '/api/decide') {
       // POST only, behind the same Host and CSRF guard as every other control
       // (security.allow above). The page confirms the exact text first.

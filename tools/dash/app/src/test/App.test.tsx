@@ -56,6 +56,15 @@ const ready = async () => {
   render(<App />)
   return screen.findByRole("region", { name: "Needs you" })
 }
+test("an away mode change that gets no answer says it is not sure, and shows none of the body cel sent", async () => {
+  feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
+  await ready()
+  vi.mocked(fetch).mockResolvedValueOnce(new Response("cel could not change away mode", { status: 502 }))
+  await userEvent.click(screen.getByRole("button", { name: "Away mode: on" }))
+  expect(await screen.findByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(screen.queryByText("cel could not change away mode")).toBeNull()
+})
+
 test("the rail shows when away mode started and switches it off", async () => {
   vi.stubEnv("TZ", "America/New_York")
   vi.useFakeTimers({ toFake: ["Date"] })

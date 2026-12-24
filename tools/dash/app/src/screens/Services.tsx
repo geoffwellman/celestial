@@ -2,7 +2,7 @@ import { Button } from "@ui-sdk/react/button"
 import { useState } from "react"
 import { sendControl, type Sent } from "../api"
 import { age, dayTime } from "../format"
-import { NO_ANSWER, usePress, type Pressed } from "../press"
+import { NO_ANSWER, failedWords, usePress, type Pressed } from "../press"
 import { usePoll } from "../runs"
 
 type Service = {
@@ -43,7 +43,7 @@ function Stop({ server, press, working, reread }: { server: Service; press: Pres
       return
     }
     if (pressed.sent.ok) return setState("stopped")
-    setError(pressed.sent.text || "Could not stop this server.")
+    setError(failedWords(pressed.sent))
     setState("ready")
   }
   return <>

@@ -11,8 +11,17 @@ export const OUTCOME_HEADER = 'x-cel-outcome';
 // true when node could not start the program at all (a spawn error: the program is not there, or not executable)
 export const notRun = (err) => !!err && typeof err.syscall === 'string' && err.syscall.startsWith('spawn');
 
+// THE EXIT CODE of a finished command, the one place that reads it: 0 for a clean run; null when it was stopped (killed,
+// timed out, or a signal - a bash that traps TERM exits with a number, and that number is not an answer); else its exit
+// code; null when it has none (a stream overrun, a spawn error).
+export const codeOf = (err) => {
+  if (!err) return 0;
+  if (err.killed || err.signal) return null;
+  return typeof err.code === 'number' ? err.code : null;
+};
+
 // one finished command, as a { code, notRun } call: code is its exit code, or null when it was stopped
-export const callOf = (err) => ({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, notRun: notRun(err) });
+export const callOf = (err) => ({ code: codeOf(err), notRun: notRun(err) });
 
 // the outcome of a call that gave no usable answer
 export const outcomeOfCall = (call) => (call.notRun || (typeof call.code === 'number' && call.code !== 0) ? 'refused' : 'unknown');

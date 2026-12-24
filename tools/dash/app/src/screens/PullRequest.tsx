@@ -3,7 +3,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { LandAll } from "../landAll"
-import { NO_ANSWER, noWords, usePress } from "../press"
+import { NOT_SURE_SENT, failedWords, usePress } from "../press"
 import { CI, REVIEW, callShown, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
 
@@ -66,9 +66,9 @@ export function PullRequest({ ws }: { ws: string }) {
     setNote(null)
     const pressed = await press(words, () => sendToOrchestrator(card.ws, product, `${prefix}${text.trim()}`, ask))
     if (pressed.kind === "busy") return
-    if (pressed.kind === "unknown") return setNote({ text: NO_ANSWER, ok: null })
+    if (pressed.kind === "unknown") return setNote({ text: NOT_SURE_SENT, ok: null })
     const sent = pressed.sent
-    setNote(sent.ok ? { text: `Sent to ${to}.`, ok: true } : { text: sent.text || noWords(sent), ok: false })
+    setNote(sent.ok ? { text: `Sent to ${to}.`, ok: true } : { text: failedWords(sent, "message"), ok: false })
     if (sent.ok) setText("")
   }
   const askVisuals = async () => {
@@ -77,9 +77,9 @@ export function PullRequest({ ws }: { ws: string }) {
     setNote(null)
     const pressed = await press(`Asking ${to} for visuals.`, () => sendToOrchestrator(card.ws, product, `Attach before and after screenshots and a short clip to ${card.repo}#${card.number}.`))
     if (pressed.kind === "busy") return
-    if (pressed.kind === "unknown") return setNote({ text: NO_ANSWER, ok: null })
+    if (pressed.kind === "unknown") return setNote({ text: NOT_SURE_SENT, ok: null })
     const sent = pressed.sent
-    setNote(sent.ok ? { text: `Asked ${to} for visuals.`, ok: true } : { text: sent.text || noWords(sent), ok: false })
+    setNote(sent.ok ? { text: `Asked ${to} for visuals.`, ok: true } : { text: failedWords(sent, "message"), ok: false })
   }
   return (
     <div className="screen pr-page">

@@ -14,7 +14,7 @@ import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces,
 import { connect } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { crashed, errorLine, execFile, logSaid } from './childerr.mjs';
-import { notRun, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
+import { codeOf, notRun, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
 import { checksOf, createForge, prChangedAt, prChangedRepos } from './forge.mjs';
@@ -1844,7 +1844,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // they stand in): { code, out, err }; code null when it never ended
   const celIn = (ws, args, timeout = 20000) => new Promise((done) => {
     execFile(CEL(), args, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   const jsonOf = (r) => { if (r.code !== 0 && r.code !== 1) return null; try { return JSON.parse(r.out); } catch { return null; } };
   // A cel call that gave no usable answer: its words (cel's own, when it ran and refused in words) or the sentence given,
@@ -1991,7 +1991,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // own words, never drawn as no shared agents.
   const sharedRead = () => new Promise((done) => {
     execFile(CEL(), ['shared', 'list', '--json'], { timeout: 20000, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
-      const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
+      const code = codeOf(err);
       let v = null;
       try { v = JSON.parse(String(out || '')); } catch { /* said below */ }
       if (isObj(v) && Array.isArray(v.agents) && (code === 0 || (code === 1 && isStr(v.error)))) {
@@ -2087,7 +2087,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // `cel` in a workspace's folder with `input` piped in: { code, out, err }
   const celPipe = (ws, args, input, timeout = 20000) => new Promise((done) => {
     const child = execFile(CEL(), args, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
     // a refusal can end cel before it reads what is piped in
     child.stdin.on('error', () => {});
     child.stdin.end(input);
@@ -2248,7 +2248,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // `cel` on the box, not in a workspace's folder, with `input` piped in
   const celBox = (args, input = '', timeout = 20000) => new Promise((done) => {
     const child = execFile(CEL(), args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
     child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
@@ -2925,7 +2925,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const live = ((await driveList()) || []).some((o) => o.name === target);
       if (!live) return [400, 'not a running orchestrator'];
       const got = await celBox(['agent', 'send', String(target), text, '--json'], '', 30000);
-      if (got.code !== 0) { const [words, kind] = noAnswer(got, 'send failed'); return [502, words, kind]; }
+      if (got.code !== 0) { const [words, kind] = noAnswer(got, 'cel did not send it'); return [502, words, kind]; }
       const out = got.out;
       // log under a workspace we know, never a name the request made up
       let sent = {}; try { sent = JSON.parse(out); } catch { /* plain id */ }
@@ -2963,7 +2963,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!(e.run.status === 'running' && e.run.at === step.id && step.state === 'running')) return [409, `${step.id} is not running, so its agent has no box`];
       if (step.kind !== 'agent' || !isStr(step.agent)) return [409, `${step.id} has no agent to write to`];
       const sent = await celIn(ws, ['inbox', 'send', step.agent, text, '--from', 'owner', '--workspace', wsName, '--kind', 'owner'], 30000);
-      if (sent.code !== 0) { const [words, kind] = noAnswer(sent, 'inbox send failed'); return [502, words, kind]; }
+      if (sent.code !== 0) { const [words, kind] = noAnswer(sent, 'cel did not send the message'); return [502, words, kind]; }
       logAct(wsName, `dashboard: message to ${step.agent} (run ${id}, ${step.id})`);
       return [200, JSON.stringify({ to: step.agent, id: sent.out.trim() })];
     }
@@ -2978,7 +2978,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const kind = args.urgent ? 'escalation' : 'status';
       const body = args.kind === 'ask' ? `[ask] ${text}` : text;
       const sent = await cel(['inbox', 'send', String(target), body, '--from', 'dashboard', '--workspace', wsName, '--kind', kind]);
-      if (sent.code !== 0) { const [words, k] = noAnswer(sent, 'inbox send failed'); return [502, words, k]; }
+      if (sent.code !== 0) { const [words, k] = noAnswer(sent, 'cel did not send the message'); return [502, words, k]; }
       logAct(wsName, `dashboard: message to ${target}`);
       return [200, 'ok'];
     }
@@ -3005,7 +3005,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const got = await celBox(argv, '', 120000);
       const ok = got.code === 0;
       forgetAgents();
-      if (!ok) { const [words, kind] = noAnswer(got, 'restart failed'); return [502, words, kind]; }
+      if (!ok) { const [words, kind] = noAnswer(got, 'cel did not restart it'); return [502, words, kind]; }
       logAct(wsName, `dashboard: restarted ${name}`);
       return [200, 'ok'];
     }
@@ -3049,7 +3049,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         argv.push('--until', String(args.until));
       }
       const got = await cel(argv);
-      if (got.code !== 0) { const [words, kind] = noAnswer(got, 'afk failed'); return [502, words, kind]; }
+      if (got.code !== 0) { const [words, kind] = noAnswer(got, 'cel did not change away mode'); return [502, words, kind]; }
       logAct(wsName, `dashboard: AFK ${action === 'afk.on' ? 'on' : 'off'}`);
       return [200, 'ok'];
     }
@@ -3061,7 +3061,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!repos.has(repo)) return [400, 'unknown repo'];
       const msg = `stuck: ${target} ${STUCK[sm[1]]} (from the dashboard)`;
       const sent = await cel(['inbox', 'send', `${repo}-orch`, msg, '--from', 'dashboard', '--workspace', wsName, '--kind', 'status']);
-      if (sent.code !== 0) { const [words, kind] = noAnswer(sent, 'inbox send failed'); return [502, words, kind]; }
+      if (sent.code !== 0) { const [words, kind] = noAnswer(sent, 'cel did not send the message'); return [502, words, kind]; }
       logAct(wsName, `dashboard: ${sm[1]} on ${target} sent to ${repo}-orch`);
       return [200, 'ok'];
     }
@@ -3350,7 +3350,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   let settingsGen = 0;
   const settingsCel = (args) => new Promise((done) => {
     execFile(CEL(), ['settings', ...args], { timeout: 45000, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   // ONE READ AT A TIME: concurrent asks share the read in flight, and a read that failed is kept for a few
   // seconds, so a page polling a broken cel (or many tabs) never starts a full `cel settings list` each.
@@ -3415,7 +3415,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const SUB_MODEL = /^claude-[a-z0-9.-]{1,60}(:[a-z]{1,12})?$/;
   const subCel = (args) => new Promise((done) => {
     execFile(CEL(), ['subagents', ...args], { timeout: 45000, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   const subFeed = async () => {
     const [l, sp] = await Promise.all([subCel(['list', '--json']), subCel(['spend', '--json'])]);
@@ -3459,7 +3459,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const BOT_TEXT_MAX = 20000;
   const botCel = (args, timeout = 60000) => new Promise((done) => {
     execFile(CEL(), ['bot', ...args], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   const botLastLine = (text) => String(text || '').trim().split('\n').filter(Boolean).pop() || '';
   // a report's file name is its time, as the store writes it (2026-12-21T09-00-00-000Z.md)
@@ -3659,7 +3659,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the write lock's own wait (lib/skills.sh flock -w 20), so a busy lock is an answer.
   const skillCel = (args, timeout = 45000) => new Promise((done) => {
     execFile(CEL(), ['skills', ...args], { timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
-      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
+      done({ code: codeOf(err), out: String(out || ''), err: String(stderr || ''), notRun: notRun(err) }));
   });
   const parsedOf = (text) => { try { return JSON.parse(text); } catch { return null; } };
   // cel's last words on stderr, without the verb's prefix

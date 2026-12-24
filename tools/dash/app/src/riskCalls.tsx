@@ -127,14 +127,12 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
     setErrors(({ [it.key]: _, ...rest }) => rest)
     setSaid(`Answered ${it.ref}: ${a.name}`)
     const r = await send({ id: it.d.id, action: "answer", option: o.n, label: o.label })
-    if (!r.ok && !r.unknown) {
-      // refused: nothing was recorded, so the card comes back with cel's words
+    if (!r.ok) {
+      // refused, or no answer: the card comes back either way, with its own words - cel's, or that it is not sure it was
+      // recorded. The reread below drops the card if cel did record it.
       setClosed(({ [it.d.id]: _, ...rest }) => rest)
-      setErrors((e) => ({ ...e, [it.key]: r.text }))
-      setSaid(`Not sent: ${it.ref}`)
-    } else if (!r.ok) {
-      // no answer: it may have been recorded, so the card stays answered and the page reads the decisions again
-      setSaid(NO_ANSWER)
+      setErrors((e) => ({ ...e, [it.key]: r.unknown ? r.text : `Not sent: ${r.text}` }))
+      setSaid(r.unknown ? `${it.ref}: ${NO_ANSWER}` : `Not sent: ${it.ref}`)
     }
     feed.refresh()
   }
@@ -205,7 +203,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                 {locked && <p className="locked">Only the people it is routed to, or an owner, can answer this one.</p>}
                 {errors[it.key] && (
                   <p className="error" role="alert">
-                    Not sent: {errors[it.key]}
+                    {errors[it.key]}
                   </p>
                 )}
                 <div className="ck-answers" role="group" aria-label={`Answer ${it.ref}`}>

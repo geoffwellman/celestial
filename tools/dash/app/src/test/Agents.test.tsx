@@ -180,7 +180,7 @@ test("Message sends the owner's text to that agent's inbox, and a refused act sa
   await user.click(within(screen.getByRole("region", { name: "widget-orch, detail" })).getByRole("button", { name: "Send" }))
   await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Sent to widget-orch's inbox."))
   expect(posts[0].body).toEqual({ action: "message", target: "widget-orch", args: { ws: "alpha", text: "Check the PR" } })
-  actAnswer = new Response("cel did not restart it", { status: 502 })
+  actAnswer = new Response("cel did not restart it", { status: 502, headers: { "x-cel-outcome": "refused" } })
   await user.click(screen.getByRole("button", { name: "Restart" }))
   await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("cel did not restart it"))
 })
@@ -212,6 +212,15 @@ test("a message says it is sending at once, and says it is sent only once cel ha
   expect(noteOf("widget-orch")).not.toHaveTextContent("Sent to widget-orch's inbox.")
   resolve()
   await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Sent to widget-orch's inbox."))
+})
+
+test("a restart with no answer says it is not sure, and shows none of the body cel's route sent", async () => {
+  const user = userEvent.setup()
+  await openAgents()
+  actAnswer = new Response("cel did not restart it", { status: 502 })
+  await user.click(screen.getByRole("button", { name: "Restart" }))
+  await waitFor(() => expect(noteOf("widget-orch")).toHaveTextContent("Not sure it was done: the dashboard did not answer. Reading it again."))
+  expect(noteOf("widget-orch")).not.toHaveTextContent("cel did not restart it")
 })
 
 test("a restart cel refuses shows cel's words, and the agent's buttons come back", async () => {

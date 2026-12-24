@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
-import { NO_ANSWER, noWords } from "./press"
+import { NO_ANSWER, failedWords } from "./press"
 
 // The Settings screen's feed and changes: GET /api/v2/settings (`cel settings
 // list --json`) and POST /api/v2/settings/check and /save (`cel settings set
@@ -210,7 +210,7 @@ export function outcomeOf(sent: Sent): Outcome {
     answer = null
   }
   const ok = sent.ok && answer?.ok === true
-  return { ok, message: answer?.message || (ok ? "" : sent.text || noWords(sent)), unknown: sent.unknown }
+  return { ok, message: sent.unknown ? failedWords(sent) : answer?.message || (ok ? "" : failedWords(sent)), unknown: sent.unknown }
 }
 
 // No answer at all: the page says so and reads the settings again.

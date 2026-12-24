@@ -198,7 +198,7 @@ test("when cel gives no answer to the orchestrator message, the page says it doe
   render(<PullRequest ws="all" />)
   await user.type(await screen.findByRole("textbox"), "please split the file")
   await user.click(screen.getByRole("button", { name: "Request changes" }))
-  expect(await screen.findByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(await screen.findByText("Not sure it was sent: cel did not answer. Look at the agent's messages on Agents or Runs before you send it again.")).toBeInTheDocument()
   expect(screen.getByRole("textbox")).toHaveValue("please split the file")
   expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute("aria-disabled", "true")
 })

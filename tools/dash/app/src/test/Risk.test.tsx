@@ -12,7 +12,8 @@ const agent = createAgent({ allow: () => true })
 let feed: CheckpointFeed | Error | "hang" = checkpointFeed()
 const asked: string[] = []
 const posts: Record<string, unknown>[] = []
-let reply = { status: 200, text: "ok" }
+// `recorded`: cel recorded the answer before it failed to say so, so the feed the page reads again no longer holds the card
+let reply: { status: number; text: string; recorded?: boolean } = { status: 200, text: "ok" }
 
 // The checkpoint's open questions, one PR each (lib/checkpoint.sh): the options are the PR's own
 const optionsOf = (ref: string) =>
@@ -55,6 +56,7 @@ beforeEach(() => {
       if (init?.method === "POST") {
         if (url !== "/api/decide") throw new Error(`the risk screen posted to ${url}`)
         posts.push(JSON.parse(String(init.body)))
+        if (reply.recorded) cards = decisionsFeed({ items: [] })
         return new Response(reply.text, { status: reply.status })
       }
       asked.push(url)
@@ -611,6 +613,33 @@ test("Should have stopped it labels block; a refused answer brings the call back
   expect(posts[0]).toMatchObject({ id: "9002", option: 3 })
   expect(await screen.findByText("Not sent: 9002 was already answered or dropped")).toBeInTheDocument()
   expect(need("widget#33")).toBeInTheDocument()
+})
+
+// An answer cel gave no answer to: the card comes back with the words that say it is not sure, and the line names the call.
+// The feed still holds the card, so it stays, and the reread is what would drop it.
+test("an answer with no answer keeps the call, says it is not sure, and names the call", async () => {
+  const user = userEvent.setup()
+  cards = decisionsFeed({ items: [riskCard("9005", "widget#35")] })
+  reply = { status: 502, text: "" }
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  await user.click(within(need("widget#35")).getByRole("button", { name: "Should have stopped it" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect((await screen.findAllByText("Not sure it was done: the dashboard did not answer. Reading it again.")).length).toBeGreaterThan(0)
+  expect(screen.getByText("widget#35: Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(need("widget#35")).toBeInTheDocument()
+})
+
+// The same answer, where cel did record it before it failed: the reread no longer holds the card, so the card goes.
+test("an answer that cel recorded before it failed to say so: the reread drops the call", async () => {
+  const user = userEvent.setup()
+  cards = decisionsFeed({ items: [riskCard("9006", "widget#36")] })
+  reply = { status: 502, text: "", recorded: true }
+  await open()
+  await screen.findByRole("region", { name: "Calls that need you" })
+  await user.click(within(need("widget#36")).getByRole("button", { name: "Should have stopped it" }))
+  await waitFor(() => expect(screen.queryByRole("listitem", { name: "widget#36" })).toBeNull())
+  expect(screen.getByText("widget#36: Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
 })
 
 test("a call that cannot be answered is not offered: a card with no such option, or one this login may not answer", async () => {

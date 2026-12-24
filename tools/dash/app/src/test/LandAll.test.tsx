@@ -275,7 +275,7 @@ test("when cel gives no answer to a Land all, the dialog says it does not know w
   render(<App />)
   await screen.findByRole("region", { name: "Products in the rail" })
   await confirm(user, await openDialog(user), "Land 1 PR")
-  expect(await within(dialog()).findByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(await within(dialog()).findByText("Not sure it landed: cel did not answer. Look at the PR before you land it again.")).toBeInTheDocument()
   expect(within(dialog()).queryByRole("alert")).toBeNull()
 })
 

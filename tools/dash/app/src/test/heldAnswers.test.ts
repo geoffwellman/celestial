@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import type { Sent } from "../api"
 import { send, sendBatch, type Answer } from "../decisions"
-import { NO_ANSWER } from "../press"
+import { NOT_SURE_SENT, NOT_SURE_STARTED, NO_ANSWER } from "../press"
 import { outcomeOf as settingsOutcome } from "../settings"
 import { outcomeOf as subagentsOutcome } from "../subagents"
 import { outcomeOf as skillsOutcome } from "../skills"
@@ -9,7 +9,7 @@ import { botOf } from "../bots"
 import { freshOf, mailOf, stopOf, type RunRef } from "../runs"
 import { seenOf } from "../activity"
 import { switchOf, writeOf } from "../accounts"
-import { draftOf, NOT_SURE_STARTED, startRun } from "../pipelines"
+import { draftOf, startRun } from "../pipelines"
 
 // THE HELD ANSWERS, screen by screen, at the module each screen's words come from. Three answers: an unmarked 502 (no
 // mark, so unknown: not-sure words), a `refused` 503 with a reason (the reason shown, no not-sure words), and an `unknown`
@@ -27,23 +27,25 @@ const ANSWERS: [string, Sent][] = [
   ["an unknown 409", UNKNOWN_409],
 ]
 const RUN = { ws: "alpha", product: "widget", id: "261223-100000-f00d", at: "intake", agent: "widget-orch" } as RunRef
+// the sentence a cel route says in its body (a write that failed on its own words), which an unknown answer must never show
+const BODY_SENTENCE = "cel settings did not answer - the change may or may not have been written; look before saving again"
 
 // screen words: what each module hands its screen for the answer, and whether it says the change may be done
-const rows: [string, string, (sent: Sent) => { words: string; unknown: boolean }][] = [
+const rows: [string, string, (sent: Sent) => { words: string; unknown: boolean }, string?][] = [
   ["Settings", "settings", (s) => { const o = settingsOutcome(s); return { words: o.message, unknown: o.unknown } }],
   ["Subagent models", "subagents", (s) => { const o = subagentsOutcome(s); return { words: o.message, unknown: o.unknown } }],
   ["Skills", "skills", (s) => { const o = skillsOutcome(s); return { words: o.message, unknown: o.unknown } }],
   ["Bots", "bots", (s) => ({ words: botOf(s).text, unknown: s.unknown })],
   ["Runs: stop", "runs-stop", (s) => ({ words: stopOf(RUN, s).text, unknown: s.unknown })],
   ["Runs: start fresh", "runs-fresh", (s) => ({ words: freshOf(s).text, unknown: s.unknown })],
-  ["Runs: message", "runs-mail", (s) => ({ words: mailOf(s).text, unknown: s.unknown })],
+  ["Runs: message", "runs-mail", (s) => ({ words: mailOf(s).text, unknown: s.unknown }), NOT_SURE_SENT],
   ["Activity and Home: mark as seen", "activity", (s) => ({ words: seenOf(s).text, unknown: s.unknown })],
   ["Accounts: switch", "accounts-switch", (s) => { const r = switchOf(s); return { words: r.ok ? "" : r.text, unknown: s.unknown } }],
   ["Accounts: save and apply", "accounts-write", (s) => { const r = writeOf(s); return { words: r.ok ? "" : r.text, unknown: s.unknown } }],
   ["Pipelines: check and save", "pipelines-draft", (s) => { const d = draftOf(s); return { words: "text" in d ? d.text : "", unknown: s.unknown } }],
 ]
 
-describe.each(rows)("%s holds its answer", (_screen, _module, screenWords) => {
+describe.each(rows)("%s holds its answer", (_screen, _module, screenWords, notSure = NO_ANSWER) => {
   test.each(ANSWERS)("%s: the words for it", (_name, sent) => {
     const { words, unknown } = screenWords(sent)
     if (sent === REFUSED_503) {
@@ -51,10 +53,16 @@ describe.each(rows)("%s holds its answer", (_screen, _module, screenWords) => {
       expect(unknown).toBe(false)
       expect(words).not.toMatch(/not sure/i)
     } else {
-      expect(words).toBe(NO_ANSWER)
+      expect(words).toBe(notSure)
       expect(unknown).toBe(true)
       expect(words).not.toMatch(NEVER)
     }
+  })
+  // an unknown answer whose body is a sentence (a 5xx from cel's own route, or a proxy page) says the not-sure words, never the body
+  test("an unknown 502 with a body: the not-sure words, not the body", () => {
+    const { words, unknown } = screenWords({ ok: false, status: 502, text: BODY_SENTENCE, unknown: true })
+    expect(words).toBe(notSure)
+    expect(unknown).toBe(true)
   })
 })
 

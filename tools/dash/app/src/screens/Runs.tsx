@@ -40,7 +40,7 @@ import {
   type Step,
 } from "../runs"
 import { useListKeys } from "../listDetail"
-import { NO_ANSWER, usePress } from "../press"
+import { NO_ANSWER, NOT_SURE_SENT, usePress } from "../press"
 import { WIDE, useMedia } from "../media"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
@@ -406,7 +406,7 @@ function Box({ r, s }: { r: RunRef; s: Step }) {
         const pressed = await press(`Sending your message to ${s.agent}.`, () => sendMail(r, s.id, words))
         setBusy(false)
         if (pressed.kind !== "answered" || pressed.sent.unknown) {
-          setSaid(NO_ANSWER)
+          setSaid(NOT_SURE_SENT)
           return
         }
         const res = mailOf(pressed.sent)

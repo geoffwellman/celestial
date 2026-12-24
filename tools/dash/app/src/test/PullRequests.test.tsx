@@ -69,6 +69,16 @@ test("a PR ready to land offers Land, and Land lands that one PR alone through t
   expect(posts[0]).toEqual({ url: "/api/actions/land-all", body: { prs: [{ ws: "alpha", repo: "celestial", number: 582 }] } })
 })
 
+test("a rebase ask that gets no answer says it is not sure it was sent, and shows none of the body cel's route sent", async () => {
+  const user = userEvent.setup()
+  feed = pulls([card({ repo: "gadget", number: 861, product: "gadget", mergeable: "CONFLICTING", checks: "failing" })])
+  render(<PullRequests ws="all" />)
+  vi.mocked(fetch).mockResolvedValueOnce(new Response("cel did not send the message", { status: 502 }))
+  await user.click(within(await cardOf("gadget#861")).getByRole("button", { name: "Ask to rebase" }))
+  expect(await screen.findByText("Not sure it was sent: cel did not answer. Look at the agent's messages on Agents or Runs before you send it again.")).toBeInTheDocument()
+  expect(screen.queryByText("cel did not send the message")).toBeNull()
+})
+
 test("a conflicting PR asks the orchestrator of its product to rebase it, and says so", async () => {
   const user = userEvent.setup()
   feed = pulls([card({ repo: "gadget", number: 861, product: "gadget", mergeable: "CONFLICTING", checks: "failing" })])

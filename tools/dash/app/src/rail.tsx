@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useEffect, useRef, useState } from "react"
 import { meta, sendControl, type Home, type Product } from "./api"
-import { NO_ANSWER, usePress } from "./press"
+import { NO_ANSWER, failedWords, usePress } from "./press"
 import { diskLevelText, gibText, pctText } from "./hosts"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { productKey } from "./backlog"
@@ -122,7 +122,7 @@ function AwayMode({ status }: { status: Home["away"] }) {
     if (pressed.kind === "busy") return
     if (pressed.kind === "unknown") return setError(NO_ANSWER)
     if (pressed.sent.ok) setChanged(!on)
-    else setError(pressed.sent.text || "Could not change away mode.")
+    else setError(failedWords(pressed.sent))
   }
   return (
     <div>

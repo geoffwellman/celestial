@@ -2,8 +2,53 @@
 // Run directly: node --test tools/dash/outcome.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { callOf, kindOf, notRun, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
+import { execFile } from 'node:child_process';
+import { callOf, codeOf, kindOf, notRun, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
 import { agentMarkOf, createActions } from './actions.mjs';
+
+// a child process run for real, with the error node gives its callback (null when it ran to the end)
+const runChild = (script, opts) => new Promise((done) => {
+  execFile('/bin/bash', ['-c', script], opts, (err, out) => done({ err, out: String(out || '') }));
+});
+
+test('a command stopped with a number is stopped, not answered: {code:130, killed:true} and {code:143, killed:true} read as no code, unknown', () => {
+  for (const code of [130, 143]) {
+    const err = Object.assign(new Error('killed'), { code, killed: true, signal: 'SIGTERM' });
+    assert.equal(codeOf(err), null);
+    assert.deepEqual(callOf(err), { code: null, notRun: false });
+    assert.equal(outcomeOfCall(callOf(err)), 'unknown');
+  }
+  assert.equal(codeOf(Object.assign(new Error('x'), { code: 130, signal: 'SIGKILL' })), null);
+});
+
+test('a plain exit 1 is an answer: its code, and refused', () => {
+  assert.equal(codeOf(exited), 1);
+  assert.equal(outcomeOfCall(callOf(exited)), 'refused');
+  assert.equal(codeOf(null), 0);
+});
+
+test('a real child that traps TERM and exits 130 on a timeout is stopped: no code, unknown', async () => {
+  const { err } = await runChild("trap 'exit 130' TERM; sleep 5 & wait", { timeout: 300 });
+  assert.ok(err, 'the child was stopped by the timeout');
+  assert.equal(err.killed, true);
+  assert.equal(err.code, 130, 'the trap exits with a number, which the stopped child must not read as an answer');
+  assert.equal(codeOf(err), null);
+  assert.equal(outcomeOfCall(callOf(err)), 'unknown');
+});
+
+test('a real child that writes past its maxBuffer is stopped: a string code, no number, unknown', async () => {
+  const { err } = await runChild('head -c 100000 /dev/zero', { maxBuffer: 10 });
+  assert.ok(err);
+  assert.equal(typeof err.code, 'string');
+  assert.equal(codeOf(err), null);
+  assert.equal(outcomeOfCall(callOf(err)), 'unknown');
+});
+
+test('a real child that exits 1 on its own is refused in its own words', async () => {
+  const { err } = await runChild('exit 1');
+  assert.equal(codeOf(err), 1);
+  assert.equal(outcomeOfCall(callOf(err)), 'refused');
+});
 
 // land all refuses a dashboard an agent started: a process whose ancestors carry an agent's marks runs its tests skipped
 const ownerShell = agentMarkOf({}) === null ? false : 'this process runs under an agent, which land all refuses';

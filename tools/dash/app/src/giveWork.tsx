@@ -5,8 +5,8 @@ import { useState, type FormEvent, type ReactNode, type RefObject } from "react"
 import { sendControl } from "./api"
 import { productKey } from "./backlog"
 import { runKey } from "./runs"
-import { NOT_SURE_STARTED, productsOf, usePipelines, type Started } from "./pipelines"
-import { NO_ANSWER, noWords, usePress } from "./press"
+import { productsOf, usePipelines, type Started } from "./pipelines"
+import { NOT_SURE_SENT, NOT_SURE_STARTED, failedWords, usePress } from "./press"
 import { Link, hrefFor } from "./router"
 
 // Give work: one box on every screen. Its destination is core, which routes an ask
@@ -35,19 +35,19 @@ export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInput
     if (to === CORE) {
       const pressed = await press("Sending to core.", () => sendControl("/api/v2/act", JSON.stringify({ action: "message", target: "root", args: { ...(ws === "all" ? {} : { ws }), text: words } })))
       if (pressed.kind === "busy") return
-      if (pressed.kind === "unknown") return setSaid(NO_ANSWER)
+      if (pressed.kind === "unknown") return setSaid(NOT_SURE_SENT)
       if (pressed.sent.ok) {
         setText("")
         setSaid("Sent to core, which routes it.")
-      } else setSaid(`Not sent: ${pressed.sent.text}`)
+      } else setSaid(pressed.sent.unknown ? NOT_SURE_SENT : `Not sent: ${failedWords(pressed.sent)}`)
       return
     }
     const product = products.find((p) => productKey(p) === to)
     if (!product) return
     const pressed = await press(`Starting ${product.name}'s run.`, () => sendControl("/api/v2/pipeline/start", JSON.stringify({ ws: product.ws, product: product.name, request: words })))
     if (pressed.kind === "busy") return
-    if (pressed.kind === "unknown") return setSaid(NO_ANSWER)
-    if (!pressed.sent.ok) return setSaid(pressed.sent.unknown ? NOT_SURE_STARTED : `Not started: ${pressed.sent.text || noWords(pressed.sent)}`)
+    if (pressed.kind === "unknown") return setSaid(NOT_SURE_STARTED)
+    if (!pressed.sent.ok) return setSaid(pressed.sent.unknown ? NOT_SURE_STARTED : `Not started: ${failedWords(pressed.sent)}`)
     let run: Started | null = null
     try {
       const parsed = JSON.parse(pressed.sent.text) as Started
@@ -55,7 +55,7 @@ export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInput
     } catch {
       // no run named below
     }
-    if (!run) return setSaid("Not started: the dashboard server did not say which run it started")
+    if (!run) return setSaid(NOT_SURE_STARTED)
     setText("")
     setSaid(<RunSaid run={run} ws={ws} />)
   }
