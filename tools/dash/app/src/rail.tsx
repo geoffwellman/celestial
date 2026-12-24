@@ -9,6 +9,7 @@ import { NO_ANSWER, failedWords, usePress } from "./press"
 import { diskLevelText, gibText, pctText } from "./hosts"
 import { chooseScheme, readScheme, type Scheme } from "./scheme"
 import { productKey } from "./backlog"
+import { copiedAge, copiedAt } from "./copied"
 import { ageShort, dayTime, plural } from "./format"
 import { useMedia, PHONE } from "./media"
 import { Palette } from "./palette"
@@ -148,6 +149,7 @@ export function Rail({
   unseen = null,
   unseenAt = null,
   inbox = null,
+  inboxAt = null,
 }: {
   ws: string
   path: string
@@ -161,10 +163,12 @@ export function Rail({
   onWorkspace: (value: string) => void
   // the rows of Activity after the last look; unknown (null) until the feed has answered, no count at 0
   unseen?: number | null
-  // when `unseen` is the last count this browser read rather than a live one: its time, shown as an age
+  // when `unseen` is not a live count (the last one this browser read, or a copy from before a restart): its time, shown as an age
   unseenAt?: string | null
   // what the Inbox lists as waiting on him: its entries, a group once; unknown (null) until the Inbox has answered
   inbox?: number | null
+  // when that list is from before, still being read again: its time, shown as an age
+  inboxAt?: string | null
 }) {
   const phone = useMedia(PHONE)
   const [menu, setMenu] = useState(false)
@@ -179,20 +183,21 @@ export function Rail({
   const build = meta("cel-build")
   const { query } = useLocation()
   const products = home?.products ?? []
+  const productsAge = copiedAge(copiedAt(home, "agents", "fleet", "prs"))
   const openProduct = products.find((p) => productKey(p) === query.get("product")) ?? null
   const risk = path === RISK_CHECKS.path
   const pages: Page[] = [
     { label: "Home", href: hrefFor("/", ws), current: path === "/" },
-    { label: "Inbox", href: hrefFor("/inbox", ws), current: path === "/inbox" && !risk, count: inbox, hot: (inbox ?? 0) > 0 },
+    { label: "Inbox", href: hrefFor("/inbox", ws), current: path === "/inbox" && !risk, count: inbox, age: copiedAge(inboxAt), hot: (inbox ?? 0) > 0 },
     {
       label: "Activity",
       href: hrefFor("/activity", ws),
       current: path === "/activity",
       count: unseen === 0 ? undefined : unseen,
-      age: unseen === 0 || !unseenAt ? null : Math.max(0, Math.round((Date.now() - Date.parse(unseenAt)) / 1000)),
+      age: unseen === 0 ? null : copiedAge(unseenAt),
     },
     // the open PRs across the products, as cards grouped by what each needs; the count is the workspace's open PRs
-    { label: "Pull requests", href: hrefFor("/pulls", ws), current: path === "/pulls" || path === PR_PATH, count: home ? home.prs.length : null },
+    { label: "Pull requests", href: hrefFor("/pulls", ws), current: path === "/pulls" || path === PR_PATH, count: home ? home.prs.length : null, age: copiedAge(copiedAt(home, "prs")) },
     { label: "Runs", href: hrefFor("/runs", ws), current: path === "/runs", count: shell?.counts.runs ?? null, age: shell?.ages.runs },
     { label: "Backlog", href: hrefFor("/backlog", ws), current: path === "/backlog", count: shell?.counts.backlog ?? null, age: shell?.ages.backlog },
     // the risk checks waiting for his answer; none waiting shows no count
@@ -203,7 +208,7 @@ export function Rail({
       count: shell?.counts.risk === 0 ? undefined : (shell?.counts.risk ?? null),
       age: shell?.counts.risk === 0 ? null : shell?.ages.risk,
     },
-    { label: "Agents", href: hrefFor("/agents", ws), current: path === "/agents", count: home ? home.agents.length : null },
+    { label: "Agents", href: hrefFor("/agents", ws), current: path === "/agents", count: home ? home.agents.length : null, age: copiedAge(copiedAt(home, "agents")) },
     { label: "Talk", href: hrefFor("/talk", ws), current: path === "/talk" },
   ]
   // the Settings link is the footer's; the other settings pages scroll with the screens and products
@@ -251,7 +256,10 @@ export function Rail({
             </SelectContent>
           </Select>
           <section className="rail-products" aria-label="Products in the rail" ref={openRow}>
-            <h2>Products</h2>
+            <h2>
+              Products
+              {productsAge !== null && <span className="count"> · {ageShort(productsAge)}</span>}
+            </h2>
             {products.length ? (
               <ul>
                 {products.map((p) => {

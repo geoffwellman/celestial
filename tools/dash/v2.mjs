@@ -138,7 +138,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // a verdict's heads are keyed "<repo>#<n>", and its evidence names a repo by a folder of its path: both go with a withheld repo
   const verdictHeads = (heads, ws) => Object.fromEntries(Object.entries(heads).filter(([k]) => !withheld(ws, String(k).split('#')[0])));
   const evidenceWithheld = (path, ws) => !Array.isArray(ws.readOnly) || path.split('/').some((s) => ws.readOnly.includes(s)) || namesWithheld(path, ws);
-  const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), async () => {
+  // the workspaces as their files say it NOW: each file is parsed once per change of it (yaml above), so with none this is a
+  // stat per file. `workspaces()` below may give the rows from before a change for a moment; this never does.
+  const workspaceRows = async () => {
     const list = await registryRows();
     // the rows are independent: read together, so a cold start waits for the slowest, not the sum; the registry's order is kept
     const out = await Promise.all(list.map((w) => workspaceRow(w.name, w.name === cfg.name ? cfg.wsdir : String(w.path || '').replace(/^~(?=\/|$)/, homedir()))));
@@ -161,8 +163,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       w.mains = mains;
     }
     return out;
+  };
   // re-read at once when the registry or a workspace's own file moved (stat only); 30 s otherwise
-  }, () => stampOf(wsFiles())).then((rows) => rows ?? []); // slow returns null on a failed cold read
+  const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), workspaceRows, () => stampOf(wsFiles())).then((rows) => rows ?? []); // slow returns null on a failed cold read
   // ?ws=<name>|all; unknown is an error, not an empty card that reads as calm
   const filterOf = (url) => url.searchParams.get('ws') || cfg.name;
   const pick = (all, want) => {
@@ -1183,6 +1186,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // than the page's wait must not blank the agents the page shows (b131). A minute at most, then it says it is reading.
   const homeIds = new Map();
   const HOME_IDS_MAX = 60000;
+  // Home's own counts, made here for the live answer and again for a copy with something left out of it (shownNow)
+  const prCounts = (prs) => ({ open: prs.length, approved: prs.filter((x) => x.review === 'APPROVED').length,
+    changes: prs.filter((x) => x.review === 'CHANGES_REQUESTED').length, draft: prs.filter((x) => x.draft).length,
+    conflicting: prs.filter((x) => x.mergeable === 'CONFLICTING').length });
+  const agentCounts = (mine) => ({ total: mine.length, working: mine.filter((a) => a.status === 'working').length, blocked: mine.filter((a) => a.status === 'blocked').length });
+  // a routine notice (P3's noise class, `routine: true`) never counts as needing you
+  const needsOf = (cards, wss, all) => {
+    const open = cards.filter((d) => d && !d.routine && (all || wss.some((w) => w.name === d.workspace)));
+    const byWs = new Map();
+    for (const d of open) { const k = d.workspace || '?'; const e = byWs.get(k) || { ws: k, n: 0, urgent: 0 }; e.n++; if (d.urgent) e.urgent++; byWs.set(k, e); }
+    return { total: open.length, urgent: open.filter((d) => d.urgent).length, by: [...byWs.values()] };
+  };
   const home = async (wss, all) => {
     const wait = FAST_WAIT();
     const loading = []; const unavailable = [];
@@ -1302,10 +1317,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
             : d ? { name: d.name, status: who ? 'down' : 'unknown', model: d.model && d.model !== '-' ? d.model : null, since: null, unread: Number(d.unread) || 0 } : null,
           lanes: mine.filter((a) => a.role === 'lane').map((a) => ({ name: a.name, lane: a.lane, status: a.status, ...(a.error ? { error: a.error } : {}) })),
           worktrees: u && Number.isFinite(Number(u.solo_worktrees)) ? Number(u.solo_worktrees) : null,
-          agents: { total: mine.length, working: mine.filter((a) => a.status === 'working').length, blocked: mine.filter((a) => a.status === 'blocked').length },
-          prs: { open: prs.length, approved: prs.filter((x) => x.review === 'APPROVED').length,
-            changes: prs.filter((x) => x.review === 'CHANGES_REQUESTED').length, draft: prs.filter((x) => x.draft).length,
-            conflicting: prs.filter((x) => x.mergeable === 'CONFLICTING').length } });
+          agents: agentCounts(mine), prs: prCounts(prs) });
       }
     }
     // what cel says each agent runs in and bills: its host (its sandbox, or the box), its Rex window, its memory, its
@@ -1335,17 +1347,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       a.pool_applied = !!(r && r.pool_applied === true);
       if (!a.since && r && typeof r.started === 'number') a.since = isoSecs(r.started);
     }
-    // a routine notice (P3's noise class, `routine: true`) never counts as needing you
-    const open_ = (needs || []).filter((d) => d && !d.routine && (all || wss.some((w) => w.name === d.workspace)));
-    const byWs = new Map();
-    for (const d of open_) { const k = d.workspace || '?'; const e = byWs.get(k) || { ws: k, n: 0, urgent: 0 }; e.n++; if (d.urgent) e.urgent++; byWs.set(k, e); }
     const box = doc && doc.box ? { host: hostname(), total_mb: doc.box.total_mb ?? null, used_pct: doc.box.used_pct ?? null,
       agents_rss_mb: doc.box.agents_rss_mb ?? null } : { host: hostname() };
     return {
       at: new Date().toISOString(), workspaces: wss.map((w) => w.name), registry: (await workspaces()).map((w) => w.name),
       products, agents: agentsOut,
       prs: f.prs.map((p) => ({ ...p, product: (products.find((x) => x.ws === p.ws && x.repos.includes(p.repo)) || {}).name || null })),
-      needsYou: needs ? { total: open_.length, urgent: open_.filter((d) => d.urgent).length, by: [...byWs.values()] } : null,
+      needsYou: needs ? needsOf(needs, wss, all) : null,
       usage: use && !failing.has('quota') ? { summary: use.summary, groups: use.groups.map((g) => ({ provider: g.provider, title: g.title,
         accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, at_risk: a.at_risk, tags: a.tags,
           windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances, reading: use.reading } : null,
@@ -4075,12 +4083,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // After a restart the first content of the screen feeds is the last good answer saved for each (saved.mjs), at once: marked
   // `saved` with `as_of` its time, and naming in `loading` what is still being read. The live answer is read behind it, and
   // the page asks again until that one is whole (settled: from then on no ask in this process is answered from a copy).
-  // A copy is served as it was written only while the files it was read from are unchanged (a stat, no read); when a
-  // registry or workspace file has moved, it is filtered by what is registered and withheld now, or not served. A copy of
+  // A copy is filtered as it is written, by what the registry and workspace files say is registered and withheld at the
+  // stamp it carries, and served as written only while that stamp stands (a stat, no read); when one of the files has moved, it
+  // is filtered again by what they say now, or not served. A copy of
   // another build or shape, or one that does not read, is ignored. A failed live read after a copy says so with the copy's
   // age (`as_of` for a whole feed, `last_good_as_of` for a part). NOTHING SAVED IS PUT IN A CACHE an action reads: copies are
   // answered per request, and the live reads (cache, flights, feeds) are never written from them.
-  const SAVED_BUILD = 'b108.1';
+  const SAVED_BUILD = 'b108.2';
   const SAVED_SHAPE = { home: 'home/1', decisions: 'decisions/1', news: 'news/1', pipelines: 'pipelines/1', pipeline: 'pipeline/1' };
   const SAVED_ROUTES = new Set(['home', 'decisions', 'news', 'pipelines']);
   // what a screen's copy is still being read for, named in `loading` while the copy stands
@@ -4095,31 +4104,55 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const s = saved.read(name, key);
     return s && s.build === SAVED_BUILD && s.shape === SAVED_SHAPE[name] && Array.isArray(s.paths) && typeof s.files === 'string' ? s : null;
   };
-  // what a copy shows now: as it was while its files are the same (no read); else filtered by what is registered and withheld now
-  const copyNow = async (name, s, url) => {
-    if (stampOf(s.paths) === s.files) return s.v;
-    const all = await workspaces();
+  // WHAT A COPY MAY SHOW: of an answer, only what is registered and not withheld in `all`, the workspaces as their files say it.
+  // A live answer can be made of reads from before a change to those files (each is served while its next read runs), so it is
+  // never kept as it came. null: what the answer is of is gone. `needs`: Home's asks, counted again from the cards by the
+  // caller, or null for not known. `moved`: a file changed since the copy was made, so nothing unregistered is given the
+  // benefit of the doubt.
+  // STRICTER THAN THE LIVE PAGES, which judge a card by the PRs it refers to: a row whose words or links name a PR of a withheld
+  // repo is left out of a copy, and so is one naming any PR where the withheld ones are not known. The live answer brings back
+  // what may be shown.
+  const stringsOf = (x) => (typeof x === 'string' ? [x] : x && typeof x === 'object' ? Object.values(x).flatMap(stringsOf) : []);
+  const namesHidden = (row, w) => stringsOf(row).some((s) => (Array.isArray(w?.readOnly)
+    ? namesWithheld(s, w) || w.readOnly.some((r) => s.includes(`/${r}/pull/`) || s.includes(`/${r}/pulls/`))
+    : /[A-Za-z0-9_.-]#[0-9]|\/pulls?\/[0-9]/.test(s)));
+  const shownNow = (name, v, all, url, { needs = null, moved = false } = {}) => {
     if (name === 'pipeline') {
       const ws = all.find((w) => w.name === (url.searchParams.get('ws') || ''));
-      return ws && (ws.products || []).some((p) => p.name === s.v.product) ? s.v : null;
+      return ws && (!moved || (ws.products || []).some((p) => p.name === v.product)) ? v : null;
     }
     const wss = pick(all, filterOf(url));
     if (!wss) return null;
     const names = new Set(wss.map((w) => w.name));
     const byName = new Map(all.map((w) => [w.name, w]));
     const hidden = (ws, repo) => { const w = byName.get(ws); return !w || withheld(w, repo); };
-    const v = s.v;
     if (name === 'decisions') {
-      const keep = (d) => d && names.has(d.workspace) && !withheldCard(d, all);
+      // under "all" a card of a mailbox whose workspace is not registered is listed too
+      const keep = (d) => d && (names.has(d.workspace) || (!moved && filterOf(url) === 'all')) && !withheldCard(d, all) && !namesHidden(d, byName.get(d.workspace));
       return { ...v, items: Array.isArray(v.items) ? v.items.filter(keep) : v.items, deferred: Array.isArray(v.deferred) ? v.deferred.filter(keep) : v.deferred };
     }
-    if (name === 'news') return { ...v, items: v.items.filter((i) => names.has(i.ws) && !(i.repo && hidden(i.ws, i.repo))) };
+    if (name === 'news') return { ...v, items: v.items.filter((i) => names.has(i.ws) && !(i.repo && hidden(i.ws, i.repo)) && !namesHidden(i, byName.get(i.ws))) };
     if (name === 'pipelines') return { ...v, workspaces: [...names], products: v.products.filter((p) => names.has(p.ws)) };
-    return { ...v, registry: all.map((w) => w.name), workspaces: [...names], needsYou: null,
-      products: v.products.filter((p) => names.has(p.ws)).map((p) => ({ ...p, repos: p.repos.filter((r) => !hidden(p.ws, r)) })),
-      agents: v.agents.filter((a) => names.has(a.ws) && !(a.repo && hidden(a.ws, a.repo))),
-      prs: v.prs.filter((p) => names.has(p.ws) && !hidden(p.ws, p.repo)) };
+    const prs = v.prs.filter((p) => names.has(p.ws) && !hidden(p.ws, p.repo) && !namesHidden(p, byName.get(p.ws)));
+    // an agent's error is in its own words
+    const quiet = (ws, a) => { if (!a?.error || !namesHidden(a.error, byName.get(ws))) return a; const { error, ...rest } = a; return rest; };
+    // a reviewer of a withheld repo goes with it; any other agent stays, without the PR it had open there. The box's own
+    // agent (core) is in no workspace: it is on the box-wide view
+    const of = (a) => !!a.repo && hidden(a.ws, a.repo);
+    const agents = v.agents.filter((a) => (names.has(a.ws) || (a.ws === 'box' && wss.length === all.length)) && !(of(a) && (a.role === 'reviewer' || a.role === 'QA')))
+      .map((a) => { if (!of(a)) return a; const { repo, pr, branch, ...rest } = a; return rest; }).map((a) => quiet(a.ws, a));
+    // a PR list that could not be read is named by its repo alone
+    const repos = new Set(wss.flatMap((w) => w.repos.filter((r) => r && r.name && !withheld(w, r.name)).map((r) => r.name)));
+    const part = (s) => !s.startsWith('prs:') || repos.has(s.slice(4));
+    return { ...v, registry: all.map((w) => w.name), workspaces: [...names], needsYou: needs, prs, agents,
+      products: v.products.filter((p) => names.has(p.ws)).map((p) => {
+        const has = p.repos.filter((r) => !hidden(p.ws, r));
+        return { ...p, repos: has, agent: quiet(p.ws, p.agent), lanes: p.lanes.map((l) => quiet(p.ws, l)), prs: prCounts(prs.filter((x) => x.ws === p.ws && has.includes(x.repo))), agents: agentCounts(agents.filter((a) => a.ws === p.ws && a.product === p.name)) };
+      }),
+      unavailable: v.unavailable.filter(part), reasons: Object.fromEntries(Object.entries(v.reasons || {}).filter(([s]) => part(s))) };
   };
+  // what a copy shows now: as it was written while its files are the same (no read); else filtered by what they say now
+  const copyNow = async (name, s, url) => (stampOf(s.paths) === s.files ? s.v : shownNow(name, s.v, await workspaceRows(), url, { moved: true }));
   // the answer for a screen with no copy and no live answer within the wait: its parts empty, each named in `loading`
   const placeholderOf = (name, url, req) => {
     const at = new Date().toISOString();
@@ -4140,9 +4173,34 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const copyable = (v) => { const out = { ...v }; for (const k of ['away', 'seen', 'new', 'saved', 'as_of', 'last_good_as_of']) delete out[k]; return out; };
   const written = new Set();
   const settled = new Set();
+  // the screens a live read has answered in this process, whole or with parts still being read
+  const answered = new Set();
   const behindNow = new Set();
-  // a whole answer (nothing still read) settles its screen for this process and is saved; a part still read is neither
-  const settleAndSave = (name, key, v, meta) => {
+  // One copy, filtered by the rules of the stamp it carries: the stamp is taken, then the files are read (kept parsed while they
+  // are unchanged), so a file that moves in between leaves a stamp that no longer stands and the copy is filtered again when it
+  // is served. An answer made under other workspaces than the files name now, or whose rules cannot be read now and could then,
+  // is not kept: the next one is.
+  const keepCopy = async (name, key, v, wss, url, at, failed) => {
+    const sk = `${name}:${key}`;
+    const first = !written.has(sk);
+    if (!first && !saved.due(name, key)) return;
+    const mine = (all) => (name === 'pipeline' ? pick(all, url.searchParams.get('ws') || '') : pick(all, filterOf(url)));
+    const before = mine(await workspaceRows());
+    if (!before) return;
+    const meta = copyMeta(name, before);
+    const all = await workspaceRows();
+    const now = mine(all);
+    const was = new Map(wss.map((w) => [w.name, w]));
+    if (!now || now.length !== wss.length || !now.every((w) => was.has(w.name) && (Array.isArray(w.readOnly) || !Array.isArray(was.get(w.name).readOnly)))) return;
+    const cards = cache?.decisions?.v;
+    const needs = name === 'home' && v.needsYou && Array.isArray(cards) ? needsOf(cards.filter((d) => d && !withheldCard(d, all)), now, filterOf(url) === 'all') : null;
+    const out = shownNow(name, v, all, url, { needs });
+    if (out && saved.write(name, key, copyable(out), at, { force: first, failed, extra: meta })) written.add(sk);
+  };
+  let keeping = Promise.resolve();
+  // a whole answer (nothing still read) settles its screen for this process and is saved; a part still read is neither. The
+  // answer never waits for its copy
+  const settleAndSave = (name, key, v, wss, url) => {
     if (!v || (v.loading && v.loading.length)) return;
     const sk = `${name}:${key}`;
     settled.add(sk);
@@ -4150,8 +4208,53 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (name === 'home' && Array.isArray(v.unavailable) && v.unavailable.includes('agents')) return;
     const at = Date.parse(name === 'pipeline' ? v.read_at : v.at) || Date.now();
     const failed = Array.isArray(v.unavailable) ? [...v.unavailable].sort() : [];
-    const first = !written.has(sk);
-    if (saved.write(name, key, copyable(v), at, { force: first, failed, extra: meta })) written.add(sk);
+    saved.note(name, key, failed);
+    keeping = keeping.then(() => keepCopy(name, key, v, wss, url, at, failed)).catch(() => {});
+  };
+  // A LIVE ANSWER WITH PARTS STILL BEING READ, before its screen has had a whole one: only those parts are the copy's, named in
+  // `from_copy` with the copy's time (`as_of`), so one slow source holds back nothing but itself. Everything read is live.
+  const overCopy = async (name, key, v, url, req) => {
+    const loading = v.loading || [];
+    if (!loading.length || name === 'pipelines') return v;
+    const s = copyOf(name, key);
+    const c = s && (await copyNow(name, s, url));
+    if (!c) return v;
+    // one part only, and nothing of it yet
+    if (name === 'decisions') return v.items === null ? copyAnswer(name, c, s, url, req) : v;
+    if (name === 'news') {
+      // what happened stays so: the rows of before are kept with the new ones, each once
+      const id = (i) => JSON.stringify([i.ws, i.kind, i.text]);
+      const have = new Set(v.items.map(id));
+      const more = c.items.filter((i) => !have.has(id(i)));
+      if (!more.length) return v;
+      const items = [...v.items, ...more].sort((x, y) => (x.ts < y.ts ? 1 : x.ts > y.ts ? -1 : 0)).slice(0, NEWS_KEEP);
+      return { ...v, items, new: items.filter((i) => i.ts > v.seen).length, from_copy: loading, as_of: s.at };
+    }
+    const from = [];
+    const out = { ...v };
+    const had = new Map(c.products.map((p) => [`${p.ws}/${p.name}`, p]));
+    const each = (fn) => { out.products = out.products.map((p) => { const h = had.get(`${p.ws}/${p.name}`); return h ? fn(p, h) : p; }); };
+    if (loading.includes('decisions') && !v.needsYou && c.needsYou) { out.needsYou = c.needsYou; from.push('decisions'); }
+    if (loading.includes('usage') && !v.usage && c.usage) { out.usage = c.usage; from.push('usage'); }
+    if (loading.includes('fleet')) {
+      out.box = c.box; from.push('fleet');
+      each((p, h) => ({ ...p, repos: h.repos.length ? h.repos : p.repos, worktrees: p.worktrees ?? h.worktrees, agent: p.agent && h.agent ? { ...p.agent, model: p.agent.model ?? h.agent.model } : p.agent }));
+    }
+    // a roster held in this process is given meanwhile by home itself
+    if (loading.includes('agents') && !v.agents.length && c.agents.length) {
+      out.agents = c.agents; from.push('agents');
+      each((p, h) => ({ ...p, agent: h.agent, lanes: h.lanes, agents: h.agents }));
+    }
+    // the PRs of each repo whose list is not in: one read in this process stands, also when it is empty
+    const byName = new Map((await workspaces()).map((w) => [w.name, w]));
+    const read = (ws, repo) => { const w = byName.get(ws); const r = w && w.repos.find((x) => x && x.name === repo); return !!r && !!heldList(openKey(w, r)); };
+    const unread = c.prs.filter((p) => (loading.includes('prs') || loading.includes(`prs:${p.repo}`)) && !read(p.ws, p.repo));
+    if (unread.length) { out.prs = [...v.prs, ...unread]; from.push(...loading.filter((l) => l === 'prs' || l.startsWith('prs:'))); }
+    if (unread.length || loading.includes('fleet')) {
+      out.products = out.products.map((p) => ({ ...p, prs: prCounts(out.prs.filter((x) => x.ws === p.ws && p.repos.includes(x.repo))) }));
+      out.prs = out.prs.map((p) => ({ ...p, product: p.product ?? out.products.find((x) => x.ws === p.ws && x.repos.includes(p.repo))?.name ?? null }));
+    }
+    return from.length ? { ...out, from_copy: from, as_of: s.at } : v;
   };
   // a live answer that failed after a copy: a whole feed's failure (Inbox's list) is the copy's list with the failure named;
   // a part's failure is the live answer with the copy's time as the last good one
@@ -4170,7 +4273,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const liveRun = async (name, key, req, url) => {
     const wss = name === 'pipeline' ? pick(await workspaces(), url.searchParams.get('ws') || '') : await scope(url);
     if (!wss || (name === 'pipeline' && wss.length !== 1)) return { code: 400, error: 'unknown workspace' };
-    const meta = copyMeta(name, wss);
     let v;
     if (name === 'pipeline') {
       const r = await pipelineFeed(url);
@@ -4181,30 +4283,33 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!r) return { code: 502, error: `${name} did not answer` };
       v = r.v;
     }
-    settleAndSave(name, key, v, meta);
-    return { code: 200, v: await afterLive(name, key, v, url, req) };
+    settleAndSave(name, key, v, wss, url);
+    const out = settled.has(`${name}:${key}`) ? v : await overCopy(name, key, v, url, req);
+    return { code: 200, v: await afterLive(name, key, out, url, req) };
   };
-  // the live read behind a copy, one at a time per screen: it settles the screen, and its answer is given to nobody, so the
-  // open pages are told it is in (they ask again at once, not at their next look). Only when it settled: a read that was
-  // not whole is asked for again at the pages' own pace, never in a loop of its own.
+  // the live read behind a copy, one at a time per screen: its answer is given to nobody, so the open pages are told there is
+  // one (they ask again at once, not at their next look), and from then on every ask is answered live, with only the parts
+  // still being read from the copy. A read that failed is asked for again at the pages' own pace, never in a loop of its own.
   const readBehind = (name, key, req, url) => {
     const sk = `${name}:${key}`;
     if (behindNow.has(sk)) return;
     behindNow.add(sk);
-    liveRun(name, key, req, url).catch(() => {}).finally(() => { behindNow.delete(sk); if (settled.has(sk)) arrived(0); });
+    liveRun(name, key, req, url).then((r) => { if (r.code === 200) answered.add(sk); }).catch(() => {})
+      .finally(() => { behindNow.delete(sk); if (answered.has(sk)) arrived(0); });
   };
-  // one screen's answer: the copy at once while its screen is not settled (its live read starts behind it); else the live
+  // one screen's answer: the copy at once until a live read has answered it (one starts behind the copy); then the live
   // answer, which waits as its feeds do and keeps the rows they hold.
   const savedRoute = async (name, req, url) => {
     const key = name === 'pipeline' ? `${url.searchParams.get('ws') || ''}.${url.searchParams.get('product') || ''}` : filterOf(url);
     const isSettled = settled.has(`${name}:${key}`);
-    if (!isSettled) {
-      const s = copyOf(name, key);
+    const fromCopy = async () => {
+      const s = isSettled ? null : copyOf(name, key);
       const v = s && (await copyNow(name, s, url));
-      if (v) {
-        readBehind(name, key, req, url);
-        return { code: 200, v: copyAnswer(name, v, s, url, req) };
-      }
+      return v ? { code: 200, v: copyAnswer(name, v, s, url, req) } : null;
+    };
+    if (!answered.has(`${name}:${key}`)) {
+      const c = await fromCopy();
+      if (c) { readBehind(name, key, req, url); return c; }
     }
     // Home's own reads are each bounded by the wait, so it is awaited even with no copy: the parts that are in are shown.
     const live = liveRun(name, key, req, url);
@@ -4212,6 +4317,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // no copy and no answer yet: within the page's wait, nothing in, named in `loading` (the read goes on behind)
     const got = await within(live, FAST_WAIT());
     if (got && got.v) return got.v;
+    const c = await fromCopy();
+    if (c) return c;
     if (name !== 'pipeline') return { code: 200, v: placeholderOf(name, url, req) };
     return { code: 200, v: { ws: url.searchParams.get('ws') || '', product: url.searchParams.get('product') || '', file: '', text: null, valid: false,
       problems: [], pipeline: null, example: null, loading: ['pipeline'], read_at: new Date().toISOString() } };

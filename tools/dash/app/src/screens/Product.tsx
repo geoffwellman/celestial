@@ -4,7 +4,8 @@ import { useEffect, useState } from "react"
 import type { AgentError, Home, PullRequest, Product as ProductRow } from "../api"
 import { productKey, useBacklog, type Item } from "../backlog"
 import { type Decision, type DecisionsState } from "../decisions"
-import { clock, plural, resetAt } from "../format"
+import { copiedLine } from "../copied"
+import { plural, resetAt } from "../format"
 import { LandAll } from "../landAll"
 import { landHeld, usePulls } from "../prs"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
@@ -260,12 +261,13 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
       </div>
     )
   }
+  const copied = copiedLine(home, "Reading the box again; this is the list from", "agents", "fleet", "prs")
   return (
     <div className="screen product">
       <header className="screen-head">
         <p className="product-crumb muted">Product · {row.ws} workspace</p>
         <h1 tabIndex={-1}>{row.name}</h1>
-        {home?.saved && home.as_of && <p className="meta" role="status">Reading the box again; this is the list from {clock(home.as_of)}.</p>}
+        {copied && <p className="meta" role="status">{copied}</p>}
       </header>
       <Tabs
         key={key}

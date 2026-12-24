@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { deferProduct, entriesWaiting, useDecisions, type DecisionsFeed } from "./decisions"
 import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
+import { copiedAt } from "./copied"
 import { Link, PR_PATH, PRODUCT_PATH, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Rail } from "./rail"
 import { LiveDot } from "./liveDot"
@@ -186,8 +187,9 @@ function Shell() {
             navigate(productPage && productParam ? hrefFor(PRODUCT_PATH, value, { product: productParam, ...(tab ? { tab } : {}) }) : hrefFor(screen.path, value))
           }}
           unseen={unseen ?? lastSeen?.count ?? null}
-          unseenAt={unseen === null ? (lastSeen?.at ?? null) : null}
+          unseenAt={unseen === null ? (lastSeen?.at ?? null) : copiedAt(news.data)}
           inbox={inbox.data?.items ? entriesWaiting(inbox.data.items) : null}
+          inboxAt={inbox.data?.items && inbox.data.loading.length ? inbox.data.at : null}
         />
         <div className="content">
           <header className="top">
@@ -221,7 +223,7 @@ function Shell() {
             ) : screen.path === "/runs" ? (
               <Runs ws={ws} onStart={() => give.current?.focus()} />
             ) : screen.path === "/accounts" ? (
-              <Accounts usage={feed.data?.usage} />
+              <Accounts usage={feed.data?.usage} usageAt={copiedAt(feed.data, "usage")} />
             ) : screen.path === "/hosts" ? (
               <Hosts ws={ws} home={feed.data} />
             ) : screen.path === "/skills" ? (

@@ -4,6 +4,7 @@ import { KIND_LABEL, hrefOfRow, newsOf, seenOf, sendSeen, useMarked, type NewsFe
 import { NO_ANSWER, usePress } from "../press"
 import { useAccounts } from "../accounts"
 import { type Feed, type PullRequest } from "../api"
+import { sourceName } from "../copied"
 import { diskLevelText, gibText } from "../hosts"
 import { productKey } from "../backlog"
 import { entriesOf, entriesWaiting, type DecisionsState } from "../decisions"
@@ -14,16 +15,6 @@ import { runKey, useRuns } from "../runs"
 import type { ShellData } from "../shell"
 import { VisualStrip, isRiskCard } from "../visuals"
 
-const SOURCE: Record<string, string> = {
-  agents: "the agent roster",
-  fleet: "cel fleet",
-  decisions: "decisions",
-  prs: "open PRs",
-  approvals: "review approvals",
-  usage: "usage",
-}
-const sourceName = (s: string) => (s.startsWith("prs:") ? `open PRs of ${s.slice(4)}` : SOURCE[s] ?? s)
-
 // `reading` names the other sources whose first read is still running, `more` says what could not be read
 function Notice({ feed, reading, lines: more }: { feed: Feed; reading: string[]; lines: string[] }) {
   const d = feed.data
@@ -32,6 +23,7 @@ function Notice({ feed, reading, lines: more }: { feed: Feed; reading: string[];
   const still = [...new Set([...(d?.loading ?? []).map(sourceName), ...reading])]
   if (still.length) lines.push(`Still reading ${still.join(", ")}.`)
   if (d?.saved && d.as_of) lines.push(`Reading the box again; this is the answer from ${clock(d.as_of)}.`)
+  else if (d?.from_copy?.length && d.as_of) lines.push(`Shown from ${clock(d.as_of)} until it is read: ${d.from_copy.map(sourceName).join(", ")}.`)
   if (d?.last_good_as_of) lines.push(`A read failed; the last good answer is from ${clock(d.last_good_as_of)}.`)
   if (d?.unavailable.length) {
     const plain = d.unavailable.filter((s) => !d.reasons?.[s])

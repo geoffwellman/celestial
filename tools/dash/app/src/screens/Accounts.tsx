@@ -167,11 +167,12 @@ function reasonOf(r: WriteResult): string {
 }
 
 // Every account's windows as cel quota reads them: each one's use, reset and plan renewal. Home's At risk names only what is at risk.
-function UsagePanel({ usage }: { usage: Usage }) {
+function UsagePanel({ usage, asOf }: { usage: Usage; asOf: string | null }) {
   const accounts = usage.groups.flatMap((g) => g.accounts)
   return (
     <section aria-labelledby="ac-usage-h" className="ac-usage">
       <h2 id="ac-usage-h">Usage</h2>
+      {asOf && <p className="meta" role="status">Reading usage again; this is from {clock(asOf)}.</p>}
       <ReadingLine r={usage.reading} />
       {accounts.length ? (
         <ul>
@@ -186,7 +187,8 @@ function UsagePanel({ usage }: { usage: Usage }) {
   )
 }
 
-export function Accounts({ usage }: { usage: Usage | null | undefined }) {
+// `usageAt`: when the usage was read, while it still comes from before a restart
+export function Accounts({ usage, usageAt = null }: { usage: Usage | null | undefined; usageAt?: string | null }) {
   const { data: feed, error, refresh } = useAccounts()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [askApply, setAskApply] = useState(false)
@@ -540,7 +542,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
           </table>
         </section>
       )}
-      {usage && <UsagePanel usage={usage} />}
+      {usage && <UsagePanel usage={usage} asOf={usageAt} />}
       {feed && current && feed.workspaces.length > 0 && (
         <section aria-labelledby="ac-ws-h">
           <h2 id="ac-ws-h">Workspaces</h2>

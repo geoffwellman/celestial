@@ -512,6 +512,108 @@ test_v2_saved_copy_filters_a_repo_withheld_since_it_was_made() {
   _v2_down
 }
 
+# The answer a copy is made of can come from reads older than the change that withheld the repo: each is served while its next
+# read runs. So the ask right after the change must not leave a copy that holds the repo and carries the new files' stamp.
+# Home's PRs and counts, and a line of Activity that names a PR of it only in its text.
+test_v2_saved_copy_made_from_reads_before_a_withholding_never_shows_the_repo() {
+  export CEL_DASH_SAVE_EVERY_MS=0
+  _v2_boot
+  printf '{"id":"1000000000000000009","ts":"%s","to":"root","from":"steward","kind":"blocked","message":"widget#9 has no reviewer"}\n' "$(_v2_ago 60)" >> "$T/inbox/alpha.jsonl"
+  _v2_saved_ready home all && _v2_saved_ready news all || { echo "no saved copies"; _v2_down; return 1; }
+  _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url 'news?ws=all')' >/dev/null; jq -e '[.v.items[].text] | any(test(\"widget#9\"))' '$(_v2_saved_file news all)' >/dev/null" || { echo "Activity never listed the line"; _v2_down; return 1; }
+  [ "$(jq '[.v.prs[] | select(.repo == "widget")] | length' "$(_v2_saved_file home all)")" -gt 0 ] || { echo "the copy holds no widget PR to withhold"; _v2_down; return 1; }
+  sleep 4 # past the time each read is kept, so the next ask is given the old one while a new one runs
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n' > "$T/alpha/workspace.yaml"
+  _v2_get "$(_v2_url 'home?ws=all')" >/dev/null; _v2_get "$(_v2_url 'news?ws=all')" >/dev/null
+  sleep 2 # an answer does not wait for its copy
+  _v2_restart_held 5 || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'home?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, ([.prs[] | select(.repo == "widget")] | length), ([.products[] | select(.name == "widget") | .prs.open] | add // 0)]' "$T/last.json")" '[true,0,0]' || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'news?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, ([.items[] | select((.repo == "widget") or (.text | test("widget#")))] | length), (.items | length > 0)]' "$T/last.json")" '[true,0,true]' || { _v2_down; return 1; }
+  _v2_unhold; _v2_down
+}
+
+# A copy made before the repo was withheld: with its PRs go their counts, the agent working on one keeps its row without it, and
+# a "could not be read" that names the repo; an Activity line naming a PR of it goes too, and the rest of both stays.
+test_v2_saved_copy_drops_every_mention_of_a_repo_withheld_since() {
+  _v2_boot
+  _v2_saved_ready home all && _v2_saved_ready news all || { echo "no saved copies"; _v2_down; return 1; }
+  local f; f="$(_v2_saved_file home all)"
+  jq '.v.unavailable += ["prs:widget"] | .v.reasons["prs:widget"] = "no access"
+    | .v.agents = [{name:"widget-orch",ws:"alpha",product:"widget",role:"product agent",status:"working",repo:"widget",pr:9},
+                   {name:"widget-pr-9-review",ws:"alpha",product:"widget",role:"reviewer",status:"working",repo:"widget",pr:9},
+                   {name:"root",ws:"box",product:null,role:"core",status:"idle"}]' "$f" > "$T/f" && cat "$T/f" > "$f"
+  f="$(_v2_saved_file news all)"
+  jq --arg ts "$(_v2_ago 5)" '.v.items = [{ts:$ts,ws:"alpha",kind:"built",text:"widget run finished: opened widget#9"},{ts:$ts,ws:"alpha",kind:"incident",text:"provider down"}]' "$f" > "$T/f" && cat "$T/f" > "$f"
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n' > "$T/alpha/workspace.yaml"
+  _v2_restart_held 5 || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'home?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, (.prs | length), ([.products[].prs.open] | add // 0), (.unavailable | index("prs:widget")), (.reasons | keys)]' "$T/last.json")" '[true,0,0,null,[]]' || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.agents[] | [.name, .pr, .repo]]' "$T/last.json")" '[["widget-orch",null,null],["root",null,null]]' || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.products[] | select(.name == "widget") | .agents.total]' "$T/last.json")" '[1]' || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'news?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.items[].text]' "$T/last.json")" '["provider down"]' || { _v2_down; return 1; }
+  _v2_unhold; _v2_down
+}
+
+# A copy is stricter than the live pages: a row that names a PR of a withheld repo only in its words or by a link is left out
+# too - an Inbox card, another repo's PR, an agent's error - and so is any row naming a PR when the withheld ones cannot be read.
+test_v2_saved_copy_leaves_out_a_row_that_names_a_withheld_repo_in_its_words() {
+  _v2_boot
+  _v2_saved_ready home all && _v2_saved_ready decisions all || { echo "no saved copies"; _v2_down; return 1; }
+  local f; f="$(_v2_saved_file decisions all)"
+  jq '.v.items = [{id:"1",workspace:"alpha",title:"in its words",context:"wait for\nwidget#9 first",prs:[]},
+      {id:"2",workspace:"alpha",title:"in an option",options:[{label:"a",effect:"closes widget#9"}]},
+      {id:"3",workspace:"alpha",title:"by a link",happened:"see https://example.invalid/alpha/widget/pull/9",prs:[]},
+      {id:"4",workspace:"alpha",title:"another repo",context:"after gadget#4 and mywidget#9",prs:[]},
+      {id:"5",workspace:"alpha",title:"no PR at all",context:"the widget style",prs:[]}] | .v.deferred = .v.items' "$f" > "$T/f" && cat "$T/f" > "$f"
+  f="$(_v2_saved_file home all)"
+  jq '.v.prs = [{ws:"alpha",repo:"gadget",number:4,title:"after widget#9",review:"APPROVED"},{ws:"alpha",repo:"gadget",number:5,title:"on its own",review:"APPROVED"}]
+    | .v.agents = [{name:"widget-orch",ws:"alpha",product:"widget",role:"product agent",status:"blocked",error:{message:"cannot push widget#9",since:null}}]
+    | (.v.products[] | select(.name == "widget") | .agent) = {name:"widget-orch",status:"blocked",error:{message:"cannot push widget#9",since:null}}' "$f" > "$T/f" && cat "$T/f" > "$f"
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n' > "$T/alpha/workspace.yaml"
+  _v2_restart_held 5 || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'decisions?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, [.items[].id], [.deferred[].id]]' "$T/last.json")" '[true,["4","5"],["4","5"]]' || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'home?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, [.prs[].number], [.agents[] | [.name, .status, .error]]]' "$T/last.json")" '[true,[5],[["widget-orch","blocked",null]]]' || { _v2_down; return 1; }
+  ! grep -q 'widget#9' "$T/last.json" || { echo "still named: $(grep -o '.\{60\}widget#9' "$T/last.json" | head -2)"; _v2_down; return 1; }
+  # the workspace's file cannot be read: which repos are withheld is not known, so a card naming any PR is left out
+  printf 'name: [alpha\n' > "$T/alpha/workspace.yaml"
+  _v2_restart_held 5 || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'decisions?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, [.items[].id]]' "$T/last.json")" '[true,["5"]]' || { _v2_down; return 1; }
+  _v2_unhold; _v2_down
+}
+
+# One slow source after a restart holds back only itself: once the first live read is in, everything else is live - a card
+# asked after the copy was made is counted - and only the part still being read is the copy's, named and with its time.
+test_v2_one_slow_source_after_a_restart_holds_back_only_itself() {
+  _v2_boot
+  _v2_saved_ready home all && _v2_saved_ready news all || { echo "no saved copies"; _v2_down; return 1; }
+  local at asks prs; at="$(jq -r .at "$(_v2_saved_file home all)")"; asks="$(jq '.v.needsYou.total' "$(_v2_saved_file home all)")"
+  local shown='[([.prs[] | "\(.ws)/\(.repo)#\(.number)"] | sort), ([.products[] | select(.name == "widget") | .prs.open] | add)]'
+  prs="$(jq -c ".v | $shown" "$(_v2_saved_file home all)")"
+  mv "$T/bin/gh" "$T/bin/gh.fast"; printf '#!/usr/bin/env bash\nsleep 60\nexec "%s" "$@"\n' "$T/bin/gh.fast" > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
+  CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --title "pick a colour" --option "red::quick" --option "blue::pretty" --recommend 2 \
+    --context "The widget colour is needed before the beta build can ship. Option one, red, ships today with a known gap in the hover state and costs nothing more. Option two, blue, waits a day for the new shading and breaks nothing. I recommend option two because the beta build is public; if nobody answers, the build waits." >/dev/null 2>&1 || { echo "no card made"; _v2_down; return 1; }
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'home?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c .saved "$T/last.json")" true || { _v2_down; return 1; }
+  _v2_wait_for 12 bash -c "curl -sf -m 20 '$(_v2_url 'home?ws=all')' > '$T/last.json' && jq -e --argjson n $((asks + 1)) '(.saved != true) and .needsYou.total == \$n' '$T/last.json' >/dev/null" \
+    || { echo "Home stayed on its copy: $(jq -c '{saved, loading, needsYou, from_copy}' "$T/last.json")"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[(.from_copy | length > 0), (.from_copy | all(startswith("prs"))), .as_of, ([.prs[].number] | index(9) != null), (.loading | index("agents")), (.loading | index("decisions"))]' "$T/last.json")" \
+    "[true,true,\"$at\",true,null,null]" || { _v2_down; return 1; }
+  # the copy's PRs, each once, and counted so
+  assert_eq "$(jq -c "$shown" "$T/last.json")" "$prs" || { _v2_down; return 1; }
+  # Activity: what landed is still shown while gh is asked again, with what the other sources say now
+  _v2_wait_for 12 bash -c "curl -sf -m 20 '$(_v2_url 'news?ws=all')' > '$T/last.json' && jq -e '(.saved != true) and ([.items[].text] | any(test(\"pick a colour\")))' '$T/last.json' >/dev/null" \
+    || { echo "Activity stayed on its copy: $(jq -c '{saved, loading, from_copy}' "$T/last.json")"; _v2_down; return 1; }
+  _v2_down
+}
+
 # A copy of a workspace the registry no longer names is not served: its filter is a 400, and the copy of another filter
 # shows nothing of it.
 test_v2_saved_copy_of_an_unregistered_workspace_is_not_served() {

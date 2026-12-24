@@ -196,9 +196,11 @@ export interface Home {
   // why, for an unavailable source no declared account can read
   reasons?: Record<string, string>
   // a copy saved before a restart (b108): `saved` with `as_of` its time while the box is read again; `last_good_as_of` the
-  // time of the last good answer a failed live read falls back on
+  // time of the last good answer a failed live read falls back on; `from_copy` the parts that still come from the copy once
+  // the rest is live
   saved?: boolean
   as_of?: string
+  from_copy?: string[]
   last_good_as_of?: string
 }
 
