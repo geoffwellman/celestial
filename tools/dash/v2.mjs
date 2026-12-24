@@ -225,7 +225,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (f.v !== undefined) {
       const free = Math.max(f.hold || 0, (f.tried || 0) + floor);
       const moved = changedAt !== null && changedAt() !== f.probe;
-      if (moved && Date.now() >= free) return refresh().then((v) => (v === null || v === undefined ? f.v : v));
+      // a read already running is joined: the value from before it, given meanwhile, would read as the whole answer (b108)
+      if (moved && (f.p || Date.now() >= free)) return refresh().then((v) => (v === null || v === undefined ? f.v : v));
       if (moved && !f.hold) owed(key, free);
       if (Date.now() >= (f.hold || 0) && Date.now() - f.t >= ttlMs) refresh();
       return Promise.resolve(f.v);
@@ -1618,6 +1619,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (c.p || Date.now() - c.tried >= REREAD_FLOOR()) return afterChange().then(() => c, () => c);
       if (!c.failed) owed(`backlog:${ws.name}`, c.tried + REREAD_FLOOR());
     }
+    // the read of a change is already running: it is joined, as slow() joins its own, so the list from before the change is
+    // never given as the whole answer (b108). A copy saved before a restart (no goodProbe) still shows while it is read.
+    if (c.p && c.v && c.goodProbe !== null && c.goodProbe !== c.probe) return c.p.then(() => c, () => c);
     // a failed read is held off for min(ttl, 60 s), as slow() holds a failed read off, then read again: a change
     // whose read failed shows at the first ask past the hold, not after the keyed TTL
     if (c.failed && Date.now() < c.hold) return Promise.resolve(c);

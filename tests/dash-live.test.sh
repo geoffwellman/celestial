@@ -193,13 +193,13 @@ test_live_an_agent_change_shows_when_its_slow_read_is_done() {
   _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
 }
 
-# Home has an agent list from before; the new one takes 0.6 s. One ask after the change has the change, or says it is still
+# Home has an agent list from before; the new one takes 0.3 s. One ask after the change has the change, or says it is still
 # reading the agents: an old list is never given as the whole answer (b108, the reviewer's finding on #852).
 test_live_one_ask_after_an_agent_change_is_never_an_old_list_given_as_final() {
   _live_boot
   local i body; for i in {1..40}; do curl -fsS "$base/home?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
   sleep 3.2
-  printf '#!/bin/sh\nsleep 0.6\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
+  printf '#!/bin/sh\nsleep 0.3\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
   printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
   body="$(curl -fsS "$base/home?ws=alpha")"
   jq -e 'any(.agents[]; .name == "widget-orch" and .status == "working") or (.loading | index("agents") != null)' <<<"$body" >/dev/null ||
@@ -476,7 +476,7 @@ EOF
 }
 # A PAGE KEEPS ITS LIST WHILE THE NEW ONE LOADS (b238). Each feed holds two rows; its read then takes 3 s, past the page's
 # wait of 1 s, and one change is made. Every ask until the new list is in answers two rows or more and names what it is
-# still reading, and the last one is the new list. The list it holds is shown at once (b108): the quickest of those answers
+# still reading, and the last one is the new list: an ask during the read is never given the old list as final. The list it holds is shown at once (b108): the quickest of those answers
 # takes under 700 ms, where waiting out the page's wait takes 1 s. Skills waits for its own write, so it is not timed.
 _live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is there; gh answers as it was when asked
   local W; W="$(mktemp -d)"
@@ -494,7 +494,8 @@ _live_keeps() { # <url path> <jq: the rows' names, sorted> <the names before> <t
   while [ "$SECONDS" -lt "$end" ]; do
     t0="$(date +%s%3N)"; body="$(curl -fsS "$base/$path")"; took=$(( $(date +%s%3N) - t0 )); asks=$((asks + 1)); got="$(jq -c "$names" <<<"$body")"
     [ "$(jq length <<<"$got")" -ge 2 ] || { echo "$path, ask $asks: $got, loading $(jq -c .loading <<<"$body")"; return 1; }
-    if jq -e '.loading != []' <<<"$body" >/dev/null; then behind=$((behind + 1)); [ "$took" -ge "$quickest" ] || quickest="$took"; elif [ "$got" = "$after" ]; then break; fi
+    if jq -e '.loading != []' <<<"$body" >/dev/null; then behind=$((behind + 1)); [ "$took" -ge "$quickest" ] || quickest="$took"; elif [ "$got" = "$after" ]; then break
+    else echo "$path, ask $asks: the list from before, given as final: $got"; return 1; fi
     sleep 0.2
   done
   assert_eq "$got" "$after" || return 1
