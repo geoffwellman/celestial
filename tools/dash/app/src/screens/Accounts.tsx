@@ -28,7 +28,7 @@ import {
   sendSave,
   sendSwitch,
   switchOf,
-  writeOf,
+  saveOf,
   setCorePool,
   setDefaultPool,
   switchQuestion,
@@ -37,8 +37,8 @@ import {
   type Draft,
   type GatewayAccount,
   type PoolUsage,
+  type WriteAnswer,
   type Window,
-  type WriteResult,
 } from "../accounts"
 
 // The pickers' own values for "no pool" and "the box default": a pool name starts with a letter, so these never clash with one.
@@ -165,8 +165,8 @@ function PoolBox({
 
 // cel's reason for a write that did not happen: its refusal, its faults, or the
 // dashboard's own words when no answer came.
-function reasonOf(r: WriteResult): string {
-  if (!r.answer) return r.ok ? "cel did not write it" : r.text
+function reasonOf(r: { ok: boolean; text?: string; answer?: WriteAnswer }): string {
+  if (!r.answer) return r.ok ? "cel did not write it" : (r.text ?? "")
   const a = r.answer
   return a.refused ?? (a.faults.map((f) => f.line).join("; ") || "cel did not write it")
 }
@@ -215,7 +215,9 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   // gateway has no saved pools to start from, so there is no draft to edit or save.
   const current: Draft | null = feed && feed.set !== null ? (draft ?? savedDraftOf(feed)) : null
   const dirty = feed !== null && current !== null && draft !== null && !sameDraft(draft, savedDraftOf(feed))
-  const canApply = !!feed && feed.set === true && !dirty && feed.applied === false && feed.ok === true && !working
+  // the saved pools wait for an apply: applied, and a re-apply would still change an account's prefix (cel's apply_waits)
+  const waits = !!feed && feed.applied === true && feed.apply_waits === true
+  const canApply = !!feed && feed.set === true && !dirty && (feed.applied === false || waits) && feed.ok === true && !working
 
   const edit = (change: (d: Draft) => Draft) => {
     if (current) setDraft(change(current))
@@ -233,10 +235,10 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
       refresh()
       return
     }
-    const r = writeOf(pressed.sent)
+    const r = saveOf(pressed.sent)
     if (r.ok && r.answer.saved) {
       setDraft((d) => (d === sent ? null : d))
-      setSaid(["Saved.", ...r.answer.changed])
+      setSaid([r.answer.apply_waits ? "Saved, but not in force yet: applying it would stop work that is running. Press Apply to see what." : "Saved.", ...r.answer.changed])
       refresh()
       return
     }
@@ -417,9 +419,11 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
             Pool state
           </h2>
           <p>
-            {feed.applied
-              ? "Applied: the gateway serves each pool only to its workspaces' agents."
-              : "Saved, not applied yet: every agent still uses every account. Apply to start."}
+            {waits
+              ? "The saved pools are not in force yet: the gateway still serves the pools applied before. Apply puts them in force."
+              : feed.applied
+                ? "Applied: the gateway serves each pool only to its workspaces' agents."
+                : "Saved, not applied yet: every agent still uses every account. Apply to start."}
           </p>
           {feed.ok === false && (
             <ul className="ac-faults" aria-label="Faults in the saved pools">
@@ -452,7 +456,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
           ) : (
             <span className="meta">Nothing to save: the draft is the saved pools.</span>
           )}
-          {feed.applied && <span className="meta">Already applied.</span>}
+          {feed.applied && !waits && <span className="meta">Already applied.</span>}
         </div>
       )}
       {feed && current && (

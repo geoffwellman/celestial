@@ -632,6 +632,7 @@ export const accountsFeed = (over: Partial<AccountsFeed> = {}): AccountsFeed => 
   set: true,
   ok: true,
   applied: false,
+  apply_waits: false,
   faults: [],
   warnings: [
     { field: "gateway.pools.personal", line: "claude account fa863d (org 26f29f) is in no pool - it would serve any request; place it" },

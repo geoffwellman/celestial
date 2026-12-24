@@ -2288,7 +2288,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       && Array.isArray(v.accounts) && Array.isArray(v.workspaces) && Array.isArray(v.pools) && Array.isArray(v.faults) && Array.isArray(v.warnings);
     if (!shaped) return { error: errorLine(r.err) || 'cel gateway pools did not answer in the shape the dashboard reads' };
     return { status: {
-      set: v.set, ok: v.ok, applied: v.applied,
+      set: v.set, ok: v.ok, applied: v.applied, apply_waits: v.apply_waits === true,
       faults: v.faults.filter(isObj).map(FAULT), warnings: v.warnings.filter(isObj).map(FAULT),
       default_pool: strOf(v.default_pool), default_overflow: strOf(v.default_overflow),
       pools: v.pools.filter(isObj).map((p) => ({ name: strOf(p.name), accounts: ckArr(p.accounts).filter(isObj)
@@ -2339,7 +2339,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const usage = qv && Array.isArray(qv.pools) ? { pools: qv.pools.filter(isObj).map(usagePool).filter((p) => p.name) } : null;
     if (st && st.set && qv && !usage) unavailable.push('usage');
     const base = { at: new Date().toISOString(), loading, unavailable, error: gatewayWords, usage, as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null };
-    if (!st) return { ...base, set: null, ok: null, applied: null, faults: [], warnings: [], default_pool: null, default_overflow: null,
+    if (!st) return { ...base, set: null, ok: null, applied: null, apply_waits: false, faults: [], warnings: [], default_pool: null, default_overflow: null,
       pools: [], accounts: [], workspaces: [], core: { pool: null, from: null } };
     return { ...base, ...st };
   };
@@ -2370,7 +2370,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const r = await celBox(['gateway', 'pools', 'set', '--json'], text);
     const v = jsonOf(r);
     if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools set did not answer'); return [502, words, kind]; }
-    const a = WRITE_ANSWER(v);
+    const a = SAVE_ANSWER(v);
     if (a.refused) return [403, a.refused];
     await gatewayReread();
     if (!a.saved) return [409, JSON.stringify(a)];
@@ -2411,6 +2411,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // needs the owner's word (needs_confirm) or moved since it was shown (list_changed)
   const APPLY_ANSWER = (v) => ({ ...WRITE_ANSWER(v), affected: AFFECTED(v.affected), confirm: strOf(v.confirm),
     needs_confirm: v.needs_confirm === true, list_changed: v.list_changed === true });
+  // cel's answer to a save: the write's words, whether the saved pools wait for an apply, and cel's list and sum when it has them
+  // (cleaned as APPLY_ANSWER cleans the same fields)
+  const SAVE_ANSWER = (v) => ({ ...WRITE_ANSWER(v), apply_waits: v.apply_waits === true, affected: AFFECTED(v.affected), confirm: strOf(v.confirm) });
   // the list an apply would stop serving: cel's dry run, which changes nothing (cel refuses an agent itself)
   const accountsApplyPlan = async () => {
     const r = await celBox(['gateway', 'pools', '--apply', '--dry-run', '--json']);

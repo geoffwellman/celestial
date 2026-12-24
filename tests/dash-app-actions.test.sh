@@ -797,6 +797,26 @@ test_dash_app_accounts_apply_question_reads_cels_list_and_a_moved_list_applies_n
   _da_down
 }
 
+# An applied box whose re-apply waits for the owner's word: the save's answer carries apply_waits, cel's list and its sum, and
+# the feed says the same (so the page keeps saying the saved pools are not in force yet after a reload). Apply puts them in force,
+# and the feed no longer waits.
+test_dash_app_accounts_save_on_an_applied_box_that_waits_carries_apply_waits_in_answer_and_feed() {
+  _da_boot || return 1
+  _da_acc_standin
+  local tok st="$T/home/accounts-gateway.json" draft
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  draft='{"pools":{"work":["a21332","51ac05","fa863d"],"personal":["61e9a2","0a1b2c"]},"default_pool":"personal","default_overflow":null,"workspace_pools":{"alpha":"work","bundle":"personal"}}'
+  # the stand-in's state file is made by the first read; it is then set to an applied box whose re-apply waits
+  curl -s -m 20 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/v2/accounts"
+  jq '.applied = true | .waits = true' "$st" >"$st.next" && mv "$st.next" "$st" || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/save "$draft" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.saved, .applied, .apply_waits, .confirm, (.affected | type)]' "$T/body")" '[true,true,true,"0123456789abcdef","object"]' || { _da_down; return 1; }
+  assert_eq "$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts" | jq -c '[.applied, .apply_waits]')" '[true,true]' || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply "" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts" | jq -c '[.applied, .apply_waits]')" '[true,false]' || { _da_down; return 1; }
+  _da_down
+}
+
 # A box with no pools: the owner's first save builds the split from the screen's own
 # draft, through the real server and the stand-in cel, which reads it back as the feed.
 test_dash_app_accounts_save_from_no_pools_builds_the_split_through_cel() {

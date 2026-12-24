@@ -82,6 +82,8 @@ export interface AccountsFeed {
   set: boolean | null
   ok: boolean | null
   applied: boolean | null
+  // true when the pools are applied and a re-apply would still change an account's prefix: the saved pools are not in force yet
+  apply_waits: boolean
   faults: Fault[]
   warnings: Fault[]
   default_pool: string | null
@@ -337,9 +339,15 @@ export interface WriteAnswer {
   refused: string | null
 }
 
+export interface SaveAnswer extends WriteAnswer {
+  apply_waits: boolean
+  affected: ApplyList | null
+  confirm: string | null
+}
+
 // `answer` is set when cel answered (a draft it found invalid is an answer, not a
 // failure of the request); `text` says why there is no answer.
-export type WriteResult = { ok: true; answer: WriteAnswer } | { ok: false; text: string; answer?: WriteAnswer }
+export type SaveResult = { ok: true; answer: SaveAnswer } | { ok: false; text: string; answer?: SaveAnswer }
 
 function parseAnswer(text: string): WriteAnswer | null {
   try {
@@ -350,9 +358,19 @@ function parseAnswer(text: string): WriteAnswer | null {
   }
 }
 
-// cel's answer to a write: its answer, a draft it found invalid included (an answer, not a failure of the request); its words otherwise.
-export function writeOf(sent: Sent): WriteResult {
-  const answer = parseAnswer(sent.text)
+function parseSaveAnswer(text: string): SaveAnswer | null {
+  try {
+    const v = JSON.parse(text) as Partial<SaveAnswer> | null
+    return v && typeof v === "object" ? (v as SaveAnswer) : null
+  } catch {
+    return null
+  }
+}
+
+// cel's answer to a save: the write's words, whether the saved pools wait for an apply (apply_waits), and cel's list and the sum
+// to confirm when it has them. A draft it found invalid is an answer, not a failure of the request; its words otherwise.
+export function saveOf(sent: Sent): SaveResult {
+  const answer = parseSaveAnswer(sent.text)
   if (sent.ok && answer) return { ok: true, answer }
   if (answer) return { ok: false, text: "", answer }
   return { ok: false, text: failedWords(sent) }

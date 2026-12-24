@@ -45,11 +45,11 @@ _ga_rex() { # <name> <runtime> <workspace dir> <launch words json array> [gatewa
     | if $gm == "" then . else .gateway_model = $gm end' >"$CEL_REX_STATE/$1.json"
 }
 # A sandbox's receipt as the sandbox keeps it under XDG_DATA_HOME: its agent, its state and the models its token may use.
-_ga_sbx() { # <id> <agent> <state> <models json array>
+_ga_sbx() { # <id> <agent> <state> <models json array> [workspace: alpha by default]
   local d="$XDG_DATA_HOME/cel/sandbox/receipts"
   mkdir -p "$d"
-  jq -nc --arg id "$1" --arg a "$2" --arg s "$3" --argjson m "$4" '
-    {schema: 1, id: $id, owner: $a, workspace: "alpha", provider: "daytona", purpose: "agent", state: $s, agent: $a,
+  jq -nc --arg id "$1" --arg a "$2" --arg s "$3" --argjson m "$4" --arg w "${5:-alpha}" '
+    {schema: 1, id: $id, owner: $a, workspace: $w, provider: "daytona", purpose: "agent", state: $s, agent: $a,
      caps: {models: $m}, usage: {}, created_at: 1, updated_at: 1, last_active_at: 1, expires_at: 9999999999, idle_secs: 0}' \
     >"$d/$1.json"
 }
@@ -81,6 +81,15 @@ anthropic/claude-opus-5-5|refused
 claude/claude-opus-5-5|refused
 opus|refused
 sonnet[1m]|refused
+fable|refused
+fable[1m]|refused
+opusplan|refused
+opusplan[1m]|refused
+best|refused
+best[1m]|refused
+opus[1m]|refused
+haiku|refused
+haiku[1m]|refused
 gpt-5.6-sol|served
 celgw/omp/gpt-5.6-sol|served
 celgw-codex/gpt-5.6|served
@@ -307,5 +316,98 @@ test_gateway_apply_names_a_pipeline_run_in_progress_with_its_step_and_what_happe
   assert_eq "$rc" 1
   assert_eq "$(jq -c '[.applied, .needs_confirm]' <<<"$js")" '[false,true]'
   [ "$(_ga_patches)" = 0 ] || { echo "a run that would break was patched past"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A lane keeps its model in <its folder>/launch-model, never in its relaunch words (run.sh _run_lane_choices_commit). Its spelling
+# is that file's model when the file is for the lane's runtime. A file that cannot be read or parsed, or names no model, is cannot
+# tell (never fine). A file for another runtime is not this lane's model, so the profile decides.
+test_gateway_apply_reads_a_lane_launch_model_before_its_profile() {
+  _ga_setup
+  local d js
+  d="$(_gw_ws lane-folder hustle $'worker_profiles:\n  cx: { runtime: pi, model: gpt-5.6-sol, via: gateway }')"
+  _ga_rex lane-pi pi "$d" '["agent","start","solo","--product","alpha","--lane","lane-pi","--session-backend","rex","--profile","cx"]'
+  printf '{"runtime":"pi","model":"ompgw-claude/claude-opus-5-6"}\n' >"$d/launch-model"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[[.affected.agents[].name], [.affected.agents[].model], .affected.unread]' <<<"$js")" \
+    '[["lane-pi"],["ompgw-claude/claude-opus-5-6"],[]]' || { _ga_teardown; return 1; }
+  printf 'not json {\n' >"$d/launch-model"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.unread[0].text' <<<"$js")" "cannot tell about agent lane-pi" || { _ga_teardown; return 1; }
+  assert_eq "$(jq -c '.affected.agents' <<<"$js")" '[]' || { _ga_teardown; return 1; }
+  rm -f "$d/launch-model"; mkdir "$d/launch-model"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.unread[0].text' <<<"$js")" "cannot tell about agent lane-pi" || { _ga_teardown; return 1; }
+  rm -rf "$d/launch-model"
+  printf '{"runtime":"claude","model":"ompgw-claude/claude-opus-5-6"}\n' >"$d/launch-model"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents, .affected.unread]' <<<"$js")" '[[],[]]' || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# One agent name, two live sandboxes in the run's workspace: an old codex one (sorted first) and a running Claude one. The run's
+# step is refused and names the Claude sandbox. The sandbox loop does not drop it because its agent name ran: only a sandbox named
+# with a run is left out of that loop.
+test_gateway_apply_judges_every_sandbox_of_a_runs_agent_and_names_the_refused_one() {
+  _ga_setup
+  rt_fixture_install || { echo "no built runtime to read the run with"; _ga_teardown; return 1; }
+  sample_runs "$T/samples" || { echo "the sample runs did not make"; _ga_teardown; return 1; }
+  declare -F registry_add >/dev/null || . "$CEL_ROOT/lib/registry.sh"
+  registry_add sample "$SAMPLE_WS" ""
+  local agent js rc=0
+  agent="$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show "$SAMPLE_PRODUCT" "$SAMPLE_LIVE" --json | jq -r '[.steps[] | select(.state == "running") | .agent][0]')"
+  [ -n "$agent" ] && [ "$agent" != null ] || { echo "the live run has no running agent step"; _ga_teardown; return 1; }
+  _ga_sbx sbx-codex-old "$agent" stopped '["gpt-5.6-sol"]' sample
+  _ga_sbx sbx-live-claude "$agent" running '["claude-opus-5-5"]' sample
+  js="$(cmd_gateway pools --apply --dry-run --json)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[[.affected.runs[] | [.id, .agent, .sandbox, .model]], .affected.sandboxes]' <<<"$js")" \
+    "[[[\"$SAMPLE_LIVE\",\"$agent\",\"sbx-live-claude\",\"claude-opus-5-5\"]],[]]" || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# The same agent name with no run: each receipt is judged on its own, so the Claude sandbox is listed and the codex one is not.
+test_gateway_apply_lists_each_sandbox_of_an_agent_name_on_its_own_when_no_run_uses_it() {
+  _ga_setup
+  _ga_sbx sbx-codex-old alpha-lane stopped '["gpt-5.6-sol"]'
+  _ga_sbx sbx-live-claude alpha-lane running '["claude-opus-5-5"]'
+  local js
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[[.affected.sandboxes[].id], .affected.runs]' <<<"$js")" '[["sbx-live-claude"],[]]' || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# The confirm sum leaves out each sandbox's state. A sandbox that goes idle and stops changes the state the JSON shows, not the list
+# the owner was shown: the sum is the same, and the list he confirmed still applies.
+test_gateway_apply_confirm_sum_leaves_a_sandbox_state_out_so_an_idle_stop_is_not_a_changed_list() {
+  _ga_setup
+  _ga_sbx sbx-one alpha-lane running '["claude-opus-5-5"]'
+  local before after js rc=0 r="$XDG_DATA_HOME/cel/sandbox/receipts/sbx-one.json"
+  before="$(_ga_sum)"
+  jq '.state = "stopped"' "$r" >"$T/sbx-one.stopped" && mv "$T/sbx-one.stopped" "$r"
+  after="$(_ga_sum)"
+  assert_eq "$after" "$before" || { _ga_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --apply --dry-run --json | jq -c '.affected.sandboxes[0].state')" '"stopped"' || { _ga_teardown; return 1; }
+  js="$(cmd_gateway pools --apply --json --confirm "$before")" || rc=$?
+  assert_eq "$rc" 0 || { echo "$js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.list_changed, .applied]' <<<"$js")" '[false,true]' || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# The status says whether a re-apply waits: pools applied and a claude account in the plan whose prefix is not its pool. Not applied:
+# false. A save that moves an account while a sandbox is running keeps the re-apply waiting: true. A save with nothing running
+# re-applies, and it is false again.
+test_gateway_pools_json_says_apply_waits_when_applied_and_a_prefix_would_change() {
+  _ga_setup
+  assert_eq "$(cmd_gateway pools --json | jq -c .apply_waits)" false || { _ga_teardown; return 1; }
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "first apply failed"; _ga_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --json | jq -c .apply_waits)" false || { _ga_teardown; return 1; }
+  _ga_sbx sbx-one alpha-lane running '["personal/claude-opus-5-5"]'
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\",\"$SOLO\"],\"personal\":[]},\"default_pool\":\"work\"}" >"$T/move.json"
+  cmd_gateway pools set --file "$T/move.json" --json >/dev/null 2>&1 || true
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.applied, .apply_waits]')" '[true,true]' || { _ga_teardown; return 1; }
+  rm -f "$XDG_DATA_HOME/cel/sandbox/receipts/sbx-one.json"
+  cmd_gateway pools set --file "$T/move.json" --json >/dev/null 2>&1 || true
+  assert_eq "$(cmd_gateway pools --json | jq -c '[.applied, .apply_waits]')" '[true,false]' || { _ga_teardown; return 1; }
   _ga_teardown
 }

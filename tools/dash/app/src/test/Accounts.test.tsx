@@ -22,6 +22,12 @@ const applyAnswer = (over: Record<string, unknown>) => ({
   affected: { runs: [], sandboxes: [], agents: [], unread: [] }, confirm: "0000000000000000", needs_confirm: false, list_changed: false,
   ...over,
 })
+// cel's answer to a save: its words, whether the saved pools wait for an apply (apply_waits), and cel's list and sum when it has them
+const saveAnswer = (over: Record<string, unknown>) => ({
+  ok: true, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: null, apply_waits: false,
+  affected: null, confirm: null,
+  ...over,
+})
 // the lines of cel's list, as cel words them (the page shows them as they are)
 const runLine = { product: "widget", id: "261208-090000-a1b2", step: "review", agent: "widget-orch", sandbox: null, model: "claude-opus-5-5", stops_by: "2026-12-24T16:00Z",
   text: "run widget 261208-090000-a1b2, step review (widget-orch): its Claude requests are refused from then on; the step stops when it times out, by 2026-12-24T16:00Z; its work is kept; start it again after the apply" }
@@ -748,4 +754,39 @@ test("a pool that is only cooling or full for its window shows no block and Appl
   await open()
   expect(within(pool("work")).queryByRole("alert")).toBeNull()
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "false")
+})
+
+test("a save whose answer says the re-apply waits says the saved pools are not in force yet, and that Apply puts them in force", async () => {
+  feed = accountsFeed({ applied: true })
+  saveReply = { status: 200, body: JSON.stringify(saveAnswer({ saved: true, applied: true, apply_waits: true, affected: { runs: [], sandboxes: [sandboxLine], agents: [], unread: [] }, confirm: "4444444444444444" })) }
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(saves()).toHaveLength(1))
+  expect(await screen.findByText("Saved, but not in force yet: applying it would stop work that is running. Press Apply to see what.")).toBeInTheDocument()
+  expect(screen.queryByText("Saved.")).toBeNull()
+})
+
+test("after a reload, a re-apply that waits leaves Apply on, says the saved pools are not in force yet, and never says already applied", async () => {
+  feed = accountsFeed({ applied: true, apply_waits: true })
+  await open()
+  expect(screen.getByText("The saved pools are not in force yet: the gateway still serves the pools applied before. Apply puts them in force.")).toBeInTheDocument()
+  expect(screen.queryByText("Already applied.")).toBeNull()
+  expect(screen.queryByText(/Applied: the gateway serves/)).toBeNull()
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "false")
+})
+
+test("the Apply question opens from that state, and Apply in it puts the saved pools in force", async () => {
+  feed = accountsFeed({ applied: true, apply_waits: true })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("Apply the pools?")
+  await user.click(within(dialog).getByRole("button", { name: "Apply pools" }))
+  await waitFor(() => expect(applies()).toHaveLength(1))
+  expect(applies()[0]).toEqual({ url: "/api/v2/accounts/apply", body: null, csrf: "test-token" })
+  expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
 })

@@ -290,9 +290,12 @@ counts as cannot tell, never as fine. What is named, with cel's own words:
   agent. Its Claude requests are refused from then on; the step stops when it times out, by
   the time shown when that is known; its work is kept; start it again after the apply;
 - a sandbox agent whose receipt still names an id the apply would stop serving, with the
-  same words;
+  same words. A run's agent judges every live sandbox of that name in the run's workspace,
+  and names the refused ones; a sandbox that is only unknown is listed on its own;
 - a box agent, with the restart it needs. Box agents alone never ask: they are listed
-  before and after the apply, and under `--dry-run` too;
+  before and after the apply, and under `--dry-run` too. A lane's model is read from its
+  folder's `launch-model` (its restart line does not carry it), when that file is for the
+  lane's runtime; a file that cannot be read or parsed is cannot tell;
 - a source that cannot be read (a sandbox receipt that is not JSON, or `cel agent list`
   that fails), named in `unread` with why.
 
@@ -371,7 +374,8 @@ Subagents follow the same rule. An omp agent's subagents take their models from 
 `cel gateway pools --apply --json` prints `{ok, applied, changed, refused, faults,
 affected, confirm, needs_confirm, list_changed}` instead. `affected` is `{runs,
 sandboxes, agents, unread}`, each entry with cel's own `text`; `confirm` is the sum of
-that list; `needs_confirm` is true while runs, sandboxes or unread sources need the
+that list, leaving out each sandbox's `state` (a sandbox that goes idle does not change the
+list the owner was shown; the JSON still carries `state`); `needs_confirm` is true while runs, sandboxes or unread sources need the
 owner's word; `list_changed` is true when `--confirm` names a list that is no longer the
 one shown. Under `--dry-run` the same object is printed and nothing changes. Only the
 owner applies: the verb and the guard both refuse an agent, and
@@ -428,7 +432,10 @@ account's prefix follows its new pool, and the JSON lists the accounts it change
 that re-apply would stop serving a run or a sandbox, the save is still kept but the
 re-apply waits: the applied pools keep their old membership, cel prints the list, and says
 to apply with `--confirm <sum>`. Box agents alone do not hold it back; they are listed for
-a restart. `--check` and `--dry-run` change nothing and are open to agents; a save
+a restart. `apply_waits` is true while the pools are applied and a re-apply would still
+change an account's prefix: `cel gateway pools --json` and the save's `--json` answer carry
+it. The Accounts screen then says the saved pools are not in force yet, and its Apply puts
+them in force (asking the same question as an apply). `--check` and `--dry-run` change nothing and are open to agents; a save
 and `--apply` are the owner's, from his own shell.
 
 **Core's pool.** Core has its own `core_pool` key: a pool name, which is checked
