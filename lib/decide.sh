@@ -379,9 +379,10 @@ _DECIDE_READ_KINDS='decision,update,resolution,confirm,defer,return'
 # The open owner decisions of one workspace (see _decide_open_from), read by cel inbox export of
 # those kinds: none when the workspace has no mailbox; a mailbox that cannot be read fails it.
 decide_open_json() { # <ws>
-  cmd_inbox export --workspace "$1" --if-exists --kind "$_DECIDE_READ_KINDS" | _decide_open_from "$1"
-  # the export's own status, whatever the caller's shape (errexit, pipefail or neither, $(...), a pipe)
-  [ "${PIPESTATUS[0]}" -eq 0 ]
+  local recs
+  recs="$(cmd_inbox export --workspace "$1" --if-exists --kind "$_DECIDE_READ_KINDS")" || return 1
+  [ -n "$recs" ] || return 0
+  printf '%s\n' "$recs" | _decide_open_from "$1"
 }
 
 # The open decisions in the records on stdin, one line each (of the read kinds), for <ws>.
@@ -457,7 +458,10 @@ _decide_all_ws() {
 # The open decisions of one workspace, from the all-workspaces records (cel inbox export --all-workspaces:
 # each line prefixed [ws]), by the lines that prefix names.
 _decide_open_ws() { # <ws> <the all-workspaces records>
-  printf '%s\n' "$2" | sed -n "s/^\[$1\] //p" | _decide_open_from "$1"
+  local recs
+  recs="$(printf '%s\n' "$2" | sed -n "s/^\[$1\] //p")"
+  [ -n "$recs" ] || return 0
+  printf '%s\n' "$recs" | _decide_open_from "$1"
 }
 
 # Every workspace's open decisions, from ONE read of every mailbox's read kinds (cel inbox export
