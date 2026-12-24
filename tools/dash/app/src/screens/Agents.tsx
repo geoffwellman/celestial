@@ -367,8 +367,7 @@ export function AgentsPanel({
   onPick?: () => void
 }) {
   const [picked, setPicked] = useState<string | null>(null)
-  // a list from a copy is shown while it is read again; its age is said above it
-  if (reading && !agents.length) return <p className="empty">Reading the agent roster.</p>
+  if (reading) return <p className="empty">Reading the agent roster.</p>
   if (unavailable) return <p className="empty">The agent roster could not be read, so these agents are unknown.</p>
   if (!agents.length) return <p className="empty">No agents {scope} right now.</p>
   const chosen = agents.find((a) => keyOf(a) === (asked ?? picked)) ?? agents[0]
@@ -453,7 +452,8 @@ export function Agents({ ws, home }: { ws: string; home: Home | null }) {
       </ToggleGroup>
       <AgentsPanel
         agents={shown}
-        reading={home.loading.includes("agents")}
+        // a list from before is shown while it is read again
+        reading={home.loading.includes("agents") && !home.agents.length}
         unavailable={home.unavailable.includes("agents")}
         scope={ws === "all" ? (filter === "all" ? "on this box" : `in ${filter}`) : `in ${ws}`}
         asked={asked}

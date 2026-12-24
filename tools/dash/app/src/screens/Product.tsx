@@ -166,7 +166,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
       </section>
       <section className="card" aria-labelledby="product-lead-h">
         <h2 id="product-lead-h">Lead and builder</h2>
-        {home.loading.includes("agents") && !home.saved ? (
+        {home.loading.includes("agents") && !home.agents.length ? (
           <p className="meta">Reading the agent roster.</p>
         ) : home.unavailable.includes("agents") ? (
           <p className="meta">The agent roster could not be read, so this product's agents are unknown.</p>
@@ -285,7 +285,7 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
         <TabsPanel value="backlog">{tab === "backlog" && <Backlog ws={row.ws} product={key} />}</TabsPanel>
         <TabsPanel value="runs">{tab === "runs" && <Runs ws={ws} reads={row.ws} product={key} />}</TabsPanel>
         <TabsPanel value="pulls">{tab === "pulls" && <PullRequests ws={ws} scope={row} />}</TabsPanel>
-        <TabsPanel value="agents">{tab === "agents" && <AgentsPanel agents={home.agents.filter((a) => a.ws === row.ws && a.product === row.name)} reading={home.loading.includes("agents")} unavailable={home.unavailable.includes("agents")} scope={`for ${row.name}`} />}</TabsPanel>
+        <TabsPanel value="agents">{tab === "agents" && <AgentsPanel agents={home.agents.filter((a) => a.ws === row.ws && a.product === row.name)} reading={home.loading.includes("agents") && !home.agents.length} unavailable={home.unavailable.includes("agents")} scope={`for ${row.name}`} />}</TabsPanel>
         <TabsPanel value="pipeline">{tab === "pipeline" && <PipelinePanel ws={row.ws} product={row.name} />}</TabsPanel>
         <TabsPanel value="settings">
           {tab === "settings" && <>

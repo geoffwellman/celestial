@@ -101,6 +101,18 @@ test("Agents from a copy says the list's age in its header", async () => {
   expect(screen.queryByText("Reading the agent roster.")).toBeNull()
 })
 
+test("a roster read again keeps its agents on Agents and on the product's page", async () => {
+  served.home = { ...home(), loading: ["agents"] } as Home
+  open("/agents")
+  expect((await screen.findAllByText(home().agents[0].name)).length).toBeGreaterThan(0)
+  expect(screen.queryByText("Reading the agent roster.")).toBeNull()
+  cleanup()
+  open("/product?ws=alpha&product=widget")
+  const card = (await screen.findByRole("heading", { name: "Lead and builder" })).closest("section")!
+  expect(card).toHaveTextContent("widget-orch")
+  expect(card).not.toHaveTextContent("Reading the agent roster.")
+})
+
 test("Agents with nothing in yet still says they are being read", async () => {
   served.home = { ...home(), agents: [], loading: ["agents"] } as Home
   open("/agents")

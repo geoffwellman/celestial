@@ -521,7 +521,7 @@ test_live_pipelines_keep_their_rows_during_a_slow_read() {
 }
 # A second change lands while the first one is being read (the reviewer's finding on #852). The page's wait is long here, so
 # each ask waits for the read it joins: that read began before the second change and must not be given as the whole answer.
-_live_two_changes() { # <asks before the changes: 1, the page's answer is not kept yet; 3, it is>
+_live_two_pipelines() { # <asks before the changes: 1, the page's answer is not kept yet; 3, it is>
   export CEL_DASH_SNAPSHOT_FAST_MS=9000 CEL_DASH_HELD_WAIT_MS=9000
   _live_slow_boot; _live_run_record
   # this cel reads first and is slow to answer: the other one waits, then reads, and so would have the second change too
@@ -539,8 +539,8 @@ _live_two_changes() { # <asks before the changes: 1, the page's answer is not ke
   wait "$first"
   assert_eq "$(jq -c "$names" <<<"$body")" '["gadget","plain","widget"]'
 }
-test_live_a_change_during_a_read_is_in_the_first_final_answer_with_none_kept() { _live_two_changes 1; }
-test_live_a_change_during_a_read_is_in_the_first_final_answer_with_one_kept() { _live_two_changes 3; }
+test_live_a_change_during_a_read_is_in_the_first_final_answer_with_none_kept() { _live_two_pipelines 1; }
+test_live_a_change_during_a_read_is_in_the_first_final_answer_with_one_kept() { _live_two_pipelines 3; }
 # The Inbox: the ask right after a card arrives starts the read, and one made while it runs is not given the list from before
 # as the whole answer (b108; seen in CI on 24 December, dash-v2-approvals).
 test_live_the_inbox_keeps_its_cards_during_a_slow_read() {

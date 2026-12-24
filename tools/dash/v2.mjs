@@ -1215,14 +1215,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     });
     const readIds = async () => {
       const had = homeIds.get(k);
-      // the full wait, also with a roster held: the one from before is not named in `loading` (the Agents page would go blank)
+      // the full wait, also with a roster held: the one from before is given meanwhile, and named in `loading` like any other
       const r = await within(idP, wait);
       if (!r) {
         // a roster that failed answers with the last one, or none
         idP.then(() => { if (goodRead('agents')) arrived(); }, () => {});
-        if (had && Date.now() - had.at <= HOME_IDS_MAX) return had.v;
         loading.push('agents');
-        return null;
+        return had && Date.now() - had.at <= HOME_IDS_MAX ? had.v : null;
       }
       if (!r.v || r.v.failed) unavailable.push('agents');
       return r.v;
@@ -4140,7 +4139,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const copyable = (v) => { const out = { ...v }; for (const k of ['away', 'seen', 'new', 'saved', 'as_of', 'last_good_as_of']) delete out[k]; return out; };
   const written = new Set();
   const settled = new Set();
-  const liveFlight = new Map();
+  const behindNow = new Set();
   // a whole answer (nothing still read) settles its screen for this process and is saved; a part still read is neither
   const settleAndSave = (name, key, v, meta) => {
     if (!v || (v.loading && v.loading.length)) return;
@@ -4165,53 +4164,52 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     return { ...v, last_good_as_of: s.at };
   };
-  // the live answer of one screen, once at a time per key: a whole answer settles it and is saved. News counts what is new
-  // for the browser that asks, so only asks that last looked at the same time share one.
-  const liveRun = (name, key, req, url) => {
-    const sk = name === 'news' ? `news:${key}:${seenAt(req, url)}` : `${name}:${key}`;
-    if (liveFlight.has(sk)) return liveFlight.get(sk);
-    const p = (async () => {
-      const wss = name === 'pipeline' ? pick(await workspaces(), url.searchParams.get('ws') || '') : await scope(url);
-      if (!wss || (name === 'pipeline' && wss.length !== 1)) return { code: 400, error: 'unknown workspace' };
-      const meta = copyMeta(name, wss);
-      let v;
-      if (name === 'pipeline') {
-        const r = await pipelineFeed(url);
-        if (r.error) return { code: r.code, error: r.error };
-        v = r.v;
-      } else {
-        const r = await answer(name, req, url, wss);
-        if (!r) return { code: 502, error: `${name} did not answer` };
-        v = r.v;
-      }
-      settleAndSave(name, key, v, meta);
-      return { code: 200, v: await afterLive(name, key, v, url, req) };
-    })().finally(() => liveFlight.delete(sk));
-    liveFlight.set(sk, p);
-    return p;
+  // the live answer of one screen: a whole answer settles it and is saved. EVERY ASK RUNS ITS OWN: the feeds under it join
+  // and order their reads, and an ask given another's answer would miss what changed since that one began.
+  const liveRun = async (name, key, req, url) => {
+    const wss = name === 'pipeline' ? pick(await workspaces(), url.searchParams.get('ws') || '') : await scope(url);
+    if (!wss || (name === 'pipeline' && wss.length !== 1)) return { code: 400, error: 'unknown workspace' };
+    const meta = copyMeta(name, wss);
+    let v;
+    if (name === 'pipeline') {
+      const r = await pipelineFeed(url);
+      if (r.error) return { code: r.code, error: r.error };
+      v = r.v;
+    } else {
+      const r = await answer(name, req, url, wss);
+      if (!r) return { code: 502, error: `${name} did not answer` };
+      v = r.v;
+    }
+    settleAndSave(name, key, v, meta);
+    return { code: 200, v: await afterLive(name, key, v, url, req) };
+  };
+  // the live read behind a copy, one at a time per screen: it settles the screen, and its answer is given to nobody
+  const readBehind = (name, key, req, url) => {
+    const sk = `${name}:${key}`;
+    if (behindNow.has(sk)) return;
+    behindNow.add(sk);
+    liveRun(name, key, req, url).catch(() => {}).finally(() => behindNow.delete(sk));
   };
   // one screen's answer: the copy at once while its screen is not settled (its live read starts behind it); else the live
-  // answer. Pipeline's file waits no longer than the wait, and its read goes on behind, as the feeds' do.
+  // answer, which waits as its feeds do and keeps the rows they hold.
   const savedRoute = async (name, req, url) => {
     const key = name === 'pipeline' ? `${url.searchParams.get('ws') || ''}.${url.searchParams.get('product') || ''}` : filterOf(url);
-    if (!settled.has(`${name}:${key}`)) {
+    const isSettled = settled.has(`${name}:${key}`);
+    if (!isSettled) {
       const s = copyOf(name, key);
       const v = s && (await copyNow(name, s, url));
       if (v) {
-        liveRun(name, key, req, url).catch(() => {});
+        readBehind(name, key, req, url);
         return { code: 200, v: copyAnswer(name, v, s, url, req) };
       }
     }
-    // no copy: News and Inbox are answered within the page's wait with nothing in yet, named in `loading` (their read goes on
-    // behind). Home awaits its live answer: its own reads are each bounded by the wait, so the parts that are in are shown.
-    if (name === 'news' || name === 'decisions' || name === 'pipelines') {
-      const got = await within(liveRun(name, key, req, url), FAST_WAIT());
-      if (got && got.v) return got.v.code === 200 ? { code: 200, v: got.v.v } : got.v;
-      return { code: 200, v: placeholderOf(name, url, req) };
-    }
-    if (name !== 'pipeline') { const out = await liveRun(name, key, req, url); return out.code === 200 ? { code: 200, v: out.v } : out; }
-    const got = await within(liveRun(name, key, req, url), FAST_WAIT());
-    if (got) return got.v.code === 200 ? { code: 200, v: got.v.v } : got.v;
+    // Home's own reads are each bounded by the wait, so it is awaited even with no copy: the parts that are in are shown.
+    const live = liveRun(name, key, req, url);
+    if (isSettled || name === 'home') return live;
+    // no copy and no answer yet: within the page's wait, nothing in, named in `loading` (the read goes on behind)
+    const got = await within(live, FAST_WAIT());
+    if (got && got.v) return got.v;
+    if (name !== 'pipeline') return { code: 200, v: placeholderOf(name, url, req) };
     return { code: 200, v: { ws: url.searchParams.get('ws') || '', product: url.searchParams.get('product') || '', file: '', text: null, valid: false,
       problems: [], pipeline: null, example: null, loading: ['pipeline'], read_at: new Date().toISOString() } };
   };
