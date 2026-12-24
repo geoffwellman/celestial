@@ -105,6 +105,37 @@ test_solo_ready_prs_is_never_looser_than_land() {
   assert_contains "$(solo_ready_prs "$T" bundle)" "widget	1	$H"
   rm -rf "$T"
 }
+# IN A STEWARD'S TICK THE LIST IT HOLDS SAYS THE DECISION (b263): the same PRs are
+# ready as when each is asked about, and no PR is read for its reviews. What the
+# held list does not say is still asked.
+test_solo_ready_prs_in_a_tick_reads_no_pr_for_its_decision() {
+  _sv_ws
+  _sv_gh "[$(_pr 1 APPROVED SUCCESS),$(_pr 5 REVIEW_REQUIRED SUCCESS),$(_pr 6 "" SUCCESS),$(_pr 7 CHANGES_REQUESTED SUCCESS),$(_pr 8 "" SUCCESS),$(_pr 9 APPROVED SUCCESS),$(_pr 10 CHANGES_REQUESTED SUCCESS)]"
+  sed -i "2i echo \"\$*\" >> \"$T/gh.log\"" "$T/gh"
+  # 6 and 10 approved on record at the head; 8 for an older one; 9 asked for changes on record, approved on the forge
+  jq -nc --arg h "$H" --arg o "${H//a/b}" '{"widget#6": {verdict: "approved", head: $h}, "widget#8": {verdict: "approved", head: $o},
+    "widget#9": {verdict: "changes", head: $h}, "widget#10": {verdict: "approved", head: $h}}' > "$T/.cel/solo-reviews.json"
+  local asked held
+  asked="$(solo_ready_prs "$T" bundle | awk '$1 == "widget"')"
+  assert_eq "$(cut -f2 <<<"$asked" | sort -n | paste -sd, -)" "1,6,9,10" || { rm -rf "$T"; return 1; }
+  : > "$T/gh.log"
+  (
+    export _SOLO_OWNED_REUSE=1
+    solo_owned_prs_reset
+    { solo_owned_prs_load "$T" widget && solo_owned_prs_load "$T" gadget; } || exit 1
+    held="$(solo_ready_prs "$T" bundle | awk '$1 == "widget"')"
+    assert_eq "$held" "$asked" || exit 1
+    ! grep -q 'reviewDecision,reviews$' "$T/gh.log" || { echo 'a PR was read for its reviews'; cat "$T/gh.log"; exit 1; }
+    # a list that names no decision settles only the recorded approvals: the rest are asked
+    _SOLO_OWNED_GH["$T|widget"]="$(jq -c 'map(del(.reviewDecision))' <<<"${_SOLO_OWNED_GH["$T|widget"]}")"
+    assert_eq "$(solo_ready_prs "$T" bundle | awk '$1 == "widget"')" "$asked" || exit 1
+    assert_eq "$(grep -c '^pr view .*/widget .*reviewDecision,reviews$' "$T/gh.log")" 5
+  ) || { rm -rf "$T"; return 1; }
+  # while the verdict file does not parse, nothing is ready: the extra reviewers' word cannot be read (solo_extra_approvals)
+  printf '{"widget#6": ' > "$T/.cel/solo-reviews.json"
+  assert_eq "$(solo_ready_prs "$T" bundle)" ""
+  rm -rf "$T"
+}
 # A Forgejo repo is listed by the same rules, not skipped: its open PRs by
 # this account (every page), approved at the head, every check green and the
 # base's required one among them.

@@ -916,14 +916,17 @@ _rex_reconcile_receipt() { # <receipt>
 # (one <receipt><TAB><block> line each), and a block found again leaves that list.
 # A named block whose recorded session Rex no longer lists is kept without a scan:
 # no session Rex lists can hold it, so such a receipt costs the pass one rex ls,
-# not a session inspect per session. Rex not answering ends the pass with the list unchanged.
+# not a session inspect per session. The named blocks whose session is still listed
+# are looked for together, in one look at each session Rex lists, and one that none
+# of them holds is kept: a block not named yet, and one found again, still goes the
+# whole way. Rex not answering ends the pass with the list unchanged.
 #
 # MOST RECEIPTS NEED NOTHING, and that is seen without their locks (b263): one whose
 # process is live and whose terminal is where it says, in ONE look at each session
 # for the whole pass (_rex_session_blocks), is what _rex_reconcile_receipt would
 # leave as it is. Any other goes to it, which looks again for itself.
 _rex_follow_receipts() {
-  local dir f name blk rc line named keep="" old sess listed="" listed_read=0 row valid pid start scope win at
+  local dir f name blk rc line named keep="" old sess listed="" listed_read=0 looked=0 s row valid pid start scope win at
   local -a rows=()
   local -A seen=()
   dir="$(_rex_state)"
@@ -937,9 +940,19 @@ _rex_follow_receipts() {
     if [ -n "$named" ] && [ -n "$sess" ] && grep -qxF -- "$line" <<<"$named"; then
       [ "$listed_read" = 1 ] || { listed="$(_rex_listed_sessions)" || return 0; listed_read=1; }
       grep -qxF -- "$sess" <<<"$listed" || { keep+="$line"$'\n'; continue; }
+      if [ "$looked" = 0 ]; then
+        looked=1
+        while IFS= read -r s; do
+          [ -n "$s" ] && [ -z "${seen[$s]:-}" ] || continue
+          seen[$s]="$(_rex_session_blocks "$s")" || { looked=failed; break; }
+        done <<<"$listed"
+      fi
+      if [ "$looked" = 1 ] && [[ $'\n'"$(printf '%s\n' "${seen[@]}")" != *$'\n'"$blk"$'\t'* ]]; then
+        keep+="$line"$'\n'; continue
+      fi
     fi
     if [ -n "$sess" ] && _rex_live_is "$pid" "$start"; then
-      [ -n "${seen[$sess]+x}" ] || seen[$sess]="$(_rex_session_blocks "$sess")"
+      [ -n "${seen[$sess]+x}" ] || seen[$sess]="$(_rex_session_blocks "$sess")" || true
       at=$'\n'"$blk"$'\t'; [ "$scope" != window ] || at+="$win"$'\n'
       [[ $'\n'"${seen[$sess]}"$'\n' != *"$at"* ]] || continue
     fi
@@ -958,12 +971,14 @@ _rex_follow_receipts() {
   printf '%s' "$keep" > "$dir/.unplaced" || return 0
 }
 # The terminals in <session>, one <block><TAB><window> a line, each in the first
-# window that holds it; nothing when Rex does not answer with its windows.
+# window that holds it; nothing, and rc 2, when Rex does not answer with its windows.
 _rex_session_blocks() { # <session>
-  _rex_cli --autostart=false session inspect "$1" --json 2>/dev/null | jq -r '
+  local j
+  j="$(_rex_cli --autostart=false session inspect "$1" --json 2>/dev/null)" && [ -n "$j" ] || return 2
+  jq -r '
     reduce ((.windows // [])[] | .window_id as $w | .layers[]?.blocks[]? | {b: (.block_id | tostring), w: $w}) as $x
       ({}; if has($x.b) then . else .[$x.b] = $x.w end)
-    | to_entries[] | [.key, .value] | @tsv' 2>/dev/null || true
+    | to_entries[] | [.key, .value] | @tsv' <<<"$j" 2>/dev/null || return 2
 }
 # A RESTART OR A LAUNCH IS IN PROGRESS, and the sweep takes no session while one
 # is: a receipt a restart has set aside (.replacing), a launch whose receipt is not

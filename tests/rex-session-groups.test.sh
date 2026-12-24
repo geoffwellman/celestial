@@ -1021,6 +1021,35 @@ test_steward_tick_does_not_scan_sessions_for_an_unplaced_receipt_whose_session_i
   _sg_down
 }
 
+# SEVERAL NAMED TERMINALS SHARE ONE LOOK (b263). Each is in no session, though its
+# recorded session is still listed. Once both are named, a pass inspects each session
+# once, not once for each of them, and one that is found again leaves the list.
+test_steward_tick_looks_once_for_all_the_terminals_it_has_named() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local own="$CEL_REX_STATE/widget-orch.json" n out
+  for n in a b; do
+    jq --arg n "$n-lost" '.name = $n | .pid_start = "1" | .rex_block = ("block:" + $n)' "$own" > "$CEL_REX_STATE/$n-lost.json"
+  done
+  out="$(_rex_follow_receipts 2>&1)"
+  assert_eq "$(grep -c 'is in no Rex session' <<<"$out")" 2 || { printf '%s\n' "$out"; _sg_down; return 1; }
+  : > "$FAKE_REX_DIR/calls"
+  assert_eq "$(_rex_follow_receipts 2>&1)" "" || { _sg_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE/.unplaced")" "$(printf 'a-lost\tblock:a-lost\nb-lost\tblock:b-lost')" || { _sg_down; return 1; }
+  grep -q '^session inspect ' "$FAKE_REX_DIR/calls" || { echo 'the named terminals were not looked for'; _sg_down; return 1; }
+  assert_eq "$(grep '^session inspect ' "$FAKE_REX_DIR/calls" | sort | uniq -d)" "" || { cat "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
+  # found again, in a window other than the one on record: put right, and no longer named
+  jq --arg b "$(_sg_field widget-orch .rex_block)" '.rex_block = $b | .rex_window = "window:elsewhere"' "$CEL_REX_STATE/a-lost.json" > "$RT/r" && cat "$RT/r" > "$CEL_REX_STATE/a-lost.json"
+  printf 'a-lost\t%s\nb-lost\tblock:b-lost\n' "$(_sg_field widget-orch .rex_block)" > "$CEL_REX_STATE/.unplaced"
+  assert_eq "$(_rex_follow_receipts 2>&1)" "" || { _sg_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE/.unplaced")" "$(printf 'b-lost\tblock:b-lost')" || { _sg_down; return 1; }
+  assert_eq "$(jq -r .rex_window "$CEL_REX_STATE/a-lost.json")" "$(_sg_field widget-orch .rex_window)" || { echo 'its window was not put right'; _sg_down; return 1; }
+  # Rex failing on a session proves nothing about it: the list stays as it was
+  assert_eq "$(_rex_session_blocks() { return 2; }; _rex_locate_block() { return 2; }; _rex_follow_receipts 2>&1)" "" || { _sg_down; return 1; }
+  assert_eq "$(cat "$CEL_REX_STATE/.unplaced")" "$(printf 'b-lost\tblock:b-lost')" || { _sg_down; return 1; }
+  _sg_down
+}
+
 # A RECEIPT WHOSE PID IS GONE WHILE REX'S TERMINAL STILL RUNS THE AGENT (b158):
 # the recorded pid is a process that has exited, and the live runtime is still
 # the program in the block Rex reports for the receipt.

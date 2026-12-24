@@ -321,6 +321,31 @@ solo_owned_prs_github() { # <wsdir> <repo> -> JSON array
 # one still counts, as every check does; land refuses a red one, and waits for a running one.
 _SOLO_PUSH_SCAN_CHECK="Scan a pushed branch (publication and credentials)"
 
+# THE PLAIN REVIEWER'S WORD FOR A REPO'S PRS, IN ONE JQ (b263). The listing a
+# steward tick already holds names the forge's review decision too, so its PRs are
+# judged together by solo_plain - the rule solo_plain_approval runs, in the same
+# order - and not by a `gh pr view` and several jq each. One line for each PR that is
+# not a draft, not conflicting and has a full head, and may be approved: its word,
+# number, head and the PR. The word is `approved`, or `ask` when no recorded verdict
+# approves the head and no listing held names a decision: outside a tick, and on
+# Forgejo, whose list carries none.
+_solo_plain_words() { # <wsdir> <repo> <prs-json>
+  local f held='[]'
+  f="$(_solo_reviews "$1")"; [ -r "$f" ] || f=/dev/null
+  [ "${_SOLO_OWNED_REUSE:-0}" != 1 ] || held="${_SOLO_OWNED_GH[$1|$2]:-[]}"
+  printf '%s\n%s\n' "$3" "$held" | jq -rs --rawfile v "$f" --arg k "$2#" "$_FORGE_JQ_GH$_SOLO_JQ"'
+    ($v | try fromjson catch null | if type == "object" then . else {} end) as $v
+    | (.[1] | map(select(has("reviewDecision")) | {key: (.number | tostring), value: ({reviewDecision} | gh_reviews.decision)}) | from_entries) as $rd
+    | .[0][]? | select(.draft == false and .mergeable != "conflicting")
+    | select((.head_sha // "") | test("^[0-9a-f]{40}$"))
+    | (.number | tostring) as $n | $v[$k + $n] as $r
+    | (if solo_plain($r; ""; .head_sha) == "approved" then "approved"
+       elif $rd | has($n) then solo_plain($r; $rd[$n]; .head_sha)
+       else "ask" end) as $w
+    | select($w == "approved" or $w == "ask")
+    | [$w, $n, .head_sha, tojson] | join("\t")' 2>/dev/null || true
+}
+
 # A solo product's PRs that `cel pr land` would merge right now - by the
 # same rules, never looser, or the steward would nag about a PR land refuses:
 # merge: self, the PR opened by this workspace's account on its forge or by
@@ -336,15 +361,13 @@ _SOLO_PUSH_SCAN_CHECK="Scan a pushed branch (publication and credentials)"
 # yields nothing for that repo (an author whose list cannot be read, nothing
 # for that author: solo_owned_prs_load) - silence, never a guess.
 solo_ready_prs() { # <wsdir> <product>
-  local wsdir="$1" product="$2" repo prs pr num head checks
+  local wsdir="$1" product="$2" repo prs pr num head checks word
   [ "$(ws_policy "$wsdir" merge)" = self ] || return 0
   while IFS= read -r repo; do
     [ -n "$repo" ] || continue
     prs="$(solo_owned_prs "$wsdir" "$repo" 2>/dev/null)" || continue
-    while IFS= read -r pr; do
-      [ -n "$pr" ] || continue
-      num="$(printf '%s' "$pr" | jq -r .number)" head="$(printf '%s' "$pr" | jq -r .head_sha)"
-      [ "$(solo_plain_approval "$wsdir" "$repo" "$num" "$head")" = approved ] || continue
+    while IFS=$'\t' read -r word num head pr; do
+      [ "$word" = approved ] || [ "$(solo_plain_approval "$wsdir" "$repo" "$num" "$head")" = approved ] || continue
       solo_extra_approvals "$wsdir" "$repo" "$num" "$head" 2>/dev/null | jq -e '.ok' >/dev/null 2>&1 || continue
       checks="$(_solo_forge forge_pr_checks "$wsdir" "$repo" "$num" 2>/dev/null)" || continue
       printf '%s' "$checks" | jq -e --arg h "$head" --arg scan "$_SOLO_PUSH_SCAN_CHECK" '.head_sha == $h and (.checks | length > 0)
@@ -353,8 +376,7 @@ solo_ready_prs() { # <wsdir> <product>
         || continue
       land_ci_gate "$wsdir" "$repo" "$pr" >/dev/null || continue
       printf '%s\t%s\t%s\n' "$repo" "$num" "$head"
-    done < <(printf '%s' "$prs" | jq -c '.[]? | select(.draft == false and .mergeable != "conflicting")
-      | select((.head_sha // "") | test("^[0-9a-f]{40}$"))' 2>/dev/null || true)
+    done < <(_solo_plain_words "$wsdir" "$repo" "$prs")
   done < <(ws_product_repos "$wsdir" "$product")
 }
 
