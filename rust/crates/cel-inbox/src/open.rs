@@ -446,7 +446,8 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
         mail::corrupt_report(&f, c);
         return 1;
     }
-    let mut n = 0;
+    // One append for all of them: closed together, or (a failed write) none.
+    let mut lines: Vec<String> = Vec::new();
     for v in open_items(&scan, &who) {
         if !from.is_empty() && v.get_str("from") != Some(from) {
             continue;
@@ -466,13 +467,11 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
             Some(Value::Null) | None => String::new(),
             Some(t) => t.interp(),
         };
-        if mb
-            .append(&resolution_line(&field(&v, "id"), &to, &by))
-            .is_err()
-        {
-            return 1;
-        }
-        n += 1;
+        lines.push(resolution_line(&field(&v, "id"), &to, &by));
+    }
+    let n = lines.len();
+    if n > 0 && mb.append(&lines.join("\n")).is_err() {
+        return 1;
     }
     drop(mb);
     sys::out(ok_line(&format!("resolved {n} (by {by})")).as_bytes());

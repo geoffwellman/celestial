@@ -235,21 +235,21 @@ impl Inbox {
             Ok(s) if s.corrupt.is_none() => superseded(&s, who, fp, legacy),
             _ => Vec::new(),
         };
-        for id in prev {
-            let line = record(&[
-                ("id", &id_now()),
-                ("ts", &iso_now()),
-                ("kind", "resolution"),
-                ("ref", &id),
-                ("by", "steward"),
-                ("to", who),
-                ("message", &format!("superseded by {new}")),
-            ]);
-            if mb.append(&line).is_err() {
-                return false;
-            }
-        }
-        let line = record(&[
+        let mut lines: Vec<String> = prev
+            .iter()
+            .map(|id| {
+                record(&[
+                    ("id", &id_now()),
+                    ("ts", &iso_now()),
+                    ("kind", "resolution"),
+                    ("ref", id),
+                    ("by", "steward"),
+                    ("to", who),
+                    ("message", &format!("superseded by {new}")),
+                ])
+            })
+            .collect();
+        lines.push(record(&[
             ("id", &new),
             ("ts", &iso_now()),
             ("to", who),
@@ -257,8 +257,9 @@ impl Inbox {
             ("kind", kind),
             ("message", message),
             ("fp", fp),
-        ]);
-        mb.append(&line).is_ok()
+        ]));
+        // One append: the old ones are never closed without the new one there.
+        mb.append(&lines.join("\n")).is_ok()
     }
 }
 
