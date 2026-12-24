@@ -79,7 +79,8 @@
 //! hour. So an episode that ends with no restart - back under the limit,
 //! memory restarts turned off, its product switched off on this box - ends
 //! with a message to the agent, then one to root, and is kept, and tried again
-//! next tick, until each is sent. One that has read idle for WAIT_SECS and is
+//! next tick, until each is sent. So does one whose fresh restart was refused,
+//! and the word after a restart is held to the same. One that has read idle for WAIT_SECS and is
 //! still not restarted is named to root, once, with what its restart waits on
 //! (steward state `mem-idle-<name>`). Core is told (root's
 //! mailbox is its own), never asked and never restarted; an agent its owner
@@ -156,29 +157,37 @@ enum Episode {
     /// first tick after its new runtime has run SETTLE_SECS says whether that
     /// gave the memory back.
     Resumed { at: i64, mb: u64 },
-    /// Asked at `mb`, and told since that no restart is coming, for `why`;
-    /// root is still to hear it.
+    /// Its wait is over, for `why` (it had grown to `mb`), and it is still to
+    /// be told: nothing else is done with it until then.
+    Owed { mb: u64, why: Why },
+    /// Told so; root is still to hear it.
     Over { mb: u64, why: Why },
     /// Core: told, never asked.
     Told,
 }
 
-/// Why an asked agent is not restarted after all.
+/// How an asked agent's wait ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Why {
-    /// Back under the limit.
+    /// Back under the limit: not restarted.
     Under,
-    /// `memory.restart: false`.
+    /// `memory.restart: false`: not restarted.
     Off,
-    /// Its product is switched off on this box.
+    /// Its product is switched off on this box: not restarted.
     Switched,
+    /// Restarted in its saved session; its fresh restart was refused.
+    Refused,
+    /// Restarted fresh.
+    Fresh,
 }
 
 impl Why {
-    const ALL: [(Why, &'static str); 3] = [
+    const ALL: [(Why, &'static str); 5] = [
         (Why::Under, "under"),
         (Why::Off, "off"),
         (Why::Switched, "switched"),
+        (Why::Refused, "refused"),
+        (Why::Fresh, "fresh"),
     ];
     fn word(self) -> &'static str {
         Why::ALL
@@ -203,6 +212,10 @@ impl Episode {
             }),
             (Some("resumed"), Some(at), Some(mb)) => Some(Episode::Resumed { at: at as i64, mb }),
             (Some("over"), Some(mb), _) => Some(Episode::Over {
+                mb,
+                why: r.get(2).and_then(|w| Why::of(w))?,
+            }),
+            (Some("owed"), Some(mb), _) => Some(Episode::Owed {
                 mb,
                 why: r.get(2).and_then(|w| Why::of(w))?,
             }),
@@ -329,8 +342,13 @@ fn sweep(t: &mut Tick) -> Step<()> {
     if off {
         for a in candidates {
             let key = format!("{EPISODE}{}", a.name);
-            if let Some(ep) = Episode::read(t, &key) {
-                let mb = procs.tree_kib(a.pid) / 1024;
+            let Some(ep) = Episode::read(t, &key) else {
+                continue;
+            };
+            let mb = procs.tree_kib(a.pid) / 1024;
+            if retiring(&a.name, a.pid) {
+                t.state.forget(&key);
+            } else if mb > 0 {
                 stand_down(t, &a, &key, ep, Why::Off, mb, &l)?;
             }
         }
@@ -352,8 +370,13 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     let key = format!("{EPISODE}{}", a.name);
     let mut ep = Episode::read(t, &key);
     let (size, limit) = (human(mb), human(l.limit_mb));
-    // Told that no restart is coming; root still to hear it.
-    if let Some(e @ Episode::Over { why, .. }) = ep {
+    // Its processes could not be read (it is ending, or just ended): no
+    // reading of its memory, so an ask is not called over by one.
+    if mb == 0 && ep.is_some() {
+        return Ok(());
+    }
+    // Its wait is over, and it, or root, is still to be told.
+    if let Some(e @ (Episode::Owed { why, .. } | Episode::Over { why, .. })) = ep {
         if !stand_down(t, a, &key, e, why, mb, l)? {
             return Ok(());
         }
@@ -367,11 +390,6 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     } else if !t.state.has(&ikey) {
         let _ = t.state.set(&ikey, &[&epoch_secs().to_string()]);
     }
-    // Its processes could not be read (it is ending, or just ended): no
-    // reading of its memory, so an ask is not called over by one.
-    if mb == 0 && ep.is_some() {
-        return Ok(());
-    }
     if let Some(Episode::Resumed { .. }) = ep {
         if let Some(age) = procs.age(a.pid).filter(|s| *s < SETTLE_SECS) {
             ok(&format!(
@@ -382,26 +400,8 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
         }
     }
     if mb <= l.limit_mb {
-        match ep {
-            Some(Episode::Resumed { mb: was, .. }) => {
-                let ws = ws_of(t, a)?;
-                if !ws.is_empty() && !t.inbox.send(&ws, &a.name, "status", "", &format!(
-                    "steward: you were restarted in place, in your own Rex window and your saved session, to free memory, as the steward told you it would: you had grown to {}, over this box's hard ceiling of {}, and are at {size} now. Read your handoff at {} if you wrote one, and carry on from where you stopped.",
-                    human(was), human(l.ceiling_mb), a.handoff
-                )) {
-                    untold(a, &ws);
-                    return Ok(());
-                }
-                t.state.forget(&key);
-                ok(&format!(
-                    "{} was restarted in its saved session to free memory and is at {size} now, under the limit of {limit}",
-                    a.name
-                ));
-            }
-            Some(e) => {
-                stand_down(t, a, &key, e, Why::Under, mb, l)?;
-            }
-            None => {}
+        if let Some(e) = ep {
+            stand_down(t, a, &key, e, Why::Under, mb, l)?;
         }
         return Ok(());
     }
@@ -668,8 +668,24 @@ fn untold(a: &Agent, ws: &str) {
     ));
 }
 
-/// An agent asked to stop is not restarted after all: it is told so, then
-/// root, and only then is the episode over. True when it is.
+/// Whether the steward's state can be written: a word that could not be
+/// recorded as said would be said, and wake the agent, on every tick.
+fn recordable(t: &Tick, key: &str) -> bool {
+    let rec = t.state.record(key);
+    let rec: Vec<&str> = rec.iter().map(String::as_str).collect();
+    if t.state.set(key, &rec).is_ok() {
+        return true;
+    }
+    warn(&format!(
+        "how the stop asked of {} ended is not told yet: the steward's state ({}) cannot be written, so it could not be recorded as told",
+        key.trim_start_matches(EPISODE),
+        t.state.path().display()
+    ));
+    false
+}
+
+/// An asked agent's wait is over: it is told how it ended, then root where
+/// root has not heard, and only then is the episode over. True when it is.
 fn stand_down(
     t: &mut Tick,
     a: &Agent,
@@ -679,25 +695,29 @@ fn stand_down(
     mb: u64,
     l: &Limits,
 ) -> Step<bool> {
-    let (was, told) = match ep {
-        Episode::Asked { mb, .. } | Episode::Resumed { mb, .. } => (mb, false),
-        Episode::Over { mb, .. } => (mb, true),
+    let (was, told, resumed) = match ep {
+        Episode::Asked { mb, .. } | Episode::Owed { mb, .. } => (mb, false, false),
+        Episode::Resumed { mb, .. } => (mb, false, true),
+        Episode::Over { mb, .. } => (mb, true, false),
         Episode::Told => return Ok(true),
     };
     let ws = ws_of(t, a)?;
     if ws.is_empty() {
         warn(&format!(
-            "{} was asked to hand off and stop and is not restarted after all, but its workspace has no name to mail it in",
+            "{} was asked to hand off and stop, and its wait is over, but its workspace has no name to mail it in",
             a.name
         ));
         return Ok(false);
     }
-    let (size, limit) = (human(mb), human(l.limit_mb));
+    if !recordable(t, key) {
+        return Ok(false);
+    }
+    let (size, limit, ceiling) = (human(mb), human(l.limit_mb), human(l.ceiling_mb));
+    let grown = format!(
+        "you had grown to {}, over this box's hard ceiling of {ceiling}",
+        human(was)
+    );
     let (reason, next) = match why {
-        Why::Under => (
-            format!("at {size} now, under the restart limit of {limit} (memory.restart_mb)"),
-            "Carry on from where you stopped",
-        ),
         Why::Off => (
             format!("at {size} now, and memory restarts have been turned off on this box (memory.restart: false)"),
             "Carry on from where you stopped",
@@ -706,15 +726,42 @@ fn stand_down(
             format!("at {size} now, and product {} has been switched off on this box, so the steward leaves its agent as it is", a.product),
             "Do not wait for a restart",
         ),
+        _ => (
+            format!("at {size} now, under the restart limit of {limit} (memory.restart_mb)"),
+            "Carry on from where you stopped, with less running at once: over the ceiling you are asked to stop again",
+        ),
     };
     if !told {
-        let msg = format!(
-            "steward: no restart is coming. You were asked to hand off and stop because you had grown to {}, over this box's hard ceiling of {}; you are {reason}. {next}: this is the same session, and your handoff is at {} if you wrote one. The steward is not waiting for you any more.",
-            human(was), human(l.ceiling_mb), a.handoff
-        );
+        let msg = match why {
+            Why::Fresh => format!(
+                "steward: you were restarted fresh to free memory: {grown}, and your saved session alone was still over the limit of {limit} right after its restart. This is a new session - your earlier conversation is not in it. Read your handoff at {} first and carry on from it; anything it lists as running may have finished or died since, so check it before you rerun it.",
+                a.handoff
+            ),
+            Why::Refused => format!(
+                "steward: no further restart is coming. You were restarted in place, in your saved session, to free memory: {grown}. You were still over the limit of {limit}, and a fresh restart from your handoff was refused, so this is the same session. Carry on from where you stopped; your handoff is at {}. Root has been told.",
+                a.handoff
+            ),
+            _ if resumed => format!(
+                "steward: you were restarted in place, in your own Rex window and your saved session, to free memory, as the steward told you it would: {grown}, and are at {size} now. Read your handoff at {} if you wrote one, and carry on from where you stopped.",
+                a.handoff
+            ),
+            _ => format!(
+                "steward: no restart is coming. You were asked to hand off and stop because {grown}; you are {reason}. {next}. This is the same session, and your handoff is at {} if you wrote one. The steward is not waiting for you any more.",
+                a.handoff
+            ),
+        };
         if !t.inbox.send(&ws, &a.name, "status", "", &msg) {
             untold(a, &ws);
             return Ok(false);
+        }
+        // the owner's notice, or a failed restart's mail, has told of these
+        if resumed || matches!(why, Why::Fresh | Why::Refused) {
+            t.state.forget(key);
+            ok(&format!(
+                "{} was restarted to free memory, is at {size} now (limit {limit}), and has been told how it ended",
+                a.name
+            ));
+            return Ok(true);
         }
         let _ = t.state.set(key, &["over", &was.to_string(), why.word()]);
     }
@@ -793,6 +840,9 @@ fn after_resume(
     let handed_off = std::fs::metadata(&a.handoff)
         .is_ok_and(|m| m.is_file() && m.len() > 0 && m.modified().is_ok_and(|w| w >= since));
     if !handed_off {
+        if !recordable(t, key) {
+            return Ok(());
+        }
         warn(&format!(
             "{}'s saved session did not give the memory back ({size}, limit {limit}), and it wrote no handoff to {} since it was asked, so it is not restarted fresh: it is restarted for memory again only after {}h",
             a.name, a.handoff, l.hours
@@ -819,10 +869,10 @@ fn after_resume(
         return Ok(());
     }
     let r = t.ask(&["rex_memory_restart", &a.name, "fresh"])?;
-    t.state.forget(key);
     let line = r.out.split('\n').next().unwrap_or("").to_string();
     let (outcome, detail) = line.split_once('\t').unwrap_or((line.as_str(), ""));
     if outcome == "gone" {
+        t.state.forget(key);
         ok(&format!(
             "{} was not restarted fresh for memory: {detail}",
             a.name
@@ -830,6 +880,14 @@ fn after_resume(
         return Ok(());
     }
     let ws = ws_of(t, a)?;
+    // How it ended is recorded before anything is said of it: a word that
+    // cannot be mailed is tried again next tick, with no second restart.
+    let owe = |t: &mut Tick, why: Why| -> Step<()> {
+        let rec = ["owed", &was.to_string(), why.word()].map(str::to_string);
+        let _ = t.state.set(key, &rec.each_ref().map(String::as_str));
+        stand_down(t, a, key, Episode::Owed { mb: was, why }, why, mb, l)?;
+        Ok(())
+    };
     if outcome != "restarted" {
         let by_hand = format!("{} --fresh", a.restart_cmd);
         failed(
@@ -844,6 +902,11 @@ fn after_resume(
             &format!("The steward will not try again for {}h", l.hours),
             &by_hand,
         );
+        if outcome == "refused" {
+            // it still runs, stopped as it was asked to
+            return owe(t, Why::Refused);
+        }
+        t.state.forget(key);
         return Ok(());
     }
     let happened = format!(
@@ -854,13 +917,7 @@ fn after_resume(
     );
     ok(&happened);
     notice(t, &ws, &a.name, &happened);
-    if !ws.is_empty() {
-        t.inbox.send(&ws, &a.name, "status", "", &format!(
-            "steward: you were restarted fresh to free memory: you had grown to {}, over this box's hard ceiling of {ceiling}, and your saved session alone still held {size} right after its restart, over the limit of {limit}. This is a new session - your earlier conversation is not in it. Read your handoff at {} first and carry on from it; anything it lists as running may have finished or died since, so check it before you rerun it.",
-            human(was), a.handoff
-        ));
-    }
-    Ok(())
+    owe(t, Why::Fresh)
 }
 
 /// Core over the ceiling: root (core's own mailbox) is told once per episode,

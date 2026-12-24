@@ -569,6 +569,37 @@ test_steward_tells_an_asked_agent_again_when_the_message_could_not_be_sent() {
   sp_teardown
 }
 
+# ITS FRESH RESTART REFUSED (the agent still runs, in its resumed session): it is told that no more is coming, and to carry on.
+# A word that cannot be mailed is owed, and sent next tick with no second restart; the same after a fresh restart that worked.
+test_steward_tells_an_asked_agent_whose_fresh_restart_was_refused_to_carry_on() {
+  _mr_box || { sp_teardown; return 1; }
+  local out off="$SP_FX/alpha/.cel/products/alpha/orchestrator/handoff.md" said='a fresh restart from your handoff was refused'
+  _mr_agent alpha-orch 4988 5767168 solo idle
+  mkdir -p "${off%/*}"; echo 'open: widget#5' > "$off"
+  printf 'mem-ceiling-alpha-orch resumed 1000 5632\n' > "$CEL_STEWARD_STATE"
+  printf 'refused\tits receipt names no Rex terminal\n' > "$SP_FX/restart.out"
+  _mr_mailbox alpha closed; out="$(_mr 2>&1)"; _mr_mailbox alpha open
+  assert_eq "$(_restarts) $(_mr_told alpha-orch alpha "$said")" "alpha-orch fresh 0" || { echo "$out"; sp_teardown; return 1; }
+  out="$(_mr 2>&1)"; _mr >/dev/null 2>&1
+  assert_eq "$(_restarts) $(_mr_told alpha-orch alpha "$said")" "alpha-orch fresh 1" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$(jq -rs '.[] | select(.to == "alpha-orch") | .message' "$CEL_INBOX_DIR/alpha.jsonl")" "Carry on from where you stopped; your handoff is at $off" || { sp_teardown; return 1; }
+  assert_eq "$(grep -c '^mem-ceiling-alpha-orch ' "$CEL_STEWARD_STATE")" 0 || { sp_teardown; return 1; }
+  # the fresh restart worked, and its word could not be mailed
+  printf 'mem-ceiling-alpha-orch resumed 1000 5632\n' > "$CEL_STEWARD_STATE"; rm -f "$SP_FX/restart.out"
+  _mr_mailbox alpha closed; _mr >/dev/null 2>&1; _mr_mailbox alpha open
+  assert_eq "$(_mr_told alpha-orch alpha 'This is a new session')" 0 || { sp_teardown; return 1; }
+  _mr >/dev/null 2>&1; _mr >/dev/null 2>&1
+  assert_eq "$(_restarts) $(_mr_told alpha-orch alpha 'This is a new session')" "alpha-orch fresh alpha-orch fresh 1" || { sp_teardown; return 1; }
+  # the steward's state cannot be written: not told, or it would be told on every tick
+  printf 'mem-ceiling-alpha-orch asked 1000 5632\n' > "$CEL_STEWARD_STATE"
+  _mr_proc 4988 1 100000 1800000 /usr/bin/omp --resume x
+  chmod a-w "${CEL_STEWARD_STATE%/*}"; out="$(_mr 2>&1)"; chmod u+w "${CEL_STEWARD_STATE%/*}"
+  assert_eq "$(_mr_told alpha-orch)" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "cannot be written, so it could not be recorded as told" || { echo "$out"; sp_teardown; return 1; }
+  _mr >/dev/null 2>&1; assert_eq "$(_mr_told alpha-orch)" 1 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 # MEMORY RESTARTS TURNED OFF, or its product switched off on this box, while an asked agent waits: no restart will come, so it is told.
 test_steward_tells_an_asked_agent_when_memory_restarts_are_turned_off() {
   _mr_box || { sp_teardown; return 1; }
@@ -585,6 +616,12 @@ test_steward_tells_an_asked_agent_when_memory_restarts_are_turned_off() {
   assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
   assert_eq "$(_mr_told alpha-orch alpha 'memory restarts have been turned off on this box')" 1 || { echo "$out"; sp_teardown; return 1; }
   assert_eq "$(_mail alpha '.to == "gamma-orch"')" 0 || { sp_teardown; return 1; }
+  # one restarted in its session and owed its word hears that, and root no "not restarted"; one being stopped hears nothing
+  _mr_agent delta-orch 4989 1800000 solo idle; _mr_agent eta-orch 4990 1800000 solo idle
+  mkdir -p "$CEL_REX_STATE/retirements"; : > "$CEL_REX_STATE/retirements/eta-orch-4990-100000-1.json"
+  printf 'mem-ceiling-delta-orch resumed 1000 5632\nmem-ceiling-eta-orch asked 1000 5632\n' >> "$CEL_STEWARD_STATE"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_mr_told delta-orch alpha 'you were restarted in place') $(_mr_told root alpha 'delta-orch is not restarted') $(_mail alpha '.to == "eta-orch"')" "1 0 0" || { echo "$out"; sp_teardown; return 1; }
   rm -f "$CEL_CONFIG_FILE"
   # on again, and beta asked anew: its product's switch is what ends it
   _mr_set beta-orch '.agent_status = "working"'; rm -f "$SP_FX/mode.beta"; _mr >/dev/null 2>&1
