@@ -379,11 +379,28 @@ pub trait Provider {
     }
 }
 
-/// True for the error of a read the provider refused for its plan or the kind
-/// of key (HTTP 401 or 403): the same answer on every pass until the key or
-/// the plan changes. Daytona's error text ends in `HTTP <status>)`.
+/// The mark on the error of a refused audit log read ([`audit_read`]).
+const AUDIT_REFUSED: &str = "audit log refused: ";
+
+/// The answer to the audit log's own request, its refusal for the plan or the
+/// kind of key (HTTP 401 or 403) marked for [`refused`]. A provider's `last_start`
+/// makes other requests first; a 401 or 403 of one of those says nothing of the
+/// log, so it is not marked. Daytona's error text ends in `HTTP <status>)`.
+pub fn audit_read<T>(answer: Result<T>) -> Result<T> {
+    answer.map_err(|e| {
+        if e.0.contains("HTTP 401)") || e.0.contains("HTTP 403)") {
+            Error(format!("{AUDIT_REFUSED}{}", e.0))
+        } else {
+            e
+        }
+    })
+}
+
+/// True for the error of an audit log read the provider refused ([`audit_read`]):
+/// the same answer on every pass until the key or the plan changes. [`Any`] puts
+/// the provider and the call before the mark.
 pub fn refused(e: &Error) -> bool {
-    e.0.contains("HTTP 401)") || e.0.contains("HTTP 403)")
+    e.0.contains(AUDIT_REFUSED)
 }
 
 pub const NAMES: &[&str] = &["fake", "local-docker", "daytona"];

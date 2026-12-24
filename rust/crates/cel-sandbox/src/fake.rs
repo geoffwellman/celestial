@@ -27,9 +27,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::provider::{
-    check_path, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec, Start,
+    audit_read, check_path, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link, Provider,
+    Spec, Start,
 };
-use crate::{bail, receipt, Result};
+use crate::{bail, receipt, Error, Result};
 
 pub struct Fake {
     dir: PathBuf,
@@ -403,7 +404,7 @@ impl Provider for Fake {
         self.log(&format!("last_start {pid}"));
         match std::env::var("CEL_SANDBOX_FAKE_AUDIT").ok().as_deref() {
             None | Some("none") => Ok(None),
-            Some(code) => bail!("its audit log answered (HTTP {code})"),
+            Some(code) => audit_read(Err(Error(format!("its audit log answered (HTTP {code})")))),
         }
     }
 }

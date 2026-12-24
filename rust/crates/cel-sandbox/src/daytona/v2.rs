@@ -51,7 +51,8 @@ use super::{
     IDLE_BACKSTOP, INIT_CEL, JSON_MAX, LOGS_MAX,
 };
 use crate::provider::{
-    boot_deadline, check_path, deadline, Cost, Destroyed, ExecOut, Info, Size, Spec, Start,
+    audit_read, boot_deadline, check_path, deadline, Cost, Destroyed, ExecOut, Info, Size, Spec,
+    Start,
 };
 use crate::{bail, boxconfig, util, Error, Result};
 
@@ -1072,7 +1073,7 @@ impl Daytona {
             q(pid),
             q(&util::rfc3339_of(since))
         );
-        let page = self.api("GET", &path, None, Retry::Safe, until).await?;
+        let page = audit_read(self.api("GET", &path, None, Retry::Safe, until).await)?;
         newest_start(&page, pid, since)
     }
 }

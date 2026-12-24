@@ -78,8 +78,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::provider::{
-    boot_deadline, check_path, deadline, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link,
-    Provider, Spec, Start,
+    audit_read, boot_deadline, check_path, deadline, Capabilities, Cost, Destroyed, ExecOut, Info,
+    Keep, Link, Provider, Spec, Start,
 };
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
@@ -1924,7 +1924,7 @@ impl Provider for Daytona {
             q(pid),
             q(&util::rfc3339_of(since))
         );
-        let page = self.api("GET", &path, None, Retry::Safe, until).await?;
+        let page = audit_read(self.api("GET", &path, None, Retry::Safe, until).await)?;
         newest_start(&page, pid, since)
     }
 }

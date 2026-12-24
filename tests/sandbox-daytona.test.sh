@@ -719,6 +719,25 @@ test_daytona_a_refused_audit_log_is_asked_once_not_on_every_pass() {
   rm -rf "$T"
 }
 
+# ANOTHER READ'S 403 IS NOT THE AUDIT LOG'S. The sandbox itself is read first, for
+# its organization: refused once (a proxy's 403), the log was never asked, so
+# nothing is remembered and the next pass reads the owner's start.
+test_daytona_a_refusal_before_the_audit_log_is_asked_again_on_the_next_pass() {
+  _dt || return 1
+  local id pid
+  _owner_box || return 1
+  printf '{"GET /sandbox/%s": {"status": 403}}' "$pid" >"$D/faults.json"
+  curl -s -X POST -d "{\"id\":\"$pid\"}" "$DAYTONA_API_URL/_fake/start" >/dev/null
+  _reap_w1 || return 1
+  assert_contains "$(_field "$id" life.provider_start.why)" "could not be read" || { _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_field "$id" life.audit_refused)" null || return 1
+  assert_eq "$(_calls '.method == "GET" and (.path | test("^/audit/"))')" 0 || return 1
+  rm -f "$D/faults.json"
+  _reap_w1 || return 1
+  assert_eq "$(_field "$id" life.resumed_by)" "owner (dashboard)" || { cat "$T/reap.json"; _cel sandbox status "$id"; return 1; }
+  rm -rf "$T"
+}
+
 # A program cannot be written over while it runs (Linux: ETXTBSY); a put of
 # an executable goes in beside it under a temporary name and is renamed over
 # it, so a running cel relay keeps the old file until it starts again.

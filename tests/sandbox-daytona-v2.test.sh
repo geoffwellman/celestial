@@ -365,6 +365,24 @@ test_v2_a_dashboard_start_is_not_known_for_the_owners_without_the_audit_log() {
   rm -rf "$T"
 }
 
+# The key is read first, for its organization: a refusal of that read is not the
+# audit log's, so it is not remembered and the next pass asks again.
+test_v2_a_refusal_before_the_audit_log_is_asked_again_on_the_next_pass() {
+  _d2 || return 1
+  local id pid
+  _owner_box || return 1
+  : >"$D2/audit-entitled"
+  printf '{"GET /api-keys/current": {"status": 403}}' >"$D2/faults.json"
+  _fake2 start "{\"id\":\"$pid\"}"
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  assert_contains "$(_field "$id" life.provider_start.why)" "could not be read" || { _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_field "$id" life.audit_refused)" null || return 1
+  rm -f "$D2/faults.json"
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || return 1
+  assert_eq "$(_field "$id" life.resumed_by)" "owner (dashboard)" || { cat "$T/reap.json"; _cel sandbox status "$id"; return 1; }
+  rm -rf "$T"
+}
+
 # ATTACH goes through the sandbox region's SSH gateway as `<id>#<token>`,
 # a fresh token for ssh alone each time, for one minute, never shown.
 test_v2_attach_is_ssh_through_the_regions_gateway_with_a_fresh_token_each_time() {
