@@ -341,10 +341,13 @@ test("pools whose use could not be read say why, and are listed once a later rea
   accounts = accountsFeed({ set: null, pools: [], usage: null, unavailable: ["gateway", "usage"], error: "the vault is locked" })
   render(<Hosts ws="all" home={homeWith([])} />)
   expect(await readCard("Model accounts")).toHaveTextContent("Account pools could not be read: the vault is locked.")
+  // the next run of a read that failed: still said to have failed, not to be read
+  accounts = accountsFeed({ set: null, pools: [], usage: null, unavailable: ["gateway"], loading: ["gateway"], error: "the vault is still locked" })
+  await waitFor(() => expect(card("Model accounts")).toHaveTextContent("could not be read: the vault is still locked."), { timeout: 20000 })
   accounts = accountsFeed({ usage: read })
   await waitFor(() => expect(card("Model accounts")).toHaveTextContent(read!.pools[0].name), { timeout: 12000 })
   expect(card("Model accounts")).not.toHaveTextContent("could not be read")
-}, 15000)
+}, 30000)
 
 test("pools still being read are said to be, not that there are none", async () => {
   accounts = accountsFeed({ usage: null, loading: ["usage"] })

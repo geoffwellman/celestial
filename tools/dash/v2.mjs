@@ -2328,7 +2328,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const loading = [];
     const unavailable = [];
     if (g === null) loading.push('gateway');
-    if (q === null) loading.push('usage');
+    // no usage has been read yet; once a run has failed, the next one is a retry, and the page is told it failed (b269)
+    if (q === null) (flights.quota?.hold ? unavailable : loading).push('usage');
     const got = g && g.v ? g.v : null;
     if (g && !g.v) unavailable.push('gateway');
     // the last run's words while it failed: the pools served are then the last good ones

@@ -340,8 +340,9 @@ const NO_POOLS = "No account pools are set. Make them on Accounts."
 function poolsText(feed: AccountsFeed | null, error: string | null): string {
   if (!feed) return error ? `Account pools could not be read: ${error}.` : "Reading the account pools."
   if (feed.set === false) return NO_POOLS
-  if (feed.loading.includes("usage") || feed.loading.includes("gateway")) return "Reading the account pools."
+  // a read that failed is named in `unavailable` while the next one runs, and `loading` may name that one
   if (feed.unavailable.includes("gateway")) return `Account pools could not be read: ${feed.error ?? "cel gateway pools did not answer"}.`
+  if (!feed.unavailable.includes("usage") && feed.loading.length) return "Reading the account pools."
   return "Account pools could not be read: cel quota did not say how they are used."
 }
 
