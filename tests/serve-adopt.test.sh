@@ -193,7 +193,9 @@ for a in "$@"; do
   esac
 done
 if [ "$list" = 1 ]; then cat "$FIXW/units.list"; exit 0; fi
+[ "$value" = 1 ] || [ ! -f "$FIXW/show-fails" ] || exit 1
 for u in "${units[@]}"; do
+  [ "$value" = 1 ] || [ ! -f "$FIXW/units/$u.no-block" ] || continue
   if [ "$value" = 1 ]; then
     f="$FIXW/units/$u.${props[0]}"; if [ -f "$f" ]; then v="$(<"$f")"; printf '%s\n' "$v"; else printf '\n'; fi
   else
@@ -232,16 +234,76 @@ test_serve_adopt_rows_match_the_committed_scan_row_for_row() {
   _adopt_clean; rm -rf "$w"
 }
 
-# One systemctl asks for every unit's properties at once (a call per unit was the
-# scan's cost on a busy box). The committed scan asked per unit: red there.
-test_serve_adopt_asks_systemctl_for_all_units_in_one_show() {
+# A command, or systemd-run's description of one, can hold newlines: the whole
+# of it is judged and listed, and no line of it is taken for a property.
+test_serve_adopt_reads_a_command_of_several_lines_whole() {
+  local w old new
+  w="$(mktemp -d)"; _adopt_world "$w"
+  _adopt_unit "$w" dev-script.service $'[systemd-run] /bin/sh -c dev\nMainPID=77' $'{ path=/bin/sh ; argv[]=/bin/sh -c cd /srv\nMainPID=99\n\nControlGroup=/nope\nId=wiki.service\nexec dev }' 4500 unitA
+  _adopt_unit "$w" dev-spared.service "dev" $'{ path=/bin/sh ; argv[]=/bin/sh -c cd /srv\nexec ignored-tool }' 0 ""
+  _adopt_unit "$w" late-word.service "job" $'{ path=/bin/sh ; argv[]=/bin/sh -c cd /srv\nexec wrangler }' 0 ""
+  printf '%s loaded active running fixture\n' dev-script.service dev-spared.service late-word.service >> "$w/units.list"
+  export CEL_SERVE_ADOPT_DATA='[]'
+  old="$(_old_serve_adopt_json | jq -S 'map(del(.age_seconds))')"
+  new="$(serve_adopt_json | jq -S 'map(del(.age_seconds))')"
+  _adopt_clean; rm -rf "$w"
+  assert_eq "$new" "$old" || return 1
+  assert_eq "$(jq -c '[.[].unit // empty] | sort' <<<"$new")" '["box-server","dev-script","late-word","preview-box"]'
+}
+
+# Any process, unit or record can be gone or broken by the time it is read. The
+# command runs under `set -e`: the scan still ends well, with the rest of its rows.
+test_serve_adopt_outlives_what_goes_away_while_it_reads() {
+  local w out
+  w="$(mktemp -d)"; _adopt_world "$w"
+  rm -f "$w/cg/unitA/memory.current"; printf '{"kind":"pid",' > "$w/state/zz-torn.json"
+  out="$(/bin/bash -c 'set -euo pipefail; . "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/serve.sh"
+    _serve_read_cmdline "$FIXW/proc" 1; echo "cmdline [$REPLY]"
+    _serve_status_field_into "$FIXW/proc" 1 Uid:; echo "status [$REPLY]"
+    _serve_pid_start_into "$FIXW/proc" 1; echo "start [$REPLY]"
+    _serve_age_of "$FIXW/proc" 1; echo "age [$REPLY]"
+    serve_adopt_json | jq -c "[.[] | .unit // empty] | sort"
+    serve_adopt_json | jq -c ".[] | select(.unit == \"box-server\") | .memory_mb"' 2>&1)" || out+=" (ended $?)"
+  _adopt_clean; rm -rf "$w"
+  assert_eq "$out" $'cmdline []\nstatus []\nstart []\nage [0]\n["adopted.service","box-server","preview-box","vite-dev"]\n0'
+}
+
+# A unit systemctl gave nothing for has no command to judge, so serve.ignore
+# could not spare it: it is left out, and the listeners are still listed.
+test_serve_adopt_leaves_out_a_unit_systemctl_did_not_answer_for() {
+  local w part none
+  w="$(mktemp -d)"; _adopt_world "$w"; export CEL_SERVE_ADOPT_DATA='[]'
+  : > "$w/units/preview-box.service.no-block"
+  part="$(serve_adopt_json | jq -c '[.[] | (.unit // (.pid | tostring))] | sort')"
+  : > "$w/show-fails"
+  none="$(serve_adopt_json | jq -c '[.[] | (.unit // (.pid | tostring))] | sort')"
+  _adopt_clean; rm -rf "$w"
+  assert_eq "$part" '["4001","4003","4005","4007","box-server","vite-dev"]' || return 1
+  assert_eq "$none" '["4001","4003","4005","4007"]'
+}
+
+# argv is NUL-separated, and its last word may have no NUL after it: the Hermes
+# desktop server is still known by its flag there.
+test_serve_adopt_reads_the_last_word_of_an_argv_without_a_nul() {
+  local w rc=0 no=0
+  w="$(mktemp -d)"; mkdir -p "$w/1" "$w/2"
+  printf 'hermes\0--ssh-session-token-file=/x' > "$w/1/cmdline"; printf 'hermes\0--port=1' > "$w/2/cmdline"
+  _serve_cmd_has_ssh_flag "$w" 1 || rc=$?; _serve_cmd_has_ssh_flag "$w" 2 || no=$?
+  _serve_read_cmdline "$w" 1; rm -rf "$w"
+  assert_eq "$rc $no $REPLY" "0 1 hermes --ssh-session-token-file=/x"
+}
+
+# Two systemctl calls ask for every unit's properties, however many units there are
+# (a few calls per unit was the scan's cost on a busy box). The committed scan
+# asked per unit: red there.
+test_serve_adopt_asks_systemctl_for_all_units_in_two_shows() {
   local w n rc=0 log
   w="$(mktemp -d)"; _adopt_world "$w"
   serve_adopt_json >/dev/null || rc=$?
   log="$(cat "$w/log" 2>&1)"; n="$(grep -c -- '--user show -p Id' <<<"$log" || true)"
   _adopt_clean; rm -rf "$w"
-  [ "$n" = 1 ] || echo "the scan ended $rc, and asked: $log"
-  assert_eq "$n" 1
+  [ "$n" = 2 ] || echo "the scan ended $rc, and asked: $log"
+  assert_eq "$n" 2
 }
 
 # THE PROCESS COUNT OF A SCAN. A box with 60 user units and 60 listening pids
@@ -291,7 +353,7 @@ test_serve_adopt_starts_a_bounded_number_of_processes_for_a_big_box() {
   n=$(( n + $(wc -l < "$w/log") ))
   assert_eq "$(jq 'length' <<<"$rows")" 120 || { _adopt_clean; rm -rf "$w"; return 1; }
   _adopt_clean; rm -rf "$w"
-  # budget: the fixed reads (list-units, one show, the own-unit checks, the ledger
+  # budget: the fixed reads (list-units, two shows, the own-unit checks, the ledger
   # and the config, the rex server's status) and one readlink per unit with a pid
   assert_eq "$([ "$n" -le 70 ] && echo ok || echo "too many: $n")" ok
 }

@@ -333,11 +333,12 @@ _serve_unit_row() { # <unit> [execstart]
 
 # THE SCAN'S BUILDING BLOCKS. A scan reads /proc with builtins only: a process
 # per row is what made it cost seconds. Results are left in REPLY (or _js, a
-# JSON string), since a $(...) is a process too.
+# JSON string), since a $(...) is a process too. A process can end between any
+# two reads: a file that is gone reads as empty, and never ends a `set -e` caller.
 _serve_read_cmdline() { # <proc> <pid> -> REPLY: argv joined by spaces, as tr '\0' ' ' made it
   local part=''
   REPLY=''
-  while IFS= read -r -d '' part; do REPLY+="$part "; done 2>/dev/null < "$1/$2/cmdline"
+  while IFS= read -r -d '' part; do REPLY+="$part "; done 2>/dev/null < "$1/$2/cmdline" || true
   [ -n "$part" ] && REPLY+="$part"
   return 0
 }
@@ -368,15 +369,40 @@ _serve_status_field_into() { # <proc> <pid> <Key:> -> REPLY: that line's value i
   REPLY=''
   while read -r k v _; do
     if [ "$k" = "$3" ]; then REPLY="$v"; return 0; fi
-  done 2>/dev/null < "$1/$2/status"
+  done 2>/dev/null < "$1/$2/status" || true
   return 0
 }
 _serve_cmd_has_ssh_flag() { # <proc> <pid> -> 0 when its argv has the flag _cel_hermes_desktop_server reads
   local part=''
-  while IFS= read -r -d '' part; do
+  while IFS= read -r -d '' part || [ -n "$part" ]; do # the last one may have no NUL after it
     [[ "$part" == --ssh-session-token-file* ]] && return 0
   done 2>/dev/null < "$1/$2/cmdline"
   return 1
+}
+# Properties of many units from ONE systemctl: each unit's block, as printed
+# after its Id= line, into the associative array named <array>. A value can hold
+# newlines (a script in an argv), so a block starts only at an Id= line that
+# follows an empty line and names a unit asked for and not met yet. A unit
+# systemctl gave no block for gets no entry.
+_serve_show_into() { # <array> <property,...> <unit...>
+  local -n _blocks="$1"
+  local props=() p u line cur='' blank=1
+  local -A left=()
+  for p in ${2//,/ }; do props+=(-p "$p"); done
+  shift 2
+  for u in "$@"; do left[$u]=1; done
+  while IFS= read -r line; do
+    u="${line#Id=}"
+    if [ "$blank" = 1 ] && [ "$u" != "$line" ] && [ -n "$u" ] && [ -n "${left[$u]:-}" ]; then
+      cur="$u"; left[$u]=''; _blocks[$u]=''; blank=0
+      continue
+    fi
+    blank=0; [ -n "$line" ] || blank=1
+    [ -z "$cur" ] || _blocks[$cur]+="$line"$'\n'
+  done < <(_serve_systemctl show -p Id "${props[@]}" "$@" 2>/dev/null)
+  for u in "${!_blocks[@]}"; do
+    while [[ "${_blocks[$u]}" == *$'\n' ]]; do _blocks[$u]="${_blocks[$u]%$'\n'}"; done
+  done
 }
 # A JSON string literal for <string>, in _js: quotes, backslashes and control
 # characters escaped, the rest as it is.
@@ -433,14 +459,7 @@ _serve_cel_own_unit() { # <unit> -> 0 when it is one of cel's own, loaded from c
   _serve_own_load
   for n in "${_SERVE_OWN_UNITS[@]}"; do
     [ "$u" = "$n" ] || continue
-    # asked once per scan: serve_adopt_json declares the memo, and a unit is
-    # met again when a process inside it is judged
-    if [ "${_SERVE_OWN_FRAG+x}" = x ]; then
-      [ -n "${_SERVE_OWN_FRAG[$u]+x}" ] || _SERVE_OWN_FRAG[$u]="$(_serve_systemctl show "$u.service" -p FragmentPath --value 2>/dev/null)"
-      frag="${_SERVE_OWN_FRAG[$u]}"
-    else
-      frag="$(_serve_systemctl show "$u.service" -p FragmentPath --value 2>/dev/null)"
-    fi
+    frag="$(_serve_systemctl show "$u.service" -p FragmentPath --value 2>/dev/null)"
     [ "$frag" = "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}/$u.service" ]
     return
   done
@@ -772,7 +791,6 @@ serve_adopt_json() {
   # scan: the classifiers see these locals, so nothing outlives the scan
   local _SERVE_OWN_READ='' _SERVE_REX_PID='' _SERVE_IGNORE_SET='' _SERVE_IGNORE=''
   local -a _SERVE_OWN_UNITS=() _SERVE_OWN_CMDS=()
-  local -A _SERVE_OWN_FRAG=()
   _serve_own_load
   d="$(_serve_state)"
   # 1. the ledger: one jq reads every record; a file that does not parse is
@@ -780,7 +798,7 @@ serve_adopt_json() {
   prog='if (.kind // "unit") == "pid" then ["P", ((.pid // 0) | tostring), ((.pid_start // "") | tostring)] else ["U", ((.unit // "") | tostring)] end | @tsv'
   if compgen -G "$d/*.json" >/dev/null; then
     out="$(jq -r "$prog" "$d"/*.json 2>/dev/null)" \
-      || out="$(for f in "$d"/*.json; do [ -f "$f" ] && jq -r "$prog" "$f" 2>/dev/null; done)"
+      || out="$(for f in "$d"/*.json; do [ -f "$f" ] && jq -r "$prog" "$f" 2>/dev/null; done)" || true
     while IFS=$'\t' read -r tag a b; do
       if [ "$tag" = P ]; then
         if [[ "$a" =~ ^[1-9][0-9]*$ ]]; then
@@ -849,8 +867,11 @@ serve_adopt_json() {
         "$(jq -r '.pid_start // ""' <<<"$row")" "$(jq -r '.port // 0' <<<"$row")" "$row"
     done < <(printf '%s\n' "$CEL_SERVE_ADOPT_DATA" | jq -c '.[] | . + {managed:false}')
   fi
-  # 4. the running user units, asked for ALL their properties in one systemctl
-  # (a scan asks it once, not twice a unit). Celestial's own services are the
+  # 4. the running user units, asked for their properties in two systemctl calls
+  # for all of them: the numbers, which hold no newline, and the text, which
+  # can (ExecStart is printed last, so all after it is the command). A unit
+  # either call gave nothing for is left out: with no command to judge,
+  # serve.ignore could not spare it. Celestial's own services are the
   # plane, not previews (_serve_cel_own_unit); a cel-serve-* unit it ran for
   # someone, or one only named like the plane's, is judged below.
   while read -r unit _; do
@@ -861,30 +882,29 @@ serve_adopt_json() {
     want+=("$unit")
   done < <(_serve_systemctl list-units --type=service --state=running --plain --no-legend 2>/dev/null)
   if [ "${#want[@]}" -gt 0 ]; then
-    local -A desc=() exe=() mpid=() cg=()
-    local cur=''
-    while IFS= read -r line; do
-      case "$line" in
-        Id=*) cur="${line#Id=}" ;;
-        *) [ -n "$cur" ] || continue
-           case "$line" in
-             Description=*) desc[$cur]="${line#*=}" ;;
-             ExecStart=*) exe[$cur]="${line#*=}" ;;
-             MainPID=*) mpid[$cur]="${line#*=}" ;;
-             ControlGroup=*) cg[$cur]="${line#*=}" ;;
-           esac ;;
-      esac
-    done < <(_serve_systemctl show -p Id -p Description -p ExecStart -p MainPID -p ControlGroup "${want[@]}" 2>/dev/null)
+    local -A text=() nums=()
+    local desc exe
+    _serve_show_into text Description,ExecStart "${want[@]}"
+    _serve_show_into nums MainPID,ControlGroup "${want[@]}"
     for unit in "${want[@]}"; do
-      case "$unit ${desc[$unit]:-} ${exe[$unit]:-}" in
+      [ -n "${text[$unit]:-}" ] && [ -n "${nums[$unit]:-}" ] || continue
+      rest=$'\n'"${text[$unit]}"
+      desc="${rest%%$'\n'ExecStart=*}"; exe=''
+      if [ "$desc" != "$rest" ]; then exe="${rest#*$'\n'ExecStart=}"; exe="${exe//$'\n'ExecStart=/$'\n'}"; fi
+      desc="${desc#$'\n'Description=}"
+      case "$unit $desc $exe" in
         *cel-serve-*|*server*|*preview*|*dev*|*wrangler*|*vite*|*playground*) ;;
         *) continue ;;
       esac
       short="${unit%.service}"
-      pid="${mpid[$unit]:-0}"; [[ "$pid" =~ ^[0-9]+$ ]] || pid=0
-      mem=0; path="${cg[$unit]:-}"
+      pid=0; path=''
+      while IFS= read -r line; do
+        case "$line" in MainPID=*) pid="${line#*=}" ;; ControlGroup=*) path="${line#*=}" ;; esac
+      done <<<"${nums[$unit]}"
+      [[ "$pid" =~ ^[0-9]+$ ]] || pid=0
+      mem=0
       if [ -n "$path" ]; then
-        mbv=''; { read -r mbv < "${CEL_SERVE_CGROUP_ROOT:-/sys/fs/cgroup}$path/memory.current"; } 2>/dev/null
+        mbv=''; { read -r mbv < "${CEL_SERVE_CGROUP_ROOT:-/sys/fs/cgroup}$path/memory.current"; } 2>/dev/null || true
         [[ "$mbv" =~ ^[0-9]+$ ]] && mem=$(( mbv / 1048576 ))
       fi
       cwd=''; port=0; age=0
@@ -895,11 +915,11 @@ serve_adopt_json() {
       fi
       _serve_jstr "$short"; a="$_js"
       _serve_jstr "$cwd"; b="$_js"
-      _serve_jstr "${exe[$unit]:-}"; rest="$_js"
+      _serve_jstr "$exe"; rest="$_js"
       if [ "$pid" -gt 0 ]; then key="pid:$pid"; tag="$pid"; else key="unit:$short"; tag=null; fi
       printf -v row '{"unit":%s,"pid":%s,"port":%s,"memory_mb":%s,"age_seconds":%s,"worktree":%s,"command":%s,"managed":false}' \
         "$a" "$tag" "$port" "$mem" "$age" "$b" "$rest"
-      _serve_cand "$key" "$pid" "$short" "${exe[$unit]:-}" "" "$port" "$row"
+      _serve_cand "$key" "$pid" "$short" "$exe" "" "$port" "$row"
     done
   fi
   # 5. the classifiers, one candidate at a time, as the scan always judged them

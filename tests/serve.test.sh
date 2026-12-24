@@ -433,7 +433,9 @@ test_serve_unit_pass_offers_a_unit_only_named_like_celestials() {
   cat > "$CEL_SERVE_SYSTEMCTL" <<EOF
 #!/usr/bin/env bash
 if [[ "\$*" == *"-p Id"* ]]; then
-  for a in "\$@"; do case "\$a" in *.service) printf 'Id=%s\nDescription=dev server\nExecStart={ path=/usr/bin/node ; argv[]=/usr/bin/node vite.js }\nMainPID=0\nControlGroup=\n\n' "\$a" ;; esac; done
+  p='MainPID=0\nControlGroup=\n'
+  [[ "\$*" != *"-p ExecStart"* ]] || p='Description=dev server\nExecStart={ path=/usr/bin/node ; argv[]=/usr/bin/node vite.js }\n'
+  for a in "\$@"; do case "\$a" in *.service) printf "Id=%s\n\$p\n" "\$a" ;; esac; done
   exit 0
 fi
 case "\$2 \$3 \$5" in
@@ -677,8 +679,9 @@ case "$*" in
   *"-p Id"*)
     for a in "$@"; do
       case "$a" in *.service)
-        printf 'Id=%s\nDescription=shop live server\nExecStart={ path=/opt/shop/run ; argv[]=/opt/shop/run }\n' "$a"
-        if [ "$a" = shop-server.service ] && [ "$st" = active ]; then printf 'MainPID=%s\nControlGroup=%s\n\n' "$pid" /user.slice/user-1000.slice/user@1000.service/app.slice/shop-server.service; else printf 'MainPID=0\nControlGroup=\n\n'; fi ;;
+        printf 'Id=%s\n' "$a"
+        if [[ "$*" == *"-p ExecStart"* ]]; then printf 'Description=shop live server\nExecStart={ path=/opt/shop/run ; argv[]=/opt/shop/run }\n\n'
+        elif [ "$a" = shop-server.service ] && [ "$st" = active ]; then printf 'MainPID=%s\nControlGroup=%s\n\n' "$pid" /user.slice/user-1000.slice/user@1000.service/app.slice/shop-server.service; else printf 'MainPID=0\nControlGroup=\n\n'; fi ;;
       esac
     done ;;
   *list-units*) [ "$st" = active ] && printf 'shop-server.service loaded active running shop live server\n' ;;
