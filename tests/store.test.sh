@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# THE STORE (b37, docs/inbox.md): `cel store import|verify|export` on a made-up
+# THE STORE (docs/inbox.md): `cel store import|verify|export` on a made-up
 # inbox with the odd shapes of the design's section 0 - ids that repeat and step
 # back in time, an item resolved twice, a blank line and a `null` line, and a
 # cursor with and without its final newline. Names are made up (ana, alpha,
@@ -145,7 +145,8 @@ test_store_refuses_a_corrupt_mailbox_and_imports_the_rest() {
   assert_eq "$rc" 1 || { rm -rf "$F" "$S"; return 1; }
   assert_contains "$out" "gamma.jsonl: line 2" || { rm -rf "$F" "$S"; return 1; }
   assert_contains "$out" "widget: 6 records" || { rm -rf "$F" "$S"; return 1; }
-  [ -e "$S/cel.db" ] || { echo "the store was not made for the other mailboxes" >&2; rm -rf "$F" "$S"; return 1; }
+  [ -e "$S/widget.db" ] && [ -e "$S/alpha.db" ] || { echo "the store files were not made for the other workspaces" >&2; rm -rf "$F" "$S"; return 1; }
+  [ ! -e "$S/gamma.db" ] || { echo "a refused workspace got a store file" >&2; rm -rf "$F" "$S"; return 1; }
   out="$(_store verify --from "$F" --to "$S" 2>&1)" || rc=$?
   assert_contains "$out" "DIFFERENT gamma: the mailbox is in the files but not in the store" || { rm -rf "$F" "$S"; return 1; }
   rm -rf "$F" "$S"
@@ -183,16 +184,103 @@ test_store_refuses_the_box_folder_unless_named() {
   assert_contains "$out" "needs an explicit --to" || { rm -rf "$F" "$T" "$real"; return 1; }
   rc=0; out="$(_store export --from "$T" --to "$real" 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { rm -rf "$F" "$T" "$real"; return 1; }
-  [ ! -e "$real/cel.db" ] || { echo "a store was made in the box's folder" >&2; rm -rf "$F" "$T" "$real"; return 1; }
+  [ ! -e "$real/widget.db" ] || { echo "a store was made in the box's folder" >&2; rm -rf "$F" "$T" "$real"; return 1; }
   assert_eq "$(ls -A "$real")" "widget.jsonl" || { rm -rf "$F" "$T" "$real"; return 1; }
   rm -rf "$F" "$T" "$real"
 }
 
-# The store file and its write-ahead log are owner-only.
+# The store files and their write-ahead logs are owner-only.
 test_store_file_is_owner_only() {
   _store_fixture
   local S; S="$(mktemp -d)"
   _store import --from "$F" --to "$S" >/dev/null || return 1
-  assert_eq "$(stat -c %a "$S/cel.db")" 600 || { rm -rf "$F" "$S"; return 1; }
+  assert_eq "$(stat -c %a "$S/widget.db")" 600 || { rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}
+
+# One store file per workspace: each workspace's mail is <ws>.db, and no single cel.db is made.
+test_store_makes_one_file_per_workspace() {
+  _store_fixture
+  local S; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S"; return 1; }
+  assert_eq "$(ls "$S" | grep '\.db$' | tr '\n' ' ')" "alpha.db widget.db " || { rm -rf "$F" "$S"; return 1; }
+  [ ! -e "$S/cel.db" ] || { echo "a single cel.db was made" >&2; rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}
+
+# verify checks every workspace: the one that differs is named, the others are still checked, and the total says how many differ.
+test_store_verify_checks_every_workspace_and_names_the_one_that_differs() {
+  _store_fixture
+  local S out rc=0; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S"; return 1; }
+  sed -i '2s/id 3 steps back/id 3 was changed/' "$F/widget.jsonl"
+  out="$(_store verify --from "$F" --to "$S" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: line 2 differs in its text" || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "alpha: 1 records" || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "total: 2 workspaces checked, 1 different" || { rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}
+
+# --workspace limits each verb to the workspaces named; an unknown name is refused and nothing is done.
+test_store_workspace_flag_limits_each_verb_and_refuses_an_unknown_one() {
+  _store_fixture
+  local S E out rc=0 before; S="$(mktemp -d)"; E="$(mktemp -d)"
+  _store import --from "$F" --to "$S" --workspace alpha >/dev/null || { rm -rf "$F" "$S" "$E"; return 1; }
+  assert_eq "$(ls "$S" | grep '\.db$' | tr '\n' ' ')" "alpha.db " || { rm -rf "$F" "$S" "$E"; return 1; }
+  before="$(ls -A "$S")"
+  out="$(_store import --from "$F" --to "$S" --workspace nobody 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$S" "$E"; return 1; }
+  assert_contains "$out" "neither the files nor the store know that workspace" || { rm -rf "$F" "$S" "$E"; return 1; }
+  assert_eq "$(ls -A "$S")" "$before" || { rm -rf "$F" "$S" "$E"; return 1; }
+  out="$(_store verify --from "$F" --to "$S" --workspace alpha)" || { rm -rf "$F" "$S" "$E"; return 1; }
+  assert_contains "$out" "total: 1 mailboxes" || { rm -rf "$F" "$S" "$E"; return 1; }
+  _store export --from "$S" --to "$E" --workspace alpha >/dev/null || { rm -rf "$F" "$S" "$E"; return 1; }
+  assert_eq "$(ls -A "$E")" "alpha.jsonl" || { rm -rf "$F" "$S" "$E"; return 1; }
+  rm -rf "$F" "$S" "$E"
+}
+
+# A damaged store file refuses its own workspace, named; the others are still verified, exported and read.
+test_store_damaged_file_refuses_its_workspace_alone_and_names_it() {
+  _store_fixture
+  local S E out rc=0; S="$(mktemp -d)"; E="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S" "$E"; return 1; }
+  printf 'this is text, not a store\n' >"$S/alpha.db"
+  out="$(_store verify --from "$F" --to "$S" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { rm -rf "$F" "$S" "$E"; return 1; }
+  rc=0; out="$(_store verify --from "$F" --to "$S" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$S" "$E"; return 1; }
+  assert_contains "$out" "DIFFERENT alpha:" || { rm -rf "$F" "$S" "$E"; return 1; }
+  assert_contains "$out" "alpha.db" || { rm -rf "$F" "$S" "$E"; return 1; }
+  assert_contains "$out" "widget: 6 records" || { rm -rf "$F" "$S" "$E"; return 1; }
+  rc=0; out="$(_store export --from "$S" --to "$E" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$S" "$E"; return 1; }
+  [ -e "$E/widget.jsonl" ] && [ ! -e "$E/alpha.jsonl" ] || { echo "export did not write the other workspace alone" >&2; rm -rf "$F" "$S" "$E"; return 1; }
+  rm -rf "$F" "$S" "$E"
+}
+
+# verify reads: a workspace that has files but no store file is reported, and no store file is made for it.
+test_store_verify_makes_no_file_for_a_workspace_with_none() {
+  _store_fixture
+  local S out rc=0 before; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" --workspace widget >/dev/null || { rm -rf "$F" "$S"; return 1; }
+  before="$(ls -A "$S")"
+  out="$(_store verify --from "$F" --to "$S" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "alpha: the mailbox is in the files but not in the store" || { rm -rf "$F" "$S"; return 1; }
+  assert_eq "$(ls -A "$S")" "$before" || { rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}
+
+# A store file copied or renamed by hand is refused, and the error names both workspaces.
+test_store_file_copied_by_hand_is_refused_naming_both() {
+  _store_fixture
+  local S out rc=0; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S"; return 1; }
+  cp "$S/widget.db" "$S/gamma.db"
+  out="$(_store verify --from "$F" --to "$S" --workspace gamma 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "gamma.db" || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "this file is workspace 'widget', not 'gamma'" || { rm -rf "$F" "$S"; return 1; }
   rm -rf "$F" "$S"
 }
