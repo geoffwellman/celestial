@@ -391,6 +391,8 @@ test_unledgered_report_skips_a_registered_permanent_unit() {
 #!/usr/bin/env bash
 case "\$*" in
   *list-units*) printf 'shop-server.service loaded active running shop live server\n' ;;
+  *"-p Id"*ExecStart*) printf 'Id=shop-server.service\nDescription=shop live server\nExecStart={ path=/opt/shop/run ; argv[]=/opt/shop/run }\n' ;;
+  *"-p Id"*) printf 'Id=shop-server.service\nMainPID=3900002\nControlGroup=%s\n' "$cg" ;;
   *Description*) printf 'shop live server\n' ;;
   *ExecStart*) printf '{ path=/opt/shop/run ; argv[]=/opt/shop/run }\n' ;;
   *MainPID*) printf '3900002\n' ;;

@@ -76,6 +76,29 @@ test_dash_needs_you_lists_and_answers_through_cel_decide() {
   _dd_down
 }
 
+# A list read that began before the answer still names the card: when it ends, the card he answered does not come back.
+test_dash_an_answered_card_stays_gone_when_an_older_read_ends() {
+  local W i got; W="$(mktemp -d)"
+  # `cel decide list` answers as it was when asked, 2 s later, while $W/slow is there
+  printf '#!/bin/bash\ncase "$*" in *"/bin/cel decide list "*) if [ -f %q ]; then echo x >> %q; o="$(/bin/bash "$@")"; sleep 2; [ -z "$o" ] || printf "%%s\\n" "$o"; exit 0; fi ;; esac\nexec /bin/bash "$@"\n' "$W/slow" "$W/reads" > "$W/bash"; chmod +x "$W/bash"
+  export CEL_DASH_REREAD_FLOOR_MS=6000
+  PATH="$W:$PATH" _dd_boot
+  local url="http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha"
+  for i in {1..40}; do curl -sf -m 20 "$url" | jq -e '.loading == [] and (.items | length) == 1' >/dev/null && break; sleep 0.2; done
+  sleep 6.2; touch "$W/slow"
+  CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$DD_CTX" --title "how many?" --option "2::two" --option "1::one" >/dev/null 2>&1
+  curl -sf -m 20 "$url" >/dev/null
+  for i in {1..40}; do [ ! -s "$W/reads" ] || break; sleep 0.05; done; sleep 0.5
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"value\":\"glossy\"}" -H "x-cel-csrf: $TOKEN")" "200"
+  for i in {1..12}; do
+    got="$(curl -sf -m 20 "$url" | jq -c '[.items[].title]')"
+    [[ "$got" != *"pick a style"* ]] || { echo "ask $i after the answer: $got"; return 1; }
+    sleep 0.3
+  done
+  assert_eq "$got" '["how many?"]'
+  _dd_down; rm -rf "$W"
+}
+
 test_dash_drop_needs_a_reason_and_tells_the_asker() {
   _dd_boot
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"drop\",\"value\":\"\"}" -H "x-cel-csrf: $TOKEN")" "400"
