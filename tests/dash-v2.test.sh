@@ -532,20 +532,119 @@ test_v2_accounts_pools_survive_a_restart_while_the_gateway_is_down() {
   _v2_down
 }
 
-test_v2_backlog_saved_list_survives_a_restart_and_a_search_is_kept_per_query() {
+# The Backlog search matches the backlog the page holds (the same read, archive included) and runs no cel process: the
+# same answer as the client's rule (tools/dash/app/src/backlog.ts), and it survives a restart on the saved list.
+test_v2_backlog_saved_list_survives_a_restart_and_a_search_runs_no_cel() {
   export CEL_DASH_BACKLOG_TTL_MS=2000  # these watch a refresh after a failure with no file moved: the net TTL, short
   _v2_boot; _v2_backlog_fixture
   _v2_wait_for 40 _v2_backlog_has_b1 || { echo "no backlog list"; _v2_down; return 1; }
-  _v2_get "$(_v2_url 'backlog/search?ws=all&q=first')" >/dev/null
-  local n1 n2; n1="$(_v2_backlog_searches)"
-  assert_eq "$([ "$n1" -gt 0 ] && echo yes)" "yes" || { _v2_down; return 1; }
-  _v2_get "$(_v2_url 'backlog/search?ws=all&q=first')" >/dev/null
-  n2="$(_v2_backlog_searches)"
-  assert_eq "$n2" "$n1" || { _v2_down; return 1; }
+  local s; s="$(_v2_get "$(_v2_url 'backlog/search?ws=alpha&q=first')")"
+  assert_eq "$(printf '%s' "$s" | jq -c '[.items[].id]')" '["b1"]' || { _v2_down; return 1; }
+  assert_eq "$(_v2_backlog_searches)" "0" || { echo "a search ran cel"; _v2_down; return 1; }
   touch "$T/backlog-down"
   _v2_relaunch || { echo "relaunch failed"; return 1; }
   _v2_wait_for 40 _v2_backlog_saved || { echo "no saved backlog after the restart"; _v2_down; return 1; }
+  s="$(_v2_get "$(_v2_url 'backlog/search?ws=alpha&q=first')")"
+  assert_eq "$(printf '%s' "$s" | jq -c '[.items[].id]')" '["b1"]' || { _v2_down; return 1; }
   _v2_down
+}
+
+# THE SHARED FIXTURE (tools/dash/app/src/test/fixtures/backlog-search.json) as cel's own files: each product's working file and
+# its archive, in each workspace's declared product order. `$T/backlog` runs the real cel, so the dashboard's reads and cel's
+# `backlog search` read the same files.
+_v2_backlog_parity_fixture() {
+  local G="$CEL_ROOT/tools/dash/app/src/test/fixtures/backlog-search.json" ws p arch f
+  printf '#!/usr/bin/env bash\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" > "$T/backlog"
+  chmod +x "$T/backlog"
+  for ws in alpha bundle; do
+    mkdir -p "$T/$ws/.cel"
+    {
+      printf 'name: %s\nproducts:\n' "$ws"
+      jq -r --arg ws "$ws" '[.items[] | select(.ws == $ws) | .product] | unique[] | "  - name: \(.)\n    repos: [r-\(.)]"' "$G"
+      printf 'repos:\n'
+      jq -r --arg ws "$ws" '[.items[] | select(.ws == $ws) | .product] | unique[] | "  - name: r-\(.)\n    url: git@github.com:someone/r-\(.).git"' "$G"
+    } > "$T/$ws/workspace.yaml"
+    for p in $(jq -r --arg ws "$ws" '[.items[] | select(.ws == $ws) | .product] | unique[]' "$G"); do
+      mkdir -p "$T/$ws/.cel/products/$p"
+      for arch in false true; do
+        f=backlog.yaml; [ "$arch" = true ] && f=backlog.archive.yaml
+        jq -c --arg ws "$ws" --arg p "$p" --argjson a "$arch" '[.items[] | select(.ws == $ws and .product == $p and (.archived == $a))] as $its
+          | {product: $p, next: (([$its[].id[1:] | tonumber] | max // 0) + 1), items: [$its[] | del(.ws, .product, .archived)]}' "$G" > "$T/$ws/.cel/products/$p/$f"
+      done
+    done
+  done
+}
+_v2_parity_ready() { _v2_get "$(_v2_url 'backlog/search?ws=all&q=SPRING')" | jq -e '(.items | length) == 4 and (.loading | length) == 0' >/dev/null; }
+
+# THE PARITY, one fixture, three answers: for every case, cel's own `backlog search --all --json` in each workspace (a real run),
+# and the route's answer must hold the same ids as sets, and the route's order must be the fixture's. The page's rule answers the
+# same cases in tools/dash/app/src/test/backlog-search.test.ts against the same file.
+test_v2_backlog_search_agrees_with_cel_on_the_shared_fixture() {
+  export CEL_DASH_BACKLOG_TTL_MS=2000
+  _v2_boot; _v2_backlog_parity_fixture
+  _v2_wait_for 40 _v2_parity_ready || { echo "the fixture backlog did not load"; _v2_down; return 1; }
+  local G="$CEL_ROOT/tools/dash/app/src/test/fixtures/backlog-search.json" n i q words cel_ids route_json route_ids route_order expect expect_order
+  n="$(jq '.cases | length' "$G")"
+  for i in $(seq 0 $((n - 1))); do
+    q="$(jq -r ".cases[$i].query" "$G")"
+    read -ra words <<< "$q"
+    expect="$(jq -r ".cases[$i].expect[]" "$G" | sort)"
+    expect_order="$(jq -r ".cases[$i].expect[]" "$G")"
+    cel_ids="$(for ws in alpha bundle; do "$T/bin/cel" backlog search "${words[@]}" --all --json --workspace "$ws" | jq -r --arg ws "$ws" '.[] | "\($ws)/\(.product)/\(.id)"'; done | sort)"
+    route_json="$(_v2_get "$(_v2_url "backlog/search?ws=all&q=$(jq -rn --arg q "$q" '$q | @uri')")")"
+    route_ids="$(printf '%s' "$route_json" | jq -r '.items[] | "\(.ws)/\(.product)/\(.id)"' | sort)"
+    route_order="$(printf '%s' "$route_json" | jq -r '.items[] | "\(.ws)/\(.product)/\(.id)"')"
+    assert_eq "$cel_ids" "$expect" || { echo "cel disagrees on: $q"; _v2_down; return 1; }
+    assert_eq "$route_ids" "$expect" || { echo "the route disagrees on: $q"; _v2_down; return 1; }
+    assert_eq "$route_order" "$expect_order" || { echo "the route's order differs on: $q"; _v2_down; return 1; }
+  done
+  _v2_down
+}
+
+# THE HOSTS FEED AFTER A RESTART. The sandbox list and the pipeline runs are answered from fixtures, and held while $T/hosts-held
+# exists, so a restarted dashboard can only answer from its saved copies.
+_v2_hosts_stub() {
+  cat >"$T/bin/cel" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/cel.log"
+while [ -f "$T/hosts-held" ] && { [ "\$1 \$2" = "sandbox list" ] || [ "\$1 \$2" = "pipeline run" ]; }; do sleep 0.2; done
+case "\$1 \$2" in
+  "sandbox list") printf '[{"id":"sbx-1","provider":"daytona","state":"running","owner":"alpha-orch","workspace":"alpha","life":{"history":[{"state":"running","at":1700000000}]}}]'; exit 0 ;;
+  "pipeline run") printf '[]'; exit 0 ;;
+esac
+exec "$CEL_ROOT/bin/cel" "\$@"
+EOF
+  chmod +x "$T/bin/cel"
+}
+_v2_hosts_whole() { _v2_get "$(_v2_url hosts)" | jq -e '.sandboxes != null and .week != null and (.loading | length) == 0' >/dev/null; }
+
+# both parts were read before the restart: after it, with every read held, both come from their saved copies at once, each with
+# the time it was read, and nothing in the answer calls a part current or fresh (the age is the only word for it)
+test_v2_hosts_after_a_restart_serves_both_saved_parts_with_their_own_times() {
+  _v2_boot; _v2_hosts_stub
+  _v2_wait_for 60 _v2_hosts_whole || { echo "no hosts read before the restart"; _v2_down; return 1; }
+  local before at_sb at_wk after
+  before="$(_v2_get "$(_v2_url hosts)")"
+  at_sb="$(printf '%s' "$before" | jq -r .sandboxes_at)"; at_wk="$(printf '%s' "$before" | jq -r .week_at)"
+  assert_eq "$(jq -r .at "$T/state/dash-saved/hosts.sandboxes.json")" "$at_sb" || { _v2_down; return 1; }
+  assert_eq "$(jq -r .at "$T/state/dash-saved/hosts.week.json")" "$at_wk" || { _v2_down; return 1; }
+  touch "$T/hosts-held"
+  _v2_relaunch || { echo "relaunch failed"; _v2_down; return 1; }
+  after="$(_v2_get "$(_v2_url hosts)")"
+  assert_eq "$(printf '%s' "$after" | jq -c '[.sandboxes != null, .week != null, .loading]')" '[true,true,[]]' || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$after" | jq -r .sandboxes_at)" "$at_sb" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$after" | jq -r .week_at)" "$at_wk" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$after" | jq -r 'keys | map(select(test("current|fresh|stale"; "i"))) | join(",")')" "" || { _v2_down; return 1; }
+  rm -f "$T/hosts-held"; _v2_down
+}
+
+# with no saved copy, both parts are named as still being read after a restart: not empty, not zero, not failed
+test_v2_hosts_after_a_restart_with_no_saved_copy_names_both_parts_loading() {
+  _v2_boot; _v2_hosts_stub; touch "$T/hosts-held"
+  local h
+  h="$(_v2_get "$(_v2_url hosts)")"
+  assert_eq "$(printf '%s' "$h" | jq -c '[.sandboxes, .week, .loading]')" '[null,null,["sandboxes","week"]]' || { _v2_down; return 1; }
+  rm -f "$T/hosts-held"; _v2_down
 }
 
 # The classic page's /api/state never waits on a slow approvals run: it answers within the fast wait, and a PR the forge calls

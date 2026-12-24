@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { BacklogFeed, SearchFeed } from "../backlog"
+import type { BacklogFeed, Item, SearchFeed } from "../backlog"
 import { backlogFeed, backlogItems, home, shellFeed } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
@@ -14,6 +14,10 @@ const posted: string[] = []
 const acts: Record<string, unknown>[] = []
 let reply = { status: 200, text: "ok" }
 let searched: SearchFeed = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
+// per query: a held answer (released by the test), or a failing status; the page's own feed is not held
+let searchedBy: Record<string, SearchFeed> = {}
+let searchGates: Record<string, Promise<void>> = {}
+let searchStatus = 200
 
 // the zone and the day are pinned: New York is five hours behind UTC in December, and the year is judged against 22 Dec 2026
 beforeEach(() => {
@@ -30,6 +34,10 @@ beforeEach(() => {
   feed = backlogFeed()
   asked.length = 0
   posted.length = 0
+  searchedBy = {}
+  searchGates = {}
+  searchStatus = 200
+  searched = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
   acts.length = 0
   reply = { status: 200, text: "ok" }
   vi.stubGlobal(
@@ -45,7 +53,14 @@ beforeEach(() => {
         throw new Error(`the backlog screen sent ${init.method} to ${url}`)
       }
       asked.push(url)
-      if (url.startsWith("/api/v2/backlog/search")) return Response.json(searched)
+      if (url.startsWith("/api/v2/backlog/search")) {
+        const q = new URL(url, "http://localhost").searchParams.get("q") ?? ""
+        // the answer is the one set when the request starts: a later change to searchedBy does not reach a request already out
+        const payload = searchedBy[q] ?? searched
+        await searchGates[q]
+        if (searchStatus !== 200) return new Response("the server failed", { status: searchStatus })
+        return Response.json(payload)
+      }
       if (url.startsWith("/api/v2/backlog")) {
         if (feed === "hang") return new Promise<Response>(() => {})
         if (feed instanceof Error) throw feed
@@ -287,6 +302,223 @@ test("search finds an archived item by its words and says where it is", async ()
   expect(asked).toContain("/api/v2/backlog/search?ws=all&q=magic")
   const result = screen.getByRole("option", { name: /Magic link sign-in/ })
   expect([...result.querySelectorAll(".meta, b")].map((e) => e.textContent)).toEqual(["widget (alpha) · rank 2", "Magic link sign-in", "b9 · dropped · no verdict yet · archived"])
+})
+
+// --- search as the owner types ----------------------------------------------------------------------------------
+
+const searchBox = () => screen.getByRole("searchbox", { name: "Search the backlog and its archive, by id or words" })
+const status = () => screen.getByRole("status")
+// the rows of whichever list is showing: the page's, or the search's
+const shownTitles = () => within(screen.getByRole("listbox", { name: /^(Backlog items|Search:)/ })).getAllByRole("option").map((o) => o.querySelector("b")!.textContent)
+const archiveAnswer = (q: string, items: Item[], unavailable: string[] = []): SearchFeed => ({
+  at: "2026-12-05T10:00:00.000Z",
+  words: [q],
+  items,
+  unavailable,
+})
+
+test("the page's own matches show as he types, before the archive has answered, and the one status line says it is still being searched", async () => {
+  const user = userEvent.setup()
+  searchGates = { remembers: Promise.withResolvers<void>().promise }
+  await open()
+  await user.type(searchBox(), "remembers")
+  expect(await screen.findByRole("listbox", { name: "Search: remembers" })).toBeInTheDocument()
+  expect(shownTitles()).toEqual(["Sign-in remembers the last workspace"])
+  expect(within(status()).getByText("The archive is still being searched.")).toBeInTheDocument()
+  // nothing is said about no matches while the archive is unanswered
+  expect(screen.queryByText(/Nothing in a backlog/)).not.toBeInTheDocument()
+})
+
+test("a search with no match says so only after the archive has answered too", async () => {
+  const user = userEvent.setup()
+  const gate = Promise.withResolvers<void>()
+  searchGates = { zzqx: gate.promise }
+  await open()
+  await user.type(searchBox(), "zzqx")
+  await screen.findByText("Searching the backlog and its archive for zzqx.")
+  expect(screen.queryByText(/Nothing in a backlog or its archive matches/)).not.toBeInTheDocument()
+  gate.resolve()
+  expect(await screen.findByText("Nothing in a backlog or its archive matches zzqx.")).toBeInTheDocument()
+  expect(within(status()).getByText("0 matches in the backlog and its archive.")).toBeInTheDocument()
+})
+
+test("the archive's matches are added after the page's own, and no row already shown moves or vanishes", async () => {
+  const user = userEvent.setup()
+  const gate = Promise.withResolvers<void>()
+  searchGates = { re: gate.promise }
+  const magic = { ...backlogFeed().items[1], id: "b9", title: "Release notes for the report", status: "dropped", verdict: null, prs: [], archived: true }
+  // the server answers with every match it has, the page's own working items too: "re" holds in two of them
+  searchedBy = { re: archiveAnswer("re", [backlogFeed().items[0], backlogFeed().items[1], magic], []) }
+  await open()
+  await user.type(searchBox(), "re")
+  await screen.findByRole("listbox", { name: "Search: re" })
+  const before = shownTitles()
+  expect(before).toEqual(["Sign-in remembers the last workspace", "Export the report as CSV"])
+  gate.resolve()
+  await waitFor(() => expect(shownTitles()).toHaveLength(3))
+  expect(shownTitles().slice(0, 2)).toEqual(before)
+  expect(shownTitles()[2]).toBe("Release notes for the report")
+  expect(within(status()).getByText("3 matches in the backlog and its archive.")).toBeInTheDocument()
+})
+
+test("a slower answer to an older request for the same query never replaces the newer one", async () => {
+  const user = userEvent.setup()
+  // the first "aaa" request is held; the second one, after the words were cleared and typed again, is held too and answers first
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  const stale = { ...backlogFeed().items[2], id: "b8", title: "Stale answer for aaa", archived: true }
+  const fresh = { ...backlogFeed().items[2], id: "b7", title: "Fresh answer for aaa", archived: true }
+  searchGates = { aaa: first.promise }
+  searchedBy = { aaa: archiveAnswer("aaa", [stale]) }
+  await open()
+  await user.type(searchBox(), "aaa")
+  await waitFor(() => expect(asked.some((u) => u.includes("q=aaa"))).toBe(true))
+  searchGates = { aaa: second.promise }
+  searchedBy = { aaa: archiveAnswer("aaa", [fresh]) }
+  await user.clear(searchBox())
+  await user.type(searchBox(), "aaa")
+  await waitFor(() => expect(asked.filter((u) => u.includes("q=aaa"))).toHaveLength(2))
+  second.resolve()
+  expect(await screen.findByText("Fresh answer for aaa")).toBeInTheDocument()
+  first.resolve()
+  const pause = Promise.withResolvers<void>()
+  setTimeout(pause.resolve, 50)
+  await pause.promise
+  expect(screen.queryByText("Stale answer for aaa")).not.toBeInTheDocument()
+  expect(screen.getByText("Fresh answer for aaa")).toBeInTheDocument()
+})
+
+test("a failed archive search says so and keeps the page's own matches", async () => {
+  const user = userEvent.setup()
+  searchGates = { remembers: Promise.resolve() }
+  searchStatus = 500
+  await open()
+  await user.type(searchBox(), "remembers")
+  expect(await screen.findByText(/The archive search did not answer/)).toBeInTheDocument()
+  expect(shownTitles()).toEqual(["Sign-in remembers the last workspace"])
+  expect(screen.queryByText(/Nothing in a backlog/)).not.toBeInTheDocument()
+})
+
+test("an archive that could not be searched for a workspace is named, and an empty answer then says the archive is unknown", async () => {
+  const user = userEvent.setup()
+  searchGates = { zzqx: Promise.resolve() }
+  searchedBy = { zzqx: archiveAnswer("zzqx", [], ["archive:alpha"]) }
+  await open()
+  await user.type(searchBox(), "zzqx")
+  expect(await screen.findByText("The archive search could not be searched for alpha. The backlog's own matches are shown.")).toBeInTheDocument()
+  expect(screen.getByText(/so a match there is unknown/)).toBeInTheDocument()
+  expect(screen.queryByText(/Nothing in a backlog or its archive matches/)).not.toBeInTheDocument()
+})
+
+// the page's feed refreshes on its own clock: these tests advance it by hand, with the rest of the time still moving
+const settle = async () => {
+  await act(async () => {
+    vi.advanceTimersByTime(20000)
+  })
+}
+const keepClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+// a row of the search's list, while a search is showing
+const searchRow = (title: string) => within(screen.getByRole("listbox", { name: /^Search:/ })).getByRole("option", { name: new RegExp(title) })
+
+test("an earlier query's answer is not read as the answer to the same words asked again", async () => {
+  const user = userEvent.setup()
+  const held = Promise.withResolvers<void>()
+  searchGates = { zzqx: Promise.resolve() }
+  await open()
+  await user.type(searchBox(), "zzqx")
+  expect(await screen.findByText("Nothing in a backlog or its archive matches zzqx.")).toBeInTheDocument()
+  // zzqx again, its answer held: the earlier "nothing" must not be read as this query's answer
+  searchGates = { zzqx: held.promise }
+  await user.clear(searchBox())
+  await user.type(searchBox(), "zzqx")
+  expect(await screen.findByText("Searching the backlog and its archive for zzqx.")).toBeInTheDocument()
+  expect(screen.queryByText("Nothing in a backlog or its archive matches zzqx.")).not.toBeInTheDocument()
+  expect(within(status()).queryByText("0 matches in the backlog and its archive.")).not.toBeInTheDocument()
+  held.resolve()
+  expect(await screen.findByText("Nothing in a backlog or its archive matches zzqx.")).toBeInTheDocument()
+})
+
+test("a status the page's feed changes to after the answer shows in the row and in Details, over the server's older row", async () => {
+  const user = userEvent.setup()
+  keepClock()
+  await open()
+  // the server answers with the item as it was when it read it: building
+  const answered = backlogFeed().items[0]
+  searchedBy = { remembers: archiveAnswer("remembers", [answered]) }
+  await user.type(searchBox(), "remembers")
+  await screen.findByRole("listbox", { name: "Search: remembers" })
+  await waitFor(() => expect(within(status()).getByText("1 match in the backlog and its archive.")).toBeInTheDocument())
+  // the owner's feed moves on: the item is accepted now
+  const items = backlogFeed().items
+  feed = backlogFeed({ items: [{ ...items[0], status: "accepted" }, ...items.slice(1)] })
+  await settle()
+  expect(searchRow("Sign-in remembers the last workspace").textContent).toContain("accepted")
+  expect([...searchRow("Sign-in remembers the last workspace").querySelectorAll(".meta, b")].map((e) => e.textContent)).toContain("b1 · accepted · no verdict yet")
+  expect(detail()).toHaveTextContent("widget (alpha) · accepted · rank 1")
+  expect(detail()).not.toHaveTextContent("widget (alpha) · building")
+})
+
+test("an item the page's feed starts to match after the answer appears in the search", async () => {
+  const user = userEvent.setup()
+  keepClock()
+  await open()
+  searchedBy = { sprocket: archiveAnswer("sprocket", []) }
+  await user.type(searchBox(), "sprocket")
+  expect(await screen.findByText("Nothing in a backlog or its archive matches sprocket.")).toBeInTheDocument()
+  // the page's feed now has a dark-mode item named after sprocket: the page's own feed decides it matches
+  const items = backlogFeed().items
+  feed = backlogFeed({ items: [items[0], { ...items[1], title: "Sprocket theme for the settings page" }, items[2]] })
+  await settle()
+  expect(await screen.findByRole("option", { name: /Sprocket theme for the settings page/ })).toBeInTheDocument()
+  expect(screen.queryByText("Nothing in a backlog or its archive matches sprocket.")).not.toBeInTheDocument()
+})
+
+test("an item the page's feed stops matching after the answer goes off the search, even though the server's answer still has it", async () => {
+  const user = userEvent.setup()
+  keepClock()
+  await open()
+  searchedBy = { remembers: archiveAnswer("remembers", [backlogFeed().items[0]]) }
+  await user.type(searchBox(), "remembers")
+  await screen.findByRole("option", { name: /Sign-in remembers the last workspace/ })
+  await waitFor(() => expect(within(status()).getByText("1 match in the backlog and its archive.")).toBeInTheDocument())
+  // the page's own title changes so the words no longer match: the server's older answer must not keep it
+  const items = backlogFeed().items
+  feed = backlogFeed({ items: [{ ...items[0], title: "Sign-in keeps the workspace" }, ...items.slice(1)] })
+  await settle()
+  expect(screen.queryByRole("option", { name: /Sign-in/ })).not.toBeInTheDocument()
+  expect(within(status()).getByText("0 matches in the backlog and its archive.")).toBeInTheDocument()
+})
+
+test("an item archived between the page's read and the server's answer is shown once and not lost", async () => {
+  const user = userEvent.setup()
+  keepClock()
+  await open()
+  const items = backlogFeed().items
+  const archived = { ...items[1], status: "accepted", archived: true }
+  searchedBy = { re: archiveAnswer("re", [archived]) }
+  await user.type(searchBox(), "re")
+  await waitFor(() => expect(within(status()).getByText("2 matches in the backlog and its archive.")).toBeInTheDocument())
+  expect(shownTitles().filter((t) => t === "Export the report as CSV")).toHaveLength(1)
+  feed = backlogFeed({ items: [items[0], archived, items[2]] })
+  await settle()
+  expect(shownTitles().filter((t) => t === "Export the report as CSV")).toHaveLength(1)
+  expect(searchRow("Export the report as CSV").textContent).toContain("archived")
+})
+
+test("typing asks the server once when the words settle, not once per keystroke", async () => {
+  await open()
+  // the words settle on fake timers: the debounce is advanced, not waited for
+  // fake timers that still tick with real time: user-event's own waits resolve, and the debounce is advanced by hand
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+  try {
+    const user = userEvent.setup({ delay: null })
+    await user.type(searchBox(), "remembers")
+    expect(asked.filter((u) => u.startsWith("/api/v2/backlog/search"))).toHaveLength(0)
+    await act(async () => { vi.advanceTimersByTime(400) })
+    expect(asked.filter((u) => u.startsWith("/api/v2/backlog/search"))).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 // --- acting on an item (b127) ---------------------------------------------------------------------------------------

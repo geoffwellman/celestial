@@ -6,7 +6,7 @@ import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useEffect, useRef, useState } from "react"
-import { DONE_STATUSES, STATUSES, actOn, historyOf, itemKey, productKey, useBacklog, useBacklogSearch, type BacklogAct, type Item, type LinkedPr } from "../backlog"
+import { DONE_STATUSES, STATUSES, actOn, historyOf, itemKey, keepOrder, productKey, searchHit, searchSort, searchWords, useBacklog, useBacklogSearch, type BacklogAct, type Item, type LinkedPr, type SearchState } from "../backlog"
 import { clock, plural } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { useLocation } from "../router"
@@ -225,6 +225,18 @@ function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; un
   )
 }
 
+// What the search's one status line says about the archive: while it is searched, once it has answered, or that it could not be.
+function archiveSaid(search: SearchState, matches: number): string {
+  if (search.archive === "pending" || search.archive === "idle") return "The archive is still being searched."
+  if (search.archive === "failed") {
+    const why = search.error
+      ? `did not answer (${search.error})`
+      : `could not be searched${search.unavailable.length ? ` for ${search.unavailable.map((u) => u.split(":")[1]).join(", ")}` : ""}`
+    return `The archive search ${why}. The backlog's own matches are shown.`
+  }
+  return `${matches} ${matches === 1 ? "match" : "matches"} in the backlog and its archive.`
+}
+
 // The backlog as one list of items, each product's in rank order, with the
 // selected item's details on the right. `?item=` opens one item.
 export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: string }) {
@@ -235,10 +247,11 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const [status, setStatus] = useState("open")
   const [picked, setPicked] = useState<string | null>(null)
   const [query, setQuery] = useState("")
-  const [words, setWords] = useState("")
   const [error, setError] = useState("")
   const [said, setSaid] = useState("")
-  const search = useBacklogSearch(ws, words)
+  // the page's feed, as a stamp: a change of any item's status, title or archive place asks the server again, quietly
+  const pageStamp = (feed.data?.items ?? []).map((i) => `${itemKey(i)}\u0001${i.status}\u0001${i.archived === true ? 1 : 0}\u0001${i.title}`).join("\u0002")
+  const search = useBacklogSearch(ws, query, pageStamp)
 
   const data = feed.data
   const products = data?.products ?? []
@@ -267,8 +280,29 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
       : i.archived !== true &&
         (status === "open" ? !DONE_STATUSES.includes(i.status) : status === "done" ? DONE_STATUSES.includes(i.status) : i.status === status)
   const inStatus = (i: Item) => statusOk(i) && (product === "all" || productKey(i) === product)
-  const searching = words.trim() !== ""
-  const list = searching ? (search.data?.items ?? []) : (data?.items ?? []).filter(inStatus)
+  const parts = searchWords(query)
+  const words = parts.join(" ")
+  const searching = parts.length > 0
+  const complete = !!data && data.loading.length === 0
+  // THE SEARCH'S ROWS: the page's own matches show at once and the archive's answer is added when it comes; rows keep their order
+  // as an answer lands (keepOrder), so none moves. THE PAGE DECIDES ITS OWN ITEMS, both ways: a page item is shown when the page's own feed matches it, and only then, whatever the
+  // server's answer says. The server adds only the items the page does not hold (the archive it has not read); an item the page holds
+  // is shown once, with the page's version.
+  const candidates = new Map<string, Item>()
+  for (const i of searching && data ? data.items.filter((x) => searchHit(x, parts)) : []) candidates.set(itemKey(i), i)
+  const pageHeld = new Set((data?.items ?? []).map(itemKey))
+  for (const i of search.items) if (!pageHeld.has(itemKey(i)) && !candidates.has(itemKey(i))) candidates.set(itemKey(i), i)
+  // The order the rows were last shown in is state, written by an effect once a render has been committed: a render that React
+  // throws away changes nothing, and what is drawn is always what the effect stores (the same keepOrder over the same state).
+  const [shown, setShown] = useState<{ key: string; order: string[] }>({ key: "", order: [] })
+  const searchKey = `${ws} ${words}`
+  const shownKeys = keepOrder(shown.key === searchKey ? shown.order : [], searchSort([...candidates.values()], { workspaces: data?.workspaces ?? [], products: data?.products ?? [] }))
+  const shownJoined = shownKeys.join("\n")
+  useEffect(() => {
+    setShown((prev) => (prev.key === searchKey && prev.order.join("\n") === shownJoined ? prev : { key: searchKey, order: shownJoined === "" ? [] : shownJoined.split("\n") }))
+  }, [searchKey, shownJoined])
+  const searchRows = shownKeys.map((k) => candidates.get(k)!)
+  const list = searching ? searchRows : (data?.items ?? []).filter(inStatus)
   const current = list.find((i) => itemKey(i) === (picked ?? asked)) ?? list[0] ?? null
 
   // A link to one item (the voice showing it, a run's banner) opens that item, whichever filters were
@@ -281,7 +315,6 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     if (!asked || !linked || opened.current === showing) return
     opened.current = showing
     setPicked(null)
-    setWords("")
     setQuery("")
     if (!onlyProduct) setChosen(productKey(linked))
     setStatus(linked.archived === true ? "archived" : DONE_STATUSES.includes(linked.status) ? "done" : "open")
@@ -358,7 +391,12 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     if (!data && !searching) return <p className="empty">{feed.error ? "Couldn't read the backlog, so what's in it is unknown." : "Reading the backlog."}</p>
     if (!products.length && !searching && data?.loading.length) return <p className="empty">Reading the backlog.</p>
     if (!products.length && !searching) return <p className="empty">No product here has a backlog yet.</p>
-    if (searching && !list.length) return <p className="empty">{search.data ? `Nothing in a backlog or its archive matches ${words.trim()}.` : "Searching."}</p>
+    if (searching && !list.length) {
+      // no 'nothing matches' before every part has answered: the page's feed and the archive
+      if (!complete || search.archive === "pending" || search.archive === "idle") return <p className="empty">{`Searching the backlog and its archive for ${words}.`}</p>
+      if (search.archive === "failed") return <p className="empty">{`No item in the backlog matches ${words}, and the archive could not be searched, so a match there is unknown.`}</p>
+      return <p className="empty">{`Nothing in a backlog or its archive matches ${words}.`}</p>
+    }
     // All products: the readable ones with nothing under this status are named in one line after the list, so the first
     // screen shows the products that hold items. A product whose backlog could not be read keeps its own line; a loading
     // or unavailable product shows here only while nothing is listed.
@@ -375,7 +413,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
         ))}
         {list.length > 0 && (
           <ListDetail
-            label={searching ? `Search: ${words.trim()}` : "Backlog items"}
+            label={searching ? `Search: ${words}` : "Backlog items"}
             rows={rows}
             value={current ? itemKey(current) : null}
             onValueChange={(value) => {
@@ -466,7 +504,6 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
           className="bl-search"
           onSubmit={(e) => {
             e.preventDefault()
-            setWords(query)
             setPicked(null)
           }}
         >
@@ -486,8 +523,9 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
           <p key={l}>{l}</p>
         ))}
         {said && <p>{said}</p>}
+        {/* the search's one line: it changes when the archive's state does, never per keystroke */}
+        {searching && <p className="meta bl-search-line">{archiveSaid(search, searchRows.length)}</p>}
       </div>
-      {searching && search.error && <p className="meta">The search did not answer ({search.error}).</p>}
       {body()}
     </div>
   )

@@ -10,6 +10,8 @@ const GIB = 1073741824
 
 const hostsFeed = (over: Partial<HostsFeed> = {}): HostsFeed => ({
   at: "2026-12-17T09:00:00Z",
+  sandboxes_at: "2026-12-17T09:00:00Z",
+  week_at: "2026-12-17T09:00:00Z",
   box: {
     host: "box-1",
     at: "2026-12-17T09:00:00Z",
@@ -157,10 +159,17 @@ test("a permanent server needs confirmation before Stop", async () => {
 })
 
 const card = (name: string) => screen.getByRole("region", { name })
+// the card once its own part is in: each shows at once and says "Reading ..." until then
+const readCard = (name: string) =>
+  waitFor(() => {
+    const c = card(name)
+    expect(c).not.toHaveTextContent(/Reading /)
+    return c
+  })
 
 test("the box card's rows are one line each, healthy when every signal reads fine; the detail says the rest", async () => {
   render(<Hosts ws="all" home={homeWith([])} />)
-  const box = await waitFor(() => card("box-1 · this box"))
+  const box = await readCard("box-1 · this box")
   expect(asked).toContain("/api/v2/hosts")
   expect(box).toHaveTextContent("healthy")
   expect(box).toHaveTextContent("Load1.5 · 8 cores")
@@ -182,7 +191,7 @@ test("the box card's rows are one line each, healthy when every signal reads fin
 test("the box's health is its worst signal, and the tag says which one set it", async () => {
   hosts = hostsFeed({ box: { ...hostsFeed().box!, swap: { total: 4 * GIB, used: 4 * GIB, used_pct: 100 }, load: { one: 16.9, five: 10, fifteen: 9 } } })
   render(<Hosts ws="all" home={homeWith([])} />)
-  const box = await waitFor(() => card("box-1 · this box"))
+  const box = await readCard("box-1 · this box")
   expect(box).toHaveTextContent("swap full")
   expect(box).not.toHaveTextContent("healthy")
 })
@@ -190,7 +199,7 @@ test("the box's health is its worst signal, and the tag says which one set it", 
 test("a signal that could not be read makes the box unknown, never healthy; a disk under its floor says so in words", async () => {
   hosts = hostsFeed({ box: { ...hostsFeed().box!, memory: null } })
   render(<Hosts ws="all" home={homeWith([])} />)
-  const unknown = await waitFor(() => card("box-1 · this box"))
+  const unknown = await readCard("box-1 · this box")
   expect(unknown).toHaveTextContent("memory unknown")
   expect(unknown).not.toHaveTextContent("healthy")
   cleanup()
@@ -199,7 +208,7 @@ test("a signal that could not be read makes the box unknown, never healthy; a di
     box: { ...hostsFeed().box!, disk, disks: [{ label: "/", path: "/", free: 15 * GIB, total: 200 * GIB, used_pct: 93 }], monitor: null },
   })
   render(<Hosts ws="all" home={null} />)
-  const box = await waitFor(() => card("box-1 · this box"))
+  const box = await readCard("box-1 · this box")
   expect(box).toHaveTextContent("disk under the floor")
   expect(box).toHaveTextContent("Disk free15 GiB · 93% used")
   const detail = card("This box in detail")
@@ -210,7 +219,7 @@ test("a signal that could not be read makes the box unknown, never healthy; a di
 
 test("sandboxes show who runs, the month's spend against its ceiling, and today's offloads", async () => {
   render(<Hosts ws="all" home={homeWith([])} />)
-  const sb = await waitFor(() => card("Sandboxes"))
+  const sb = await readCard("Sandboxes")
   expect(sb).toHaveTextContent("celestial-orch · plane")
   expect(sb).toHaveTextContent("$4.10 of $100.00")
   expect(sb).toHaveTextContent("Kept3 not destroyed")
@@ -220,7 +229,7 @@ test("sandboxes show who runs, the month's spend against its ceiling, and today'
 test("a sandbox list that could not be read is said, not shown as none running", async () => {
   hosts = hostsFeed({ sandboxes: null, week: null })
   render(<Hosts ws="all" home={homeWith([])} />)
-  const sb = await waitFor(() => card("Sandboxes"))
+  const sb = await readCard("Sandboxes")
   expect(sb).toHaveTextContent("The sandboxes could not be read.")
   expect(sb).not.toHaveTextContent("None running")
   expect(card("Where work ran this week")).toHaveTextContent("The week could not be read.")
@@ -228,7 +237,7 @@ test("a sandbox list that could not be read is said, not shown as none running",
 
 test("the week lists each host's steps, agent hours and spend; this box's spend is a dash", async () => {
   render(<Hosts ws="all" home={homeWith([])} />)
-  const week = await waitFor(() => card("Where work ran this week"))
+  const week = await readCard("Where work ran this week")
   const rows = within(week).getAllByRole("row").slice(1)
   const cells = rows.map((r) => within(r).getAllByRole("cell").map((c) => c.textContent))
   expect(cells).toEqual([
@@ -240,7 +249,7 @@ test("the week lists each host's steps, agent hours and spend; this box's spend 
 test("model accounts show OpenRouter's money left, say pools hold no dollars, and link to Accounts", async () => {
   const balances = [{ provider: "openrouter", workspaces: ["plane"], remaining: 49.5, vetoed: false }]
   render(<Hosts ws="all" home={homeWith(balances)} />)
-  const acc = await waitFor(() => card("Model accounts"))
+  const acc = await readCard("Model accounts")
   expect(acc).toHaveTextContent("OpenRouter$49.50 left")
   expect(card("Sandboxes and accounts")).toHaveTextContent("Subscription pools have usable accounts and window use, not a dollar balance.")
   expect(within(acc).getByRole("link", { name: "Open Accounts" })).toHaveAttribute("href", "/accounts")
@@ -249,26 +258,54 @@ test("model accounts show OpenRouter's money left, say pools hold no dollars, an
 test("keyboard: Tab from the top of the screen reaches the Accounts link", async () => {
   const user = userEvent.setup()
   render(<Hosts ws="all" home={homeWith([])} />)
-  await waitFor(() => card("Model accounts"))
+  await readCard("Model accounts")
   await user.tab()
   expect(screen.getByRole("link", { name: "Open Accounts" })).toHaveFocus()
 })
 
 test("the Agents row shows the last count read with its age; it is ? only before any count has been read", async () => {
   render(<Hosts ws="all" home={homeWith([])} />)
-  const box = await waitFor(() => card("box-1 · this box"))
+  const box = await readCard("box-1 · this box")
   expect(box).toHaveTextContent("Agents21 agents · 3 min ago")
   cleanup()
   hosts = hostsFeed({ box: { ...hostsFeed().box!, agents: null } })
   render(<Hosts ws="all" home={homeWith([])} />)
-  const unread = await waitFor(() => card("box-1 · this box"))
+  const unread = await readCard("box-1 · this box")
   expect(unread).toHaveTextContent("Agents?")
 })
 
 test("sandbox spend and the account pools sit in their own section, not inside the box detail", async () => {
   render(<Hosts ws="all" home={homeWith([])} />)
-  const acc = await waitFor(() => card("Sandboxes and accounts"))
+  const acc = await readCard("Sandboxes and accounts")
   expect(acc).toHaveTextContent("$4.10 of $100.00 this month")
   expect(acc).toHaveTextContent("Subscription pools have usable accounts")
   expect(card("This box in detail")).not.toHaveTextContent("Subscription pools")
+})
+
+// --- each part on its own: the sandboxes do not wait for the week's runs ----------------------------------------
+
+test("while the week's runs are still being read, the sandboxes show and the week says it is being read, not that it failed", async () => {
+  hosts = hostsFeed({ week: null, week_at: null, loading: ["week"] })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  expect(await readCard("Sandboxes")).toHaveTextContent("$4.10 of $100.00")
+  const week = card("Where work ran this week")
+  expect(week).toHaveTextContent("Reading the week.")
+  expect(week).not.toHaveTextContent("could not be read")
+})
+
+test("a saved sandbox list from before a restart shows with its age while the rest is read", async () => {
+  hosts = hostsFeed({ sandboxes_at: "2026-12-22T09:00:00Z", week: null, week_at: null, loading: ["week"] })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const sb = await readCard("Sandboxes")
+  expect(sb).toHaveTextContent("$4.10 of $100.00")
+  expect(sb).toHaveTextContent("Read 3 h ago.")
+})
+
+test("nothing read yet says each part is being read: never none, zero or failed", async () => {
+  hosts = hostsFeed({ sandboxes: null, sandboxes_at: null, week: null, week_at: null, loading: ["sandboxes", "week"] })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const sb = await waitFor(() => card("Sandboxes"))
+  expect(sb).toHaveTextContent("Reading the sandboxes.")
+  expect(sb).not.toHaveTextContent("could not be read")
+  expect(card("Where work ran this week")).toHaveTextContent("Reading the week.")
 })
