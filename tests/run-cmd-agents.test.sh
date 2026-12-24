@@ -804,6 +804,115 @@ YAML
   _pools_clean
 }
 
+# A MODEL ON THE LINE OF A CLAUDE CODE LAUNCH ON THE GATEWAY, once pools apply: an id or an alias that names no pool runs on the
+# workspace's, as the profile's own model does, and Claude Code's aliases with it. Launched bare, the agent comes up and has
+# every request refused. A reviewer is not in the table: it runs on pi whatever its profile says.
+_claude_line_ws() { # a product with a lead and lanes, whose agents run Claude Code on the gateway
+  _ws_solo bundle; export CEL_REGISTRY="$T/registry.yaml"; registry_add bundled "$T" ""
+  herdr() { printf '{"result":{"workspace_id":"w9","pane_id":"w9:p1","agents":[]}}\n'; }
+  sed -i 's/^    orchestrator: auto$/    orchestrator: auto\n    lead: true/' "$T/workspace.yaml"
+  printf 'worker_profiles:\n  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }\nrole_profiles:\n  solo: gcl\n' >>"$T/workspace.yaml"
+  _pools_gateway; _pools_config
+}
+_claude_line() { # <orchestrator|lead|direct|lane> [launch words] -> "<its --model> <its opus alias>", or what it said
+  local out rc=0
+  case "$1" in
+    lane) out="$(cd "$T" && cmd_run solo --product bundle --lane ui --dry-run "${@:2}" 2>&1)" || rc=$? ;;
+    direct) out="$(cd "$T" && cmd_run --repo widget --profile gcl --dry-run "${@:2}" 2>&1)" || rc=$? ;;
+    *) out="$(cd "$T" && cmd_run "$1" --product bundle --profile gcl --dry-run "${@:2}" 2>&1)" || rc=$? ;;
+  esac
+  [ "$rc" = 0 ] || { printf '%s\n' "$out"; return 0; }
+  printf '%s %s\n' "$(grep -oE -- '--model [^ ]+' <<<"$out" | head -n 1 | cut -d' ' -f2)" \
+    "$(grep -oE 'ANTHROPIC_DEFAULT_OPUS_MODEL[^,]*' <<<"$out" | head -n 1 | grep -oE '[a-z/]*claude-[a-z0-9-]*')"
+}
+_claude_line_is() { # <wanted> <role> [launch words]
+  local got; got="$(_claude_line "${@:2}")"
+  [ "$got" = "$1" ] || { printf '%s\n  wanted %s\n  got    %s\n' "${*:2}" "$1" "$got"; return 1; }
+}
+
+test_a_claude_gateway_launch_with_a_model_on_its_line_runs_on_its_workspaces_pool() {
+  _claude_line_ws; _pools_apply
+  local fail=0 what d="$T/.cel/solo/bundle/lane-ui"
+  for what in orchestrator lead direct lane; do
+    _claude_line_is "work/claude-opus-5-5 work/claude-opus-5-6" "$what" --model claude-opus-5-5 || fail=1
+    _claude_line_is "work/claude-opus-5-6 work/claude-opus-5-6" "$what" --model opus || fail=1
+    _claude_line_is "personal/claude-opus-5-5 personal/claude-opus-5-6" "$what" --model personal/claude-opus-5-5 || fail=1
+  done
+  # the gateway's own spelling, as pi and omp take it
+  _claude_line_is "work/claude-opus-5-5 work/claude-opus-5-6" orchestrator --model ompgw-claude/claude-opus-5-5 || fail=1
+  # a lane's remembered model is not on its line
+  mkdir -p "$d"
+  for what in claude-opus-5-5 work/claude-opus-5-5; do
+    jq -n --arg m "$what" '{runtime: "claude", model: $m}' > "$d/launch-model"
+    _claude_line_is "work/claude-opus-5-5 work/claude-opus-5-6" lane || { echo "  remembered: $what"; fail=1; }
+  done
+  _pools_clean
+  return "$fail"
+}
+
+test_a_claude_team_members_own_model_runs_on_its_workspaces_pool() {
+  _team_fixture builder
+  printf 'worker_profiles:\n  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }\nrole_profiles:\n  team-builder: gcl\n' >>"$T/workspace.yaml"
+  jq --arg a "$ALIAS" '(.members[] | select(.alias == $a)).model = "opus"' "$TD/team.json" > "$TD/t" && mv "$TD/t" "$TD/team.json"
+  _pools_gateway; _pools_config; _pools_apply
+  local out; out="$(_member_run)" || { echo "the member launch failed: $out"; _pools_clean; return 1; }
+  grep -q -- '--model work/claude-opus-5-6' "$HERDR_LOG" || { echo "the member was not started on its pool: $(grep -oE -- '--model [^ ]+' "$HERDR_LOG")"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# A lane may name a pool only if this box has it and its workspace bills it; the refusal names the pool and why.
+test_a_claude_lane_names_only_a_pool_its_workspace_may_bill() {
+  _claude_line_ws; _pools_apply
+  local fail=0 out
+  out="$(_claude_line lane --model gone/claude-opus-5-5)"
+  assert_contains "$out" "--model gone/claude-opus-5-5 is refused - 'gone' (named in the model) is no pool in gateway.pools (pools here: " || fail=1
+  printf '  workspace_pools:\n    bundled: work\n' >>"$CEL_CONFIG_FILE"
+  _claude_line_is "work/claude-opus-5-5 work/claude-opus-5-6" lane --model work/claude-opus-5-5 || fail=1
+  out="$(_claude_line lane --model personal/claude-opus-5-5)"
+  assert_contains "$out" "bundled's agents bill pool work (gateway.workspace_pools); this launch names personal (named in the model)" || fail=1
+  for out in work/gpt-6 "work/claude-opus-5-5 x" work/work/claude-opus-5-5 '../claude-opus-5-5'; do
+    assert_contains "$(_claude_line lane --model "$out")" "invalid explicit lane model for this runtime" || { echo "  model: $out"; fail=1; }
+  done
+  _pools_clean
+  return "$fail"
+}
+
+# What Apply prints for such an agent is a line that starts it on an id the gateway serves, with nothing to add to it.
+test_the_restart_line_an_apply_prints_for_a_claude_agent_starts_it_on_a_served_id() {
+  _claude_line_ws; _pools_apply
+  local fail=0 name line list lanedir="$T/.cel/solo/bundle/lane-ui" lane='"agent","start","solo","--product","bundle","--lane","ui"'
+  local orch='"agent","start","orchestrator","--product","bundle","--profile","gcl"'
+  local -a words=()
+  mkdir -p "$lanedir"; printf '{"runtime":"claude","model":"gone/claude-opus-5-5"}\n' > "$lanedir/launch-model"
+  _gateway_box_rows() {
+    jq -nc --arg w "$T" --arg d "$lanedir" "{agent: \"claude\", workspace: \$w} as \$r | (\$r + {name: \"bare\", relaunch: [$orch,\"--model\",\"claude-opus-5-5\"]}),
+      (\$r + {name: \"alias\", relaunch: [$orch,\"--model\",\"opus\"]}), (\$r + {name: \"gone\", relaunch: [$orch,\"--model\",\"gone/claude-opus-5-5\"]}),
+      (\$r + {name: \"lane\", cwd: \$d, relaunch: [$lane]})"
+  }
+  list="$(_gateway_affected_compute '[{"pool":"work"},{"pool":"personal"}]'; printf '%s' "$_GWP_AFFECTED")"
+  assert_eq "$(jq -r '[.agents[] | .restart as $r | .name + (if (.text | endswith($r)) then "" else " says more: " + .text end)] | join(" ")' <<<"$list")" "bare alias gone lane" || fail=1
+  while IFS=$'\t' read -r name line; do
+    read -ra words <<<"$line"
+    [ "${words[*]:0:3} ${words[-1]}" = "cel agent start --restart" ] || { echo "$name: not a restart line: $line"; fail=1; continue; }
+    unset 'words[-1]'
+    line="$(cd "$T" && cmd_run "${words[@]:3}" --dry-run 2>&1)" || { echo "$name: refused: $line"; fail=1; continue; }
+    [[ "$line" == *"--model work/claude-opus-5-"* ]] || { echo "$name: started on $(grep -oE -- '--model [^ ]+' <<<"$line")"; fail=1; }
+  done < <(jq -r '.agents[] | [.name, .restart] | @tsv' <<<"$list")
+  _pools_clean
+  return "$fail"
+}
+
+test_before_pools_apply_a_claude_launch_keeps_the_model_on_its_line_as_it_is() {
+  _claude_line_ws
+  local fail=0 what m
+  for what in orchestrator lead direct lane; do
+    for m in claude-opus-5-5 opus; do _claude_line_is "$m claude-opus-5-6" "$what" --model "$m" || fail=1; done
+  done
+  assert_contains "$(_claude_line lane --model work/claude-opus-5-5)" "invalid explicit lane model for this runtime" || fail=1
+  _pools_clean
+  return "$fail"
+}
+
 test_a_claude_sandbox_launch_without_via_is_refused_before_the_sandbox_is_made() {
   _claude_gw_ws; _pools_apply
   local out rc=0

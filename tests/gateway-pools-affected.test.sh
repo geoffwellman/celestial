@@ -109,6 +109,8 @@ test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
   _ga_rex b-pi pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/claude-opus-5-6\"]"
   _ga_rex c-gone pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/gone/claude-opus-5-6\"]"
   _ga_rex d-bare claude "$T/ws-none" "[$start,\"--model\",\"claude-opus-5-5\"]"
+  _ga_rex d-gone claude "$T/ws-none" "[$start,\"--model\",\"gone/claude-opus-5-5\"]"
+  _ga_rex d-plan claude "$T/ws-none" "[$start,\"--model\",\"opusplan\"]"
   d="$(_gw_ws lane-omp hustle '')"
   _ga_rex e-lane omp "$d" '["agent","start","solo","--product","alpha","--lane","e-lane"]'
   printf '{"runtime":"omp","model":"celgw/omp/claude-opus-5-6"}\n' >"$d/launch-model"
@@ -117,7 +119,9 @@ test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
 a-omp: cel agent start orchestrator --product alpha --model celgw/claude-opus-5-6 --thinking low --restart
 b-pi: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart
 c-gone: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart
-d-bare: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart; that line starts it on claude-opus-5-5 again, which is refused, so give it --model with a pool's own id (<pool>/<id>)
+d-bare: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart
+d-gone: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart
+d-plan: cel agent start orchestrator --product alpha --model opusplan --restart; that line starts it on opusplan again, which is refused, so give it --model with a pool's own id (<pool>/<id>)
 e-lane: cel agent start solo --product alpha --lane e-lane --model celgw/claude-opus-5-6 --restart
 LINES
 )" || { _ga_teardown; return 1; }

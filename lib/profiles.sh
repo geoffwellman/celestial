@@ -471,10 +471,11 @@ _profile_gateway_route_claude() { # <profile name>
     fi
   fi
   # The gateway must publish the id it will be sent, or the launch dies with
-  # "Unknown model" and looks like an agent thinking hard.
+  # "Unknown model" and looks like an agent thinking hard. [1m] is Claude Code's
+  # own mark for the long context: it takes it off before it asks.
   if [ -z "$PROFILE_VETO" ]; then
     models="$(_gateway_models_json_raw)" \
-      && jq -e --arg m "$PROFILE_MODEL" '[.data[]? | select(.id == $m)] | length > 0' <<<"$models" >/dev/null 2>&1 \
+      && jq -e --arg m "${PROFILE_MODEL%"[1m]"}" '[.data[]? | select(.id == $m)] | length > 0' <<<"$models" >/dev/null 2>&1 \
       || PROFILE_VETO="the gateway does not publish $PROFILE_MODEL (cel gateway status)"
   fi
   _profile_gateway_verdict "$name" "${PROFILE_POOL_NOTE:-via gateway ($PROFILE_GATEWAY_ACCOUNTS accounts usable)}"

@@ -2331,6 +2331,26 @@ gateway_claude_route_p() { # <model spelling>
   case "$1" in "$GATEWAY_OMP_PROVIDER"/*|ompgw-claude/*|ompgw/claude/*) [[ "${1##*/}" == claude-* ]] ;; *) return 1 ;; esac
 }
 
+# CLAUDE CODE'S ALIASES ON A GATEWAY ROUTE, as the ids they stand for: a launch sets Claude Code's own alias settings from here,
+# and once pools apply an alias on its line is launched as that id. [1m] is kept; any other spelling is given back as it is.
+gateway_claude_alias_id() { # <alias>
+  local long=""
+  [[ "$1" != *"[1m]" ]] || long="[1m]"
+  case "${1%"[1m]"}" in
+    opus) printf 'claude-opus-5-6%s' "$long" ;;
+    sonnet) printf 'claude-sonnet-5-6%s' "$long" ;;
+    haiku) printf 'claude-haiku-5-5%s' "$long" ;;
+    fable) printf 'claude-fable-5%s' "$long" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# A model on a Claude Code launch's line, as its gateway route takes one: <id>, or <pool>/<id> when it names a pool.
+gateway_claude_line_model() { # <model spelling>
+  local pool; pool="$(_gateway_spelled_pool "$1")"
+  printf '%s%s' "${pool:+$pool/}" "$(gateway_claude_alias_id "${1##*/}")"
+}
+
 # The pool a gateway Claude spelling names, whether or not this box has it; nothing when it names none.
 _gateway_spelled_pool() { # <model spelling>
   local rest="${1#"$GATEWAY_OMP_PROVIDER"/}"; rest="${rest#ompgw-claude/}"; rest="${rest#ompgw/claude/}"
@@ -2680,8 +2700,13 @@ _gwa_restart_of() { # <box row> [model]
 
 # A refused spelling, as a launch takes it once pools apply. A launch puts a gateway id that names no pool on its workspace's
 # own (_profile_gateway_pool, lib/profiles.sh), so only a named pool this box does not have (celgw/omp/<id>) is taken out.
-# Nothing for a spelling no launch puts on a pool: a bare claude id, or a runtime's alias.
-_gwa_launch_model() { # <spelling>
+# Claude Code's launch does so for a bare claude id and an alias too. Nothing for a spelling no launch puts on a pool: those
+# two on another runtime, or an alias that stands for no one id (opusplan).
+_gwa_launch_model() { # <spelling> <runtime>
+  if [ "$2" = claude ]; then
+    [[ "$(gateway_claude_alias_id "${1##*/}")" != claude-* ]] || printf '%s' "${1##*/}"
+    return 0
+  fi
   gateway_claude_route_p "$1" || return 0
   if [ -z "$(_gateway_spelled_pool "$1")" ]; then printf '%s' "$1"
   elif [[ "$1" == "$GATEWAY_OMP_PROVIDER"/* ]]; then printf '%s/%s' "$GATEWAY_OMP_PROVIDER" "${1##*/}"
@@ -2773,7 +2798,7 @@ _gateway_affected_compute() { # <plan json>
       refused)
         # the model its line starts it on is respelled in the line when the launch would refuse it as it stands
         IFS=$'\t' read -r _ named < <(_gateway_row_named "$row")
-        to="$(_gwa_launch_model "$named")"
+        to="$(_gwa_launch_model "$named" "$rt")"
         words="$(_gwa_restart_of "$row" "$([ "$to" = "$named" ] || printf '%s' "$to")")"
         text="agent $name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${words:+: $words}"
         if [ -n "$named" ] && [ -z "$to" ]; then text+="; that line starts it on $named again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi
