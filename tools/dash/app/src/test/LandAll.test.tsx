@@ -163,7 +163,7 @@ test("a landing cel cannot vouch for is not sure, never not landed; the repo's n
   unsure(true)
   await reopened()
   await waitFor(() => expect(lines("The last Land all")).toEqual([
-    "widget#7: not sure it landed - the merge got no answer and the PR could not be read. Look at the PR before you land it again.",
+    "widget#7: not sure it landed - the merge got no answer and reading the PR did not settle it. Look at the PR before you land it again.",
     "widget#9: not started - not sure widget#7 landed",
   ]), POLLED)
 })

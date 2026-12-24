@@ -105,7 +105,7 @@ test("a landing of this PR that is not known is said on its page, and corrects i
     landRun = { started: at, finished: at, done: true, prs: [{ ws: "alpha", ref: "widget#8", state: "unknown", said: "" }] }
     feed = pulls([widget8({})])
     render(<PullRequest ws="all" />)
-    expect(await screen.findByText("widget#8: not sure it landed - the merge got no answer and the PR could not be read. Look at the PR before you land it again.")).toBeInTheDocument()
+    expect(await screen.findByText("widget#8: not sure it landed - the merge got no answer and reading the PR did not settle it. Look at the PR before you land it again.")).toBeInTheDocument()
     landRun = { ...landRun, prs: [{ ws: "alpha", ref: "widget#8", state: "refused", said: "the merge got no answer, and the PR is still open" }] }
     await vi.advanceTimersByTimeAsync(15_000)
     expect(await screen.findByText("widget#8: not landed - the merge got no answer, and the PR is still open")).toBeInTheDocument()

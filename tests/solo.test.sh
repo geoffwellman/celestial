@@ -557,14 +557,20 @@ test_solo_land_a_pr_merged_at_another_head_is_not_reported_as_landed() {
   local out rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=merged-other; _land widget#7 2>&1)" || rc=$?
   assert_eq "$rc" 4 || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$out" "#7 is merged, but at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, not at the head this land checked ($H)" || { rm -rf "$T"; return 1; }
+  # and the PR's own page does not end on "attempting"
+  assert_eq "$(tail -n1 "$T/comment-body")" "Not landed by widget-orch via cel pr land: this PR is merged at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, not at $H, the head that was checked." || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
-# Merged with no head named establishes nothing about this land: not known.
+# Merged with no head named establishes nothing about this land: not known, and it does not say the PR was not read.
 test_solo_land_a_pr_merged_with_no_head_named_is_not_known() {
   _solo_setup
   _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
   local out rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=merged-nohead; _land widget#7 2>&1)" || rc=$?
   assert_eq "$rc" 3 || { echo "$out"; rm -rf "$T"; return 1; }
+  local said; for said in "$out" "$(tail -n1 "$T/comment-body")"; do
+    assert_contains "$said" "the PR reads as merged with no head named, so it may not be what was checked" || { rm -rf "$T"; return 1; }
+    [[ "$said" != *"could not be read back"* ]] || { echo "it was read: $said"; rm -rf "$T"; return 1; }
+  done
   rm -rf "$T"
 }
 # It cannot be read back either: cel does not know, says so with an exit code of its own, and does not send the merge again.
@@ -579,7 +585,7 @@ test_solo_land_that_cannot_be_read_back_is_not_known_and_never_tried_again() {
   assert_contains "$out" "it is not known whether #7 landed at $H:" || { rm -rf "$T"; return 1; }
   [[ "$out" != *"failed"* && "$out" != *"landed widget#7"* ]] || { echo "it says both: $out"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '^pr merge 7' "$GH_LOG")" 1 || { echo "the merge was sent again"; rm -rf "$T"; return 1; }
-  assert_contains "$(tail -n1 "$T/comment-body")" "Not known whether this landed: GitHub gave no clear answer to the merge of $H by widget-orch" || { rm -rf "$T"; return 1; }
+  assert_contains "$(tail -n1 "$T/comment-body")" "Not known whether this landed: GitHub gave no clear answer to the merge of $H by widget-orch via cel pr land, and the PR could not be read back." || { rm -rf "$T"; return 1; }
   assert_eq "$(afk_log_json | jq -sr '.[-1].outcome')" partial || { rm -rf "$T"; return 1; }
   [ -f "$T/state/cel/pr-changed" ] || { echo "the pages were not told to look"; rm -rf "$T"; return 1; }
   rm -rf "$T"
