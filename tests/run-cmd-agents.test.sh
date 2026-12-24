@@ -811,7 +811,7 @@ _claude_line_ws() { # a product with a lead and lanes, whose agents run Claude C
   _ws_solo bundle; export CEL_REGISTRY="$T/registry.yaml"; registry_add bundled "$T" ""
   herdr() { printf '{"result":{"workspace_id":"w9","pane_id":"w9:p1","agents":[]}}\n'; }
   sed -i 's/^    orchestrator: auto$/    orchestrator: auto\n    lead: true/' "$T/workspace.yaml"
-  printf 'worker_profiles:\n  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }\nrole_profiles:\n  solo: gcl\n' >>"$T/workspace.yaml"
+  printf 'worker_profiles:\n  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }\n  own: { runtime: claude, model: claude-opus-5-5 }\nrole_profiles:\n  solo: gcl\n' >>"$T/workspace.yaml"
   _pools_gateway; _pools_config
 }
 _claude_line() { # <orchestrator|lead|direct|lane> [launch words] -> "<its --model> <its opus alias>", or what it said
@@ -840,6 +840,9 @@ test_a_claude_gateway_launch_with_a_model_on_its_line_runs_on_its_workspaces_poo
   done
   # the gateway's own spelling, as pi and omp take it
   _claude_line_is "work/claude-opus-5-5 work/claude-opus-5-6" orchestrator --model ompgw-claude/claude-opus-5-5 || fail=1
+  # a model marked for the long context, by alias or by id
+  _claude_line_is "work/claude-opus-5-6[1m] work/claude-opus-5-6" orchestrator --model 'opus[1m]' || fail=1
+  _claude_line_is "work/claude-opus-5-5[1m] work/claude-opus-5-6" lane --model 'claude-opus-5-5[1m]' || fail=1
   # a lane's remembered model is not on its line
   mkdir -p "$d"
   for what in claude-opus-5-5 work/claude-opus-5-5; do
@@ -877,20 +880,23 @@ test_a_claude_lane_names_only_a_pool_its_workspace_may_bill() {
   return "$fail"
 }
 
-# What Apply prints for such an agent is a line that starts it on an id the gateway serves, with nothing to add to it.
+# What Apply prints for such an agent is a line that starts it on an id the gateway serves, with nothing to add to it. One on
+# the box's own login is not listed: the apply does not touch it, and no line would start it (pools --check names its profile).
 test_the_restart_line_an_apply_prints_for_a_claude_agent_starts_it_on_a_served_id() {
   _claude_line_ws; _pools_apply
   local fail=0 name line list lanedir="$T/.cel/solo/bundle/lane-ui" lane='"agent","start","solo","--product","bundle","--lane","ui"'
-  local orch='"agent","start","orchestrator","--product","bundle","--profile","gcl"'
+  local start='"agent","start","orchestrator","--product","bundle"'; local orch="$start,\"--profile\",\"gcl\"" own="$start,\"--profile\",\"own\""
   local -a words=()
-  mkdir -p "$lanedir"; printf '{"runtime":"claude","model":"gone/claude-opus-5-5"}\n' > "$lanedir/launch-model"
+  mkdir -p "$lanedir"; printf '{"runtime":"claude","model":"gone/claude-opus-5-5[1m]"}\n' > "$lanedir/launch-model"
   _gateway_box_rows() {
     jq -nc --arg w "$T" --arg d "$lanedir" "{agent: \"claude\", workspace: \$w} as \$r | (\$r + {name: \"bare\", relaunch: [$orch,\"--model\",\"claude-opus-5-5\"]}),
-      (\$r + {name: \"alias\", relaunch: [$orch,\"--model\",\"opus\"]}), (\$r + {name: \"gone\", relaunch: [$orch,\"--model\",\"gone/claude-opus-5-5\"]}),
+      (\$r + {name: \"alias\", gateway_model: \"opus\", relaunch: [$orch,\"--model\",\"opus\"]}), (\$r + {name: \"gone\", relaunch: [$orch,\"--model\",\"gone/claude-opus-5-5\"]}),
+      (\$r + {name: \"route\", gateway_model: \"gone/claude-opus-5-5\", relaunch: [$own,\"--model\",\"ompgw-claude/gone/claude-opus-5-5\"]}),
+      (\$r + {name: \"own\", relaunch: [$own,\"--model\",\"claude-opus-5-5\"]}), (\$r + {name: \"unbound\", relaunch: [$start,\"--model\",\"opus\"]}),
       (\$r + {name: \"lane\", cwd: \$d, relaunch: [$lane]})"
   }
   list="$(_gateway_affected_compute '[{"pool":"work"},{"pool":"personal"}]'; printf '%s' "$_GWP_AFFECTED")"
-  assert_eq "$(jq -r '[.agents[] | .restart as $r | .name + (if (.text | endswith($r)) then "" else " says more: " + .text end)] | join(" ")' <<<"$list")" "bare alias gone lane" || fail=1
+  assert_eq "$(jq -r '[.agents[] | .restart as $r | .name + (if (.text | endswith($r)) then "" else " says more: " + .text end)] | join(" ")' <<<"$list")" "bare alias gone route lane" || fail=1
   while IFS=$'\t' read -r name line; do
     read -ra words <<<"$line"
     [ "${words[*]:0:3} ${words[-1]}" = "cel agent start --restart" ] || { echo "$name: not a restart line: $line"; fail=1; continue; }
@@ -908,7 +914,9 @@ test_before_pools_apply_a_claude_launch_keeps_the_model_on_its_line_as_it_is() {
   for what in orchestrator lead direct lane; do
     for m in claude-opus-5-5 opus; do _claude_line_is "$m claude-opus-5-6" "$what" --model "$m" || fail=1; done
   done
-  assert_contains "$(_claude_line lane --model work/claude-opus-5-5)" "invalid explicit lane model for this runtime" || fail=1
+  for m in work/claude-opus-5-5 'claude-opus-5-5[1m]'; do
+    assert_contains "$(_claude_line lane --model "$m")" "invalid explicit lane model for this runtime" || { echo "  model: $m"; fail=1; }
+  done
   _pools_clean
   return "$fail"
 }

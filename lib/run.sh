@@ -4216,8 +4216,12 @@ _run_lane_model_valid() { # runtime model; offline syntax, never a provider prob
   local m="$2" long=""
   [ -n "$(agent_model_flag "$1")" ] || return 1
   if [ "$1" = claude ]; then
-    # once pools apply a model may name its pool; whether this box has it and the workspace bills it, the launch asks
-    if [[ "$m" == */* && "${m%%/*}" =~ $_GATEWAY_POOL_NAME_RE ]] && gateway_pools_applied; then m="${m#*/}" long='(\[1m\])?'; fi
+    # once pools apply an id may be marked for the long context, as an alias may, and a model may name its pool; whether
+    # this box has it and the workspace bills it, the launch asks
+    if gateway_pools_applied; then
+      long='(\[1m\])?'
+      if [[ "$m" == */* && "${m%%/*}" =~ $_GATEWAY_POOL_NAME_RE ]]; then m="${m#*/}"; fi
+    fi
     case "$m" in sonnet|opus|haiku|fable|sonnet\[1m\]|opus\[1m\]) return 0 ;; esac
     [[ "$m" =~ ^claude-(sonnet|opus|haiku|fable)-[0-9]+(-[0-9]+)*${long}$ ]] || return 1
   else

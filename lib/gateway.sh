@@ -2623,12 +2623,20 @@ _gateway_row_spelling() { # <row json>
   gm="$(jq -r '.gateway_model // ""' <<<"$row")"
   if [ -n "$gm" ]; then printf 'gw\t%s' "$gm"; return 0; fi
   IFS=$'\t' read -r kind model < <(_gateway_row_named "$row")
-  case "$kind" in
-    named) printf 'gw\t%s' "$model"; return 0 ;;
-    unknown) printf 'unknown\t'; return 0 ;;
-  esac
   profile="$(jq -r '(.relaunch // []) as $a | ($a | index("--profile")) as $i | if $i == null then "" else ($a[$i + 1] // "") end' <<<"$row")"
   ws="$(jq -r '.workspace // ""' <<<"$row")"
+  # A CLAUDE CODE AGENT ON THE GATEWAY HAS ITS ID ON ITS RECEIPT, pools applied or not. One with none, whose line names a bare
+  # id or an alias, is on the box's own login (as cel quota tells the two apart), which the apply does not touch - unless its
+  # profile goes through the gateway: a receipt from before the id was kept.
+  if [ "$kind" = named ] && [[ "$model" != */* ]] && [ "$(jq -r '.agent // ""' <<<"$row")" = claude ]; then
+    via=""
+    if [ -n "$profile" ] && [ -d "$ws" ] && profile_exists "$ws" "$profile" 2>/dev/null; then via="$(profile_get "$ws" "$profile" via 2>/dev/null || true)"; fi
+    [ "$via" = gateway ] || kind=direct
+  fi
+  case "$kind" in
+    named) printf 'gw\t%s' "$model"; return 0 ;;
+    unknown|direct) printf '%s\t' "$kind"; return 0 ;;
+  esac
   if [ -z "$profile" ] || [ ! -d "$ws" ] || ! profile_exists "$ws" "$profile" 2>/dev/null; then printf 'unknown\t'; return 0; fi
   via="$(profile_get "$ws" "$profile" via 2>/dev/null || true)"
   [ "$via" = gateway ] || { printf 'direct\t'; return 0; }
@@ -2700,10 +2708,11 @@ _gwa_restart_of() { # <box row> [model]
 
 # A refused spelling, as a launch takes it once pools apply. A launch puts a gateway id that names no pool on its workspace's
 # own (_profile_gateway_pool, lib/profiles.sh), so only a named pool this box does not have (celgw/omp/<id>) is taken out.
-# Claude Code's launch does so for a bare claude id and an alias too. Nothing for a spelling no launch puts on a pool: those
-# two on another runtime, or an alias that stands for no one id (opusplan).
+# Claude Code's launch on a gateway profile does so for a bare claude id and an alias too. Nothing for a spelling no launch
+# puts on a pool: those two on another runtime, or an alias that stands for no one id (opusplan).
 _gwa_launch_model() { # <spelling> <runtime>
-  if [ "$2" = claude ]; then
+  # the gateway's own spelling keeps its prefix below: it is what sends a launch with no gateway profile there
+  if [ "$2" = claude ] && ! gateway_claude_route_p "$1"; then
     [[ "$(gateway_claude_alias_id "${1##*/}")" != claude-* ]] || printf '%s' "${1##*/}"
     return 0
   fi
