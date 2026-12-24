@@ -3,19 +3,27 @@
 # app's text files. A response is decoded back to the bytes the server would have sent without compression.
 source "$CEL_ROOT/tests/lib/dash-v2-helpers.sh"
 
-# 40 decisions make the decisions feed well past the 1 KB floor a response must clear to be compressed
+# 40 decisions make the decisions feed well past the 1 KB floor a response must clear to be compressed. Their ids are
+# their own: _v2_boot's mail already has 1000000000000000001 to ...004, and resolves the first.
 _v2_bulk_decisions() {
   local i
   for i in $(seq 1 40); do
-    printf '{"id":"10000000000000%05d","ts":"%s","to":"owner","from":"alpha-orch","kind":"decision","title":"pick style number %s with a long title to carry bytes","options":[{"label":"glossy","tradeoff":"pretty"},{"label":"flat","tradeoff":"quick"}]}\n' \
+    printf '{"id":"10000000000001%05d","ts":"%s","to":"owner","from":"alpha-orch","kind":"decision","title":"pick style number %s with a long title to carry bytes","options":[{"label":"glossy","tradeoff":"pretty"},{"label":"flat","tradeoff":"quick"}]}\n' \
       "$i" "$(_v2_ago $((3000 + i)))" "$i" >> "$T/inbox/alpha.jsonl"
   done
+}
+
+# the first answers may say only that the list is being read: a hundred bytes, too few to compress
+_v2_bulk_read() {
+  _v2_until 'decisions?ws=alpha' '.loading == [] and ([.items[] | select(.title | tostring | startswith("pick style number"))] | length) == 40' \
+    || { echo "the list was not read: $(_v2_get "$(_v2_url 'decisions?ws=alpha')" | jq -c '{loading, n: (.items | length)}')"; return 1; }
 }
 
 test_v2_feed_is_compressed_when_the_client_asks_and_decodes_to_the_plain_answer() {
   _v2_boot; _v2_bulk_decisions
   local url plain
   url="$(_v2_url 'decisions?ws=alpha')"
+  _v2_bulk_read || { _v2_down; return 1; }
   plain="$(curl -s -m 20 "$url" | wc -c)"
   curl -s -m 20 -D "$T/br.h" -o "$T/br.b" -H 'Accept-Encoding: br, gzip' "$url"
   assert_contains "$(tr -d '\r' < "$T/br.h" | tr 'A-Z' 'a-z')" "content-encoding: br"
@@ -29,6 +37,7 @@ test_v2_feed_falls_back_to_gzip_and_stays_plain_when_asked_for_neither() {
   _v2_boot; _v2_bulk_decisions
   local url
   url="$(_v2_url 'decisions?ws=alpha')"
+  _v2_bulk_read || { _v2_down; return 1; }
   curl -s -m 20 -D "$T/gz.h" -o /dev/null -H 'Accept-Encoding: gzip' "$url"
   assert_contains "$(tr -d '\r' < "$T/gz.h" | tr 'A-Z' 'a-z')" "content-encoding: gzip"
   curl -s -m 20 -D "$T/none.h" -o /dev/null "$url"
