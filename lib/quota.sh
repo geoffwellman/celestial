@@ -659,13 +659,15 @@ _cpa_usage_fetch() { # <provider> <token> <account>
     2??) printf '%s' "${out%$'\n'*}"; return 0 ;;
     401|403) printf 'the sign-in was refused (HTTP %s)' "$code"; return 2 ;;
     429)
-      # seconds from now, or a date (RFC 9110); anything else, or a time already past, is no time
+      # seconds from now, or a date (RFC 9110); anything else, or a time already past, is no time.
+      # Kept to for a week at most, so no answer can leave an account unasked for good.
       case "$after" in
         '') ;;
         *[!0-9]*) at="$(date -d "$after" +%s 2>/dev/null)" || at="" ;;
-        *) [ "${#after}" -gt 9 ] || at=$(( $(date +%s) + 10#$after )) ;;
+        *) [ "${#after}" -le 9 ] || after=999999999; at=$(( $(date +%s) + 10#$after )) ;;
       esac
       [ -n "$at" ] && [ "$at" -gt "$(date +%s)" ] || at=""
+      [ -z "$at" ] || [ $(( at - $(date +%s) )) -le 604800 ] || at=$(( $(date +%s) + 604800 ))
       printf 'rate limited (HTTP 429)%s' "${at:+$'\t'$at}"; return 1 ;;
     *) printf 'it answered HTTP %s' "$code"; return 1 ;;
   esac
@@ -681,7 +683,7 @@ _sub_hold_until() { # <cache-file> -> the time, when it is still ahead
   if [ "$at" -gt "$(date +%s)" ]; then printf '%s' "$at"; else rm -f -- "${1%.json}.hold"; fi
 }
 _sub_hold_words() { # <epoch seconds>
-  local f=%H:%M; [ $(( $1 - $(date +%s) )) -lt 86400 ] || f='%a %H:%M'
+  local f=%H:%M; [ $(( $1 - $(date +%s) )) -lt 86400 ] || f='%a %-d %b %H:%M'
   printf 'rate limited (HTTP 429), not asked again before %s' "$(date -d "@$1" "+$f")"
 }
 
@@ -2157,7 +2159,9 @@ quota_unread() {
       | [(.windows // [])[] | select(type == "object" and .unread == true)] as $u
       | select(($u | length) > 0)
       | (.extra.state // "") as $st
-      | ((.extra.reason // "") | if . == "" then ($s.extra.failed.why // "the read failed") else . end) as $r
+      # a working account keeps its own reason (its top-up is off, say): what matters here is why its read failed
+      | (((if $st == "enabled" or $st == "disabled" then .extra.failed.why else null end) // .extra.reason // "")
+         | if . == "" then "the read failed" else . end) as $r
       | {provider: $s.provider, who: ($s.label // $s.account), state: $st,
          read_at: ($u | map(.read_at) | sort | first),
          why: (if $st == "needs_login" then $r

@@ -1180,13 +1180,17 @@ test_a_last_known_window_read_hours_ago_is_unread_and_not_forecast() {
      extra: {state: "unreadable", reason: "the usage endpoint could not be read - it may be down"}},
     {provider: "claude", account: "cy", label: "cy@alpha.test",
      windows: [{name: "7d", used_pct: 50, resets_at: $r, stale: true, read_at: $o}],
-     extra: {state: "stale", reason: "token stale - refreshed next time this account serves traffic"}}]')"
+     extra: {state: "stale", reason: "token stale - refreshed next time this account serves traffic"}},
+    {provider: "claude", account: "di", label: "di@alpha.test",
+     windows: [{name: "7d", used_pct: 50, resets_at: $r, stale: true, read_at: $o}],
+     extra: {state: "disabled", reason: "top-up is off", failed: {why: "it answered HTTP 503", read_at: $o}}}]')"
   assert_eq "$(printf '%s' "$subs" | jq -c '.[0]' | sub_row_now | jq -c '[.windows[].unread]')" '[true,true]'
   assert_eq "$(printf '%s' "$subs" | jq -c '.[1]' | sub_row_now | jq -c '[.windows[].unread]')" '[null]'
   # ben's ten-minute-old reading still forecasts; ana's three-hour-old one does not
   assert_eq "$(printf '%s' "$subs" | quota_at_risk | jq -r '[.[].who] | join(",")')" 'ben@alpha.test'
   local u; u="$(printf '%s' "$subs" | quota_unread)"
-  assert_eq "$(printf '%s' "$u" | jq -r '[.[].who] | join(",")')" 'ana@alpha.test,cy@alpha.test'
+  assert_eq "$(printf '%s' "$u" | jq -r '[.[].who] | join(",")')" 'ana@alpha.test,cy@alpha.test,di@alpha.test'
+  assert_eq "$(printf '%s' "$u" | jq -r '.[2].why')" 'it answered HTTP 503 - see cel quota'
   assert_eq "$(printf '%s' "$u" | jq -c '.[0] | [.read_at, .state, .last]')" "[\"$old\",\"needs_login\",[\"7d 90% not forecast\",\"7d Fable 37% not forecast\"]]"
   assert_eq "$(printf '%s' "$u" | jq -r '.[0].why')" \
     'needs login: cel gateway login claude - the gateway cannot refresh it (invalid grant)'
@@ -1436,6 +1440,13 @@ test_a_rate_limited_account_is_not_asked_before_the_time_it_was_given() {
   assert_eq "$(_reads)" 2 || fail=1
   [ ! -e "$hold" ] || { echo "a time that is past was kept"; fail=1; }
   printf 'fixture-cpa-claude-one 429 slow\n' > "$T/codes"
+  # years away: a week, no more
+  for at in 999999999 99999999999999999999 'Fri, 01 Jan 2060 00:00:00 GMT'; do
+    rm -f "$hold"; printf '%s' "$at" > "$T/retry"; _one_read >/dev/null
+    [ $(( $(cat "$hold") - $(date +%s) )) -le 604800 ] && [ $(( $(cat "$hold") - $(date +%s) )) -gt 604700 ] \
+      || { echo "not kept to a week: $at"; fail=1; }
+  done
+  rm -f "$hold"
   for at in '' 0 soon 'Thu, 01 Jan 2026 00:00:00 GMT'; do
     printf '%s' "$at" > "$T/retry"; : > "$T/hits"
     _one_read >/dev/null; _one_read >/dev/null
