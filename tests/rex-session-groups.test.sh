@@ -1180,6 +1180,103 @@ test_rex_session_close_keeps_a_session_whose_windows_it_cannot_read() {
   _sg_down
 }
 
+# A SANDBOXED LANE'S FINISHED WINDOW. Each lane is a window of the product's session,
+# its receipt naming its sandbox; its program has ended unless a test says it runs.
+_sg_lane() { # <name> <sandbox id> [running]
+  ( env_role=solo wsdir="$WS" _REX_PRODUCT=widget \
+    _rex_launch "$1" omp "$WS/repos/widget" "$1" "env CEL_ROLE=solo" ) >/dev/null 2>&1 || return 1
+  local f="$CEL_REX_STATE/$1.json" i
+  jq --arg s "$2" '.sandbox = $s' "$f" > "$RT/lane" && chmod 600 "$RT/lane" && mv "$RT/lane" "$f"
+  [ "${3:-}" != running ] || return 0
+  kill "$(jq -r .pid "$f")"
+  for i in {1..50}; do _rex_live "$f" || return 0; sleep 0.1; done
+  return 1
+}
+_sg_sandboxes() { # <id> <state> <saved: true|false|none|behind>...: what cel sandbox list --all answers
+  local e
+  mkdir -p "$RT/celroot/bin"
+  for e in "$CEL_ROOT"/*; do [ "${e##*/}" = bin ] || ln -sfn "$e" "$RT/celroot/${e##*/}"; done
+  while [ $# -ge 3 ]; do
+    jq -n --arg id "$1" --arg st "$2" --arg sv "$3" '{id:$id,state:$st,life:(if $sv == "none" then {}
+      elif $sv == "behind" then {saved:{at:1,complete:true,working:true}} else {saved:{at:1,complete:($sv == "true")}} end)}'
+    shift 3
+  done | jq -s . > "$RT/sandboxes.json"
+  printf '#!/bin/bash\necho "$*" >> %q\n[ "$*" = "sandbox list --all" ] && exec cat %q\nexit 1\n' "$RT/cel-calls" "$RT/sandboxes.json" > "$RT/celroot/bin/cel"
+  chmod +x "$RT/celroot/bin/cel"
+}
+_sg_tick() { CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null 2>&1; }
+
+test_rex_sweep_closes_a_lanes_window_once_its_sandbox_is_gone_and_saved() {
+  _sg_setup
+  _sg_host && _sg_lane widget-done sb-done && _sg_lane widget-shut sb-shut || { echo 'fixture: no lanes'; _sg_down; return 1; }
+  local host; host="$(_sg_field widget-orch .rex_session)"
+  # one lane's window was closed by hand: only its receipt is left
+  "$CEL_REX_BIN" window close -s "$host" "$(_sg_field widget-shut .rex_window)" >/dev/null || { _sg_down; return 1; }
+  _sg_sandboxes sb-done destroyed true sb-shut destroyed true
+  _sg_tick; _sg_tick
+  assert_eq "$(_sg_windows "$host")" widget-orch || { echo 'the finished window was kept'; _sg_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-done.json" ] && [ ! -e "$CEL_REX_STATE/widget-shut.json" ] \
+    || { echo 'a receipt of a window that is gone was kept'; _sg_down; return 1; }
+  # nothing finished is left to judge: the records are not read again
+  : > "$RT/cel-calls"; _sg_tick
+  assert_eq "$(cat "$RT/cel-calls")" "" || { _sg_down; return 1; }
+  # a receipt that does not parse, first in the folder, stops no other lane's
+  _sg_lane widget-late sb-done || { _sg_down; return 1; }
+  printf '{"sandbox":"sb-done",' > "$CEL_REX_STATE/aa-torn.json"
+  CEL_ROOT="$RT/celroot" _rex_sweep_sandbox_windows >/dev/null 2>&1; rm -f "$CEL_REX_STATE/aa-torn.json"
+  assert_eq "$(_sg_windows "$host")" widget-orch || { echo 'a torn receipt stopped the sweep'; _sg_down; return 1; }
+  _sg_down
+}
+
+# A relaunch holds its receipt's lock while it moves the new receipt in, and Rex can
+# answer with something that is no list: neither a window nor a receipt goes then.
+test_rex_sweep_leaves_a_lane_that_is_being_relaunched_or_that_rex_does_not_speak_of() {
+  _sg_setup
+  _sg_host && _sg_lane widget-done sb-done || { echo 'fixture: no lane'; _sg_down; return 1; }
+  local host f="$CEL_REX_STATE/widget-done.json" fd
+  host="$(_sg_field widget-orch .rex_session)"
+  _sg_sandboxes sb-done destroyed true
+  exec {fd}>>"$f.lock"; flock -n "$fd" || { _sg_down; return 1; }
+  _sg_tick
+  assert_contains "$(_sg_windows "$host")" widget-done || { echo 'closed under a launch'; exec {fd}>&-; _sg_down; return 1; }
+  exec {fd}>&-
+  # the receipt changed hands after the records were read: another sandbox, not in them
+  ! _rex_lane_window_close "$f" sb-other >/dev/null || { echo 'closed for another sandbox'; _sg_down; return 1; }
+  local answer
+  for answer in '' '{}' '{"error":"busy"}' 'null'; do
+    ( _rex_cli() { printf '%s' "$answer"; }; ! _rex_lane_window_close "$f" sb-done >/dev/null ) \
+      || { echo "closed on the answer [$answer]"; _sg_down; return 1; }
+    [ -f "$f" ] || { echo "the receipt went on the answer [$answer]"; _sg_down; return 1; }
+  done
+  _sg_tick
+  assert_eq "$(_sg_windows "$host")" widget-orch || { _sg_down; return 1; }
+  _sg_down
+}
+
+# Each window here lacks one thing: its work saved, its sandbox gone for good, its
+# program ended, or the window to itself.
+test_rex_sweep_keeps_a_lanes_window_that_is_not_finished_saved_and_alone() {
+  _sg_setup
+  _sg_host && _sg_lane widget-unsaved sb-unsaved && _sg_lane widget-nosave sb-nosave && _sg_lane widget-behind sb-behind && _sg_lane widget-failed sb-failed \
+    && _sg_lane widget-lost sb-lost && _sg_lane widget-asleep sb-asleep && _sg_lane widget-live sb-live running \
+    && _sg_lane widget-shared sb-shared && _sg_lane widget-unknown sb-unknown || { echo 'fixture: no lanes'; _sg_down; return 1; }
+  local host before; host="$(_sg_field widget-orch .rex_session)"
+  # a terminal the owner opened in a lane's window
+  "$CEL_REX_BIN" split -s "$host" -b "$(_sg_field widget-shared .rex_block)" --cwd "$RT" --json -- sleep 300 >/dev/null || { _sg_down; return 1; }
+  before="$(_sg_windows "$host")"
+  _sg_sandboxes sb-unsaved destroyed false sb-nosave destroyed none sb-behind destroyed behind sb-failed failed true sb-lost lost true \
+    sb-asleep stopped true sb-live destroyed true sb-shared destroyed true
+  _sg_tick; _sg_tick
+  assert_eq "$(_sg_windows "$host")" "$before" || { echo 'a window that should stay was closed'; _sg_down; return 1; }
+  assert_eq "$(ls "$CEL_REX_STATE"/widget-*.json | wc -l)" 10 || { _sg_down; return 1; }
+  # and nothing closes when the records cannot be read
+  printf '#!/bin/bash\nexit 1\n' > "$RT/celroot/bin/cel"
+  _sg_lane widget-late sb-shut || { _sg_down; return 1; }
+  _sg_tick
+  assert_contains "$(_sg_windows "$host")" widget-late || { _sg_down; return 1; }
+  _sg_down
+}
+
 # THE SWEEP CLOSES AN EMPTY SESSION A CLIENT IS ATTACHED TO, AND TELLS THE OWNER ONCE.
 # The owner's Rex app is a client of every session, so a client keeps none. Each
 # session the sweep closes is noted; the steward's next tick takes the notes, and a

@@ -965,6 +965,52 @@ _rex_sweep_sessions() {
   done
   return 0
 }
+# A SANDBOXED LANE'S WINDOW CLOSES ONCE ITS SANDBOX IS GONE AND ITS WORK IS SAVED.
+# Rex keeps every agent's terminal after its program ends (--keep-open), and a lane's
+# program, `cel sandbox attach <id> --window`, ends when its sandbox is destroyed.
+# Closed here only when all of it holds: the sandbox's record says destroyed and its
+# last save complete, with no work possible after it; the lane's process is gone; and
+# Rex shows the window holding that one terminal with nothing running in it, or only
+# the idle shell a Rex restart left (_rex_close_dead_terminal proves it, twice). A
+# stopped sandbox's window waits and attaches again; a failed or lost one's, and one
+# whose work was not all saved, stays for the owner to read. A receipt whose window is
+# already gone goes too, by the same rule. The records are read once, on this host,
+# and only when a finished lane is there to judge.
+_rex_sweep_sandbox_windows() {
+  local dir f sbx gone=""
+  local -a lanes=()
+  dir="$(_rex_state)"
+  compgen -G "$dir/*.json" >/dev/null || return 0
+  _rex_sweep_held && return 0
+  mapfile -t lanes < <(grep -lE '"sandbox": ?"[^"]' -- "$dir"/*.json 2>/dev/null)
+  for f in ${lanes[@]+"${lanes[@]}"}; do
+    [ ! -L "$f" ] && _rex_receipt_valid "$f" && ! _rex_live "$f" || continue
+    if [ -z "$gone" ]; then
+      gone="$(timeout -k 1 "${CEL_REX_SANDBOX_STATUS_SECS:-5}" "$CEL_ROOT/bin/cel" sandbox list --all 2>/dev/null </dev/null \
+        | jq -r '.[] | select(.state == "destroyed" and .life.saved.complete == true and .life.saved.working != true) | .id' 2>/dev/null)" || return 0
+      [ -n "$gone" ] || return 0
+    fi
+    sbx="$(_rex_lane_window_close "$f" "$gone")" || continue
+    c_ok "the Rex window of $(basename "$f" .json) is closed: its sandbox $sbx is gone and its work is saved" >&2
+  done
+  return 0
+}
+# ONE FINISHED LANE'S WINDOW, judged and closed under its receipt's lock, which a launch
+# holds while it moves a new receipt in: what was read before the lock is read again.
+# The receipt goes only once Rex itself says the window is gone. <gone>: the sandboxes
+# that are gone with their work saved, one a line. Prints the lane's. 0 closed.
+_rex_lane_window_close() ( # <receipt> <gone>
+  f="$1"
+  { exec {fd}>>"$f.lock"; } 2>/dev/null && flock -n "$fd" || exit 1
+  [ -f "$f" ] && _rex_receipt_valid "$f" && ! _rex_live "$f" || exit 1
+  IFS=$'\t' read -r sbx s < <(jq -r '[(.sandbox // ""), (.rex_session // "")] | @tsv' "$f")
+  [ -n "$sbx" ] && [ -n "$s" ] && grep -qxF -- "$sbx" <<<"$2" || exit 1
+  _rex_close_dead_terminal "$f" || true
+  _rex_container_absent "$f" || exit 1
+  rm -f -- "$f" "$(_rex_subagent_overlay "$f")"
+  _rex_product_settle "$s" >/dev/null 2>&1
+  printf '%s' "$sbx"
+)
 # One line per receipt that names a Rex block: <receipt name>, its block, its
 # session, its pid, and 1 when that process is live (_rex_live).
 _rex_receipt_rows() {
@@ -1703,6 +1749,17 @@ _rex_container_proven() { # <receipt> <live 0|1>
     jq -e "$_REX_FINISHED_JQ" <<<"$info" >/dev/null 2>&1
   fi
 }
+# 0 only when Rex answered with a list, and the receipt's window (or session) is not in
+# it; anything else - no answer, an answer that is no list - is not proof it is gone.
+_rex_container_absent() { # <receipt>
+  local scope s w j
+  IFS=$'\t' read -r scope s w < <(jq -r '[(.rex_scope // "session"), (.rex_session // ""), (.rex_window // "-")] | @tsv' "$1")
+  [ -n "$s" ] || return 1
+  ! _rex_session_unlisted "$s" || return 0
+  [ "$scope" = window ] && [ "$w" != - ] || return 1
+  j="$(_rex_cli --autostart=false window ls -s "$s" --json 2>/dev/null)" || return 1
+  jq -e --arg w "$w" '(.windows | type == "array") and ([.windows[] | .window_id] | index($w) == null)' <<<"$j" >/dev/null 2>&1
+}
 _rex_container_present() { # <receipt> -> 0 present, 1 absent, 2 unknown
   local f="$1" scope s w j
   IFS=$'\t' read -r scope s w < <(jq -r '[(.rex_scope // "session"), .rex_session, (.rex_window // "-")] | @tsv' "$f")
@@ -2378,7 +2435,7 @@ _rex_close_restored_shells() {
   return 0
 }
 
-# A REVIEWER'S OWN DEAD TERMINAL, by its receipt - never by its label, which
+# A REVIEWER'S OR A LANE'S OWN DEAD TERMINAL, by its receipt - never by its label, which
 # another session may carry: the window its receipt names in its product
 # agent's session (rex_scope window, the shape a reviewer has), or the
 # session it opened for itself (session). Closed only while that window or
@@ -2387,7 +2444,7 @@ _rex_close_restored_shells() {
 # _rex_shell_idle) and the receipt's PID generation has exited - proven
 # twice, the second just before the close. The receipt stays: it is the
 # reviewer's evidence. 0 closed; 1 not proven, or nothing there to close.
-_rex_close_dead_reviewer_terminal() { # <receipt>
+_rex_close_dead_terminal() { # <receipt>
   local f="$1" scope s w
   _rex_dead_terminal_proven "$f" && _rex_dead_terminal_proven "$f" || return 1
   IFS=$'\t' read -r scope s w < <(jq -r '[(.rex_scope // "session"), .rex_session, (.rex_window // "-")] | @tsv' "$f")
@@ -2590,7 +2647,7 @@ _rex_cel() (
 #     says its run in its terminal ended (rex_launch_left_nothing) - the dead
 #     terminal its own receipt names (its window, or its session) is closed
 #     first when Rex proves nothing runs there - a finished program, or the
-#     idle shell the restart restored in it (_rex_close_dead_reviewer_terminal),
+#     idle shell the restart restored in it (_rex_close_dead_terminal),
 #     which the summary lists - never a session found by label; a terminal
 #     still shown holding only the finished program is ended too - so only
 #     its registry row goes; its checkout, native session and verdicts stay,
@@ -2626,7 +2683,7 @@ _rex_restore_reviewers() { # <names, one per line>
     again=0
     [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" && [ "$(jq -r '.pid | tostring' "$f")" != "$oldpid" ] && again=1
     if [ "$again" = 0 ]; then
-      if _rex_close_dead_reviewer_terminal "$f"; then closed+="${closed:+, }$name"; fi
+      if _rex_close_dead_terminal "$f"; then closed+="${closed:+, }$name"; fi
       rc=0; rr="$(_rex_cel gc retire-target "$ws" "$repo" "$pr" 0 "$focus" "$kind" 2>/dev/null)" || rc=$?
       status="$(jq -r '.status // "" | strings' <<<"${rr:-null}" 2>/dev/null)" || status=""
       case "$rc:$status" in
@@ -2959,6 +3016,7 @@ rex_generation_tick() {
     _rex_generation_commit "$status" "$now" || { _rex_generation_unlock; return 1; }
     out="$(_rex_resume_owed)"
     [ -z "$out" ] || printf 'owed\t%s\t-\n%s\n' "$cur" "$out"
+    _rex_sweep_sandbox_windows
     _rex_sweep_sessions
     _rex_generation_unlock; return 0
   fi

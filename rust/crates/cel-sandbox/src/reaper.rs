@@ -936,6 +936,7 @@ fn repair_race_record(r: Receipt) -> (Receipt, bool) {
                 at,
                 complete: false,
                 refs,
+                working: false,
                 unsaved: Vec::new(),
                 stored: None,
                 error: Some(error),

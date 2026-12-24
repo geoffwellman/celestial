@@ -762,7 +762,8 @@ async fn attach_program(a: &Args, p: &Any, pid: &str) -> Result<i64> {
 /// started or woken, no hold: a waiting window is not use), attaching again
 /// once the sandbox runs. When it ends while the sandbox still runs (a detach,
 /// a dropped connection) it says so and attaches again after a bounded backoff.
-/// A destroyed, failed, lost or missing sandbox ends the window with a line.
+/// A destroyed, failed, lost or missing sandbox ends the window with a line that
+/// says whether it closes by itself (`window::end_words`).
 async fn attach_window(a: &Args, id: &str) -> Out {
     let r = receipt::load(id)?;
     if !crate::agentlife::is_agent(&r) {
@@ -774,30 +775,35 @@ async fn attach_window(a: &Args, id: &str) -> Out {
     let poll = Duration::from_secs(window::poll_secs());
     let retry_max = window::retry_max_secs();
     let state_now = || receipt::load(id).ok().map(|r| r.state);
-    let (mut waiting, mut attempt, mut code) = (false, 0u32, 0i64);
+    // what it last said it waits on
+    let mut waiting: Option<State> = None;
+    let (mut attempt, mut code) = (0u32, 0i64);
     loop {
-        match window::next(state_now()) {
+        let state = state_now();
+        match window::next(state) {
             Next::End(what) => {
+                let saved = receipt::load(id).ok().and_then(|r| r.life.saved);
                 eprintln!(
-                    "cel sandbox attach --window: sandbox {id} is {what}: this window ends. Its agent's cel agent start line opens a new window"
+                    "cel sandbox attach --window: {}",
+                    window::end_words(id, &what, saved.as_ref())
                 );
                 return Ok((Value::Null, if code == 0 { 0 } else { 1 }));
             }
             Next::Wait => {
-                if !waiting {
+                if waiting != state {
                     eprintln!(
-                        "cel sandbox attach --window: sandbox {id} is stopped: this window waits, and attaches again once it runs. Mail to its agent, or cel sandbox attach {id}, resumes it - the window does not"
+                        "cel sandbox attach --window: {}",
+                        window::wait_words(id, state)
                     );
-                    waiting = true;
+                    waiting = state;
                 }
                 tokio::time::sleep(poll).await;
                 continue;
             }
             Next::Attach => {}
         }
-        if waiting {
+        if waiting.take().is_some() {
             eprintln!("cel sandbox attach --window: sandbox {id} runs again: attaching");
-            waiting = false;
         }
         let started = std::time::Instant::now();
         code = match attach_once(a, id).await {
