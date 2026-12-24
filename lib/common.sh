@@ -704,6 +704,15 @@ cel_box_units_refusal() { # <what> -> the line a refused writer says
   printf 'not rewriting %s from a non-installed checkout (%s)' "$1" "$CEL_ROOT"
 }
 
+# Enable a unit whose file was just written, or that is not enabled yet. ASKED FIRST, since the steward's every tick
+# comes here: `systemctl enable` reloads the whole manager even when it changes nothing, and a reload starts each
+# waiting timer's OnActiveSec again - gc's own timer ran it once more 3 minutes later, and the hourly labels ran every
+# 10 to 15 minutes.
+cel_unit_enable() { # <unit> <1 when its file was just written>
+  [ "$2" = 1 ] || ! systemctl --user is-enabled --quiet "$1" >/dev/null 2>&1 || return 0
+  systemctl --user enable "$1" >/dev/null 2>&1 || true
+}
+
 # What a unit points at a cel checkout with, its drop-ins included, one
 # "<kind><TAB><path>" per line: exec - each `<root>/bin/cel` its ExecStart*
 # lines run; root - an Environment CEL_ROOT=; path - an Environment PATH

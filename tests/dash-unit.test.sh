@@ -39,7 +39,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1",int(sys.argv[1])),H).serve_forever()' "$DU_PORT" "$DU_SERVED" >/dev/null 2>&1 &
     echo $! >"$DU_PID" ;;
   *is-active*) cat "$DU_ACTIVE" 2>/dev/null || echo inactive ;;
-  *is-enabled*) echo enabled ;;
+  *is-enabled*) [ ! -e "$DU_ACTIVE.disabled" ] || { echo disabled; exit 1; }; echo enabled ;;
 esac
 exit 0
 S
@@ -87,6 +87,30 @@ test_dash_ensure_starts_the_unit_not_a_fork() {
   assert_contains "$(cat "$DU_LOG")" "--user daemon-reload"
   assert_contains "$(cat "$DU_LOG")" "start cel-dash.service"
   [ ! -e "$T/forked" ] || { echo "ensure forked a server"; _du_down; return 1; }
+  _du_down
+}
+
+# THE STEWARD ENSURES THE DASHBOARD EVERY TICK. `systemctl enable` reloads the user manager even when it changes
+# nothing, and a reload starts every waiting timer's OnActiveSec again: gc ran twice within 30 seconds. So a tick that
+# finds the unit as it should be reloads nothing, and one that finds it disabled still enables it.
+test_dash_and_pages_ensured_again_reload_nothing() {
+  _du_setup
+  local log="$T/logs/pages.log"
+  # shellcheck source=lib/pages.sh
+  source "$CEL_ROOT/lib/pages.sh"
+  _dash_unit_install "$PORT" 127.0.0.1 "$T/logs/dash.log"
+  _pages_unit_install cel-pages "$log"
+  assert_contains "$(cat "$DU_LOG")" "--user enable cel-dash.service" || { _du_down; return 1; }
+  assert_contains "$(cat "$DU_LOG")" "--user enable cel-pages.service" || { _du_down; return 1; }
+  : >"$DU_LOG"; _DASH_UNIT_CHANGED=0
+  _dash_unit_install "$PORT" 127.0.0.1 "$T/logs/dash.log"
+  _pages_unit_install cel-pages "$log"
+  ! grep -E 'daemon-reload| enable ' "$DU_LOG" || { echo "a second ensure reloaded the manager"; _du_down; return 1; }
+  : >"$DU_ACTIVE.disabled"
+  _dash_unit_install "$PORT" 127.0.0.1 "$T/logs/dash.log"
+  _pages_unit_install cel-pages "$log"
+  assert_contains "$(cat "$DU_LOG")" "--user enable cel-dash.service" || { _du_down; return 1; }
+  assert_contains "$(cat "$DU_LOG")" "--user enable cel-pages.service" || { _du_down; return 1; }
   _du_down
 }
 

@@ -196,7 +196,7 @@ _pages_unit_install() { # <unit> <log> [--public]
     mkdir -p "$dir"; printf '%s\n' "$new" >"$f"; _PAGES_UNIT_CHANGED=1
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
-  systemctl --user enable "$unit.service" >/dev/null 2>&1 || true
+  cel_unit_enable "$unit.service" "$_PAGES_UNIT_CHANGED"
 }
 
 _pages_ensure() { # <public 0|1>
