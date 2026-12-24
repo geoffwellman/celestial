@@ -22,8 +22,9 @@ const USAGE: &str = "cel store - the inbox's mailboxes, one SQLite file per work
                                 record, then what the readers see
   cel store export [--from DIR] --to DIR [--workspace WS]...
                                 write the store back as files, byte for byte
---workspace limits a verb to the workspaces named (repeatable); a name that neither the files nor the
-store know is refused, and nothing is done. A refused workspace does not stop the others.
+--workspace limits a verb to the workspaces named (repeatable). A name that neither the files nor the
+store know is refused, and for export one that the store does not hold; nothing is done then. A
+workspace refused for its own mail does not stop the others.
 DIR defaults to this box's inbox folder for import (with --to) and verify, but the box's folder must be
 named with --from. Nothing uses the store yet.";
 
@@ -166,7 +167,10 @@ fn run_verify(from: &Path, to: Option<PathBuf>, only: &BTreeSet<String>) -> std:
         return Ok(1);
     }
     if let Some(ws) = unknown(only, from, &store)? {
-        return Ok(refuse_unknown("verify", &ws));
+        return Ok(refuse(
+            "verify",
+            &format!("--workspace {ws}: neither the files nor the store know that workspace - nothing was done"),
+        ));
     }
     let v = verify::verify(from, &store, only)?;
     for l in &v.lines {
@@ -205,8 +209,14 @@ fn run_export(
         );
         return Ok(1);
     }
-    if let Some(ws) = unknown(only, from, &store)? {
-        return Ok(refuse_unknown("export", &ws));
+    // Only what the store holds can be written back: a workspace that is still
+    // only files is refused, not reported as no files written.
+    let held = store.names()?;
+    if let Some(ws) = only.iter().find(|w| !held.contains(w)) {
+        return Ok(refuse(
+            "export",
+            &format!("--workspace {ws}: the store does not hold that workspace - nothing was done"),
+        ));
     }
     let out = export::export(&store, &to, only)?;
     for r in &out.refused {
@@ -224,13 +234,6 @@ fn unknown(only: &BTreeSet<String>, from: &Path, store: &Store) -> std::io::Resu
     let mut known = import::file_workspaces(from).unwrap_or_default();
     known.extend(store.names()?);
     Ok(only.iter().find(|w| !known.contains(*w)).cloned())
-}
-
-fn refuse_unknown(sub: &str, ws: &str) -> i32 {
-    refuse(
-        sub,
-        &format!("--workspace {ws}: neither the files nor the store know that workspace - nothing was done"),
-    )
 }
 
 fn refuse(sub: &str, why: &str) -> i32 {

@@ -230,6 +230,43 @@ fn each_verb_names_one_workspace_at_a_time() {
     );
 }
 
+/// Export is the way back to files: a workspace asked for by name that the
+/// store does not hold is refused, not reported as zero files written.
+#[test]
+fn export_refuses_a_workspace_the_store_does_not_hold() {
+    let b = Box2::new("absent");
+    b.put("alpha.jsonl", &rec("1"));
+    b.put("beta.jsonl", &rec("2"));
+    assert_eq!(
+        b.cel("import", "files", "store", &["--workspace", "alpha"]),
+        0
+    );
+    let to = b.at("out");
+    let args: Vec<String> = [
+        "export",
+        "--from",
+        b.at("store").to_str().unwrap(),
+        "--to",
+        to.to_str().unwrap(),
+        "--workspace",
+        "beta",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    std::fs::copy(
+        b.at("files").join("beta.jsonl"),
+        b.at("store").join("beta.jsonl"),
+    )
+    .unwrap();
+    assert_ne!(
+        cel_store::main(&args),
+        0,
+        "beta is only a file, not in the store"
+    );
+    assert!(!to.join("beta.jsonl").exists());
+}
+
 /// A damaged store file refuses its own workspace, named, and the others are
 /// still verified, exported and read. The damaged workspace comes first in
 /// name order, so a run that stopped at its refusal would leave the rest out.

@@ -261,7 +261,7 @@ fn plan(bytes: &[u8], prev: Option<&Provenance>) -> Plan {
 /// One workspace, as a refusal or its report line. Any failure of the store
 /// itself is this workspace's refusal, named with its file.
 fn import_one(store: &Store, src: &Path, ws: &str, replace: bool) -> Result<String, String> {
-    match import_ws(store, src, ws, replace) {
+    match db::naming(&store.file(ws), import_ws(store, src, ws, replace)) {
         Ok(r) => r,
         Err(e) => Err(format!("{ws}: {e} - nothing of {ws} was imported")),
     }

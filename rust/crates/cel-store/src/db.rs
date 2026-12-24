@@ -80,6 +80,18 @@ fn named<T>(path: &Path, r: rusqlite::Result<T>) -> io::Result<T> {
     r.map_err(|e| io::Error::other(format!("{}: {e}", path.display())))
 }
 
+/// Names `path` in an error that is still SQLite's own: damage found once the
+/// file is open says no more than "malformed".
+pub(crate) fn naming<T>(path: &Path, r: io::Result<T>) -> io::Result<T> {
+    r.map_err(|e| {
+        if e.get_ref().is_some_and(|i| i.is::<rusqlite::Error>()) {
+            io::Error::other(format!("{}: {e}", path.display()))
+        } else {
+            e
+        }
+    })
+}
+
 /// The mailboxes of one inbox folder: each workspace's mail is `<folder>/<ws>.db`.
 /// Opening one touches nothing until a method runs.
 #[derive(Clone, Debug)]
@@ -174,8 +186,12 @@ impl Store {
     /// a schema yet (an empty file). Creates nothing.
     pub(crate) fn open_read(&self, ws: &str) -> io::Result<Option<Connection>> {
         let path = self.file(ws);
-        if !path.is_file() {
-            return Ok(None);
+        // Only a file that is not there is no mail: one that cannot be looked
+        // at is an error.
+        match std::fs::metadata(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
         }
         let conn = named(&path, Connection::open_with_flags(&path, rw_flags()))?;
         named(&path, conn.busy_timeout(BUSY))?;
@@ -268,7 +284,7 @@ fn check_version(v: i64, path: &Path) -> io::Result<()> {
 /// A store file names its workspace in its own `meta`. A file copied or renamed
 /// by hand names another, and is refused, with both names.
 fn check_name(conn: &Connection, ws: &str, path: &Path) -> io::Result<()> {
-    match meta_get(conn, "name")? {
+    match naming(path, meta_get(conn, "name"))? {
         Some(n) if n == ws => Ok(()),
         Some(n) => Err(io::Error::other(format!(
             "{}: this file is workspace '{n}', not '{ws}' - it was copied or renamed by hand; refused",

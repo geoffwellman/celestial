@@ -92,7 +92,15 @@ impl Store {
         let Some(c) = self.open_read(ws)? else {
             return Ok(None);
         };
-        Ok(db::mailbox_exists(&c)?.then_some(c))
+        Ok(db::naming(&self.file(ws), db::mailbox_exists(&c))?.then_some(c))
+    }
+
+    /// The rows of the mailbox `ws`, or None when it has none.
+    fn rows_of(&self, ws: &str) -> io::Result<Option<Vec<db::Row>>> {
+        let Some(c) = self.mailbox_read(ws)? else {
+            return Ok(None);
+        };
+        db::naming(&self.file(ws), db::rows(&c)).map(Some)
     }
 }
 
@@ -149,10 +157,9 @@ impl Mailboxes for Store {
                     raw: r.get::<_, String>(1)?.into_bytes(),
                 })
             })
-            .io()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .io()?;
-        Ok(lines)
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .io();
+        db::naming(&self.file(ws), lines)
     }
 
     fn create(&self, ws: &str) -> io::Result<()> {
@@ -174,15 +181,12 @@ impl Mailboxes for Store {
     }
 
     fn look(&self, ws: &str) -> io::Result<Option<Scan>> {
-        let Some(c) = self.mailbox_read(ws)? else {
-            return Ok(None);
-        };
-        Ok(Some(db::scan_of(&db::rows(&c)?)))
+        Ok(self.rows_of(ws)?.map(|rows| db::scan_of(&rows)))
     }
 
     fn bytes(&self, ws: &str) -> io::Result<Vec<u8>> {
-        let c = self.mailbox_read(ws)?.ok_or_else(|| no_mailbox(ws))?;
-        Ok(db::bytes_of(&db::rows(&c)?))
+        let rows = self.rows_of(ws)?.ok_or_else(|| no_mailbox(ws))?;
+        Ok(db::bytes_of(&rows))
     }
 
     fn unread_index(&self, ws: &str) -> io::Result<Option<Index>> {
@@ -207,11 +211,10 @@ impl Mailboxes for Store {
                     to: r.get(2)?,
                 })
             })
-            .io()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .io()?;
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .io();
         Ok(Some(Index {
-            items,
+            items: db::naming(&self.file(ws), items)?,
             corrupt: None,
         }))
     }
@@ -249,7 +252,8 @@ impl Mailboxes for Store {
         let Some(c) = self.open_read(ws)? else {
             return Ok(None);
         };
-        Ok(cursor_body(&c, name)?.map(|b| Cursor::parse(&b)))
+        let body = db::naming(&self.file(ws), cursor_body(&c, name))?;
+        Ok(body.map(|b| Cursor::parse(&b)))
     }
 
     fn interrupted(&self, _ws: &str) -> bool {
@@ -316,17 +320,21 @@ impl StoreHeld {
 
     /// Runs `f` as one transaction: all of its changes kept, or none.
     fn step<T>(&self, f: impl FnOnce(&Connection) -> io::Result<T>) -> io::Result<T> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).io()?;
-        let v = f(&tx)?;
-        db::mark_written(&tx)?;
-        tx.commit().io()?;
-        Ok(v)
+        let done = (|| {
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).io()?;
+            let v = f(&tx)?;
+            db::mark_written(&tx)?;
+            tx.commit().io()?;
+            Ok(v)
+        })();
+        db::naming(&self.file, done)
     }
 }
 
 impl Held for StoreHeld {
     fn load(&self) -> io::Result<Scan> {
-        Ok(db::scan_of(&db::rows(&self.conn)?))
+        let rows = db::naming(&self.file, db::rows(&self.conn))?;
+        Ok(db::scan_of(&rows))
     }
 
     fn append(&self, lines: &str) -> io::Result<()> {

@@ -40,7 +40,7 @@ pub fn verify(src: &Path, store: &Store, only: &BTreeSet<String>) -> io::Result<
     let mut v = Verdict::default();
     for ws in wss.iter().filter(|w| only.is_empty() || only.contains(*w)) {
         checked += 1;
-        match check_one(src, &*files, store, ws) {
+        match db::naming(&store.file(ws), check_one(src, &*files, store, ws)) {
             Ok(Ok(c)) => {
                 boxes += usize::from(c.mailbox);
                 records += c.records;
