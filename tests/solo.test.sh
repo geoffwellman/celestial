@@ -24,6 +24,11 @@ _solo_setup() { # [author] [reviewDecision] [rollup-conclusion] [draft] [state]
   # reviews are STUB_REVIEWS. Each merge's --body is appended to
   # $T/merge-body, each comment's to $T/comment-body (one line each;
   # STUB_COMMENT_FAIL refuses comments, STUB_MERGE_FAIL the merge).
+  # STUB_MERGE_LOST: the merge gives no answer. `merged`, it went through and the
+  # PR reads merged from then on (`merged-late`: from the third read on;
+  # `merged-other`: at another head; `merged-nohead`: naming none); `gone`, and no
+  # read of the PR answers after it.
+  export CEL_LAND_READ_BACK_PAUSES="0 0 0"
   export STUB_HEAD="$H" STUB_ROLLUP_DEFAULT="[{\"name\":\"suite\",\"conclusion\":\"${3:-SUCCESS}\"}]"
   cat > "$T/gh" <<EOF
 #!/usr/bin/env bash
@@ -32,12 +37,21 @@ view() { echo '{"number":7,"author":{"login":"${1:-fleetbot}"},"reviewDecision":
 body_to() { while [ \$# -gt 1 ]; do [ "\$1" != --body ] || { printf '%s\n' "\$2" >> "\$BODY_FILE"; return; }; shift; done; }
 case "\$1 \$2" in
   "api user") echo fleetbot;;
-  "pr view")  view;;
+  "pr view")  lost="\$(cat "$T/lost" 2>/dev/null)"; [ -z "\$lost" ] || echo read >> "$T/reads"
+              case "\$lost" in
+                gone) echo 'error connecting to api.github.com' >&2; exit 1;;
+                merged) view | jq -c '.state = "MERGED"';;
+                merged-late) if [ "\$(grep -c . "$T/reads")" -ge 3 ]; then view | jq -c '.state = "MERGED"'; else view; fi;;
+                merged-other) view | jq -c '.state = "MERGED" | .headRefOid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"';;
+                merged-nohead) view | jq -c '.state = "MERGED" | .headRefOid = ""';;
+                *) view;;
+              esac;;
   "pr list")  if [ -z "\${STUB_LIST_DIR:-}" ]; then echo "[\$(view)]"; exit 0; fi
               a=""; p=""; for x in "\$@"; do [ "\$p" != --author ] || a="\$x"; p="\$x"; done
               [ -f "\$STUB_LIST_DIR/\$a.json" ] || { echo "GraphQL: Could not resolve to a User with the login of '\$a'." >&2; exit 1; }
               cat "\$STUB_LIST_DIR/\$a.json";;
-  "pr merge") [ -z "\${STUB_MERGE_FAIL:-}" ] || { echo "\${STUB_MERGE_ERR:-GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)}" >&2; exit 1; }
+  "pr merge") [ -z "\${STUB_MERGE_LOST:-}" ] || { printf %s "\$STUB_MERGE_LOST" > "$T/lost"; echo 'Post "https://api.github.com/graphql": net/http: TLS handshake timeout' >&2; exit 1; }
+              [ -z "\${STUB_MERGE_FAIL:-}" ] || { echo "\${STUB_MERGE_ERR:-GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)}" >&2; exit 1; }
               BODY_FILE="$T/merge-body" body_to "\$@"; exit 0;;
   "pr comment") [ -z "\${STUB_COMMENT_FAIL:-}" ] || { echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; }
                 BODY_FILE="$T/comment-body" body_to "\$@"; echo "https://github.com/someone/widget/pull/7#issuecomment-901";;
@@ -516,6 +530,75 @@ Gate: CI (suite) on $H" || { cat "$T/merge-body"; rm -rf "$T"; return 1; }
   assert_contains "$out" "carries a control character" || { rm -rf "$T"; return 1; }
   ! _merged && ! grep -q '^pr comment' "$GH_LOG" || { echo "posted or merged a forged login"; rm -rf "$T"; return 1; }
   rm -rf "$T"
+}
+# A MERGE WHOSE ANSWER WAS LOST (b260): the PR is read back, and what the forge says is what cel says. Merged at the head
+# that was checked is landed, with the steps after a land, also when it shows as merged a few seconds later.
+test_solo_land_a_merge_that_went_through_with_its_answer_lost_is_landed() {
+  local how out
+  for how in merged merged-late; do
+    _solo_setup
+    export XDG_STATE_HOME="$T/state"
+    _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
+    _solo_retire_target() { printf 'retired %s %s\n' "$2" "$3" >> "$T/retire.log"; printf '{"status":"retired"}\n'; }
+    out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=$how; _land widget#7 2>&1)" || { echo "$how: said it did not land: $out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "landed widget#7 on someone/widget" || { rm -rf "$T"; return 1; }
+    assert_contains "$out" "it is merged at $H" || { rm -rf "$T"; return 1; }
+    assert_eq "$(grep -c '^pr merge 7' "$GH_LOG")" 1 || { echo "$how: the merge was sent again"; rm -rf "$T"; return 1; }
+    [ -f "$T/state/cel/pr-changed" ] || { echo "$how: the pages were not told"; rm -rf "$T"; return 1; }
+    assert_eq "$(cat "$T/retire.log")" "retired widget 7" || { rm -rf "$T"; return 1; }
+    ! grep -q 'Not landed' "$T/comment-body" || { cat "$T/comment-body"; rm -rf "$T"; return 1; }
+    rm -rf "$T"
+  done
+}
+# Merged at another head is not this land: it says so with an exit code of its own, and names both heads.
+test_solo_land_a_pr_merged_at_another_head_is_not_reported_as_landed() {
+  _solo_setup
+  _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
+  local out rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=merged-other; _land widget#7 2>&1)" || rc=$?
+  assert_eq "$rc" 4 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "#7 is merged, but at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, not at the head this land checked ($H)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Merged with no head named establishes nothing about this land: not known.
+test_solo_land_a_pr_merged_with_no_head_named_is_not_known() {
+  _solo_setup
+  _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
+  local out rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=merged-nohead; _land widget#7 2>&1)" || rc=$?
+  assert_eq "$rc" 3 || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# It cannot be read back either: cel does not know, says so with an exit code of its own, and does not send the merge again.
+test_solo_land_that_cannot_be_read_back_is_not_known_and_never_tried_again() {
+  _solo_setup
+  export XDG_STATE_HOME="$T/state" CEL_AFK_STATE="$T/afk"
+  _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
+  cmd_afk on --until '+8h' >/dev/null
+  local out rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=gone; _land widget#7 2>&1)" || rc=$?
+  assert_eq "$rc" 3 || { echo "$out"; rm -rf "$T"; return 1; }
+  # with the head that was checked, which Land all compares a later read with (tools/dash/actions.mjs)
+  assert_contains "$out" "it is not known whether #7 landed at $H:" || { rm -rf "$T"; return 1; }
+  [[ "$out" != *"failed"* && "$out" != *"landed widget#7"* ]] || { echo "it says both: $out"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^pr merge 7' "$GH_LOG")" 1 || { echo "the merge was sent again"; rm -rf "$T"; return 1; }
+  assert_contains "$(tail -n1 "$T/comment-body")" "Not known whether this landed: GitHub gave no clear answer to the merge of $H by widget-orch" || { rm -rf "$T"; return 1; }
+  assert_eq "$(afk_log_json | jq -sr '.[-1].outcome')" partial || { rm -rf "$T"; return 1; }
+  [ -f "$T/state/cel/pr-changed" ] || { echo "the pages were not told to look"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The same three on Forgejo.
+test_solo_land_on_forgejo_reads_the_pr_back_when_the_merge_gives_no_answer() {
+  local how rc out
+  for how in lost gone; do
+    _solo_setup; _solo_forgejo
+    export STUB_FJ_HEAD="$STUB_HEAD"
+    _review widget#7 approved --head "$STUB_HEAD" --by widget-pr-7-review >/dev/null || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+    rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_FJ_MERGE=$how; _land widget#7 2>&1)" || rc=$?
+    case "$how" in
+      lost) assert_eq "$rc" 0 && assert_contains "$out" "landed widget#7 on geoff/gizmo" ;;
+      gone) assert_eq "$rc" 3 && assert_contains "$out" "it is not known whether #7 landed" ;;
+    esac || { echo "$how: $out"; rm -rf "$T"; return 1; }
+    assert_eq "$(grep -c '^POST .*/pulls/7/merge$' "$FJ_LOG")" 1 || { echo "$how: the merge was sent again"; rm -rf "$T"; return 1; }
+    rm -rf "$T"
+  done
 }
 # The PR page never says "landing" over a PR that did not land: a refused
 # merge is followed by a comment saying so, and why.

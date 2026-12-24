@@ -5,11 +5,13 @@ import { sendControl, type PullRequest } from "./api"
 import { clock, plural } from "./format"
 import { NOT_SURE_LANDED, failedWords, usePress } from "./press"
 
-// One PR of a Land all as the server keeps it: waiting its turn, landing now, landed or refused, with cel's words.
+// One PR of a Land all as the server keeps it: waiting its turn, landing now, landed or refused, with cel's words; not
+// known, when cel got no answer to the merge and could not read the PR back; merged, but not shown to be the head that
+// was checked; or held, not started because of another PR of its repo that `said` names.
 interface Landing {
   ws: string
   ref: string
-  state: "waiting" | "landing" | "landed" | "refused" | "unknown"
+  state: "waiting" | "landing" | "landed" | "refused" | "unknown" | "merged" | "held"
   said: string
 }
 
@@ -24,6 +26,8 @@ interface LandRun {
 
 const LAND = "/api/actions/land-all"
 const POLL_MS = 1000
+// a landing not known when its run ended: the server reads the PR again at most this often, so the page asks as often
+const DOUBT_MS = 15000
 
 // Why an approved PR is not offered: its checks are not green at its head.
 type NotGreen = Exclude<PullRequest["checks"], "green">
@@ -36,11 +40,16 @@ const HELD: Record<NotGreen, string> = {
 
 // A landed PR's line is cel's own, which names it ("landed widget#7 on alpha/widget ..."); a refusal is cel's words
 // after ours, since cel's ("#9 is not approved ...") does not name the repo.
-function lineOf(p: Landing) {
+function lineOf(p: Landing, done: boolean) {
   if (p.state === "landed") return p.said || `landed ${p.ref}`
   if (p.state === "refused") return `${p.ref}: not landed${p.said ? ` - ${p.said}` : ""}`
   if (p.state === "landing") return `${p.ref}: landing now`
-  if (p.state === "unknown") return `${p.ref}: not sure it landed - cel did not answer. Look at the PR before you land it again.`
+  if (p.state === "unknown")
+    return done
+      ? `${p.ref}: not sure it landed - the merge got no answer and the PR could not be read. Look at the PR before you land it again.`
+      : `${p.ref}: not sure it landed - the merge got no answer. Reading the PR until it is known.`
+  if (p.state === "merged") return `${p.ref}: merged, but look at it - ${p.said}`
+  if (p.state === "held") return `${p.ref}: ${done ? "not started" : "held"} - ${p.said}`
   return `${p.ref}: waiting its turn`
 }
 
@@ -48,10 +57,44 @@ function Lines({ label, run }: { label: string; run: LandRun }) {
   return (
     <ul aria-label={label}>
       {run.prs.map((p) => (
-        <li key={`${p.ws}/${p.ref}`}>{lineOf(p)}</li>
+        <li key={`${p.ws}/${p.ref}`}>{lineOf(p, run.done)}</li>
       ))}
     </ul>
   )
+}
+
+// The PR's own page, for a landing of it that is not known: the same words as the dialog, until the server has read what
+// became of it. `closed` is bumped as the page's Land dialog closes, so a landing just made is looked at.
+export function LandDoubt({ ws, pr, closed }: { ws: string; pr: string; closed: number }) {
+  const [line, setLine] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let doubted = false
+    const tick = async () => {
+      let again = doubted
+      try {
+        const response = await fetch(LAND, { headers: { accept: "application/json" } })
+        if (response.ok) {
+          const { run } = (await response.json()) as { run: LandRun | null }
+          const mine = run?.prs.find((p) => p.ws === ws && p.ref === pr)
+          if (!alive) return
+          if (run && mine?.state === "unknown") doubted = true
+          setLine(run && mine && doubted ? lineOf(mine, run.done) : null)
+          again = mine?.state === "unknown"
+        }
+      } catch {
+        // the line stands, and a doubted landing is asked about again
+      }
+      if (alive && again) timer = setTimeout(tick, DOUBT_MS)
+    }
+    void tick()
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [ws, pr, closed])
+  return line ? <p role="status">{line}</p> : null
 }
 
 // Land all approved: the PRs the page showed as approved at their head with their checks green, one `cel pr land`
@@ -81,6 +124,7 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
     let timer: ReturnType<typeof setTimeout> | undefined
     const tick = async () => {
       let again = true
+      let pause = POLL_MS
       try {
         const response = await fetch(LAND, { headers: { accept: "application/json" } })
         if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
@@ -88,12 +132,14 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
         if (!alive) return
         setRun(next)
         setUnread(null)
-        again = !!next && !next.done
+        const doubted = !!next?.prs.some((p) => p.state === "unknown")
+        again = !!next && (!next.done || doubted)
+        if (next?.done) pause = DOUBT_MS
       } catch (error) {
         if (!alive) return
         setUnread(error instanceof Error ? error.message : String(error))
       }
-      if (alive && again) timer = setTimeout(tick, POLL_MS)
+      if (alive && again) timer = setTimeout(tick, pause)
     }
     void tick()
     return () => {

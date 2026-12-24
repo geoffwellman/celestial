@@ -10,7 +10,7 @@ import { openFromPalette } from "./palette-open"
 interface Landing {
   ws: string
   ref: string
-  state: "waiting" | "landing" | "landed" | "refused"
+  state: "waiting" | "landing" | "landed" | "refused" | "unknown" | "merged" | "held"
   said: string
 }
 interface LandRun {
@@ -130,6 +130,42 @@ test("confirming lands the PRs the page showed, one call for the list, and shows
   expect(dialog()).toHaveTextContent("What cel said for each PR:")
   expect(within(dialog()).getByRole("button", { name: "Close" })).toBeInTheDocument()
   expect(posts).toHaveLength(1)
+})
+
+test("a landing cel cannot vouch for is not sure, never not landed; the repo's next PR is held for it, and both correct themselves", async () => {
+  const user = userEvent.setup()
+  feed = home({ prs: [...home().prs, approvedWith(9, "green")] })
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  await confirm(user, await openDialog(user), "Land 2 PRs")
+  await waitFor(() => expect(posts).toHaveLength(1))
+  const unsure = (done: boolean) => progress(done, ["unknown", "it is not known whether #7 landed"], ["held", "not sure widget#7 landed"])
+  unsure(false)
+  await waitFor(() => expect(lines("Results")).toEqual([
+    "widget#7: not sure it landed - the merge got no answer. Reading the PR until it is known.",
+    "widget#9: held - not sure widget#7 landed",
+  ]), POLLED)
+  expect(dialog()).not.toHaveTextContent("not landed")
+  progress(true, ["landed", LANDED_7], ["landed", "landed widget#9 on alpha/widget"])
+  await waitFor(() => expect(lines("Results")).toEqual([LANDED_7, "landed widget#9 on alpha/widget"]), POLLED)
+  // merged, but not shown to be what was checked: neither landed nor not landed
+  const reopened = async () => {
+    await user.click(within(dialog()).getByRole("button", { name: /^(Close|Cancel)$/ }))
+    await openDialog(user)
+  }
+  progress(true, ["merged", "it is merged at bbb, not at the head that was checked (aaa)"], ["held", "widget#7 is merged, but not shown to be what was checked"])
+  await reopened()
+  await waitFor(() => expect(lines("The last Land all")).toEqual([
+    "widget#7: merged, but look at it - it is merged at bbb, not at the head that was checked (aaa)",
+    "widget#9: not started - widget#7 is merged, but not shown to be what was checked",
+  ]), POLLED)
+  // one that ended without knowing says what to do, and which PR was not started
+  unsure(true)
+  await reopened()
+  await waitFor(() => expect(lines("The last Land all")).toEqual([
+    "widget#7: not sure it landed - the merge got no answer and the PR could not be read. Look at the PR before you land it again.",
+    "widget#9: not started - not sure widget#7 landed",
+  ]), POLLED)
 })
 
 test("a dropped connection loses nothing: the dialog says so and keeps what it had, and reopened it shows what landed and what did not", async () => {

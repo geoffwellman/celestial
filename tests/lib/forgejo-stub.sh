@@ -24,7 +24,10 @@
 #                      error | list-denied (genuine 404, rule list refused)
 #   STUB_FJ_FILES      a JSON array of ChangedFile for /pulls/<n>/files
 #                      (default: a rename out of migrations/ and a README edit)
-#   STUB_FJ_MERGE      ok (default) | conflict
+#   STUB_FJ_MERGE      ok (default) | conflict | lost (it merges and the
+#                      answer never comes: curl times out, and the PR reads
+#                      merged from then on) | gone (no answer, and no read of
+#                      the PR is answered after it)
 #   STUB_FJ_WRITE      ok (default) | denied: a PATCH or comment POST answers 403
 #   STUB_FJ_RUNNERS    the repo's runners with visible=true: a JSON array of
 #                      ActionRunner (default actions-runners.json), or 403 | 404 | 500
@@ -101,8 +104,16 @@ case "$method $path" in
     files='[{"filename":"db/migrate/002.sql","previous_filename":"migrations/002.sql","status":"renamed"},{"filename":"README.md","previous_filename":"","status":"modified"}]'
     [ -z "${STUB_FJ_FILES:-}" ] || files="$STUB_FJ_FILES"
     say 200 "$(jq -c --argjson p "$page" '.[$p - 1:$p]' <<<"$files")" ;;
-  "POST $R/pulls/"*/merge) [ "${STUB_FJ_MERGE:-ok}" = ok ] && say 200 ''; say 409 "$(cat "$FJX/merge-conflict.json")" ;;
-  "GET $R/pulls/"*) say 200 "$(pr "${path##*/}")" ;;
+  "POST $R/pulls/"*/merge)
+    case "${STUB_FJ_MERGE:-ok}" in
+      ok) say 200 '' ;;
+      lost|gone) : > "$FJ_LOG.$STUB_FJ_MERGE"; echo 'curl: (28) Operation timed out' >&2; exit 28 ;;
+    esac
+    say 409 "$(cat "$FJX/merge-conflict.json")" ;;
+  "GET $R/pulls/"*)
+    [ ! -f "$FJ_LOG.gone" ] || { echo 'curl: (7) Failed to connect' >&2; exit 7; }
+    [ ! -f "$FJ_LOG.lost" ] || STUB_FJ_STATE=merged
+    say 200 "$(pr "${path##*/}")" ;;
   # Forgejo answers an edit with the edited PR (201): a state, or a title -
   # whose WIP prefix is the draft.
   "PATCH $R/pulls/"*)

@@ -723,7 +723,11 @@ it or it is a migrated Forgejo PR (author `Ghost`). Every agent acts as that
 one account, so authorship cannot tell one agent's PR from another's on the
 same product - that is the limit. Closing never deletes the branch; a rerun
 keeps the head, so an approval of it stands.
-There is no merge verb: merging goes through `cel pr land`. The same writes
+There is no merge verb: merging goes through `cel pr land`. When its merge
+request fails or gets no answer, it reads the PR back: merged at the head it
+checked is landed (exit 0), still open is not landed (exit 1), a PR that
+cannot be read is not known (exit 3), and one merged at another head says so
+(exit 4). It never sends the merge again. The same writes
 by hand - curl at a forge API with a body or a non-GET method in any
 spelling, `tea api` beyond a plain GET, tea's write verbs - are refused to
 orchestrators, root, core and solo agents alike; no role may read, copy

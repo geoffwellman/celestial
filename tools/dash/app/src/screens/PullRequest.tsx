@@ -2,7 +2,7 @@ import { Button } from "@ui-sdk/react/button"
 import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
-import { LandAll } from "../landAll"
+import { LandAll, LandDoubt } from "../landAll"
 import { NOT_SURE_SENT, failedWords, usePress } from "../press"
 import { CI, REVIEW, callShown, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
@@ -20,6 +20,7 @@ export function PullRequest({ ws }: { ws: string }) {
   const days = pullDays(query.get("days"))
   const feed = usePulls(key?.ws ?? ws, state, days)
   const [landing, setLanding] = useState(false)
+  const [landingsClosed, setLandingsClosed] = useState(0)
   const [text, setText] = useState("")
   const { pressing, press } = usePress()
   const [note, setNote] = useState<{ text: string; ok: boolean | null } | null>(null)
@@ -111,6 +112,7 @@ export function PullRequest({ ws }: { ws: string }) {
                 </Button>
                 {held && <span className="meta pr-held">{held}</span>}
               </div>
+              <LandDoubt ws={card.ws} pr={`${card.repo}#${card.number}`} closed={landingsClosed} />
               <Field>
                 <FieldLabel>{card.product ? `Note to ${card.product}'s orchestrator` : "Note to the orchestrator"}</FieldLabel>
                 <Textarea rows={3} autoResize value={text} onValueChange={(value) => setText(value)} />
@@ -154,7 +156,7 @@ export function PullRequest({ ws }: { ws: string }) {
           </section>
         </div>
       </div>
-      {open && <LandAll open={landing} onOpenChange={setLanding} prs={[card]} title={`Land ${card.repo}#${card.number}`} />}
+      {open && <LandAll open={landing} onOpenChange={(next) => { setLanding(next); if (!next) setLandingsClosed((n) => n + 1) }} prs={[card]} title={`Land ${card.repo}#${card.number}`} />}
     </div>
   )
 }
