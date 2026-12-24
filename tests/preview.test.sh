@@ -523,6 +523,9 @@ test_preview_sign_in_faults_are_named() {
 { cmd: x, seed: "cp -a $HOME/widget-data/. {data}/", signin: { $good } }|preview.seed names the home folder - a preview that signs in runs on test data only
 { cmd: "run --config ~/.widget", signin: { $good } }|preview.cmd names the home folder - a preview that signs in runs on test data only
 { cmd: x, env: { CONF: "\${HOME}/.widget" }, signin: { $good } }|the value of CONF names the home folder - a preview that signs in runs on test data only
+{ cmd: x, env: { CONF: "$HOME" }, signin: { $good } }|the value of CONF names the home folder - a preview that signs in runs on test data only
+{ cmd: x, env: { CONF: "$HOME-of-another/x" }, signin: { $good } }|
+{ cmd: x, env: { HOME: /srv/widget }, signin: { $good } }|a preview that signs in may not set HOME - cel gives it an empty one
 { cmd: x, seed: "cp -a ~/widget-data {data}" }|
 CASES
   rm -rf "$T"

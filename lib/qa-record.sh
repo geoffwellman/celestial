@@ -48,9 +48,9 @@
 # THE LOGIN IS THE RECORDER'S ALONE. {user} and {secret} are made for one recording, given to its two previews and its
 # browser and nothing else, and end with them: a plain `cel serve preview` never has them. Those previews are told to listen
 # on this machine only ({host} is 127.0.0.1); an app that listens wider anyway can be opened from another device, but not
-# signed in to. Its data is the preview's own and its HOME is empty; the browser reaches no other machine, so a real account
-# service cannot answer. The secret is on no command line and in no status, log or comment, and a page that shows it is not
-# filmed (tools/qa-record/record.mjs).
+# signed in to with this login. Its data is the preview's own and its HOME is empty; the browser reaches no other machine, so
+# a real account service cannot answer. cel puts the secret on no command line and in no status, log or comment, and does not
+# film a page whose text shows it (tools/qa-record/record.mjs).
 #
 # On Forgejo a PR of another author (a stranger's) is not recorded: its code never runs on this box. GitHub is unchanged.
 # A page's path is taken from the preview's origin. A page with `when` is shot when a changed file matches one of its

@@ -10,8 +10,10 @@ It knows one password, $APP_PASSWORD, and writes what it saw into <notes-dir>:
 It also prints the password, as a careless app does, so a test can look for it in the preview's log.
 
   /login   the form         /away?<host>  a link to the form on another host
-  /        signed in only   /secret  signed in, and shows the password
-  /once    always sends the browser back to the form
+  /        signed in only   /once    always sends the browser back to the form
+  /secret, /secret-upper, /secret-shadow, /secret-bare, /secret-frame  signed in, and show the password: as it is, in
+           capitals by a style, in an element of a component's shadow root, straight in the shadow root, in a frame
+It answers a request sent to it as a proxy too, whatever host that names.
 """
 import http.server
 import os
@@ -65,7 +67,7 @@ class App(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        path = self.path.split("?")[0]
+        path = urllib.parse.urlsplit(self.path).path
         if path == "/login":
             return self.page('<form method="post" action="/login"><input id="who" name="who"><input id="password" type="password" '
                              'name="password"><button type="submit">Sign in</button></form>')
@@ -74,7 +76,13 @@ class App(http.server.BaseHTTPRequestHandler):
         if self.headers.get("cookie", "").removeprefix("session=") not in sessions or path == "/once":
             return self.go("/login")
         note("seen", path)
-        shown = password if path == "/secret" else ""
+        shown = {
+            "/secret": password,
+            "/secret-upper": f'<b style="text-transform: uppercase">{password}</b>',
+            "/secret-shadow": f'<span id="c"></span><script>c.attachShadow({{mode: "open"}}).innerHTML = "<i>{password}</i>"</script>',
+            "/secret-bare": f'<span id="c"></span><script>c.attachShadow({{mode: "open"}}).innerHTML = "{password}"</script>',
+            "/secret-frame": '<iframe src="/secret"></iframe>',
+        }.get(path, "")
         return self.page(f'<nav class="account">Signed in</nav><h1>The real screen</h1><p>{shown}</p>')
 
     def do_POST(self):

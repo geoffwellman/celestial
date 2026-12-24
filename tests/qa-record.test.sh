@@ -326,7 +326,8 @@ test_another_device_can_open_a_signed_in_preview_that_listens_wide_but_not_sign_
 }
 
 # The recorder alone against the app, a case each: what it says, and that it says it without the login. The app answers on
-# 127.0.0.2 and accounts.localhost too, so those two cases fail only because the browser may not go there.
+# 127.0.0.2 and accounts.localhost too, and for any host as the proxy the environment names, so those three cases fail only
+# because the browser may not go there. The suite's own all_proxy is dropped: Chrome would take it over the app.
 test_a_sign_in_that_does_not_hold_or_a_page_showing_the_login_is_not_filmed() {
   _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
   T="$(mktemp -d)"; mkdir -p "$T/notes" "$T/shots"
@@ -339,13 +340,18 @@ test_a_sign_in_that_does_not_hold_or_a_page_showing_the_login_is_not_filmed() {
     jq -n --arg shots "$T/shots" --arg o "http://127.0.0.1:$port" --arg path "$path" --arg login "$login" --argjson steps "$steps" \
       '{shots: $shots, tag: "0123456789ab", seconds: 1, pages: [{name: "home", before: null, after: ($o + $path)}],
         signin: {before: ($o + $login), after: ($o + $login), steps: $steps, done: "nav.account"}}' > "$T/cfg"
-    rc=0; out="$(CEL_QA_STEP_MS=1500 CEL_SIGNIN_SECRET="$secret" node "$CEL_ROOT/tools/qa-record/record.mjs" "$T/cfg" 2>/dev/null)" || rc=$?
+    rc=0; out="$(env -u all_proxy -u ALL_PROXY http_proxy="http://127.0.0.1:$port" CEL_QA_STEP_MS=1500 CEL_SIGNIN_SECRET="$secret" node "$CEL_ROOT/tools/qa-record/record.mjs" "$T/cfg" 2>/dev/null)" || rc=$?
     [ "$rc" -eq 1 ] || { echo "$path from $login: exited $rc, not 1: $out"; fail=1; }
     case "$(jq -r '.stage + ": " + .why' <<<"$out")" in *"$want"*) ;; *) echo "$path from $login: wanted '$want', got $out"; fail=1 ;; esac
     if grep -qF -- "$secret" <<<"$out"; then echo "$path from $login: the login is in the reason"; fail=1; fi
     [ -z "$(ls -A "$T/shots")" ] || { echo "$path from $login: a picture was taken"; fail=1; }
   done <<CASES
 /secret|/login|[$fill, $click]|signin: the after page home shows the test login's secret
+/secret-upper|/login|[$fill, $click]|signin: the after page home shows the test login's secret
+/secret-shadow|/login|[$fill, $click]|signin: the after page home shows the test login's secret
+/secret-bare|/login|[$fill, $click]|signin: the after page home shows the test login's secret
+/secret-frame|/login|[$fill, $click]|signin: the after page home shows the test login's secret
+/|/away?accounts.example.invalid|[{"click": "#sso"}, $fill, $click]|signin: the after sign-in stopped at step 2: nothing to use matches #password (the page went to accounts.example.invalid:$port; a signed-in recording reaches this machine only)
 /once|/login|[$fill, $click]|signin: the after page home shows the sign-in form
 /|/away?127.0.0.2|[{"click": "#sso"}, $fill, $click]|signin: the after sign-in stopped at step 2: nothing to use matches #password (the page went to 127.0.0.2:$port; a signed-in recording reaches this machine only)
 /|/away?accounts.localhost|[{"click": "#sso"}, $fill, $click]|signin: the after sign-in stopped at step 2: nothing to use matches #password (the page went to accounts.localhost:$port; a signed-in recording reaches this machine only)

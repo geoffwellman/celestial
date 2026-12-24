@@ -236,10 +236,10 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
 #
 # A PREVIEW THAT IS SIGNED IN TO (<user> and <secret>, only ever given by a recording, lib/qa-record.sh) is kept from
 # everyone else. It is told to listen on this machine only ({host} is 127.0.0.1), and its seed and cmd get a private, empty HOME
-# (setup keeps the real one for its install cache, and never sees the login). The login reaches the app as
+# (setup keeps the real one for its install cache, and is not given the login). The login reaches the app as
 # CEL_SIGNIN_USER, CEL_SIGNIN_SECRET and the block's signin.env, through a file only this user can read that is removed
-# as it is read: never on a command line, which any user of the box can list. The app's output is passed through
-# tools/preview/mask.mjs, so the secret reaches no journal.
+# as it is read, after setup. cel puts it on no command line, which any user of the box can list. The app's output is
+# passed through tools/preview/mask.mjs, so the secret reaches no journal.
 _preview_serve_at() { # <wsdir> <repo> <pr> <slug> <repodir> <name> <commit> <port|0> <ttl-seconds> <wait 0|1> [qa-focus] [user] [secret]
   local wsdir="$1" repo="$2" pr="$3" slug="$4" repodir="$5" name="$6" head="$7" port="$8" ttl="$9" wait="${10}" qa="${11:-}"
   local user="${12:-}" secret="${13:-}"

@@ -580,11 +580,13 @@ ws_repo_preview_signin_env() { # <wsdir> <repo> - one KEY=VALUE per line, raw
 
 # WHAT IS WRONG WITH A SIGN-IN, one line each; nothing when it is sound or absent. Two of these are what keeps the test
 # login the recorder's own: the steps must fill the login made for the recording ({secret}), never a fixed one, and the
-# app must be given it. The last keeps real data out: a preview that signs in may name nothing in the home folder.
+# app must be given it. The last two keep real data out: a preview that signs in may name nothing in the home folder, nor
+# set HOME.
 ws_repo_preview_signin_faults() { # <wsdir> <repo>
   _yqr -r --arg n "$2" --arg home "$HOME" '
     def text: type == "string" and length > 0;
-    def in_home: type == "string" and (test("(^|[\\s=:\"\u0027])~(/|\\s|$)") or test("\\$\\{?HOME\\b") or contains($home + "/"));
+    def in_home: type == "string" and (test("(^|[\\s=:\"\u0027])~(/|\\s|$)") or test("\\$\\{?HOME\\b")
+      or (split($home)[1:] | any(.[]; test("^[A-Za-z0-9._-]") | not)));
     .repos // [] | map(select(.name == $n))[0].preview as $p | $p.signin as $s
     | if ($p | type) != "object" or $s == null then empty
       elif ($s | type) != "object" then "preview.signin must be a map of path, steps, done, env and seed"
@@ -606,7 +608,8 @@ ws_repo_preview_signin_faults() { # <wsdir> <repo>
            else "nothing gives the app the test login - put {secret} in preview.signin.env, or read $CEL_SIGNIN_SECRET in preview.signin.seed" end),
           ([["preview.setup", $p.setup], ["preview.seed", $p.seed], ["preview.cmd", $p.cmd], ["preview.signin.seed", $s.seed]]
             + [$p.env, $s.env | if type == "object" then to_entries[] | ["the value of \(.key)", .value] else empty end]
-            | .[] | select(.[1] | in_home) | "\(.[0]) names the home folder - a preview that signs in runs on test data only")
+            | .[] | select(.[1] | in_home) | "\(.[0]) names the home folder - a preview that signs in runs on test data only"),
+          (if any($p.env, $s.env; type == "object" and has("HOME")) then "a preview that signs in may not set HOME - cel gives it an empty one" else empty end)
       end' "$1/workspace.yaml"
 }
 

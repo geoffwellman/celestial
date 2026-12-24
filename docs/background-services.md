@@ -961,13 +961,16 @@ The login works for the recorder only:
 - It is given to the two previews of one recording and to the recorder's browser, and ends with them. A plain
   `cel serve preview`, which every device on your network can open, never has it and runs nothing of `signin:`.
 - Those two previews are told to listen on this machine only (`{host}` is `127.0.0.1`). An app that ignores `{host}` can
-  still be opened from another device while the recording runs, but not signed in to: the password is 52 random
-  characters that nobody else is given.
-- The app runs on its own `{data}` with an empty `HOME`, and a block that names the home folder (`~/`, `$HOME`) is
-  refused. The browser reaches no other machine, so a sign-in that goes through an account service elsewhere cannot be
-  recorded. The app's own server is not cut off from the network: give it no real key.
-- The secret is on no command line, and is taken out of the app's log. The sign-in is not filmed, and neither is a page
-  that shows the secret.
+  still be opened from another device while the recording runs. It cannot be signed in to with this login: the password
+  is 52 random characters that nobody else is given. Pages that need no sign-in, or an open sign-up, are as open as the
+  app makes them.
+- The app runs on its own `{data}` with an empty `HOME`. A block that sets `HOME` or names the home folder (`~/`,
+  `$HOME`) is refused. The browser reaches no other machine, so a sign-in that goes through an account service elsewhere
+  cannot be recorded. The app's own server is not cut off from the network: give it no real key.
+- cel puts the secret on no command line, and takes it out of the app's log. Have the seed and the cmd read it from the
+  environment: given as an argument (`--password "$CEL_SIGNIN_SECRET"`), every user of the box can list it.
+- The sign-in is not filmed, and neither is a page that shows the secret in its text or a form field, frames of its own
+  origin and open shadow roots included. The secret drawn in a canvas, a picture or CSS content is not noticed.
 
 `cel doctor` names any key in a `preview:` block that cel does not read, with the keys it may be, and a sign-in that would
 be refused.

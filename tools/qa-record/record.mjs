@@ -14,8 +14,9 @@
 // Nobody judged the pages: this proves they came up, not that they look right.
 //
 // A SIGN-IN runs once a side, before that side's pages, with the login in CEL_SIGNIN_USER and CEL_SIGNIN_SECRET (never in
-// the config, which is a file). The browser then reaches this machine only. The sign-in itself is never filmed, no page
-// that shows the secret is, and no message carries what was typed.
+// the config, which is a file). The browser then reaches this machine only, whatever proxy the environment names. The
+// sign-in itself is never filmed, and no message carries what was typed. A page that shows the secret is not filmed: its
+// text, form fields, open shadow roots and frames of its own origin are read, not a canvas, a picture or CSS content.
 //
 // A STOP (SIGTERM, SIGINT, SIGHUP) kills Chrome's whole process group, the ffmpeg in progress, and removes Chrome's
 // profile and the scratch folder, then exits - so a recording cut short by its timeout or a unit stop leaves nothing
@@ -212,8 +213,13 @@ const usable = (sel) => { const e = document.querySelector(sel); return !!e && !
 const take = (sel) => { const e = document.querySelector(sel); e.focus(); e.select?.(); return document.activeElement === e; };
 const holds = (sel, text) => document.querySelector(sel)?.value === text;
 const press = (sel) => { document.querySelector(sel).click(); return true; };
-const showsText = (text) => (document.body?.innerText || '').includes(text)
-  || [...document.querySelectorAll('input:not([type=password]), textarea')].some((e) => e.value.includes(text));
+const showsText = (text) => {
+  const has = (s) => (s || '').toLowerCase().includes(text.toLowerCase()); // a style can change its case
+  const inside = (root) => [...(root.body ? [root.body] : root.childNodes)].some((n) => has(n.innerText ?? (n.nodeType === Node.TEXT_NODE && n.data)))
+    || [...root.querySelectorAll('*')].some((e) => (e.matches('input:not([type=password]), textarea') && has(e.value))
+      || (e.shadowRoot && inside(e.shadowRoot)) || (e.contentDocument && inside(e.contentDocument)));
+  return inside(document);
+};
 
 const until = async (ms, test) => {
   for (const t0 = Date.now(); ; await sleep(100)) {
@@ -302,7 +308,8 @@ const main = async () => {
     // (CEL_QA_SCRATCH, default /tmp), and TMPDIR is set to it, so Chrome's own folders are removed with it.
     live.scratch = mkdtempSync(join(process.env.CEL_QA_SCRATCH || '/tmp', 'cel-qa-record-'));
     process.env.TMPDIR = live.scratch;
-    const local = cfg.signin ? ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost'] : [];
+    // no proxy: one from the environment would fetch other machines' pages for a browser that may not
+    const local = cfg.signin ? ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost', '--no-proxy-server'] : [];
     const launched = await launchChrome(bin, [`--window-size=${cfg.width},${cfg.height}`, '--hide-scrollbars', ...local], { detached: true });
     live.chrome = launched.chrome;
     live.prof = launched.prof;
