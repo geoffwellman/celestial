@@ -155,6 +155,14 @@ command in a child.
   the sender of a condition can take every copy of it down (`--from` and
   `--for` narrow it; ids, never a message; an agent may ask only about what the steward raised, `--from steward`, or what it raised itself).
 
+- **For a script that reads mail**, `cel inbox export --workspace <w>` (or
+  `--all-workspaces`, one line each prefixed `[ws]`) gives the records as they
+  are kept, and nothing else opens a mailbox or a cursor file. `--if-exists`
+  makes a workspace with no mailbox an empty answer instead of an error (use
+  it where no mail is a normal answer); `--kind decision,resolution` keeps only
+  the complete lines of those kinds, so a reader of a few kinds reads a small
+  answer. A mailbox that cannot be read fails the export, and a script must
+  report that failure rather than read it as no mail.
 - **`cel inbox watch … --parent N` is one process** with no children. It
   sleeps on inotify for the mailbox and on a pidfd for its parent, so it
   neither polls nor starts processes, and it ends the moment the parent
