@@ -113,19 +113,23 @@ test_store_never_changes_the_source_folder() {
 # is written into it.
 test_store_refuses_the_box_folder_unless_named() {
   _store_fixture
-  local T real rc=0 out; T="$(mktemp -d)"; real="$T/xdg/cel/inbox"
+  # The box's own folder is the one this test's data home names (the runtime lives there too, so the
+  # variable stays as the suite set it); nothing else in it is touched. Without the suite's own data home
+  # that folder would be the real box's, so the test refuses to run.
+  [ -n "${XDG_DATA_HOME:-}" ] && [ -d "$XDG_DATA_HOME" ] || { echo "no data home of the suite's own: not touching the box's folder" >&2; rm -rf "$F"; return 1; }
+  local T real rc=0 out; T="$(mktemp -d)"; real="$XDG_DATA_HOME/cel/inbox"
   mkdir -p "$real" && cp "$F/widget.jsonl" "$real/"
-  out="$(XDG_DATA_HOME="$T/xdg" _store import 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { rm -rf "$F" "$T"; return 1; }
-  assert_contains "$out" "name it with --from" || { rm -rf "$F" "$T"; return 1; }
-  rc=0; out="$(XDG_DATA_HOME="$T/xdg" _store import --from "$real" 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { rm -rf "$F" "$T"; return 1; }
-  assert_contains "$out" "needs an explicit --to" || { rm -rf "$F" "$T"; return 1; }
-  rc=0; out="$(XDG_DATA_HOME="$T/xdg" _store export --from "$T" --to "$real" 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { rm -rf "$F" "$T"; return 1; }
-  [ ! -e "$real/cel.db" ] || { echo "a store was made in the box's folder" >&2; rm -rf "$F" "$T"; return 1; }
-  assert_eq "$(ls -A "$real")" "widget.jsonl" || { rm -rf "$F" "$T"; return 1; }
-  rm -rf "$F" "$T"
+  out="$(_store import 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$T" "$real"; return 1; }
+  assert_contains "$out" "name it with --from" || { rm -rf "$F" "$T" "$real"; return 1; }
+  rc=0; out="$(_store import --from "$real" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$T" "$real"; return 1; }
+  assert_contains "$out" "needs an explicit --to" || { rm -rf "$F" "$T" "$real"; return 1; }
+  rc=0; out="$(_store export --from "$T" --to "$real" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$T" "$real"; return 1; }
+  [ ! -e "$real/cel.db" ] || { echo "a store was made in the box's folder" >&2; rm -rf "$F" "$T" "$real"; return 1; }
+  assert_eq "$(ls -A "$real")" "widget.jsonl" || { rm -rf "$F" "$T" "$real"; return 1; }
+  rm -rf "$F" "$T" "$real"
 }
 
 # The store file and its write-ahead log are owner-only.
