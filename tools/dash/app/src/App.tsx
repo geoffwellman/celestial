@@ -225,7 +225,7 @@ function Shell() {
             ) : screen.path === "/accounts" ? (
               <Accounts usage={feed.data?.usage} usageAt={copiedAt(feed.data, "usage")} />
             ) : screen.path === "/hosts" ? (
-              <Hosts ws={ws} home={feed.data} />
+              <Hosts ws={ws} home={feed.data} homeError={feed.error} />
             ) : screen.path === "/skills" ? (
               <Skills />
             ) : screen.path === "/pulls" ? (
