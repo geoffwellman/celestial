@@ -100,6 +100,9 @@ test_gateway_claude_launch_lines_name_their_pool_once_pools_apply() {
   out="$(_pools_launch core)"; assert_contains "$out" "--model celgw/work/claude-opus-5-6" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   out="$(_pools_launch gomp --model celgw/personal/claude-opus-5-5)"
   assert_contains "$out" "--model celgw/personal/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  # a gateway id that names no pool takes the workspace's: the restart lines an apply prints (tests/gateway-pools-affected.test.sh)
+  out="$(_pools_launch gomp --model celgw/claude-opus-5-5)"; assert_contains "$out" "--model celgw/work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  out="$(_pools_launch gpi --model ompgw-claude/claude-opus-5-5)"; assert_contains "$out" "--model ompgw-claude/work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   # review.pool wins over the box default for reviewers
   printf '  pool: personal\n' >>"$T/workspace.yaml"
   out="$(_pools_launch reviewer)"; assert_contains "$out" "--model ompgw-claude/personal/claude-sonnet-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }

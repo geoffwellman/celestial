@@ -2331,6 +2331,13 @@ gateway_claude_route_p() { # <model spelling>
   case "$1" in "$GATEWAY_OMP_PROVIDER"/*|ompgw-claude/*|ompgw/claude/*) [[ "${1##*/}" == claude-* ]] ;; *) return 1 ;; esac
 }
 
+# The pool a gateway Claude spelling names, whether or not this box has it; nothing when it names none.
+_gateway_spelled_pool() { # <model spelling>
+  local rest="${1#"$GATEWAY_OMP_PROVIDER"/}"; rest="${rest#ompgw-claude/}"; rest="${rest#ompgw/claude/}"
+  case "$rest" in anthropic/*|claude/*) rest="${rest#*/}" ;; esac
+  [[ "$rest" != */* ]] || printf '%s' "${rest%%/*}"
+}
+
 # WHICH POOL A GATEWAY CLAUDE LAUNCH BILLS, once pools are applied. <workspace>
 # is the launch's workspace name, `-` for a box-level launch (core belongs to no
 # workspace), and empty when the caller cannot tell - refused, since guessing
@@ -2348,7 +2355,7 @@ gateway_claude_route_p() { # <model spelling>
 gateway_pool_for() { # <workspace|-|> <model spelling> <pool setting> <overflow setting> <where the settings are>
   GATEWAY_POOL="" GATEWAY_POOL_FROM="" GATEWAY_POOL_OVERFLOW="" GATEWAY_POOL_USABLE=0 GATEWAY_POOL_SIZE=0 GATEWAY_POOL_VETO=""
   local ws="$1" model="$2" want="$3" over="$4" where="$5"
-  local js rest names mapped spelled spelled_from
+  local js names mapped spelled spelled_from=""
   if ! js="$(_gateway_pools_base_json 2>/dev/null)"; then
     GATEWAY_POOL_VETO="$(cel_config_file) is unreadable, so gateway.pools is unknown - cel gateway pools --check"; return 1
   fi
@@ -2361,10 +2368,7 @@ gateway_pool_for() { # <workspace|-|> <model spelling> <pool setting> <overflow 
   fi
   mapped=""
   [ "$ws" = - ] || mapped="$(jq -r --arg w "$ws" '.workspace_pools[$w] // empty' <<<"$js")"
-  rest="${model#"$GATEWAY_OMP_PROVIDER"/}"; rest="${rest#ompgw-claude/}"; rest="${rest#ompgw/claude/}"
-  case "$rest" in anthropic/*|claude/*) rest="${rest#*/}" ;; esac
-  spelled="" spelled_from=""
-  if [[ "$rest" == */* ]]; then spelled="${rest%%/*}"; spelled_from="named in the model"; fi
+  spelled="$(_gateway_spelled_pool "$model")"; [ -z "$spelled" ] || spelled_from="named in the model"
   if [ -n "$mapped" ]; then
     if [ -n "$spelled" ] && [ "$spelled" != "$mapped" ]; then
       GATEWAY_POOL_VETO="$ws's agents bill pool $mapped (gateway.workspace_pools); this launch names $spelled ($spelled_from)"; return 1
@@ -2661,9 +2665,23 @@ _gwa_sandbox_verdict() { # <models, comma-joined> <keep>
   else printf 'served\x1f'; fi
 }
 
-# The restart line a box agent needs: its own launch words with --restart (empty when its receipt keeps none).
-_gwa_restart_of() { # <box row>
-  jq -r 'if ((.relaunch // []) | length) == 0 then "" else (["cel"] + .relaunch + ["--restart"]) | join(" ") end' <<<"$1"
+# The restart line a box agent needs: its own launch words with --restart (empty when its receipt keeps none), with <model>
+# as its --model when one is given.
+_gwa_restart_of() { # <box row> [model]
+  jq -r --arg m "${2:-}" '(.relaunch // []) as $a | ($a | index("--model")) as $i
+    | if ($a | length) == 0 then "" else
+        ["cel"] + (if $m == "" then $a elif $i == null then $a + ["--model", $m] else $a[:$i + 1] + [$m] + $a[$i + 2:] end) + ["--restart"]
+        | join(" ") end' <<<"$1"
+}
+
+# A refused spelling, as a launch takes it once pools apply. A launch puts a gateway id that names no pool on its workspace's
+# own (_profile_gateway_pool, lib/profiles.sh), so only a named pool this box does not have (celgw/omp/<id>) is taken out.
+# Nothing for a spelling no launch puts on a pool: a bare claude id, or a runtime's alias.
+_gwa_launch_model() { # <spelling>
+  gateway_claude_route_p "$1" || return 0
+  if [ -z "$(_gateway_spelled_pool "$1")" ]; then printf '%s' "$1"
+  elif [[ "$1" == "$GATEWAY_OMP_PROVIDER"/* ]]; then printf '%s/%s' "$GATEWAY_OMP_PROVIDER" "${1##*/}"
+  else printf 'ompgw-claude/%s' "${1##*/}"; fi
 }
 
 # THE AFFECTED LIST OF AN APPLY, from the plan it would make. Sets _GWP_AFFECTED, the object {runs, sandboxes, agents,
@@ -2673,7 +2691,7 @@ _gwa_restart_of() { # <box row>
 # once: a run's step is listed with its run, and its agent is not listed again on its own.
 _gateway_affected_compute() { # <plan json>
   local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp explicit refused row name rt ws wsn words text
-  local line stops sbrs sid sag sws sst smodels rids rmodels unk what
+  local line stops sbrs sid sag sws sst smodels rids rmodels unk what to
   keep="$(_gateway_plan_pools "$plan")"
   _GWA_RUNS=() _GWA_SBX=() _GWA_AGT=() _GWA_UNREAD=()
   if out="$(_gateway_box_rows)"; then box="$out"; else _gwa_unread_add "the box's agents" "cel agent list cannot be read"; fi
@@ -2749,9 +2767,11 @@ _gateway_affected_compute() { # <plan json>
     case "$verdict" in
       unknown) _gwa_unread_add "agent $name" "its model is not recorded" ;;
       refused)
-        words="$(_gwa_restart_of "$row")"
+        # its line starts it on the same model again: named in the line when the launch would refuse it as it is spelled now
+        to=""; [ "$explicit" = 0 ] || to="$(_gwa_launch_model "$sp")"
+        words="$(_gwa_restart_of "$row" "$([ "$to" = "$sp" ] || printf '%s' "$to")")"
         text="agent $name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${words:+: $words}"
-        if [ "$explicit" = 1 ]; then text+="; that line starts it on $sp again, which is refused, so add --model with a pool's own id (<pool>/<id>)"; fi
+        if [ "$explicit$to" = 1 ]; then text+="; that line starts it on $sp again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi
         _GWA_AGT+=("$(jq -nc --arg n "$name" --arg rt "$rt" --arg ws "$ws" --arg m "$sp" --arg r "$words" --arg t "$text" \
           '{name: $n, runtime: $rt, workspace: $ws, model: $m, restart: ($r | if . == "" then null else . end), text: $t}')")
         ;;

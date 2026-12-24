@@ -100,6 +100,32 @@ ROWS
   [ -z "$bad" ] || { echo "wrong answers:$bad"; return 1; }
 }
 
+# THE RESTART LINE WORKS AS IT IS PRINTED. A pool this box does not have is taken out of its --model (the launch puts the
+# rest on the workspace's pool: tests/run-cmd-rest.test.sh starts these); a model no launch puts on a pool is said to need one.
+test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' js d
+  _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/omp/claude-opus-5-6\",\"--thinking\",\"low\"]"
+  _ga_rex b-pi pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/claude-opus-5-6\"]"
+  _ga_rex c-gone pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/gone/claude-opus-5-6\"]"
+  _ga_rex d-bare claude "$T/ws-none" "[$start,\"--model\",\"claude-opus-5-5\"]"
+  d="$(_gw_ws lane-omp hustle '')"
+  _ga_rex e-lane omp "$d" '["agent","start","solo","--product","alpha","--lane","e-lane"]'
+  printf '{"runtime":"omp","model":"celgw/omp/claude-opus-5-6"}\n' >"$d/launch-model"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -r '.affected.agents[] | .name + ": " + (.text | split("after the apply: ")[1])' <<<"$js" | sort)" "$(cat <<'LINES'
+a-omp: cel agent start orchestrator --product alpha --model celgw/claude-opus-5-6 --thinking low --restart
+b-pi: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart
+c-gone: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart
+d-bare: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart; that line starts it on claude-opus-5-5 again, which is refused, so give it --model with a pool's own id (<pool>/<id>)
+e-lane: cel agent start solo --product alpha --lane e-lane --model celgw/claude-opus-5-6 --restart
+LINES
+)" || { _ga_teardown; return 1; }
+  assert_eq "$(jq -r '.affected.agents[] | select(.name == "a-omp") | .restart' <<<"$js")" \
+    "cel agent start orchestrator --product alpha --model celgw/claude-opus-5-6 --thinking low --restart" || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
 # A box agent whose launch the apply would refuse is LISTED BY NAME with the restart it needs, and nothing is asked for it:
 # the apply goes ahead. An agent on a served spelling is not listed at all.
 test_gateway_apply_lists_a_box_agent_by_name_with_its_restart_and_asks_nothing_for_it() {
@@ -331,8 +357,9 @@ test_gateway_apply_reads_a_lane_launch_model_before_its_profile() {
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
   assert_eq "$(jq -c '[[.affected.agents[].name], [.affected.agents[].model], .affected.unread]' <<<"$js")" \
     '[["lane-pi"],["ompgw-claude/claude-opus-5-6"],[]]' || { _ga_teardown; return 1; }
-  # its restart line would start it on the remembered model again, so the line alone is not the way out
-  assert_contains "$(jq -r '.affected.agents[0].text' <<<"$js")" "starts it on ompgw-claude/claude-opus-5-6 again, which is refused, so add --model" || { _ga_teardown; return 1; }
+  # a launch puts the remembered model, which names no pool, on the workspace's own: the line alone is the way out
+  assert_eq "$(jq -r '.affected.agents[0].text' <<<"$js")" \
+    "agent lane-pi (workspace ${d##*/}): its Claude requests are refused from then on; restart it after the apply: cel agent start solo --product alpha --lane lane-pi --session-backend rex --profile cx --restart" || { _ga_teardown; return 1; }
   printf 'not json {\n' >"$d/launch-model"
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
   assert_contains "$(jq -r '.affected.unread[0].text' <<<"$js")" "cannot tell about agent lane-pi" || { _ga_teardown; return 1; }
