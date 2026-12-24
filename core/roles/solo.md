@@ -81,7 +81,9 @@ How work ships
    `gh pr merge`, `tea` or its API. It refuses
    unless the policy is `merge: self`, the PR is yours, its review approved the
    exact current head, nothing is red and every protected check is green on
-   that head - and then merges only that head. Where the policy is
+   that head - and then merges only that head. Exit 3 means it does not know
+   whether the PR landed: read the PR (`cel pr view`) before you rebase or land
+   again. Where the policy is
    humans-only, tell the owner the PR is ready (`cel inbox send root "..."`)
    and carry on with the next piece of work.
 

@@ -281,7 +281,10 @@ cel - the celestial plane
   cel pr land <repo>#<pr>       merge a solo product's PR: policy self, own
                                 PR, approved at its current head by every
                                 reviewer review.extra requires, no red
-                                check, every protected check green there
+                                check, every protected check green there.
+                                Exit 0 landed, 1 not landed, 3 not known: the
+                                merge got no answer and the PR could not be
+                                read back - look at it before landing again
   cel pr approvals <repo>#<pr>... [--json]
                                 every reviewer a PR needs and its word on the
                                 current head, by land's rule

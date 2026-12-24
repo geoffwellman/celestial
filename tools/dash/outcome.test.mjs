@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from './childerr.mjs';
 import { callOf, codeOf, kindOf, notRun, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
-import { agentMarkOf, createActions, mayHaveMerged, wordsOf } from './actions.mjs';
+import { agentMarkOf, createActions, landUnknown } from './actions.mjs';
 
 // a child process run for real, with the error node gives its callback (null when it ran to the end)
 const runChild = (script, opts) => new Promise((done) => {
@@ -93,36 +93,95 @@ const response = () => {
 };
 const prs = { prs: [{ ws: 'alpha', repo: 'widget', number: 7 }, { ws: 'alpha', repo: 'widget', number: 8 }] };
 
-const landed = async (answers) => {
-  const seen = [];
+// One Land all on a stand-in cel and a clock that only its pauses move. `answers`: what each land comes to, in order;
+// `states`: what each read of a PR says, in order, the last one standing. `log` has both, in the order they ran.
+const landing = (answers, states = [null]) => {
+  const log = [];
+  let clock = 1_000_000;
   const actions = createActions({
     bin: '/x/cel',
     workspaces: () => ['alpha'],
     withheldPr: async () => false,
-    runCelFn: async (_bin, args) => { seen.push(args[2]); return answers.shift(); },
+    runCelFn: async (_bin, args) => { log.push(`land ${args[2]}`); return answers.shift(); },
+    readPrFn: async (_bin, pr) => { log.push(`read ${pr.ref}`); return states.length > 1 ? states.shift() : states[0]; },
+    pause: async (ms) => { clock += ms; await new Promise((done) => setImmediate(done)); },
+    now: () => clock,
     env: {},
   });
-  const res = response();
-  await actions.handle(request(prs), res, async () => prs);
-  assert.equal(res.status, 202);
-  for (let i = 0; i < 50; i++) {
+  const read = async () => {
     const r = response();
     await actions.handle({ url: '/api/actions/land-all', method: 'GET' }, r, async () => ({}));
-    const run = JSON.parse(r.body).run;
-    if (run && run.done) return { run, seen };
-    await new Promise((done) => setTimeout(done, 5));
-  }
-  assert.fail('land all did not finish');
+    return JSON.parse(r.body).run;
+  };
+  const start = async (body) => {
+    const res = response();
+    await actions.handle(request(body), res, async () => body);
+    assert.equal(res.status, 202);
+    for (let i = 0; i < 400; i++) {
+      const run = await read();
+      if (run && run.done) return run;
+      await new Promise((done) => setTimeout(done, 5));
+    }
+    return assert.fail('land all did not finish');
+  };
+  return { log, start, read, later: (ms) => { clock += ms; } };
 };
+const LANDED = (n) => ({ ok: true, unknown: false, said: `landed widget#${n} on acme/widget` });
+const UNSURE = { ok: false, unknown: true, said: 'it is not known whether #7 landed' };
+const states = (run) => run.prs.map((p) => [p.ref, p.state]);
 
-test('a land that was stopped is unknown on its PR; a land cel refused is refused in its words; the run goes on', { skip: ownerShell }, async () => {
-  const { run } = await landed([{ ok: false, unknown: true, said: '' }, { ok: false, unknown: false, said: '#8 is not approved' }]);
-  assert.deepEqual(run.prs.map((p) => [p.state, p.said]), [['unknown', ''], ['refused', '#8 is not approved']]);
+test('a land cel refused is refused in its words, and the run goes on', { skip: ownerShell }, async () => {
+  const run = await landing([{ ok: false, unknown: false, said: '#7 is not approved' }, LANDED(8)]).start(prs);
+  assert.deepEqual(run.prs.map((p) => [p.state, p.said]), [['refused', '#7 is not approved'], ['landed', 'landed widget#8 on acme/widget']]);
 });
 
-test('a land whose merge request failed at the forge may have merged; any other refusal did not', () => {
-  assert.equal(mayHaveMerged(wordsOf('', '✗ cel pr land: merge of #7 failed (timeout) - check the PR page; nothing here retries a merge\n', false)), true);
-  assert.equal(mayHaveMerged(wordsOf('', '✗ cel pr land: #7 is not approved at its head\n', false)), false);
+test('a landing is not known when cel says so with its own exit code, or was stopped; a refusal is an answer', () => {
+  assert.equal(landUnknown(Object.assign(new Error('exit 3'), { code: 3 })), true);
+  assert.equal(landUnknown(killed), true);
+  assert.equal(landUnknown(exited), false);
+  assert.equal(landUnknown(null), false);
+});
+
+test('no other PR of the repo is landed until the forge says what became of the one not known; then it lands', { skip: ownerShell }, async () => {
+  const l = landing([UNSURE, LANDED(8)], [null, null, 'merged']);
+  const run = await l.start(prs);
+  assert.deepEqual(l.log, ['land widget#7', 'read widget#7', 'read widget#7', 'read widget#7', 'land widget#8']);
+  assert.deepEqual(run.prs.map((p) => [p.state, p.said]), [['landed', 'landed widget#7: its answer was lost, and the PR is merged'], ['landed', 'landed widget#8 on acme/widget']]);
+});
+
+test('still open is not landed once it reads open twice in a row, and it is never landed again by itself', { skip: ownerShell }, async () => {
+  const l = landing([UNSURE, LANDED(8)], ['open', null, 'open', 'open']);
+  const run = await l.start(prs);
+  assert.deepEqual(l.log, ['land widget#7', ...Array(4).fill('read widget#7'), 'land widget#8']);
+  assert.deepEqual([run.prs[0].state, run.prs[0].said], ['refused', 'the merge got no answer, and the PR is still open']);
+});
+
+test('another repo does not wait for it', { skip: ownerShell }, async () => {
+  const l = landing([UNSURE, { ok: true, unknown: false, said: 'landed gadget#3 on acme/gadget' }, LANDED(8)], [null, 'merged']);
+  await l.start({ prs: [...prs.prs, { ws: 'alpha', repo: 'gadget', number: 3 }] });
+  assert.deepEqual(l.log, ['land widget#7', 'land gadget#3', 'read widget#7', 'read widget#7', 'land widget#8']);
+});
+
+test('never read back: the run ends saying so, the rest of the repo not started; a later read corrects it, and a new Land all waits for it', { skip: ownerShell }, async () => {
+  const said = [null];
+  const l = landing([UNSURE, LANDED(8)], said);
+  const run = await l.start(prs);
+  assert.deepEqual(states(run), [['widget#7', 'unknown'], ['widget#8', 'held']]);
+  assert.equal(run.prs[1].after, 'widget#7');
+  assert.equal(l.log.filter((x) => x.startsWith('land')).length, 1);
+  said[0] = 'merged';
+  l.later(60000);
+  await l.read();
+  await new Promise((done) => setTimeout(done, 10));
+  assert.deepEqual(states(await l.read()), [['widget#7', 'landed'], ['widget#8', 'held']]);
+  assert.deepEqual(states(await l.start({ prs: [prs.prs[1]] })), [['widget#8', 'landed']]);
+});
+
+test('a new Land all of a repo with a landing still not known lands nothing there', { skip: ownerShell }, async () => {
+  const l = landing([UNSURE, LANDED(8)], [null]);
+  await l.start({ prs: [prs.prs[0]] });
+  assert.deepEqual(states(await l.start({ prs: [prs.prs[1]] })), [['widget#8', 'held']]);
+  assert.deepEqual(l.log.filter((x) => x.startsWith('land')), ['land widget#7']);
 });
 
 test('a dashboard an agent started lands nothing: refused with its mark', async () => {

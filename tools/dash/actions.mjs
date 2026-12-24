@@ -11,11 +11,15 @@
 import { errorLine, execFile } from './childerr.mjs';
 import { readFileSync } from 'node:fs';
 import { underSuite } from '../under-suite.mjs';
-import { callOf, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
+import { callOf, codeOf, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
 
 const NAME = /^[A-Za-z0-9._-]{1,80}$/;
 const PRS_MAX = 50;
 const LAND_MS = 60 * 60 * 1000;
+// how long one Land all waits to learn what became of a landing nobody can vouch for, before it ends without knowing
+const SETTLE_MS = 10 * 60 * 1000;
+// after that the PR is read again when the page asks, at most this often
+const REREAD_MS = 15 * 1000;
 
 // cel's words for one land. `cel pr land` says its result in one line - `✓ landed <repo>#<n> ...` when it
 // merged, `✗ cel pr land: ...` when it refused - but more follows it: after a landing, the reviewer's
@@ -33,14 +37,23 @@ export const wordsOf = (out, errOut, ok) => {
 };
 
 // One `cel pr land`, as it ended: landed; refused in cel's words (a call that exited with its own words, or never ran);
-// or unknown when it was stopped (timed out, killed), or when the forge's own merge request failed - it may have merged.
-export const mayHaveMerged = (said) => /\bmerge of #\d+ failed\b/.test(said);
+// or unknown when it was stopped (timed out, killed), or when cel says so itself, with an exit code of its own
+// (SOLO_LAND_UNSURE, lib/solo.sh): its merge request got no clear answer and the PR could not be read back.
+const LAND_UNSURE = 3;
+export const landUnknown = (err) => !!err && (codeOf(err) === LAND_UNSURE || outcomeOfCall(callOf(err)) === 'unknown');
 const runCel = (bin, args, timeout) => new Promise((resolve) => {
   execFile(bin, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, errOut) => {
-    const said = wordsOf(out, errOut, !err);
-    resolve({ ok: !err, said, unknown: !!err && (outcomeOfCall(callOf(err)) === 'unknown' || mayHaveMerged(said)) });
+    resolve({ ok: !err, said: wordsOf(out, errOut, !err), unknown: landUnknown(err) });
   });
 });
+// what the forge says a PR is now: open, closed, merged, or null when it could not be read
+const readPr = (bin, pr) => new Promise((resolve) => {
+  execFile(bin, ['pr', 'view', pr.ref, '--json', '--workspace', pr.ws], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+    if (err) { resolve(null); return; }
+    try { resolve(JSON.parse(out).state ?? null); } catch { resolve(null); }
+  });
+});
+const pauseFor = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
 // the PRs the page sent, checked: a known workspace, a repo and a number, none repeated
 const parsePrs = (body, known) => {
@@ -98,26 +111,68 @@ export const agentMarkOf = (env) => {
   return null;
 };
 
-export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, landMs = LAND_MS, env = process.env }) {
+export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, readPrFn = readPr, pause = pauseFor, landMs = LAND_MS, settleMs = SETTLE_MS, now = Date.now, env = process.env }) {
   // THE ONE LANDING: the Land all running now, or the last one done, since this dashboard started -
-  // { started, finished, done, prs: [{ ws, ref, state: waiting|landing|landed|refused, said }] }. The POST
-  // that starts it answers at once; the page reads it with a GET while it runs and when reopened. A second
+  // { started, finished, done, prs: [{ ws, ref, state: waiting|landing|landed|refused|unknown|held, said, after }] }.
+  // The POST that starts it answers at once; the page reads it with a GET while it runs and when reopened. A second
   // Land all while one runs is refused, and the page joins the running one: never two landings at once.
   let run = null;
+  // A LANDING NOT KNOWN (b260), by repo: { pr, open }. No other PR of that repo is landed until the forge says what became
+  // of it - the next one would be judged against a base that may have moved. It is only ever read, never landed again here.
+  const doubts = new Map();
+  const repoOf = (pr) => `${pr.ws}/${pr.ref.slice(0, pr.ref.lastIndexOf('#'))}`;
+  let readAt = 0;
+  const settle = async (key, doubt) => {
+    const { pr } = doubt;
+    const state = await Promise.resolve().then(() => readPrFn(bin, pr)).catch(() => null);
+    if (state === 'merged') {
+      pr.state = 'landed';
+      pr.said = `landed ${pr.ref}: its answer was lost, and the PR is merged`;
+      doubts.delete(key);
+      return;
+    }
+    // open is believed the second time in a row: a merge whose answer was lost may still be going through
+    doubt.open = state === 'open' || state === 'closed' ? doubt.open + 1 : 0;
+    if (doubt.open < 2) return;
+    pr.state = 'refused';
+    pr.said = state === 'open' ? 'the merge got no answer, and the PR is still open' : 'the merge got no answer, and the PR is closed without a merge';
+    doubts.delete(key);
+  };
+  let settling = null;
+  const settleAll = () => {
+    settling ??= Promise.all([...doubts].map(([key, doubt]) => settle(key, doubt))).finally(() => { settling = null; readAt = now(); });
+    return settling;
+  };
+  const landOne = async (pr) => {
+    pr.state = 'landing';
+    delete pr.after;
+    try {
+      const got = await runCelFn(bin, ['pr', 'land', pr.ref, '--workspace', pr.ws], landMs);
+      pr.state = got.ok ? 'landed' : got.unknown ? 'unknown' : 'refused';
+      pr.said = got.said;
+    } catch (e) {
+      pr.state = 'refused';
+      pr.said = `cel pr land could not be run: ${e?.message || e}`;
+    }
+    if (pr.state === 'unknown') doubts.set(repoOf(pr), { pr, open: 0 });
+  };
   const land = async (r) => {
     // one at a time: each land merges onto the head the next one is judged against; a land that
     // throws is refused in its own words, and the run always ends, so the next Land all can start
     try {
-      for (const pr of r.prs) {
-        pr.state = 'landing';
-        try {
-          const got = await runCelFn(bin, ['pr', 'land', pr.ref, '--workspace', pr.ws], landMs);
-          pr.state = got.ok ? 'landed' : got.unknown ? 'unknown' : 'refused';
-          pr.said = got.said;
-        } catch (e) {
-          pr.state = 'refused';
-          pr.said = `cel pr land could not be run: ${e?.message || e}`;
+      const until = now() + settleMs;
+      let left = r.prs;
+      for (let wait = 5000; ; wait = Math.min(wait * 2, 30000)) {
+        const held = [];
+        for (const pr of left) {
+          const doubt = doubts.get(repoOf(pr));
+          if (doubt) { pr.state = 'held'; pr.after = doubt.pr.ref; held.push(pr); } else await landOne(pr);
         }
+        left = held;
+        if (!left.length && !r.prs.some((pr) => pr.state === 'unknown')) break;
+        if (now() >= until) break;
+        await pause(wait);
+        await settleAll();
       }
     } finally {
       r.finished = new Date().toISOString();
@@ -128,7 +183,12 @@ export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, 
   const handle = async (req, res, readBody) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname !== '/api/actions/land-all') return false;
-    if (req.method === 'GET') { json(res, 200, { run }); return true; }
+    if (req.method === 'GET') {
+      // a landing still not known when its run ended is read again behind the page's ask, so the next one has the answer
+      if (run?.done && doubts.size && now() - readAt >= REREAD_MS) void settleAll();
+      json(res, 200, { run });
+      return true;
+    }
     if (req.method !== 'POST') return false;
     const mark = agentMarkOf(env);
     if (mark) { res.writeHead(403, { 'content-type': 'text/plain', ...outcomeHeaders(403) }).end(`land all approved is the owner's, and this dashboard is an agent's (${mark}) - nothing landed`); return true; }
@@ -142,7 +202,7 @@ export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, 
     if (i !== -1) { res.writeHead(400, { 'content-type': 'text/plain', ...outcomeHeaders(400) }).end(`${prs[i].repo} is read_only in workspace.yaml (or its workspace cannot be read) - nothing landed`); return true; }
     // checked and claimed with no wait between, so two requests at once never both start one
     if (run && !run.done) {
-      const settled = run.prs.filter((p) => p.state !== 'waiting' && p.state !== 'landing').length;
+      const settled = run.prs.filter((p) => !['waiting', 'landing', 'held', 'unknown'].includes(p.state)).length;
       res.writeHead(409, { 'content-type': 'text/plain', ...outcomeHeaders(409) }).end(`a Land all approved is already landing (${settled} of ${run.prs.length} done, started ${run.started}) - it goes on, and nothing new started`);
       return true;
     }

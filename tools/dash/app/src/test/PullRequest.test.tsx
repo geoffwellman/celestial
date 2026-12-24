@@ -54,8 +54,12 @@ beforeAll(() => {
   document.head.append(Object.assign(document.createElement("meta"), { name: "cel-csrf-token", content: "page-token-123" }))
 })
 
+// the dashboard's last landing, as its route gives it
+let landRun: { started: string; finished: string | null; done: boolean; prs: { ws: string; ref: string; state: string; said: string }[] } | null = null
+
 beforeEach(() => {
   posts.length = 0
+  landRun = null
   actGate = null
   actFail = false
   history.replaceState(null, "", `/pr?${new URLSearchParams({ pr: "alpha/widget#8" })}`)
@@ -68,7 +72,7 @@ beforeEach(() => {
       if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
       if (u.startsWith("/api/v2/backlog")) return Response.json(backlogFeed())
       if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
-      if (u === "/api/actions/land-all") return Response.json({ run: null })
+      if (u === "/api/actions/land-all") return Response.json({ run: landRun })
       if (u === "/api/v2/act") {
         posts.push({ url: u, body: JSON.parse(String(init?.body)) as Record<string, unknown> })
         if (actGate) await actGate
@@ -92,6 +96,33 @@ test("reviewer history stays behind current shots, never paired as this PR's aft
     "Builder screenshot · now.png", "Reviewer QA · older head cccccccccccc · then.png", "Reviewer QA · unknown head · legacy.mp4",
   ])
   expect(screen.queryByText("After (this PR)")).toBeNull()
+})
+
+test("a landing of this PR that is not known is said on its page, and corrects itself once the PR has been read", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const at = "2026-12-05T10:00:00.000Z"
+    landRun = { started: at, finished: at, done: true, prs: [{ ws: "alpha", ref: "widget#8", state: "unknown", said: "" }] }
+    feed = pulls([widget8({})])
+    render(<PullRequest ws="all" />)
+    expect(await screen.findByText("widget#8: not sure it landed - the merge got no answer and the PR could not be read. Look at the PR before you land it again.")).toBeInTheDocument()
+    landRun = { ...landRun, prs: [{ ws: "alpha", ref: "widget#8", state: "refused", said: "the merge got no answer, and the PR is still open" }] }
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(await screen.findByText("widget#8: not landed - the merge got no answer, and the PR is still open")).toBeInTheDocument()
+    expect(screen.queryByText(/not sure it landed/)).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test("a landing whose outcome is known, or another PR's, says nothing on this PR's page", async () => {
+  const at = "2026-12-05T10:00:00.000Z"
+  landRun = { started: at, finished: at, done: true, prs: [{ ws: "alpha", ref: "widget#8", state: "refused", said: "not approved" }, { ws: "alpha", ref: "widget#7", state: "unknown", said: "" }] }
+  feed = pulls([widget8({})])
+  render(<PullRequest ws="all" />)
+  await screen.findByRole("heading", { name: "Land" })
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u) === "/api/actions/land-all")).toBe(true))
+  expect(screen.queryByText(/not sure it landed|not landed/)).toBeNull()
 })
 
 test("on the PR page an oversize clip is named with its size and not played", async () => {

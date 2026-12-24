@@ -913,12 +913,34 @@ Nothing merged."
     "Landing as $as via cel pr land (attempting): approved by ${reviewers:-a $forge reviewer} at $head, $said." >/dev/null \
     || c_warn "cel pr land: could not post the landing comment on #$num (see above) - merging anyway; the merge commit's Landed-by trailer still names the lander"
   # MERGE ONLY THE HEAD THAT WAS CHECKED: the forge refuses if it moved since.
-  local merge_err why; merge_err="$(mktemp)"
-  if ! _solo_forge forge_pr_merge "$wsdir" "$SOLO_REPO" "$num" "$head" "$body" >/dev/null 2>"$merge_err"; then
+  # A request that failed after it was sent (2) may have merged with its answer
+  # lost, so the PR is read back and that decides (b260); it is never sent again.
+  local merge_err why raw_why="" merge_rc=0 became=open; merge_err="$(mktemp)"
+  _solo_forge forge_pr_merge "$wsdir" "$SOLO_REPO" "$num" "$head" "$body" >/dev/null 2>"$merge_err" || merge_rc=$?
+  if [ "$merge_rc" -ne 0 ]; then
     # the forge's reason: its first line that is not the plain-http notice
-    local raw_why; raw_why="$(grep -v '^forge: token sent unencrypted' "$merge_err" | grep -m1 . | tr -d '[:cntrl:]')" || raw_why=""
+    raw_why="$(grep -v '^forge: token sent unencrypted' "$merge_err" | grep -m1 . | tr -d '[:cntrl:]')" || raw_why=""
     why="$(printf '%s' "$raw_why" | cut -c1-300)"
-    rm -f "$merge_err"
+    [ "$merge_rc" -ne 2 ] || became="$(_solo_land_read_back "$wsdir" "$SOLO_REPO" "$num")"
+  fi
+  rm -f "$merge_err"
+  if [ "$merge_rc" -ne 0 ] && [ "$became" = "merged $head" ]; then
+    c_warn "the merge of #$num gave no clear answer${why:+ ($why)}, so the PR was read back: it is merged at $head. Its branch may still be on $forge."
+    merge_rc=0
+  elif [ "$merge_rc" -ne 0 ] && [ "$became" = unknown ]; then
+    afk_end partial "the merge gave no clear answer and the PR could not be read back"
+    forge_pr_mark_changed "$wsdir" "$SOLO_REPO"
+    _solo_forge forge_pr_comment "$wsdir" "$SOLO_REPO" "$num" \
+      "Not known whether this landed: $forge gave no clear answer to the merge of $head by $as via cel pr land, and the PR could not be read back. The merge is not tried again." >/dev/null \
+      || c_warn "cel pr land: could not post the not-known comment on #$num (see above)"
+    c_err "cel pr land: it is not known whether #$num landed: the merge gave no clear answer${why:+ ($why)} and the PR could not be read back. Look at the PR before you land it again; nothing here retries a merge"
+    exit "$SOLO_LAND_UNSURE"
+  elif [ "$merge_rc" -ne 0 ] && [[ "$became" = merged\ * ]]; then
+    afk_end failed "the PR was merged at another head than the one checked"
+    forge_pr_mark_changed "$wsdir" "$SOLO_REPO"
+    die "cel pr land: #$num is merged, but at ${became#merged }, not at the head this land checked ($head) - look at what is on its base branch"
+  fi
+  if [ "$merge_rc" -ne 0 ]; then
     afk_end failed "the merge did not go through"
     # The reason goes on a public page: anything token- or path-shaped is
     # taken out first, and a comment the squash body's own hygiene scan
@@ -934,12 +956,27 @@ Nothing merged."
       || c_warn "cel pr land: could not post the not-landed comment on #$num (see above)"
     die "cel pr land: merge of #$num failed${why:+ ($why)} - check the PR page; nothing here retries a merge"
   fi
-  rm -f "$merge_err"
   afk_end completed "merged"
   forge_pr_mark_changed "$wsdir" "$SOLO_REPO"
   c_ok "landed $SOLO_REPO#$num on $slug (approved via $approved_via)"
   _solo_land_retire_reviewer "$wsdir" "$SOLO_REPO" "$num" \
     "$(printf '%s' "$extra" | jq -r '[.required[].slot, .advisory[].slot] | unique[]')"
+}
+
+# cel pr land's exit when it is not known whether the PR landed: not 1, which says it did not.
+SOLO_LAND_UNSURE=3
+# WHAT BECAME OF A MERGE REQUEST THAT FAILED, as the forge says when the PR is read back: `merged <head>`, `open` (or
+# `closed`), or `unknown` when it could not be read. A PR read as open is read again after a few seconds, because a
+# request whose answer was lost may still be merging; the last read stands, and a merged one ends the wait.
+_solo_land_read_back() { # <wsdir> <repo> <pr>
+  local pause pr said=unknown
+  for pause in ${CEL_LAND_READ_BACK_PAUSES:-1 3 6}; do
+    sleep "$pause"
+    pr="$(_solo_forge forge_pr_view "$1" "$2" "$3" 2>/dev/null)" || { said=unknown; continue; }
+    said="$(printf '%s' "$pr" | jq -r 'if .state == "merged" then "merged \(.head_sha // "a head it does not name")" elif .state == "open" or .state == "closed" then .state else "unknown" end' 2>/dev/null)" || said=unknown
+    case "$said" in "merged "*) break ;; "") said=unknown ;; esac
+  done
+  printf '%s\n' "$said"
 }
 
 # THE MERGE ENDS THE REVIEW. That PR's Rex reviewers - the plain one and each

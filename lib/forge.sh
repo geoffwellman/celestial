@@ -39,7 +39,10 @@
 #       full (GitHub stops at 3000 files) is refused, never a partial answer.
 #   forge_pr_merge  <wsdir> <repo> <number> <expected-head-sha> [body]
 #       {merged: true, number, head_sha} - a squash merge of exactly that
-#       head, branch deleted; the forge refuses if the head moved.
+#       head, branch deleted; the forge refuses if the head moved. It returns
+#       1 when no merge request was sent, and 2 when one was and it failed:
+#       the forge may have merged and its answer been lost, so the caller
+#       reads the PR back (`cel pr land`).
 #   forge_pr_create <wsdir> <repo> <head-branch> <base-branch> <title> <body-file>
 #       <the forge_pr_view object> of the new PR - ready for review, or a
 #       draft only where the workspace's policy.pr_open is not `ready`.
@@ -604,7 +607,7 @@ _forge_github_pr_merge() { # <wsdir> <slug> <number> <expected-head> [body]
     || { printf "forge pr_merge: the expected head must be a full 40-character lowercase commit SHA (got: '%s') - nothing merged\n" "$head" >&2; return 1; }
   local -a args=(pr merge "$3" --repo "$2" --squash --delete-branch --match-head-commit "$head")
   [ -z "${5:-}" ] || args+=(--body "$5")
-  _forge_gh "$1" "${args[@]}" >&2 || return 1
+  _forge_gh "$1" "${args[@]}" >&2 || return 2
   jq -nc --argjson n "$3" --arg h "$head" '{merged: true, number: $n, head_sha: $h}'
 }
 
@@ -1111,7 +1114,7 @@ _forge_forgejo_pr_merge() { # <wsdir> <desc> <number> <expected-head> [body]
   payload="$(jq -nc --arg h "$head" --arg b "${5:-}" \
     '{Do: "squash", head_commit_id: $h, delete_branch_after_merge: true} + (if $b == "" then {} else {MergeMessageField: $b} end)')"
   _forge_fj "$(_forge_fj_host "$2")" POST "$(_forge_fj_api "$2")/pulls/$3/merge" "$payload" \
-    || { _forge_fj_fail pr_merge; printf 'forge pr_merge: #%s was not merged\n' "$3" >&2; return 1; }
+    || { _forge_fj_fail pr_merge; printf 'forge pr_merge: the merge request for #%s failed\n' "$3" >&2; return 2; }
   jq -nc --argjson n "$3" --arg h "$head" '{merged: true, number: $n, head_sha: $h}'
 }
 
