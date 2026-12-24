@@ -10,10 +10,12 @@ use cel_format::json::Value;
 /// `cel inbox export`: one mailbox's bytes as they are kept (the file, as it
 /// reads). With `--after <seq>` or `--seq`, its complete lines after that
 /// position (all of them for `--seq` alone), each as `<seq>TAB<line>`, where
-/// the seq is the position the implementation keeps the line at.
+/// the seq is the position the implementation keeps the line at. With
+/// `--if-exists`, a workspace with no mailbox exports nothing and succeeds.
 pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     let mut a = Args::new("export", args);
-    let (mut ws, mut all, mut after, mut seq) = ("", false, None::<u64>, false);
+    let (mut ws, mut all, mut after, mut seq, mut if_exists) =
+        ("", false, None::<u64>, false, false);
     loop {
         match a.next() {
             Arg::End => break,
@@ -32,6 +34,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
                 Err(rc) => return rc,
             },
             Arg::Flag("--seq") => seq = true,
+            Arg::Flag("--if-exists") => if_exists = true,
             Arg::Flag(x) => return a.unknown(x),
         }
     }
@@ -63,12 +66,14 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             "cel inbox export: no workspace - name one with --workspace, or --all-workspaces",
         );
     };
+    let missing = |e: &std::io::Error| if_exists && e.kind() == std::io::ErrorKind::NotFound;
     if after.is_none() && !seq {
         return match ctx.mail.bytes(&name) {
             Ok(b) => {
                 sys::out(&b);
                 0
             }
+            Err(e) if missing(&e) => 0,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 die(&format!("cel inbox export: {name} has no mailbox"))
             }
@@ -85,6 +90,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             }
             0
         }
+        Err(e) if missing(&e) => 0,
         Err(e) => die(&format!("cel inbox export: {name}: {e}")),
     }
 }
