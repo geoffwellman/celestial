@@ -906,7 +906,8 @@ _reset_pace_case() { # <window>
   done
   assert_eq "$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)" ""
   assert_eq "$(jq -s '[.[] | select((.message // "") | startswith("cleared:"))] | length' "$f")" "1"
-  assert_eq "$(_sub_line "$(subscription_list --cached | jq -c '.[0]')")" "$1 reset, no fresh reading   unreadable: the usage endpoint could not be read - not signed in here, or it is down"
+  assert_eq "$(_sub_line "$(subscription_list --cached | jq -c '.[0]')")" "$1 reset, no fresh reading   "
+  assert_eq "$(subscription_list --cached | jq -r '.[0].extra | .state + " | " + .failed.why')" "enabled | no connection (curl exit 7)"
   # the new window, read fresh and over the line: raised again, at once
   _reset_reading "$1" 97 600
   _step usage_pace >/dev/null 2>&1
@@ -930,7 +931,8 @@ _reset_sub_case() { # <window>
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "update" and .ref == $i)] | length' "$f")" "0"
   assert_eq "$(jq -s '[.[] | select((.message // "") | startswith("cleared:"))] | length' "$f")" "1"
   assert_contains "$(jq -r 'select((.message // "") | startswith("cleared:")) | .message' "$f")" "$1 reset, no fresh reading"
-  assert_eq "$(_sub_line "$(subscription_list --cached | jq -c '.[0]')")" "$1 reset, no fresh reading   unreadable: the usage endpoint could not be read - not signed in here, or it is down"
+  assert_eq "$(_sub_line "$(subscription_list --cached | jq -c '.[0]')")" "$1 reset, no fresh reading   "
+  assert_eq "$(subscription_list --cached | jq -r '.[0].extra | .state + " | " + .failed.why')" "enabled | no connection (curl exit 7)"
   _reset_reading "$1" 97 600
   _step subscriptions >/dev/null 2>&1
   [ -n "$(cmd_inbox open --fp sub-claude-pi --from steward --for root --workspace alpha | tail -n1)" ] || {
