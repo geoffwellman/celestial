@@ -772,6 +772,31 @@ test_dash_app_accounts_save_and_apply_go_through_cel_and_keep_the_state_on_a_ref
   _da_down
 }
 
+# The apply's question reads cel's own list through the real route: apply-plan passes cel's dry run on as it answers and changes
+# nothing; a sum for a list that is no longer the one shown is refused with the list as it now stands, nothing applied; the
+# sum of the list shown applies.
+test_dash_app_accounts_apply_question_reads_cels_list_and_a_moved_list_applies_nothing() {
+  _da_boot || return 1
+  _da_acc_standin
+  local tok st="$T/home/accounts-gateway.json" draft
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  draft='{"pools":{"work":["a21332","51ac05","fa863d"],"personal":["61e9a2","0a1b2c"]},"default_pool":"personal","default_overflow":null,"workspace_pools":{"alpha":"work","bundle":"personal"}}'
+  assert_eq "$(_da_pl_post /api/v2/accounts/save "$draft" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  # the list an apply would stop serving, as cel's dry run answers it: the stand-in has none, and its sum is fixed
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply-plan "" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.ok, .applied, .affected, .confirm, .needs_confirm, .list_changed]' "$T/body")" \
+    '[true,false,{"runs":[],"sandboxes":[],"agents":[],"unread":[]},"0123456789abcdef",false,false]' || { _da_down; return 1; }
+  assert_eq "$(jq -c .applied "$st")" false || { _da_down; return 1; }
+  # a sum for a list that is no longer the one shown: nothing applied, and the answer carries the list as it now stands
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply '{"confirm":"ffffffffffffffff"}' "$tok")" 409 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.applied, .list_changed, .confirm]' "$T/body")" '[false,true,"0123456789abcdef"]' || { _da_down; return 1; }
+  assert_eq "$(jq -c .applied "$st")" false || { _da_down; return 1; }
+  # the sum of the list shown: applied
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply '{"confirm":"0123456789abcdef"}' "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.applied, .ok]' "$T/body")" '[true,true]' || { _da_down; return 1; }
+  _da_down
+}
+
 # A box with no pools: the owner's first save builds the split from the screen's own
 # draft, through the real server and the stand-in cel, which reads it back as the feed.
 test_dash_app_accounts_save_from_no_pools_builds_the_split_through_cel() {

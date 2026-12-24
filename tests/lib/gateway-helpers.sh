@@ -41,6 +41,10 @@ _gw_setup() {
   mkdir -p "$T/bin" "$T/pi"
   export CEL_CONFIG_FILE="$T/config.yaml"
   export CEL_GATEWAY_STATE="$T/state"
+  # The box's agents and sandboxes are read from their receipts under XDG_DATA_HOME and CEL_REX_STATE (an apply names what
+  # they would break): fixtures, never the owner's live receipts. The owner's values come back at teardown.
+  _GW_XDG_SAVED="${XDG_DATA_HOME-__unset__}"
+  export XDG_DATA_HOME="$T/xdg" CEL_REX_STATE="$T/rex"
   # The registry is a FIXTURE too: pools --check and --json read the box's workspaces from it, never the live one.
   export CEL_REGISTRY="$T/registry.yaml"
   # services.d is a FIXTURE, always: `cel gateway install` registers a box
@@ -75,9 +79,12 @@ EOF
 printf '%s\n' "\$*" >> "$T/omp.argv"
 exit 0
 EOF
+  # `herdr agent list` is the box's Herdr roster: an empty one, as a box with no Herdr panes answers, so cel agent list reads
+  # (its Rex receipts are the fixtures' own, under CEL_REX_STATE)
   cat >"$T/bin/herdr" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/herdr.argv"
+printf '%s\n' '{"result":{"agents":[]}}'
 exit 0
 EOF
   # The only HTTP this feature does: an unauthenticated GET /healthz and a
@@ -138,7 +145,8 @@ EOF
 }
 _gw_teardown() {
   rm -rf "$T"
-  unset CEL_CONFIG_FILE CEL_GATEWAY_STATE CEL_PI_AGENT_DIR CEL_SERVICES_D CEL_SERVICES_STATE CEL_PI_CODEX_CATALOG_FILE
+  unset CEL_CONFIG_FILE CEL_GATEWAY_STATE CEL_PI_AGENT_DIR CEL_SERVICES_D CEL_SERVICES_STATE CEL_PI_CODEX_CATALOG_FILE CEL_REX_STATE
+  if [ "${_GW_XDG_SAVED-__unset__}" = __unset__ ]; then unset XDG_DATA_HOME; else export XDG_DATA_HOME="$_GW_XDG_SAVED"; fi
 }
 
 # CLIProxyAPI names a claude file after its ORGANISATION (the hash in the

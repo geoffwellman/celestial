@@ -2395,11 +2395,42 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!a.ok) return [409, JSON.stringify(a), a.sent === true && a.read_back === 'unknown' ? 'unknown' : 'refused'];
     return [200, JSON.stringify(a)];
   };
-  const accountsApply = async () => {
-    const r = await celBox(['gateway', 'pools', '--apply', '--json']);
+  // WHAT AN APPLY WOULD STOP SERVING, as cel gives it (lib/gateway.sh _gateway_affected_compute): the runs, sandbox agents,
+  // box agents and sources cel cannot read, each with cel's own words in text. Passed on by name; nothing here words them.
+  const TEXT_OF = (x) => strOf(x.text) || '';
+  const AFFECTED = (a) => (isObj(a) ? {
+    runs: ckArr(a.runs).filter(isObj).map((r) => ({ product: strOf(r.product), id: strOf(r.id), step: strOf(r.step), agent: strOf(r.agent),
+      sandbox: strOf(r.sandbox), model: strOf(r.model), stops_by: strOf(r.stops_by), text: TEXT_OF(r) })),
+    sandboxes: ckArr(a.sandboxes).filter(isObj).map((s) => ({ id: strOf(s.id), agent: strOf(s.agent), workspace: strOf(s.workspace),
+      state: strOf(s.state), models: ckArr(s.models).filter(isStr), refused: strOf(s.refused), text: TEXT_OF(s) })),
+    agents: ckArr(a.agents).filter(isObj).map((g) => ({ name: strOf(g.name), runtime: strOf(g.runtime), workspace: strOf(g.workspace),
+      model: strOf(g.model), restart: strOf(g.restart), text: TEXT_OF(g) })),
+    unread: ckArr(a.unread).filter(isObj).map((u) => ({ line: strOf(u.line), why: strOf(u.why), text: TEXT_OF(u) })),
+  } : null);
+  // cel's answer to an apply or to its dry run: the write's own words, the list, the sum to confirm, and whether the list
+  // needs the owner's word (needs_confirm) or moved since it was shown (list_changed)
+  const APPLY_ANSWER = (v) => ({ ...WRITE_ANSWER(v), affected: AFFECTED(v.affected), confirm: strOf(v.confirm),
+    needs_confirm: v.needs_confirm === true, list_changed: v.list_changed === true });
+  // the list an apply would stop serving: cel's dry run, which changes nothing (cel refuses an agent itself)
+  const accountsApplyPlan = async () => {
+    const r = await celBox(['gateway', 'pools', '--apply', '--dry-run', '--json']);
+    const v = jsonOf(r);
+    if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools --apply --dry-run did not answer'); return [502, words, kind]; }
+    const a = APPLY_ANSWER(v);
+    if (a.refused) return [403, a.refused];
+    return [200, JSON.stringify(a)];
+  };
+  // the owner's apply, on the list he was shown when `confirm` is its sum (cel refuses a list that moved). A list cel needs the
+  // owner's word on, or one that moved, is cel's answer: a 409 carrying the list, not a refusal in words.
+  const CONFIRM_SUM = /^[0-9a-f]{16}$/;
+  const accountsApply = async (confirm = '') => {
+    const args = ['gateway', 'pools', '--apply', '--json'];
+    if (confirm) args.push('--confirm', confirm);
+    const r = await celBox(args);
     const v = jsonOf(r);
     if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools --apply did not answer'); return [502, words, kind]; }
-    const a = WRITE_ANSWER(v);
+    const a = APPLY_ANSWER(v);
+    if (!a.applied && (a.needs_confirm || a.list_changed)) return [409, JSON.stringify(a)];
     if (a.refused) return [403, a.refused];
     await gatewayReread();
     if (!a.applied) return [409, JSON.stringify(a)];
@@ -4414,8 +4445,22 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
+      // the list an apply would stop serving, before the owner is asked (the Accounts screen's question)
+      if (name === 'accounts/apply-plan') {
+        const [code, text, kind] = await accountsApplyPlan();
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
+        return true;
+      }
+      // the owner's apply; `confirm` is the sum of the list he was shown (absent when nothing needs his word)
       if (name === 'accounts/apply') {
-        const [code, text, kind] = await accountsApply();
+        let body;
+        try { body = await readBody(req, 200); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
+        const confirm = isObj(body) && body.confirm !== undefined ? body.confirm : '';
+        if (confirm !== '' && (typeof confirm !== 'string' || !CONFIRM_SUM.test(confirm))) {
+          res.writeHead(400, { 'content-type': 'text/plain', ...outcomeHeaders(400) }).end('a confirm is the 16-character sum the apply showed');
+          return true;
+        }
+        const [code, text, kind] = await accountsApply(confirm);
         res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }

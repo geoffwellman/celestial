@@ -99,19 +99,28 @@ if (args === 'gateway pools set --json') {
   store(s);
   out({ ok: true, saved: true, applied: s.applied, faults: [], warnings: status(s).warnings, changed: [], refused: null });
 }
-if (args === 'gateway pools --apply --json') {
+// the list an apply shows, and the sum the owner confirms: this stand-in has no run, sandbox, box agent or unread source, so
+// the list is always empty and its sum is fixed
+const EMPTY_LIST_SUM = '0123456789abcdef';
+const EMPTY_LIST = { runs: [], sandboxes: [], agents: [], unread: [] };
+const applyAnswer = (over) => ({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: null,
+  affected: EMPTY_LIST, confirm: EMPTY_LIST_SUM, needs_confirm: false, list_changed: false, ...over });
+const applyArgs = /^gateway pools --apply( --dry-run)? --json( --confirm (\S+))?$/.exec(args);
+if (applyArgs) {
+  const [, dry, , confirm] = applyArgs;
   const s = state();
-  if (agent()) out({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: DENY('--apply') }, 1);
+  if (agent()) out(applyAnswer({ refused: DENY('--apply') }), 1);
   if (!s.config.pools) failWith('cel gateway pools: no gateway.pools in the box config - nothing to apply');
   const unpooled = FX.accounts.filter((a) => a.provider === 'claude' && !Object.values(s.config.pools).flat().includes(a.id));
   if (unpooled.length) {
-    out({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [],
-      refused: `claude account ${unpooled[0].id} is in no pool - an unprefixed account would serve whatever an agent asks for; name it in gateway.pools - nothing applied` }, 1);
+    out(applyAnswer({ refused: `claude account ${unpooled[0].id} is in no pool - an unprefixed account would serve whatever an agent asks for; name it in gateway.pools - nothing applied` }), 1);
   }
+  const changed = Object.entries(s.config.pools).flatMap(([pool, ids]) => ids.map((id) => `claude ${id}: prefix '${pool}'`));
+  if (confirm && confirm !== EMPTY_LIST_SUM) out(applyAnswer({ refused: 'nothing applied: the list changed, or --confirm does not match it', list_changed: true }), 1);
+  if (dry) out(applyAnswer({ ok: true, applied: !!s.applied, changed }));
   s.applied = true;
   store(s);
-  const changed = Object.entries(s.config.pools).flatMap(([pool, ids]) => ids.map((id) => `claude ${id}: prefix '${pool}'`));
-  out({ ok: true, saved: false, applied: true, faults: [], warnings: [], changed, refused: null });
+  out(applyAnswer({ ok: true, applied: true, changed }));
 }
 // one account's disabled flag, as the gateway's on/off answers it (the dashboard's switch)
 const acct = /^gateway account (on|off) (\S+) --json$/.exec(args);

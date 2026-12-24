@@ -20,7 +20,11 @@ import {
   renamePool,
   sameDraft,
   savedDraftOf,
+  applyLines,
+  applyOf,
+  needsConfirm,
   sendApply,
+  sendApplyPlan,
   sendSave,
   sendSwitch,
   switchOf,
@@ -29,6 +33,7 @@ import {
   setDefaultPool,
   switchQuestion,
   useAccounts,
+  type ApplyAnswer,
   type Draft,
   type GatewayAccount,
   type PoolUsage,
@@ -192,6 +197,11 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const { data: feed, error, refresh } = useAccounts()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [askApply, setAskApply] = useState(false)
+  // the Apply question: cel's answer to its last check of what Apply would stop serving, or the words cel gave when it could not
+  // check (never a list worked out on this page), and whether a check is under way
+  const [plan, setPlan] = useState<ApplyAnswer | null>(null)
+  const [planText, setPlanText] = useState<string | null>(null)
+  const [planning, setPlanning] = useState(false)
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string[]>([])
   const [newName, setNewName] = useState("")
@@ -233,20 +243,42 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
     setSaid([`Not saved: ${reasonOf(r)}`])
   }
 
-  const apply = async () => {
+  // Apply asks cel first what it would stop serving, and the question shows cel's own list. Apply is held until cel has answered.
+  const openApply = async () => {
+    if (!canApply || working || planning) return
+    setPlanning(true)
+    const pressed = await press("Checking what Apply would stop serving.", sendApplyPlan)
+    setPlanning(false)
+    const r = pressed.kind === "answered" && !pressed.sent.unknown ? applyOf(pressed.sent) : null
+    setPlan(r?.answer ?? null)
+    setPlanText(r?.answer ? null : r && !r.ok ? r.text : NO_ANSWER)
+    setAskApply(true)
+  }
+
+  // The owner's Apply, on the list he was shown when `confirm` is its sum: cel applies that list or refuses. A list that needs
+  // his word, or that moved since he was shown it, is cel's answer, and the question shows the list as it now stands.
+  const apply = async (confirm: string | null) => {
     if (working) return
     setBusy(true)
-    const pressed = await press("Applying the saved gateway pools.", sendApply)
+    const pressed = await press("Applying the saved gateway pools.", () => sendApply(confirm))
     setBusy(false)
     if (pressed.kind !== "answered" || pressed.sent.unknown) {
       setSaid([NO_ANSWER])
       refresh()
       return
     }
-    const r = writeOf(pressed.sent)
+    const r = applyOf(pressed.sent)
     if (r.ok && r.answer.applied) {
+      setPlan(null)
       setSaid(["Applied.", ...r.answer.changed])
       refresh()
+      return
+    }
+    if (r.answer?.affected && (r.answer.list_changed || (r.answer.needs_confirm && confirm === null))) {
+      setPlan(r.answer)
+      setPlanText(null)
+      setAskApply(true)
+      setSaid([r.answer.list_changed ? "The list changed since it was shown. The question has the list as it stands now." : "Apply needs your word on the list the question shows."])
       return
     }
     setSaid([`Not applied: ${reasonOf(r)}`])
@@ -334,6 +366,9 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const agentsPool = feed?.core.from === "agents.yaml default" ? feed.core.pool : null
   const coreChoices = agentsPool ? [{ value: AGENTS_DEFAULT, label: `No core.pool: agents.yaml's ${agentsPool}` }, ...poolChoices] : workspaceChoices
   const coreValue = current?.core_pool ?? (agentsPool ? AGENTS_DEFAULT : BOX_DEFAULT)
+  const applyList = plan?.affected ?? null
+  const applyShown = applyLines(applyList)
+  const asks = needsConfirm(applyList)
 
   const lines: string[] = []
   if (error) lines.push(`The dashboard server did not answer (${error}).`)
@@ -408,7 +443,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
             Save
           </Button>
           {feed.set === true && (
-            <Button focusableWhenDisabled aria-disabled={!canApply} data-agent-confirm="Applies the saved gateway pools to the gateway" onClick={() => canApply && setAskApply(true)}>
+            <Button focusableWhenDisabled aria-disabled={!canApply} data-agent-confirm="Applies the saved gateway pools to the gateway" onClick={() => void openApply()}>
               Apply
             </Button>
           )}
@@ -646,19 +681,41 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
           </div>
         </AlertDialogContent>
       </AlertDialog>
-      <AlertDialog open={askApply} onOpenChange={setAskApply}>
+      <AlertDialog
+        open={askApply}
+        onOpenChange={(open) => {
+          setAskApply(open)
+          if (!open) {
+            setPlan(null)
+            setPlanText(null)
+          }
+        }}
+      >
         <AlertDialogBackdrop />
         <AlertDialogContent>
-          <div data-slot="stack">
-            <AlertDialogTitle>Apply the pools?</AlertDialogTitle>
+          <div data-slot="stack" className="ac-ask">
+            <AlertDialogTitle>{asks ? "Apply the pools and accept these?" : "Apply the pools?"}</AlertDialogTitle>
             <AlertDialogDescription>
-              Apply makes each pool serve only its workspaces' agents. Agents running now keep working until they restart onto their pool.
+              Apply makes each pool serve only its workspaces' agents.
+              {applyShown.length > 0 ? " Read what it does to work running now:" : applyList ? " Nothing running now would lose its model." : ""}
             </AlertDialogDescription>
+            {applyShown.length > 0 && (
+              <ul aria-label="What Apply would stop serving" className="ac-affected">
+                {applyShown.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            )}
+            {planText && (
+              <p role="alert" className="ac-warn">
+                {planText}
+              </p>
+            )}
           </div>
-          <div data-slot="row">
+          <div data-slot="row" className="ac-ask-end">
             <AlertDialogClose>Cancel</AlertDialogClose>
-            <AlertDialogClose data-variant="solid" value="confirm" onClick={() => void apply()}>
-              Apply pools
+            <AlertDialogClose data-variant="solid" value="confirm" onClick={() => void apply(asks ? (plan?.confirm ?? null) : null)}>
+              {asks ? "Apply and accept these" : "Apply pools"}
             </AlertDialogClose>
           </div>
         </AlertDialogContent>
