@@ -673,20 +673,25 @@ test_v2_saved_copy_from_another_build_or_shape_or_unreadable_is_ignored() {
   _v2_boot
   _v2_get "$(_v2_url 'home?ws=all')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready home all || { echo "no saved home copy"; _v2_down; return 1; }
-  # stopped before its copy is changed, here and below: a read still under way would write a good one over it
+  local f bad; f="$(_v2_saved_file home all)"
+  # stopped before its copy is changed: a read still under way would write a good one over it
   _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
-  local f; f="$(_v2_saved_file home all)"
-  jq -c '.build = "b108.0"' "$f" > "$f.new" && mv "$f.new" "$f"
-  _v2_relaunch || { _v2_down; return 1; }
+  cp "$f" "$T/good.json"
+  # each is the good copy with that one thing wrong, so nothing else can be why it is ignored
+  for bad in '.build = "b108.0"' '.shape = "home/0"' unreadable; do
+    _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
+    if [ "$bad" = unreadable ]; then printf '%s' '{"at": "not a copy' > "$f"; else jq -c "$bad" "$T/good.json" > "$f"; fi
+    _v2_relaunch || { _v2_down; return 1; }
+    assert_eq "$(curl -s -m 20 -o "$T/last.json" -w '%{http_code}' "$(_v2_url 'home?ws=all')")" 200 || { echo "copy: $bad"; _v2_down; return 1; }
+    assert_eq "$(jq -c '(.saved // false)' "$T/last.json")" 'false' || { echo "copy: $bad"; _v2_down; return 1; }
+  done
+  # and the good copy itself is served
+  _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
+  cp "$T/good.json" "$f"
+  _v2_restart_held 5 || { _v2_down; return 1; }
   _v2_get "$(_v2_url 'home?ws=all')" > "$T/last.json" || { _v2_down; return 1; }
-  assert_eq "$(jq -c '(.saved // false)' "$T/last.json")" 'false' || { _v2_down; return 1; }
-  _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
-  jq -c '.shape = "home/0"' "$f" > "$f.new" && mv "$f.new" "$f"
-  printf '%s' '{"at": "not a copy' > "$f"
-  _v2_relaunch || { _v2_down; return 1; }
-  assert_eq "$(curl -s -m 20 -o "$T/last.json" -w '%{http_code}' "$(_v2_url 'home?ws=all')")" 200 || { _v2_down; return 1; }
-  assert_eq "$(jq -c '(.saved // false)' "$T/last.json")" 'false' || { _v2_down; return 1; }
-  _v2_down
+  assert_eq "$(jq -c '(.saved // false)' "$T/last.json")" 'true' || { echo "the good copy was not served"; _v2_down; return 1; }
+  _v2_unhold; _v2_down
 }
 
 # A copy is private (0600 in a 0700 folder), written whole and renamed, and at most once a minute: asks within it write nothing.
