@@ -473,6 +473,24 @@ test_v2_without_a_saved_copy_home_says_it_is_reading_and_shows_the_parts_in() {
   _v2_unhold; _v2_down
 }
 
+# A risk card's PR comes from the open list as last read. With every live read held, and what was composed from the reads let
+# go of (as each change does), the Inbox still answers at once: it waits out no part of a Home it does not show (b108). The
+# call names no branch, so its builder's picture is found by the branch on that list alone.
+test_v2_inbox_with_a_risk_card_waits_for_nothing_it_does_not_show() {
+  export CEL_DASH_SNAPSHOT_FAST_MS=4000
+  _v2_boot || return 1
+  mkdir -p "$T/alpha/.cel/checkpoint"; _v2_call_ui 9 2 > "$T/alpha/.cel/checkpoint/widget.jsonl"
+  mkdir -p "$T/alpha/.cel/solo/widget/ABC-3-clash.shots/widget"; printf 'x' > "$T/alpha/.cel/solo/widget/ABC-3-clash.shots/widget/after.png"
+  printf '{"id":"1000000000000000041","ts":"%s","kind":"decision","to":"owner","asker":"checkpoint","group_key":"checkpoint-labels:widget","prs":[{"ref":"widget#9"}],"title":"Risk check: widget#9","options":[{"label":"Land","tradeoff":"ship it"},{"label":"Block","tradeoff":"hold it"}],"context":"The check let widget#9 through."}\n' "$(_v2_ago 600)" >> "$T/inbox/alpha.jsonl"
+  local pr='[.items[] | select(.group_key == "checkpoint-labels:widget") | .prs[] | [.ui, [(.visuals // [])[].name]]]' ms
+  _v2_until 'decisions?ws=alpha' ".loading == [] and $pr == [[true, [\"after.png\"]]]" || { echo "the risk card was not read"; _v2_down; return 1; }
+  _v2_hold 12; kill -USR2 "$DASH_PID"; sleep 0.3
+  ms="$(_v2_timed "$(_v2_url 'decisions?ws=alpha')")" || { echo "no answer"; _v2_down; return 1; }
+  [ "$ms" -lt 2500 ] || { echo "the Inbox took $ms ms with a list to show"; _v2_down; return 1; }
+  assert_eq "$(jq -c "$pr" "$T/last.json")" '[[true,["after.png"]]]' || { _v2_down; return 1; }
+  _v2_unhold; _v2_down
+}
+
 # A card answered while the dashboard was down: the copy still shows it, as the last good answer, but the server re-reads
 # the card live and refuses an answer to it, records nothing, and the live list drops it.
 test_v2_saved_card_answered_while_down_is_refused_by_the_server() {

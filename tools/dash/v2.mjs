@@ -1374,10 +1374,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!risk.length) return items;
     const names = new Set(risk.map((d) => d.workspace));
     const wss = (await workspaces()).filter((w) => names.has(w.name));
-    const [ck, hm] = await Promise.all([
+    // A PR's branch and head are on the open list, so no Home is composed for them: a kept one is dropped at every change, and
+    // the Inbox then waited out Home's slowest part, which it does not show (b108). The list from before stands in for a slow one.
+    const [ck, listed] = await Promise.all([
       checkpointFeed(wss),
-      slow(`pulls:home:${wsKey(wss)}`, 3000, () => home(wss, false)).catch(() => null),
+      withinSaid(slow(`home:open:${wsKey(wss)}`, 60000, () => open(wss)), has, () => openHeld(wss)),
     ]);
+    const prs = listed?.v ?? openHeld(wss) ?? [];
     const targets = [];
     for (const d of risk) {
       const product = d.group_key.slice(RISK_GROUP.length);
@@ -1388,8 +1391,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         const repo = m[1]; const number = Number(m[2]);
         const calls = ckArr(ck?.calls).filter((c) => c?.kind === 'call' && c.ws === d.workspace && c.product === product && c.repo === repo && c.pr === number);
         const call = (head && calls.find((c) => typeof c.head === 'string' && c.head.startsWith(head))) || calls[0] || null;
-        const pr = ckArr(hm?.prs).find((x) => x.ws === d.workspace && x.repo === repo && x.number === number);
-        targets.push({ p, ui: call ? uiOf(call.evidence) : null, item: { ws: d.workspace, product, repo, number, branch: realBranch(call?.branch, pr?.branch), head: call?.head ?? null, currentHead: pr?.head } });
+        const pr = prs.find((x) => x.ws === d.workspace && x.repo === repo && x.number === number);
+        targets.push({ p, ui: call ? uiOf(call.evidence) : null, item: { ws: d.workspace, product, repo, number, branch: realBranch(call?.branch, pr?.headRefName), head: call?.head ?? null, currentHead: pr?.headRefOid } });
       }
     }
     const visuals = await pullCards.visualsAt(targets.map((t) => t.item));
