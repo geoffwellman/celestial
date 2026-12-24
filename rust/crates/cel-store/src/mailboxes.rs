@@ -17,7 +17,8 @@ use cel_format::mailboxes::{
     fold_cursor, migrate_line, migration_groups, migration_pairs, Follow, Held, Mailboxes, RawLine,
     Stamp,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -237,11 +238,7 @@ impl Mailboxes for Store {
     }
 
     fn hold(&self, ws: &str) -> io::Result<Box<dyn Held + '_>> {
-        Ok(Box::new(StoreHeld::begin(
-            self.connect()?,
-            ws,
-            self.file(),
-        )?))
+        Ok(Box::new(StoreHeld::take(self, ws)?))
     }
 
     fn hold_as_left(&self, ws: &str) -> io::Result<Box<dyn Held + '_>> {
@@ -272,52 +269,39 @@ impl Mailboxes for Store {
     }
 }
 
-/// One mailbox held for writing: a `BEGIN IMMEDIATE` on its own connection,
-/// committed when the hold is dropped. Each change inside it is a savepoint,
-/// so a change that fails leaves nothing of itself behind.
+/// One mailbox held for writing, by a lock of its own ([`Store::lock`]): a
+/// hold of one mailbox keeps nobody from another. Each change is a
+/// transaction committed before its call returns, so an `Ok` is mail kept
+/// and a commit that fails (a full disk) is the caller's error.
 pub struct StoreHeld {
     conn: Connection,
     ws: String,
     file: PathBuf,
+    _lock: File,
 }
 
 impl StoreHeld {
-    fn begin(conn: Connection, ws: &str, file: PathBuf) -> io::Result<StoreHeld> {
-        conn.execute_batch("BEGIN IMMEDIATE").io()?;
-        let held = StoreHeld {
+    fn take(store: &Store, ws: &str) -> io::Result<StoreHeld> {
+        let lock = store.lock(ws)?;
+        let conn = store.connect()?;
+        // Asked first: a hold that only reads writes nothing.
+        if !db::mailbox_exists(&conn, ws)? {
+            db::mailbox_create(&conn, ws)?;
+        }
+        Ok(StoreHeld {
             conn,
             ws: ws.to_string(),
-            file,
-        };
-        db::mailbox_create(&held.conn, ws)?;
-        Ok(held)
+            file: store.file(),
+            _lock: lock,
+        })
     }
 
-    /// Runs `f` as one savepoint: all of its changes, or none.
+    /// Runs `f` as one transaction: all of its changes kept, or none.
     fn step<T>(&self, f: impl FnOnce(&Connection) -> io::Result<T>) -> io::Result<T> {
-        self.conn.execute_batch("SAVEPOINT step").io()?;
-        match f(&self.conn) {
-            Ok(v) => {
-                self.conn.execute_batch("RELEASE step").io()?;
-                Ok(v)
-            }
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK TO step; RELEASE step");
-                Err(e)
-            }
-        }
-    }
-}
-
-impl Drop for StoreHeld {
-    fn drop(&mut self) {
-        if let Err(e) = self.conn.execute_batch("COMMIT") {
-            let _ = self.conn.execute_batch("ROLLBACK");
-            eprintln!(
-                "cel store: {}: a change was not kept: {e}",
-                self.file.display()
-            );
-        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).io()?;
+        let v = f(&tx)?;
+        tx.commit().io()?;
+        Ok(v)
     }
 }
 
@@ -547,6 +531,31 @@ mod tests {
         assert_eq!(text_lines(b"\n").unwrap(), vec![("", true)]);
         assert!(text_lines(b"").unwrap().is_empty());
         assert!(text_lines(&[0xff, b'\n']).is_err());
+    }
+
+    #[test]
+    fn a_commit_that_fails_is_the_callers_error_and_keeps_nothing() {
+        let d = std::env::temp_dir().join(format!("cel-store-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let s = Store::at(&d);
+        // A deferred constraint is checked at COMMIT: the insert succeeds and
+        // the commit fails, as it does when the disk fills up.
+        s.connect()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE p (id INTEGER PRIMARY KEY); \
+                 CREATE TABLE q (p INTEGER REFERENCES p (id) DEFERRABLE INITIALLY DEFERRED); \
+                 CREATE TRIGGER t AFTER INSERT ON mail WHEN new.id = 'bad' \
+                 BEGIN INSERT INTO q VALUES (1); END;",
+            )
+            .unwrap();
+        let h = StoreHeld::take(&s, "w").unwrap();
+        h.conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        assert!(h.append(r#"{"id":"bad"}"#).is_err());
+        h.append(r#"{"id":"good"}"#).unwrap();
+        drop(h);
+        assert_eq!(s.bytes("w").unwrap(), b"{\"id\":\"good\"}\n");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

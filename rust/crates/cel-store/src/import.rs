@@ -61,7 +61,7 @@ pub fn import(src: &Path, store: &Store) -> io::Result<Outcome> {
     let conn = store.connect()?;
     let mut out = Outcome::default();
     for ws in file_workspaces(src)? {
-        match import_one(&conn, src, &ws)? {
+        match import_one(store, &conn, src, &ws)? {
             Ok(line) => out.lines.push(line),
             Err(why) => out.refused.push(why),
         }
@@ -235,11 +235,18 @@ fn plan(bytes: &[u8], prev: Option<&Provenance>) -> Plan {
 /// One workspace: its mailbox, its archive and its cursors, each in its own
 /// transaction. The outer `Result` is for a failure that stops the run; the
 /// inner one is the refusal of this workspace.
-fn import_one(conn: &Connection, src: &Path, ws: &str) -> io::Result<Result<String, String>> {
-    // Locks first, in the writers' order: the decide lock, then the mailbox.
+fn import_one(
+    store: &Store,
+    conn: &Connection,
+    src: &Path,
+    ws: &str,
+) -> io::Result<Result<String, String>> {
+    // Locks first, in the writers' order: the decide lock, then the mailbox,
+    // the file's and the store's.
     let _decide = hold_source(&src.join(format!("{ws}.decide.lock")))?;
     let mail_path = src.join(format!("{ws}.jsonl"));
     let _mailbox = hold_source(&mail_path)?;
+    let _stored = store.lock(ws)?;
     if src.join(format!("{ws}.migrate.pending")).exists() {
         return Ok(Err(format!(
             "{ws}: an interrupted migration is waiting to be finished - finish it with cel inbox migrate --apply, then import; nothing of {ws} was imported"
@@ -348,10 +355,15 @@ fn write_one(
         db::mailbox_create(conn, ws)?;
         db::meta_put(conn, &key, &provenance_text(&provenance_of(bytes, mode)))?;
     } else if db::mailbox_exists(conn, ws)? {
-        // The file is gone: the store follows it.
+        // The file is gone: the store follows it, and forgets having
+        // imported it, or the same file coming back would be skipped.
         conn.execute("DELETE FROM mail WHERE ws = ?1", [ws]).io()?;
-        conn.execute("DELETE FROM meta WHERE key = ?1", [format!("mailbox:{ws}")])
-            .io()?;
+        conn.execute(
+            "DELETE FROM meta WHERE key IN (?1, ?2)",
+            [format!("mailbox:{ws}"), format!("import:mail:{ws}")],
+        )
+        .io()?;
+        db::mark_changed(conn, ws, 0)?;
         status = "removed (its file is gone)".into();
     }
     let mut archived = 0usize;
@@ -374,6 +386,14 @@ fn write_one(
             }
         }
         db::meta_put(conn, &key, &provenance_text(&provenance_of(bytes, mode)))?;
+    } else {
+        conn.execute("DELETE FROM mail_archive WHERE ws = ?1", [ws])
+            .io()?;
+        conn.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [format!("import:archive:{ws}")],
+        )
+        .io()?;
     }
     // The cursors: the files as they are; a cursor whose file is gone is removed.
     let mut stored: BTreeMap<String, String> = {

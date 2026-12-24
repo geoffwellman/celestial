@@ -2,15 +2,15 @@
 //! schema, and the rows of a mailbox as the traits read them.
 //!
 //! Every connection is short. A read is one statement in autocommit mode, so
-//! no read transaction stays open; a write is one `BEGIN IMMEDIATE` that
-//! [`crate::mailboxes`] commits when its hold ends (docs/inbox: "one write
-//! transaction per hold").
+//! no read transaction stays open; each change is one `BEGIN IMMEDIATE`,
+//! committed before its call returns. What keeps a mailbox to one writer from
+//! its look to its last change is [`Store::lock`], not a transaction.
 
 use cel_format::json::Value;
 use cel_format::mailbox::{parse_line, Entry, Scan};
 use cel_format::mailboxes::Stamp;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use std::fs::{OpenOptions, Permissions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -22,14 +22,14 @@ pub const STORE_FILE: &str = "cel.db";
 /// `PRAGMA user_version` of the schema below.
 const SCHEMA_VERSION: i64 = 1;
 
-/// How long a connection waits for another writer (the import lock, a
-/// hold) before it gives up.
+/// How long a connection waits for another writer's transaction (an import's
+/// is the longest) before it gives up.
 const BUSY: Duration = Duration::from_secs(30);
 
 const SCHEMA: &str = r#"
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE mail (
-  seq   INTEGER PRIMARY KEY,
+  seq   INTEGER PRIMARY KEY AUTOINCREMENT, -- never used again: a watcher asks for what is past the last it saw
   ws    TEXT NOT NULL,
   raw   TEXT NOT NULL,
   rec   INTEGER NOT NULL DEFAULT 1 CHECK (rec IN (0, 1)),
@@ -97,6 +97,14 @@ impl Store {
     /// The database file: `<folder>/cel.db`.
     pub fn file(&self) -> PathBuf {
         self.dir.join(STORE_FILE)
+    }
+
+    /// The lock of the mailbox `ws`, `<folder>/<ws>.mail.lock`, held until
+    /// the file is dropped. Every writer of the mailbox takes it.
+    pub(crate) fn lock(&self, ws: &str) -> io::Result<File> {
+        let f = cel_format::lock::open_append(&self.dir.join(format!("{ws}.mail.lock")))?;
+        cel_format::lock::lock(&f)?;
+        Ok(f)
     }
 
     /// The archive of `ws` as the file `<ws>.archive.jsonl` would hold it: the
@@ -375,7 +383,7 @@ mod tests {
         let c = s.connect().unwrap();
         let n: i64 = c
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
                 [],
                 |r| r.get(0),
             )

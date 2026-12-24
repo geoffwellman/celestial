@@ -421,6 +421,56 @@ fn watch_follows_only_what_arrives_after_it_began() {
     });
 }
 
+/// A relay's ack can cut every line: what arrives next is new all the same,
+/// and must be announced.
+#[test]
+fn watch_sees_what_arrives_after_the_mailbox_was_emptied() {
+    both("follow-emptied", |mb, _, _| {
+        let old: Vec<String> = (0..5)
+            .map(|i| rec(&format!("7{i}"), "status", "ana", ""))
+            .collect();
+        mb.hold("w").unwrap().append(&old.join("\n")).unwrap();
+        let mut f = mb.follow("w");
+        mb.hold("w").unwrap().rewrite(b"").unwrap();
+        assert!(f.new_lines().is_empty());
+        let new = rec("80", "status", "ana", "");
+        mb.hold("w").unwrap().append(&new).unwrap();
+        assert_eq!(f.new_lines(), [new.into_bytes()]);
+    });
+}
+
+/// A change is kept when its call returns, not when the hold ends: a sender
+/// says "sent" on that answer.
+#[test]
+fn a_change_is_kept_when_its_call_returns() {
+    both("kept", |mb, _, _| {
+        let h = mb.hold("w").unwrap();
+        h.append(&rec("90", "status", "ana", "")).unwrap();
+        assert_eq!(mb.look("w").unwrap().unwrap().entries.len(), 1);
+        h.put_cursor("ana", None, "90").unwrap();
+        assert!(mb.cursor_named("w", "ana").unwrap().is_some());
+        drop(h);
+        assert_eq!(mb.look("w").unwrap().unwrap().entries.len(), 1);
+    });
+}
+
+/// One mailbox held (a slow `cel inbox read`) keeps nobody from another.
+#[test]
+fn a_hold_is_of_one_mailbox() {
+    both("hold-one", |mb, _, _| {
+        let slow = mb.hold("w").unwrap();
+        slow.append(&rec("91", "status", "ana", "")).unwrap();
+        let t = std::time::Instant::now();
+        mb.hold("other")
+            .unwrap()
+            .append(&rec("92", "status", "bo", ""))
+            .unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+        drop(slow);
+        assert!(mb.has_mail("w") && mb.has_mail("other"));
+    });
+}
+
 #[test]
 fn has_mail_is_the_size_test_not_the_existence_test() {
     both("has-mail", |mb, _, _| {
