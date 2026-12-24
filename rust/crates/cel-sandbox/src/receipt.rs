@@ -393,12 +393,17 @@ pub struct Life {
     pub resumed_by: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub resumed_at: u64,
-    /// A start at its provider this host did not make and could not put to
-    /// the owner's dashboard (an API key's, none in the audit log, or the
-    /// log unreadable): recorded running, its agent not started, root told
-    /// once. Cleared by the owner's resume or the next stop.
+    /// A start at its provider that cel cannot put to the owner (an API key's
+    /// or a partner application's, none in the audit log, the log unreadable,
+    /// or a provider that keeps none): recorded running, its agent not
+    /// started, root told once. Cleared by the owner's resume or the next stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_start: Option<ProviderStart>,
+    /// A refusal of the provider's audit log for its plan or the kind of key
+    /// (HTTP 401 or 403), remembered so that the reaper does not ask on every
+    /// pass ([`AuditRefused`]). Any other answer of the log clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_refused: Option<AuditRefused>,
     /// Every change of its state, oldest first (at most HISTORY_MAX): its
     /// runs, for the daily line to root (daily.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -433,7 +438,7 @@ pub struct HostStop {
     pub why: String,
 }
 
-/// A start at the provider this host did not make, not put to the owner.
+/// A start at the provider that cel cannot put to the owner (`life.provider_start`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ProviderStart {
     /// The provider.
@@ -442,6 +447,26 @@ pub struct ProviderStart {
     pub at: u64,
     /// What its audit log said of it.
     pub why: String,
+    /// Who started it is not known: the log could not be read, or the
+    /// provider keeps none. It is not taken as the owner's for that, and is
+    /// said to be one cel cannot tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
+}
+
+/// A refusal of a provider's audit log for its plan or the kind of key
+/// (`life.audit_refused`), as the reaper remembers it. The key itself is never
+/// stored: its sha256 shows whether it changed, and a changed key is asked
+/// again at once. The memory ends after `reaper::AUDIT_REFUSAL_MAX`, so a
+/// plan that was upgraded is found.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AuditRefused {
+    /// When it was refused (unix seconds).
+    pub at: u64,
+    /// sha256 (hex) of the key the read was made with.
+    pub key_sha256: String,
+    /// The error the read gave: the provider's message and HTTP status.
+    pub error: String,
 }
 
 impl Life {
@@ -798,6 +823,8 @@ pub(crate) mod tests {
     /// calls with, and the fake's knobs cleared again after.
     pub fn with_fake<T>(f: impl FnOnce(&std::path::Path, &tokio::runtime::Runtime) -> T) -> T {
         let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        // Cleared first too: a test that panicked never reached the cleanup below.
+        std::env::remove_var("CEL_SANDBOX_FAKE_AUDIT");
         let d = tmp_home();
         std::env::set_var("CEL_SANDBOX_FAKE_DIR", d.join("fake"));
         std::env::set_var(
@@ -812,6 +839,7 @@ pub(crate) mod tests {
         for k in [
             "CEL_SANDBOX_FAKE_DIR",
             "CEL_SANDBOX_FAKE_STOP_SECS",
+            "CEL_SANDBOX_FAKE_AUDIT",
             "CEL_SANDBOX_DEADLINE_SECS",
             "CEL_SANDBOX_FAKE_FAIL",
             "DOCKER_HOST",

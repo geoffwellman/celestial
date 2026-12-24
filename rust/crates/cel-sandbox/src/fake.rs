@@ -13,6 +13,8 @@
 //! `CEL_SANDBOX_FAKE_BOOTS=<image>` makes a create boot that image whatever
 //! was asked, as a provider running another image would.
 //! `CEL_SANDBOX_FAKE_STOP_SECS=<s>` keeps a stop in flight for that long after the provider reports the sandbox stopped, as a real one is.
+//! `CEL_SANDBOX_FAKE_AUDIT=<status>` answers the audit log read (`last_start`)
+//! with that HTTP status: 401 or 403 a refusal, any other a failure.
 //!
 //! It refuses to run without `CEL_SANDBOX_FAKE_DIR`, so it can never be
 //! mistaken for a real provider.
@@ -25,9 +27,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::provider::{
-    check_path, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
+    audit_read, check_path, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link, Provider,
+    Spec, Start,
 };
-use crate::{bail, receipt, Result};
+use crate::{bail, receipt, Error, Result};
 
 pub struct Fake {
     dir: PathBuf,
@@ -386,5 +389,22 @@ impl Provider for Fake {
             usd: m.cost_usd,
             usd_per_sec: m.usd_per_sec,
         })
+    }
+
+    /// The fake keeps an audit log only when a test asks for one with
+    /// `CEL_SANDBOX_FAKE_AUDIT` (see `last_start`).
+    fn keeps_audit_log(&self) -> bool {
+        std::env::var_os("CEL_SANDBOX_FAKE_AUDIT").is_some()
+    }
+
+    /// No audit log unless a test asks for one with `CEL_SANDBOX_FAKE_AUDIT`:
+    /// the status the read answers (401 or 403, a refusal; any other, a
+    /// failure), or `none` for a log with no start in it. Every read is logged.
+    async fn last_start(&self, pid: &str, _since: u64) -> Result<Option<Start>> {
+        self.log(&format!("last_start {pid}"));
+        match std::env::var("CEL_SANDBOX_FAKE_AUDIT").ok().as_deref() {
+            None | Some("none") => Ok(None),
+            Some(code) => audit_read(Err(Error(format!("its audit log answered (HTTP {code})")))),
+        }
     }
 }

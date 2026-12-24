@@ -2335,8 +2335,8 @@ _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 
 # A SANDBOX THAT IS THE OWNER'S TO RESUME, from its `cel sandbox status`:
 # stopped by him (from his own shell, or by its provider on its own: his
-# dashboard, or a limit he set), or started at its provider by someone not
-# put to him. Never this host's to start again (OWNER RULE 2026-12-05). A
+# dashboard, or a limit he set), or started at its provider and not taken as
+# his. Never this host's to start again (OWNER RULE 2026-12-05). A
 # stop at its provider's own lifetime timeout (Daytona v2's longest run,
 # `provider_lifetime_stop`, recorded as `stopped_by` `lifetime`) is a limit
 # this host set, not his: the launch line resumes it.
@@ -5965,8 +5965,8 @@ _run_sandbox_of() { # <agent name> -> _RUN_SBX_ID _RUN_SBX_REX _RUN_SBX_DIR; 1 w
 #          given a minute's slack), or is in one (it takes mail in at its end).
 # ok when none is broken. Not judged: a stopped sandbox (mail waits; after its
 # owner's stop, until he resumes it), one started under 3 minutes ago (its new
-# runtime has not reported yet), and one started at its provider outside
-# Celestial (its agent is not started; root is told).
+# runtime has not reported yet), and one started at its provider that cel does
+# not take as the owner's (its agent is not started; root is told).
 # -> _RUN_SBX_VERDICT ok|stopped|starting|foreign|relay|hooks|mail, _RUN_SBX_WHY,
 #    _RUN_SBX_FIX: the steward's fix - its Rex relaunch line with --restart,
 #    less what a sandbox takes only when it is made, else the host line with
@@ -6001,7 +6001,7 @@ _run_sandbox_mail() { # <host restart command>; reads _run_sandbox_of's answer
            elif ($life.retired_at | num) > 0 or ($life.destroy_pending_at | num) > 0 then "it is stopped and kept, and mail does not start it again (root was told)"
            else "it is stopped, and mail to it starts it again" end]
        elif ($life.provider_start | type) == "object" then
-         ["foreign", "it was started at its provider outside Celestial, so its agent was not started (root was told)"]
+         ["foreign", "it was started at its provider, which cel does not take as the owner resuming it, so its agent was not started (root was told)"]
        elif $since > 0 and $now - $since < 180 then
          ["starting", "it started \($now - $since | ago) ago; its mail path is judged once it has run 3 minutes"]
        elif $relayed <= 0 then ["relay", "its mail relay has never passed"]

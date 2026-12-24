@@ -881,7 +881,7 @@ pipeline_job_agent() { # <ws> <product> <lane> <provider|""> <pid|""> <pid-start
     if [ -n "$id" ]; then
       st="$("$CEL_ROOT/bin/cel" sandbox status "$id" 2>/dev/null)" || { printf 'unknown\tsandbox %s could not be read\n' "$id"; return 0; }
       if jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null 2>&1; then
-        printf 'stopped\tits sandbox %s is the owner'"'"'s to resume (he stopped it, or it was started at its provider by someone else)\n' "$id"
+        printf 'stopped\tits sandbox %s is the owner'"'"'s to resume (he stopped it, or it was started at its provider and cel does not take it as his)\n' "$id"
         return 0
       fi
     fi

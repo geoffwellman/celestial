@@ -28,7 +28,9 @@
 //!   by someone else: by its provider's audit log, the owner at its dashboard
 //!   (a user, no API key) - his resume, recorded, and an agent's runtime
 //!   started again - or anyone else, recorded running with its agent not
-//!   started, root told once ([`provider_start`]);
+//!   started, root told once ([`provider_start`]); a log that cannot be read
+//!   (or a provider with none) leaves who started it unknown, and that is
+//!   what is said, never that it was not the owner's;
 //! * a running agent sandbox in use is said to be to its provider, whose
 //!   own idle stop then does not stop it mid-work;
 //! * a provider's own end of life for a sandbox (Daytona's TTL) is kept 10
@@ -53,9 +55,9 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 use crate::agentlife::{self, Go};
-use crate::provider::{deadline, no_answer, Any, Destroyed, Info, Start, END_MARGIN};
+use crate::provider::{deadline, no_answer, refused, Any, Destroyed, Info, Start, END_MARGIN};
 use crate::receipt::{self, Receipt, State};
-use crate::{alert, ledger, util, Result};
+use crate::{alert, ledger, util, Error, Result};
 
 /// How far a provider's own end of life may drift from where the reaper
 /// wants it before it is set again (seconds): its whole-minute rounding.
@@ -97,8 +99,9 @@ pub struct Report {
     /// Started at their provider by the owner at its dashboard: resumed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub owner_resumed: Vec<String>,
-    /// Started at their provider by someone not the owner as far as its
-    /// audit log tells: recorded running, their agent not started.
+    /// Started at their provider and not taken as the owner's: its audit log
+    /// shows another start or none, or cannot say, which is said. Recorded
+    /// running, their agent not started.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub provider_started: Vec<String>,
     /// Receipts whose stop or resume was recorded after this pass listed their
@@ -1012,6 +1015,20 @@ fn saved_refs(r: &Receipt) -> Vec<String> {
 /// (seconds): the provider's clock and this host's may differ.
 const START_SLACK: u64 = 60;
 
+/// How long a refusal of a provider's audit log (HTTP 401 or 403) is remembered
+/// on the receipt before the log is asked again (seconds). A changed key is
+/// asked at once ([`audit_refusal_stands`]); the same key asks again after a
+/// day, so an upgrade of the plan is found within a day.
+const AUDIT_REFUSAL_MAX: u64 = 24 * 3600;
+
+/// Does the refusal remembered on a receipt stand for a read at `now` made
+/// with the key whose sha256 is `key`? Not for another key, which may have the
+/// plan or the permissions this one lacked; not once [`AUDIT_REFUSAL_MAX`] has
+/// passed. A refusal stamped after `now` (the clock stepped back) does not stand.
+fn audit_refusal_stands(m: &receipt::AuditRefused, key: &str, now: u64) -> bool {
+    m.key_sha256 == key && m.at <= now && now - m.at < AUDIT_REFUSAL_MAX
+}
+
 /// How long a save's mark (`life.save_start`) stands for a save that may have
 /// started its sandbox (seconds). A save of a stopped sandbox is a chain of
 /// provider calls, each within the provider deadline: its start, the look at
@@ -1065,11 +1082,19 @@ fn save_cut_off(x: &Receipt, found: &Result<Option<Start>>, now: u64) -> bool {
 ///   says running, and an agent's runtime is started again
 ///   (agentlife::relaunch);
 /// * anything else - a start with the API key (this host's own calls carry
-///   it, and so would an agent's), none in the log, a log that cannot be
-///   read: not the owner's. Recorded running with `life.provider_start`,
-///   its agent NOT started, root told once; later passes look at the log
-///   again, and a stop clears it. A save's mark left on the receipt says
-///   nothing of such a start, and goes.
+///   it, and so would an agent's), a partner application's, none in the log:
+///   not the owner's. Recorded running with `life.provider_start`, its agent
+///   NOT started, root told once; later passes look at the log again, and a
+///   stop clears it. A save's mark left on the receipt says nothing of such
+///   a start, and goes.
+/// * a start the log cannot place at all - the log cannot be read, or the
+///   provider keeps none: recorded as above with `unknown`, and said to be
+///   one cel cannot tell who started. It is not taken as the owner's either.
+///
+/// A refusal of the log (401 or 403, [`refused`]) is remembered on the
+/// receipt (`life.audit_refused`) for the key it was made with, and the log
+/// is not asked again while [`audit_refusal_stands`]. Any other failure is
+/// asked again on the next pass.
 async fn provider_start(
     p: &Any,
     r: &Receipt,
@@ -1079,39 +1104,80 @@ async fn provider_start(
     rep: &mut Report,
 ) -> Result<()> {
     let since = agentlife::stopped_since(r).saturating_sub(START_SLACK);
-    let found = p.last_start(pid, since).await;
+    let key = p.key_sha256();
+    // A refusal remembered for this key stands: the log is not asked again.
+    let (found, asked) = match &r.life.audit_refused {
+        Some(m) if audit_refusal_stands(m, &key, now) => (Err(Error::new(m.error.clone())), false),
+        _ => (p.last_start(pid, since).await, true),
+    };
     let dashboard = match &found {
         Ok(Some(s)) if s.by_dashboard() => Some(s.clone()),
         _ => None,
     };
-    let why = match &found {
-        Ok(Some(s)) if s.by_dashboard() => format!(
-            "started by the owner at the {} dashboard ({}, {})",
-            r.provider,
-            s.user,
-            util::rfc3339_of(s.at)
+    let (why, unknown) = match &found {
+        Ok(Some(s)) if s.by_dashboard() => (
+            format!(
+                "started by the owner at the {} dashboard ({}, {})",
+                r.provider,
+                s.user,
+                util::rfc3339_of(s.at)
+            ),
+            false,
         ),
-        Ok(Some(s)) if s.api_key => format!(
-            "{}'s audit log shows it started with the API key at {}: this host's key, which agents hold too, never the owner's dashboard",
-            r.provider,
-            util::rfc3339_of(s.at)
+        Ok(Some(s)) if s.api_key => (
+            format!(
+                "{}'s audit log shows it started with the API key at {}: this host's key, which agents hold too, never the owner's dashboard",
+                r.provider,
+                util::rfc3339_of(s.at)
+            ),
+            false,
         ),
-        Ok(Some(s)) => format!(
-            "{}'s audit log shows it started at {} by {} through a partner application, not the dashboard",
-            r.provider,
-            util::rfc3339_of(s.at),
-            s.user
+        Ok(Some(s)) => (
+            format!(
+                "{}'s audit log shows it started at {} by {} through a partner application, not the dashboard",
+                r.provider,
+                util::rfc3339_of(s.at),
+                s.user
+            ),
+            false,
         ),
-        Ok(None) => format!(
-            "{}'s audit log shows no start of it since it stopped",
-            r.provider
+        Ok(None) if !p.keeps_audit_log() => (format!("{} keeps no audit log", r.provider), true),
+        Ok(None) => (
+            format!(
+                "{}'s audit log shows no start of it since it stopped",
+                r.provider
+            ),
+            false,
         ),
-        Err(e) => format!("{}'s audit log could not be read: {e}", r.provider),
+        Err(e) if refused(e) => (
+            format!(
+                "{}'s audit log could not be read: it refused the read for its plan or its kind of key ({e})",
+                r.provider
+            ),
+            true,
+        ),
+        Err(e) => (
+            format!("{}'s audit log could not be read ({e})", r.provider),
+            true,
+        ),
     };
     let mut owner = false;
     let mut fresh = false;
     let mut cut_off = false;
     let x = receipt::update(&r.id, |x| {
+        // What this read answered is remembered only if it was asked: a refusal
+        // for this key, or any other answer clearing an earlier one. A pass that
+        // did not ask leaves the memory alone, so its own use does not renew it.
+        if asked {
+            x.life.audit_refused = match &found {
+                Err(e) if refused(e) => Some(receipt::AuditRefused {
+                    at: now,
+                    key_sha256: key.clone(),
+                    error: e.0.clone(),
+                }),
+                _ => None,
+            };
+        }
         // A resume of ours under way, or it changed meanwhile.
         if x.life.resuming.as_ref().is_some_and(agentlife::alive) {
             return Ok(());
@@ -1156,11 +1222,19 @@ async fn provider_start(
                 by: r.provider.clone(),
                 at: now.max(1),
                 why: why.clone(),
+                unknown,
             });
-            x.note = Some(format!(
-                "started at {} by someone not the owner as far as this host can tell: its agent was not started",
-                r.provider
-            ));
+            x.note = Some(if unknown {
+                format!(
+                    "started at {}, and cel cannot tell by whom: its agent was not started",
+                    r.provider
+                )
+            } else {
+                format!(
+                    "started at {} by someone not the owner as far as this host can tell: its agent was not started",
+                    r.provider
+                )
+            });
         }
         Ok(())
     })?;
@@ -1191,7 +1265,7 @@ async fn provider_start(
         return Ok(());
     }
     eprintln!(
-        "cel sandbox: {}: started at {} by someone not the owner: {why}",
+        "cel sandbox: {}: started at {}, not taken as the owner's: {why}",
         x.id, x.provider
     );
     rep.provider_started.push(x.id.clone());
@@ -2005,6 +2079,222 @@ pub(crate) mod tests {
             assert!(x.life.provider_start.is_none(), "{x:?}");
             assert_eq!(x.life.stopped_by, HOST_STOP, "{x:?}");
             assert!(rep.provider_started.is_empty(), "{rep:?}");
+        });
+    }
+
+    /// Makes receipt `id` stopped while its provider still runs the sandbox: the
+    /// start a pass finds with no resume of cel's under way.
+    fn stopped_by_its_receipt(id: &str) {
+        receipt::update(id, |x| {
+            x.state = State::Stopped;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// The reads of sandbox `pid` the fake logged (`last_start`).
+    fn audit_reads(d: &Path, pid: &str) -> usize {
+        std::fs::read_to_string(d.join("fake").join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| *l == format!("last_start {pid}"))
+            .count()
+    }
+
+    /// A start the audit log refused is one cel cannot place: the report says
+    /// so and why, and never that it was not the owner's. It is still not
+    /// taken as his, so its agent is not started (a1, a2).
+    #[test]
+    fn a_start_the_audit_log_refuses_is_said_to_be_one_cel_cannot_tell() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-au1", false);
+            stopped_by_its_receipt(&r.id);
+            std::env::set_var("CEL_SANDBOX_FAKE_AUDIT", "403");
+            let snapshot = receipt::load(&r.id).unwrap();
+            let listed_at = util::wall_ms();
+            let mut rep = Report::default();
+            rt.block_on(provider_start(
+                &p,
+                &snapshot,
+                &pid,
+                util::now(),
+                listed_at,
+                &mut rep,
+            ))
+            .unwrap();
+            let x = receipt::load(&r.id).unwrap();
+            let said = agentlife::provider_start_text(&x);
+            let note = x.note.clone().unwrap_or_default();
+            assert_eq!(x.state, State::Running, "{x:?}");
+            assert!(
+                x.life
+                    .provider_start
+                    .as_ref()
+                    .is_some_and(|s| s.why.contains("could not be read")),
+                "{x:?}"
+            );
+            assert!(said.contains("cannot tell who started it"), "{said}");
+            assert!(said.contains("its agent was not started"), "{said}");
+            for words in [&said, &note] {
+                assert!(
+                    !words.contains("not the owner")
+                        && !words.contains("not by the owner")
+                        && !words.contains("not by this host"),
+                    "{words}"
+                );
+            }
+            assert!(rep.owner_resumed.is_empty(), "{rep:?}");
+            assert_eq!(rep.provider_started, vec![r.id.clone()], "{rep:?}");
+        });
+    }
+
+    /// A refusal is asked once, not on every pass: three passes read the audit
+    /// log once (a3). The count is the reads the fake logged.
+    #[test]
+    fn a_refused_audit_read_is_not_asked_again_on_every_pass() {
+        with_fake(|d, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-au2", false);
+            stopped_by_its_receipt(&r.id);
+            std::env::set_var("CEL_SANDBOX_FAKE_AUDIT", "403");
+            let mut rep = Report::default();
+            for _ in 0..3 {
+                let snapshot = receipt::load(&r.id).unwrap();
+                let listed_at = util::wall_ms();
+                rt.block_on(provider_start(
+                    &p,
+                    &snapshot,
+                    &pid,
+                    util::now(),
+                    listed_at,
+                    &mut rep,
+                ))
+                .unwrap();
+            }
+            assert_eq!(audit_reads(d, &pid), 1, "three passes");
+        });
+    }
+
+    /// Sets when the refusal remembered on receipt `id` was made (unix seconds).
+    fn set_refusal_at(id: &str, at: u64) {
+        receipt::update(id, |x| {
+            x.life.audit_refused.as_mut().unwrap().at = at;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// One pass's judgement of sandbox `id` found started at its provider.
+    fn start_pass(
+        rt: &tokio::runtime::Runtime,
+        p: &crate::provider::Any,
+        id: &str,
+        pid: &str,
+        rep: &mut Report,
+    ) {
+        let snapshot = receipt::load(id).unwrap();
+        let listed_at = util::wall_ms();
+        rt.block_on(provider_start(
+            p,
+            &snapshot,
+            pid,
+            util::now(),
+            listed_at,
+            rep,
+        ))
+        .unwrap();
+    }
+
+    /// A refusal stands for its own key and for its life only: another key asks
+    /// at once, and a refusal stamped after now (the clock stepped back) does not.
+    #[test]
+    fn a_refusal_stands_for_its_key_and_its_life_only() {
+        let now = 1_800_000_000;
+        let m = receipt::AuditRefused {
+            at: now - 60,
+            key_sha256: "k1".into(),
+            error: String::new(),
+        };
+        assert!(audit_refusal_stands(&m, "k1", now));
+        assert!(!audit_refusal_stands(&m, "k2", now));
+        assert!(audit_refusal_stands(&m, "k1", now + AUDIT_REFUSAL_MAX - 61));
+        assert!(!audit_refusal_stands(
+            &m,
+            "k1",
+            now + AUDIT_REFUSAL_MAX - 60
+        ));
+        let ahead = receipt::AuditRefused {
+            at: now + 5,
+            ..m.clone()
+        };
+        assert!(!audit_refusal_stands(&ahead, "k1", now));
+    }
+
+    /// A refusal lasts its life and no longer: a remembered pass leaves its time
+    /// alone (so its own use does not renew it), a pass after its life asks again,
+    /// and a read that gets another answer clears it, so every later pass asks (a3).
+    #[test]
+    fn a_refusal_ends_with_its_life_and_a_failure_is_asked_on_each_pass() {
+        with_fake(|d, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-au3", false);
+            stopped_by_its_receipt(&r.id);
+            let mut rep = Report::default();
+            std::env::set_var("CEL_SANDBOX_FAKE_AUDIT", "403");
+            start_pass(rt, &p, &r.id, &pid, &mut rep);
+            assert_eq!(audit_reads(d, &pid), 1, "the first pass asks");
+            let t0 = util::now() - 100;
+            receipt::update(&r.id, |x| {
+                x.life.audit_refused.as_mut().unwrap().at = t0;
+                Ok(())
+            })
+            .unwrap();
+            start_pass(rt, &p, &r.id, &pid, &mut rep);
+            assert_eq!(audit_reads(d, &pid), 1, "a remembered refusal is not asked");
+            let kept = receipt::load(&r.id).unwrap().life.audit_refused.unwrap();
+            assert_eq!(kept.at, t0, "a remembered pass does not renew it");
+
+            receipt::update(&r.id, |x| {
+                x.life.audit_refused.as_mut().unwrap().at = util::now() - AUDIT_REFUSAL_MAX - 1;
+                Ok(())
+            })
+            .unwrap();
+            start_pass(rt, &p, &r.id, &pid, &mut rep);
+            assert_eq!(audit_reads(d, &pid), 2, "its life is over: asked again");
+            assert!(receipt::load(&r.id).unwrap().life.audit_refused.is_some());
+
+            // Asked again (its life is over), the log now fails: that clears the
+            // refusal, and every later pass asks.
+            std::env::set_var("CEL_SANDBOX_FAKE_AUDIT", "503");
+            set_refusal_at(&r.id, util::now() - AUDIT_REFUSAL_MAX - 1);
+            start_pass(rt, &p, &r.id, &pid, &mut rep);
+            assert_eq!(audit_reads(d, &pid), 3, "asked once its life is over");
+            assert!(receipt::load(&r.id).unwrap().life.audit_refused.is_none());
+            start_pass(rt, &p, &r.id, &pid, &mut rep);
+            start_pass(rt, &p, &r.id, &pid, &mut rep);
+            assert_eq!(audit_reads(d, &pid), 5, "a failure is asked on every pass");
+        });
+    }
+
+    /// A provider that keeps no audit log cannot say who started a sandbox: the
+    /// report says it cannot tell, and never that the log shows no start (a1).
+    #[test]
+    fn a_provider_that_keeps_no_audit_log_says_cel_cannot_tell() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-au4", false);
+            stopped_by_its_receipt(&r.id);
+            let mut rep = Report::default();
+            start_pass(rt, &p, &r.id, &pid, &mut rep);
+            let x = receipt::load(&r.id).unwrap();
+            let said = agentlife::provider_start_text(&x);
+            assert!(
+                x.life.provider_start.as_ref().is_some_and(|s| s.unknown),
+                "{x:?}"
+            );
+            assert!(
+                said.contains("keeps no audit log") && said.contains("cannot tell who started it"),
+                "{said}"
+            );
+            assert!(!said.contains("shows no start"), "{said}");
+            assert_eq!(rep.provider_started, vec![r.id.clone()], "{rep:?}");
         });
     }
 

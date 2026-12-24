@@ -1254,10 +1254,11 @@ pub fn owner_stopped(r: &Receipt) -> bool {
     r.life.stopped_by == "owner" || r.life.provider_stop.is_some()
 }
 
-/// Is a start at its provider's dashboard known for the owner's resume: a
-/// Daytona v0 sandbox's, whose audit log a project key reads. On Daytona v2
-/// it is not (its audit log is closed to the key Celestial holds), so the
-/// owner resumes from his own terminal there.
+/// Is the owner's way back at its provider's dashboard, which the reaper reads
+/// from the provider's audit log where that log can be read: Daytona v0's
+/// dashboard Start is, and the log reads it only for an organization on the
+/// Enterprise plan with a key that may read it (never a project key). On
+/// Daytona v2 the owner resumes from his own terminal.
 pub fn dashboard_resumes(r: &Receipt) -> bool {
     r.provider == "daytona" && r.api.as_deref().unwrap_or("v0") == "v0"
 }
@@ -1292,17 +1293,24 @@ pub fn owner_stop_text(r: &Receipt) -> String {
 /// how the owner takes it back.
 pub fn provider_start_text(r: &Receipt) -> String {
     let id = &r.id;
-    let (by, why) = r
+    let (by, why, unknown) = r
         .life
         .provider_start
         .as_ref()
-        .map_or(("its provider", ""), |s| (s.by.as_str(), s.why.as_str()));
+        .map_or(("its provider", "", false), |s| {
+            (s.by.as_str(), s.why.as_str(), s.unknown)
+        });
     let dashboard = if dashboard_resumes(r) {
         "stop and start it again in the Daytona dashboard, or "
     } else {
         ""
     };
-    format!("sandbox {id} was started at {by}, not by this host and not by the owner as far as this host can tell ({why}): its agent was not started. The owner resumes it - {dashboard}cel sandbox resume {id} --owner, from his own terminal; or stop it again: cel sandbox stop {id}")
+    let resume = format!("The owner resumes it - {dashboard}cel sandbox resume {id} --owner, from his own terminal; or stop it again: cel sandbox stop {id}");
+    if unknown {
+        format!("sandbox {id} was started at {by}, and cel cannot tell who started it ({why}). cel does not take it as the owner's, so its agent was not started. {resume}")
+    } else {
+        format!("sandbox {id} was started at {by} ({why}). cel does not take it as the owner's, so its agent was not started. {resume}")
+    }
 }
 
 /// When it last stopped (unix seconds): the owner's stop, its provider's
