@@ -61,11 +61,32 @@ test_store_export_is_read_by_cel_inbox_with_the_same_answers() {
   _store import --from "$F" --to "$S" >/dev/null || return 1
   _store export --from "$S" --to "$E" >/dev/null || return 1
   for who in ana bo; do
-    a="$(CEL_INBOX_DIR="$F" "$CEL_ROOT/bin/cel" inbox count --for "$who" --workspace widget --json; CEL_INBOX_DIR="$F" "$CEL_ROOT/bin/cel" inbox open --for "$who" --workspace widget --json)"
-    b="$(CEL_INBOX_DIR="$E" "$CEL_ROOT/bin/cel" inbox count --for "$who" --workspace widget --json; CEL_INBOX_DIR="$E" "$CEL_ROOT/bin/cel" inbox open --for "$who" --workspace widget --json)"
+    a="$(CEL_INBOX_DIR="$F" "$CEL_ROOT/bin/cel" inbox count --for "$who" --workspace widget --json; CEL_INBOX_DIR="$F" "$CEL_ROOT/bin/cel" inbox open --for "$who" --workspace widget --json; CEL_INBOX_DIR="$F" "$CEL_ROOT/bin/cel" inbox read --for "$who" --workspace widget --all)"
+    b="$(CEL_INBOX_DIR="$E" "$CEL_ROOT/bin/cel" inbox count --for "$who" --workspace widget --json; CEL_INBOX_DIR="$E" "$CEL_ROOT/bin/cel" inbox open --for "$who" --workspace widget --json; CEL_INBOX_DIR="$E" "$CEL_ROOT/bin/cel" inbox read --for "$who" --workspace widget --all)"
     assert_eq "$b" "$a" || { rm -rf "$F" "$S" "$E"; return 1; }
   done
   rm -rf "$F" "$S" "$E"
+}
+
+# Importing again: an unchanged folder is unchanged, a file that grew gets only its new lines, and a file that was
+# rewritten is imported again whole, replacing what the store held for it.
+test_store_import_again_skips_unchanged_and_takes_the_tail() {
+  _store_fixture
+  local S out; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S"; return 1; }
+  out="$(_store import --from "$F" --to "$S")"
+  assert_contains "$out" "widget: 6 records, 1 archive, 2 cursors - unchanged" || { rm -rf "$F" "$S"; return 1; }
+  printf '%s\n' '{"id":"1700000000000000010","ts":"2026-12-02T10:00:00+11:00","to":"ana","from":"steward","kind":"status","message":"grew"}' >>"$F/widget.jsonl"
+  out="$(_store import --from "$F" --to "$S")"
+  assert_contains "$out" "widget: 7 records, 1 archive, 2 cursors - took its 1 new line" || { rm -rf "$F" "$S"; return 1; }
+  out="$(_store verify --from "$F" --to "$S")" || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "widget: 7 records, 1 archive, 2 cursors - identical" || { rm -rf "$F" "$S"; return 1; }
+  head -n 3 "$F/widget.jsonl" >"$F/widget.tmp" && mv "$F/widget.tmp" "$F/widget.jsonl"
+  out="$(_store import --from "$F" --to "$S")"
+  assert_contains "$out" "widget: 2 records, 1 archive, 2 cursors - imported" || { rm -rf "$F" "$S"; return 1; }
+  out="$(_store verify --from "$F" --to "$S")" || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "widget: 2 records" || { rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
 }
 
 # A changed record is found by verify, which names the line and the field.
