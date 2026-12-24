@@ -40,9 +40,10 @@
 #   forge_pr_merge  <wsdir> <repo> <number> <expected-head-sha> [body]
 #       {merged: true, number, head_sha} - a squash merge of exactly that
 #       head, branch deleted; the forge refuses if the head moved. It returns
-#       1 when no merge request was sent, and 2 when one was and it failed:
-#       the forge may have merged and its answer been lost, so the caller
-#       reads the PR back (`cel pr land`).
+#       1 when no merge request was sent, and 2 when one was, or may have
+#       been (gh does not say how far it got), and it failed: the forge may
+#       have merged and its answer been lost, so the caller reads the PR back
+#       (`cel pr land`).
 #   forge_pr_create <wsdir> <repo> <head-branch> <base-branch> <title> <body-file>
 #       <the forge_pr_view object> of the new PR - ready for review, or a
 #       draft only where the workspace's policy.pr_open is not `ready`.
@@ -809,7 +810,7 @@ _forge_forgejo_token() { # <host>
 # a builtin), so it is in no argv (ps, /proc/<pid>/cmdline), file or log.
 _forge_fj() { # <host> <METHOD> <url> [json-body]
   local host="$1" method="$2" url="$3" tok out rc=0 bodyf=""
-  FJ_CODE="" FJ_BODY="" FJ_REQ="$method $url"
+  FJ_CODE="" FJ_BODY="" FJ_REQ="$method $url" FJ_SENT=""
   case "$url" in
     "http://$host/"*|"https://$host/"*) ;;
     *) printf 'forge: refusing to send the %s token to %s\n' "$host" "$url" >&2; return 1 ;;
@@ -838,6 +839,7 @@ _forge_fj() { # <host> <METHOD> <url> [json-body]
       return 1
     }
   fi
+  FJ_SENT=1 # everything above refuses before a request goes out
   out="$(printf 'header = "Authorization: token %s"\n' "$tok" | "$curl" "${args[@]}" "$url")" || rc=$?
   [ -z "$bodyf" ] || rm -f -- "$bodyf"
   [ "$rc" -eq 0 ] || { printf 'forge: %s failed (curl exit %s)\n' "$FJ_REQ" "$rc" >&2; return 1; }
@@ -1114,7 +1116,7 @@ _forge_forgejo_pr_merge() { # <wsdir> <desc> <number> <expected-head> [body]
   payload="$(jq -nc --arg h "$head" --arg b "${5:-}" \
     '{Do: "squash", head_commit_id: $h, delete_branch_after_merge: true} + (if $b == "" then {} else {MergeMessageField: $b} end)')"
   _forge_fj "$(_forge_fj_host "$2")" POST "$(_forge_fj_api "$2")/pulls/$3/merge" "$payload" \
-    || { _forge_fj_fail pr_merge; printf 'forge pr_merge: the merge request for #%s failed\n' "$3" >&2; return 2; }
+    || { _forge_fj_fail pr_merge; printf 'forge pr_merge: the merge request for #%s failed\n' "$3" >&2; [ -z "$FJ_SENT" ] || return 2; return 1; }
   jq -nc --argjson n "$3" --arg h "$head" '{merged: true, number: $n, head_sha: $h}'
 }
 

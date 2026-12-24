@@ -16,7 +16,8 @@ import { callOf, codeOf, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
 const NAME = /^[A-Za-z0-9._-]{1,80}$/;
 const PRS_MAX = 50;
 const LAND_MS = 60 * 60 * 1000;
-// how long one Land all waits to learn what became of a landing nobody can vouch for, before it ends without knowing
+// how long a Land all waits to learn what became of a landing that is not known, before it ends without knowing: time spent
+// waiting for it, not on landing other PRs meanwhile
 const SETTLE_MS = 10 * 60 * 1000;
 // after that the PR is read again when the page asks, at most this often
 const REREAD_MS = 15 * 1000;
@@ -36,21 +37,30 @@ export const wordsOf = (out, errOut, ok) => {
   return refused.replace(/^✗\s*/, '').replace(/^cel pr [a-z-]+: /, '');
 };
 
-// One `cel pr land`, as it ended: landed; refused in cel's words (a call that exited with its own words, or never ran);
-// or unknown when it was stopped (timed out, killed), or when cel says so itself, with an exit code of its own
-// (SOLO_LAND_UNSURE, lib/solo.sh): its merge request got no clear answer and the PR could not be read back.
-const LAND_UNSURE = 3;
-export const landUnknown = (err) => !!err && (codeOf(err) === LAND_UNSURE || outcomeOfCall(callOf(err)) === 'unknown');
+// One `cel pr land`, as it ended, by its exit code (lib/solo.sh):
+//   landed   it merged the head it checked.
+//   refused  it was not landed, in cel's words (or cel never ran).
+//   unknown  it was stopped (timed out, killed), or cel says so itself (SOLO_LAND_UNSURE): its merge request got no clear
+//            answer and the PR could not be read back. cel's line then names the head it had checked.
+//   merged   the PR is merged, but not at the head this land checked (SOLO_LAND_ELSEWHERE).
+const LAND_UNSURE = 3, LAND_ELSEWHERE = 4;
+export const landState = (err) => {
+  if (!err) return 'landed';
+  const code = codeOf(err);
+  if (code === LAND_ELSEWHERE) return 'merged';
+  return code === LAND_UNSURE || outcomeOfCall(callOf(err)) === 'unknown' ? 'unknown' : 'refused';
+};
+export const headChecked = (said) => /\blanded at ([0-9a-f]{40})\b/.exec(said)?.[1] ?? null;
 const runCel = (bin, args, timeout) => new Promise((resolve) => {
   execFile(bin, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, errOut) => {
-    resolve({ ok: !err, said: wordsOf(out, errOut, !err), unknown: landUnknown(err) });
+    resolve({ state: landState(err), said: wordsOf(out, errOut, !err) });
   });
 });
-// what the forge says a PR is now: open, closed, merged, or null when it could not be read
+// what the forge says a PR is now, { state: open|closed|merged, head }, or null when it could not be read
 const readPr = (bin, pr) => new Promise((resolve) => {
   execFile(bin, ['pr', 'view', pr.ref, '--json', '--workspace', pr.ws], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
     if (err) { resolve(null); return; }
-    try { resolve(JSON.parse(out).state ?? null); } catch { resolve(null); }
+    try { const v = JSON.parse(out); resolve({ state: v.state ?? null, head: v.head_sha ?? null }); } catch { resolve(null); }
   });
 });
 const pauseFor = (ms) => new Promise((done) => { setTimeout(done, ms); });
@@ -113,30 +123,48 @@ export const agentMarkOf = (env) => {
 
 export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, readPrFn = readPr, pause = pauseFor, landMs = LAND_MS, settleMs = SETTLE_MS, now = Date.now, env = process.env }) {
   // THE ONE LANDING: the Land all running now, or the last one done, since this dashboard started -
-  // { started, finished, done, prs: [{ ws, ref, state: waiting|landing|landed|refused|unknown|held, said, after }] }.
+  // { started, finished, done, prs: [{ ws, ref, state: waiting|landing|landed|refused|unknown|merged|held, said }] }.
   // The POST that starts it answers at once; the page reads it with a GET while it runs and when reopened. A second
   // Land all while one runs is refused, and the page joins the running one: never two landings at once.
   let run = null;
-  // A LANDING NOT KNOWN (b260), by repo: { pr, open }. No other PR of that repo is landed until the forge says what became
-  // of it - the next one would be judged against a base that may have moved. It is only ever read, never landed again here.
+  // A LANDING NOT KNOWN (b260), by repo: { prs, head, open, waited }. No other PR of that repo is landed until the forge
+  // says what became of it - the next one would be judged against a base that may have moved. It is only ever read, never
+  // landed again here. `prs` are the entries that show it: the one that was landing, and any a later Land all has for the
+  // same PR. `head` is the head cel had checked, null when it was stopped before it said.
   const doubts = new Map();
+  // by repo, for the Land all that runs: a PR that is merged, but not shown to be what was checked. What is on that base is
+  // for a person to look at, so the rest of the repo is not started; his next Land all is his answer.
+  const stops = new Map();
+  const stopWords = (ref) => `${ref} is merged, but not shown to be what was checked`;
   const repoOf = (pr) => `${pr.ws}/${pr.ref.slice(0, pr.ref.lastIndexOf('#'))}`;
   let readAt = 0;
   const settle = async (key, doubt) => {
-    const { pr } = doubt;
-    const state = await Promise.resolve().then(() => readPrFn(bin, pr)).catch(() => null);
-    if (state === 'merged') {
-      pr.state = 'landed';
-      pr.said = `landed ${pr.ref}: its answer was lost, and the PR is merged`;
-      doubts.delete(key);
-      return;
+    const { ref } = doubt.prs[0];
+    const read = await Promise.resolve().then(() => readPrFn(bin, doubt.prs[0])).catch(() => null);
+    let state, said;
+    if (read?.state === 'merged') {
+      // merged with no head named says nothing about this landing: as good as not read
+      if (!read.head) { doubt.open = 0; return; }
+      if (read.head === doubt.head) {
+        state = 'landed';
+        said = `landed ${ref}: its answer was lost, and the PR is merged at the head that was checked`;
+      } else {
+        state = 'merged';
+        said = doubt.head ? `it is merged at ${read.head}, not at the head that was checked (${doubt.head})`
+          : `it is merged at ${read.head}, and cel was stopped before it said which head it had checked`;
+        stops.set(key, ref);
+      }
+    } else {
+      // open is believed the second time in a row: a merge whose answer was lost may still be going through
+      doubt.open = read?.state === 'open' || read?.state === 'closed' ? doubt.open + 1 : 0;
+      if (doubt.open < 2) return;
+      state = 'refused';
+      said = read.state === 'open' ? 'the merge got no answer, and the PR is still open' : 'the merge got no answer, and the PR is closed without a merge';
     }
-    // open is believed the second time in a row: a merge whose answer was lost may still be going through
-    doubt.open = state === 'open' || state === 'closed' ? doubt.open + 1 : 0;
-    if (doubt.open < 2) return;
-    pr.state = 'refused';
-    pr.said = state === 'open' ? 'the merge got no answer, and the PR is still open' : 'the merge got no answer, and the PR is closed without a merge';
+    for (const pr of doubt.prs) { pr.state = state; pr.said = said; }
     doubts.delete(key);
+    // a run that ended without knowing: the PRs it did not start say so in words that are still true
+    if (run?.done) for (const pr of run.prs) if (pr.state === 'held' && repoOf(pr) === key) pr.said = state === 'merged' ? stopWords(ref) : `it waited for ${ref}, which is known now`;
   };
   let settling = null;
   const settleAll = () => {
@@ -145,33 +173,46 @@ export function createActions({ bin, workspaces, withheldPr, runCelFn = runCel, 
   };
   const landOne = async (pr) => {
     pr.state = 'landing';
-    delete pr.after;
+    pr.said = '';
     try {
       const got = await runCelFn(bin, ['pr', 'land', pr.ref, '--workspace', pr.ws], landMs);
-      pr.state = got.ok ? 'landed' : got.unknown ? 'unknown' : 'refused';
+      pr.state = got.state;
       pr.said = got.said;
     } catch (e) {
       pr.state = 'refused';
       pr.said = `cel pr land could not be run: ${e?.message || e}`;
     }
-    if (pr.state === 'unknown') doubts.set(repoOf(pr), { pr, open: 0 });
+    if (pr.state === 'unknown') doubts.set(repoOf(pr), { prs: [pr], head: headChecked(pr.said), open: 0, waited: 0 });
+    if (pr.state === 'merged') stops.set(repoOf(pr), pr.ref);
   };
   const land = async (r) => {
     // one at a time: each land merges onto the head the next one is judged against; a land that
     // throws is refused in its own words, and the run always ends, so the next Land all can start
     try {
-      const until = now() + settleMs;
+      const repos = new Set(r.prs.map(repoOf));
+      stops.clear();
+      // one left over from an earlier Land all is waited for again, as long as a new one
+      for (const [key, doubt] of doubts) if (repos.has(key)) doubt.waited = 0;
       let left = r.prs;
       for (let wait = 5000; ; wait = Math.min(wait * 2, 30000)) {
         const held = [];
         for (const pr of left) {
-          const doubt = doubts.get(repoOf(pr));
-          if (doubt) { pr.state = 'held'; pr.after = doubt.pr.ref; held.push(pr); } else await landOne(pr);
+          const key = repoOf(pr), doubt = doubts.get(key);
+          if (doubt?.prs[0].ref === pr.ref) {
+            // the PR that is not known, sent again: it shares that answer, and is not landed a second time
+            pr.state = 'unknown'; pr.said = doubt.prs[0].said; doubt.prs.push(pr);
+          } else if (doubt || stops.has(key)) {
+            pr.state = 'held';
+            pr.said = doubt ? `not sure ${doubt.prs[0].ref} landed` : stopWords(stops.get(key));
+            held.push(pr);
+          } else await landOne(pr);
         }
         left = held;
-        if (!left.length && !r.prs.some((pr) => pr.state === 'unknown')) break;
-        if (now() >= until) break;
+        // over once nothing of these repos is still worth waiting for
+        const waiting = [...doubts].filter(([key, doubt]) => repos.has(key) && doubt.waited < settleMs);
+        if (!waiting.length) break;
         await pause(wait);
+        for (const [, doubt] of waiting) doubt.waited += wait;
         await settleAll();
       }
     } finally {

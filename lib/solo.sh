@@ -933,12 +933,14 @@ Nothing merged."
     _solo_forge forge_pr_comment "$wsdir" "$SOLO_REPO" "$num" \
       "Not known whether this landed: $forge gave no clear answer to the merge of $head by $as via cel pr land, and the PR could not be read back. The merge is not tried again." >/dev/null \
       || c_warn "cel pr land: could not post the not-known comment on #$num (see above)"
-    c_err "cel pr land: it is not known whether #$num landed: the merge gave no clear answer${why:+ ($why)} and the PR could not be read back. Look at the PR before you land it again; nothing here retries a merge"
+    # the head is in the line for the dashboard: a PR it later reads as merged is this land's only at that head
+    c_err "cel pr land: it is not known whether #$num landed at $head: the merge gave no clear answer${why:+ ($why)} and the PR could not be read back. Look at the PR before you land it again; nothing here retries a merge"
     exit "$SOLO_LAND_UNSURE"
   elif [ "$merge_rc" -ne 0 ] && [[ "$became" = merged\ * ]]; then
     afk_end failed "the PR was merged at another head than the one checked"
     forge_pr_mark_changed "$wsdir" "$SOLO_REPO"
-    die "cel pr land: #$num is merged, but at ${became#merged }, not at the head this land checked ($head) - look at what is on its base branch"
+    c_err "cel pr land: #$num is merged, but at ${became#merged }, not at the head this land checked ($head) - look at what is on its base branch"
+    exit "$SOLO_LAND_ELSEWHERE"
   fi
   if [ "$merge_rc" -ne 0 ]; then
     afk_end failed "the merge did not go through"
@@ -963,17 +965,20 @@ Nothing merged."
     "$(printf '%s' "$extra" | jq -r '[.required[].slot, .advisory[].slot] | unique[]')"
 }
 
-# cel pr land's exit when it is not known whether the PR landed: not 1, which says it did not.
+# cel pr land's exits that are not 1, which says the PR was not landed: 3, it is not known whether it was; 4, the PR is
+# merged, but not at the head this land checked.
 SOLO_LAND_UNSURE=3
+SOLO_LAND_ELSEWHERE=4
 # WHAT BECAME OF A MERGE REQUEST THAT FAILED, as the forge says when the PR is read back: `merged <head>`, `open` (or
 # `closed`), or `unknown` when it could not be read. A PR read as open is read again after a few seconds, because a
-# request whose answer was lost may still be merging; the last read stands, and a merged one ends the wait.
+# request whose answer was lost may still be merging; the last read stands, and a merged one ends the wait. Merged with
+# no head named establishes nothing about this land: unknown.
 _solo_land_read_back() { # <wsdir> <repo> <pr>
   local pause pr said=unknown
   for pause in ${CEL_LAND_READ_BACK_PAUSES:-1 3 6}; do
     sleep "$pause"
     pr="$(_solo_forge forge_pr_view "$1" "$2" "$3" 2>/dev/null)" || { said=unknown; continue; }
-    said="$(printf '%s' "$pr" | jq -r 'if .state == "merged" then "merged \(.head_sha // "a head it does not name")" elif .state == "open" or .state == "closed" then .state else "unknown" end' 2>/dev/null)" || said=unknown
+    said="$(printf '%s' "$pr" | jq -r 'if .state == "merged" and (.head_sha // "") != "" then "merged \(.head_sha)" elif .state == "open" or .state == "closed" then .state else "unknown" end' 2>/dev/null)" || said=unknown
     case "$said" in "merged "*) break ;; "") said=unknown ;; esac
   done
   printf '%s\n' "$said"

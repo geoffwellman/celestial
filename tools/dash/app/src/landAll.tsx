@@ -6,14 +6,13 @@ import { clock, plural } from "./format"
 import { NOT_SURE_LANDED, failedWords, usePress } from "./press"
 
 // One PR of a Land all as the server keeps it: waiting its turn, landing now, landed or refused, with cel's words; not
-// known, when cel got no answer to the merge and could not read the PR back; or held, not started until it is known
-// what became of `after`, a PR of the same repo.
+// known, when cel got no answer to the merge and could not read the PR back; merged, but not shown to be the head that
+// was checked; or held, not started because of another PR of its repo that `said` names.
 interface Landing {
   ws: string
   ref: string
-  state: "waiting" | "landing" | "landed" | "refused" | "unknown" | "held"
+  state: "waiting" | "landing" | "landed" | "refused" | "unknown" | "merged" | "held"
   said: string
-  after?: string
 }
 
 // The dashboard's one Land all, running or the last one done (tools/dash/actions.mjs). It lands on the server,
@@ -49,7 +48,8 @@ function lineOf(p: Landing, done: boolean) {
     return done
       ? `${p.ref}: not sure it landed - the merge got no answer and the PR could not be read. Look at the PR before you land it again.`
       : `${p.ref}: not sure it landed - the merge got no answer. Reading the PR until it is known.`
-  if (p.state === "held") return `${p.ref}: ${done ? "not started" : "held"} - not sure ${p.after ?? "the PR before it"} landed`
+  if (p.state === "merged") return `${p.ref}: merged, but look at it - ${p.said}`
+  if (p.state === "held") return `${p.ref}: ${done ? "not started" : "held"} - ${p.said}`
   return `${p.ref}: waiting its turn`
 }
 

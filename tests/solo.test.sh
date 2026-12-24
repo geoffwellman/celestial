@@ -26,7 +26,8 @@ _solo_setup() { # [author] [reviewDecision] [rollup-conclusion] [draft] [state]
   # STUB_COMMENT_FAIL refuses comments, STUB_MERGE_FAIL the merge).
   # STUB_MERGE_LOST: the merge gives no answer. `merged`, it went through and the
   # PR reads merged from then on (`merged-late`: from the third read on;
-  # `merged-other`: at another head); `gone`, and no read of the PR answers after it.
+  # `merged-other`: at another head; `merged-nohead`: naming none); `gone`, and no
+  # read of the PR answers after it.
   export CEL_LAND_READ_BACK_PAUSES="0 0 0"
   export STUB_HEAD="$H" STUB_ROLLUP_DEFAULT="[{\"name\":\"suite\",\"conclusion\":\"${3:-SUCCESS}\"}]"
   cat > "$T/gh" <<EOF
@@ -42,6 +43,7 @@ case "\$1 \$2" in
                 merged) view | jq -c '.state = "MERGED"';;
                 merged-late) if [ "\$(grep -c . "$T/reads")" -ge 3 ]; then view | jq -c '.state = "MERGED"'; else view; fi;;
                 merged-other) view | jq -c '.state = "MERGED" | .headRefOid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"';;
+                merged-nohead) view | jq -c '.state = "MERGED" | .headRefOid = ""';;
                 *) view;;
               esac;;
   "pr list")  if [ -z "\${STUB_LIST_DIR:-}" ]; then echo "[\$(view)]"; exit 0; fi
@@ -548,13 +550,21 @@ test_solo_land_a_merge_that_went_through_with_its_answer_lost_is_landed() {
     rm -rf "$T"
   done
 }
-# Merged at another head is not this land: refused, and it names both heads.
+# Merged at another head is not this land: it says so with an exit code of its own, and names both heads.
 test_solo_land_a_pr_merged_at_another_head_is_not_reported_as_landed() {
   _solo_setup
   _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
   local out rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=merged-other; _land widget#7 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$rc" 4 || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$out" "#7 is merged, but at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, not at the head this land checked ($H)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Merged with no head named establishes nothing about this land: not known.
+test_solo_land_a_pr_merged_with_no_head_named_is_not_known() {
+  _solo_setup
+  _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
+  local out rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=merged-nohead; _land widget#7 2>&1)" || rc=$?
+  assert_eq "$rc" 3 || { echo "$out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # It cannot be read back either: cel does not know, says so with an exit code of its own, and does not send the merge again.
@@ -565,7 +575,8 @@ test_solo_land_that_cannot_be_read_back_is_not_known_and_never_tried_again() {
   cmd_afk on --until '+8h' >/dev/null
   local out rc=0; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_LOST=gone; _land widget#7 2>&1)" || rc=$?
   assert_eq "$rc" 3 || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "it is not known whether #7 landed" || { rm -rf "$T"; return 1; }
+  # with the head that was checked, which Land all compares a later read with (tools/dash/actions.mjs)
+  assert_contains "$out" "it is not known whether #7 landed at $H:" || { rm -rf "$T"; return 1; }
   [[ "$out" != *"failed"* && "$out" != *"landed widget#7"* ]] || { echo "it says both: $out"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '^pr merge 7' "$GH_LOG")" 1 || { echo "the merge was sent again"; rm -rf "$T"; return 1; }
   assert_contains "$(tail -n1 "$T/comment-body")" "Not known whether this landed: GitHub gave no clear answer to the merge of $H by widget-orch" || { rm -rf "$T"; return 1; }
