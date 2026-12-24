@@ -60,6 +60,7 @@
 // this process can run between them either; nothing awaits under a lock.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, renameSync, openSync, writeSync, closeSync, unlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { outcomeHeaders } from './outcome.mjs';
 import { reviewWords } from './review.mjs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { checksOf } from './forge.mjs';
@@ -1972,8 +1973,10 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     }
   };
 
-  const json = (res, code, v) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(v));
-  const refuse = (res, code, line) => json(res, code, { line });
+  const json = (res, code, v, headers = {}) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers }).end(JSON.stringify(v));
+  // A refusal of a talk's write: nothing was done, or it was undone before this was said (a grant the provider refused is
+  // refunded and its record removed). Marked so (outcome.mjs), or the page would read a 503 as no answer and lose the line.
+  const refuse = (res, code, line) => json(res, code, { line }, outcomeHeaders(code, 'refused'));
   // whether a voice can be started, and what to say when it cannot
   const readyOf = (p, c) => p.configured(c.settings);
   const missingOf = (p, c) => (typeof p.missingLine === 'function' ? p.missingLine(c.settings) : p.missingLine);

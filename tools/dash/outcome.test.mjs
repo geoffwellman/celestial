@@ -2,9 +2,9 @@
 // Run directly: node --test tools/dash/outcome.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile } from './childerr.mjs';
 import { callOf, codeOf, kindOf, notRun, outcomeHeaders, outcomeOfCall } from './outcome.mjs';
-import { agentMarkOf, createActions } from './actions.mjs';
+import { agentMarkOf, createActions, mayHaveMerged, wordsOf } from './actions.mjs';
 
 // a child process run for real, with the error node gives its callback (null when it ran to the end)
 const runChild = (script, opts) => new Promise((done) => {
@@ -118,6 +118,11 @@ const landed = async (answers) => {
 test('a land that was stopped is unknown on its PR; a land cel refused is refused in its words; the run goes on', { skip: ownerShell }, async () => {
   const { run } = await landed([{ ok: false, unknown: true, said: '' }, { ok: false, unknown: false, said: '#8 is not approved' }]);
   assert.deepEqual(run.prs.map((p) => [p.state, p.said]), [['unknown', ''], ['refused', '#8 is not approved']]);
+});
+
+test('a land whose merge request failed at the forge may have merged; any other refusal did not', () => {
+  assert.equal(mayHaveMerged(wordsOf('', '✗ cel pr land: merge of #7 failed (timeout) - check the PR page; nothing here retries a merge\n', false)), true);
+  assert.equal(mayHaveMerged(wordsOf('', '✗ cel pr land: #7 is not approved at its head\n', false)), false);
 });
 
 test('a dashboard an agent started lands nothing: refused with its mark', async () => {

@@ -268,6 +268,9 @@ export function useTalkStatus(ws: string): TalkState {
   return state.ws === ws ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
 }
 
+// A Talk write the dashboard gave no answer to. The talk's voice reads it too, as a tool's answer.
+export const TALK_NOT_SURE = "The dashboard did not answer, so it is not known whether that was done. Look before trying it again."
+
 // Every Talk write goes through the dashboard's guarded POST, with the page's
 // control token. A refusal carries one plain line for the owner and the
 // server's status, 0 when it did not answer at all. `keepalive` is for the
@@ -283,7 +286,7 @@ export async function post<T>(name: string, body: unknown, keepalive = false): P
       value = null
     }
     if (sent.ok) return { ok: true, value: value as T }
-    if (sent.unknown) return { ok: false, line: failedWords(sent, "message"), status: sent.status }
+    if (sent.unknown) return { ok: false, line: TALK_NOT_SURE, status: sent.status }
     const line = value && typeof value === "object" && "line" in value ? String(value.line) : sent.text
     return { ok: false, line: line || failedWords(sent), status: sent.status }
   } catch (error) {

@@ -7,7 +7,7 @@ import type { Draft, Grant, News, TalkRecord, TalkStatus } from "../talk"
 import { AUDIO, PROVIDERS, type LiveEvents } from "../voice"
 import { home, runsFeed, shellFeed, sharedFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
-import { agentRows } from "../talk"
+import { TALK_NOT_SURE, agentRows } from "../talk"
 
 const agent = createAgent({ allow: () => true })
 
@@ -94,7 +94,7 @@ const grant: Grant = {
 const resumed = { session: "feedbeef", connect: { url: "fake://voice", token: "picked-up" }, expires_at: grant.expires_at }
 
 let status: TalkStatus = talkStatus()
-let grantReply: { status: number; body: unknown } = { status: 200, body: grant }
+let grantReply: { status: number; body: unknown; headers?: Record<string, string> } = { status: 200, body: grant }
 let resumeReply: { status: number; body: unknown } = { status: 200, body: resumed }
 const posts: { url: string; body: Record<string, unknown>; keepalive?: true }[] = []
 let events: LiveEvents | null = null
@@ -157,7 +157,7 @@ beforeEach(() => {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
         posts.push({ url, body, ...(init.keepalive ? { keepalive: true as const } : {}) })
         expect(new Headers(init.headers).get("x-cel-csrf")).toBe("test-token")
-        if (url === "/api/talk/grant") return Response.json(grantReply.body, { status: grantReply.status })
+        if (url === "/api/talk/grant") return Response.json(grantReply.body, { status: grantReply.status, headers: grantReply.headers })
         if (url === "/api/talk/resume") return Response.json(resumeReply.body, { status: resumeReply.status })
         if (url === "/api/talk/tool")
           return Response.json({
@@ -653,6 +653,22 @@ test("a dropped connection is picked up in the same talk: one line while it reco
   await user.click(screen.getByRole("button", { name: "End talk" }))
   await screen.findByRole("region", { name: "After this talk" })
   expect(ends().map((p) => [p.body.session, p.body.close, (p.body.transcript as unknown[]).length])).toEqual([["feedbeef", null, 2]])
+})
+
+test("a talk that could not start says the server's own reason; one that got no answer says it is not known", async () => {
+  const user = userEvent.setup()
+  const reason = "Talk needs a Google Gemini key on this box: put GEMINI_API_KEY=... in a workspace's env.local, then run cel dash --restart."
+  grantReply = { status: 503, body: { line: reason }, headers: { "x-cel-outcome": "refused" } }
+  const start = await open()
+  await user.click(start)
+  expect(await screen.findByText(reason)).toBeInTheDocument()
+  expect(screen.queryByText(/not known whether|not sure/i)).toBeNull()
+
+  // a proxy's 502 while the dashboard restarts: no mark, so it is not known
+  grantReply = { status: 502, body: "Bad Gateway" }
+  await user.click(start)
+  expect(await screen.findByText(TALK_NOT_SURE)).toBeInTheDocument()
+  expect(screen.queryByText(/Look at the agent's messages/)).toBeNull()
 })
 
 test("a pick-up the server cannot make yet is asked again, and the talk carries on when it can", async () => {

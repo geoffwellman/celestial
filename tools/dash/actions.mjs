@@ -33,10 +33,12 @@ export const wordsOf = (out, errOut, ok) => {
 };
 
 // One `cel pr land`, as it ended: landed; refused in cel's words (a call that exited with its own words, or never ran);
-// or unknown when it was stopped (timed out, killed) - it may have merged.
+// or unknown when it was stopped (timed out, killed), or when the forge's own merge request failed - it may have merged.
+export const mayHaveMerged = (said) => /\bmerge of #\d+ failed\b/.test(said);
 const runCel = (bin, args, timeout) => new Promise((resolve) => {
   execFile(bin, args, { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, out, errOut) => {
-    resolve({ ok: !err, said: wordsOf(out, errOut, !err), unknown: !!err && outcomeOfCall(callOf(err)) === 'unknown' });
+    const said = wordsOf(out, errOut, !err);
+    resolve({ ok: !err, said, unknown: !!err && (outcomeOfCall(callOf(err)) === 'unknown' || mayHaveMerged(said)) });
   });
 });
 
