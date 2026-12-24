@@ -286,7 +286,7 @@ checkAsync('the hosts parts: the sandboxes answer while the week\'s runs are sti
   assert.equal(sb.ceiling_usd, 50);
   runsHeld.resolve([]);
   const wk = await feed.week();
-  assert.deepEqual(wk.rows.map((r) => r.host), ['dev'], 'the week answers once its runs arrive');
+  assert.deepEqual(wk.rows.map((r) => r.host), [hostname()], 'the week answers once its runs arrive');
 });
 
 check('the monitor status: a torn status.json is not cached, so the rewrite is read (same size and mtime)', () => {
