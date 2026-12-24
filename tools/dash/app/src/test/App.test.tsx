@@ -410,6 +410,26 @@ test("a source still loading or unavailable is said, never drawn as none", async
   expect(screen.queryByText(/Nothing needs you, nothing is stuck/)).toBeNull()
 })
 
+// a first read still running is not a failed one: each source Home draws a card from says it is being read
+test.each([
+  { name: "decisions", set: () => { decisions = decisionsFeed({ items: null as never, loading: ["decisions"] }) } },
+  { name: "runs", set: () => { runs = runsFeed({ runs: [], loading: ["alpha/widget"] }) } },
+  { name: "accounts", set: () => { accounts = accountsFeed({ accounts: [], usage: null, loading: ["accounts"] } as never) } },
+  { name: "what happened since you last looked", set: () => { news = newsFeed({ items: [], loading: ["git"] }) } },
+])("a first read of $name still running says so, never that it could not be read, and the box is not called quiet", async ({ name, set }) => {
+  feed = home({ prs: [], agents: [], usage: null, needsYou: { total: 0, urgent: 0, by: [] } })
+  shell = shellFeed({ counts: { runs: 0, backlog: 0, risk: 0 } })
+  news = newsFeed({ items: [] })
+  decisions = decisionsFeed({ items: [] })
+  runs = runsFeed({ runs: [] })
+  set()
+  render(<App />)
+  expect(await screen.findByText(`Still reading ${name}.`, undefined, { timeout: 3000 })).toBeInTheDocument()
+  expect(screen.getByText("Reading the box.")).toBeInTheDocument()
+  expect(screen.queryByText(/could not be read/)).toBeNull()
+  expect(screen.queryByText(/Nothing needs you, nothing is stuck/)).toBeNull()
+})
+
 test("a feed that cannot be read says so, and Home never calls the box quiet while it is unknown", async () => {
   feed = home({ prs: [], agents: [], usage: null })
   news = newsFeed({ items: [] })

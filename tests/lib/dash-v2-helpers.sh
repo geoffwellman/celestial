@@ -719,7 +719,10 @@ _v2_titles() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title]
 # THE SAME FOR THE PIPELINE FILES: the pipelines feed and the runs feed compose from the one pipeline read of each workspace
 # (pfiles), which has its own floor. A file added after another path (runs) read it is shown by the next pipelines ask once
 # that floor has passed, not kept for five minutes under the new stamp.
-_v2_pipelines_has() { _v2_get "$(_v2_url 'pipelines?ws=alpha')" | jq -e --arg n "$1" '[.products[] | select(.ws == "alpha" and .name == $n and (.pipeline == "valid" or .pipeline == "invalid"))] | length == 1' >/dev/null; }
+# The feed's first answer that names nothing still being read. An ask just after a change may answer with the list from before,
+# marked `loading` (b108); one that gives that list as final is what the caller's check then catches.
+_v2_final() { local i b; for i in $(seq 1 60); do b="$(_v2_get "$(_v2_url "$1")")"; jq -e '.loading == []' <<<"$b" >/dev/null && break; sleep 0.1; done; printf '%s\n' "$b"; }
+_v2_pipelines_has() { _v2_final 'pipelines?ws=alpha' | jq -e --arg n "$1" '[.products[] | select(.ws == "alpha" and .name == $n and (.pipeline == "valid" or .pipeline == "invalid"))] | length == 1' >/dev/null; }
 _v2_runs_settled() { local i; for i in $(seq 1 40); do _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -e '.loading == []' >/dev/null && return 0; sleep 0.25; done; return 1; }
 
 # ---- keyed feeds: every change reaches the feed, a net catches what no file shows ----
@@ -736,7 +739,8 @@ done | jq -sc '.'
 EOF
   chmod +x "$T/runlist"
 }
-_v2_run_status() { _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[] | select(.id == "261208-090000-a1b2") | .status'; }
+# once nothing is still being read: an ask just after a change may answer with the list from before, and says so (b108)
+_v2_run_status() { _v2_runs_settled; _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[] | select(.id == "261208-090000-a1b2") | .status'; }
 
 
 

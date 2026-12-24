@@ -358,16 +358,16 @@ test_v2_a_feed_asked_again_with_no_change_starts_no_child_and_a_change_is_picked
   # a decision arrives in the inbox file: the next ask lists it, and cel decide list ran again
   local d0; d0="$(_v2_spawned 'decide list')"
   printf '{"id":"1000000000000000019","ts":"%s","kind":"decision","to":"owner","asker":"widget-orch","title":"Pick a colour","options":[{"label":"red","tradeoff":"loud"},{"label":"blue","tradeoff":"calm"}],"context":"The launch page needs a colour before the beta goes out and the beta waits on it."}\n' "$(_v2_ago 5)" >> "$T/inbox/alpha.jsonl"
-  assert_eq "$(_v2_get "$(_v2_url 'decisions?ws=alpha')" | jq '[.items[].id] | index("1000000000000000019") != null')" "true"
+  assert_eq "$(_v2_final 'decisions?ws=alpha' | jq '[.items[].id] | index("1000000000000000019") != null')" "true"
   [ "$(_v2_spawned 'decide list')" -gt "$d0" ] || _v2_fail "a new decision did not make decide list run again"
   # a backlog file moves: the list is read again and the new title shows
   sleep 0.3
   sed -i 's/first item/second item/' "$T/backlog"; touch "$T/alpha/.cel/products/widget/backlog.yaml"
-  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -r '[.items[].title] | join(",")')" "second item"
+  assert_eq "$(_v2_final 'backlog?ws=alpha' | jq -r '[.items[].title] | join(",")')" "second item"
   # a pipeline file and a run's record move: validate and the run list are read again
   local v0 r0; v0="$(_v2_spawned 'pipeline validate')"; r0="$(_v2_spawned 'pipeline run')"
   sleep 0.3; touch "$T/alpha/.cel/pipelines/widget.yaml" "$run/events.jsonl"
-  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null; _v2_get "$(_v2_url 'pipelines?ws=alpha')" >/dev/null
+  _v2_final 'runs?ws=alpha' >/dev/null; _v2_final 'pipelines?ws=alpha' >/dev/null
   [ "$(_v2_spawned 'pipeline validate')" -gt "$v0" ] || _v2_fail "a moved pipeline file did not make validate run again"
   [ "$(_v2_spawned 'pipeline run')" -gt "$r0" ] || _v2_fail "a moved run record did not make the run list run again"
   rm -f "$CEL_SPAWN_LOG"

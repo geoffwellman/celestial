@@ -23,11 +23,13 @@ const SOURCE: Record<string, string> = {
 }
 const sourceName = (s: string) => (s.startsWith("prs:") ? `open PRs of ${s.slice(4)}` : SOURCE[s] ?? s)
 
-function Notice({ feed, lines: more }: { feed: Feed; lines: string[] }) {
+// `reading` names the other sources whose first read is still running, `more` says what could not be read
+function Notice({ feed, reading, lines: more }: { feed: Feed; reading: string[]; lines: string[] }) {
   const d = feed.data
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
-  if (d?.loading.length) lines.push(`Still reading ${d.loading.map(sourceName).join(", ")}.`)
+  const still = [...new Set([...(d?.loading ?? []).map(sourceName), ...reading])]
+  if (still.length) lines.push(`Still reading ${still.join(", ")}.`)
   if (d?.unavailable.length) {
     const plain = d.unavailable.filter((s) => !d.reasons?.[s])
     if (plain.length) lines.push(`Unavailable: ${plain.map(sourceName).join(", ")}. Shown as unknown, not as none.`)
@@ -166,14 +168,21 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
   const fresh = newsOf(news.data, mark).fresh
   const seen = fresh.filter((i) => i.kind !== "notice")
 
+  // A first read still running has nothing to show yet: said as that, not as a read that failed. A list from before
+  // stands on its own while it is read again.
+  const reading: string[] = []
+  if (inbox.data?.loading.length && inbox.data.items === null) reading.push("decisions")
+  if (runs.data?.loading?.length && !runList.length) reading.push("runs")
+  if (accounts.data?.loading.length && !accounts.data.accounts?.length) reading.push("accounts")
+  if (news.data?.loading.length && !news.data.items.length) reading.push("what happened since you last looked")
   // What could not be read is unknown: said, and never drawn as an empty card.
   const unknown: string[] = []
-  if (inbox.error || inbox.data?.items === null) unknown.push("Decisions could not be read, so what needs you is unknown.")
+  if (inbox.error || (inbox.data?.items === null && !inbox.data.loading.length)) unknown.push("Decisions could not be read, so what needs you is unknown.")
   if (runs.error) unknown.push("Runs could not be read, so what is running or stuck may be incomplete.")
   if (accounts.error) unknown.push("Accounts could not be read, so pools with no usable account are unknown.")
   if (news.error && !news.data) unknown.push("What happened since you last looked could not be read.")
   const settled =
-    !!d && !d.loading.length && !!inbox.data && !inbox.data.loading.length && !!runs.data && !runs.data.loading?.length && !!accounts.data && !!news.data
+    !!d && !d.loading.length && !!inbox.data && !reading.length && !inbox.data.loading.length && !!runs.data && !runs.data.loading?.length && !!accounts.data && !!news.data
   // quiet is a claim about everything: only once every feed answered and nothing was unreadable
   const quiet = settled && !unknown.length && !d?.unavailable.length
 
@@ -196,7 +205,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
           {d && ` Updated ${clock(d.at)}.`}
         </p>
       </header>
-      <Notice feed={feed} lines={unknown} />
+      <Notice feed={feed} reading={reading} lines={unknown} />
       {d ? (
         <>
           {!any && (

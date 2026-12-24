@@ -193,6 +193,19 @@ test_live_an_agent_change_shows_when_its_slow_read_is_done() {
   _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
 }
 
+# Home has an agent list from before; the new one takes 0.3 s. One ask after the change has the change, or says it is still
+# reading the agents: an old list is never given as the whole answer (b108, the reviewer's finding on #852).
+test_live_one_ask_after_an_agent_change_is_never_an_old_list_given_as_final() {
+  _live_boot
+  local i body; for i in {1..40}; do curl -fsS "$base/home?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
+  sleep 3.2
+  printf '#!/bin/sh\nsleep 0.3\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
+  printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
+  body="$(curl -fsS "$base/home?ws=alpha")"
+  jq -e 'any(.agents[]; .name == "widget-orch" and .status == "working") or (.loading | index("agents") != null)' <<<"$body" >/dev/null ||
+    { echo "an old agent list was given as final: $(jq -c '{loading, agents: [.agents[].name]}' <<<"$body")"; return 1; }
+}
+
 # The worst moment for a change: just after the roster was read, inside the 3 s before it may be read again. Every part of
 # Home is late here, as on a busy box.
 test_live_an_agent_change_just_after_a_read_still_shows_within_five_seconds() {
@@ -463,7 +476,9 @@ EOF
 }
 # A PAGE KEEPS ITS LIST WHILE THE NEW ONE LOADS (b238). Each feed holds two rows; its read then takes 3 s, past the page's
 # wait of 1 s, and one change is made. Every ask until the new list is in answers two rows or more and names what it is
-# still reading, and the last one is the new list.
+# still reading, and the last one is the new list: an ask during the read is never given the old list as final. The list it
+# holds is shown at once (b108): the quickest of those answers takes under 700 ms, where waiting out the page's wait takes 1 s.
+# Skills waits for its own write, so it is not timed.
 _live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is there; gh answers as it was when asked
   local W; W="$(mktemp -d)"
   printf '#!/usr/bin/env bash\necho "$*" >> "$CEL_DASH_STATE_DIR/cel.asks"\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
@@ -471,20 +486,22 @@ _live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is
   printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json" 2>/dev/null || echo "[]")" ;; *) l="[]" ;; esac\n[ ! -f "%s/state/slow" ] || sleep 3\nprintf "%%s" "$l"\n' "$T" "$T" | _live_stub gh
 }
 _live_keeps() { # <url path> <jq: the rows' names, sorted> <the names before> <the names after> <the change...>
-  local path="$1" names="$2" before="$3" after="$4" i body got asks=0 behind=0; shift 4
+  local path="$1" names="$2" before="$3" after="$4" i body got asks=0 behind=0 t0 took quickest=99999; shift 4
   for i in {1..60}; do curl -fsS "$base/$path" | jq -e "(.loading == []) and ($names) == $before" >/dev/null && break; sleep 0.2; done
   [ "$i" -lt 60 ] || { echo "$path never held $before: $(curl -fsS "$base/$path" | cut -c1-600)"; return 1; }
   sleep 3.2; touch "$T/state/slow"
   "$@" || return 1
   local end=$((SECONDS + 15))
   while [ "$SECONDS" -lt "$end" ]; do
-    body="$(curl -fsS "$base/$path")"; asks=$((asks + 1)); got="$(jq -c "$names" <<<"$body")"
+    t0="$(date +%s%3N)"; body="$(curl -fsS "$base/$path")"; took=$(( $(date +%s%3N) - t0 )); asks=$((asks + 1)); got="$(jq -c "$names" <<<"$body")"
     [ "$(jq length <<<"$got")" -ge 2 ] || { echo "$path, ask $asks: $got, loading $(jq -c .loading <<<"$body")"; return 1; }
-    if jq -e '.loading != []' <<<"$body" >/dev/null; then behind=$((behind + 1)); elif [ "$got" = "$after" ]; then break; fi
+    if jq -e '.loading != []' <<<"$body" >/dev/null; then behind=$((behind + 1)); [ "$took" -ge "$quickest" ] || quickest="$took"; elif [ "$got" = "$after" ]; then break
+    else echo "$path, ask $asks: the list from before, given as final: $got"; return 1; fi
     sleep 0.2
   done
   assert_eq "$got" "$after" || return 1
   [ "$behind" -gt 0 ] || { echo "$path never said it was still reading"; return 1; }
+  [ "$path" = skills ] || [ "$quickest" -lt 700 ] || { echo "$path held its list back: the quickest answer took $quickest ms"; return 1; }
 }
 test_live_the_backlog_keeps_its_items_during_a_slow_read() {
   _live_slow_boot; mkdir -p "$T/alpha/.cel/products/widget"; _live_items 'A small widget' 'A red widget'
@@ -502,6 +519,28 @@ test_live_pipelines_keep_their_rows_during_a_slow_read() {
   _live_break() { printf 'pipeline: widget\n' > "$T/next"; mv "$T/next" "$p/widget.yaml"; }
   _live_keeps 'pipelines?ws=alpha' '[.products[] | "\(.name) \(.pipeline)" | select(endswith("valid"))] | sort' '["gadget invalid","widget valid"]' '["gadget invalid","widget invalid"]' _live_break
 }
+# A second change lands while the first one is being read (the reviewer's finding on #852). The page's wait is long here, so
+# each ask waits for the read it joins: that read began before the second change and must not be given as the whole answer.
+_live_two_changes() { # <asks before the changes: 1, the page's answer is not kept yet; 3, it is>
+  export CEL_DASH_SNAPSHOT_FAST_MS=9000 CEL_DASH_HELD_WAIT_MS=9000
+  _live_slow_boot; _live_run_record
+  # this cel reads first and is slow to answer: the other one waits, then reads, and so would have the second change too
+  printf '#!/usr/bin/env bash\nout="$("%s/bin/cel" "$@")"; rc=$?\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nprintf "%%s\\n" "$out"; exit $rc\n' "$CEL_ROOT" > "$T/cel.new"
+  chmod +x "$T/cel.new"; mv "$T/cel.new" "$CEL_DASH_CEL"
+  local p="$T/alpha/.cel/pipelines" names='[.products[] | select(.pipeline == "valid" or .pipeline == "invalid") | .name] | sort' i body first
+  _live_add() { printf 'pipeline: %s\n' "$1" > "$T/next"; mv "$T/next" "$p/$1.yaml"; }
+  for i in {1..40}; do curl -fsS "$base/pipelines?ws=alpha" | jq -e "(.loading == []) and ($names) == [\"widget\"]" >/dev/null && break; sleep 0.2; done
+  [ "$i" -lt 40 ] || { echo "widget's pipeline was never read"; return 1; }
+  for ((i = 1; i < $1; i++)); do curl -fsS "$base/pipelines?ws=alpha" >/dev/null; done
+  sleep 3.2; touch "$T/state/slow"
+  _live_add gadget; curl -fsS "$base/pipelines?ws=alpha" > /dev/null & first=$!   # the read of the first change
+  sleep 1.5; _live_add plain
+  for i in {1..6}; do body="$(curl -fsS "$base/pipelines?ws=alpha")"; jq -e '.loading == []' <<<"$body" >/dev/null && break; done
+  wait "$first"
+  assert_eq "$(jq -c "$names" <<<"$body")" '["gadget","plain","widget"]'
+}
+test_live_a_change_during_a_read_is_in_the_first_final_answer_with_none_kept() { _live_two_changes 1; }
+test_live_a_change_during_a_read_is_in_the_first_final_answer_with_one_kept() { _live_two_changes 3; }
 test_live_skills_keep_their_rows_during_a_slow_read() {
   export CEL_DASH_SKILLS_WRITE_WAIT_MS=1000
   _live_slow_boot; _live_skill gadget-notes; _live_skill widget-notes
