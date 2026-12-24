@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import type { AccountsFeed } from "../accounts"
 import type { Home } from "../api"
 import type { HostsFeed } from "../hosts"
 import { Hosts } from "../screens/Hosts"
@@ -76,6 +77,9 @@ const homeWith = (balances: Balances): Home => ({
 })
 
 let hosts: HostsFeed = hostsFeed()
+let accounts: AccountsFeed = accountsFeed()
+// every feed the page asks answers 503
+let down = false
 const asked: string[] = []
 // a held answer: while `gate` is set the Stop request waits for it; `failing` makes cel give no answer at all
 let gate: Promise<void> | null = null
@@ -92,6 +96,8 @@ beforeEach(() => {
 
 beforeEach(() => {
   hosts = hostsFeed()
+  accounts = accountsFeed()
+  down = false
   asked.length = 0
   gate = null
   failing = false
@@ -100,6 +106,7 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string) => {
       asked.push(String(url))
+      if (down) return new Response("cel did not answer", { status: 503 })
       if (url === "/api/v2/act") {
         if (gate) await gate
         if (failing) throw new TypeError("Failed to fetch")
@@ -114,7 +121,7 @@ beforeEach(() => {
         { kind: "unledgered", name: "vite", port: 5678 },
       ] })
       if (String(url).startsWith("/api/v2/hosts")) return Response.json(hosts)
-      if (String(url).startsWith("/api/v2/accounts")) return Response.json(accountsFeed())
+      if (String(url).startsWith("/api/v2/accounts")) return Response.json(accounts)
       return new Response("not in this test", { status: 503 })
     })
   )
@@ -315,6 +322,59 @@ test("model accounts show OpenRouter's money left, say pools hold no dollars, an
   expect(acc).toHaveTextContent("OpenRouter$49.50 left")
   expect(card("Sandboxes and accounts")).toHaveTextContent("Subscription pools have usable accounts and window use, not a dollar balance.")
   expect(within(acc).getByRole("link", { name: "Open Accounts" })).toHaveAttribute("href", "/accounts")
+})
+
+test("a box with no account pools says so and where to make them, and is not said to be read for ever", async () => {
+  accounts = accountsFeed({ set: false, applied: null, pools: [], usage: null })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  const acc = await readCard("Model accounts")
+  expect(acc).toHaveTextContent("No account pools are set. Make them on Accounts.")
+  expect(acc).not.toHaveTextContent("could not be read")
+})
+
+test("pools whose use could not be read say why, and are listed once a later read works", async () => {
+  const read = accounts.usage
+  accounts = accountsFeed({ usage: null, unavailable: ["usage"] })
+  const { unmount } = render(<Hosts ws="all" home={homeWith([])} />)
+  expect(await readCard("Model accounts")).toHaveTextContent("Account pools could not be read: cel quota did not say how they are used.")
+  unmount()
+  accounts = accountsFeed({ set: null, pools: [], usage: null, unavailable: ["gateway", "usage"], error: "the vault is locked" })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  expect(await readCard("Model accounts")).toHaveTextContent("Account pools could not be read: the vault is locked.")
+  // the next run of a read that failed: still said to have failed, not to be read
+  accounts = accountsFeed({ set: null, pools: [], usage: null, unavailable: ["gateway"], loading: ["gateway"], error: "the vault is still locked" })
+  await waitFor(() => expect(card("Model accounts")).toHaveTextContent("could not be read: the vault is still locked."), { timeout: 20000 })
+  accounts = accountsFeed({ usage: read })
+  await waitFor(() => expect(card("Model accounts")).toHaveTextContent(read!.pools[0].name), { timeout: 12000 })
+  expect(card("Model accounts")).not.toHaveTextContent("could not be read")
+}, 30000)
+
+test("pools still being read are said to be, not that there are none", async () => {
+  accounts = accountsFeed({ usage: null, loading: ["usage"] })
+  render(<Hosts ws="all" home={homeWith([])} />)
+  await waitFor(() => expect(asked).toContain("/api/v2/accounts"))
+  await readCard("Sandboxes")
+  expect(card("Model accounts")).toHaveTextContent("Reading the account pools.")
+})
+
+test("no card stays on Reading once its feed answered without it, or did not answer", async () => {
+  hosts = hostsFeed({ box: null, sandboxes: null, sandboxes_at: null, week: null, week_at: null })
+  accounts = accountsFeed({ usage: null, unavailable: ["usage"] })
+  const { container, unmount } = render(<Hosts ws="all" home={homeWith([])} />)
+  const settled = () => {
+    expect(container.ownerDocument.body).not.toHaveTextContent(/Reading /)
+    for (const name of ["This box", "This box in detail"]) expect(card(name)).toHaveTextContent("This box could not be read.")
+    expect(card("Sandboxes")).toHaveTextContent("The sandboxes could not be read.")
+    expect(card("Where work ran this week")).toHaveTextContent("The week could not be read.")
+    expect(card("Model accounts")).toHaveTextContent("Account pools could not be read")
+    expect(card("Model accounts")).toHaveTextContent("OpenRouter?")
+  }
+  await waitFor(settled)
+  unmount()
+  down = true
+  render(<Hosts ws="all" home={null} homeError="503 cel did not answer" />)
+  await waitFor(settled)
+  expect(card("Services")).toHaveTextContent("Could not refresh the services.")
 })
 
 test("keyboard: Tab from the top of the screen reaches the Accounts link", async () => {

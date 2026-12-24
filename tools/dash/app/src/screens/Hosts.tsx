@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { Meter, MeterIndicator, MeterTrack } from "@ui-sdk/react/meter"
 import type { ReactNode } from "react"
-import { useAccounts } from "../accounts"
+import { useAccounts, type AccountsFeed } from "../accounts"
 import type { Home } from "../api"
 import { copiedAt } from "../copied"
 import { clock, dayOnly, plural } from "../format"
@@ -23,12 +23,14 @@ import { Link, hrefFor } from "../router"
 // Hosts & spend: where work runs, how loaded this box is, and what it costs. The three cards hold one line
 // per fact, label and value; the detail under them says the rest. The box, the sandboxes and the week come
 // from /api/v2/hosts; the model accounts from the Accounts feed and the Home feed's balances. A figure that
-// could not be read is "?", never zero.
-export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
+// could not be read is "?", never zero. "Reading" is said only until a feed first answers, or while its answer names
+// that part as still being read: an answer without it, or no answer at all, says it could not be read.
+export function Hosts({ ws, home, homeError = null }: { ws: string; home: Home | null; homeError?: string | null }) {
   const hosts = useHosts()
   const accounts = useAccounts()
   const feed: HostsFeed | null = hosts.data
   const box = feed?.box ?? null
+  const waiting = !feed && !hosts.error
   const pools = accounts.data?.usage?.pools ?? null
   const openrouter = home?.usage?.balances.find((b) => b.provider.toLowerCase() === "openrouter") ?? null
   // the balance comes with Home's answer: after a restart it may still be the one from before
@@ -44,14 +46,21 @@ export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
       <div className="hosts-cards">
         <section className="card hosts-box" aria-labelledby="hosts-box-h">
           {box ? <BoxHead box={box} /> : <h2 id="hosts-box-h">This box</h2>}
-          {box ? <BoxCard box={box} /> : <p className="meta">Reading this box.</p>}
+          {box ? <BoxCard box={box} /> : <p className="meta">{waiting ? "Reading this box." : "This box could not be read."}</p>}
         </section>
-        <Sandboxes feed={feed} reading={!feed || feed.loading.includes("sandboxes")} />
-        <ModelAccounts ws={ws} home={home} pools={pools} poolsError={accounts.error} openrouter={openrouter} asOf={asOf} />
+        <Sandboxes feed={feed} reading={waiting || !!feed?.loading.includes("sandboxes")} />
+        <ModelAccounts
+          ws={ws}
+          pools={pools}
+          noPools={poolsText(accounts.data, accounts.error)}
+          openrouter={openrouter}
+          readingBalance={!home && !homeError}
+          asOf={asOf}
+        />
       </div>
-      <BoxDetail box={box} sandboxes={feed?.sandboxes ?? null} pools={pools} openrouter={openrouter} asOf={asOf} />
+      <BoxDetail box={box} reading={waiting} sandboxes={feed?.sandboxes ?? null} pools={pools} openrouter={openrouter} asOf={asOf} />
       <Services />
-      <Week feed={feed} reading={!feed || feed.loading.includes("week")} />
+      <Week feed={feed} reading={waiting || !!feed?.loading.includes("week")} />
     </div>
   )
 }
@@ -119,12 +128,14 @@ function BoxCard({ box }: { box: BoxFacts }) {
 // account pool's tightest window, and the notes the cards leave out.
 function BoxDetail({
   box,
+  reading,
   sandboxes,
   pools,
   openrouter,
   asOf,
 }: {
   box: BoxFacts | null
+  reading: boolean
   sandboxes: HostsFeed["sandboxes"]
   pools: Pools
   openrouter: { remaining: number | null; vetoed: boolean } | null
@@ -135,7 +146,7 @@ function BoxDetail({
     <>
       <section className="card hosts-detail" aria-labelledby="hosts-detail-h">
         <h2 id="hosts-detail-h">This box in detail</h2>
-        {box ? <BoxFacts box={box} /> : <p className="meta">Reading this box.</p>}
+        {box ? <BoxFacts box={box} /> : <p className="meta">{reading ? "Reading this box." : "This box could not be read."}</p>}
       </section>
       <section className="card hosts-sa" aria-labelledby="hosts-sa-h">
         <h2 id="hosts-sa-h">Sandboxes and accounts</h2>
@@ -323,19 +334,31 @@ function Sandboxes({ feed, reading }: { feed: HostsFeed | null; reading: boolean
 
 type Pools = { name: string; usable: number | null; total: number | null; tightest: { used_pct: number | null } | null }[] | null
 
+const NO_POOLS = "No account pools are set. Make them on Accounts."
+
+// What the card says while it has no pools to list, from what the Accounts feed answered.
+function poolsText(feed: AccountsFeed | null, error: string | null): string {
+  if (!feed) return error ? `Account pools could not be read: ${error}.` : "Reading the account pools."
+  if (feed.set === false) return NO_POOLS
+  // a read that failed is named in `unavailable` while the next one runs, and `loading` may name that one
+  if (feed.unavailable.includes("gateway")) return `Account pools could not be read: ${feed.error ?? "cel gateway pools did not answer"}.`
+  if (!feed.unavailable.includes("usage") && feed.loading.length) return "Reading the account pools."
+  return "Account pools could not be read: cel quota did not say how they are used."
+}
+
 function ModelAccounts({
   ws,
-  home,
   pools,
-  poolsError,
+  noPools,
   openrouter,
+  readingBalance,
   asOf,
 }: {
   ws: string
-  home: Home | null
   pools: Pools
-  poolsError: string | null
+  noPools: string
   openrouter: { remaining: number | null } | null
+  readingBalance: boolean
   asOf: string
 }) {
   let rows: ReactNode
@@ -354,10 +377,10 @@ function ModelAccounts({
         ))}
       </dl>
     ) : (
-      <p className="meta">No account pools yet.</p>
+      <p className="meta">{NO_POOLS}</p>
     )
   } else {
-    rows = <p className="meta">{poolsError ? "Account pools could not be read." : "Reading the account pools."}</p>
+    rows = <p className="meta">{noPools}</p>
   }
   return (
     <section className="card hosts-accounts" aria-labelledby="hosts-acc-h">
@@ -365,7 +388,7 @@ function ModelAccounts({
       {rows}
       <dl className="kv">
         <dt>OpenRouter</dt>
-        <dd>{openrouter ? (openrouter.remaining == null ? "?" : `${usdText(openrouter.remaining)} left${asOf}`) : home ? "?" : "Reading the balance."}</dd>
+        <dd>{openrouter ? (openrouter.remaining == null ? "?" : `${usdText(openrouter.remaining)} left${asOf}`) : readingBalance ? "Reading the balance." : "?"}</dd>
       </dl>
       <div className="actions">
         <Button render={<Link href={hrefFor("/accounts", ws)} />}>Open Accounts</Button>

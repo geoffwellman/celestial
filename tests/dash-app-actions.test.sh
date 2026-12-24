@@ -836,6 +836,36 @@ test_dash_app_accounts_save_from_no_pools_builds_the_split_through_cel() {
   _da_down
 }
 
+# A cel quota that keeps failing, and takes longer than an ask waits: each ask starts it again, and the page must hear
+# that it failed, not that it is being read for ever (b269). Once a run works, its usage is served.
+test_dash_app_accounts_feed_says_usage_failed_while_it_is_tried_again() {
+  _da_boot || return 1
+  _da_acc_standin
+  mv "$T/bin/cel" "$T/bin/cel-acc"
+  cat >"$T/bin/cel" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = quota ] && [ ! -e "$T/quota-ok" ]; then sleep 1.6; exit 1; fi
+exec "$T/bin/cel-acc" "\$@"
+EOF
+  chmod +x "$T/bin/cel"
+  local body i
+  for i in $(seq 1 20); do
+    body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+    [ "$(jq -c '.unavailable | index("usage") != null' <<<"$body")" = true ] && break
+  done
+  for i in 1 2 3 4; do
+    body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+    assert_eq "$(jq -c '[(.loading | index("usage")), (.unavailable | map(select(. == "usage"))), .usage]' <<<"$body")" '[null,["usage"],null]' || { _da_down; return 1; }
+  done
+  : >"$T/quota-ok"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+    [ "$(jq -c '.usage != null' <<<"$body")" = true ] && break; sleep 0.3
+  done
+  assert_eq "$(jq -c '[(.loading | index("usage")), (.unavailable | index("usage")), (.usage.pools | length > 0)]' <<<"$body")" '[null,null,true]' || { _da_down; return 1; }
+  _da_down
+}
+
 test_dash_app_accounts_save_and_apply_refused_for_an_agent_session() {
   _da_boot || return 1
   _da_acc_standin
