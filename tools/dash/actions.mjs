@@ -41,7 +41,7 @@ export const wordsOf = (out, errOut, ok) => {
 //   landed   it merged the head it checked.
 //   refused  it was not landed, in cel's words (or cel never ran).
 //   unknown  it was stopped (timed out, killed), or cel says so itself (SOLO_LAND_UNSURE): its merge request got no clear
-//            answer and the PR could not be read back. cel's line then names the head it had checked.
+//            answer and reading the PR back did not settle it. cel's line then names the head it had checked.
 //   merged   the PR is merged, but not at the head this land checked (SOLO_LAND_ELSEWHERE).
 const LAND_UNSURE = 3, LAND_ELSEWHERE = 4;
 export const landState = (err) => {

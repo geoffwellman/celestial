@@ -46,7 +46,7 @@ function lineOf(p: Landing, done: boolean) {
   if (p.state === "landing") return `${p.ref}: landing now`
   if (p.state === "unknown")
     return done
-      ? `${p.ref}: not sure it landed - the merge got no answer and the PR could not be read. Look at the PR before you land it again.`
+      ? `${p.ref}: not sure it landed - the merge got no answer and reading the PR did not settle it. Look at the PR before you land it again.`
       : `${p.ref}: not sure it landed - the merge got no answer. Reading the PR until it is known.`
   if (p.state === "merged") return `${p.ref}: merged, but look at it - ${p.said}`
   if (p.state === "held") return `${p.ref}: ${done ? "not started" : "held"} - ${p.said}`
