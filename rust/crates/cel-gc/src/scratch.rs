@@ -99,6 +99,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-recurring-{}-{name}",
     "cel-relay-{tag}-{}",
     "cel-run-{}-{name}",
+    "cel-say-keyed-{}",
     "cel-say-{}",
     "cel-sbx-test-{}",
     "cel-shared-{}-{name}",

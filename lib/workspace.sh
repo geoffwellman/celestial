@@ -376,7 +376,21 @@ ws_github_clone_url() { # <wsdir> <url>
 # repo, ssh_host (what git dials - the alias when one is declared), web_url,
 # and api_url (the repository's API root). Both urls are https unless the
 # repo's own `host:` says http://.
+#
+# KEPT FOR ONE STEWARD TICK (b263): a sweep asks this for every PR of a repo. The
+# tick's own shell keeps what it found (forge_repo_keep), and with the tick's
+# _SOLO_OWNED_REUSE=1 the same question is answered from that, by it and by every
+# subshell it starts; the tick drops them all as it starts (solo_owned_prs_reset).
+declare -gA _FORGE_REPO_KEPT=()
+forge_repo_keep() { # <wsdir> <repo> <repodir> -> 0 kept, now or before; 1 it cannot be resolved (nothing kept)
+  [ -z "${_FORGE_REPO_KEPT[$1|$2|$3]+x}" ] || return 0
+  local d; d="$(forge_repo "$1" "$2" "$3" 2>/dev/null)" || return 1
+  _FORGE_REPO_KEPT[$1|$2|$3]="$d"
+}
 forge_repo() { # <wsdir> <repo> [repodir]
+  if [ "${_SOLO_OWNED_REUSE:-0}" = 1 ] && [ -n "${_FORGE_REPO_KEPT[$1|$2|${3:-}]+x}" ]; then
+    printf '%s\n' "${_FORGE_REPO_KEPT[$1|$2|${3:-}]}"; return 0
+  fi
   local wsdir="$1" repo="$2" repodir="${3:-}" url forge host gh_alias provider web_host ssh_host api url_web web_scheme=https
   local FORGE_URL_SCHEME FORGE_URL_USER FORGE_URL_HOST FORGE_URL_PORT FORGE_URL_PATH
   url="$(ws_repo_get "$wsdir" "$repo" url)" || return 1

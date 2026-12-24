@@ -930,6 +930,76 @@ test_steward_tick_makes_no_rex_call_for_a_session_no_product_names() {
   _sg_down
 }
 
+# ONE LOOK AT A SESSION FOR ALL ITS AGENTS (b263). Three agents share a product's
+# session: following their receipts asks Rex about it once, changes nothing and
+# leaves their files as they are. One whose window has moved is still followed.
+test_rex_receipts_of_one_session_are_followed_with_one_look_at_it() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  _sg_reviewer >/dev/null || { _sg_down; return 1; }
+  _sg_host widget-lead 2>/dev/null >/dev/null || true
+  local S n before f
+  S="$(_sg_field widget-orch .rex_session)"
+  n="$(grep -l "\"$S\"" "$CEL_REX_STATE"/*.json | wc -l)"
+  [ "$n" -ge 2 ] || { echo "fixture: $n receipts name the session"; _sg_down; return 1; }
+  before="$(cd "$CEL_REX_STATE" && stat -c '%n %i %Y' ./*.json)"
+  : > "$FAKE_REX_DIR/calls"
+  _rex_follow_receipts >/dev/null 2>&1 || true
+  assert_eq "$(grep -cxF "session inspect $S --json" "$FAKE_REX_DIR/calls")" 1 || { cat "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
+  assert_eq "$(cd "$CEL_REX_STATE" && stat -c '%n %i %Y' ./*.json)" "$before" || { echo 'a receipt in its place was rewritten'; _sg_down; return 1; }
+  # a receipt that names the wrong window of the right session goes to the old path, and is put right
+  f="$CEL_REX_STATE/widget-orch.json"; n="$(jq -r .rex_window "$f")"
+  jq '.rex_window = "window:elsewhere"' "$f" > "$RT/r" && cat "$RT/r" > "$f"
+  _rex_follow_receipts >/dev/null 2>&1 || true
+  assert_eq "$(jq -r .rex_window "$f")" "$n" || { echo 'a stale window was left'; _sg_down; return 1; }
+  _sg_down
+}
+# A RECEIPT THAT CANNOT BE READ does not take the others with it, and is itself
+# never read as one: the lines still have one a file, in order.
+test_rex_receipt_lines_name_an_unreadable_one_among_the_others() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local want
+  want="$(_rex_receipt_lines)"
+  assert_eq "$(cut -d $'\x1f' -f 2,5,9 <<<"$want" | tr '\037' ' ')" "1 window $(_sg_field widget-orch .cwd)" || { _sg_down; return 1; }
+  printf '{"name": "a' > "$CEL_REX_STATE/a-torn.json"
+  : > "$CEL_REX_STATE/b-empty.json"
+  printf '{"name":"z","pid":1,"pid_start":"5"}' > "$CEL_REX_STATE/z-init.json"
+  assert_eq "$(_rex_receipt_lines | tr '\037' ' ')" "$(printf '%s\n' "$CEL_REX_STATE/a-torn.json 0" "$CEL_REX_STATE/b-empty.json 0" "$(tr '\037' ' ' <<<"$want")" "$CEL_REX_STATE/z-init.json 0")" \
+    || { _sg_down; return 1; }
+  ! _rex_live_generation >/dev/null || { echo 'an unreadable receipt was passed over'; _sg_down; return 1; }
+  ! rex_agent_list >/dev/null || { echo 'a roster was given over an unreadable receipt'; _sg_down; return 1; }
+  # an empty file and one of two records are not two receipts because they give two lines between them
+  rm -f "$CEL_REX_STATE/a-torn.json" "$CEL_REX_STATE/z-init.json"
+  cat "$CEL_REX_STATE/widget-orch.json" "$CEL_REX_STATE/widget-orch.json" > "$CEL_REX_STATE/c-two.json"
+  ! _rex_live_generation >/dev/null || { echo 'two records in one file made up for an empty one'; _sg_down; return 1; }
+  rm -f "$CEL_REX_STATE/b-empty.json"
+  assert_eq "$(_rex_live_generation | jq -c 'map(.name)')" '["widget-orch"]' || { _sg_down; return 1; }
+  _sg_down
+}
+# AN AGENT THAT STOPS WHILE THE RECEIPTS ARE READ has none by the time it is looked
+# at. It is not an unreadable one, which would leave every check of the pass
+# without an answer, and nothing is said or written down about it.
+test_rex_receipt_removed_during_a_read_is_passed_over() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local gone="$CEL_REX_STATE/a-gone.json" own="$CEL_REX_STATE/widget-orch.json" want roster lines
+  want="$(_rex_receipt_lines)"; roster="$(rex_agent_list)" || { _sg_down; return 1; }
+  # between the list of files and the read of them
+  cp "$own" "$gone"
+  assert_eq "$(jq() { rm -f -- "$gone"; command jq "$@"; }; _rex_receipt_lines)" "$want" || { _sg_down; return 1; }
+  cp "$own" "$gone"
+  ( jq() { rm -f -- "$gone"; command jq "$@"; }; _rex_live_generation >/dev/null ) || { echo 'a removed receipt read as an unreadable one'; _sg_down; return 1; }
+  # between its line and the next look at it: the roster, then the follower
+  cp "$own" "$gone"; lines="$(_rex_receipt_lines)"
+  assert_eq "$(wc -l <<<"$lines" | tr -d ' ')" 2
+  assert_eq "$(_rex_receipt_lines() { printf '%s\n' "$lines"; rm -f -- "$gone"; }; rex_agent_list)" "$roster" || { _sg_down; return 1; }
+  jq '.pid_start = "1" | .rex_block = "block:nowhere"' "$own" > "$gone"; lines="$(_rex_receipt_lines)"
+  assert_eq "$(_rex_receipt_lines() { printf '%s\n' "$lines"; rm -f -- "$gone"; }; _rex_follow_receipts 2>&1)" "" || { _sg_down; return 1; }
+  assert_eq "$(cd "$CEL_REX_STATE" && find . -name 'a-gone*' -o -name .unplaced)" "" || { _sg_down; return 1; }
+  _sg_down
+}
+
 # AN UNPLACED RECEIPT WHOSE SESSION IS GONE IS NOT SCANNED AGAIN. Its block is in
 # no session, so the first tick names it once. While Rex no longer lists its
 # recorded session, a later tick asks Rex about no session for it.

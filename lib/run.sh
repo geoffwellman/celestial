@@ -3223,20 +3223,16 @@ _run_is_continue_argv() { # <cmdline-file>
 # directory's recorded session. One in a directory with none recorded is
 # unattributable and is not counted (run_lane_duplicates still names it).
 run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live holder
-  local d pid prev a sess pane item f anc hops held cont
+  local d pid prev a sess pane item anc hops held cont valid start
   local -A managed=() managed_pane=() cand=() cand_pane=()
   # Native hooks know the current conversation even when a runtime rewrites
   # argv, or Claude clears to a new UUID after its original --resume.
-  for f in "$(_rex_state)"/*.json; do
-    [ -f "$f" ] || continue
-    _rex_receipt_valid "$f" || return 1
-    _rex_live "$f" || continue
-    sess="$(jq -r '.agent_session.value // empty' "$f")"
-    [ -n "$sess" ] || continue
-    pid="$(jq -r .pid "$f")"; pane="$(jq -r .pane_id "$f")"
+  while IFS=$'\x1f' read -r _ valid pid start _ _ _ _ _ _ _ _ pane sess; do
+    [ "$valid" = 1 ] || return 1
+    [ -n "$sess" ] && _rex_live_is "$pid" "$start" || continue
     managed[$pid]="$sess" managed_pane[$pid]="$pane"
     printf '%s\t%s\t%s\n' "$sess" "$pid" "$pane"
-  done
+  done < <(_rex_receipt_lines)
   for d in "$(_run_proc_root)"/[0-9]*; do
     pid="${d##*/}"
     [ -z "${managed[$pid]:-}" ] || continue
@@ -3306,26 +3302,30 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
 # rc 1 when a receipt is unreadable. Herdr agents carry no runtime pid in the
 # roster, so only Rex launches are checked.
 run_lane_duplicates() {
-  local f pid cwd d c anc hops top item pane rs rb rp
+  local valid start name pid cwd d c anc hops top item pane rs rb rp
+  local -a procs=()
   local -A owner=() managed=() cand=()
-  for f in "$(_rex_state)"/*.json; do
-    [ -f "$f" ] || continue
-    _rex_receipt_valid "$f" || return 1
-    _rex_live "$f" || continue
-    pid="$(jq -r .pid "$f")"; cwd="$(jq -r '.cwd // empty' "$f")"
+  while IFS=$'\x1f' read -r _ valid pid start _ _ _ _ cwd name _; do
+    [ "$valid" = 1 ] || return 1
+    _rex_live_is "$pid" "$start" || continue
     managed[$pid]=1
-    [ -z "$cwd" ] || [ -n "${owner[$cwd]:-}" ] || owner[$cwd]="$(jq -r .name "$f")"$'\t'"$pid"
-  done
+    [ -z "$cwd" ] || [ -n "${owner[$cwd]:-}" ] || owner[$cwd]="$name"$'\t'"$pid"
+  done < <(_rex_receipt_lines)
   [ "${#owner[@]}" -gt 0 ] || return 0
   for d in "$(_run_proc_root)"/[0-9]*; do
     pid="${d##*/}"
     [ -z "${managed[$pid]:-}" ] || continue
     [ -O "$d/cmdline" ] || continue
-    c="$(readlink "$d/cwd" 2>/dev/null)" || continue
-    [ -n "${owner[$c]:-}" ] || continue
-    _run_is_agent_argv "$d/cmdline" || continue
-    cand[$pid]="$c"
+    procs+=("$d/cwd")
   done
+  [ "${#procs[@]}" -gt 0 ] || return 0
+  # every folder in one read; a process that has ended by now has no line
+  while IFS=$'\t' read -r d c; do
+    [ -n "$c" ] && [ -n "${owner[$c]:-}" ] || continue
+    d="${d%/cwd}"
+    _run_is_agent_argv "$d/cmdline" || continue
+    cand[${d##*/}]="$c"
+  done < <(find "${procs[@]}" -maxdepth 0 -printf '%p\t%l\n' 2>/dev/null)
   for pid in "${!cand[@]}"; do
     anc="$pid" hops=0 top=1
     while _run_ppid "$anc"; anc="$_RUN_PPID"; [ -n "$anc" ] && [ "$anc" -gt 1 ] 2>/dev/null && [ "$hops" -lt 64 ]; do
@@ -3368,15 +3368,17 @@ run_lane_duplicates() {
 # rc 1 when a receipt is unreadable.
 _RUN_OMP_FAILURE_WINDOW=1800
 run_omp_failures() {
-  local f pid name role logd log load path at mt key cause provider relaunch restart now
+  local f valid pid start agent name role logd log load path at mt key cause provider relaunch restart now
   now="$(date +%s)"
   logd="${CEL_OMP_LOG_DIR:-$HOME/.omp/logs}"
-  for f in "$(_rex_state)"/*.json; do
-    [ -f "$f" ] || continue
-    _rex_receipt_valid "$f" || return 1
-    _rex_live "$f" || continue
-    [ "$(jq -r '.agent // empty' "$f")" = omp ] || continue
-    pid="$(jq -r .pid "$f")"
+  local -a rows=()
+  local row
+  mapfile -t rows < <(_rex_receipt_lines)
+  for row in ${rows[@]+"${rows[@]}"}; do
+    IFS=$'\x1f' read -r f valid pid start _ _ _ _ _ name agent _ <<<"$row"
+    [ "$valid" = 1 ] || return 1
+    _rex_live_is "$pid" "$start" || continue
+    [ "$agent" = omp ] || continue
     log="$(ls -1 "$logd"/omp.*."$pid".log 2>/dev/null | sed -n '$p')" || log=""
     [ -n "$log" ] || continue
     cause=""
@@ -3404,7 +3406,6 @@ run_omp_failures() {
       provider="$(jq -r '.provider // "?"' <<<"$key")"
       cause="a model call found no API key for provider $provider"
     fi
-    name="$(jq -r .name "$f")"
     role="$(jq -r '.role // "?"' "$f")"
     relaunch="$(jq -r "$REX_RELAUNCH_JQ"' (.relaunch // []) | relaunch_words | join(" ")' "$f")"
     if [ -n "$relaunch" ]; then
@@ -5596,14 +5597,11 @@ _run_pane_pid() { # <pane> <cwd> <runtime>
   local info shell d pid a0 a1 best=""
   _RUN_PID=""; _RUN_WHY=""
   case "$1" in rex/*)
-    local f
-    for f in "$(_rex_state)"/*.json; do
-      [ -f "$f" ] || continue
-      [ "$(jq -r .pane_id "$f")" = "$1" ] || continue
-      [ "$(jq -r .agent "$f")" = "$3" ] && [ "$(jq -r .cwd "$f")" = "$2" ] \
-        && [ "$(jq -r .backend "$f")" = rex ] || continue
-      if _rex_live "$f"; then _RUN_PID="$(jq -r .pid "$f")"; return 0; fi
-    done
+    local start cwd agent backend pane
+    while IFS=$'\x1f' read -r _ _ pid start _ _ _ _ cwd _ agent backend pane _; do
+      [ "$pane" = "$1" ] && [ "$agent" = "$3" ] && [ "$cwd" = "$2" ] && [ "$backend" = rex ] || continue
+      if _rex_live_is "$pid" "$start"; then _RUN_PID="$pid"; return 0; fi
+    done < <(_rex_receipt_lines)
     _RUN_WHY="no verified live process for Rex terminal $1"; return 1 ;;
   esac
   info="$(herdr pane process-info --pane "$1" 2>/dev/null)" || info=""

@@ -513,8 +513,8 @@ fn inbox_row(
         rt.clone()
     };
     // Claude uses launch-time hooks, not this extension file
-    let hookfile = t.ask_quiet(&["agent_inbox_hook", &rt, "file"])?;
-    if !hookfile.ok() || hookfile.out.is_empty() {
+    let hookfile = evidence::hook(t, w, &rt, "file")?;
+    if hookfile.is_none_or(|f| f.is_empty()) {
         return Ok(true);
     }
     if !t.ok(&["_run_pane_pid", lpane, cwd, &rt])? {

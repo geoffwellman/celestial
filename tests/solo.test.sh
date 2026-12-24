@@ -1484,6 +1484,27 @@ test_solo_owned_prs_one_listing_per_repo_per_tick() {
   rm -rf "$T"
 }
 
+# WHERE A REPO LIVES, WORKED OUT ONCE A TICK (b263): under the tick's flag every
+# later read, subshells included, answers from what the first load kept; the next
+# tick and any read without the flag work it out again.
+test_solo_forge_of_a_repo_is_kept_for_one_tick_only() {
+  _solo_setup fleetbot APPROVED
+  local first moved
+  _where() { forge_repo "$T" widget "$T/repos/widget" | jq -r '"\(.owner)/\(.repo)"'; }
+  first="$(_where)"
+  (
+    export _SOLO_OWNED_REUSE=1
+    solo_owned_prs_reset
+    solo_owned_prs_load "$T" widget || exit 1
+    sed -i "s#$first#$first-moved#" "$T/workspace.yaml"
+    assert_eq "$(_where)" "$first" || exit 1
+    assert_eq "$(_SOLO_OWNED_REUSE=0 _where)" "$first-moved" || exit 1
+    solo_owned_prs_reset
+    assert_eq "$(_where)" "$first-moved"
+  ) || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # ---- cel pr approvals over many PRs (b152) ----
 # A forge stand-in with many PRs on widget: $T/prs/<n>.json holds
 # {head, decision, reviews, files, fail}. `pr view` reads one (or its reviews

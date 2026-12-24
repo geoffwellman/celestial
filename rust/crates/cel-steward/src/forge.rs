@@ -38,7 +38,10 @@ struct Repo {
 
 /// What `forge_repo <wsdir> <repo> <wsdir>/repos/<repo>` says, when GitHub.
 fn github_of(t: &mut Tick, wsdir: &str, repo: &str) -> Step<Option<(String, String)>> {
-    let r = t.ask_quiet(&["forge_repo", wsdir, repo, &format!("{wsdir}/repos/{repo}")])?;
+    let dir = format!("{wsdir}/repos/{repo}");
+    // kept in the tick's shell, for the sweeps' own reads of the same repo
+    t.ok(&["forge_repo_keep", wsdir, repo, &dir])?;
+    let r = t.ask_quiet_env(crate::REUSE, &["forge_repo", wsdir, repo, &dir])?;
     if !r.ok() {
         return Ok(None);
     }

@@ -254,9 +254,10 @@ solo_pr_list_authors() { # <wsdir> <repo> -> one author a line
 # the changes nudges to share it. Without the flag every load reads afresh.
 declare -gA _SOLO_OWNED=() _SOLO_OWNED_GH=()
 _SOLO_GH_SWEEP_FIELDS=createdAt,reviewDecision,statusCheckRollup,reviews
-solo_owned_prs_reset() { _SOLO_OWNED=(); _SOLO_OWNED_GH=(); }
+solo_owned_prs_reset() { _SOLO_OWNED=(); _SOLO_OWNED_GH=(); _FORGE_REPO_KEPT=(); }
 solo_owned_prs_load() { # <wsdir> <repo> -> status 0 readable, 1 not
   local wsdir="$1" repo="$2" key="$1|$2"
+  [ "${_SOLO_OWNED_REUSE:-0}" != 1 ] || forge_repo_keep "$wsdir" "$repo" "$wsdir/repos/$repo" || true
   if [ "${_SOLO_OWNED_REUSE:-0}" = 1 ] && [ -n "${_SOLO_OWNED[$key]+set}" ]; then
     [ -n "${_SOLO_OWNED[$key]}" ]; return
   fi

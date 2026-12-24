@@ -12,6 +12,8 @@
 use crate::steps::Step;
 use crate::Tick;
 use cel_proc::procfs::{self, digits, ifs_words, Proc};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// A children line longer than this is not read (`read -n 8192`).
 const MAX_LINE: usize = 8192;
@@ -52,6 +54,8 @@ pub(super) struct Where {
     /// `${CEL_INBOX_DEAF_GRACE:-180}`; None when it is not an integer (no
     /// process is then old enough to call deaf).
     pub grace: Option<i64>,
+    /// `agent_inbox_hook <runtime> <key>`, as first answered this step.
+    pub hooks: RefCell<HashMap<(String, String), Option<String>>>,
 }
 
 impl Where {
@@ -69,6 +73,7 @@ impl Where {
             rust: format!("{data}/cel/bin/current/cel"),
             ticks: procfs::clk_tck().unwrap_or(100),
             grace: test_int(&env_or("CEL_INBOX_DEAF_GRACE", "180")),
+            hooks: RefCell::default(),
         }
     }
 }
@@ -147,8 +152,8 @@ pub(super) fn runtime(
             ev.1 = Inbox::Ok;
         }
     } else if rt == "pi" || rt == "omp" {
-        let flag = hook(t, rt, "flag")?;
-        let file = hook(t, rt, "file")?;
+        let flag = hook(t, w, rt, "flag")?.unwrap_or_default();
+        let file = hook(t, w, rt, "file")?.unwrap_or_default();
         if !flag.is_empty() && !file.is_empty() {
             let want = format!("{}/{file}", w.cel_root);
             let joined = format!("{flag}={want}");
@@ -164,10 +169,17 @@ pub(super) fn runtime(
     Ok(ev)
 }
 
-/// `x="$(agent_inbox_hook <runtime> <key> 2>/dev/null)" || x=""`.
-fn hook(t: &mut Tick, rt: &str, key: &str) -> Step<String> {
+/// `x="$(agent_inbox_hook <runtime> <key> 2>/dev/null)"`, None when it
+/// failed: what the manifest says of a runtime, asked once a step.
+pub(super) fn hook(t: &mut Tick, w: &Where, rt: &str, key: &str) -> Step<Option<String>> {
+    let at = (rt.to_string(), key.to_string());
+    if let Some(known) = w.hooks.borrow().get(&at) {
+        return Ok(known.clone());
+    }
     let r = t.ask_quiet(&["agent_inbox_hook", rt, key])?;
-    Ok(if r.ok() { r.out } else { String::new() })
+    let said = r.ok().then_some(r.out);
+    w.hooks.borrow_mut().insert(at, said.clone());
+    Ok(said)
 }
 
 /// A thread's children list, bounded: None when it cannot be read or is
@@ -316,6 +328,7 @@ mod tests {
             rust: "/data/cel/bin/current/cel".into(),
             ticks: 100,
             grace: Some(180),
+            hooks: RefCell::default(),
         };
         Fx { d, w }
     }

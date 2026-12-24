@@ -161,7 +161,8 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
   # result the old one wrote for the same two files.
   local dir key out fresh="" deflt="" fb fl
   dir="${CEL_YAML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel/yaml-json}"
-  key="merged-v5-$(basename "$basej" .json)-$(basename "$localj" .json)"
+  key="${localj##*/}" out="${basej##*/}"
+  key="merged-v5-${out%.json}-${key%.json}"
   # The built-in orchestrator default (lib/workspace.sh), when loaded: the
   # guard below needs the committed answer from every level.
   command -v ws_orchestrators_default >/dev/null 2>&1 && deflt="$(ws_orchestrators_default)"

@@ -7,10 +7,13 @@
 
 use cel_format::json::Value;
 use cel_format::mailbox::{self, Scan};
-use cel_format::mailboxes::Mailboxes;
+use cel_format::mailboxes::{Mailboxes, Stamp};
 use cel_format::time::{id_now, iso_now};
 use cel_inbox::send::{self, Message, Sent};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 pub fn ok(s: &str) {
     crate::out(&cel_format::term::ok(s));
@@ -31,6 +34,9 @@ pub fn record(pairs: &[(&str, &str)]) -> String {
 pub struct Inbox {
     pub dir: PathBuf,
     pub mail: Box<dyn Mailboxes>,
+    /// Each mailbox's keyed open items ([`keyed_open`]) as last read, with
+    /// the stamp of the mail they were read from.
+    read: RefCell<HashMap<String, (Stamp, Rc<Scan>)>>,
 }
 
 impl Default for Inbox {
@@ -44,6 +50,7 @@ impl Inbox {
         Inbox {
             mail: cel_format::mailboxes::open(&dir),
             dir,
+            read: RefCell::default(),
         }
     }
 
@@ -86,18 +93,35 @@ impl Inbox {
         cel_inbox::resolve_id(&self.dir, ws, id, "steward").is_ok()
     }
 
-    /// The mailbox as `jq -s` reads it: None (said on stderr, as
-    /// the inbox says it) when it does not parse; an empty scan when
-    /// there is no file.
-    pub fn scan(&self, ws: &str, report: bool) -> Option<Scan> {
-        let f = self.file(ws);
+    /// The mailbox's keyed open items ([`keyed_open`]): None (said on
+    /// stderr, as the inbox says it) when it does not parse; none when there
+    /// is no file. A tick asks this of the same few mailboxes some fifty
+    /// times, and the box's are tens of MB, so one is read again only when
+    /// its mail has changed (b263).
+    fn keyed(&self, ws: &str, report: bool) -> Option<Rc<Scan>> {
+        // taken first: mail that arrives during the read makes it stale
+        let stamp = self.mail.stamp(ws);
+        if let (Some(now), Some((then, s))) = (stamp, self.read.borrow().get(ws)) {
+            if now == *then {
+                return Some(s.clone());
+            }
+        }
         match self.mail.look(ws) {
-            Ok(None) => Some(Scan::default()),
+            Ok(None) => Some(Rc::default()),
             Ok(Some(s)) => match &s.corrupt {
-                None => Some(s),
+                None => {
+                    // a last line still without its newline can be settled
+                    // another way next time, with no change to the file
+                    let whole = stamp.filter(|t| t.len == s.end);
+                    let s = Rc::new(keyed_open(s));
+                    if let Some(t) = whole {
+                        self.read.borrow_mut().insert(ws.into(), (t, s.clone()));
+                    }
+                    Some(s)
+                }
                 Some(c) => {
                     if report {
-                        cel_inbox::corrupt_report(&f, c);
+                        cel_inbox::corrupt_report(&self.file(ws), c);
                     }
                     None
                 }
@@ -112,7 +136,7 @@ impl Inbox {
         if !self.mail.exists(ws) || fp.is_empty() {
             return Some(Vec::new());
         }
-        let s = self.scan(ws, true)?;
+        let s = self.keyed(ws, true)?;
         Some(send::open_fp_ids(&s, fp, from, to))
     }
 
@@ -148,9 +172,10 @@ impl Inbox {
     }
 
     /// `jq -r -s --arg i <id> '[.[] | select(.id == $i or (.kind == "update"
-    /// and .ref == $i)) | .message] | last // ""' <mailbox> 2>/dev/null`.
+    /// and .ref == $i)) | .message] | last // ""' <mailbox> 2>/dev/null`, of
+    /// an open item that has a key.
     fn last_word(&self, ws: &str, id: &str) -> String {
-        let Some(s) = self.scan(ws, false) else {
+        let Some(s) = self.keyed(ws, false) else {
             return String::new();
         };
         let id = Value::str(id);
@@ -237,6 +262,35 @@ impl Inbox {
     }
 }
 
+/// What [`send::open_fp_ids`] and [`Inbox::last_word`] read of a mailbox, and
+/// nothing else of it: the items that have a key and no resolution, whatever
+/// else carries their ids, and their updates. Both give the same answer over
+/// this as over the whole.
+fn keyed_open(mut s: Scan) -> Scan {
+    let is = |m: &Value, k: &str| m.get_str("kind") == Some(k);
+    let done: HashSet<String> = s
+        .entries
+        .iter()
+        .filter(|e| is(&e.value, "resolution"))
+        .filter_map(|e| e.value.get("ref").map(Value::compact))
+        .collect();
+    let open: HashSet<String> = s
+        .entries
+        .iter()
+        .map(|e| &e.value)
+        .filter(|m| m.get("fp").is_some_and(Value::truthy))
+        .filter(|m| !is(m, "update") && !is(m, "resolution"))
+        .filter_map(|m| m.get("id").map(Value::compact))
+        .filter(|id| !done.contains(id))
+        .collect();
+    let named = |v: Option<&Value>| v.is_some_and(|v| open.contains(&v.compact()));
+    s.entries.retain(|e| {
+        named(e.value.get("id")) || (is(&e.value, "update") && named(e.value.get("ref")))
+    });
+    s.entries.shrink_to_fit();
+    s
+}
+
 /// The open steward items to <who> under key <fp> (or, with no fp, carrying
 /// the legacy sentence) - what a new reminder supersedes.
 fn superseded(s: &Scan, who: &str, fp: &str, legacy: &str) -> Vec<String> {
@@ -270,6 +324,79 @@ fn superseded(s: &Scan, who: &str, fp: &str, legacy: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// A key's open items and their last words are those of the whole
+    /// mailbox, also when it is asked again unchanged, after more mail, after
+    /// a rewrite, and with a last line that has no newline yet.
+    #[test]
+    fn keyed_items_answer_as_the_whole_mailbox_does() {
+        let d = std::env::temp_dir().join(format!("cel-say-keyed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("demo.jsonl");
+        let item = |id: &str, fp: &str, to: &str, msg: &str| {
+            record(&[
+                ("id", id),
+                ("to", to),
+                ("from", "steward"),
+                ("kind", "blocked"),
+                ("fp", fp),
+                ("message", msg),
+            ]) + "\n"
+        };
+        let on = |kind: &str, r: &str, msg: &str| {
+            record(&[("id", "u"), ("kind", kind), ("ref", r), ("message", msg)]) + "\n"
+        };
+        let ib = Inbox::at(d.clone());
+        let ask = |ib: &Inbox| {
+            let ids = |fp, to| ib.open_fp_ids("demo", fp, "steward", to).unwrap().join(",");
+            let whole = ib.mail.look("demo").unwrap().unwrap();
+            for (fp, to) in [("a", "root"), ("a", "lead"), ("b", "root"), ("c", "root")] {
+                assert_eq!(
+                    ids(fp, to),
+                    send::open_fp_ids(&whole, fp, "steward", to).join(","),
+                    "{fp} to {to}"
+                );
+            }
+            (ids("a", "root"), ids("b", "root"))
+        };
+        let mut text = item("1", "a", "root", "one")
+            + &item("2", "a", "lead", "two")
+            + &item("3", "b", "root", "three")
+            + &item("4", "", "root", "no key")
+            + &on("update", "1", "one, later")
+            + &on("resolution", "3", "gone");
+        std::fs::write(&f, &text).unwrap();
+        for _ in 0..2 {
+            assert_eq!(ask(&ib), ("1".into(), String::new()));
+            assert_eq!(ib.last_word("demo", "1"), "one, later");
+        }
+        // more mail, by another process
+        text += &(on("update", "1", "one, last") + &item("5", "b", "root", "again"));
+        std::fs::write(&f, &text).unwrap();
+        assert_eq!(ask(&ib), ("1".into(), "5".into()));
+        assert_eq!(ib.last_word("demo", "1"), "one, last");
+        // the steward's own mail
+        assert!(ib.resolve("demo", "1"));
+        assert_eq!(ask(&ib), (String::new(), "5".into()));
+        // a whole record whose newline has not come yet, then its newline
+        let last = item("6", "a", "root", "six");
+        std::fs::write(&f, last.trim_end()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(ask(&ib), ("6".into(), String::new()));
+        }
+        // corrupt: no answer, then or later
+        std::fs::write(&f, "{\"id\":\n").unwrap();
+        for _ in 0..2 {
+            assert_eq!(ib.open_fp_ids("demo", "a", "steward", "root"), None);
+        }
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(
+            ib.open_fp_ids("demo", "a", "steward", "root"),
+            Some(Vec::new())
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     /// The supersede (find every open reminder with the key, resolve them,
     /// post the new one) holds the mailbox lock from the lookup to the last
