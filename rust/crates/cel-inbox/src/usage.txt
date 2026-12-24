@@ -94,8 +94,10 @@ cel inbox - messages between agents that never type into a pane
       Mail is addressed by the canonical alias or by the full repo-branch
       name - both reach the same mailbox.
   cel inbox whoami                                    who this pane is, by cwd
-  cel inbox export --workspace w [--after SEQ] [--seq] [--if-exists] | --all-workspaces
-      the mailbox as it is kept, byte for byte. With --after or --seq, its
+  cel inbox export --workspace w [--after SEQ] [--seq] [--if-exists] [--kind K[,K...]] | --all-workspaces
+      the mailbox as it is kept, byte for byte. --kind keeps only the complete
+      lines whose record's kind is one of K (a line that does not parse is
+      dropped); with --all-workspaces that is one call for every mailbox. With --after or --seq, its
       complete lines after that position (--seq alone: all of them), each as
       SEQ<TAB>line; --all-workspaces prefixes each line with [<ws>]. Reads
       only: no cursor moves. A workspace with no mailbox is an error, naming

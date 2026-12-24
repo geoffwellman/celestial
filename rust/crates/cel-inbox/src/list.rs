@@ -12,10 +12,14 @@ use cel_format::json::Value;
 /// position (all of them for `--seq` alone), each as `<seq>TAB<line>`, where
 /// the seq is the position the implementation keeps the line at. With
 /// `--if-exists`, a workspace with no mailbox exports nothing and succeeds.
+/// With `--kind k[,k...]`, only the complete lines whose record's `kind` is
+/// one of those, so a reader of a few kinds reads a small answer and one
+/// call covers every workspace (`--all-workspaces`).
 pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     let mut a = Args::new("export", args);
     let (mut ws, mut all, mut after, mut seq, mut if_exists) =
         ("", false, None::<u64>, false, false);
+    let mut kinds: Option<Vec<String>> = None;
     loop {
         match a.next() {
             Arg::End => break,
@@ -35,6 +39,10 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             },
             Arg::Flag("--seq") => seq = true,
             Arg::Flag("--if-exists") => if_exists = true,
+            Arg::Flag("--kind") => match a.value("--kind") {
+                Ok(v) => kinds = Some(v.split(',').map(str::to_string).collect()),
+                Err(rc) => return rc,
+            },
             Arg::Flag(x) => return a.unknown(x),
         }
     }
@@ -47,6 +55,9 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             match ctx.mail.raw_lines(&n, after) {
                 Ok(lines) => {
                     for l in lines {
+                        if kinds.as_ref().is_some_and(|k| !kind_wanted(&l.raw, k)) {
+                            continue;
+                        }
                         let mut out = format!("[{n}] ");
                         if seq {
                             out.push_str(&format!("{}\t", l.seq));
@@ -67,7 +78,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
         );
     };
     let missing = |e: &std::io::Error| if_exists && e.kind() == std::io::ErrorKind::NotFound;
-    if after.is_none() && !seq {
+    if after.is_none() && !seq && kinds.is_none() {
         return match ctx.mail.bytes(&name) {
             Ok(b) => {
                 sys::out(&b);
@@ -83,7 +94,14 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     match ctx.mail.raw_lines(&name, after) {
         Ok(lines) => {
             for l in lines {
-                let mut out = format!("{}\t", l.seq).into_bytes();
+                if kinds.as_ref().is_some_and(|k| !kind_wanted(&l.raw, k)) {
+                    continue;
+                }
+                let mut out = if after.is_some() || seq {
+                    format!("{}\t", l.seq).into_bytes()
+                } else {
+                    Vec::new()
+                };
                 out.extend_from_slice(&l.raw);
                 out.push(b'\n');
                 sys::out(&out);
@@ -92,6 +110,48 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
         }
         Err(e) if missing(&e) => 0,
         Err(e) => die(&format!("cel inbox export: {name}: {e}")),
+    }
+}
+
+/// Whether a line is a record of one of `kinds` (`--kind`): a JSON object
+/// whose `kind` is named. A line that does not parse is no record.
+fn kind_wanted(raw: &[u8], kinds: &[String]) -> bool {
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return false;
+    };
+    cel_format::json::parse_object(text).is_some_and(
+        |v| matches!(v.get("kind"), Some(Value::Str(k)) if kinds.iter().any(|w| w == k)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kind_wanted;
+
+    #[test]
+    fn a_line_is_kept_by_its_kind_only() {
+        let kinds = vec!["decision".to_string(), "resolution".to_string()];
+        assert!(kind_wanted(
+            br#"{"id":"1","kind":"decision","title":"q"}"#,
+            &kinds
+        ));
+        assert!(kind_wanted(
+            br#"{"id":"2","kind":"resolution","ref":"1"}"#,
+            &kinds
+        ));
+        assert!(!kind_wanted(
+            br#"{"id":"3","kind":"status","message":"decision"}"#,
+            &kinds
+        ));
+        // a line that merely mentions a kind is not a record of it
+        assert!(!kind_wanted(
+            br#"{"id":"4","message":"\"kind\":\"decision\""}"#,
+            &kinds
+        ));
+        // a torn line and a non-object are no record
+        assert!(!kind_wanted(br#"{"id":"5","kind":"decision","ti"#, &kinds));
+        assert!(!kind_wanted(b"null", &kinds));
+        assert!(!kind_wanted(&[0xff, 0xfe], &kinds));
     }
 }
 
