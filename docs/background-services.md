@@ -932,6 +932,46 @@ head - not silence. An ok recording proves only that each page loaded (a 2xx or 
 judged the pages, and the PR comment says so. A recording that is killed (its timeout, a unit stop) stops its Chrome,
 removes its profile and scratch folders, and leaves the box's recording lock free.
 
+### Screens behind a sign-in
+
+A `signin:` in the preview block says how the recorder signs in before it films the listed pages:
+
+```yaml
+preview:
+  cmd:  "bun run dev -- --host {host} --port {port} --data {data}"
+  url:  "http://{host}:{port}"
+  pages: [{ name: home, path: / }]
+  signin:
+    env:  { APP_PASSWORD: "{secret}" }   # what tells the app about the test login
+    seed: "bun scripts/add-user.ts"      # optional: makes the account in {data}
+    path: /login                         # optional, default /
+    steps:                               # 1 to 12, in order, each on a CSS selector
+      - { fill: "#email", with: "{user}" }
+      - { fill: "#password", with: "{secret}" }
+      - { click: "button[type=submit]" }
+    done: "nav.account"                  # an element only a signed-in page has
+```
+
+A step is `fill` with `with`, `click` or `wait`. `{user}` and `{secret}` are a test login cel makes for that one
+recording; the seed and the cmd also read it as `$CEL_SIGNIN_USER` and `$CEL_SIGNIN_SECRET`. A sign-in with a fixed
+password, or one the app is never given, is refused by name.
+
+The login works for the recorder only:
+
+- It is given to the two previews of one recording and to the recorder's browser, and ends with them. A plain
+  `cel serve preview`, which every device on your network can open, never has it and runs nothing of `signin:`.
+- Those two previews are told to listen on this machine only (`{host}` is `127.0.0.1`). An app that ignores `{host}` can
+  still be opened from another device while the recording runs, but not signed in to: the password is 52 random
+  characters that nobody else is given.
+- The app runs on its own `{data}` with an empty `HOME`, and a block that names the home folder (`~/`, `$HOME`) is
+  refused. The browser reaches no other machine, so a sign-in that goes through an account service elsewhere cannot be
+  recorded. The app's own server is not cut off from the network: give it no real key.
+- The secret is on no command line, and is taken out of the app's log. The sign-in is not filmed, and neither is a page
+  that shows the secret.
+
+`cel doctor` names any key in a `preview:` block that cel does not read, with the keys it may be, and a sign-in that would
+be refused.
+
 When no preview can run, the owner or a builder of that product (solo, lane or team
 builder) can attach the pictures they took to the open PR. From the workspace, run
 `cel qa shots widget#7 --head "$(git rev-parse HEAD)" home.png settings.jpg`.

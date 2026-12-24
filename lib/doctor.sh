@@ -424,6 +424,20 @@ doctor_repo_read_only_lines() { # <wsdir> <workspace name> -> error lines, or no
   done
 }
 
+# A REPO'S preview: BLOCK that cel would refuse: a key it does not read, with the keys that may stand there, and a
+# sign-in it cannot run. A warning: only that repo's previews and recordings are refused, and they say the same.
+doctor_repo_preview_lines() { # <wsdir> <workspace name> -> warning lines, or nothing
+  local wsdir="$1" n="$2" r line
+  for r in $(ws_repo_names "$wsdir"); do
+    while IFS= read -r line; do
+      [ -z "$line" ] || printf '%s/%s: cel does not read %s - previews and recordings of %s are refused until workspace.yaml is fixed\n' "$n" "$r" "$line" "$r"
+    done < <(ws_repo_preview_unknown "$wsdir" "$r" say 2>/dev/null)
+    while IFS= read -r line; do
+      [ -z "$line" ] || printf '%s/%s: %s - recordings of %s are refused until workspace.yaml is fixed\n' "$n" "$r" "$line" "$r"
+    done < <(ws_repo_preview_signin_faults "$wsdir" "$r" 2>/dev/null)
+  done
+}
+
 # A REPO'S owns_paths (lib/workspace.sh ws_owns_glob) that claims the whole
 # home dir - ~, ~/, / or a glob the home dir, one of its parents, or every
 # name directly in one of them matches (~/*, ~/**, /*, /**) - or the whole
@@ -739,6 +753,9 @@ check_workspaces() {
     while IFS= read -r setupline; do
       [ -z "$setupline" ] || c_warn "$setupline"
     done < <(doctor_repo_owns_paths_lines "$path" "$n")
+    while IFS= read -r setupline; do
+      [ -z "$setupline" ] || c_warn "$setupline"
+    done < <(doctor_repo_preview_lines "$path" "$n")
 
     doctor_ws_local_summary "$path" "$n"
     doctor_ws_local_lines "$path" "$n" || fail=1

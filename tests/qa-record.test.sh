@@ -255,6 +255,112 @@ test_a_ui_pr_gets_before_after_shots_and_a_video_kept_for_the_dashboard() {
   _qa_down
 }
 
+# SCREENS BEHIND A SIGN-IN (preview.signin). The app is tests/lib/qa-signin-app.py: it knows one password, the one its
+# preview was given, and notes what it saw in $T/notes. 127.0.0.2 stands in for the box's address on the network.
+_qa_write_signin_ws() { # <address the app listens on> [pages path]
+  mkdir -p "$T/notes"
+  cat > "$T/ws/workspace.yaml" <<YAML
+name: alpha
+repos:
+  - name: widget
+    url: git@github.com:acme/widget.git
+    preview:
+      cmd: "exec python3 $CEL_ROOT/tests/lib/qa-signin-app.py $1 {port} $T/notes"
+      url: "http://{host}:{port}"
+      setup: "env | grep -c CEL_SIGNIN >> $T/notes/setup-saw || true"
+      pages: [{ name: home, path: "${2:-/}" }]
+      signin:
+        env: { APP_PASSWORD: "{secret}" }
+        seed: "printf '%s' \"\$CEL_SIGNIN_USER\" > $T/notes/seeded"
+        path: /login
+        steps:
+          - { fill: "#who", with: "{user}" }
+          - { fill: "#password", with: "{secret}" }
+          - { click: "button[type=submit]" }
+        done: "nav.account"
+YAML
+  export CEL_PREVIEW_HOST=127.0.0.2
+}
+
+test_a_recording_signs_in_with_a_login_of_its_own_and_films_the_signed_in_page() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  _qa_setup; _qa_write_signin_ws "{host}"
+  local out rc=0 h12="${QA_HEAD:0:12}" shots secret hit f
+  out="$(CEL_QA_SECONDS=1 qa_record_pr "$T/ws" widget 7 "$QA_HEAD" 2>&1)" || rc=$?
+  shots="$(_qa_shots7)"
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$out"; cat "$T"/units/*.log 2>/dev/null; _qa_down; return 1; }
+  for f in "home-before-$h12.png" "home-after-$h12.png" "home-$h12.webm"; do
+    [ -s "$shots/$f" ] || { echo "missing $f"; _qa_down; return 1; }
+  done
+  # the page was served to a signed-in browser on both sides, after one sign-in each with the same password
+  assert_eq "$(sort "$T/notes/secrets" | uniq -c | awk '{print $1}')" 2 || { _qa_down; return 1; }
+  [ "$(grep -cx / "$T/notes/seen")" -ge 4 ] || { echo "the page was not opened after each sign-in: $(cat "$T/notes/seen")"; _qa_down; return 1; }
+  secret="$(head -n 1 "$T/notes/secrets")"
+  assert_eq "$(cat "$T/notes/seeded")" "recorder@example.invalid" || { _qa_down; return 1; }
+  assert_contains "$(cat "$T/comments/7")" "signed in with a test login made for this recording" || { _qa_down; return 1; }
+  # no other device reaches it: the address on the network refused while both previews were signed in to
+  assert_eq "$(sort -u "$T/notes/other-device")" refused || { _qa_down; return 1; }
+  # its HOME is its own and was empty, and the install step never had the login
+  assert_eq "$(grep -vc '/\.cel/previews/preview-widget-pr7-rec-[a-z]*\.state/home: 0$' "$T/notes/home")" 0 || { cat "$T/notes/home"; _qa_down; return 1; }
+  assert_eq "$(sort -u "$T/notes/setup-saw")" 0 || { _qa_down; return 1; }
+  # the password is on no command line, and in no log, status, comment, picture or other file; the app's own line is masked
+  if grep -qF -- "$secret" "$T/notes/ps"; then echo "the test login is on a command line"; _qa_down; return 1; fi
+  rm -f "$T/notes/secrets" "$T/notes/ps"
+  hit="$(grep -rlaF -- "$secret" "$T" "$HOME" 2>/dev/null || true)"; [ -z "$hit" ] || { echo "the test login is in: $hit"; _qa_down; return 1; }
+  if grep -qF -- "$secret" <<<"$out"; then echo "the test login is in the recording's output"; _qa_down; return 1; fi
+  assert_contains "$(cat "$T"/units/*.log)" "signed in recorder@example.invalid with ***" || { _qa_down; return 1; }
+  [ -z "$(ls -A "$T/ws/.cel/previews" 2>/dev/null)" ] || { echo "a preview is left"; _qa_down; return 1; }
+  [ "$(_qa_secret)" != "$(_qa_secret)" ] || { echo "two recordings would share a login"; _qa_down; return 1; }
+  _qa_down
+}
+
+# An app that ignores {host} is open to the network while it is filmed: another device gets the form, and no way in.
+test_another_device_can_open_a_signed_in_preview_that_listens_wide_but_not_sign_in_to_it() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  _qa_setup; _qa_write_signin_ws 0.0.0.0
+  local rc=0
+  CEL_QA_SECONDS=1 qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || { cat "$T/out" "$T"/units/*.log; _qa_down; return 1; }
+  assert_eq "$(sort "$T/notes/other-device" | uniq -c | sed 's/^ *//')" "2 /login, 401" || { _qa_down; return 1; }
+  _qa_down
+}
+
+# The recorder alone against the app, a case each: what it says, and that it says it without the login. The app answers on
+# 127.0.0.2 and accounts.localhost too, so those two cases fail only because the browser may not go there.
+test_a_sign_in_that_does_not_hold_or_a_page_showing_the_login_is_not_filmed() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  T="$(mktemp -d)"; mkdir -p "$T/notes" "$T/shots"
+  local app secret path login steps want out rc fail=0 port=47390
+  secret="$(_qa_secret)"
+  APP_PASSWORD="$secret" python3 "$CEL_ROOT/tests/lib/qa-signin-app.py" 0.0.0.0 "$port" "$T/notes" >/dev/null 2>&1 & app=$!
+  _qa_wait_up "http://127.0.0.1:$port" 20 || { echo "the app did not start"; kill "$app"; rm -rf "$T"; return 1; }
+  local fill='{"fill": "#password", "with": "{secret}"}' click='{"click": "button"}'
+  while IFS='|' read -r path login steps want; do
+    jq -n --arg shots "$T/shots" --arg o "http://127.0.0.1:$port" --arg path "$path" --arg login "$login" --argjson steps "$steps" \
+      '{shots: $shots, tag: "0123456789ab", seconds: 1, pages: [{name: "home", before: null, after: ($o + $path)}],
+        signin: {before: ($o + $login), after: ($o + $login), steps: $steps, done: "nav.account"}}' > "$T/cfg"
+    rc=0; out="$(CEL_QA_STEP_MS=1500 CEL_SIGNIN_SECRET="$secret" node "$CEL_ROOT/tools/qa-record/record.mjs" "$T/cfg" 2>/dev/null)" || rc=$?
+    [ "$rc" -eq 1 ] || { echo "$path from $login: exited $rc, not 1: $out"; fail=1; }
+    case "$(jq -r '.stage + ": " + .why' <<<"$out")" in *"$want"*) ;; *) echo "$path from $login: wanted '$want', got $out"; fail=1 ;; esac
+    if grep -qF -- "$secret" <<<"$out"; then echo "$path from $login: the login is in the reason"; fail=1; fi
+    [ -z "$(ls -A "$T/shots")" ] || { echo "$path from $login: a picture was taken"; fail=1; }
+  done <<CASES
+/secret|/login|[$fill, $click]|signin: the after page home shows the test login's secret
+/once|/login|[$fill, $click]|signin: the after page home shows the sign-in form
+/|/away?127.0.0.2|[{"click": "#sso"}, $fill, $click]|signin: the after sign-in stopped at step 2: nothing to use matches #password (the page went to 127.0.0.2:$port; a signed-in recording reaches this machine only)
+/|/away?accounts.localhost|[{"click": "#sso"}, $fill, $click]|signin: the after sign-in stopped at step 2: nothing to use matches #password (the page went to accounts.localhost:$port; a signed-in recording reaches this machine only)
+/|/login|[$fill, {"click": "a[["}]|signin: "a[[" is not a CSS selector
+CASES
+  kill "$app" 2>/dev/null; rm -rf "$T"
+  return "$fail"
+}
+
+test_the_mask_takes_the_login_out_of_a_previews_output_even_when_it_comes_in_two_parts() {
+  local out
+  out="$({ printf 'a Rec-01 b Rec-0'; sleep 0.3; printf '123 c\nd Rec-0'; } | CEL_SIGNIN_SECRET=Rec-0123 node "$CEL_ROOT/tools/preview/mask.mjs")"
+  assert_eq "$out" "$(printf 'a Rec-01 b *** c\nd Rec-0')"
+}
+
 test_a_failed_recording_says_so_on_the_pr_with_why() {
   _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
   _qa_setup

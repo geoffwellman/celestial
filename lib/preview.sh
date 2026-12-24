@@ -19,6 +19,7 @@
 #         env:   { MODE: mock }
 #         url:   "http://{host}:{port}"
 #         pages: [{ name: home, path: / }]           # optional: the pages `cel qa record` shoots (lib/qa-record.sh)
+#         signin: { ... }                            # optional: how a recording signs in (lib/qa-record.sh); a preview never does
 #
 # {port}, {port+N}, {host} (the box's tailnet address) and {data} are
 # substituted in all of them.
@@ -89,9 +90,10 @@ _preview_pr_state() { # <wsdir> <repo> <pr>
 # block without a word (ws_repo_preview_unknown, lib/workspace.sh).
 _preview_check_keys() { # <wsdir> <repo>
   local bad
-  bad="$(ws_repo_preview_unknown "$1" "$2")" || die "cel serve preview: cannot read $2's preview block in workspace.yaml - nothing started"
-  [ -z "$bad" ] || die "cel serve preview: $2's preview block has key(s) cel does not read: $(tr '\n' ' ' <<<"$bad")- it takes cmd, setup, seed, env, url and pages (a page takes name, path, when, default). Fix workspace.yaml - nothing started"
+  bad="$(ws_repo_preview_unknown "$1" "$2" say)" || die "cel serve preview: cannot read $2's preview block in workspace.yaml - nothing started"
+  [ -z "$bad" ] || die "cel serve preview: $2's preview block has key(s) cel does not read: $(_preview_lines "$bad"). Fix workspace.yaml - nothing started"
 }
+_preview_lines() { local s="${1//$'\n'/; }"; printf '%s' "$s"; } # <lines> -> them on one line, "a; b"
 _preview_host() { # the address a phone or laptop on the tailnet reaches
   if [ -n "${CEL_PREVIEW_HOST:-}" ]; then printf '%s' "$CEL_PREVIEW_HOST"; return; fi
   # shellcheck source=lib/dash.sh
@@ -231,8 +233,16 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
 # THE PREVIEW OF ONE COMMIT, once its commit is known: the worktree at that commit, its run script, its cel serve
 # server and its record. <name> is the cel serve name, <commit> what runs, and <pr>/<slug> name the PR it is for. A QA
 # focus makes it a QA agent's (its own HOME). Dies on refusal, so a caller that must survive that runs it in a subshell.
-_preview_serve_at() { # <wsdir> <repo> <pr> <slug> <repodir> <name> <commit> <port|0> <ttl-seconds> <wait 0|1> [qa-focus]
+#
+# A PREVIEW THAT IS SIGNED IN TO (<user> and <secret>, only ever given by a recording, lib/qa-record.sh) is kept from
+# everyone else. It is told to listen on this machine only ({host} is 127.0.0.1), and its seed and cmd get a private, empty HOME
+# (setup keeps the real one for its install cache, and never sees the login). The login reaches the app as
+# CEL_SIGNIN_USER, CEL_SIGNIN_SECRET and the block's signin.env, through a file only this user can read that is removed
+# as it is read: never on a command line, which any user of the box can list. The app's output is passed through
+# tools/preview/mask.mjs, so the secret reaches no journal.
+_preview_serve_at() { # <wsdir> <repo> <pr> <slug> <repodir> <name> <commit> <port|0> <ttl-seconds> <wait 0|1> [qa-focus] [user] [secret]
   local wsdir="$1" repo="$2" pr="$3" slug="$4" repodir="$5" name="$6" head="$7" port="$8" ttl="$9" wait="${10}" qa="${11:-}"
+  local user="${12:-}" secret="${13:-}"
   local cmd meta wt data
   cmd="$(ws_repo_preview "$wsdir" "$repo" cmd)"
   meta="$(_preview_meta "$name")"; wt="$wsdir/.cel/previews/$name"; data="$wt.state/data"
@@ -256,12 +266,27 @@ _preview_serve_at() { # <wsdir> <repo> <pr> <slug> <repodir> <name> <commit> <po
   else
     _preview_port_free "$port" || die "cel serve preview: port $port is in use"
   fi
-  local host; host="$(_preview_host)"
+  local host login="$wt.state/signin.env"
+  if [ -n "$secret" ]; then host=127.0.0.1; else host="$(_preview_host)"; fi
   mkdir -p "$wt.state"
   # THE RUN SCRIPT, written once and run by the unit: setup, seed, a
   # localhost forward when the app listens on the tailnet address (remote
   # clients such as Moshi reach the box's localhost through ssh), then the cmd.
   local run="$wt.state/run.sh" k v kv step
+  if [ -n "$secret" ]; then
+    (
+      umask 077
+      {
+        printf 'export CEL_SIGNIN_USER=%q CEL_SIGNIN_SECRET=%q\n' "$user" "$secret"
+        while IFS= read -r kv; do
+          [ -n "$kv" ] || continue
+          k="${kv%%=*}"; v="$(_preview_subst "${kv#*=}" "$port" "$host" "$data")"
+          [[ "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { c_warn "cel qa record: skipping preview.signin.env entry $k" >&2; continue; }
+          v="${v//\{user\}/$user}"; printf 'export %s=%q\n' "$k" "${v//\{secret\}/$secret}"
+        done < <(ws_repo_preview_signin_env "$wsdir" "$repo")
+      } > "$login"
+    ) || { _preview_teardown "$name"; die "cel qa record: could not write the test login for $slug#$pr - nothing started"; }
+  fi
   {
     printf '#!/bin/bash\nset -e\ncd %q\n' "$wt"
     printf 'mkdir -p %q\n' "$data"
@@ -269,7 +294,7 @@ _preview_serve_at() { # <wsdir> <repo> <pr> <slug> <repodir> <name> <commit> <po
     # (removed with it): the app it runs cannot read ~/.config tokens or a
     # CLI's saved login. A plain preview keeps the real HOME, as before.
     local phome="$HOME"
-    if [ -n "$qa" ]; then phome="$wt.state/home"; printf 'mkdir -p -m 700 %q\n' "$phome"; fi
+    if [ -n "$qa$secret" ]; then phome="$wt.state/home"; printf 'mkdir -p -m 700 %q\n' "$phome"; fi
     printf 'exec env -i PATH=%q HOME=%q LANG=C.UTF-8 TERM=dumb CEL_PREVIEW=1 PORT=%q' "$PATH" "$phome" "$port"
     while IFS= read -r kv; do
       [ -n "$kv" ] || continue
@@ -282,11 +307,21 @@ _preview_serve_at() { # <wsdir> <repo> <pr> <slug> <repodir> <name> <commit> <po
         v="$(ws_repo_preview "$wsdir" "$repo" "$step")"
         if [ -n "$v" ]; then
           v="$(_preview_subst "$v" "$port" "$host" "$data")"
-          # a caller that records (CEL_PREVIEW_SETUP_IN_SLOT=1) runs the step through the box's build slot: an install is a build
-          if [ "${CEL_PREVIEW_SETUP_IN_SLOT:-0}" = 1 ]; then printf '%q box build-slot -- bash -c %q\n' "$CEL_ROOT/bin/cel" "$v"
-          else printf '%s\n' "$v"; fi
+          # a caller that records (CEL_PREVIEW_SETUP_IN_SLOT=1) runs the step through the box's build slot: an install is a
+          # build. The slot is the box's, so it is taken under the real HOME; a sign-in's seed still runs under its own.
+          if [ "${CEL_PREVIEW_SETUP_IN_SLOT:-0}" != 1 ]; then printf '%s\n' "$v"
+          elif [ -z "$secret" ]; then printf '%q box build-slot -- bash -c %q\n' "$CEL_ROOT/bin/cel" "$v"
+          elif [ "$step" = setup ]; then printf 'HOME=%q %q box build-slot -- bash -c %q\n' "$HOME" "$CEL_ROOT/bin/cel" "$v"
+          else printf 'HOME=%q %q box build-slot -- env HOME=%q bash -c %q\n' "$HOME" "$CEL_ROOT/bin/cel" "$phome" "$v"; fi
+        fi
+        if [ "$step" = setup ] && [ -n "$secret" ]; then
+          printf '. %q; rm -f -- %q\nexec > >(exec node %q) 2>&1\n' "$login" "$login" "$CEL_ROOT/tools/preview/mask.mjs"
         fi
       done
+      if [ -n "$secret" ]; then
+        v="$(jq -r '.seed // ""' <<<"$(ws_repo_preview_signin "$wsdir" "$repo")")"
+        [ -z "$v" ] || printf '%s\n' "$(_preview_subst "$v" "$port" "$host" "$data")"
+      fi
       if [ "$host" != 127.0.0.1 ] && [ "$host" != localhost ]; then
         printf 'node %q %q %q &\n' "$CEL_ROOT/tools/preview/forward.mjs" "$port" "$host"
       fi

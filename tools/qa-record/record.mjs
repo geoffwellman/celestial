@@ -3,7 +3,8 @@
 //
 //   node tools/qa-record/record.mjs <config.json>
 //
-// config: { shots, tag, seconds, width, height, pages: [{ name, before: url|null, after: url }] }
+// config: { shots, tag, seconds, width, height, pages: [{ name, before: url|null, after: url }],
+//           signin?: { before: url, after: url, steps: [{ fill, with } | { click } | { wait }], done } }
 // Writes into <shots>: <name>-before-<tag>.png, <name>-after-<tag>.png and <name>-<tag>.webm. Prints ONE JSON line:
 // { ok: true, pages: [{ name, before, after, video }] } (file names, or null for no before shot) or
 // { ok: false, stage, why } - exit 0 and 1 respectively. A page that does not load, answers with an error status or
@@ -11,6 +12,10 @@
 //
 // WHAT AN OK MEANS: each page loaded (a 2xx or 3xx document) and drew something (text, or a canvas, image, svg or video).
 // Nobody judged the pages: this proves they came up, not that they look right.
+//
+// A SIGN-IN runs once a side, before that side's pages, with the login in CEL_SIGNIN_USER and CEL_SIGNIN_SECRET (never in
+// the config, which is a file). The browser then reaches this machine only. The sign-in itself is never filmed, no page
+// that shows the secret is, and no message carries what was typed.
 //
 // A STOP (SIGTERM, SIGINT, SIGHUP) kills Chrome's whole process group, the ffmpeg in progress, and removes Chrome's
 // profile and the scratch folder, then exits - so a recording cut short by its timeout or a unit stop leaves nothing
@@ -187,18 +192,84 @@ const video = async (cdp, state, cfg, file, scratch) => {
   if (!(dur >= 1)) throw new Stop('video', `the video came out ${Number.isFinite(dur) ? dur.toFixed(1) : 'empty'} s long`);
 };
 
-const capture = async (cdp, state, page, cfg, scratch) => {
-  const out = { name: page.name, before: null, after: null, video: null };
-  if (page.before) {
-    await open(cdp, state, page.before, page.name, 'before');
-    out.before = `${page.name}-before-${cfg.tag}.png`;
-    await shot(cdp, join(cfg.shots, out.before));
+// THE TEST LOGIN, taken out of the environment so the browser this starts does not inherit it.
+const login = { user: process.env.CEL_SIGNIN_USER || '', secret: process.env.CEL_SIGNIN_SECRET || '' };
+delete process.env.CEL_SIGNIN_USER;
+delete process.env.CEL_SIGNIN_SECRET;
+
+const STEP_MS = Number(process.env.CEL_QA_STEP_MS) || 15000; // how long a step waits for its element
+
+// Run a function in the page with JSON arguments. undefined while the page is between documents.
+const ask = async (cdp, fn, ...args) => {
+  let r;
+  try {
+    r = await cdp.send('Runtime.evaluate', { expression: `(${fn})(${args.map((a) => JSON.stringify(a)).join(',')})`, returnByValue: true });
+  } catch { return undefined; }
+  if (/SyntaxError/.test(r.exceptionDetails?.exception?.description || '')) throw new Stop('signin', `${JSON.stringify(args[0])} is not a CSS selector`);
+  return r.result?.value;
+};
+const usable = (sel) => { const e = document.querySelector(sel); return !!e && !e.disabled && e.checkVisibility({ visibilityProperty: true }); };
+const take = (sel) => { const e = document.querySelector(sel); e.focus(); e.select?.(); return document.activeElement === e; };
+const holds = (sel, text) => document.querySelector(sel)?.value === text;
+const press = (sel) => { document.querySelector(sel).click(); return true; };
+const showsText = (text) => (document.body?.innerText || '').includes(text)
+  || [...document.querySelectorAll('input:not([type=password]), textarea')].some((e) => e.value.includes(text));
+
+const until = async (ms, test) => {
+  for (const t0 = Date.now(); ; await sleep(100)) {
+    if (await test()) return true;
+    if (Date.now() - t0 > ms) return false;
   }
-  await open(cdp, state, page.after, page.name, 'after');
-  out.after = `${page.name}-after-${cfg.tag}.png`;
-  await shot(cdp, join(cfg.shots, out.after));
-  out.video = `${page.name}-${cfg.tag}.webm`;
-  await video(cdp, state, cfg, join(cfg.shots, out.video), scratch);
+};
+
+// Sign in to one side's preview. Both sides share the host 127.0.0.1, and a browser gives a host's cookies to every port,
+// so the other side's session is dropped first.
+const signIn = async (cdp, state, signin, side) => {
+  await cdp.send('Network.clearBrowserCookies');
+  await open(cdp, state, signin[side], 'to sign in on', side);
+  const { host } = new URL(signin[side]);
+  const elsewhere = () => (state.host && state.host !== host ? ` (the page went to ${state.host}; a signed-in recording reaches this machine only)` : '');
+  for (const [i, step] of signin.steps.entries()) {
+    const sel = step.fill ?? step.click ?? step.wait;
+    const no = (what) => new Stop('signin', `the ${side} sign-in stopped at step ${i + 1}: ${what}${elsewhere()}`);
+    if (!(await until(STEP_MS, () => ask(cdp, usable, sel)))) throw no(`nothing to use matches ${sel}`);
+    if (step.click) await ask(cdp, press, sel);
+    if (step.fill) {
+      const text = step.with.replaceAll('{user}', login.user).replaceAll('{secret}', login.secret);
+      if (!(await ask(cdp, take, sel))) throw no(`${sel} takes no typing`);
+      await cdp.send('Input.insertText', { text });
+      if (!(await ask(cdp, holds, sel, text))) throw no(`${sel} did not keep what was typed`);
+    }
+  }
+  if (!(await until(LOAD_MS, () => ask(cdp, usable, signin.done)))) {
+    throw new Stop('signin', `the ${side} sign-in did not finish: nothing matched ${signin.done} in ${LOAD_MS / 1000} s${elsewhere()}`);
+  }
+};
+
+// Nothing to film: a page that sent the recorder back to the sign-in form, or that shows the test login.
+const fitToFilm = async (cdp, signin, name, side) => {
+  const form = signin.steps.find((s) => s.fill);
+  if (await ask(cdp, usable, form.fill)) throw new Stop('signin', `the ${side} page ${name} shows the sign-in form: the sign-in did not last`);
+  if ((await ask(cdp, showsText, login.secret)) !== false) throw new Stop('signin', `the ${side} page ${name} shows the test login's secret, so it is not filmed`);
+};
+
+// One side at a time, so a sign-in holds for all of its pages.
+const capture = async (cdp, state, cfg, scratch) => {
+  const out = cfg.pages.map((p) => ({ name: p.name, before: null, after: null, video: null }));
+  for (const side of ['before', 'after']) {
+    if (cfg.signin && cfg.pages.some((p) => p[side])) await signIn(cdp, state, cfg.signin, side);
+    for (const [i, page] of cfg.pages.entries()) {
+      if (!page[side]) continue;
+      await open(cdp, state, page[side], page.name, side);
+      if (cfg.signin) await fitToFilm(cdp, cfg.signin, page.name, side);
+      out[i][side] = `${page.name}-${side}-${cfg.tag}.png`;
+      await shot(cdp, join(cfg.shots, out[i][side]));
+      if (side === 'before') continue;
+      out[i].video = `${page.name}-${cfg.tag}.webm`;
+      await video(cdp, state, cfg, join(cfg.shots, out[i].video), scratch);
+      if (cfg.signin) await fitToFilm(cdp, cfg.signin, page.name, side);
+    }
+  }
   return out;
 };
 
@@ -211,6 +282,9 @@ const validate = (cfg) => {
       throw new Stop('config', `the page name ${JSON.stringify(p.name)} is not a short lowercase name without "before" or "after"`);
     }
     if (typeof p.after !== 'string' || (p.before !== null && typeof p.before !== 'string')) throw new Stop('config', `page ${p.name} has no after url`);
+  }
+  if (cfg.signin && !(login.secret && Array.isArray(cfg.signin.steps) && cfg.signin.steps.some((s) => s.with?.includes('{secret}')) && cfg.signin.done)) {
+    throw new Stop('config', 'the sign-in has no test login, no step that fills it or no signed-in element');
   }
 };
 
@@ -228,14 +302,16 @@ const main = async () => {
     // (CEL_QA_SCRATCH, default /tmp), and TMPDIR is set to it, so Chrome's own folders are removed with it.
     live.scratch = mkdtempSync(join(process.env.CEL_QA_SCRATCH || '/tmp', 'cel-qa-record-'));
     process.env.TMPDIR = live.scratch;
-    const launched = await launchChrome(bin, [`--window-size=${cfg.width},${cfg.height}`, '--hide-scrollbars'], { detached: true });
+    const local = cfg.signin ? ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost'] : [];
+    const launched = await launchChrome(bin, [`--window-size=${cfg.width},${cfg.height}`, '--hide-scrollbars', ...local], { detached: true });
     live.chrome = launched.chrome;
     live.prof = launched.prof;
     const targets = await (await fetch(`http://127.0.0.1:${launched.port}/json/list`)).json();
     const target = targets.find((t) => t.type === 'page');
     if (!target) throw new Stop('setup', 'Chrome opened no page');
     const cdp = await cdpConnect(target.webSocketDebuggerUrl);
-    const state = { status: undefined, frames: null };
+    const state = { status: undefined, frames: null, host: '' };
+    cdp.on('Network.requestWillBeSent', (p) => { if (p.type === 'Document' && p.frameId === target.id) state.host = new URL(p.request.url).host; });
     cdp.on('Network.responseReceived', (p) => { if (p.type === 'Document') state.status = p.response.status; });
     cdp.on('Page.screencastFrame', (p) => {
       if (state.frames) state.frames.push({ ts: p.metadata.timestamp, data: p.data });
@@ -245,8 +321,7 @@ const main = async () => {
     await cdp.send('Network.enable');
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: cfg.width, height: cfg.height, deviceScaleFactor: 1, mobile: false });
-    const pages = [];
-    for (const p of cfg.pages) pages.push(await capture(cdp, state, p, cfg, live.scratch));
+    const pages = await capture(cdp, state, cfg, live.scratch);
     cdp.close();
     console.log(JSON.stringify({ ok: true, pages }));
   } finally {

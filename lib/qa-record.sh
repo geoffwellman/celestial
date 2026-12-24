@@ -33,6 +33,25 @@
 #
 # A path may hold one `#` for a hash-routed screen (/admin#tune/x); no host, space, control character, `..` or leading `//`
 # is allowed, and each side's preview is its own origin, so the recorder visits a hash route like any other URL.
+#
+# SCREENS BEHIND A SIGN-IN. A `signin:` in the preview block says how the recorder signs in before it films:
+#
+#         signin:
+#           env:   { APP_PASSWORD: "{secret}" }      # what tells the app about the test login
+#           seed:  "bun scripts/add-user.ts"         # optional: makes the account; it reads $CEL_SIGNIN_USER and $CEL_SIGNIN_SECRET
+#           path:  /login                            # optional, default /
+#           steps:                                   # in order: fill, click or wait, each on a CSS selector
+#             - { fill: "#password", with: "{secret}" }
+#             - { click: "button[type=submit]" }
+#           done:  "nav.account"                     # an element only a signed-in page has
+#
+# THE LOGIN IS THE RECORDER'S ALONE. {user} and {secret} are made for one recording, given to its two previews and its
+# browser and nothing else, and end with them: a plain `cel serve preview` never has them. Those previews are told to listen
+# on this machine only ({host} is 127.0.0.1); an app that listens wider anyway can be opened from another device, but not
+# signed in to. Its data is the preview's own and its HOME is empty; the browser reaches no other machine, so a real account
+# service cannot answer. The secret is on no command line and in no status, log or comment, and a page that shows it is not
+# filmed (tools/qa-record/record.mjs).
+#
 # On Forgejo a PR of another author (a stranger's) is not recorded: its code never runs on this box. GitHub is unchanged.
 # A page's path is taken from the preview's origin. A page with `when` is shot when a changed file matches one of its
 # globs; when no page matches, the defaults (`default: true`, or a page with no `when`) are shot. At most four pages a
@@ -165,6 +184,9 @@ _qa_ui_files() { # <wsdir> <repo> <pr>
   _qa_ui_of "$1" "$2" "$(jq -r '.files[]' <<<"$files")"
 }
 
+# A password for one recording: letters of both cases, digits and a dash, 52 characters (a bcrypt password may hold 72).
+_qa_secret() { local s; s="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"; [ "${#s}" = 48 ] && printf 'Rec-%s' "$s"; }
+
 _qa_mark_checked() { # <wsdir> <repo> <pr> <head>: this head was looked at and holds no UI
   mkdir -p -- "$(_qa_dir "$1")" && printf '%s\n' "$4" > "$(_qa_checked_file "$1" "$2" "$3")"
 }
@@ -225,14 +247,22 @@ _qa_capture() { # <config> <log>
 # A UI head's recording: two previews, the capture, the outcome on the PR. Every path that starts a preview stops it.
 _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
   local wsdir="$1" repo="$2" pr="$3" head="$4" base="$5" changed="$6"
-  local tag repodir slug pages chosen mb log shots name_b name_h base_url head_url cfg out json rc secs commented n
+  local tag repodir slug pages chosen mb log shots name_b name_h base_url head_url cfg out json rc secs commented n bad
+  local signin user="" secret="" signed=""
   tag="${head:0:12}"; repodir="$wsdir/repos/$repo"; shots="$(_qa_shots "$wsdir" "$repo" "$pr")"
   log="$(_qa_log_file "$wsdir" "$repo" "$pr")"; secs="${CEL_QA_SECONDS:-4}"
   name_b="$(_qa_name "$repo" "$pr" base)"; name_h="$(_qa_name "$repo" "$pr" head)"
   [ -n "$(ws_repo_preview "$wsdir" "$repo" cmd)" ] \
     || { _qa_fail "$wsdir" "$repo" "$pr" "$head" preview "no preview declared for $repo - add a preview: block (cmd, url, optional pages) under $repo in workspace.yaml so its UI PRs get a QA recording"; return 1; }
-  bad="$(ws_repo_preview_unknown "$wsdir" "$repo" 2>/dev/null | tr '\n' ' ')"
-  [ -z "$bad" ] || { _qa_fail "$wsdir" "$repo" "$pr" "$head" preview "the preview block has key(s) cel does not read: ${bad}- it takes cmd, setup, seed, env, url and pages (a page takes name, path, when, default)"; return 1; }
+  bad="$(ws_repo_preview_unknown "$wsdir" "$repo" say 2>/dev/null)"
+  [ -z "$bad" ] || { _qa_fail "$wsdir" "$repo" "$pr" "$head" preview "the preview block has key(s) cel does not read: $(_preview_lines "$bad")"; return 1; }
+  bad="$(ws_repo_preview_signin_faults "$wsdir" "$repo" 2>/dev/null)" && signin="$(ws_repo_preview_signin "$wsdir" "$repo" 2>/dev/null)" \
+    || { _qa_fail "$wsdir" "$repo" "$pr" "$head" signin "the preview's sign-in could not be read from workspace.yaml"; return 1; }
+  [ -z "$bad" ] || { _qa_fail "$wsdir" "$repo" "$pr" "$head" signin "$(_preview_lines "$bad")"; return 1; }
+  if [ -n "$signin" ]; then
+    secret="$(_qa_secret)" || { _qa_fail "$wsdir" "$repo" "$pr" "$head" signin "could not make a test login"; return 1; }
+    user="recorder@example.invalid"; signed=", signed in with a test login made for this recording"
+  fi
   pages="$(_qa_pages "$wsdir" "$repo")" \
     || { _qa_fail "$wsdir" "$repo" "$pr" "$head" pages "the preview's pages must be one to 32 declared, each with a short lowercase name and a path from /, and any when is a list of globs"; return 1; }
   chosen="$(_qa_select_pages "$pages" "$changed")" \
@@ -251,12 +281,12 @@ _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
 
   # THE SETUP RUNS THROUGH THE BUILD SLOT (CEL_PREVIEW_SETUP_IN_SLOT, lib/preview.sh): a preview's install is a build
   _qa_teardown "$wsdir" "$repo" "$pr"
-  ( CEL_PREVIEW_SETUP_IN_SLOT=1 _preview_serve_at "$wsdir" "$repo" "$pr" "$slug" "$repodir" "$name_b" "$mb" 0 3600 0 ) >>"$log" 2>&1 \
+  ( CEL_PREVIEW_SETUP_IN_SLOT=1 _preview_serve_at "$wsdir" "$repo" "$pr" "$slug" "$repodir" "$name_b" "$mb" 0 3600 0 "" "$user" "$secret" ) >>"$log" 2>&1 \
     || { _qa_teardown "$wsdir" "$repo" "$pr"; _qa_fail "$wsdir" "$repo" "$pr" "$head" serve "could not start the preview of the base (log $log)"; return 1; }
   base_url="$(jq -r '.urls[0] // ""' "$(_preview_meta "$name_b")")"
   _qa_wait_up "$base_url" "${CEL_QA_UP_WAIT_SECS:-900}" \
     || { _qa_teardown "$wsdir" "$repo" "$pr"; _qa_fail "$wsdir" "$repo" "$pr" "$head" serve "the preview of the base did not answer in time"; return 1; }
-  ( CEL_PREVIEW_SETUP_IN_SLOT=1 _preview_serve_at "$wsdir" "$repo" "$pr" "$slug" "$repodir" "$name_h" "$head" 0 3600 0 ) >>"$log" 2>&1 \
+  ( CEL_PREVIEW_SETUP_IN_SLOT=1 _preview_serve_at "$wsdir" "$repo" "$pr" "$slug" "$repodir" "$name_h" "$head" 0 3600 0 "" "$user" "$secret" ) >>"$log" 2>&1 \
     || { _qa_teardown "$wsdir" "$repo" "$pr"; _qa_fail "$wsdir" "$repo" "$pr" "$head" serve "could not start the preview of the head (log $log)"; return 1; }
   head_url="$(jq -r '.urls[0] // ""' "$(_preview_meta "$name_h")")"
   _qa_wait_up "$head_url" "${CEL_QA_UP_WAIT_SECS:-900}" \
@@ -265,10 +295,11 @@ _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
   (umask 077 && mkdir -p -- "$shots") || { _qa_teardown "$wsdir" "$repo" "$pr"; c_err "qa record: cannot make $shots" >&2; return 1; }
   cfg="$(mktemp -- "$(_qa_dir "$wsdir")/.config.XXXXXX")" || { _qa_teardown "$wsdir" "$repo" "$pr"; return 1; }
   jq -n --arg shots "$shots" --arg tag "$tag" --argjson secs "$secs" --argjson w "$_QA_VIEW_W" --argjson h "$_QA_VIEW_H" \
-    --arg bo "$(_qa_origin "$base_url")" --arg ho "$(_qa_origin "$head_url")" --argjson pages "$chosen" \
+    --arg bo "$(_qa_origin "$base_url")" --arg ho "$(_qa_origin "$head_url")" --argjson pages "$chosen" --argjson signin "${signin:-null}" \
     '{shots: $shots, tag: $tag, seconds: $secs, width: $w, height: $h,
-      pages: ($pages | map({name: .name, before: ($bo + .path), after: ($ho + .path)}))}' > "$cfg"
-  out="$(_qa_capture "$cfg" "$log")"; rc=$?
+      pages: ($pages | map({name: .name, before: ($bo + .path), after: ($ho + .path)}))}
+      + (if $signin == null then {} else {signin: ($signin | {steps, done, before: ($bo + .path), after: ($ho + .path)})} end)' > "$cfg"
+  out="$(CEL_SIGNIN_USER="$user" CEL_SIGNIN_SECRET="$secret" _qa_capture "$cfg" "$log")"; rc=$?
   rm -f -- "$cfg"
   _qa_teardown "$wsdir" "$repo" "$pr"
   json="$(tail -n 1 <<<"$out")"
@@ -276,12 +307,13 @@ _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
     local why stage
     why="$(jq -r '.why // empty' <<<"$json" 2>/dev/null)"; stage="$(jq -r '.stage // "capture"' <<<"$json" 2>/dev/null)"
     [ -n "$why" ] || { why="the recorder stopped with exit $rc"; stage=capture; }
+    [ -z "$secret" ] || why="${why//"$secret"/***}"
     _qa_fail "$wsdir" "$repo" "$pr" "$head" "$stage" "$why"
     return 1
   fi
   n="$(jq '.pages | length' <<<"$json")"
   _qa_clear_visuals "$shots" "$tag"
-  commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at $tag (cel): $n page(s) loaded and drew something - a before and an after shot of each, and a ${secs} s video of each after. Pages loaded; nobody judged them. Kept beside the work for the dashboard's pull requests screen; nothing is uploaded, GitHub cannot show it in a comment.")"
+  commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at $tag (cel): $n page(s) loaded and drew something$signed - a before and an after shot of each, and a ${secs} s video of each after. Pages loaded; nobody judged them. Kept beside the work for the dashboard's pull requests screen; nothing is uploaded, GitHub cannot show it in a comment.")"
   _qa_write_record "$wsdir" "$repo" "$pr" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$mb" \
     --argjson pages "$(jq '.pages' <<<"$json")" --argjson secs "$secs" --arg at "$(date -u +%FT%TZ)" --argjson commented "$commented" \
     '{repo: $repo, pr: $pr, head: $head, base: $base, status: "ok", pages: $pages, seconds: $secs, at: $at, commented: $commented}')" \
