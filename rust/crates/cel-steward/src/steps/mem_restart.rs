@@ -369,6 +369,11 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     let mb = procs.tree_kib(a.pid) / 1024;
     let key = format!("{EPISODE}{}", a.name);
     let mut ep = Episode::read(t, &key);
+    // Being stopped by its owner: there is nobody to tell, nor to restart.
+    if ep.is_some() && retiring(&a.name, a.pid) {
+        t.state.forget(&key);
+        return Ok(());
+    }
     let (size, limit) = (human(mb), human(l.limit_mb));
     // Its processes could not be read (it is ending, or just ended): no
     // reading of its memory, so an ask is not called over by one.
@@ -695,6 +700,13 @@ fn stand_down(
     mb: u64,
     l: &Limits,
 ) -> Step<bool> {
+    // A word already owed, or half said, ends as it was recorded, whatever
+    // else has changed since: an agent restarted fresh is not told that this
+    // is the same session because memory restarts were then turned off.
+    let why = match ep {
+        Episode::Owed { why, .. } | Episode::Over { why, .. } => why,
+        _ => why,
+    };
     let (was, told, resumed) = match ep {
         Episode::Asked { mb, .. } | Episode::Owed { mb, .. } => (mb, false, false),
         Episode::Resumed { mb, .. } => (mb, false, true),
@@ -738,7 +750,7 @@ fn stand_down(
                 a.handoff
             ),
             Why::Refused => format!(
-                "steward: no further restart is coming. You were restarted in place, in your saved session, to free memory: {grown}. You were still over the limit of {limit}, and a fresh restart from your handoff was refused, so this is the same session. Carry on from where you stopped; your handoff is at {}. Root has been told.",
+                "steward: no further restart is coming. You were restarted in place, in your saved session, to free memory: {grown}. You were still over the limit of {limit}, and a fresh restart from your handoff was refused, so this is the same session. Carry on from where you stopped; your handoff is at {}.",
                 a.handoff
             ),
             _ if resumed => format!(
