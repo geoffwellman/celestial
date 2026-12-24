@@ -1138,23 +1138,22 @@ subscription_list() { # [--cached]
 #     that login's own: it moves to the new name, read time kept;
 #   - otherwise two sign-ins share it, and neither may use it: it is removed, and both read afresh. The dashboard
 #     reading drawn from it is dropped with it.
-# A box with no old name pays one listing and touches nothing. The cached list runs this too: a fleet or steward read
-# must not fold a shared reading in before the first live read.
+# ONCE A BOX, and the file .sign-in-names in the cache says it is done: a later file with such a name is not an old
+# one but omp's or this box's own login's, whose names did not change, and a call after the first pays one test for a
+# file. A reading of theirs found here the first time is left too. The cached list runs this as well: a fleet or
+# steward read must not fold a shared reading in before the first live read.
 _sub_migrate_vault() {
-  local raw p a label f any=0
+  local raw done_file; done_file="$(_sub_cache_dir)/.sign-in-names"
+  [ ! -e "$done_file" ] || return 0
   raw="$(_cpa_accounts)"
   [ -n "$raw" ] || return 0
-  while IFS=$'\t' read -r p a label f; do
-    [ -n "$p" ] || continue
-    if [ -e "$(_sub_cache_file "$p" "$a")" ]; then any=1; break; fi
-  done <<< "$raw"
-  [ "$any" = 1 ] || return 0
-  _sub_cache_locked _sub_migrate_apply "$raw"
+  _sub_cache_locked _sub_migrate_apply "$raw" "$done_file"
 }
 
-_sub_migrate_apply() { # <vault listing, as _cpa_accounts prints it>
+_sub_migrate_apply() { # <vault listing, as _cpa_accounts prints it> <the file that says it is done>
   local raw="$1" p a label f legacy new ek ak dropped=0
   local -A by_email=() by_acct=()
+  [ ! -e "$2" ] || return 0 # another call did it while this one waited for the lock
   while IFS=$'\t' read -r p a label f; do
     [ -n "$p" ] || continue
     ek="$p"$'\t'"$label"; ak="$p"$'\t'"$a"
@@ -1165,6 +1164,7 @@ _sub_migrate_apply() { # <vault listing, as _cpa_accounts prints it>
     [ -n "$p" ] || continue
     legacy="$(_sub_cache_file "$p" "$a")"
     [ -e "$legacy" ] || continue
+    case "$(jq -r '.source? // empty' "$legacy" 2>/dev/null)" in omp|direct) continue ;; esac
     new="$(_sub_cache_file "$p" "$a" "${f##*/}")"
     ek="$p"$'\t'"$label"; ak="$p"$'\t'"$a"
     if [ "${by_email[$ek]}" -eq 1 ] && [ "${by_acct[$ak]}" -eq 1 ] && [ ! -e "$new" ]; then
@@ -1174,7 +1174,7 @@ _sub_migrate_apply() { # <vault listing, as _cpa_accounts prints it>
     fi
   done <<< "$raw"
   [ "$dropped" = 0 ] || rm -f -- "$(_quota_reading_file)"
-  return 0
+  { : > "$2"; } 2>/dev/null || true
 }
 
 # subscription_list's write half, run under _sub_cache_locked. The files and

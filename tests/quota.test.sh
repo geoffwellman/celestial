@@ -375,6 +375,36 @@ test_an_old_shared_reading_is_carried_for_one_account_and_used_for_neither_of_tw
   _quota_teardown
 }
 
+# OMP'S OWN READING KEEPS ITS NAME (b256). omp's login for an account is kept under the provider and
+# account alone, the name a vault sign-in had before. Settling the old names must not take it for one,
+# the first time or on any later call, nor drop the saved reading with it.
+test_an_omp_reading_under_an_old_name_is_never_moved_or_dropped() {
+  _quota_setup
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR" "$CEL_CACHE"; chmod 700 "$CEL_CPA_AUTH_DIR"
+  local who old before
+  for who in solo dup; do
+    jq -nc --arg e "$who@alpha.test" '{type: "claude", access_token: "fixture-cpa", expire: "2099-01-01T00:00:00Z", account: {email_address: $e}}' \
+      > "$CEL_CPA_AUTH_DIR/claude-cccc3333-$who@alpha.test.json"
+  done
+  cp "$CEL_CPA_AUTH_DIR/claude-cccc3333-dup@alpha.test.json" "$CEL_CPA_AUTH_DIR/claude-dddd4444-dup@alpha.test.json"
+  . "$CEL_ROOT/lib/quota.sh"
+  for who in solo dup; do
+    jq -nc --arg e "$who@alpha.test" --arg r "$(_reset_iso 3600)" '{provider: "claude", account: $e, label: $e, source: "omp",
+      windows: [{name: "5h", scope: null, used_pct: 12, resets_at: $r}], extra: {state: "enabled", reason: ""}}' > "$(_cpa_legacy_name "$who@alpha.test")"
+  done
+  printf '{}' > "$(_quota_reading_file)"
+  before="$(cd "$CEL_CACHE" && stat -c '%n %i' subscription-*.json quota-reading.json)"
+  subscription_list --cached >/dev/null
+  assert_eq "$(cd "$CEL_CACHE" && stat -c '%n %i' subscription-*.json quota-reading.json)" "$before" || return 1
+  # and once settled, a file with an old name is nobody's to settle again: the vault is not even listed for it
+  old="$(_cpa_legacy_name solo@alpha.test)"
+  jq '.source = "cliproxy"' "$old" > "$T/r" && cat "$T/r" > "$old"
+  assert_eq "$(_cpa_accounts() { echo listed >&2; }; _sub_migrate_vault 2>&1)" "" || return 1
+  assert_eq "$(cd "$CEL_CACHE" && stat -c '%n %i' subscription-*.json quota-reading.json)" "$before" || return 1
+  _quota_teardown
+}
+
 # THE NAME IS A HASH OF THE SIGN-IN, NEVER THE SIGN-IN (b256). Whatever the email, organisation or
 # file name, a vault account's cache name is `subscription-<provider>-<16 hex>.json`: it carries no
 # address and no organisation, and no character from a file name that a shell or a listing would
