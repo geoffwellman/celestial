@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::receipt::{self, State};
+use crate::receipt::{self, Saved, State};
 use crate::{tty, util};
 
 /// A keystroke stamps the sandbox's `last_active_at` at most this often.
@@ -71,6 +71,41 @@ pub fn next(state: Option<State>) -> Next {
         Some(State::Stopped) => Next::Wait,
         Some(other) => Next::End(other.as_str().into()),
         None => Next::End("gone".into()),
+    }
+}
+
+/// The last words of a window whose sandbox is `what` (as [`Next::End`] says it):
+/// whether the window closes by itself (lib/rex.sh `_rex_sweep_sandbox_windows`)
+/// or stays, why, and what to do next.
+pub fn end_words(id: &str, what: &str, saved: Option<&Saved>) -> String {
+    const NEW: &str = "Its agent's cel agent start line makes a new sandbox";
+    const STAYS: &str = "This window stays open until you close it";
+    let whole = saved.is_some_and(|s| s.complete);
+    match what {
+        "destroyed" if whole => format!(
+            "sandbox {id} is gone and its work is saved: this window closes by itself in a few minutes. {NEW}"
+        ),
+        "destroyed" => {
+            let lost = match saved {
+                None => "it has no record of a save".to_string(),
+                Some(s) if !s.unsaved.is_empty() => format!("not saved: {}", s.unsaved.join(", ")),
+                Some(s) => s
+                    .error
+                    .as_ref()
+                    .map_or("its last save was not complete".into(), |e| format!("its last save failed: {e}")),
+            };
+            format!("sandbox {id} is gone, and not all of its work is saved ({lost}). {STAYS}. {NEW}")
+        }
+        "destroy_requested" => format!(
+            "sandbox {id} is being destroyed: this window closes by itself once it is gone, if its work is saved, and stays open if not"
+        ),
+        "failed" => format!(
+            "sandbox {id} failed: its provider did not make it. cel sandbox status {id} says why. {STAYS}. {NEW}"
+        ),
+        "lost" => format!(
+            "sandbox {id} is lost: its provider no longer lists it, so look for it in the provider's dashboard. cel sandbox status {id} says what was last saved. {STAYS}. {NEW}"
+        ),
+        other => format!("sandbox {id} is {other}: it has no record on this host. {STAYS}. {NEW}"),
     }
 }
 
@@ -546,6 +581,49 @@ mod tests {
         assert_eq!(next(Some(State::Destroyed)), Next::End("destroyed".into()));
         assert_eq!(next(Some(State::Lost)), Next::End("lost".into()));
         assert_eq!(next(None), Next::End("gone".into()));
+    }
+
+    #[test]
+    fn the_last_words_say_whether_the_window_closes_and_what_to_do() {
+        let saved = |complete, unsaved: &[&str], error: Option<&str>| Saved {
+            at: 1,
+            complete,
+            unsaved: unsaved.iter().map(|s| s.to_string()).collect(),
+            error: error.map(Into::into),
+            ..Default::default()
+        };
+        let whole = saved(true, &[], None);
+        let w = end_words("sbx-1", "destroyed", Some(&whole));
+        assert!(
+            w.contains("closes by itself") && !w.contains("stays open"),
+            "{w}"
+        );
+        for (what, s, says) in [
+            ("destroyed", None, "no record of a save"),
+            (
+                "destroyed",
+                Some(saved(false, &["/cel/work x (2 commits)"], None)),
+                "not saved: /cel/work x (2 commits)",
+            ),
+            (
+                "destroyed",
+                Some(saved(false, &[], Some("disk full"))),
+                "its last save failed: disk full",
+            ),
+            (
+                "failed",
+                Some(whole.clone()),
+                "cel sandbox status sbx-1 says why",
+            ),
+            ("lost", Some(whole.clone()), "the provider's dashboard"),
+            ("gone", None, "no record on this host"),
+        ] {
+            let w = end_words("sbx-1", what, s.as_ref());
+            assert!(
+                w.contains(says) && w.contains("stays open") && !w.contains("closes by itself"),
+                "{what}: {w}"
+            );
+        }
     }
 
     #[test]

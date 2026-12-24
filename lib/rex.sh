@@ -965,6 +965,41 @@ _rex_sweep_sessions() {
   done
   return 0
 }
+# A SANDBOXED LANE'S WINDOW CLOSES ONCE ITS SANDBOX IS GONE AND ITS WORK IS SAVED.
+# Rex keeps every agent's terminal after its program ends (--keep-open), and a lane's
+# program, `cel sandbox attach <id> --window`, ends when its sandbox is destroyed.
+# Closed here only when all of it holds: the sandbox's record says destroyed and its
+# last save complete, the lane's process is gone, and Rex shows the window holding
+# that one finished terminal and nothing running (rex_agent_close proves it, twice).
+# A stopped sandbox's window waits and attaches again; a failed or lost one's, and one
+# whose work was not all saved, stays for the owner to read. A receipt whose window is
+# already gone goes too, by the same rule. The records are read once, on this host,
+# and only when a finished lane is there to judge.
+_rex_sweep_sandbox_windows() {
+  local dir f sbx rows done="" rc
+  dir="$(_rex_state)"
+  compgen -G "$dir/*.json" >/dev/null || return 0
+  _rex_sweep_held && return 0
+  rows="$(jq -r 'select((.sandbox // "") | type == "string" and length > 0) | [input_filename, .sandbox] | @tsv' "$dir"/*.json 2>/dev/null)" || true
+  [ -n "$rows" ] || return 0
+  while IFS=$'\t' read -r f sbx; do
+    [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" && ! _rex_live "$f" || continue
+    if [ -z "$done" ]; then
+      done="$(timeout -k 1 "${CEL_REX_SANDBOX_STATUS_SECS:-5}" "$CEL_ROOT/bin/cel" sandbox list --all 2>/dev/null </dev/null \
+        | jq -r '.[] | select(.state == "destroyed" and .life.saved.complete == true) | .id' 2>/dev/null)" || return 0
+      [ -n "$done" ] || return 0
+    fi
+    grep -qxF -- "$sbx" <<<"$done" || continue
+    rc=0; rex_agent_close "$f" || rc=$?
+    if [ "$rc" = 0 ]; then
+      c_ok "closed the Rex window of $(basename "$f" .json): its sandbox $sbx is gone and its work is saved" >&2
+    elif [ -f "$f" ]; then
+      rc=0; _rex_container_present "$f" || rc=$?
+      [ "$rc" != 1 ] || rm -f -- "$f"
+    fi
+  done <<<"$rows"
+  return 0
+}
 # One line per receipt that names a Rex block: <receipt name>, its block, its
 # session, its pid, and 1 when that process is live (_rex_live).
 _rex_receipt_rows() {
@@ -2959,6 +2994,7 @@ rex_generation_tick() {
     _rex_generation_commit "$status" "$now" || { _rex_generation_unlock; return 1; }
     out="$(_rex_resume_owed)"
     [ -z "$out" ] || printf 'owed\t%s\t-\n%s\n' "$cur" "$out"
+    _rex_sweep_sandbox_windows
     _rex_sweep_sessions
     _rex_generation_unlock; return 0
   fi
