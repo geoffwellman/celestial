@@ -82,6 +82,8 @@ export interface AccountsFeed {
   set: boolean | null
   ok: boolean | null
   applied: boolean | null
+  // true when the pools are applied and a re-apply would still change an account's prefix: the saved pools are not in force yet
+  apply_waits: boolean
   faults: Fault[]
   warnings: Fault[]
   default_pool: string | null
@@ -337,9 +339,15 @@ export interface WriteAnswer {
   refused: string | null
 }
 
+export interface SaveAnswer extends WriteAnswer {
+  apply_waits: boolean
+  affected: ApplyList | null
+  confirm: string | null
+}
+
 // `answer` is set when cel answered (a draft it found invalid is an answer, not a
 // failure of the request); `text` says why there is no answer.
-export type WriteResult = { ok: true; answer: WriteAnswer } | { ok: false; text: string; answer?: WriteAnswer }
+export type SaveResult = { ok: true; answer: SaveAnswer } | { ok: false; text: string; answer?: SaveAnswer }
 
 function parseAnswer(text: string): WriteAnswer | null {
   try {
@@ -350,9 +358,19 @@ function parseAnswer(text: string): WriteAnswer | null {
   }
 }
 
-// cel's answer to a write: its answer, a draft it found invalid included (an answer, not a failure of the request); its words otherwise.
-export function writeOf(sent: Sent): WriteResult {
-  const answer = parseAnswer(sent.text)
+function parseSaveAnswer(text: string): SaveAnswer | null {
+  try {
+    const v = JSON.parse(text) as Partial<SaveAnswer> | null
+    return v && typeof v === "object" ? (v as SaveAnswer) : null
+  } catch {
+    return null
+  }
+}
+
+// cel's answer to a save: the write's words, whether the saved pools wait for an apply (apply_waits), and cel's list and the sum
+// to confirm when it has them. A draft it found invalid is an answer, not a failure of the request; its words otherwise.
+export function saveOf(sent: Sent): SaveResult {
+  const answer = parseSaveAnswer(sent.text)
   if (sent.ok && answer) return { ok: true, answer }
   if (answer) return { ok: false, text: "", answer }
   return { ok: false, text: failedWords(sent) }
@@ -362,5 +380,58 @@ export function writeOf(sent: Sent): WriteResult {
 // writes nothing when it is invalid.
 export const sendSave = (body: SaveBody): Promise<Sent> => sendControl("/api/v2/accounts/save", JSON.stringify(body))
 
-// The owner's Apply, sent as it is: `cel gateway pools --apply` applies the saved pools, never the draft on the screen.
-export const sendApply = (): Promise<Sent> => sendControl("/api/v2/accounts/apply")
+// What an apply would stop serving, as cel gives it: each run, sandbox agent, box agent and source it cannot read, with cel's
+// own words in `text`. The page shows those words as they are and works nothing out itself.
+export interface ApplyList {
+  runs: { product: string | null; id: string | null; step: string | null; agent: string | null; sandbox: string | null; model: string | null; stops_by: string | null; text: string }[]
+  sandboxes: { id: string | null; agent: string | null; workspace: string | null; state: string | null; models: string[]; refused: string | null; text: string }[]
+  agents: { name: string | null; runtime: string | null; workspace: string | null; model: string | null; restart: string | null; text: string }[]
+  unread: { line: string | null; why: string | null; text: string }[]
+}
+
+// cel's answer to an apply, or to its dry run: the write's own words, the list, the sum the owner confirms, and whether the
+// list needs his word (needs_confirm) or moved since he was shown it (list_changed).
+export interface ApplyAnswer extends WriteAnswer {
+  affected: ApplyList | null
+  confirm: string | null
+  needs_confirm: boolean
+  list_changed: boolean
+}
+
+export type ApplyResult = { ok: true; answer: ApplyAnswer } | { ok: false; text: string; answer?: ApplyAnswer }
+
+// The lines of a list, in the order cel gives them: runs, sandbox agents, sources it cannot read, then box agents with the restart each needs.
+export function applyLines(list: ApplyList | null): string[] {
+  if (!list) return []
+  return [...list.runs, ...list.sandboxes, ...list.unread, ...list.agents].map((entry) => entry.text)
+}
+
+// Whether the owner has something to confirm: a run, a sandbox agent or a source that cannot be read. Box agents never need it.
+export function needsConfirm(list: ApplyList | null): boolean {
+  return !!list && list.runs.length + list.sandboxes.length + list.unread.length > 0
+}
+
+// cel's answer to an apply or its dry run: its answer, a list it refused included; its words otherwise.
+export function applyOf(sent: Sent): ApplyResult {
+  const answer = parseApplyAnswer(sent.text)
+  if (sent.ok && answer) return { ok: true, answer }
+  if (answer) return { ok: false, text: "", answer }
+  return { ok: false, text: failedWords(sent) }
+}
+
+function parseApplyAnswer(text: string): ApplyAnswer | null {
+  try {
+    const v = JSON.parse(text) as Partial<ApplyAnswer> | null
+    return v && typeof v === "object" ? (v as ApplyAnswer) : null
+  } catch {
+    return null
+  }
+}
+
+// The list an apply would stop serving, from cel's dry run (which changes nothing).
+export const sendApplyPlan = (): Promise<Sent> => sendControl("/api/v2/accounts/apply-plan")
+
+// The owner's Apply, sent as it is: `cel gateway pools --apply` applies the saved pools, never the draft on the screen. With
+// `confirm`, the sum of the list he was shown, so cel applies that list and no other.
+export const sendApply = (confirm: string | null): Promise<Sent> =>
+  sendControl("/api/v2/accounts/apply", confirm === null ? undefined : JSON.stringify({ confirm }))

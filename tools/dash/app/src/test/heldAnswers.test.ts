@@ -8,7 +8,7 @@ import { outcomeOf as skillsOutcome } from "../skills"
 import { botOf } from "../bots"
 import { freshOf, mailOf, stopOf, type RunRef } from "../runs"
 import { seenOf } from "../activity"
-import { switchOf, writeOf } from "../accounts"
+import { saveOf, switchOf } from "../accounts"
 import { draftOf, startRun } from "../pipelines"
 
 // THE HELD ANSWERS, screen by screen, at the module each screen's words come from. Three answers: an unmarked 502 (no
@@ -41,7 +41,7 @@ const rows: [string, string, (sent: Sent) => { words: string; unknown: boolean }
   ["Runs: message", "runs-mail", (s) => ({ words: mailOf(s).text, unknown: s.unknown }), NOT_SURE_SENT],
   ["Activity and Home: mark as seen", "activity", (s) => ({ words: seenOf(s).text, unknown: s.unknown })],
   ["Accounts: switch", "accounts-switch", (s) => { const r = switchOf(s); return { words: r.ok ? "" : r.text, unknown: s.unknown } }],
-  ["Accounts: save and apply", "accounts-write", (s) => { const r = writeOf(s); return { words: r.ok ? "" : r.text, unknown: s.unknown } }],
+  ["Accounts: save and apply", "accounts-write", (s) => { const r = saveOf(s); return { words: r.ok ? "" : r.text, unknown: s.unknown } }],
   ["Pipelines: check and save", "pipelines-draft", (s) => { const d = draftOf(s); return { words: "text" in d ? d.text : "", unknown: s.unknown } }],
 ]
 

@@ -20,6 +20,12 @@ const out = (v, code = 0) => { process.stdout.write(`${JSON.stringify(v)}\n`); p
 const failWith = (line, code = 1) => { process.stderr.write(`${line}\n`); process.exit(code); };
 const agent = () => (process.env.CEL_ROLE || process.env.CEL_INBOX_ME ? process.env.CEL_INBOX_ME || 'agent' : null);
 const claudeIds = () => new Set(FX.accounts.filter((a) => a.provider === 'claude').map((a) => a.id));
+// the list an apply shows, and the sum the owner confirms: this stand-in has no run, sandbox, box agent or unread source, so
+// the list is always empty and its sum is fixed
+const EMPTY_LIST_SUM = '0123456789abcdef';
+const EMPTY_LIST = { runs: [], sandboxes: [], agents: [], unread: [] };
+// the saved pools wait for an apply when the state file says so while they are applied: a re-apply would change a prefix
+const waitsOf = (s) => !!(s.applied && s.waits === true);
 
 if (!existsSync(STATE)) {
   const pools = Object.fromEntries(FX.pools.map((p) => [p.name, p.accounts.map((a) => a.id)]));
@@ -55,7 +61,7 @@ function status(s) {
     .filter((a) => a.provider === 'claude' && !a.pool)
     .map((a) => ({ field: 'gateway.pools', line: `claude account ${a.id} (org ${a.org}) is in no pool - it would serve any request; place it` }));
   return {
-    set: !!c.pools, ok: true, applied: s.applied, faults: [], warnings,
+    set: !!c.pools, ok: true, applied: s.applied, apply_waits: waitsOf(s), faults: [], warnings,
     default_pool: c.default_pool ?? null, default_overflow: c.default_overflow ?? null,
     pools, accounts, workspaces,
     core: { pool: c.core_pool ?? null, from: c.core_pool ? 'core.pool' : (c.default_pool ? 'box default' : 'none') },
@@ -97,21 +103,28 @@ if (args === 'gateway pools set --json') {
     core_pool: 'core_pool' in draft ? (draft.core_pool || null) : (s.config.core_pool ?? null),
   };
   store(s);
-  out({ ok: true, saved: true, applied: s.applied, faults: [], warnings: status(s).warnings, changed: [], refused: null });
+  out({ ok: true, saved: true, applied: s.applied, apply_waits: waitsOf(s), faults: [], warnings: status(s).warnings, changed: [], refused: null,
+    affected: s.applied ? EMPTY_LIST : null, confirm: s.applied ? EMPTY_LIST_SUM : null });
 }
-if (args === 'gateway pools --apply --json') {
+const applyAnswer = (over) => ({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: null,
+  affected: EMPTY_LIST, confirm: EMPTY_LIST_SUM, needs_confirm: false, list_changed: false, ...over });
+const applyArgs = /^gateway pools --apply( --dry-run)? --json( --confirm (\S+))?$/.exec(args);
+if (applyArgs) {
+  const [, dry, , confirm] = applyArgs;
   const s = state();
-  if (agent()) out({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: DENY('--apply') }, 1);
+  if (agent()) out(applyAnswer({ refused: DENY('--apply') }), 1);
   if (!s.config.pools) failWith('cel gateway pools: no gateway.pools in the box config - nothing to apply');
   const unpooled = FX.accounts.filter((a) => a.provider === 'claude' && !Object.values(s.config.pools).flat().includes(a.id));
   if (unpooled.length) {
-    out({ ok: false, saved: false, applied: false, faults: [], warnings: [], changed: [],
-      refused: `claude account ${unpooled[0].id} is in no pool - an unprefixed account would serve whatever an agent asks for; name it in gateway.pools - nothing applied` }, 1);
+    out(applyAnswer({ refused: `claude account ${unpooled[0].id} is in no pool - an unprefixed account would serve whatever an agent asks for; name it in gateway.pools - nothing applied` }), 1);
   }
-  s.applied = true;
-  store(s);
   const changed = Object.entries(s.config.pools).flatMap(([pool, ids]) => ids.map((id) => `claude ${id}: prefix '${pool}'`));
-  out({ ok: true, saved: false, applied: true, faults: [], warnings: [], changed, refused: null });
+  if (confirm && confirm !== EMPTY_LIST_SUM) out(applyAnswer({ refused: 'nothing applied: the list changed, or --confirm does not match it', list_changed: true }), 1);
+  if (dry) out(applyAnswer({ ok: true, applied: !!s.applied, changed }));
+  s.applied = true;
+  delete s.waits; // an apply puts the saved pools in force, so nothing waits
+  store(s);
+  out(applyAnswer({ ok: true, applied: true, changed }));
 }
 // one account's disabled flag, as the gateway's on/off answers it (the dashboard's switch)
 const acct = /^gateway account (on|off) (\S+) --json$/.exec(args);

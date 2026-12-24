@@ -14,6 +14,27 @@ let feed: AccountsFeed | Error = accountsFeed()
 let saveReply: { status: number; body: string } | null = null
 let applyReply: { status: number; body: string } | null = null
 let switchReply: { status: number; body: string } | null = null
+// the dry run that the Apply question is read from (null: cel's default answer, nothing to confirm)
+let planReply: { status: number; body: string } | null = null
+// cel's apply answer as the dashboard passes it on: its words, the list, the sum, and whether the list needs the owner's word or moved
+const applyAnswer = (over: Record<string, unknown>) => ({
+  ok: true, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: null,
+  affected: { runs: [], sandboxes: [], agents: [], unread: [] }, confirm: "0000000000000000", needs_confirm: false, list_changed: false,
+  ...over,
+})
+// cel's answer to a save: its words, whether the saved pools wait for an apply (apply_waits), and cel's list and sum when it has them
+const saveAnswer = (over: Record<string, unknown>) => ({
+  ok: true, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: null, apply_waits: false,
+  affected: null, confirm: null,
+  ...over,
+})
+// the lines of cel's list, as cel words them (the page shows them as they are)
+const runLine = { product: "widget", id: "261208-090000-a1b2", step: "review", agent: "widget-orch", sandbox: null, model: "claude-opus-5-5", stops_by: "2026-12-24T16:00Z",
+  text: "run widget 261208-090000-a1b2, step review (widget-orch): its Claude requests are refused from then on; the step stops when it times out, by 2026-12-24T16:00Z; its work is kept; start it again after the apply" }
+const sandboxLine = { id: "sbx-one", agent: "alpha-lane", workspace: "alpha", state: "running", models: ["claude-opus-5-5"], refused: "claude-opus-5-5",
+  text: "sandbox sbx-one (agent alpha-lane, workspace alpha): its Claude requests are refused from then on; its work is kept; start it again after the apply" }
+const agentLine = { name: "alpha-lane", runtime: "claude", workspace: "alpha", model: "claude-opus-5-5", restart: "cel agent start solo --product alpha --lane lane --session-backend rex --model claude-opus-5-5 --restart",
+  text: "agent alpha-lane (workspace alpha): its Claude requests are refused from then on; restart it after the apply: cel agent start solo --product alpha --lane lane --session-backend rex --model claude-opus-5-5 --restart" }
 const switchAnswer = (b: unknown) => {
   const { id, on } = b as { id: string; on: boolean }
   return { ok: true, action: on ? "on" : "off", id, provider: "claude", pool: null, disabled: !on, changed: true, applied: false, uses: [], lines: [], warnings: [], sent: true, read_back: "as_asked", refused: null }
@@ -33,6 +54,7 @@ beforeEach(() => {
   saveReply = null
   applyReply = null
   switchReply = null
+  planReply = null
   gate = null
   failing = false
   asked.length = 0
@@ -46,6 +68,11 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/shell")) return Response.json(shellFeed())
       if (init?.method === "POST") {
         posted.push({ url, body: init.body ? JSON.parse(String(init.body)) : null, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        // the check of what Apply would stop serving is read, not applied: it is never held
+        if (url.endsWith("/apply-plan")) {
+          if (planReply) return new Response(planReply.body, { status: planReply.status })
+          return Response.json(applyAnswer({}), { status: 200 })
+        }
         if (gate) await gate
         if (failing) throw new TypeError("Failed to fetch")
         if (url.endsWith("/switch")) {
@@ -227,7 +254,7 @@ test("Apply waits for a saved draft, asks first, and posts to the owner's apply 
   await user.click(apply)
   const dialog = await screen.findByRole("alertdialog")
   expect(dialog).toHaveTextContent("Apply makes each pool serve only its workspaces' agents")
-  expect(dialog).toHaveTextContent("Agents running now keep working until they restart onto their pool")
+  expect(dialog).toHaveTextContent("Nothing running now would lose its model")
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
   expect(applies()).toHaveLength(0)
 
@@ -236,6 +263,57 @@ test("Apply waits for a saved draft, asks first, and posts to the owner's apply 
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0]).toEqual({ url: "/api/v2/accounts/apply", body: null, csrf: "test-token" })
   expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
+})
+
+test("Apply asks with cel's own list: each line as cel words it, and the button accepts that list by its sum", async () => {
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [runLine], sandboxes: [sandboxLine], agents: [agentLine], unread: [] }, confirm: "0123456789abcdef", needs_confirm: true })) }
+  feed = accountsFeed({ applied: false })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("Apply the pools and accept these?")
+  expect(dialog).toHaveTextContent("Read what it does to work running now:")
+  expect(dialog).not.toHaveTextContent("Nothing running now")
+  const list = within(dialog).getByRole("list", { name: "What Apply would stop serving" })
+  expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual([runLine.text, sandboxLine.text, agentLine.text])
+  await user.click(within(dialog).getByRole("button", { name: "Apply and accept these" }))
+  await waitFor(() => expect(applies()).toHaveLength(1))
+  expect(applies()[0].body).toEqual({ confirm: "0123456789abcdef" })
+  expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
+})
+
+test("when cel says the list moved since it was shown, the question shows the list as it now stands and accepts that one", async () => {
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [sandboxLine], agents: [], unread: [] }, confirm: "1111111111111111", needs_confirm: true })) }
+  applyReply = { status: 409, body: JSON.stringify(applyAnswer({ refused: "nothing applied: the list changed", affected: { runs: [runLine], sandboxes: [sandboxLine], agents: [], unread: [] }, confirm: "2222222222222222", needs_confirm: true, list_changed: true })) }
+  feed = accountsFeed({ applied: false })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply and accept these" }))
+  await waitFor(() => expect(applies()).toHaveLength(1))
+  expect(applies()[0].body).toEqual({ confirm: "1111111111111111" })
+  const dialog = await screen.findByRole("alertdialog")
+  expect(within(within(dialog).getByRole("list", { name: "What Apply would stop serving" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([runLine.text, sandboxLine.text])
+  expect(await screen.findByRole("status")).toHaveTextContent("The list changed since it was shown.")
+  applyReply = null
+  await user.click(within(dialog).getByRole("button", { name: "Apply and accept these" }))
+  await waitFor(() => expect(applies()).toHaveLength(2))
+  expect(applies()[1].body).toEqual({ confirm: "2222222222222222" })
+})
+
+test("with box agents alone the question names each restart and asks nothing: Apply pools sends no sum", async () => {
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [agentLine], unread: [] }, confirm: "3333333333333333", needs_confirm: false })) }
+  feed = accountsFeed({ applied: false })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("Apply the pools?")
+  expect(within(dialog).getByRole("list", { name: "What Apply would stop serving" })).toHaveTextContent(agentLine.text)
+  await user.click(within(dialog).getByRole("button", { name: "Apply pools" }))
+  await waitFor(() => expect(applies()).toHaveLength(1))
+  expect(applies()[0].body).toBeNull()
 })
 
 test("a dirty draft blocks Apply until it is saved, so Apply never applies something other than the saved pools", async () => {
@@ -676,4 +754,50 @@ test("a pool that is only cooling or full for its window shows no block and Appl
   await open()
   expect(within(pool("work")).queryByRole("alert")).toBeNull()
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "false")
+})
+
+test("a save whose answer says the re-apply waits says the saved pools are not in force yet, and that Apply puts them in force", async () => {
+  feed = accountsFeed({ applied: true })
+  saveReply = { status: 200, body: JSON.stringify(saveAnswer({ saved: true, applied: true, apply_waits: true, affected: { runs: [], sandboxes: [sandboxLine], agents: [], unread: [] }, confirm: "4444444444444444" })) }
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(saves()).toHaveLength(1))
+  expect(await screen.findByText("Saved, but not in force yet: applying it may stop work that is running. Press Apply to see what.")).toBeInTheDocument()
+  expect(screen.queryByText("Saved.")).toBeNull()
+})
+
+test("a save that waits for another reason never says that running work would stop", async () => {
+  feed = accountsFeed({ applied: true })
+  saveReply = { status: 200, body: JSON.stringify(saveAnswer({ saved: true, applied: true, apply_waits: true, affected: null, confirm: null })) }
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText("Saved, but not in force yet: press Apply to put it in force.")).toBeInTheDocument()
+})
+
+test("after a reload, a re-apply that waits leaves Apply on, says the saved pools are not in force yet, and never says already applied", async () => {
+  feed = accountsFeed({ applied: true, apply_waits: true })
+  await open()
+  expect(screen.getByText("The saved pools are not in force yet: the gateway still serves the pools applied before. Apply puts them in force.")).toBeInTheDocument()
+  expect(screen.queryByText("Already applied.")).toBeNull()
+  expect(screen.queryByText(/Applied: the gateway serves/)).toBeNull()
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "false")
+})
+
+test("the Apply question opens from that state, and Apply in it puts the saved pools in force", async () => {
+  feed = accountsFeed({ applied: true, apply_waits: true })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("Apply the pools?")
+  await user.click(within(dialog).getByRole("button", { name: "Apply pools" }))
+  await waitFor(() => expect(applies()).toHaveLength(1))
+  expect(applies()[0]).toEqual({ url: "/api/v2/accounts/apply", body: null, csrf: "test-token" })
+  expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
 })

@@ -3461,6 +3461,31 @@ td.meta {
   color: var(--down);
 }
 
+/* The Apply question (Accounts). Its list is cel's own lines: they wrap at phone width, and a long list scrolls by itself,
+   so the two buttons stay in sight. */
+.ac-ask {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.ac-ask-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ui-spacing) * 2);
+  margin-top: calc(var(--ui-spacing) * 5);
+}
+
+.ac-affected {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  max-height: 45vh;
+  margin: 0;
+  padding: 0 calc(var(--ui-spacing) * 3) 0 calc(var(--ui-spacing) * 4);
+  overflow-y: auto;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
 .accounts .ac-pools-tools,
 .accounts .ac-add,
 .accounts .ac-pool-edit {

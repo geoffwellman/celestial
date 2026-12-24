@@ -1946,7 +1946,7 @@ _gateway_unchecked_line() {
 # unreadable.
 gateway_pools_json() {
   local base names wmap dp dov set_on applied accounts sign corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn="" chk=""
-  local name path kind mapped pool from p pp po why wrc look c u w errf ovl=""
+  local name path kind mapped pool from p pp po why wrc look c u w errf ovl="" out waits=false
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
   declare -F registry_names >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/registry.sh"
@@ -2054,7 +2054,7 @@ gateway_pools_json() {
          email: (if .email == "" then null else .email end), plan: (if .plan == "" then null else .plan end),
          disabled, usable: (.ok != false and .disabled != true and (($sg.state // "ok") | . != "needs_login" and . != "unknown")),
          pool, sign_in: $sg})')"
-  jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" --argjson sign "$sign" --arg corepool "$corepool" --arg corefrom "$corefrom" \
+  out="$(jq -nc --argjson base "$base" --argjson accounts "$accounts" --argjson applied "$applied" --argjson sign "$sign" --arg corepool "$corepool" --arg corefrom "$corefrom" \
       --argjson ws "$(printf '%s' "$ws_rows" | jq -sc '.')" \
       --argjson wf "$(printf '%s' "$contra" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
       --argjson wv "$(printf '%s' "$warns" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {field: .[0], line: .[1]})')" \
@@ -2110,7 +2110,11 @@ gateway_pools_json() {
         elif $sign.readable != true
           then [{field: "gateway.sign_in", line: "gateway.sign_in: the sign-in state could not be read (\($sign.why)) - it is unknown for \($unk_ids | join(", ")), so none of them counts as usable: try again, or read the quota afresh with cel quota --refresh"}]
         else [{field: "gateway.sign_in", line: "gateway.sign_in: the sign-in state could not be read for \($unk_ids | join(", ")) - it is not counted as usable until cel quota --refresh reads it again"}] end)
-    | .ok = (.faults | length == 0)'
+    | .ok = (.faults | length == 0)')"
+  # apply_waits is read from the plan the apply would make (the auth files and the pools above): no gateway call, and no
+  # look at the auth files on a box whose pools are not applied
+  ! gateway_pools_applied || waits="$(_gateway_apply_waits "$(_gateway_pools_plan "$out")")"
+  printf '%s' "$out" | jq -c --argjson w "$waits" '.apply_waits = $w'
 }
 
 # The table, the pool each workspace gets, each warning and then each fault (one
@@ -2421,11 +2425,19 @@ _gateway_pools_plan() { # <gateway_pools_json>
   printf '%s' "$rows" | jq -sc '.'
 }
 
+# Whether the pools are applied and a claude account in the plan would still change its prefix (the feed's apply_waits): true
+# when applied and some account with a pool has a prefix that is not its pool. An unpooled account is refused by the apply, not
+# waited for.
+_gateway_apply_waits() { # <plan json>
+  if gateway_pools_applied && jq -e 'any(.[]; .pool != null and .prefix != .pool)' >/dev/null <<<"$1"; then printf true; else printf false; fi
+}
+
 # THE OUTCOME OF AN APPLY OR A SAVE. A person reads it as lines; with --json it
 # is collected instead and printed as one object: _GWP_JSON, the first refusal
 # (_GWP_REFUSED), the faults the check gave (_GWP_FAULTS), its warnings
 # (_GWP_WARNINGS) and the account prefixes the apply changed (_GWP_CHANGED).
-_GWP_JSON=0 _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=()
+_GWP_JSON=0 _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=() _GWP_GIVEN="" _GWP_AFFECTED=null _GWP_CONFIRM=""
+_GWP_NEEDS=false _GWP_LIST_CHANGED=false _GWP_WAITS=false
 _gwp_say() { [ "$_GWP_JSON" = 1 ] || printf '%s\n' "$1"; }
 _gwp_ok() { [ "$_GWP_JSON" = 1 ] || c_ok "$1"; }
 _gwp_warn() { [ "$_GWP_JSON" = 1 ] || c_warn "$1"; }
@@ -2439,6 +2451,381 @@ _gateway_pools_agent() {
   cel_agent_marked || true
 }
 
+# --- what an apply would stop serving ---------------------------------------
+#
+# An apply prefixes each claude account with its pool and refuses an unprefixed
+# claude id (force-model-prefix). Nothing relaunches an agent, so a pipeline
+# run's step, a sandbox agent and a box agent keep the model id they were
+# launched with, and the gateway refuses their Claude requests from the apply on.
+# These readers name each one the apply would break, from the plan it would
+# make: an id is still served after the apply when it is not a claude id (Codex
+# is never pooled), or its pool prefix is a pool that keeps an account in the
+# plan. A model that cannot be read, and a source that cannot be read, is "cannot
+# tell": it is listed and asked about, never counted as fine. A box agent alone
+# is never asked about: it is listed by name with the restart it needs. The
+# readers only read - nothing here patches, restarts or relaunches.
+
+# A bare claude model id: claude-..., or one of the runtimes' aliases.
+_gateway_claude_id_p() {
+  case "$1" in claude-*|claude|opus|sonnet|haiku|fable|opusplan|best|opus\[*|sonnet\[*|haiku\[*|fable\[*|opusplan\[*|best\[*) return 0 ;; esac
+  return 1
+}
+
+# THE FATE OF ONE MODEL SPELLING AFTER THE APPLY. Args: <spelling> <the pools that
+# keep an account in the plan, one a line>. Prints served, refused or unknown (an
+# empty spelling or the runtime's "default": nothing to read). The gateway's own
+# routes come off first (celgw/, ompgw/, ompgw-claude/, ompgw-codex/, celgw-codex/,
+# gw/), then the spellings that name no pool (omp/, anthropic/, claude/); what is
+# left is <pool>/<id> or <id>. A claude id is served only under a pool that keeps
+# an account; any other id is not claude and is served.
+_gateway_spelling_after_apply() {
+  local s="$1" keep="$2" pool="" bare
+  case "$s" in ""|default) printf unknown; return 0 ;; esac
+  case "$s" in celgw/*|celgw-codex/*|ompgw/*|ompgw-claude/*|ompgw-codex/*|gw/*) s="${s#*/}" ;; esac
+  case "$s" in omp/*|anthropic/*|claude/*) s="${s#*/}" ;; esac
+  case "$s" in */*) pool="${s%%/*}"; bare="${s#*/}" ;; *) bare="$s" ;; esac
+  if _gateway_claude_id_p "$bare"; then
+    if [ -n "$pool" ] && grep -qxF -- "$pool" <<<"$keep"; then printf served; else printf refused; fi
+  else
+    printf served
+  fi
+}
+
+# The pools that keep an account in the plan (the apply's plan JSON), one a line.
+_gateway_plan_pools() { jq -r '[.[] | select(.pool != null) | .pool] | unique[]' <<<"$1"; }
+
+# THE BOX'S LIVE AGENTS as `cel agent list --json` gives them: Rex receipts with
+# their launch words, and Herdr panes. One JSON object a line. rc 1 when the list
+# cannot be read.
+_gateway_box_rows() {
+  local out
+  out="$("$CEL_ROOT/bin/cel" agent list --json 2>/dev/null)" || return 1
+  jq -e '.result.agents | type == "array"' >/dev/null 2>&1 <<<"$out" || return 1
+  jq -c '.result.agents[]' <<<"$out"
+}
+
+# THE SANDBOX AGENTS, read from their receipts (as doctor.sh reads them, so this
+# works whether or not the runtime is built): one TAB line a live agent sandbox -
+# id, agent, workspace, state, and the models its token may use, comma-joined.
+# A receipt that is not JSON is a line `unreadable<TAB>file`. Destroyed and failed
+# sandboxes are over and not listed.
+_gateway_sandbox_rows() {
+  local f out
+  for f in "${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox/receipts"/*.json; do
+    [ -f "$f" ] || continue
+    if ! out="$(jq -r 'select(.purpose == "agent" and .state != "destroyed" and .state != "failed")
+        | [(.id // ""), (.agent // ""), (.workspace // ""), (.state // ""), ((.caps.models // []) | join(","))] | join("\u001f")' "$f" 2>/dev/null)"; then
+      printf 'unreadable\x1f%s\n' "${f##*/}"; continue
+    fi
+    [ -z "$out" ] || printf '%s\n' "$out"
+  done
+}
+
+# THE PIPELINE RUNS IN PROGRESS, in every registered workspace that keeps runs
+# (<ws>/.cel/runs: a workspace without it has no run). One TAB line a running
+# agent step: run, workspace, product, run id, step id, the step's agent, when it
+# started and its time limit in seconds. A run or workspace that cannot be read
+# is a line `unread<TAB>what<TAB>why`. A finished run is not listed.
+_gateway_run_rows() {
+  local name path out row prod id st
+  declare -F registry_names >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/registry.sh"
+  registry_names >/dev/null 2>&1 \
+    || { printf 'unread\x1fthe workspace registry\x1fit cannot be read, so no run is read\n'; return 0; }
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    path="$(registry_path "$name" 2>/dev/null)" || path=""
+    if [ -z "$path" ] || [ ! -d "$path" ]; then
+      printf 'unread\x1fworkspace %s\x1fits folder is missing, so its runs cannot be read\n' "$name"; continue
+    fi
+    [ -d "$path/.cel/runs" ] || continue
+    if ! out="$(cd "$path" && "$CEL_ROOT/bin/cel" pipeline run list --json 2>/dev/null)" \
+        || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$out"; then
+      printf 'unread\x1fworkspace %s\x1fcel pipeline run list did not answer\n' "$name"; continue
+    fi
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      prod="$(jq -r '.product // ""' <<<"$row")"; id="$(jq -r '.id // ""' <<<"$row")"
+      if jq -e 'has("error")' >/dev/null 2>&1 <<<"$row"; then
+        printf 'unread\x1frun %s %s\x1fits record cannot be read (%s)\n' "$prod" "$id" "$(jq -r '.error' <<<"$row" | tr '\n' ' ')"
+        continue
+      fi
+      [ "$(jq -r '.status // ""' <<<"$row")" != done ] || continue
+      if ! st="$(cd "$path" && "$CEL_ROOT/bin/cel" pipeline run show "$prod" "$id" --json 2>/dev/null)" \
+          || ! jq -e '.steps | type == "array"' >/dev/null 2>&1 <<<"$st"; then
+        printf 'unread\x1frun %s %s\x1fcel pipeline run show did not answer\n' "$prod" "$id"; continue
+      fi
+      jq -r --arg ws "$name" --arg p "$prod" --arg id "$id" '.steps[] | select(.state == "running" and ((.agent // "") != ""))
+        | ["run", $ws, $p, $id, .id, .agent, (.started_at // ""), ((.timeout_secs // "") | tostring)] | join("\u001f")' <<<"$st"
+    done < <(jq -c '.[]' <<<"$out")
+  done < <(registry_names 2>/dev/null)
+}
+
+# A box agent's model spelling, from its receipt: "gw<TAB><spelling>" for a launch
+# through the gateway ("lane<TAB><spelling>" when it is the model a lane remembers
+# and would start on again), "direct<TAB>" for one that runs on the box's own login
+# (its profile is not via gateway), or "unknown<TAB>" when the receipt names no
+# model that can be read. The spelling is the gateway_model a claude gateway
+# launch was sent under, else the --model its launch words name, else its
+# profile's model. Once the pools apply, a claude profile launch names its pool,
+# which the receipt does not keep, so that is unknown too.
+_gateway_row_spelling() { # <row json>
+  local row="$1" gm model profile ws via pm cwd rt lf lm
+  declare -F profile_get >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
+  gm="$(jq -r '.gateway_model // ""' <<<"$row")"
+  if [ -n "$gm" ]; then printf 'gw\t%s' "$gm"; return 0; fi
+  model="$(jq -r '(.relaunch // []) as $a | ($a | index("--model")) as $i | if $i == null then "" else ($a[$i + 1] // "") end' <<<"$row")"
+  if [ -n "$model" ]; then printf 'gw\t%s' "$model"; return 0; fi
+  # A lane keeps its model in <its folder>/launch-model (run.sh _run_lane_choices_commit), never in its relaunch words, so that
+  # file's model comes before the profile's. A file that cannot be read or parsed, or names no model, is unknown (never fine); a
+  # file for another runtime is not this lane's model; a lane with no folder on its receipt has no file to read, so is unknown.
+  if jq -e '(.relaunch // []) | index("--lane") != null' >/dev/null <<<"$row"; then
+    cwd="$(jq -r '.cwd // ""' <<<"$row")"; rt="$(jq -r '.agent // ""' <<<"$row")"
+    [ -n "$cwd" ] || { printf 'unknown\t'; return 0; }
+    lf="$cwd/launch-model"
+    if [ -e "$lf" ]; then
+      if [ ! -f "$lf" ] || [ ! -r "$lf" ] || ! jq -e 'type == "object"' "$lf" >/dev/null 2>&1; then printf 'unknown\t'; return 0; fi
+      if [ "$(jq -r '.runtime // ""' "$lf")" = "$rt" ]; then
+        lm="$(jq -r 'if (.model | type) == "string" then .model else "" end' "$lf")"
+        if [ -n "$lm" ]; then printf 'lane\t%s' "$lm"; else printf 'unknown\t'; fi
+        return 0
+      fi
+    fi
+  fi
+  profile="$(jq -r '(.relaunch // []) as $a | ($a | index("--profile")) as $i | if $i == null then "" else ($a[$i + 1] // "") end' <<<"$row")"
+  ws="$(jq -r '.workspace // ""' <<<"$row")"
+  if [ -z "$profile" ] || [ ! -d "$ws" ] || ! profile_exists "$ws" "$profile" 2>/dev/null; then printf 'unknown\t'; return 0; fi
+  via="$(profile_get "$ws" "$profile" via 2>/dev/null || true)"
+  [ "$via" = gateway ] || { printf 'direct\t'; return 0; }
+  pm="$(profile_get "$ws" "$profile" model 2>/dev/null || true)"
+  if gateway_pools_applied && _gateway_claude_id_p "$(gateway_model_bare_id "$pm")"; then printf 'unknown\t'; return 0; fi
+  if [ -n "$pm" ]; then printf 'gw\t%s' "$pm"; else printf 'unknown\t'; fi
+}
+
+# The fate of one box agent after the apply, as "<verdict> <US> <spelling> <US> <explicit 0|1>": served, refused, unknown (its
+# model is not known) or direct (its profile runs on the box's own login, which the apply does not touch). explicit is 1 when
+# its restart line starts it on that same model: the --model its launch named, where its receipt keeps no gateway_model of its
+# own, or the model a lane remembers.
+_gateway_box_verdict() { # <row json> <keep>
+  local row="$1" keep="$2" kind sp explicit=0 v
+  IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$row")
+  case "$kind" in
+    direct) printf 'direct\x1f\x1f0'; return 0 ;;
+    unknown) printf 'unknown\x1f\x1f0'; return 0 ;;
+    lane) explicit=1 ;;
+  esac
+  if [ -z "$(jq -r '.gateway_model // ""' <<<"$row")" ] && [ "$(jq -r '(.relaunch // []) | index("--model") != null' <<<"$row")" = true ]; then explicit=1; fi
+  v="$(_gateway_spelling_after_apply "$sp" "$keep")"
+  printf '%s\x1f%s\x1f%s' "$v" "$sp" "$explicit"
+}
+
+# A line the owner is asked about that cannot be read or told, with why, in cel's words.
+_gwa_unread_add() { # <line> <why>
+  _GWA_UNREAD+=("$(jq -nc --arg l "$1" --arg w "$2" '{line: $l, why: $w, text: ("cannot tell about " + $l + ": " + $w)}')")
+}
+
+# The entries, each a JSON object on a line, as one JSON array ([] for none).
+_gwa_arr_json() { # [entry...]
+  if [ "$#" -eq 0 ]; then printf '[]'; else printf '%s\n' "$@" | jq -sc .; fi
+}
+
+# When a step's time limit ends (its start plus its limit, UTC to the minute), or nothing when either is not known.
+_gwa_stops_by() { # <started at> <limit in seconds>
+  local e
+  [ -n "$1" ] && [[ "$2" =~ ^[0-9]+$ ]] || return 0
+  e="$(date -u -d "$1" +%s 2>/dev/null)" || return 0
+  date -u -d "@$((e + $2))" +%Y-%m-%dT%H:%MZ 2>/dev/null || return 0
+}
+
+# The box agent of one name that is not in a sandbox (its receipt, one JSON object), or nothing.
+_gwa_box_row_named() { # <name> <box rows>
+  jq -rnc --arg n "$1" 'first(inputs | select(.name == $n and ((.sandbox // "") == ""))) | tojson' <<<"$2" 2>/dev/null || true
+}
+
+# The sandbox lines of one agent name in one workspace (every live receipt of it there), or nothing.
+_gwa_sbx_rows_named() { # <agent> <workspace> <sandbox rows>
+  awk -F $'\x1f' -v a="$1" -v w="$2" '$2 == a && $3 == w' <<<"$3"
+}
+
+# A sandbox's models after the apply: served, unknown, or refused with the refused models (comma-joined) after a US.
+_gwa_sandbox_verdict() { # <models, comma-joined> <keep>
+  local models="$1" keep="$2" m v refused="" unknown=0
+  local -a ms=()
+  [ -n "$models" ] || { printf 'unknown\x1f'; return 0; }
+  IFS=, read -ra ms <<<"$models"
+  for m in "${ms[@]}"; do
+    v="$(_gateway_spelling_after_apply "$m" "$keep")"
+    case "$v" in refused) refused="${refused:+$refused, }$m" ;; unknown) unknown=1 ;; esac
+  done
+  if [ -n "$refused" ]; then printf 'refused\x1f%s' "$refused"
+  elif [ "$unknown" = 1 ]; then printf 'unknown\x1f'
+  else printf 'served\x1f'; fi
+}
+
+# The restart line a box agent needs: its own launch words with --restart (empty when its receipt keeps none).
+_gwa_restart_of() { # <box row>
+  jq -r 'if ((.relaunch // []) | length) == 0 then "" else (["cel"] + .relaunch + ["--restart"]) | join(" ") end' <<<"$1"
+}
+
+# THE AFFECTED LIST OF AN APPLY, from the plan it would make. Sets _GWP_AFFECTED, the object {runs, sandboxes, agents,
+# unread}, each entry carrying cel's own words in text. _GWP_CONFIRM is the sum of what the owner confirms - the runs,
+# the sandboxes and the unread lines, sorted - 16 hex; _GWP_NEEDS says whether there is any of them. Box agents are
+# listed but are not in the sum: the owner is never asked about a box agent alone. A step, sandbox or agent is named
+# once: a run's step is listed with its run, and its agent is not listed again on its own.
+_gateway_affected_compute() { # <plan json>
+  local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp explicit refused row name rt ws wsn words text
+  local line stops sbrs sid sag sws sst smodels rids rmodels unk what
+  keep="$(_gateway_plan_pools "$plan")"
+  _GWA_RUNS=() _GWA_SBX=() _GWA_AGT=() _GWA_UNREAD=()
+  if out="$(_gateway_box_rows)"; then box="$out"; else _gwa_unread_add "the box's agents" "cel agent list cannot be read"; fi
+  while IFS=$'\x1f' read -r a b c d e; do
+    [ -n "$a" ] || continue
+    if [ "$a" = unreadable ]; then _gwa_unread_add "sandbox receipt $b" "it is not JSON, so its sandbox cannot be read"; continue; fi
+    sbx+="$a"$'\x1f'"$b"$'\x1f'"$c"$'\x1f'"$d"$'\x1f'"$e"$'\n'
+  done < <(_gateway_sandbox_rows)
+
+  # 1. the pipeline runs in progress: each running step names its agent, and the agent's receipt gives the spelling
+  while IFS=$'\x1f' read -r kind a b c d e f g; do
+    case "$kind" in
+      unread) _gwa_unread_add "$a" "$b"; continue ;;
+      run) ;;
+      *) continue ;;
+    esac
+    # a: workspace, b: product, c: run id, d: step id, e: the step's agent, f: when it started, g: its limit in seconds
+    line="run $b $c, step $d ($e)"
+    matched+="$e"$'\n'
+    row="$(_gwa_box_row_named "$e" "$box")"
+    if [ -n "$row" ]; then
+      IFS=$'\x1f' read -r verdict sp explicit < <(_gateway_box_verdict "$row" "$keep")
+      case "$verdict" in
+        refused)
+          stops="$(_gwa_stops_by "$f" "$g")"
+          text="$line: its Claude requests are refused from then on; the step stops when it times out${stops:+, by $stops}; its work is kept; start it again after the apply"
+          _GWA_RUNS+=("$(jq -nc --arg p "$b" --arg id "$c" --arg step "$d" --arg ag "$e" --arg m "$sp" --arg s "$stops" --arg t "$text" \
+            '{product: $p, id: $id, step: $step, agent: $ag, sandbox: null, model: $m, stops_by: ($s | if . == "" then null else . end), text: $t}')")
+          ;;
+        unknown) _gwa_unread_add "$line" "its model is not known" ;;
+      esac
+      continue
+    fi
+    # Every live sandbox of this agent name in the run's workspace is judged. The step is refused when any is, and names the
+    # refused ones; those ids are left out of the sandbox loop below, and only those. A sandbox that is only unknown is listed
+    # there on its own, as the step's line says only that the step's model is not known.
+    sbrs="$(_gwa_sbx_rows_named "$e" "$a" "$sbx")"
+    if [ -n "$sbrs" ]; then
+      rids="" rmodels="" unk=0
+      while IFS=$'\x1f' read -r sid sag sws sst smodels; do
+        IFS=$'\x1f' read -r verdict refused < <(_gwa_sandbox_verdict "$smodels" "$keep")
+        case "$verdict" in
+          refused)
+            rids="${rids:+$rids, }$sid"; matched_sbx+="$sid"$'\n'
+            case ", $rmodels, " in *", $refused, "*) ;; *) rmodels="${rmodels:+$rmodels, }$refused" ;; esac ;;
+          unknown) unk=1 ;;
+        esac
+      done <<<"$sbrs"
+      if [ -n "$rids" ]; then
+        stops="$(_gwa_stops_by "$f" "$g")"
+        what=sandbox; case "$rids" in *,*) what=sandboxes ;; esac
+        text="$line, in $what $rids: its Claude requests are refused from then on; the step stops when it times out${stops:+, by $stops}; its work is kept; start it again after the apply"
+        _GWA_RUNS+=("$(jq -nc --arg p "$b" --arg id "$c" --arg step "$d" --arg ag "$e" --arg sid "$rids" --arg m "$rmodels" --arg s "$stops" --arg t "$text" \
+          '{product: $p, id: $id, step: $step, agent: $ag, sandbox: $sid, model: $m, stops_by: ($s | if . == "" then null else . end), text: $t}')")
+      elif [ "$unk" = 1 ]; then
+        _gwa_unread_add "$line" "its model is not known"
+      fi
+      continue
+    fi
+    _gwa_unread_add "$line" "its agent has no live record, so its model is not known"
+  done < <(_gateway_run_rows)
+
+  # 2. the box agents that no run names: listed by name, with the restart each needs
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    name="$(jq -r '.name // ""' <<<"$row")"
+    rt="$(jq -r '.agent // ""' <<<"$row")"
+    [ -n "$name" ] && [ "$rt" != codex ] || continue
+    [ -z "$(jq -r '.sandbox // ""' <<<"$row")" ] || continue
+    grep -qxF -- "$name" <<<"$matched" && continue
+    IFS=$'\x1f' read -r verdict sp explicit < <(_gateway_box_verdict "$row" "$keep")
+    ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
+    case "$verdict" in
+      unknown) _gwa_unread_add "agent $name" "its model is not recorded" ;;
+      refused)
+        words="$(_gwa_restart_of "$row")"
+        text="agent $name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${words:+: $words}"
+        if [ "$explicit" = 1 ]; then text+="; that line starts it on $sp again, which is refused, so add --model with a pool's own id (<pool>/<id>)"; fi
+        _GWA_AGT+=("$(jq -nc --arg n "$name" --arg rt "$rt" --arg ws "$ws" --arg m "$sp" --arg r "$words" --arg t "$text" \
+          '{name: $n, runtime: $rt, workspace: $ws, model: $m, restart: ($r | if . == "" then null else . end), text: $t}')")
+        ;;
+    esac
+  done <<<"$box"
+
+  # 3. the sandbox agents that no run names
+  while IFS=$'\x1f' read -r sid sag sws sst smodels; do
+    [ -n "$sid" ] || continue
+    grep -qxF -- "$sid" <<<"$matched_sbx" && continue
+    IFS=$'\x1f' read -r verdict refused < <(_gwa_sandbox_verdict "$smodels" "$keep")
+    case "$verdict" in
+      unknown) _gwa_unread_add "sandbox $sid" "its model is not recorded or not known" ;;
+      refused)
+        text="sandbox $sid (agent $sag, workspace $sws): its Claude requests are refused from then on; its work is kept; start it again after the apply"
+        _GWA_SBX+=("$(jq -nc --arg id "$sid" --arg ag "$sag" --arg ws "$sws" --arg st "$sst" --arg models "$smodels" --arg refused "$refused" --arg t "$text" \
+          '{id: $id, agent: $ag, workspace: $ws, state: $st, models: ($models | split(",")), refused: $refused, text: $t}')")
+        ;;
+    esac
+  done <<<"$sbx"
+
+  local j_runs j_sbx j_agt j_unr
+  j_runs="$(_gwa_arr_json "${_GWA_RUNS[@]+"${_GWA_RUNS[@]}"}")"
+  j_sbx="$(_gwa_arr_json "${_GWA_SBX[@]+"${_GWA_SBX[@]}"}")"
+  j_agt="$(_gwa_arr_json "${_GWA_AGT[@]+"${_GWA_AGT[@]}"}")"
+  j_unr="$(_gwa_arr_json "${_GWA_UNREAD[@]+"${_GWA_UNREAD[@]}"}")"
+  _GWP_AFFECTED="$(jq -nc --argjson runs "$j_runs" --argjson sandboxes "$j_sbx" --argjson agents "$j_agt" --argjson unread "$j_unr" \
+    '{runs: $runs, sandboxes: $sandboxes, agents: $agents, unread: $unread}')"
+  # the sum leaves out each sandbox's state: an idle stop is not a change to the list the owner was shown (it stays in the JSON)
+  _GWP_CONFIRM="$(jq -Sc '{runs, sandboxes: [.sandboxes[] | del(.state)], unread}' <<<"$_GWP_AFFECTED" | sha256sum | cut -c1-16)"
+  _GWP_NEEDS=false
+  if jq -e '(.runs | length) + (.sandboxes | length) + (.unread | length) > 0' >/dev/null <<<"$_GWP_AFFECTED"; then _GWP_NEEDS=true; fi
+  return 0
+}
+
+# The list in words, one line each - runs, sandbox agents, sources that cannot be read, then box agents - under a heading.
+_gwa_say_list() { # <heading>
+  local t
+  [ "$(jq '[.runs, .sandboxes, .unread, .agents] | map(length) | add' <<<"$_GWP_AFFECTED")" -gt 0 ] || return 0
+  _gwp_say "$1"
+  while IFS= read -r t; do _gwp_say "  $t"; done < <(jq -r '(.runs + .sandboxes + .unread + .agents)[].text' <<<"$_GWP_AFFECTED")
+}
+
+# The box agents that need a restart, by name with the restart each needs - before the apply and after it.
+_gwa_say_restarts() { # <heading>
+  local t
+  [ "$(jq '.agents | length' <<<"$_GWP_AFFECTED")" -gt 0 ] || return 0
+  _gwp_say "$1"
+  while IFS= read -r t; do _gwp_say "  $t"; done < <(jq -r '.agents[].text' <<<"$_GWP_AFFECTED")
+}
+
+# The one question, asked on a terminal: plain, and the default is no. Only a yes goes on.
+_gwa_ask() {
+  local ans=""
+  printf 'Apply the pools anyway? [y/N] ' >&2
+  IFS= read -r ans || ans=""
+  case "$ans" in y|Y|yes|Yes|YES) return 0 ;; esac
+  return 1
+}
+
+# Nothing is applied: the list has something the owner must confirm and was not confirmed.
+_gwa_refuse_unconfirmed() {
+  _gwp_err "nothing applied: read the list above - if it is right, run cel gateway pools --apply --confirm $_GWP_CONFIRM"
+  return 1
+}
+
+# Nothing is applied: the list is not the one the owner was shown (it changed, or --confirm does not match it). The list as
+# it stands is shown, with the sum to confirm.
+_gwa_refuse_changed() {
+  _GWP_LIST_CHANGED=true
+  _gwa_say_list "The list has changed since it was shown. This is what the apply would stop serving now:"
+  _gwp_err "nothing applied: the list changed, or --confirm does not match it - read the list above, then cel gateway pools --apply --confirm $_GWP_CONFIRM"
+  return 1
+}
 # The apply itself. Refused - nothing patched, nothing written - while the check
 # has a fault or a claude account is in no pool: an unprefixed account would
 # serve whatever an agent asks for. A PATCH that fails leaves pools-applied.json
@@ -2482,14 +2869,31 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
     return 1
   fi
   _gwp_say "$(jq -r '.[] | "  claude \(.id): prefix \(if .prefix == "" then "-" else .prefix end) -> \(.pool)\(if .prefix == .pool then " (already)" else "" end)"' <<<"$plan")"
+  _gateway_affected_compute "$plan"
+  _gwa_say_list "The apply would stop serving these - each is named, with what happens to it:"
   if [ "$dry" = 1 ]; then
     _gwp_say "  then: write $(gateway_pools_applied_file), rewrite $(gateway_config_file) with force-model-prefix: true (an unprefixed claude id is refused), forget the kept model catalog"
     _gwp_say "  dry run: nothing was changed"
     return 0
   fi
+  # THE OWNER'S WORD ON THE LIST: --confirm must name the list shown, by its sum, whatever the list holds. A list with a run,
+  # a sandbox agent or a source that cannot be read is asked about on a terminal, and refused everywhere else.
+  if [ -n "$_GWP_GIVEN" ] && [ "$_GWP_GIVEN" != "$_GWP_CONFIRM" ]; then _gwa_refuse_changed; return 1; fi
+  if [ "$_GWP_NEEDS" = true ] && [ -z "$_GWP_GIVEN" ]; then
+    if [ "$_GWP_JSON" != 1 ] && [ -t 0 ]; then
+      _gwa_ask || { _gwp_err "nothing applied: you did not confirm the list above"; return 1; }
+    else
+      _gwa_refuse_unconfirmed; return 1
+    fi
+  fi
   gateway_ready || { _gwp_err "the gateway is not answering on $(gateway_url) - nothing applied (cel gateway status)"; return 1; }
   mk="$(_gateway_mgmt_key)"
   [ -n "$mk" ] || { _gwp_err "no management key - cel gateway install"; return 1; }
+  # THE LIST, WORKED OUT AGAIN RIGHT BEFORE THE FIRST PATCH: nothing is patched past a run, a sandbox agent or a source that has
+  # come or gone since the owner was shown it. A box agent alone never changes the sum.
+  local shown="$_GWP_CONFIRM"
+  _gateway_affected_compute "$plan"
+  if [ "$_GWP_CONFIRM" != "$shown" ]; then _gwa_refuse_changed; return 1; fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     file="$(jq -r .file <<<"$row")"; id="$(jq -r .id <<<"$row")"; pool="$(jq -r .pool <<<"$row")"
@@ -2526,18 +2930,34 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   gateway_catalog_forget
   _gateway_door_refresh_writers
   _gwp_ok "pools applied: $(gateway_config_file) says force-model-prefix: true; launches name <pool>/<id> from now on (cel gateway refresh re-registers the pi and OMP models)"
+  _gwa_say_restarts "Restart these now: each is refused until it restarts on its pool:"
   return 0
 }
 
 # cel gateway pools --apply [--dry-run] [--json]. Owner only: an agent is refused
 # here as well as by the guard. --json prints {ok, applied, changed, refused,
 # faults} and nothing else.
-gateway_pools_apply() {
-  local dry=0 json=0 a role rc=0
-  for a in "$@"; do
-    case "$a" in --dry-run) dry=1 ;; --json) json=1 ;; *) return 2 ;; esac
+gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
+  local dry=0 json=0 a role rc=0 given=""
+  while [ $# -gt 0 ]; do
+    a="$1"
+    case "$a" in
+      --dry-run) dry=1 ;;
+      --json) json=1 ;;
+      --confirm)
+        [ $# -ge 2 ] && [[ "$2" =~ ^[0-9a-f]{16}$ ]] \
+          || { c_err "cel gateway pools --apply: --confirm takes the 16-character sum the apply printed"; return 2; }
+        given="$2"; shift ;;
+      --confirm=*)
+        [[ "${a#--confirm=}" =~ ^[0-9a-f]{16}$ ]] \
+          || { c_err "cel gateway pools --apply: --confirm takes the 16-character sum the apply printed"; return 2; }
+        given="${a#--confirm=}" ;;
+      *) return 2 ;;
+    esac
+    shift
   done
-  _GWP_JSON=$json _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=()
+  _GWP_JSON=$json _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=() _GWP_GIVEN="$given" _GWP_AFFECTED=null \
+    _GWP_CONFIRM="" _GWP_NEEDS=false _GWP_LIST_CHANGED=false _GWP_WAITS=false
   role="$(_gateway_pools_agent)"
   if [ -n "$role" ]; then
     _gwp_err "applying the gateway pools is the owner's, from his own shell - an agent ($role) may not; cel gateway pools --check and --json are open to agents"
@@ -2549,7 +2969,9 @@ gateway_pools_apply() {
     jq -nc --argjson ok "$([ "$rc" = 0 ] && echo true || echo false)" \
       --argjson applied "$(gateway_pools_applied && echo true || echo false)" \
       --argjson changed "$(_gwp_changed_json)" --arg refused "$_GWP_REFUSED" --argjson faults "$_GWP_FAULTS" \
-      '{ok: $ok, applied: $applied, changed: $changed, refused: (if $refused == "" then null else $refused end), faults: $faults}'
+      --argjson affected "$_GWP_AFFECTED" --arg confirm "$_GWP_CONFIRM" --argjson needs "$_GWP_NEEDS" --argjson moved "$_GWP_LIST_CHANGED" \
+      '{ok: $ok, applied: $applied, changed: $changed, refused: (if $refused == "" then null else $refused end), faults: $faults,
+        affected: $affected, confirm: (if $confirm == "" then null else $confirm end), needs_confirm: $needs, list_changed: $moved}'
   fi
   return "$rc"
 }
@@ -2566,9 +2988,10 @@ _gwp_set_done() { # <rc> <saved true|false>
   jq -nc --argjson ok "$([ "$1" = 0 ] && echo true || echo false)" --argjson saved "$2" \
     --argjson applied "$(gateway_pools_applied && echo true || echo false)" \
     --argjson faults "$_GWP_FAULTS" --argjson warnings "$_GWP_WARNINGS" --argjson changed "$(_gwp_changed_json)" \
-    --arg refused "$_GWP_REFUSED" \
+    --arg refused "$_GWP_REFUSED" --argjson waits "$_GWP_WAITS" --argjson affected "$_GWP_AFFECTED" --arg confirm "$_GWP_CONFIRM" \
     '{ok: $ok, saved: $saved, applied: $applied, faults: $faults, warnings: $warnings, changed: $changed,
-      refused: (if $refused == "" then null else $refused end)}'
+      refused: (if $refused == "" then null else $refused end), apply_waits: $waits, affected: $affected,
+      confirm: (if $confirm == "" then null else $confirm end)}'
 }
 
 # cel gateway pools set [--file f | stdin] [--check] [--dry-run] [--json]: the whole
@@ -2594,7 +3017,8 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
     esac
     shift
   done
-  _GWP_JSON=$json _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=()
+  _GWP_JSON=$json _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=() _GWP_GIVEN="" _GWP_AFFECTED=null \
+    _GWP_CONFIRM="" _GWP_NEEDS=false _GWP_LIST_CHANGED=false _GWP_WAITS=false
   role="$(_gateway_pools_agent)"
   if [ "$check" = 0 ] && [ "$dry" = 0 ] && [ -n "$role" ]; then
     _gwp_err "saving the gateway pools is the owner's, from his own shell - an agent ($role) may not; check a draft with cel gateway pools set --check (or --dry-run) and read the pools with cel gateway pools --json"
@@ -2684,6 +3108,8 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
   fi
   flock -u "$fd"; exec {fd}>&-
   if [ "$rc" = 0 ] && gateway_pools_applied; then
+    local plan_now; plan_now="$(_gateway_pools_plan "$js")"
+    _GWP_WAITS="$(_gateway_apply_waits "$plan_now")"
     # A profile in use on claude with no via: gateway stops the apply, so the
     # applied pools keep their old membership until it is fixed - say so.
     if [ "$(jq '.unchecked | length' <<<"$js")" -gt 0 ]; then
@@ -2691,8 +3117,19 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
     elif [ "$(jq '.unbilled | length' <<<"$js")" -gt 0 ]; then
       _gwp_say "pools stay applied on their old membership: a profile in use runs claude on the box's own login, so the apply stops - fix it, then cel gateway pools --apply"
     else
-      _gwp_say "pools are applied, so the gateway's prefixes follow the new membership - re-applying"
-      _gateway_pools_apply_run 0 || rc=1
+      # The re-apply is the apply: what it would stop serving is worked out first. A list that needs the owner's word waits for
+      # it, and the save stays: the applied pools keep their old membership until he applies. Only a re-apply that would change
+      # an account's prefix waits; a list with nothing that needs his word is applied now. Once it is applied, it no longer waits.
+      _gateway_affected_compute "$plan_now"
+      if [ "$_GWP_NEEDS" = true ]; then
+        if [ "$_GWP_WAITS" = true ]; then
+          _gwa_say_list "The re-apply waits. Applying the saved pools would stop serving these:"
+          _gwp_say "pools stay applied on their old membership until you apply: read the list above, then cel gateway pools --apply --confirm $_GWP_CONFIRM"
+        fi
+      else
+        _gwp_say "pools are applied, so the gateway's prefixes follow the new membership - re-applying"
+        if _gateway_pools_apply_run 0; then _GWP_WAITS=false; else rc=1; fi
+      fi
     fi
   fi
   _gwp_set_done "$rc" "$saved"
@@ -2702,20 +3139,26 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
 # cel gateway pools [--check] [--json] | --apply [--dry-run] [--json] | set ...
 _gateway_pools_cmd() {
   if [ "${1:-}" = set ]; then shift; _gateway_pools_set "$@"; return; fi
-  local json=0 apply=0 dry=0 a
-  for a in "$@"; do
+  local json=0 apply=0 dry=0 given="" a
+  while [ $# -gt 0 ]; do
+    a="$1"
     case "$a" in
       --check) ;;
       --json) json=1 ;;
       --apply) apply=1 ;;
       --dry-run) dry=1 ;;
-      *) die "cel gateway pools: unknown option '$a' (set, --check, --json, --apply, --dry-run)" ;;
+      --confirm) [ $# -ge 2 ] || die "cel gateway pools: --confirm takes the sum the apply printed"; given="$2"; shift ;;
+      --confirm=*) given="${a#--confirm=}" ;;
+      *) die "cel gateway pools: unknown option '$a' (set, --check, --json, --apply, --dry-run, --confirm)" ;;
     esac
+    shift
   done
+  if [ -n "$given" ] && [ "$apply" = 0 ]; then die "cel gateway pools: --confirm goes with --apply (the sum of the list the apply showed)"; fi
   if [ "$apply" = 1 ]; then
     local -a args=()
     [ "$dry" = 0 ] || args+=(--dry-run)
     [ "$json" = 0 ] || args+=(--json)
+    [ -z "$given" ] || args+=(--confirm "$given")
     gateway_pools_apply "${args[@]}"
     return
   fi
@@ -3114,11 +3557,14 @@ cel gateway - several subscriptions behind one loopback door
   cel gateway pools --check [--json] check gateway.pools in the box config: each
                                      pool's accounts, the workspace map, the default
                                      pool and overflow; each fault names its field
-  cel gateway pools --apply [--dry-run] [--json]
+  cel gateway pools --apply [--dry-run] [--json] [--confirm <sum>]
                                      apply the pools: prefix each claude account
                                      with its pool, then refuse unprefixed claude
                                      ids; launches name <pool>/<id>. --dry-run
-                                     changes nothing
+                                     changes nothing. First it names what would stop
+                                     serving: a run or sandbox asks first, with
+                                     --confirm <sum> (the sum the question showed);
+                                     box agents are listed, each with its restart
   cel gateway pools set [--file f] [--check] [--dry-run] [--json]
                                      save the pool settings as JSON (owner only;
                                      --check and --dry-run are open to agents)

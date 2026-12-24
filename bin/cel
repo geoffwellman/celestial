@@ -520,10 +520,13 @@ cel - the celestial plane
                                 check gateway.pools (named account pools), the
                                 workspace map and the default pool and overflow in
                                 the box config; --json gives it all as data
-  cel gateway pools --apply [--dry-run] [--json]
+  cel gateway pools --apply [--dry-run] [--json] [--confirm <sum>]
                                 apply them: prefix each claude account with its
                                 pool and refuse unprefixed claude ids; launches
-                                then name <pool>/<id>
+                                then name <pool>/<id>. First it names what would
+                                stop serving: a run or sandbox asks first, with
+                                --confirm <sum> (the sum the question showed); box
+                                agents are listed, each with its restart
   cel gateway pools set [--file f] [--check] [--dry-run] [--json]
                                 save the pool settings as JSON (owner only; --check
                                 and --dry-run are open to agents)

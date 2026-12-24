@@ -10,7 +10,7 @@ cel gateway status           # one row per account: provider, account id, org, p
 cel gateway login claude     # sign another subscription in (--no-browser: device flow)
 cel gateway logout <provider> <id>   # by account id
 cel gateway pools --check    # check gateway.pools in the box config (--json)
-cel gateway pools --apply    # serve each pool from its own accounts (--dry-run first)
+cel gateway pools --apply    # serve each pool from its own accounts (--dry-run first; --confirm <sum> when it asks)
 cel gateway pools set [--file f] [--check] [--dry-run] [--json]   # save the pool settings, core's pool too (owner; --check and --dry-run are open to agents)
 cel gateway account on|off <id> [--check] [--json]   # switch one account on or off, read back from the gateway (owner; --check is open to agents)
 cel gateway panel            # the loopback management panel's URL and an ssh -L tunnel
@@ -279,6 +279,34 @@ an agent asks for), and a PATCH that fails
 leaves `pools-applied.json` unwritten. Only that file turns the forced prefix on:
 pools in the box config alone, or a `cel update`, never do.
 
+**What the apply stops serving.** Before the first PATCH the apply works out, from its
+plan, what it would stop serving. An id is still served after the apply when it is not a
+claude id, or when its pool prefix is a pool with an account in the plan. Every spelling a
+launch can have is checked: `celgw/<pool>/<id>`, `celgw/omp/<id>`, `ompgw-claude/<pool>/<id>`,
+a bare `claude-...`, and a runtime's alias such as sonnet or opus. A model that is not known
+counts as cannot tell, never as fine. What is named, with cel's own words:
+
+- a pipeline run in progress, in every registered workspace: its product, run, step and
+  agent. Its Claude requests are refused from then on; the step stops when it times out, by
+  the time shown when that is known; its work is kept; start it again after the apply;
+- a sandbox agent whose receipt still names an id the apply would stop serving, with the
+  same words. A run's agent judges every live sandbox of that name in the run's workspace,
+  and names the refused ones; a sandbox that is only unknown is listed on its own;
+- a box agent, with the restart it needs. Box agents alone never ask: they are listed
+  before and after the apply, and under `--dry-run` too. A lane's model is read from its
+  folder's `launch-model` (its restart line does not carry it), when that file is for the
+  lane's runtime; a file that cannot be read or parsed is cannot tell;
+- a source that cannot be read (a sandbox receipt that is not JSON, or `cel agent list`
+  that fails), named in `unread` with why.
+
+A run or sandbox that is over is not listed. On a terminal the apply prints the list and
+asks one plain yes or no question, default no. Without a terminal and without a
+confirmation it refuses, changing nothing, and says to run `cel gateway pools --apply
+--confirm <sum>` with the sum the list printed. The sum is of the list shown, and it is
+worked out again right before the first PATCH: if it differs, nothing is applied and the
+new list is printed. The Accounts screen's Apply shows the same list, from the same cel
+answer.
+
 From then on every launch names its pool. omp launches on `celgw/<pool>/<id>`,
 pi on `ompgw-claude/<pool>/<id>`, a reviewer on `review.pool` (in the
 workspace's `review:` block), core on `core.pool` in the box config's `core:`
@@ -343,8 +371,14 @@ pool. Run `cel gateway refresh` after applying to register the pool ids at once.
 
 Subagents follow the same rule. An omp agent's subagents take their models from the box's omp `modelRoles` (task, tiny, plan, default and the rest). Once pools apply, each omp launch whose box roles name a Claude model also writes a per-launch `--config` overlay, 0600 and named `<name>.subagents.yml` beside the agent's Rex receipt, that names each Claude role in the launch's pool as `celgw/<pool>/<id>`, so `plan` moves through the gateway into the pool. Codex roles (`smol`, `advisor`) keep their native route: Codex is not pooled yet, and omp keeps the box's own model for every role the overlay does not name. A box with no Claude role gets no overlay and no `--config`. Every Claude role the overlay names must be a model the pool serves (the gateway's model list); a launch whose pool lacks one is refused by name before it starts. The overlay goes with the receipt and when a step or job ends; a herdr-backed agent has no receipt, so its overlay is replaced by each launch of that name. An omp agent with pools applied is refused in a sandbox by name: its subagents' pool roles are not carried into a sandbox yet. Before apply nothing is written and the launch line does not change. A pi agent's subagents inherit its parent's model, which is already the pool's.
 
-`cel gateway pools --apply --json` prints `{ok, applied, changed, refused, faults}`
-instead. Only the owner applies: the verb and the guard both refuse an agent, and
+`cel gateway pools --apply --json` prints `{ok, applied, changed, refused, faults,
+affected, confirm, needs_confirm, list_changed}` instead. `affected` is `{runs,
+sandboxes, agents, unread}`, each entry with cel's own `text`; `confirm` is the sum of
+that list, leaving out each sandbox's `state` (a sandbox that goes idle does not change the
+list the owner was shown; the JSON still carries `state`); `needs_confirm` is true while runs, sandboxes or unread sources need the
+owner's word; `list_changed` is true when `--confirm` names a list that is no longer the
+one shown. Under `--dry-run` the same object is printed and nothing changes. Only the
+owner applies: the verb and the guard both refuse an agent, and
 `--apply --dry-run` is refused to agents as well.
 
 **The door (the pool fence).** A launch that names its workspace's pool is
@@ -394,8 +428,14 @@ as `--check` checks the file, and invalid settings are refused with the check's
 words, writing nothing. A save changes only those keys of the box config,
 in one atomic rename: every other key and section, with its comments and order,
 is kept. Once pools are applied a save re-applies (the `--apply` path), so each
-account's prefix follows its new pool, and the JSON lists the accounts it
-changed. `--check` and `--dry-run` change nothing and are open to agents; a save
+account's prefix follows its new pool, and the JSON lists the accounts it changed. When
+that re-apply would stop serving a run or a sandbox, the save is still kept but the
+re-apply waits: the applied pools keep their old membership, cel prints the list, and says
+to apply with `--confirm <sum>`. Box agents alone do not hold it back; they are listed for
+a restart. `apply_waits` is true while the pools are applied and a re-apply would still
+change an account's prefix: `cel gateway pools --json` and the save's `--json` answer carry
+it. The Accounts screen then says the saved pools are not in force yet, and its Apply puts
+them in force (asking the same question as an apply). `--check` and `--dry-run` change nothing and are open to agents; a save
 and `--apply` are the owner's, from his own shell.
 
 **Core's pool.** Core has its own `core_pool` key: a pool name, which is checked
@@ -493,7 +533,10 @@ default; before Save the screen names where each lands - the default pool by nam
 or no pool - since that can be another person's pool. The draft holds only accounts
 the gateway lists and workspaces this box has, so Save drops a saved pool member or
 workspace map that names neither. Apply runs `cel gateway pools --apply
---json` after a question that says what happens. Both are the owner's: cel refuses
+--json` after a question that lists what it would stop serving (read first with `--dry-run
+--json`, the same words the terminal prints). When there is something to confirm, the
+button sends that list's sum, and if the list has moved the question shows the new one.
+Both are the owner's: cel refuses
 an agent, and an agent's request to either dashboard door is refused. The screen
 says whether the saved pools are applied or waiting to be applied.
 
