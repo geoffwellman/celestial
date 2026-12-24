@@ -297,7 +297,9 @@ counts as cannot tell, never as fine. What is named, with cel's own words:
   (`celgw/omp/...`) is taken out of the line. Box agents alone never ask: they are listed
   before and after the apply, and under `--dry-run` too. A lane's model is read from its
   folder's `launch-model` (its restart line does not carry it), when that file is for the
-  lane's runtime; a file that cannot be read or parsed is cannot tell;
+  lane's runtime; a file that cannot be read or parsed is cannot tell. Once pools apply,
+  every launch in Rex records the id it runs on with its pool in it, and the agent is judged
+  by that: one restarted from its line is not listed by the next apply;
 - a source that cannot be read (a sandbox receipt that is not JSON, or `cel agent list`
   that fails), named in `unread` with why.
 

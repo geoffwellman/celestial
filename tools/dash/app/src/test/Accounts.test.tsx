@@ -4,6 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { AccountsFeed } from "../accounts"
+import { hhmm } from "../format"
 import { accountsFeed, home, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 import { NO_ANSWER } from "../press"
@@ -29,8 +30,10 @@ const saveAnswer = (over: Record<string, unknown>) => ({
   ...over,
 })
 // the lines of cel's list, as cel words them (the page shows them as they are)
-const runLine = { product: "widget", id: "261208-090000-a1b2", step: "review", agent: "widget-orch", sandbox: null, model: "claude-opus-5-5", stops_by: "2026-12-24T16:00Z",
-  text: "run widget 261208-090000-a1b2, step review (widget-orch): its Claude requests are refused from then on; the step stops when it times out, by 2026-12-24T16:00Z; its work is kept; start it again after the apply" }
+// but for the time a step stops by: cel says it in UTC, the page in this box's zone
+const stopsBy = `${new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 16)}Z`
+const runWords = (by: string) => `run widget 261208-090000-a1b2, step review (widget-orch): its Claude requests are refused from then on; the step stops when it times out, by ${by}; its work is kept; start it again after the apply`
+const runLine = { product: "widget", id: "261208-090000-a1b2", step: "review", agent: "widget-orch", sandbox: null, model: "claude-opus-5-5", stops_by: stopsBy, text: runWords(stopsBy) }
 const sandboxLine = { id: "sbx-one", agent: "alpha-lane", workspace: "alpha", state: "running", models: ["claude-opus-5-5"], refused: "claude-opus-5-5",
   text: "sandbox sbx-one (agent alpha-lane, workspace alpha): its Claude requests are refused from then on; its work is kept; start it again after the apply" }
 const agentLine = { name: "alpha-lane", runtime: "claude", workspace: "alpha", model: "claude-opus-5-5", restart: "cel agent start solo --product alpha --lane lane --session-backend rex --model claude-opus-5-5 --restart",
@@ -276,7 +279,7 @@ test("Apply asks with cel's own list: each line as cel words it, and the button 
   expect(dialog).toHaveTextContent("Read what it does to work running now:")
   expect(dialog).not.toHaveTextContent("Nothing running now")
   const list = within(dialog).getByRole("list", { name: "What Apply would stop serving" })
-  expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual([runLine.text, sandboxLine.text, agentLine.text])
+  expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual([runWords(hhmm(stopsBy)), sandboxLine.text, agentLine.text])
   await user.click(within(dialog).getByRole("button", { name: "Apply and accept these" }))
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0].body).toEqual({ confirm: "0123456789abcdef" })
@@ -294,7 +297,7 @@ test("when cel says the list moved since it was shown, the question shows the li
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0].body).toEqual({ confirm: "1111111111111111" })
   const dialog = await screen.findByRole("alertdialog")
-  expect(within(within(dialog).getByRole("list", { name: "What Apply would stop serving" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([runLine.text, sandboxLine.text])
+  expect(within(within(dialog).getByRole("list", { name: "What Apply would stop serving" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([runWords(hhmm(stopsBy)), sandboxLine.text])
   expect(await screen.findByRole("status")).toHaveTextContent("The list changed since it was shown.")
   applyReply = null
   await user.click(within(dialog).getByRole("button", { name: "Apply and accept these" }))

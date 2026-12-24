@@ -577,12 +577,41 @@ test_claude_gateway_launch_names_the_pool_model_and_the_gateway_env() {
   _pools_clean
 }
 
+# THE MODEL ON THE RECEIPT IS THE ONE THE AGENT RUNS ON, once pools apply, on each runtime: its words may name no pool, and an
+# apply that judged it by them would list it for a restart it does not need. Before pools apply a pi or omp launch hands Rex
+# nothing, and its words are the ones it always had.
+test_a_launch_hands_rex_the_pooled_model_it_runs_on_once_pools_apply() {
+  _pools_ws; _pools_config
+  _rex_preflight() { :; }
+  gateway_omp_models_write() { :; }; gateway_omp_registered() { :; } # omp's own model catalog is not what this is about
+  _rex_launch() { printf '%s %s\n' "${_REX_GATEWAY_MODEL:-none}" "$(sed -n 's/.*--model \([^ ]*\).*/\1/p' <<<"${*:6}")" > "$T/handed"; _REX_PANE=rex/s1/b1; }
+  _handed() { # <profile> [launch words] -> "<the receipt's model> <the runtime's --model>"
+    : > "$T/handed"
+    (cd "$T" && _cmd_run_in_subshell orchestrator --repo widget --profile "$1" --session-backend rex --fresh "${@:2}" >"$T/out" 2>&1) || cat "$T/out"
+    cat "$T/handed"
+  }
+  local fail=0 want got
+  _is() { want="$1"; shift; got="$("$@")"; [ "$got" = "$want" ] || { printf '%s\n  wanted %s\n  got    %s\n' "$*" "$want" "$got"; fail=1; }; }
+  _is "none ompgw-claude/claude-opus-5-5" _handed gpi
+  _is "none celgw/omp/claude-opus-5-5" _handed gomp
+  _pools_apply
+  _is "ompgw-claude/work/claude-opus-5-5 ompgw-claude/work/claude-opus-5-5" _handed gpi
+  _is "ompgw-claude/work/claude-opus-5-5 ompgw-claude/work/claude-opus-5-5" _handed gpi --model ompgw-claude/claude-opus-5-5
+  _is "celgw/work/claude-opus-5-5 celgw/work/claude-opus-5-5" _handed gomp
+  _is "celgw/work/claude-opus-5-5 celgw/work/claude-opus-5-5" _handed gomp --model celgw/claude-opus-5-5
+  _is "celgw/personal/claude-opus-5-5 celgw/personal/claude-opus-5-5" _handed gomp --model celgw/personal/claude-opus-5-5
+  _core() { : > "$T/handed"; (cd /tmp && CEL_CORE_DIR="$CORE" _cmd_run_in_subshell core --session-backend rex --fresh >"$T/out" 2>&1) || cat "$T/out"; cat "$T/handed"; }
+  _is "celgw/work/claude-opus-5-6 celgw/work/claude-opus-5-6" _core
+  _pools_clean
+  return "$fail"
+}
+
 # Quota reads the actual launch, not a profile that might change afterwards.
 test_claude_gateway_launch_hands_rex_the_resolved_model_for_quota() {
   _claude_gw_ws; _pools_apply
   _rex_preflight() { :; }
   _rex_launch() {
-    printf '%s\n' "${_REX_CLAUDE_GATEWAY_MODEL:-none}" > "$T/receipt-model"
+    printf '%s\n' "${_REX_GATEWAY_MODEL:-none}" > "$T/receipt-model"
     printf '%s\n' "${*:6}" > "$T/args"
     _REX_PANE=rex/s1/b1
   }

@@ -126,6 +126,32 @@ LINES
   _ga_teardown
 }
 
+# APPLIED TWICE, WITH THE RESTART BETWEEN: an agent restarted from its line is not listed again. Its words still name no pool;
+# its receipt does (tests/run-cmd-agents.test.sh: a launch hands Rex the pooled model), and it is judged by that.
+test_gateway_apply_does_not_list_an_agent_again_once_it_was_restarted_onto_its_pool() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' js d lane='["agent","start","solo","--product","alpha","--lane","c-lane"]'
+  _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/omp/claude-opus-5-6\"]"
+  _ga_rex b-pi pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/claude-opus-5-6\"]"
+  d="$(_gw_ws lane-twice hustle '')"
+  _ga_rex c-lane pi "$d" "$lane"
+  printf '{"runtime":"pi","model":"ompgw-claude/claude-opus-5-6"}\n' >"$d/launch-model"
+  js="$(cmd_gateway pools --apply --json)" || { echo "the first apply failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.applied, [.affected.agents[].name]]' <<<"$js")" '[true,["a-omp","b-pi","c-lane"]]' || { _ga_teardown; return 1; }
+  # restarted from those lines
+  _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/claude-opus-5-6\"]" celgw/work/claude-opus-5-6
+  _ga_rex b-pi pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/claude-opus-5-6\"]" ompgw-claude/work/claude-opus-5-6
+  _ga_rex c-lane pi "$d" "$lane" ompgw-claude/work/claude-opus-5-6
+  js="$(cmd_gateway pools --apply --json)" || { echo "the second apply failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.applied, .affected]' <<<"$js")" '[true,{"runs":[],"sandboxes":[],"agents":[],"unread":[]}]' || { _ga_teardown; return 1; }
+  # its pool is gone from the settings: listed, with a line that starts it on the pool its workspace has now
+  _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/gone/claude-opus-5-6\"]" celgw/gone/claude-opus-5-6
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents[] | [.name, .model, .restart]]' <<<"$js")" \
+    '[["a-omp","celgw/gone/claude-opus-5-6","cel agent start orchestrator --product alpha --model celgw/claude-opus-5-6 --restart"]]' || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
 # A box agent whose launch the apply would refuse is LISTED BY NAME with the restart it needs, and nothing is asked for it:
 # the apply goes ahead. An agent on a served spelling is not listed at all.
 test_gateway_apply_lists_a_box_agent_by_name_with_its_restart_and_asks_nothing_for_it() {

@@ -2564,21 +2564,13 @@ _gateway_run_rows() {
   done < <(registry_names 2>/dev/null)
 }
 
-# A box agent's model spelling, from its receipt: "gw<TAB><spelling>" for a launch
-# through the gateway ("lane<TAB><spelling>" when it is the model a lane remembers
-# and would start on again), "direct<TAB>" for one that runs on the box's own login
-# (its profile is not via gateway), or "unknown<TAB>" when the receipt names no
-# model that can be read. The spelling is the gateway_model a claude gateway
-# launch was sent under, else the --model its launch words name, else its
-# profile's model. Once the pools apply, a claude profile launch names its pool,
-# which the receipt does not keep, so that is unknown too.
-_gateway_row_spelling() { # <row json>
-  local row="$1" gm model profile ws via pm cwd rt lf lm
-  declare -F profile_get >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
-  gm="$(jq -r '.gateway_model // ""' <<<"$row")"
-  if [ -n "$gm" ]; then printf 'gw\t%s' "$gm"; return 0; fi
+# The model a box agent's restart line starts it on, whatever its profile says: "named<TAB><model>" for the --model in its
+# launch words or the model a lane remembers, "none<TAB>" when neither names one, "unknown<TAB>" when a lane's memory cannot
+# be read.
+_gateway_row_named() { # <row json>
+  local row="$1" model cwd rt lf lm
   model="$(jq -r '(.relaunch // []) as $a | ($a | index("--model")) as $i | if $i == null then "" else ($a[$i + 1] // "") end' <<<"$row")"
-  if [ -n "$model" ]; then printf 'gw\t%s' "$model"; return 0; fi
+  if [ -n "$model" ]; then printf 'named\t%s' "$model"; return 0; fi
   # A lane keeps its model in <its folder>/launch-model (run.sh _run_lane_choices_commit), never in its relaunch words, so that
   # file's model comes before the profile's. A file that cannot be read or parsed, or names no model, is unknown (never fine); a
   # file for another runtime is not this lane's model; a lane with no folder on its receipt has no file to read, so is unknown.
@@ -2590,11 +2582,31 @@ _gateway_row_spelling() { # <row json>
       if [ ! -f "$lf" ] || [ ! -r "$lf" ] || ! jq -e 'type == "object"' "$lf" >/dev/null 2>&1; then printf 'unknown\t'; return 0; fi
       if [ "$(jq -r '.runtime // ""' "$lf")" = "$rt" ]; then
         lm="$(jq -r 'if (.model | type) == "string" then .model else "" end' "$lf")"
-        if [ -n "$lm" ]; then printf 'lane\t%s' "$lm"; else printf 'unknown\t'; fi
+        if [ -n "$lm" ]; then printf 'named\t%s' "$lm"; else printf 'unknown\t'; fi
         return 0
       fi
     fi
   fi
+  printf 'none\t'
+}
+
+# A box agent's model spelling, from its receipt: "gw<TAB><spelling>" for a launch
+# through the gateway, "direct<TAB>" for one that runs on the box's own login
+# (its profile is not via gateway), or "unknown<TAB>" when the receipt names no
+# model that can be read. The spelling is the gateway_model the launch was recorded
+# with, else the model its restart line names, else its profile's model. Once the
+# pools apply, a claude profile launch names its pool: a receipt from before cel
+# kept that does not say which, so that is unknown too.
+_gateway_row_spelling() { # <row json>
+  local row="$1" gm kind model profile ws via pm
+  declare -F profile_get >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
+  gm="$(jq -r '.gateway_model // ""' <<<"$row")"
+  if [ -n "$gm" ]; then printf 'gw\t%s' "$gm"; return 0; fi
+  IFS=$'\t' read -r kind model < <(_gateway_row_named "$row")
+  case "$kind" in
+    named) printf 'gw\t%s' "$model"; return 0 ;;
+    unknown) printf 'unknown\t'; return 0 ;;
+  esac
   profile="$(jq -r '(.relaunch // []) as $a | ($a | index("--profile")) as $i | if $i == null then "" else ($a[$i + 1] // "") end' <<<"$row")"
   ws="$(jq -r '.workspace // ""' <<<"$row")"
   if [ -z "$profile" ] || [ ! -d "$ws" ] || ! profile_exists "$ws" "$profile" 2>/dev/null; then printf 'unknown\t'; return 0; fi
@@ -2605,21 +2617,13 @@ _gateway_row_spelling() { # <row json>
   if [ -n "$pm" ]; then printf 'gw\t%s' "$pm"; else printf 'unknown\t'; fi
 }
 
-# The fate of one box agent after the apply, as "<verdict> <US> <spelling> <US> <explicit 0|1>": served, refused, unknown (its
-# model is not known) or direct (its profile runs on the box's own login, which the apply does not touch). explicit is 1 when
-# its restart line starts it on that same model: the --model its launch named, where its receipt keeps no gateway_model of its
-# own, or the model a lane remembers.
+# The fate of one box agent after the apply, as "<verdict> <US> <spelling>": served, refused, unknown (its model is not
+# known) or direct (its profile runs on the box's own login, which the apply does not touch).
 _gateway_box_verdict() { # <row json> <keep>
-  local row="$1" keep="$2" kind sp explicit=0 v
-  IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$row")
-  case "$kind" in
-    direct) printf 'direct\x1f\x1f0'; return 0 ;;
-    unknown) printf 'unknown\x1f\x1f0'; return 0 ;;
-    lane) explicit=1 ;;
-  esac
-  if [ -z "$(jq -r '.gateway_model // ""' <<<"$row")" ] && [ "$(jq -r '(.relaunch // []) | index("--model") != null' <<<"$row")" = true ]; then explicit=1; fi
-  v="$(_gateway_spelling_after_apply "$sp" "$keep")"
-  printf '%s\x1f%s\x1f%s' "$v" "$sp" "$explicit"
+  local kind sp
+  IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$1")
+  case "$kind" in direct|unknown) printf '%s\x1f' "$kind"; return 0 ;; esac
+  printf '%s\x1f%s' "$(_gateway_spelling_after_apply "$sp" "$2")" "$sp"
 }
 
 # A line the owner is asked about that cannot be read or told, with why, in cel's words.
@@ -2690,7 +2694,7 @@ _gwa_launch_model() { # <spelling>
 # listed but are not in the sum: the owner is never asked about a box agent alone. A step, sandbox or agent is named
 # once: a run's step is listed with its run, and its agent is not listed again on its own.
 _gateway_affected_compute() { # <plan json>
-  local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp explicit refused row name rt ws wsn words text
+  local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp named refused row name rt ws wsn words text
   local line stops sbrs sid sag sws sst smodels rids rmodels unk what to
   keep="$(_gateway_plan_pools "$plan")"
   _GWA_RUNS=() _GWA_SBX=() _GWA_AGT=() _GWA_UNREAD=()
@@ -2713,7 +2717,7 @@ _gateway_affected_compute() { # <plan json>
     matched+="$e"$'\n'
     row="$(_gwa_box_row_named "$e" "$box")"
     if [ -n "$row" ]; then
-      IFS=$'\x1f' read -r verdict sp explicit < <(_gateway_box_verdict "$row" "$keep")
+      IFS=$'\x1f' read -r verdict sp < <(_gateway_box_verdict "$row" "$keep")
       case "$verdict" in
         refused)
           stops="$(_gwa_stops_by "$f" "$g")"
@@ -2762,16 +2766,17 @@ _gateway_affected_compute() { # <plan json>
     [ -n "$name" ] && [ "$rt" != codex ] || continue
     [ -z "$(jq -r '.sandbox // ""' <<<"$row")" ] || continue
     grep -qxF -- "$name" <<<"$matched" && continue
-    IFS=$'\x1f' read -r verdict sp explicit < <(_gateway_box_verdict "$row" "$keep")
+    IFS=$'\x1f' read -r verdict sp < <(_gateway_box_verdict "$row" "$keep")
     ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
     case "$verdict" in
       unknown) _gwa_unread_add "agent $name" "its model is not recorded" ;;
       refused)
-        # its line starts it on the same model again: named in the line when the launch would refuse it as it is spelled now
-        to=""; [ "$explicit" = 0 ] || to="$(_gwa_launch_model "$sp")"
-        words="$(_gwa_restart_of "$row" "$([ "$to" = "$sp" ] || printf '%s' "$to")")"
+        # the model its line starts it on is respelled in the line when the launch would refuse it as it stands
+        IFS=$'\t' read -r _ named < <(_gateway_row_named "$row")
+        to="$(_gwa_launch_model "$named")"
+        words="$(_gwa_restart_of "$row" "$([ "$to" = "$named" ] || printf '%s' "$to")")"
         text="agent $name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${words:+: $words}"
-        if [ "$explicit$to" = 1 ]; then text+="; that line starts it on $sp again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi
+        if [ -n "$named" ] && [ -z "$to" ]; then text+="; that line starts it on $named again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi
         _GWA_AGT+=("$(jq -nc --arg n "$name" --arg rt "$rt" --arg ws "$ws" --arg m "$sp" --arg r "$words" --arg t "$text" \
           '{name: $n, runtime: $rt, workspace: $ws, model: $m, restart: ($r | if . == "" then null else . end), text: $t}')")
         ;;

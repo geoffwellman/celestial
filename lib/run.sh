@@ -2063,6 +2063,13 @@ _run_model_routes_gateway() { # <role> <model>
   [ -n "$2" ] && [ "$1" != reviewer ] && gateway_pools_applied && gateway_claude_route_p "$2"
 }
 
+# THE MODEL A RECEIPT KEEPS (_REX_GATEWAY_MODEL, lib/rex.sh): once pools apply, the id this launch runs on with its pool in
+# it, which its words need not name (--model ompgw-claude/<id> runs on the workspace's pool). `cel gateway pools --apply`
+# judges the agent by it. Nothing before pools apply, nor for a model that is on no pool.
+_run_pooled_model() { # <the model the launch resolved to>
+  ! gateway_pools_applied || [ -z "$(gateway_model_pool "$1")" ] || printf '%s' "$1"
+}
+
 # CLAUDE ON THE BOX'S OWN LOGIN, REFUSED ONCE POOLS ARE APPLIED. A claude launch
 # with no `via: gateway` route runs on the box's own Claude login, which belongs
 # to no pool: its agent bills outside every pool, and `cel quota` finds it only
@@ -2274,7 +2281,8 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
     dry_envprefix="$(GATEWAY_ENV=("OMP_GATEWAY_TOKEN=****" "CEL_SESSION_ID=****"); _run_launch_env core "$cwd" "$AGENT_ROLE_FILE" root "$runtime")"
   fi
 
-  local _REX_RELAUNCH; _REX_RELAUNCH="$(_run_rex_relaunch)"
+  local _REX_RELAUNCH _REX_GATEWAY_MODEL
+  _REX_RELAUNCH="$(_run_rex_relaunch)"; _REX_GATEWAY_MODEL="$(_run_pooled_model "$model")"
   local label=celestial/core
   if [ -n "$RESTART_PANE" ]; then
     _run_restart_in_place core "$RESTART_PANE" "$label" "$envprefix" "$dry_envprefix" "$prefix_required" "$dry" core "$runtime" "$cwd"
@@ -5388,12 +5396,14 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   _run_profile_gateway_setup "$runtime" "$agent_name" "$((1 - dry_run))" "$((1 - dry_run))" "$affinity"
   # A claude gateway route: its one --settings carries the route env, and
   # a sandbox cannot run it yet - refused before anything starts.
-  local _REX_CLAUDE_GATEWAY_MODEL=""
+  local _REX_GATEWAY_MODEL=""
+  [ -n "$sandbox" ] || _REX_GATEWAY_MODEL="$(_run_pooled_model "$model")"
   if [ "$runtime" = claude ]; then
     [ "${PROFILE_VIA:-}" != gateway ] || [ -z "$sandbox" ] \
       || die "cel agent start: a claude gateway route cannot run in a sandbox yet - give its profile no via: gateway"
     _run_claude_settings "$model" "$([ "${PROFILE_VIA:-}" = gateway ] && echo 1 || echo 0)"
-    [ "${PROFILE_VIA:-}" != gateway ] || _REX_CLAUDE_GATEWAY_MODEL="$launch_model"
+    # pools applied or not: cel quota tells a claude agent on the gateway from one on the box's own login by it
+    [ "${PROFILE_VIA:-}" != gateway ] || _REX_GATEWAY_MODEL="$launch_model"
   fi
   if [ "${#GATEWAY_ENV[@]}" -gt 0 ]; then
     prefix_required=1

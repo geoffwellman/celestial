@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
+import { resetAt } from "./format"
 import { failedWords } from "./press"
 
 // The Accounts screen's feed: GET /api/v2/accounts (the box's gateway accounts
@@ -401,9 +402,11 @@ export interface ApplyAnswer extends WriteAnswer {
 export type ApplyResult = { ok: true; answer: ApplyAnswer } | { ok: false; text: string; answer?: ApplyAnswer }
 
 // The lines of a list, in the order cel gives them: runs, sandbox agents, sources it cannot read, then box agents with the restart each needs.
+// They are cel's own words but for one thing: the time a run's step stops by is in UTC there, and in this box's zone here, as every time on the page is.
 export function applyLines(list: ApplyList | null): string[] {
   if (!list) return []
-  return [...list.runs, ...list.sandboxes, ...list.unread, ...list.agents].map((entry) => entry.text)
+  const runs = list.runs.map((run) => (run.stops_by ? run.text.replace(run.stops_by, resetAt(run.stops_by)) : run.text))
+  return [...runs, ...[...list.sandboxes, ...list.unread, ...list.agents].map((entry) => entry.text)]
 }
 
 // Whether the owner has something to confirm: a run, a sandbox agent or a source that cannot be read. Box agents never need it.
