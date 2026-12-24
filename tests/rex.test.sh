@@ -547,6 +547,15 @@ test_rex_live_receipt_without_turn_state_is_unknown_not_absent() {
   _rext_down
 }
 
+# The model an agent runs on, pool and all, is on its receipt whatever its runtime is.
+test_rex_receipt_keeps_the_pooled_model_of_any_runtime() {
+  _rext_setup
+  _REX_GATEWAY_MODEL=celgw/work/claude-opus-5-5 _rex_launch widget-orch omp "$RT/ws/repos/widget" widget \
+    'env CEL_ROLE=orchestrator' --model celgw/work/claude-opus-5-5 >/dev/null
+  assert_eq "$(cel_agent_list | jq -r '.result.agents[] | select(.name == "widget-orch") | .gateway_model')" celgw/work/claude-opus-5-5 || { _rext_down; return 1; }
+  _rext_down
+}
+
 test_rex_claude_receipt_captures_only_an_explicit_native_resume_uuid() {
   _rext_setup
   cat >> "$CEL_MANIFEST" <<YAML
@@ -554,7 +563,7 @@ test_rex_claude_receipt_captures_only_an_explicit_native_resume_uuid() {
     bin: "$RT/bin/runtime"
 YAML
   local native=6b90062c-f7b9-4cf4-859c-6bba6e90df1d
-  _REX_CLAUDE_GATEWAY_MODEL=work/claude-opus-5-5 _rex_launch widget-orch claude "$RT/ws/repos/widget" widget \
+  _REX_GATEWAY_MODEL=work/claude-opus-5-5 _rex_launch widget-orch claude "$RT/ws/repos/widget" widget \
     'env CEL_ROLE=orchestrator' --resume "$native" --model work/claude-opus-5-5 >/dev/null
   assert_eq "$(cel_agent_list | jq -r '.result.agents[] | select(.name == "widget-orch") | .gateway_model')" work/claude-opus-5-5 || { _rext_down; return 1; }
   assert_eq "$(jq -r .agent_session.value "$CEL_REX_STATE/widget-orch.json")" "$native"

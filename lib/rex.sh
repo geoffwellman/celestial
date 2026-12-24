@@ -1638,7 +1638,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
   local tmp; tmp="$(mktemp "$d/.record.XXXXXX")"; chmod 600 "$tmp"
   jq -n --arg name "$name" --arg rt "$rt" --arg cwd "$cwd" --arg session "$session" --arg block "$block" \
     --argjson pid "$pid" --arg start "$start" --arg role "${env_role:-${role:-core}}" --arg workspace "${wsdir:-$cwd}" \
-    --arg gateway_model "${_REX_CLAUDE_GATEWAY_MODEL:-}" \
+    --arg gateway_model "${_REX_GATEWAY_MODEL:-}" \
     --arg repo "${repo:-}" --arg pr "${pr:-}" --arg native "$native" --argjson relaunch "${_REX_RELAUNCH:-null}" \
     --arg window "$window" --arg host "$host" --arg product "$product" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" --arg inbox "${_REX_INBOX:-}" \
     '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:(if $sandbox != "" then "unknown" else "working" end)}
@@ -1650,7 +1650,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
       | if $sandbox != "" then .sandbox=$sandbox else . end
       | if $inbox != "" then .inbox=$inbox else . end
       | if $native != "" then .agent_session={value:$native} else . end
-      | if $rt == "claude" and $gateway_model != "" then .gateway_model=$gateway_model else . end
+      | if $gateway_model != "" then .gateway_model=$gateway_model else . end
       | if $relaunch != null then .relaunch=$relaunch else . end' > "$tmp"
   mv "$tmp" "$file"; rm -f "$file.pid" "$file.pending"
   exec {lock}>&-
