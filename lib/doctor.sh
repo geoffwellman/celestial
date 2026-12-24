@@ -461,7 +461,7 @@ doctor_repo_owns_paths_lines() { # <wsdir> <workspace name> -> warning lines, or
 # Everything else it might contain is silently ignored by the merge, on
 # purpose - but silent is wrong for a hand-written, per-box, uncovered-by-CI
 # file, so doctor says out loud what the merge would otherwise just drop.
-doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_err; 1 if any
+doctor_ws_local_lines() { # <wsdir> <name> -> a red line for each, for each fails doctor; 1 if any
   local wsdir="$1" n="$2" localf="$1/workspace.local.yaml" fail=0
   [ -f "$localf" ] || return 0
   if ! yq . "$localf" >/dev/null 2>&1; then
@@ -472,7 +472,7 @@ doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_
   for k in $(yq -r 'keys_unsorted[]' "$localf" 2>/dev/null); do
     case " $_WS_LOCAL_KEYS " in
       *" $k "*) ;;
-      *) c_warn "$n: workspace.local.yaml declares '$k' - only ${_WS_LOCAL_KEYS// /, } are read from this file (the rest is team-only, from workspace.yaml), so this is silently ignored"; fail=1 ;;
+      *) c_err "$n: workspace.local.yaml declares '$k' - only ${_WS_LOCAL_KEYS// /, } are read from this file (the rest is team-only, from workspace.yaml), so this is silently ignored"; fail=1 ;;
     esac
   done
   local kind name
@@ -480,7 +480,7 @@ doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_
     while IFS= read -r name; do
       [ -n "$name" ] || continue
       if ! yq -e --arg n "$name" ".${kind}[]? | select(.name == \$n)" "$wsdir/workspace.yaml" >/dev/null 2>&1; then
-        c_warn "$n: workspace.local.yaml names $kind '$name', which workspace.yaml does not declare - this override is silently ignored"
+        c_err "$n: workspace.local.yaml names $kind '$name', which workspace.yaml does not declare - this override is silently ignored"
         fail=1
       fi
     done < <(yq -r ".${kind}[]?.name // empty" "$localf" 2>/dev/null)
@@ -491,7 +491,7 @@ doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_
     [ "$kind" = products ] && allowed="$allowed and . != \"orchestrator\""
     while IFS=$'\t' read -r name k; do
       [ -n "$k" ] || continue
-      c_warn "$n: workspace.local.yaml $kind '$name' declares '$k' - only role_profiles$([ "$kind" = products ] && printf ' and orchestrator: manual are' || printf ' is') read inside an entry, so this is silently ignored"
+      c_err "$n: workspace.local.yaml $kind '$name' declares '$k' - only role_profiles$([ "$kind" = products ] && printf ' and orchestrator: manual are' || printf ' is') read inside an entry, so this is silently ignored"
       fail=1
     done < <(yq -r ".${kind}[]? | .name as \$e | keys_unsorted[] | select($allowed) | [\$e, .] | @tsv" "$localf" 2>/dev/null)
   done
@@ -502,7 +502,7 @@ doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_
   while IFS=$'\t' read -r name v; do
     [ -n "$name" ] || continue
     [ "$v" = manual ] && continue
-    c_warn "$n: workspace.local.yaml product '$name' declares orchestrator: $v - ignored: locally only orchestrator: manual is honoured (it can turn this box's agent off, never on), so $name stays $(ws_orchestrator_mode "$wsdir" "$name" | cut -f1) as workspace.yaml says"
+    c_err "$n: workspace.local.yaml product '$name' declares orchestrator: $v - ignored: locally only orchestrator: manual is honoured (it can turn this box's agent off, never on), so $name stays $(ws_orchestrator_mode "$wsdir" "$name" | cut -f1) as workspace.yaml says"
     fail=1
   done < <(yq -r '.products[]? | select(has("orchestrator")) | [.name, (.orchestrator | tostring)] | @tsv' "$localf" 2>/dev/null)
   [ "$fail" -eq 0 ]
@@ -846,23 +846,53 @@ _doctor_watch_counts() { # -> "<watchers> <bash watchers>"
   done
   printf '%s %s' "${#all[@]}" "${#bash_keys[@]}"
 }
-_doctor_fork_rate() { # processes created per second over a short sample
-  local a b s="${CEL_DOCTOR_FORK_SECS:-2}"
-  # The sample length is also the divisor: a whole number of seconds or the default.
-  case "$s" in
-    ''|*[!0-9]*|0*) c_warn "CEL_DOCTOR_FORK_SECS='$s' is not a whole number of seconds - sampling for 2" >&2; s=2 ;;
-  esac
-  a="$(awk '/^processes/{print $2}' /proc/stat 2>/dev/null)" || { printf 0; return; }
-  sleep "$s"
-  b="$(awk '/^processes/{print $2}' /proc/stat 2>/dev/null)" || { printf 0; return; }
-  printf '%s' $(( (b - a) / s ))
-}
-doctor_exec_load_line() { # -> two lines (the load, then the bash watchers left); 1 when over a bound
-  local w b r wmax="${CEL_DOCTOR_WATCH_MAX:-60}" rmax="${CEL_DOCTOR_FORK_MAX:-200}"
-  read -r w b <<<"$(_doctor_watch_counts)"; r="$(_doctor_fork_rate)"
-  printf 'inbox watchers: %s (bound %s), box fork rate: %s/sec (bound %s)\n' "$w" "$wmax" "$r" "$rmax"
+doctor_exec_load_line() { # -> two lines (the watchers, then the bash ones left); 1 when over the bound
+  local w b wmax="${CEL_DOCTOR_WATCH_MAX:-60}"
+  read -r w b <<<"$(_doctor_watch_counts)"
+  printf 'inbox watchers: %s (bound %s)\n' "$w" "$wmax"
   printf 'bash watchers still running: %s\n' "$b"
-  [ "$w" -le "$wmax" ] && [ "$r" -le "$rmax" ]
+  [ "$w" -le "$wmax" ]
+}
+# THE RATE IS JUDGED OVER 10 TO 30 MINUTES, never over a moment (b262). A
+# steward pass starts some 300 processes a second for a minute or so, one pass
+# every five minutes, and the box about 50 otherwise: two seconds said which of
+# the two they had fallen in. Each tick's sample keeps the kernel's count of
+# processes since boot (cel-steward, steps/small.rs), so the oldest sample of
+# the last half hour, at least ten minutes old, gives the rate without waiting.
+# -> "<per second> <minutes>", or nothing: no such sample since the box booted.
+_doctor_started_since() {
+  local proc=/proc now boot f="${CEL_SAMPLES_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/samples.jsonl}"
+  cel_under_suite && proc="${CEL_PROC_DIR:-/proc}"
+  read -r now boot <<<"$(awk '/^processes /{p = $2} /^btime /{b = $2} END{print p, b}' "$proc/stat" 2>/dev/null)"
+  [ -n "$boot" ] && [ -r "$f" ] || return 0
+  tail -n 200 "$f" | jq -Rrn --argjson n "$now" --argjson b "$boot" --argjson t "$(date +%s)" '
+    def near: (. - $b) as $d | $d >= -2 and $d <= 2; # a clock step can move the boot time by a second
+    [inputs | fromjson? | select(type == "object" and (.boot | type) == "number" and (.boot | near) and (.started | type) == "number" and .started <= $n)
+      | {started, age: ($t - ((.ts | fromdateiso8601?) // $t))} | select(.age >= 600 and .age <= 1800)]
+    | max_by(.age) // empty | "\((($n - .started) / .age) | floor) \((.age / 60) | round)"' 2>/dev/null || true
+}
+# WHO STARTS THE MOST, by service or agent: ten seconds of watching, asked only
+# once the rate is over its bound. A process that ends between two looks is in
+# the total alone. Nothing when the runtime cannot say.
+_doctor_started_by() {
+  local out bin; bin="$(rt_bin_dir)/cel"
+  [ -x "$bin" ] && out="$("$bin" processes-started 10 2>/dev/null)" || return 0
+  awk 'NR == 1 { if ($0 !~ /^[0-9]+ [0-9]+$/) exit; all = $1; secs = $2; next }
+    { n = $1; sub(/^[0-9]+ /, ""); seen += n; if (NR <= 4) top = top (top == "" ? "" : ", ") $0 " " n }
+    END { if (top != "") printf "most now from %s (of %d whose starter was seen, %d started in %d s)", top, seen, all, secs }' <<<"$out"
+}
+# Its first words, `processes started:`, are how cel update tells box load from
+# what an install can break (_update_judge, lib/update.sh).
+doctor_started_line() { # one line; 1 when over the bound
+  local r m who max="${CEL_DOCTOR_FORK_MAX:-200}"
+  read -r r m <<<"$(_doctor_started_since)"
+  if [ -z "$r" ]; then
+    printf 'processes started: not judged yet - the steward has no sample from 10 to 30 minutes ago'; return 0
+  fi
+  printf 'processes started: %s/sec over the last %s min (bound %s)' "$r" "$m" "$max"
+  [ "$r" -gt "$max" ] || return 0
+  who="$(_doctor_started_by)"; printf '%s' "${who:+ - $who}"
+  return 1
 }
 
 doctor_suite_lock_line() { # -> one line when the box's suite lock has leaked
@@ -1659,6 +1689,7 @@ cmd_doctor() {
   local execline
   if execline="$(doctor_exec_load_line)"; then c_ok "${execline%%$'\n'*}"; else c_err "${execline%%$'\n'*}"; fail=1; fi
   c_ok "${execline#*$'\n'}"
+  if execline="$(doctor_started_line)"; then c_ok "$execline"; else c_err "$execline"; fail=1; fi
   local lockline; lockline="$(doctor_suite_lock_line)"
   [ -z "$lockline" ] || c_warn "$lockline"
 

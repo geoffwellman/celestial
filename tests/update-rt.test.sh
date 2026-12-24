@@ -91,6 +91,7 @@ EOS
   _update_stale_orchestrators() { :; }
   _update_stale_agents() { :; }
   _update_verify() { printf 'verify\n' >>"$LOG"; }
+  _update_before() { :; } # the same doctor, before the install
   # the box at v0.1.0 already runs its own runtime
   rt_ensure || return 1
 }

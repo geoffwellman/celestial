@@ -359,6 +359,120 @@ test_update_fails_when_the_installed_link_step_fails() {
   _upd_cleanup
 }
 
+# WHAT A RED DOCTOR MEANS AFTER AN UPDATE (b262). The update is run with the
+# real _update_verify, and a cel whose doctor says <before> until the plane has
+# moved and <after> from then on.
+_upd_with_doctors() { # <before: red lines> <after: red lines> -> $out, $rc
+  local real; real="$(declare -f _update_verify)"
+  _upd_channel_fixture
+  printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"
+  eval "$real"
+  _doctor_says() { # <red lines>
+    printf '  \033[32m✓\033[0m git\n'
+    [ -z "$1" ] || printf '%s\n' "$1" | while IFS= read -r l; do printf '  \033[31m✗\033[0m %s\n' "$l"; done
+    [ -n "$1" ] && printf '\033[31mdoctor: problems found\033[0m\n' || printf '\033[32mdoctor: OK\033[0m\n'
+  }
+  _doctor_says "$1" >"$T/doctor.before"; _doctor_says "$2" >"$T/doctor.after"
+  git clone -q -b main "$ORIGIN" "$T/dev"
+  git -C "$T/dev" config user.email t@example.com; git -C "$T/dev" config user.name tester
+  mkdir -p "$T/dev/bin"
+  printf '#!/bin/sh\n[ "$1" = doctor ] || exit 0\ncat "%s/doctor.before"; grep -q "problems" "%s/doctor.before" && exit 1; exit 0\n' "$T" "$T" >"$T/dev/bin/cel"
+  chmod +x "$T/dev/bin/cel"
+  git -C "$T/dev" add -A; git -C "$T/dev" commit -qm 'the cel before'; git -C "$T/dev" push -q origin main
+  git -C "$ROOT" fetch -q origin main; git -C "$ROOT" reset -q --hard origin/main
+  sed -i 's/doctor\.before/doctor.after/g' "$T/dev/bin/cel"
+  git -C "$T/dev" commit -qam 'the cel after'; git -C "$T/dev" push -q origin main
+  rc=0; out="$(cmd_update 2>&1)" || rc=$?
+}
+test_update_offers_no_rollback_for_box_load() {
+  local out rc
+  _upd_with_doctors "" "processes started: 426/sec over the last 28 min (bound 200) - most now from cel-steward 520"
+  assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$out" "the box is busy, which this update did not cause: processes started: 426/sec" || { echo "$out"; _upd_cleanup; return 1; }
+  [[ "$out" != *--rollback* ]] || { echo "offered a rollback: $out"; _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+test_update_offers_no_rollback_for_what_was_red_before_it() {
+  local out rc
+  # the same check, at another time and with another commit in it
+  _upd_with_doctors "steward: last ran 12 min ago at 0f31bd77, 2026-12-24 19:22" "steward: last ran 14 min ago at ac48eb52, 2026-12-24 19:27"
+  assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$out" "red before this update too: steward: last ran 14 min ago" || { echo "$out"; _upd_cleanup; return 1; }
+  [[ "$out" != *--rollback* ]] || { echo "offered a rollback: $out"; _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+test_update_offers_the_rollback_for_what_is_newly_red_and_names_it() {
+  local out rc
+  _upd_with_doctors "steward: last ran 12 min ago" $'steward: last ran 14 min ago\nprocesses started: 426/sec over the last 28 min (bound 200)\ngateway: the door does not answer'
+  assert_eq "$rc" 1 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$out" $'newly red:\n  gateway: the door does not answer\n' || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$out" "cel update --rollback" || { echo "$out"; _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+# WHAT MAKES TWO RED LINES THE SAME CHECK: only what moves by itself may differ.
+# A number in a name, a count or a status is another fault, and one old line
+# excuses one new one.
+_upd_judged() { # <before: red lines> <after: red lines> -> its words; its status
+  _UPDATE_BEFORE="$(mktemp)"; _UPDATE_AFTER="$(mktemp)"
+  { sed 's/^/  ✗ /' <<<"$1"; echo 'doctor: problems found'; } >"$_UPDATE_BEFORE"
+  { sed 's/^/  ✗ /' <<<"$2"; echo 'doctor: problems found'; } >"$_UPDATE_AFTER"
+  local rc=0; _update_judge 2>&1 || rc=$?
+  rm -f "$_UPDATE_BEFORE" "$_UPDATE_AFTER"; return "$rc"
+}
+test_update_takes_no_new_fault_for_one_that_was_there() {
+  local out was now
+  while IFS='|' read -r was now; do
+    ! out="$(_upd_judged "$was" "$now")" || { echo "passed over '$now' for '$was': $out"; return 1; }
+    assert_contains "$out" $'newly red:\n  '"$now" || return 1
+  done <<'E'
+widget-pr-863-review (alpha) is running without its inbox hook|widget-pr-864-review (alpha) is running without its inbox hook
+inbox watchers: 61 (bound 60)|inbox watchers: 900 (bound 60)
+gateway: HTTP 401 from the door|gateway: HTTP 500 from the door
+sandbox sbx-1797760367-0d1db5c6: no relay|sandbox sbx-1796374849-ab7dba2f: no relay
+dashboard: nothing answers on 127.0.0.1:7770|dashboard: nothing answers on 127.0.0.1:7780
+E
+  # two now for one then
+  ! out="$(_upd_judged 'an agent is deaf' $'an agent is deaf\nan agent is deaf')" || { echo "one line excused two: $out"; return 1; }
+  assert_contains "$out" "red before this update too: an agent is deaf" || return 1
+}
+test_update_knows_an_old_fault_by_all_but_its_age_and_commit() {
+  local out was now
+  while IFS='|' read -r was now; do
+    out="$(_upd_judged "$was" "$now")" || { echo "'$now' is not '$was': $out"; return 1; }
+  done <<'E'
+steward: last ran 12 min ago|steward: last ran 1h5m ago
+steward: runs 0f31bd77, not ac48eb52312d|steward: runs 1f2e3d4c, not 183bba6d8808
+card filed 2026-12-24T19:22:01+11:00, 95 s ago|card filed 2026-12-24T19:27:44+11:00, 3 minutes ago
+lock held since 19:22|lock held since 9:05:10
+E
+}
+# The doctor before the install cannot hold the update up: one that hangs is cut
+# short, and what it had said by then excuses nothing.
+test_update_offers_the_rollback_when_the_doctor_before_it_hung() {
+  local out rc=0 t0 T; T="$(mktemp -d)"; mkdir -p "$T/bin"
+  printf '#!/bin/sh\necho "  ✗ gateway: no answer"\nexec sleep 60\n' >"$T/bin/cel"; chmod +x "$T/bin/cel"
+  t0=$SECONDS
+  CEL_ROOT="$T" CEL_UPDATE_BEFORE_S=1 _update_before; _update_before_wait
+  [ $((SECONDS - t0)) -lt 30 ] || { echo "waited $((SECONDS - t0)) s for it"; rm -rf "$T"; return 1; }
+  _UPDATE_AFTER="$(mktemp)"; printf '  ✗ gateway: no answer\ndoctor: problems found\n' >"$_UPDATE_AFTER"
+  out="$(_update_judge 2>&1)" || rc=$?
+  rm -rf "$T"
+  assert_eq "$rc" 1 && assert_contains "$out" $'newly red:\n  gateway: no answer' || { echo "$out"; return 1; }
+}
+# A doctor from before that did not end says nothing of what was red, and one
+# from after that did not end is no clean bill: both offer the way back.
+test_update_offers_the_rollback_when_a_doctor_did_not_end() {
+  local out rc=0
+  _UPDATE_BEFORE="$(mktemp)"; _UPDATE_AFTER="$(mktemp)"
+  printf '  ✗ gateway: no answer\n' >"$_UPDATE_BEFORE"; printf '  ✗ gateway: no answer\ndoctor: problems found\n' >"$_UPDATE_AFTER"
+  out="$(_update_judge 2>&1)" || rc=$?
+  assert_eq "$rc" 1 && assert_contains "$out" "--rollback" || { echo "$out"; return 1; }
+  _UPDATE_BEFORE="$(mktemp)"; _UPDATE_AFTER="$(mktemp)"; rc=0
+  printf '  ✗ gateway: no answer\ndoctor: problems found\n' | tee "$_UPDATE_BEFORE" >/dev/null; printf '  ✗ gateway: no answer\n' >"$_UPDATE_AFTER"
+  out="$(_update_judge 2>&1)" || rc=$?
+  assert_eq "$rc" 1 && assert_contains "$out" "--rollback" || { echo "$out"; return 1; }
+}
+
 # A red doctor after an update is the exact moment someone needs to be told
 # there is a way back, and rollback has to actually re-apply the old build.
 test_update_verify_failure_offers_rollback_and_rollback_restores() {

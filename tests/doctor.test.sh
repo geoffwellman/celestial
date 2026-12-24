@@ -371,24 +371,71 @@ test_doctor_ssh_alias_matches_regardless_of_case() {
 }
 
 # Leaked inbox watchers are invisible until something counts them. Doctor
-# counts watchers and samples the box's fork rate, and says so in red over a
-# bound.
+# counts watchers, and says so in red over a bound.
 test_doctor_exec_load_is_quiet_green_under_the_bound() {
   _doctor_watch_counts() { printf '4 1'; }
-  _doctor_fork_rate() { printf 30; }
   local out; out="$(doctor_exec_load_line)"; local rc=$?
   assert_eq "$rc" "0"
   assert_contains "$out" "inbox watchers: 4"
-  assert_contains "$out" "30/sec"
   assert_contains "$out" "bash watchers still running: 1"
 }
 test_doctor_exec_load_is_red_over_the_bound() {
   _doctor_watch_counts() { printf '182 0'; }
-  _doctor_fork_rate() { printf 30; }
   assert_fails doctor_exec_load_line
-  _doctor_watch_counts() { printf '4 0'; }
-  _doctor_fork_rate() { printf 600; }
-  assert_fails doctor_exec_load_line
+}
+
+# THE PROCESS RATE (b262): the kernel's count now against the steward's samples
+# of the last half hour. <minutes ago>:<count> a sample, and the count now.
+_doctor_started_box() { # <count now> <minutes ago>:<count>...
+  T="$(mktemp -d)"; export CEL_PROC_DIR="$T/proc" CEL_SAMPLES_FILE="$T/samples.jsonl"
+  mkdir -p "$T/proc"; printf 'cpu 1\nbtime 1796000000\nprocesses %s\n' "$1" > "$T/proc/stat"; shift
+  local s; for s in "$@"; do
+    printf '{"ts":"%s","load":1,"panes":[],"started":%s,"boot":1796000000}\n' "$(date -u -d "@$(( $(date +%s) - ${s%%:*} * 60 ))" +%Y-%m-%dT%H:%M:%SZ)" "${s#*:}"
+  done > "$T/samples.jsonl"
+  _doctor_started_by() { printf 'most now from cel-steward 520'; }
+}
+# One steward pass is 317 a second for a minute and a half, going on right now:
+# over the half hour the box is at 100, and the line is green. The sample of two
+# minutes ago alone would say 300.
+test_doctor_one_burst_does_not_turn_the_process_rate_red() {
+  _doctor_started_box 1180000 28:1012000 13:1060000 2:1144000
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$out" "processes started: 100/sec over the last 28 min (bound 200)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_doctor_a_lasting_process_rate_is_red_and_names_who_starts_the_most() {
+  _doctor_started_box 1504000 28:1000000 13:1270000 2:1468000
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$out" "processes started: 300/sec over the last 28 min (bound 200) - most now from cel-steward 520" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# No verdict where there is nothing to judge by: samples only of the last ten
+# minutes, or older than half an hour, or from before the box booted, or a
+# steward from before the samples kept the count.
+test_doctor_process_rate_is_not_judged_without_a_sample_to_judge_by() {
+  local out
+  _doctor_started_box 9000000 9:1000 45:1000
+  out="$(doctor_started_line)" || { echo "red with no sample: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "not judged yet" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _doctor_started_box 9000000 20:1000
+  sed -i 's/"boot":1796000000/"boot":1700000000/' "$T/samples.jsonl"
+  assert_contains "$(doctor_started_line)" "not judged yet" || { rm -rf "$T"; return 1; }
+  printf '{"ts":"2026-01-01T00:00:00Z","load":1,"panes":[]}\nnot json\n' > "$T/samples.jsonl"
+  assert_contains "$(doctor_started_line)" "not judged yet" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The runtime's watch as a line: the three that start the most, and how many
+# were seen; nothing from a runtime that does not know the word.
+test_doctor_says_who_starts_the_most_processes() {
+  T="$(mktemp -d)"; rt_bin_dir() { printf '%s' "$T"; }
+  printf '#!/bin/sh\n[ "$1 $2" = "processes-started 10" ] || exit 9\nprintf "2310 10\\n520 cel-steward\\n120 widget-orch\\n61 cel-dash\\n9 other\\n"\n' > "$T/cel"; chmod +x "$T/cel"
+  assert_eq "$(_doctor_started_by)" "most now from cel-steward 520, widget-orch 120, cel-dash 61 (of 710 whose starter was seen, 2310 started in 10 s)" || { rm -rf "$T"; return 1; }
+  printf '#!/bin/sh\necho "cel 0.5.0 (abc)"\n' > "$T/cel"
+  assert_eq "$(_doctor_started_by)" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # ONE WATCHER PER PARENT, IN BOTH SHAPES. A fixture /proc (CEL_PROC_DIR, read
@@ -428,7 +475,6 @@ test_doctor_counts_inbox_watchers_once_per_parent_in_both_shapes() {
   # parents 100 (bash + Rust), 200 (Rust), 300 (bash, no --parent), 400 (Rust,
   # no --parent), 900 (bash through env); bash at 100, 300 and 900
   assert_eq "$(_doctor_watch_counts)" "5 3"
-  _doctor_fork_rate() { printf 30; }
   local out; out="$(doctor_exec_load_line)"
   assert_contains "$out" "inbox watchers: 5 (bound 60)"
   assert_contains "$out" $'\nbash watchers still running: 3'
@@ -439,15 +485,6 @@ test_doctor_counts_no_bash_watchers_once_only_rust_ones_remain() {
   rm -rf "$CEL_PROC_DIR"/{501,502,503,504,701,702,901}
   assert_eq "$(_doctor_watch_counts)" "3 0"
   rm -rf "$T"
-}
-# A sample length that is not a whole number of seconds is not a divisor: zero
-# and fractions fall back to the default sample instead of breaking doctor.
-test_regression_doctor_fork_rate_survives_a_zero_or_fractional_sample_length() {
-  local s r
-  for s in 0 0.5 junk; do
-    r="$(CEL_DOCTOR_FORK_SECS="$s" _doctor_fork_rate 2>/dev/null)"
-    [[ "$r" =~ ^[0-9]+$ ]] || { echo "CEL_DOCTOR_FORK_SECS=$s gave '$r'"; return 1; }
-  done
 }
 _doctor_pi_fixture() {
   _doctor_setup
