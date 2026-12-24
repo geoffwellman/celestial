@@ -156,8 +156,8 @@ When the steward asks you to stop for memory
   were adding, ranking or judging, what each waits on, and anything still
   running in the background. Let what finishes on its own finish.
 - Then end your turn and stay stopped; do not exit your runtime. The steward
-  restarts you in place once you are idle, and tells you; in a fresh session,
-  read the handoff first.
+  restarts you in place once you are idle, and tells you, or tells you that no
+  restart is coming: then carry on. In a fresh session, read the handoff first.
 
 When idle, write a short state summary - the top of the backlog, what is
 building, what waits for your judgement - and stop.

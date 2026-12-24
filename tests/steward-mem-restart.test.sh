@@ -505,6 +505,161 @@ test_steward_holds_an_asked_agent_to_the_window_when_its_restart_cannot_be_follo
   sp_teardown
 }
 
+# AN ASKED AGENT ALWAYS HEARS HOW IT ENDED. It stopped because it was asked to: when its memory falls back under the limit there
+# is no restart, and it is told so, with its memory now and its handoff, and told to carry on; root, who heard of the ask,
+# hears it is over. Once each. (2026-12-24: the steward said it on its own output alone, and the agent sat stopped an hour.)
+_mr_told() { _mail "${2:-alpha}" ".to == \"$1\" and (.message | contains(\"${3:-no restart is coming}\"))"; }
+test_steward_tells_an_asked_agent_back_under_the_limit_to_carry_on() {
+  _mr_box || { sp_teardown; return 1; }
+  local out msg handoff="$SP_FX/alpha/.cel/products/alpha/orchestrator/handoff.md"
+  _mr_agent alpha-orch 4981 5767168 solo working
+  _mr >/dev/null 2>&1
+  _mr_set alpha-orch '.agent_status = "idle"'
+  # its processes cannot be read for a moment: no reading, so nothing is over
+  mv "$CEL_PROC/4981" "$CEL_PROC/gone"; _mr >/dev/null 2>&1; mv "$CEL_PROC/gone" "$CEL_PROC/4981"
+  assert_eq "$(_mr_told alpha-orch)" 0 || { sp_teardown; return 1; }
+  _mr_proc 4981 1 100000 1800000 /usr/bin/omp --resume x
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mr_told alpha-orch)" 1 || { echo "$out"; sp_teardown; return 1; }
+  msg="$(jq -rs '[.[] | select(.to == "alpha-orch")] | last | .message' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_contains "$msg" "you are at 1.7G now, under the restart limit of 2.5G (memory.restart_mb). Carry on from where you stopped" || { sp_teardown; return 1; }
+  assert_contains "$msg" "your handoff is at $handoff if you wrote one" || { sp_teardown; return 1; }
+  assert_contains "$(jq -rs '[.[] | select(.to == "root")] | last | .message' "$CEL_INBOX_DIR/alpha.jsonl")" \
+    "alpha-orch is not restarted after all. It was asked to hand off and stop at 5.5G of memory; it is at 1.7G now" || { echo "$out"; sp_teardown; return 1; }
+  _mr >/dev/null 2>&1
+  assert_eq "$(_mr_told alpha-orch)" 1 || { sp_teardown; return 1; }
+  assert_eq "$(grep -cE '^mem-(ceiling|idle)-alpha-orch ' "$CEL_STEWARD_STATE")" 0 || { cat "$CEL_STEWARD_STATE"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+# A MESSAGE THAT CANNOT BE SENT KEEPS THE EPISODE: tried again next tick, and sent once. The same for the word that it was
+# restarted, and for root, who alone is mailed when the agent has already been told.
+_mr_mailbox() { # <ws> closed|open: its mailbox cannot be written, or can again
+  local d="$CEL_INBOX_DIR" w=a-w; [ "$2" = closed ] || w=u+w
+  [ "$2" = closed ] || chmod u+w "$d"
+  find "$d" -name "$1*" -exec chmod "$w" {} +
+  [ "$2" = open ] || chmod a-w "$d"
+}
+test_steward_tells_an_asked_agent_again_when_the_message_could_not_be_sent() {
+  _mr_box || { sp_teardown; return 1; }
+  local out
+  _mr_agent alpha-orch 4982 5767168 solo working
+  _mr >/dev/null 2>&1
+  _mr_set alpha-orch '.agent_status = "idle"'
+  _mr_proc 4982 1 100000 1800000 /usr/bin/omp --resume x
+  _mr_mailbox alpha closed; out="$(_mr 2>&1)"; _mr_mailbox alpha open
+  assert_eq "$(_mr_told alpha-orch)" 0 || { echo "the mailbox was not closed: $out"; sp_teardown; return 1; }
+  assert_contains "$out" "could not be mailed to it in alpha: it is told next tick" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(grep -c '^mem-ceiling-alpha-orch asked ' "$CEL_STEWARD_STATE")" 1 || { sp_teardown; return 1; }
+  out="$(_mr 2>&1)"; _mr >/dev/null 2>&1
+  assert_eq "$(_mr_told alpha-orch)" 1 || { echo "$out"; sp_teardown; return 1; }
+  # told already, root not yet
+  printf 'mem-ceiling-alpha-orch over 5632 under\n' > "$CEL_STEWARD_STATE"
+  local n; n="$(jq -s '[.[] | select(.to == "root" and (.message | contains("is not restarted after all")))] | length' "$CEL_INBOX_DIR/alpha.jsonl")"
+  jq -c 'select(.to != "root")' "$CEL_INBOX_DIR/alpha.jsonl" > "$T/box" && cat "$T/box" > "$CEL_INBOX_DIR/alpha.jsonl"
+  _mr >/dev/null 2>&1; _mr >/dev/null 2>&1
+  assert_eq "$n $(_mr_told alpha-orch) $(_mr_told root alpha 'is not restarted after all')" "1 1 1" || { sp_teardown; return 1; }
+  # restarted in its session, and that word could not be mailed
+  printf 'mem-ceiling-alpha-orch resumed 1000 5632\n' > "$CEL_STEWARD_STATE"
+  _mr_mailbox alpha closed; _mr >/dev/null 2>&1; _mr_mailbox alpha open
+  assert_eq "$(_mr_told alpha-orch alpha 'you were restarted in place')" 0 || { sp_teardown; return 1; }
+  _mr >/dev/null 2>&1; _mr >/dev/null 2>&1
+  assert_eq "$(_mr_told alpha-orch alpha 'you were restarted in place')" 1 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# ITS FRESH RESTART REFUSED (the agent still runs, in its resumed session): it is told that no more is coming, and to carry on.
+# A word that cannot be mailed is owed, and sent next tick with no second restart; the same after a fresh restart that worked.
+test_steward_tells_an_asked_agent_whose_fresh_restart_was_refused_to_carry_on() {
+  _mr_box || { sp_teardown; return 1; }
+  local out off="$SP_FX/alpha/.cel/products/alpha/orchestrator/handoff.md" said='a fresh restart from your handoff was refused'
+  _mr_agent alpha-orch 4988 5767168 solo idle
+  mkdir -p "${off%/*}"; echo 'open: widget#5' > "$off"
+  printf 'mem-ceiling-alpha-orch resumed 1000 5632\n' > "$CEL_STEWARD_STATE"
+  printf 'refused\tits receipt names no Rex terminal\n' > "$SP_FX/restart.out"
+  _mr_mailbox alpha closed; out="$(_mr 2>&1)"; _mr_mailbox alpha open
+  assert_eq "$(_restarts) $(_mr_told alpha-orch alpha "$said")" "alpha-orch fresh 0" || { echo "$out"; sp_teardown; return 1; }
+  out="$(_mr 2>&1)"; _mr >/dev/null 2>&1
+  assert_eq "$(_restarts) $(_mr_told alpha-orch alpha "$said")" "alpha-orch fresh 1" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$(jq -rs '.[] | select(.to == "alpha-orch") | .message' "$CEL_INBOX_DIR/alpha.jsonl")" "Carry on from where you stopped; your handoff is at $off" || { sp_teardown; return 1; }
+  assert_eq "$(grep -c '^mem-ceiling-alpha-orch ' "$CEL_STEWARD_STATE")" 0 || { sp_teardown; return 1; }
+  # the fresh restart worked, and its word could not be mailed
+  printf 'mem-ceiling-alpha-orch resumed 1000 5632\n' > "$CEL_STEWARD_STATE"; rm -f "$SP_FX/restart.out"
+  _mr_mailbox alpha closed; _mr >/dev/null 2>&1; _mr_mailbox alpha open
+  assert_eq "$(_mr_told alpha-orch alpha 'This is a new session')" 0 || { sp_teardown; return 1; }
+  _mr >/dev/null 2>&1; _mr >/dev/null 2>&1
+  assert_eq "$(_restarts) $(_mr_told alpha-orch alpha 'This is a new session')" "alpha-orch fresh alpha-orch fresh 1" || { sp_teardown; return 1; }
+  # the steward's state cannot be written: not told, or it would be told on every tick
+  printf 'mem-ceiling-alpha-orch asked 1000 5632\n' > "$CEL_STEWARD_STATE"
+  _mr_proc 4988 1 100000 1800000 /usr/bin/omp --resume x
+  chmod a-w "${CEL_STEWARD_STATE%/*}"; out="$(_mr 2>&1)"; chmod u+w "${CEL_STEWARD_STATE%/*}"
+  assert_eq "$(_mr_told alpha-orch)" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "cannot be written, so it could not be recorded as told" || { echo "$out"; sp_teardown; return 1; }
+  _mr >/dev/null 2>&1; assert_eq "$(_mr_told alpha-orch)" 1 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# MEMORY RESTARTS TURNED OFF, or its product switched off on this box, while an asked agent waits: no restart will come, so it is told.
+test_steward_tells_an_asked_agent_when_memory_restarts_are_turned_off() {
+  _mr_box || { sp_teardown; return 1; }
+  local out
+  _mr_agent alpha-orch 4983 5767168 solo working
+  _mr_agent beta-orch 4984 5767168 solo working beta
+  _mr >/dev/null 2>&1
+  _mr_set alpha-orch '.agent_status = "idle"'; _mr_set beta-orch '.agent_status = "idle"'
+  printf 'none\tproduct' > "$SP_FX/mode.beta"
+  printf 'memory:\n  restart: false\n' > "$CEL_CONFIG_FILE"
+  _mr_agent gamma-orch 4985 5767168 solo working   # never asked: not a word
+  _mr_set beta-orch '.pid = 4984'
+  out="$(_mr 2>&1)"; _mr >/dev/null 2>&1
+  assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mr_told alpha-orch alpha 'memory restarts have been turned off on this box')" 1 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "gamma-orch"')" 0 || { sp_teardown; return 1; }
+  # one restarted in its session and owed its word hears that, and root no "not restarted"; one being stopped hears nothing
+  _mr_agent delta-orch 4989 1800000 solo idle; _mr_agent eta-orch 4990 1800000 solo idle
+  mkdir -p "$CEL_REX_STATE/retirements"; : > "$CEL_REX_STATE/retirements/eta-orch-4990-100000-1.json"
+  printf 'mem-ceiling-delta-orch resumed 1000 5632\nmem-ceiling-eta-orch asked 1000 5632\n' >> "$CEL_STEWARD_STATE"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_mr_told delta-orch alpha 'you were restarted in place') $(_mr_told root alpha 'delta-orch is not restarted') $(_mail alpha '.to == "eta-orch"')" "1 0 0" || { echo "$out"; sp_teardown; return 1; }
+  rm -f "$CEL_CONFIG_FILE"
+  # on again, and beta asked anew: its product's switch is what ends it
+  _mr_set beta-orch '.agent_status = "working"'; rm -f "$SP_FX/mode.beta"; _mr >/dev/null 2>&1
+  _mr_set beta-orch '.agent_status = "idle"'; printf 'none\tproduct' > "$SP_FX/mode.beta"
+  out="$(_mr 2>&1)"; _mr >/dev/null 2>&1
+  assert_eq "$(_mr_told beta-orch beta 'product beta has been switched off on this box')" 1 || { echo "$out"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+# IDLE FOR HALF AN HOUR AND STILL NOT RESTARTED: root is told once, with what the restart waits on. Working in between starts the
+# half hour again.
+_mr_idle() { # <name> <seconds>: it has read idle that long
+  local f="$CEL_STEWARD_STATE"
+  awk -v k="mem-idle-$1" -v t="$(( $(date +%s) - $2 ))" '$1 == k { $2 = t } { print }' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+test_steward_names_an_asked_agent_whose_restart_still_waits_after_half_an_hour_idle() {
+  _mr_box || { sp_teardown; return 1; }
+  local out why='was asked to hand off and stop for a memory restart, and has been idle for'
+  _mr_agent alpha-orch 4986 5767168 solo working
+  _mr >/dev/null 2>&1
+  _mr_set alpha-orch '.agent_status = "idle"'
+  _mr_proc 4987 4986 900000 1000 python3 -m http.server   # its own server, started late: it reads busy
+  _mr >/dev/null 2>&1
+  _mr_idle alpha-orch 1700; _mr >/dev/null 2>&1
+  assert_eq "$(_mr_told root alpha "$why")" 0 || { sp_teardown; return 1; }
+  # a turn in between: the half hour starts again
+  _mr_set alpha-orch '.agent_status = "working"'; _mr >/dev/null 2>&1
+  _mr_set alpha-orch '.agent_status = "idle"'; _mr >/dev/null 2>&1
+  assert_eq "$(_mr_told root alpha "$why")" 0 || { sp_teardown; return 1; }
+  _mr_idle alpha-orch 1860; out="$(_mr 2>&1)"; _mr >/dev/null 2>&1
+  assert_eq "$(_mail alpha ".to == \"root\" and .kind == \"escalation\" and .fp == \"mem-idle-alpha-orch\"")" 1 || { echo "$out"; sp_teardown; return 1; }
+  out="$(jq -rs '.[] | select(.fp == "mem-idle-alpha-orch") | .message' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_contains "$out" "$why 31 minutes without it. It is at 5.5G of memory (limit 2.5G), and its restart still waits: process 4987 (python3 -m http.server) runs under it" || { sp_teardown; return 1; }
+  case "$out" in *"×"*) echo "said twice: $out"; sp_teardown; return 1 ;; esac
+  assert_eq "$(_restarts)" "" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 # CORE IS TOLD, NOT ASKED (root's mailbox is its own, in the box's first
 # workspace): once per episode, never restarted. AN AGENT ITS OWNER STOPPED
 # OR SWITCHED OFF IS LEFT ALONE: its retirement begun, its product `none` or
