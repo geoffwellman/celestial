@@ -17,6 +17,10 @@ import { Tailer, Normaliser, parseLines, sessionPath } from "./transcript.mjs";
 
 const die = (m, rc = 1) => { process.stderr.write(`cel agent: ${m}\n`); process.exit(rc); };
 const CEL = path.join(process.env.CEL_ROOT || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".."), "bin", "cel");
+// `cel inbox <args>`, read through the runtime (its export and cursors): a read that fails rejects with what it said.
+const inboxRead = (args) => new Promise((res, rej) => {
+  execFile(CEL, ["inbox", ...args], { timeout: 30000, maxBuffer: 256 << 20 }, (err, out) => (err ? rej(new Error(String(out || err.message).trim())) : res(out)));
+});
 const readJson = (cmd, args, timeout) => new Promise((res) => {
   execFile(cmd, args, { timeout, maxBuffer: 64 << 20 }, (err, out) => {
     if (err) return res(null);
@@ -125,21 +129,27 @@ async function tail(args) {
 async function receipt(args) {
   const id = args.find((a) => !a.startsWith("--"));
   if (!id || !/^\d+$/.test(id)) die("usage: cel inbox receipt <id> [--json]");
-  const dir = process.env.CEL_INBOX_DIR || path.join(process.env.XDG_DATA_HOME || path.join(process.env.HOME, ".local/share"), "cel/inbox");
+  // Every mailbox, one line each prefixed [ws]: the first workspace holding the id wins, and within it the last line.
+  let mail;
+  try { mail = await inboxRead(["export", "--all-workspaces"]); }
+  catch (e) { die(`the mailboxes cannot be read - unknown, not missing: ${e.message}`, 3); }
   let item = null, ws = null;
-  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
-    if (!f.endsWith(".jsonl")) continue;
-    const text = fs.readFileSync(path.join(dir, f), "utf8");
-    if (!text.includes(`"${id}"`)) continue;
-    for (const l of text.split("\n")) { try { const o = JSON.parse(l); if (o.id === id) { item = o; ws = f.slice(0, -6); } } catch {} }
-    if (item) break;
+  for (const line of mail.split("\n")) {
+    const m = /^\[([^\]]*)\] (.*)$/.exec(line);
+    if (!m || !m[2].includes(`"${id}"`)) continue;
+    try { const o = JSON.parse(m[2]); if (o.id === id && (ws === null || ws === m[1])) { item = o; ws = m[1]; } } catch {}
   }
   if (!item) die(`no message ${id} in any mailbox`, 2);
+  // The recipient's cursors: its own, and any kept for a reader of it (<to>.<reader>).
+  let cursors;
+  try { cursors = await inboxRead(["cursors", "--workspace", ws, "--json"]); }
+  catch (e) { die(`the cursors of ${ws} cannot be read - unknown, not unread: ${e.message}`, 3); }
   let cursor = "";
-  for (const f of fs.readdirSync(dir)) {
-    if (f === `${ws}.${item.to}.cursor` || (f.startsWith(`${ws}.${item.to}.`) && f.endsWith(".cursor"))) {
-      const c = fs.readFileSync(path.join(dir, f), "utf8").trim();
-      if (c.length > cursor.length || (c.length === cursor.length && c > cursor)) cursor = c;
+  for (const l of cursors.split("\n")) {
+    if (!l.trim()) continue;
+    const c = JSON.parse(l);
+    if (c.cursor === item.to || c.cursor.startsWith(`${item.to}.`)) {
+      if (c.mark.length > cursor.length || (c.mark.length === cursor.length && c.mark > cursor)) cursor = c.mark;
     }
   }
   const delivered = cursor !== "" && (cursor.length > id.length || (cursor.length === id.length && cursor >= id));

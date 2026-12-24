@@ -250,7 +250,7 @@ fleet_mail_doctor_line() { # <ws> -> one line, or nothing
   local mail n secs reader age
   if ! mail="$(cmd_inbox mail --workspace "$1" --for root 2>/dev/null)"; then
     [ "$(printf '%s' "$mail" | jq -r '.corrupt // false' 2>/dev/null)" = true ] || return 0
-    printf "  %s: root's mailbox %s is corrupt - its unread mail is unknown, not empty\n" "$1" "$(cmd_inbox path --workspace "$1")"
+    printf "  %s: root's mailbox is corrupt - its unread mail is unknown, not empty\n" "$1"
     return 0
   fi
   [ -n "$mail" ] || return 0

@@ -373,19 +373,26 @@ _DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(selec
 # each record's kind, so a line that merely mentions one is dropped there.
 # Each line is parsed on its own: one torn line (a write cut short) is
 # skipped, never the whole workspace's questions with it.
-decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
+# The record kinds a decide read takes from a mailbox: every kind the readers use.
+_DECIDE_READ_KINDS='decision,update,resolution,confirm,defer,return'
+
+# The open owner decisions of one workspace (see _decide_open_from), read by cel inbox export of
+# those kinds: none when the workspace has no mailbox; a mailbox that cannot be read fails it.
+decide_open_json() { # <ws>
+  cmd_inbox export --workspace "$1" --if-exists --kind "$_DECIDE_READ_KINDS" | _decide_open_from "$1"
+}
+
+# The open decisions in the records on stdin, one line each (of the read kinds), for <ws>.
+_decide_open_from() { # <ws>
   # DEFERRED CARDS (cel decide defer) are not in the queue: this leaves them
   # out, so every reader of the queue (the list, the dashboard, the steward's
   # stale reminder, the Focus Flow mirror) skips them as it should. A caller
   # that must see them too - to find a card by its id, to dedupe a re-ask -
   # sets _DECIDE_DEFERRED=with; =only is the deferred ones alone.
-  local f="${2:-}" dm="${_DECIDE_DEFERRED:-hide}"; [ -n "$f" ] || f="$(cmd_inbox path --workspace "$1")" || return 1
-  [ -s "$f" ] || return 0
-  # The mailbox streams through grep into jq, never held whole. grep: 0 for lines, 1 for none (no decisions, made 0 here),
-  # 2 for a mailbox that cannot be read - an error, not no decisions: status 1, under errexit and pipefail or not, and
-  # whatever the call's shape (bare, in a pipe, in $()). jq sits in a group that always succeeds.
-  { grep -E '"kind" *: *"(decision|update|resolution|confirm|defer|return)"' "$f" 2>/dev/null || [ $? -eq 1 ]; } \
-  | { jq -cnR --arg ws "$1" --arg now "$(date +%s)" --arg dm "$dm" "$_DECIDE_LATEST_JQ"'
+  local dm="${_DECIDE_DEFERRED:-hide}"
+  # The records come one line each, already of the read kinds, and jq reads them as a stream (never held whole). jq sits in a
+  # group that always succeeds: an unreadable mailbox is refused by the export, and pipefail fails the caller's pipeline.
+  { jq -cnR --arg ws "$1" --arg now "$(date +%s)" --arg dm "$dm" "$_DECIDE_LATEST_JQ"'
     [inputs | fromjson? | objects] |
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
     def _epoch: ((try (.[0:19] + "Z" | fromdateiso8601) catch null) // ($now | tonumber))
@@ -432,29 +439,34 @@ decide_open_json() { # <ws> [mailbox file: decide_all_json knows it already]
                # since the asker last touched it: a re-ask is not stale
                idle_secs: (($now | tonumber) - ([(.updated // .ts), (.returned // empty)] | map(_epoch) | max))} ]
     | map(select($dm == "with" or ($dm == "only" and .deferred == true) or ($dm != "only" and .deferred != true)))
-    | sort_by(.returned // .ts) | .[]' 2>/dev/null || true; } || return 1
-  [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+    | sort_by(.returned // .ts) | .[]' 2>/dev/null || true; }
 }
 
-# Every registered workspace, plus any that holds a mailbox file but has not
+# Every registered workspace, plus any that holds a mailbox but has not
 # reached the registry yet: a question filed there must not be invisible.
 _decide_all_ws() {
-  local dir; dir="$(cmd_inbox path --dir)" || return 1
-  { registry_names 2>/dev/null || true; local f; for f in "$dir"/*.jsonl; do
-      [ -f "$f" ] || continue
-      f="$(basename "$f" .jsonl)"
-      case "$f" in *.*) continue ;; esac   # x.archive.jsonl is not a mailbox
+  local names f; names="$(cmd_inbox workspaces)" || return 1
+  { registry_names 2>/dev/null || true; while IFS= read -r f; do
+      case "$f" in *.*) continue ;; esac   # x.archive is not a mailbox
       printf '%s\n' "$f"
-    done; } | awk 'NF && !seen[$0]++'
+    done <<< "$names"; } | awk 'NF && !seen[$0]++'
 }
 
-# The mailbox folder is asked for once, not once per workspace: each ask
-# starts the cel runtime, a third of a second apiece on a busy box.
+# The open decisions of one workspace, from the all-workspaces records (cel inbox export --all-workspaces:
+# each line prefixed [ws]), by the lines that prefix names.
+_decide_open_ws() { # <ws> <the all-workspaces records>
+  printf '%s\n' "$2" | sed -n "s/^\[$1\] //p" | _decide_open_from "$1"
+}
+
+# Every workspace's open decisions, from ONE read of every mailbox's read kinds (cel inbox export
+# --all-workspaces): a runtime start per workspace, a third of a second apiece on a busy box, would be
+# one per mailbox. Status 1, with the export's reason on stderr, when a mailbox cannot be read.
 decide_all_json() {
-  local ws dir f; dir="$(cmd_inbox path --dir 2>/dev/null || true)"
+  local ws all
+  all="$(cmd_inbox export --all-workspaces --if-exists --kind "$_DECIDE_READ_KINDS")" \
+    || { c_err "cel decide: a mailbox cannot be read, so its decisions are not listed: ${all}"; return 1; }
   for ws in $(_decide_all_ws); do
-    f=""; [ -z "$dir" ] || [ ! -f "$dir/$ws.jsonl" ] || f="$dir/$ws.jsonl"
-    decide_open_json "$ws" "$f"
+    _decide_open_ws "$ws" "$all"
   done | jq -cs 'sort_by(.returned // .ts) | .[]' 2>/dev/null || true
 }
 
@@ -1022,7 +1034,7 @@ _decide_list() {
     [ "$named" -eq 1 ] || die "cel decide list --mine: this login names no person (no me: in its workspace.local.yaml) - use --for <id>"
   fi
   local all
-  if [ "$deferred" -eq 1 ]; then all="$(_DECIDE_DEFERRED=only decide_all_json)"; else all="$(decide_all_json)"; fi
+  if [ "$deferred" -eq 1 ]; then all="$(_DECIDE_DEFERRED=only decide_all_json)" || die "cel decide list: a mailbox cannot be read - nothing is listed, and that is not no decisions"; else all="$(decide_all_json)" || die "cel decide list: a mailbox cannot be read - nothing is listed, and that is not no decisions"; fi
   # Narrowed to one workspace and/or one asker: an agent's own questions.
   if [ -n "$all" ] && { [ -n "$ws" ] || [ -n "$asker" ]; }; then
     all="$(jq -c --arg w "$ws" --arg a "$asker" \
@@ -1048,8 +1060,9 @@ _decide_list() {
 }
 
 # The record for <id> in whichever workspace holds it.
-_decide_find() { # <id> -> record json
-  _DECIDE_DEFERRED=with decide_all_json | jq -c --arg id "$1" 'select(.id == $id)' | sed -n 1p
+_decide_find() { # <id> -> record json; nothing (status 1) when a mailbox cannot be read
+  local all; all="$(_DECIDE_DEFERRED=with decide_all_json)" || return 1
+  printf '%s\n' "$all" | jq -c --arg id "$1" 'select(.id == $id)' | sed -n 1p
 }
 
 # Resolve the record and mail the asker. One function so answer and drop
@@ -1358,7 +1371,7 @@ _decide_defer_locked() { # <record> <by> <until-json> <why> <via>
 # return, ts keeps when it was first asked) - and its asker is told once. A
 # PR the forge cannot answer for now keeps its card deferred until next tick.
 _decide_return_due() {
-  local only="" dir ws f rec id kind until_e ev state now reason n=0
+  local only="" ws rec id kind until_e ev state now reason all n=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --workspace) only="${2:-}"; shift 2 || true ;;
@@ -1366,11 +1379,10 @@ _decide_return_due() {
     esac
   done
   now="$(_decide_now)"
-  dir="$(cmd_inbox path --dir)" || return 1
+  all="$(cmd_inbox export --all-workspaces --if-exists --kind "$_DECIDE_READ_KINDS")" \
+    || { c_err "cel decide return-due: a mailbox cannot be read - no deferred card is returned: ${all}"; return 1; }
   local -A seen=()
   for ws in ${only:-$(_decide_all_ws)}; do
-    f="$dir/$ws.jsonl"; [ -s "$f" ] || continue
-    grep -q '"kind" *: *"defer"' "$f" 2>/dev/null || continue
     while IFS= read -r rec; do
       [ -n "$rec" ] || continue
       id="$(jq -r .id <<< "$rec")"; kind="$(jq -r '.deferred_kind // ""' <<< "$rec")"; reason=""
@@ -1391,7 +1403,7 @@ _decide_return_due() {
       fi
       [ -n "$reason" ] || continue
       _decide_locked "$ws" _decide_return_locked "$ws" "$id" "$(jq -r .deferred_id <<< "$rec")" "$reason" </dev/null && n=$((n + 1))
-    done < <(_DECIDE_DEFERRED=only decide_open_json "$ws" "$f")
+    done < <(_DECIDE_DEFERRED=only _decide_open_ws "$ws" "$all")
   done
   [ "$n" -eq 0 ] || c_ok "returned $n deferred card(s) to the queue" >&2
   return 0

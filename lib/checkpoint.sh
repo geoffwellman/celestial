@@ -1015,16 +1015,19 @@ _ck_keep_seen() { # <file> <marks JSON>
 # that card: its prefill is no longer what happened, and a later card asks
 # it again with the corrected one.
 _checkpoint_harvest() { # <wsdir> <file>
-  local wsdir="$1" file="$2" box card res lab lines="" now outs
+  local wsdir="$1" file="$2" ws resolutions card res lab lines="" now outs
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  box="$(cmd_inbox path --workspace "$(ws_name "$wsdir")")" || return 1
-  [ -f "$box" ] || return 0
+  ws="$(ws_name "$wsdir")"; [ -n "$ws" ] || return 1
+  # The mailbox's resolutions, read once for every card (cel inbox export: a mailbox
+  # that cannot be read fails the harvest, it is not read as no answers).
+  resolutions="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution | { jq -cR 'fromjson? | select(.kind == "resolution")' 2>/dev/null || true; })" || return 1
+  [ -n "$resolutions" ] || return 0
   now="$(_ck_iso)"
   outs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = [$o.outcome, $o.happened])')"
   while IFS= read -r card; do
     [ -n "$card" ] || continue
-    res="$(jq -cR --arg id "$(jq -r .id <<<"$card")" 'fromjson? | select(.kind == "resolution" and .ref == $id)' "$box" 2>/dev/null | tail -n 1)"
+    res="$(printf '%s\n' "$resolutions" | jq -cR --arg id "$(jq -r .id <<<"$card")" 'fromjson? | select(.ref == $id)' 2>/dev/null | tail -n 1)"
     [ -n "$res" ] || continue
     if jq -e 'has("answer")' <<<"$res" >/dev/null; then
       lab="$(jq -nc --argjson c "$card" --argjson r "$res" '{answer: $r.answer, calls: $c.calls}' | _ck_labels answer)" || continue
@@ -1487,18 +1490,18 @@ _checkpoint_pr_url() { # <wsdir> <repo> <pr>
 # the card it is on until the owner answers or drops it; a card withdrawn
 # unanswered does not hold its calls back.
 _checkpoint_questions() { # <wsdir> <product> <file>
-  local wsdir="$1" product="$2" file="$3" ws box open input plan labs asks askrows rc=0
+  local wsdir="$1" product="$2" file="$3" ws answered open input plan labs asks askrows rc=0
   # The ask path's reads (the title, first line, link and media a card needs) run on the EXPLANATION budget, not the
   # labelling deadline: a labelling step always uses up its 60 seconds on outcomes, and a card needs these parts to be filed.
   local _CK_DEADLINE="${_CK_EXPLAIN_UNTIL:-0}" _CK_LATE=""
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  box="$(cmd_inbox path --workspace "$ws")" || return 1
+  answered="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution | { jq -cR 'fromjson? | select(.kind == "resolution" and (has("withdrawn") | not) and (has("answer") or has("dropped"))) | .ref' 2>/dev/null || true; })" || return 1
   open="$(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | .id]')"
   # The answered refs grow with the workspace's mailbox, so they reach jq as a file, never as one argument (128 KiB at most).
   input="$(_checkpoint_all "$file" | jq -cs --argjson open "$open" --arg since "$(_ck_since)" \
-    --slurpfile answered <([ -f "$box" ] && jq -cR 'fromjson? | select(.kind == "resolution" and (has("withdrawn") | not) and (has("answer") or has("dropped"))) | .ref' "$box") '
+    --slurpfile answered <(printf '%s\n' "$answered") '
     (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
     | (map(select(.kind == "label")) | reduce .[] as $l ({}; .[$l.id] = {label: $l.label, source: ($l.source // "owner")})) as $lab
     | ([.[] | select(.kind == "answer") | (.unclear // [])[]] | unique) as $unclear

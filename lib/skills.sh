@@ -1302,16 +1302,19 @@ _skills_reads() {
   fi
 }
 
-# The card's record (audit-state.json) with where it stands: open, moved, kept or dropped.
+# The card's record (audit-state.json) with where it stands: open, moved, kept or dropped. Status 1 when
+# its mailbox cannot be read: an unreadable answer is not an open card.
 _skills_card_now() { # -> JSON {} or the card with .state
-  local st card ws id box res
+  local st card ws id res
   st="$(_skills_state)"; card="$(jq -c '.card // empty' <<< "$st")"
   [ -n "$card" ] || { printf '{}'; return 0; }
   [ -z "$(jq -r '.state // empty' <<< "$card")" ] || { printf '%s' "$card"; return 0; }
   ws="$(jq -r .ws <<< "$card")"; id="$(jq -r .id <<< "$card")"
-  box="$(cmd_inbox path --workspace "$ws" 2>/dev/null || true)"
   res=""
-  [ -z "$box" ] || [ ! -f "$box" ] || res="$(jq -cR --arg id "$id" 'fromjson? | select(.kind == "resolution" and .ref == $id)' "$box" 2>/dev/null | tail -n 1)"
+  if [ -n "$ws" ]; then
+    res="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution | { jq -cR --arg id "$id" 'fromjson? | select(.kind == "resolution" and .ref == $id)' 2>/dev/null || true; } | tail -n 1)" \
+      || { printf 'cel skills audit: the mailbox of %s cannot be read - the card is not known\n' "$ws" >&2; return 1; }
+  fi
   if [ -z "$res" ]; then jq -c '. + {state: "open"}' <<< "$card"
   else jq -c --argjson r "$res" '. + {state: "answered", answer: ($r.answer // null), answered_at: ($r.ts // null), dropped: ($r.dropped // $r.withdrawn // null)}' <<< "$card"; fi
 }
@@ -1350,7 +1353,7 @@ _skills_review() {
     if [ "$tick" = 1 ] && [ "$(jq -r '.card.month // ""' <<< "$(_skills_state)")" != "$(date -u +%Y-%m)" ]; then due=1; fi
     [ "$due" = 0 ] || notes+=("$(_skills_lock _skills_review_ask "$out" "$ws")")
   fi
-  card="$(_skills_card_now | jq -c 'del(.names, .paths)')"
+  card="$(_skills_card_now | jq -c 'del(.names, .paths)')" || _skills_die "" "cel skills audit: could not read the card's mailbox"
   out="$(jq -c --argjson c "$card" --argjson notes "$(printf '%s\n' "${notes[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
     '. + {card: (if $c == {} then null else $c end), notes: $notes}' <<< "$out")"
   if [ "$json" = 1 ]; then printf '%s\n' "$out"; return 0; fi
@@ -1361,13 +1364,14 @@ _skills_review() {
 
 # File the month's card, once. -> one line for the notes: what was done, or nothing.
 _skills_review_ask() { # <audit json> <ws or "">
-  local a="$1" ws="$2" st days count title ctx ex cost opts fields route rec id month
+  local a="$1" ws="$2" st days count title ctx ex cost opts fields route rec id month cur
   st="$(_skills_state)"
   month="$(date -u +%Y-%m)"
   # one card at a time: a card not yet answered stands, and no second one is filed beside it
   case "$(jq -r '.card.id // ""' <<< "$st")" in
     "") ;;
-    *) [ "$(jq -r '.state // "" ' <<< "$(_skills_card_now)")" != open ] || { printf 'the %s card is still open; no second one filed' "$(jq -r '.card.month' <<< "$st")"; return 0; } ;;
+    *) cur="$(_skills_card_now)" || { printf 'the card could not be read; no second one filed'; return 0; }
+       [ "$(jq -r '.state // "" ' <<< "$cur")" != open ] || { printf 'the %s card is still open; no second one filed' "$(jq -r '.card.month' <<< "$st")"; return 0; } ;;
   esac
   days="$(jq -r .days <<< "$a")"; count="$(jq -r .count <<< "$a")"
   [ "$count" -gt 0 ] || { printf 'no learned skill is unread for %s days; no card' "$days"; return 0; }
@@ -1405,7 +1409,7 @@ _skills_card_waits() { # <why>
 # read since the card was filed keeps it out. Keep: their clock starts again.
 _skills_review_apply() { # <days> <tick: 1 when a timer runs it and a refusal is no error>
   local card now answer names rows keep=() n at moved why
-  now="$(_skills_card_now)"
+  now="$(_skills_card_now)" || { printf 'the card could not be read'; return 1; }
   [ "$(jq -r '.state // ""' <<< "$now")" = answered ] || { [ "$(jq -r '.state // ""' <<< "$now")" != open ] || printf 'the card is waiting for the owner'; return 0; }
   [ -z "$(jq -r '.applied // empty' <<< "$now")" ] || return 0
   answer="$(jq -r '.answer // ""' <<< "$now")"
