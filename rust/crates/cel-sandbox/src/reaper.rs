@@ -1226,7 +1226,7 @@ async fn provider_start(
             });
             x.note = Some(if unknown {
                 format!(
-                    "started at {} by someone cel cannot tell: its agent was not started",
+                    "started at {}, and cel cannot tell by whom: its agent was not started",
                     r.provider
                 )
             } else {

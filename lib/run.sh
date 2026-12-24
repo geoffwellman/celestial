@@ -6001,7 +6001,7 @@ _run_sandbox_mail() { # <host restart command>; reads _run_sandbox_of's answer
            elif ($life.retired_at | num) > 0 or ($life.destroy_pending_at | num) > 0 then "it is stopped and kept, and mail does not start it again (root was told)"
            else "it is stopped, and mail to it starts it again" end]
        elif ($life.provider_start | type) == "object" then
-         ["foreign", "it was started at its provider and is not taken for the owner, so its agent was not started (root was told)"]
+         ["foreign", "it was started at its provider, which cel does not take as the owner resuming it, so its agent was not started (root was told)"]
        elif $since > 0 and $now - $since < 180 then
          ["starting", "it started \($now - $since | ago) ago; its mail path is judged once it has run 3 minutes"]
        elif $relayed <= 0 then ["relay", "its mail relay has never passed"]
