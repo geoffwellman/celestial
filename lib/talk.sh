@@ -109,7 +109,7 @@ _talk_reply() {
     text="$(cat "$file")"
   fi
   text="$(printf '%s' "$text" | sed -e 's/[[:space:]]*$//')"
-  [ -n "$text" ] || _backlog_fail "cel talk reply: the answer is empty"
+  [ -n "$text" ] || _backlog_fail "cel talk reply: the answer is empty - nothing was sent"
   [ "${#text}" -le 4000 ] || _backlog_fail "cel talk reply: the answer is ${#text} characters - keep it to 4000, plain English for the owner"
   if [ "$kind" = working ]; then
     [ "${#text}" -le 300 ] && [[ "$text" != *$'\n'* ]] \

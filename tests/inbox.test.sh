@@ -171,6 +171,39 @@ test_inbox_survives_quotes_and_newlines() {
   rm -rf "$CEL_INBOX_DIR"
 }
 
+# A message read from a file still being written is an empty string. It is
+# refused before anything is written, so no reader is woken for nothing.
+test_inbox_send_refuses_a_blank_message_and_writes_nothing() {
+  _inbox_sandbox
+  local m out rc
+  for m in "" "   " $'\n\t \n'; do
+    rc=0; out="$(_cel_inbox send root "$m" --workspace demo 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "a blank message was sent: '$m' ($out)"; return 1; }
+    assert_contains "$out" "nothing was sent" || return 1
+  done
+  [ ! -s "$CEL_INBOX_DIR/demo.jsonl" ] || { echo "a refused message was written"; return 1; }
+  _cel_inbox send root " . " --workspace demo >/dev/null 2>&1 || { echo "a message with a word in it was refused"; return 1; }
+  assert_eq "$(_cel_inbox count --for root --workspace demo)" "1" || return 1
+  rm -rf "$CEL_INBOX_DIR"
+}
+
+# One already in a mailbox, from before, is still read, once and in its place.
+test_inbox_a_blank_message_already_there_still_reads() {
+  _inbox_sandbox
+  _cel_inbox send root "before" --from ana --workspace demo >/dev/null 2>&1
+  _cel_inbox send root "to be blanked" --from ana --workspace demo >/dev/null 2>&1
+  sed -i '2s/to be blanked//' "$CEL_INBOX_DIR/demo.jsonl"
+  assert_eq "$(sed -n 2p "$CEL_INBOX_DIR/demo.jsonl" | jq -r '.message')" "" || return 1
+  _cel_inbox send root "after" --from ana --workspace demo >/dev/null 2>&1
+  assert_eq "$(_cel_inbox count --for root --workspace demo)" "3" || return 1
+  local out; out="$(_cel_inbox read --for root --workspace demo)"
+  assert_contains "$out" "before" || return 1
+  assert_contains "$out" "after" || return 1
+  assert_eq "$(grep -c 'from ana' <<< "$out")" "3" || return 1
+  assert_eq "$(_cel_inbox count --for root --workspace demo)" "0" || return 1
+  rm -rf "$CEL_INBOX_DIR"
+}
+
 # ---- a mailbox that does not parse -----------------------------------------
 # A torn append (a disk that filled mid-write) leaves a line jq cannot read.
 # That is not "no mail": every look fails naming the file, and a read moves no

@@ -587,6 +587,13 @@ test_talk_reply_shows_on_its_own_talk_and_files_a_routine_notice() {
   assert_eq "$(jq -r .group_key <<<"$n")" "talk:widget"
   assert_eq "$(jq -r .title <<<"$n")" "Talk $a (widget): Added b3 Magic link at rank 1."
   assert_eq "$( (cd "$W" && "$CEL_ROOT/bin/cel" decide list --json) | jq -s 'map(select(.routine != true)) | length')" "0"
+  # an answer of nothing but white space is refused, and the one he has stays
+  local how blank=$' \n\t\n'; printf '%s' "$blank" > "$T/blank.md"; : > "$T/empty.md"
+  for how in "--text=" "--text=$blank" "--file=$T/empty.md" "--file=$T/blank.md" "--working= "; do
+    if ( cd "$W" && "$CEL_ROOT/bin/cel" talk reply "$a" "${how%%=*}" "${how#*=}" --product widget ) 2>"$T/err"; then echo "a blank answer was kept (${how%%=*})"; return 1; fi
+    assert_contains "$(cat "$T/err")" "nothing was sent" || return 1
+  done
+  assert_eq "$(curl -sf "$session$a" | jq -r .reply.text)" "$(cat "$T/answer.md")" || return 1
   # a talk the product does not have, or one of another product's, is refused
   if ( cd "$W" && "$CEL_ROOT/bin/cel" talk reply 00000000 --text x --product widget ) 2>"$T/err"; then echo "a reply to no talk was kept"; return 1; fi
   assert_contains "$(cat "$T/err")" "widget has no talk 00000000"

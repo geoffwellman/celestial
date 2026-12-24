@@ -679,6 +679,10 @@ cel decide - the owner's one queue of decisions, across every workspace
 EOS
 }
 
+# Nothing but white space: what a text read from a file still being written
+# comes to. A pattern, not =~, so BASH_REMATCH stays the caller's.
+_decide_blank() { [[ "$1" != *[![:space:]]* ]]; }
+
 _decide_ask() {
   local title="" recommend="" context="" blocks="" ws="" opts="[]" o label trade urgent=false first=false supersedes="" prs="[]" topic=owner
   local happened="" choice="" ifign="" gkey="" effects="[]"
@@ -687,6 +691,7 @@ _decide_ask() {
       --title) title="$2"; shift 2 ;;
       --option)
         o="$2"; label="${o%%::*}"; trade=""
+        ! _decide_blank "$label" || die "cel decide ask: --option needs a label (<label>::<tradeoff>), got '$o' - nothing was sent"
         [ "$label" != "$o" ] && trade="${o#*::}"
         opts="$(jq -c --arg l "$label" --arg t "$trade" '. + [{label: $l, tradeoff: $t}]' <<< "$opts")"
         shift 2 ;;
@@ -713,14 +718,14 @@ _decide_ask() {
       *) die "cel decide ask: unknown argument '$1'" ;;
     esac
   done
-  [ -n "$title" ] || die "cel decide ask: --title is required"
+  ! _decide_blank "$title" || die "cel decide ask: --title is required and cannot be blank - nothing was sent"
   _decide_topic_role "$topic" >/dev/null || die "cel decide ask: --topic must be one of $_DECIDE_TOPICS (got '$topic')"
   # THE OWNER DECIDES FROM THE CARD, so a question without real prose is
   # refused: a URL may ride along, but it does not count toward the minimum.
   local prose
   prose="$(printf '%s' "$context" | sed -E 's#[a-z]+://[^[:space:]]+##g' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
   if [ "${#prose}" -lt 120 ]; then
-    die "cel decide ask: --context needs real substance (at least 120 characters of prose; a bare URL does not count). Say, in plain English: what happened and why it needs the owner now; what each option does in practice (cost, risk, what breaks or waits); what you recommend and why; what happens if nobody answers. A URL may be added on top."
+    die "cel decide ask: --context needs real substance (at least 120 characters of prose; a bare URL does not count). Say, in plain English: what happened and why it needs the owner now; what each option does in practice (cost, risk, what breaks or waits); what you recommend and why; what happens if nobody answers. A URL may be added on top. Nothing was sent."
   fi
   if [ -n "$recommend" ]; then
     case "$recommend" in *[!0-9]*) die "cel decide ask: --recommend takes an option number" ;; esac
@@ -897,14 +902,14 @@ _decide_todo() {
     esac
     shift 2
   done
-  [ -n "$title" ] || die "cel decide todo: --title is required - the task, in the owner's words"
+  ! _decide_blank "$title" || die "cel decide todo: --title is required and cannot be blank - the task, in the owner's words. Nothing was sent."
   case "$title$action$gkey" in *$'\n'*) die "cel decide todo: --title, --action and --group-key are one line each" ;; esac
   # THE OWNER ACTS ON WHAT HAPPENED, so a to-do without it in plain words is
   # refused: a URL may ride along, but it does not count toward the minimum.
   local prose
   prose="$(printf '%s' "$happened" | sed -E 's#[a-z]+://[^[:space:]]+##g' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
   [ "${#prose}" -ge "$_DECIDE_TODO_MIN" ] \
-    || die "cel decide todo: --happened needs plain English (at least $_DECIDE_TODO_MIN characters of prose; a bare URL does not count): what happened, and why only the owner can do this. A URL may be added on top."
+    || die "cel decide todo: --happened needs plain English (at least $_DECIDE_TODO_MIN characters of prose; a bare URL does not count): what happened, and why only the owner can do this. A URL may be added on top. Nothing was sent."
   [ -z "$link" ] || [[ "$link" =~ ^https://[^[:space:]]+$ ]] || die "cel decide todo: --link takes one https:// URL, got '$link'"
   _decide_topic_role "$topic" >/dev/null || die "cel decide todo: --topic must be one of $_DECIDE_TOPICS (got '$topic')"
   local wsname
