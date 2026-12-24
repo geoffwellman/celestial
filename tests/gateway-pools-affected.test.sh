@@ -331,6 +331,8 @@ test_gateway_apply_reads_a_lane_launch_model_before_its_profile() {
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
   assert_eq "$(jq -c '[[.affected.agents[].name], [.affected.agents[].model], .affected.unread]' <<<"$js")" \
     '[["lane-pi"],["ompgw-claude/claude-opus-5-6"],[]]' || { _ga_teardown; return 1; }
+  # its restart line would start it on the remembered model again, so the line alone is not the way out
+  assert_contains "$(jq -r '.affected.agents[0].text' <<<"$js")" "starts it on ompgw-claude/claude-opus-5-6 again, which is refused, so add --model" || { _ga_teardown; return 1; }
   printf 'not json {\n' >"$d/launch-model"
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
   assert_contains "$(jq -r '.affected.unread[0].text' <<<"$js")" "cannot tell about agent lane-pi" || { _ga_teardown; return 1; }

@@ -1946,7 +1946,7 @@ _gateway_unchecked_line() {
 # unreadable.
 gateway_pools_json() {
   local base names wmap dp dov set_on applied accounts sign corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn="" chk=""
-  local name path kind mapped pool from p pp po why wrc look c u w errf ovl=""
+  local name path kind mapped pool from p pp po why wrc look c u w errf ovl="" out waits=false
   base="$(_gateway_pools_base_json)" || return 1
   declare -F profile_names >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
   declare -F registry_names >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/registry.sh"
@@ -2111,8 +2111,10 @@ gateway_pools_json() {
           then [{field: "gateway.sign_in", line: "gateway.sign_in: the sign-in state could not be read (\($sign.why)) - it is unknown for \($unk_ids | join(", ")), so none of them counts as usable: try again, or read the quota afresh with cel quota --refresh"}]
         else [{field: "gateway.sign_in", line: "gateway.sign_in: the sign-in state could not be read for \($unk_ids | join(", ")) - it is not counted as usable until cel quota --refresh reads it again"}] end)
     | .ok = (.faults | length == 0)')"
-  # apply_waits is read from the plan the apply would make (the auth files and the pools above): no gateway call
-  printf '%s' "$out" | jq -c --argjson w "$(_gateway_apply_waits "$(_gateway_pools_plan "$out")")" '.apply_waits = $w'
+  # apply_waits is read from the plan the apply would make (the auth files and the pools above): no gateway call, and no
+  # look at the auth files on a box whose pools are not applied
+  ! gateway_pools_applied || waits="$(_gateway_apply_waits "$(_gateway_pools_plan "$out")")"
+  printf '%s' "$out" | jq -c --argjson w "$waits" '.apply_waits = $w'
 }
 
 # The table, the pool each workspace gets, each warning and then each fault (one
@@ -2559,7 +2561,8 @@ _gateway_run_rows() {
 }
 
 # A box agent's model spelling, from its receipt: "gw<TAB><spelling>" for a launch
-# through the gateway, "direct<TAB>" for one that runs on the box's own login
+# through the gateway ("lane<TAB><spelling>" when it is the model a lane remembers
+# and would start on again), "direct<TAB>" for one that runs on the box's own login
 # (its profile is not via gateway), or "unknown<TAB>" when the receipt names no
 # model that can be read. The spelling is the gateway_model a claude gateway
 # launch was sent under, else the --model its launch words name, else its
@@ -2583,7 +2586,7 @@ _gateway_row_spelling() { # <row json>
       if [ ! -f "$lf" ] || [ ! -r "$lf" ] || ! jq -e 'type == "object"' "$lf" >/dev/null 2>&1; then printf 'unknown\t'; return 0; fi
       if [ "$(jq -r '.runtime // ""' "$lf")" = "$rt" ]; then
         lm="$(jq -r 'if (.model | type) == "string" then .model else "" end' "$lf")"
-        if [ -n "$lm" ]; then printf 'gw\t%s' "$lm"; else printf 'unknown\t'; fi
+        if [ -n "$lm" ]; then printf 'lane\t%s' "$lm"; else printf 'unknown\t'; fi
         return 0
       fi
     fi
@@ -2600,13 +2603,15 @@ _gateway_row_spelling() { # <row json>
 
 # The fate of one box agent after the apply, as "<verdict> <US> <spelling> <US> <explicit 0|1>": served, refused, unknown (its
 # model is not known) or direct (its profile runs on the box's own login, which the apply does not touch). explicit is 1 when
-# the spelling is the --model its launch named and its receipt keeps no gateway_model of its own.
+# its restart line starts it on that same model: the --model its launch named, where its receipt keeps no gateway_model of its
+# own, or the model a lane remembers.
 _gateway_box_verdict() { # <row json> <keep>
   local row="$1" keep="$2" kind sp explicit=0 v
   IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$row")
   case "$kind" in
     direct) printf 'direct\x1f\x1f0'; return 0 ;;
     unknown) printf 'unknown\x1f\x1f0'; return 0 ;;
+    lane) explicit=1 ;;
   esac
   if [ -z "$(jq -r '.gateway_model // ""' <<<"$row")" ] && [ "$(jq -r '(.relaunch // []) | index("--model") != null' <<<"$row")" = true ]; then explicit=1; fi
   v="$(_gateway_spelling_after_apply "$sp" "$keep")"
@@ -2746,7 +2751,7 @@ _gateway_affected_compute() { # <plan json>
       refused)
         words="$(_gwa_restart_of "$row")"
         text="agent $name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${words:+: $words}"
-        if [ "$explicit" = 1 ]; then text+="; its --model $sp is refused again on that line, so relaunch it on a pool model (--model <pool>/<id>)"; fi
+        if [ "$explicit" = 1 ]; then text+="; that line starts it on $sp again, which is refused, so add --model with a pool's own id (<pool>/<id>)"; fi
         _GWA_AGT+=("$(jq -nc --arg n "$name" --arg rt "$rt" --arg ws "$ws" --arg m "$sp" --arg r "$words" --arg t "$text" \
           '{name: $n, runtime: $rt, workspace: $ws, model: $m, restart: ($r | if . == "" then null else . end), text: $t}')")
         ;;

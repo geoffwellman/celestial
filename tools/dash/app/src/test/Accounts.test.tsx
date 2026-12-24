@@ -765,8 +765,19 @@ test("a save whose answer says the re-apply waits says the saved pools are not i
   await user.click(await screen.findByRole("option", { name: "personal" }))
   await user.click(screen.getByRole("button", { name: "Save" }))
   await waitFor(() => expect(saves()).toHaveLength(1))
-  expect(await screen.findByText("Saved, but not in force yet: applying it would stop work that is running. Press Apply to see what.")).toBeInTheDocument()
+  expect(await screen.findByText("Saved, but not in force yet: applying it may stop work that is running. Press Apply to see what.")).toBeInTheDocument()
   expect(screen.queryByText("Saved.")).toBeNull()
+})
+
+test("a save that waits for another reason never says that running work would stop", async () => {
+  feed = accountsFeed({ applied: true })
+  saveReply = { status: 200, body: JSON.stringify(saveAnswer({ saved: true, applied: true, apply_waits: true, affected: null, confirm: null })) }
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText("Saved, but not in force yet: press Apply to put it in force.")).toBeInTheDocument()
 })
 
 test("after a reload, a re-apply that waits leaves Apply on, says the saved pools are not in force yet, and never says already applied", async () => {

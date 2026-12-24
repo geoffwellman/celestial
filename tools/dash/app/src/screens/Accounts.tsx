@@ -238,7 +238,8 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
     const r = saveOf(pressed.sent)
     if (r.ok && r.answer.saved) {
       setDraft((d) => (d === sent ? null : d))
-      setSaid([r.answer.apply_waits ? "Saved, but not in force yet: applying it would stop work that is running. Press Apply to see what." : "Saved.", ...r.answer.changed])
+      const why = needsConfirm(r.answer.affected) ? "applying it may stop work that is running. Press Apply to see what." : "press Apply to put it in force."
+      setSaid([r.answer.apply_waits ? `Saved, but not in force yet: ${why}` : "Saved.", ...r.answer.changed])
       refresh()
       return
     }
