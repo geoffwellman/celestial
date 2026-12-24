@@ -171,7 +171,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
   // the disk line shows whenever free space is under the box floor (or under 10 GiB), and links to Hosts & spend
   const disk = shell?.box.disk ?? null
   const diskLow = disk?.free != null && (disk.level === "warn" || disk.level === "bad")
-  const riskCalls = (inbox.data?.items ?? []).filter(isRiskCard).flatMap((d) => (d.prs ?? []).map((p) => ({ key: `${d.id}|${p.ref}`, workspace: d.workspace, ref: p.ref, visuals: p.visuals ?? null, ui: p.ui ?? null })));
+  const riskCalls = (inbox.data?.items ?? []).filter(isRiskCard).flatMap((d) => (d.prs ?? []).map((p) => ({ key: `${d.id}|${p.ref}`, workspace: d.workspace, ref: p.ref, visuals: p.visuals ?? null, ui: p.ui ?? null, reading: p.reading === true })));
   // routine notices stay on Activity: Home's card is what happened, not what was reported about it
   const fresh = newsOf(news.data, mark).fresh
   const seen = fresh.filter((i) => i.kind !== "notice")
@@ -339,7 +339,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                   <li className="two-line" key={c.key}>
                     <Link href={hrefFor("/risk", c.workspace, { pr: c.ref })}>{c.ref}</Link>
                     <div style={{ gridColumn: "1 / -1" }}>
-                      <VisualStrip label={c.ref} visuals={c.visuals} ui={c.ui} />
+                      <VisualStrip label={c.ref} visuals={c.visuals} ui={c.ui} reading={c.reading} />
                     </div>
                   </li>
                 ))}

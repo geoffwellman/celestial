@@ -491,6 +491,26 @@ test_v2_inbox_with_a_risk_card_waits_for_nothing_it_does_not_show() {
   _v2_unhold; _v2_down
 }
 
+# A PR LIST THAT COMES IN AFTER THE PAGE'S WAIT (b264). Until then the risk card says its PR is still being read. Once the list
+# is in, the page's next look shows the picture found by it: the answer made without it was not kept. The one made with it is,
+# so the same list composes nothing again (`at` is when the answer was made).
+test_v2_a_pr_list_that_comes_late_shows_on_a_risk_card_at_the_next_look() {
+  _v2_boot || return 1
+  mkdir -p "$T/alpha/.cel/checkpoint"; _v2_call_ui 9 2 > "$T/alpha/.cel/checkpoint/widget.jsonl"
+  mkdir -p "$T/alpha/.cel/solo/widget/ABC-3-clash.shots/widget"; printf 'x' > "$T/alpha/.cel/solo/widget/ABC-3-clash.shots/widget/after.png"
+  printf '{"id":"1000000000000000051","ts":"%s","kind":"decision","to":"owner","asker":"checkpoint","group_key":"checkpoint-labels:widget","prs":[{"ref":"widget#9"}],"title":"Risk check: widget#9","options":[{"label":"Land","tradeoff":"ship it"},{"label":"Block","tradeoff":"hold it"}],"context":"The check let widget#9 through."}\n' "$(_v2_ago 600)" >> "$T/inbox/alpha.jsonl"
+  local pr='[.items[]? | select(.group_key == "checkpoint-labels:widget") | .prs[] | [.reading, [(.visuals // [])[].name]]]' i ats=""
+  # nothing is held from before a restart
+  _v2_restart_held 6 || { _v2_down; return 1; }
+  _v2_until 'decisions?ws=alpha' "$pr | length == 1" || { echo "no risk card while the list was read"; _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'decisions?ws=alpha')" | jq -c "$pr")" '[[true,[]]]' || { _v2_down; return 1; }
+  _v2_unhold
+  _v2_until 'decisions?ws=alpha' "$pr == [[false, [\"after.png\"]]]" || { echo "the list came in and the card did not show it: $(_v2_get "$(_v2_url 'decisions?ws=alpha')" | jq -c "$pr")"; _v2_down; return 1; }
+  for i in 1 2 3; do ats+="$(_v2_get "$(_v2_url 'decisions?ws=alpha')" | jq -r .at)"$'\n'; sleep 1; done
+  assert_eq "$(printf '%s' "$ats" | sort -u | wc -l | tr -d ' ')" 1 || { _v2_down; return 1; }
+  _v2_down
+}
+
 # A card answered while the dashboard was down: the copy still shows it, as the last good answer, but the server re-reads
 # the card live and refuses an answer to it, records nothing, and the live list drops it.
 test_v2_saved_card_answered_while_down_is_refused_by_the_server() {

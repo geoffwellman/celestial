@@ -54,6 +54,20 @@ test("a visual over the size the route serves is named with its size, never draw
   expect(screen.queryByText("Changes a UI - no screenshots or video yet")).toBeNull()
 })
 
+test("a PR still being read says so, and never that it has no pictures or that they are unavailable", () => {
+  for (const visuals of [[], null]) {
+    for (const ui of [true, false, null]) {
+      const { container, unmount } = render(<VisualStrip label="widget#12" visuals={visuals} ui={ui} reading />)
+      expect(container.textContent).toBe("Still reading this PR's details.")
+      unmount()
+    }
+  }
+  // the pictures from the list before stay, with the same line under them
+  render(<VisualStrip label="widget#12" visuals={[picture("a.png")]} ui reading />)
+  expect(screen.getByRole("button", { name: "Open a.png of widget#12" })).toBeTruthy()
+  expect(screen.getByText("Still reading this PR's details.")).toBeTruthy()
+})
+
 test("a read that failed says pictures are unavailable, never that the PR has none", () => {
   render(<VisualStrip label="widget#12" visuals={null} ui />)
   expect(screen.getByText("Pictures unavailable")).toBeTruthy()

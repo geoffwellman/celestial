@@ -1381,6 +1381,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       withinSaid(slow(`home:open:${wsKey(wss)}`, 60000, () => open(wss)), has, () => openHeld(wss)),
     ]);
     const prs = listed?.v ?? openHeld(wss) ?? [];
+    // what the card shows of a PR is not its last word while the list, or its own repo's part of it, is still being read
+    const late = openReading(wss);
+    const unread = (d, repo) => !listed || !!listed.behind || late.some((r) => r.ws === d.workspace && r.repo === repo);
     const targets = [];
     for (const d of risk) {
       const product = d.group_key.slice(RISK_GROUP.length);
@@ -1392,13 +1395,16 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         const calls = ckArr(ck?.calls).filter((c) => c?.kind === 'call' && c.ws === d.workspace && c.product === product && c.repo === repo && c.pr === number);
         const call = (head && calls.find((c) => typeof c.head === 'string' && c.head.startsWith(head))) || calls[0] || null;
         const pr = prs.find((x) => x.ws === d.workspace && x.repo === repo && x.number === number);
-        targets.push({ p, ui: call ? uiOf(call.evidence) : null, item: { ws: d.workspace, product, repo, number, branch: realBranch(call?.branch, pr?.headRefName), head: call?.head ?? null, currentHead: pr?.headRefOid } });
+        targets.push({ p, ui: call ? uiOf(call.evidence) : null, reading: unread(d, repo), item: { ws: d.workspace, product, repo, number, branch: realBranch(call?.branch, pr?.headRefName), head: call?.head ?? null, currentHead: pr?.headRefOid } });
       }
     }
     const visuals = await pullCards.visualsAt(targets.map((t) => t.item));
-    const found = new Map(targets.map((t, i) => [t.p, { visuals: visuals[i], ui: t.ui }]));
+    const found = new Map(targets.map((t, i) => [t.p, { visuals: visuals[i], ui: t.ui, reading: t.reading }]));
     return items.map((d) => (riskCardOf(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, ...(found.get(p) ?? { visuals: null, ui: null }) })) } : d));
   };
+  // an answer with a risk card whose PR is still being read is not kept (sharedOf): the pages are told when the list is in, and
+  // the kept answer would then hide it from them for as long as it stands (b264)
+  const riskRead = (v) => !(v?.items ?? []).some((d) => (d.prs ?? []).some((p) => p?.reading === true));
   // a failed visuals read says so on each risk card (visuals null: the strip says the pictures are unavailable, never none)
   const withRiskVisuals = (items) => attachRisk(items).catch(() => items.map((d) => (riskCardOf(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, visuals: null, ui: null })) } : d)));
 
@@ -3190,7 +3196,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       }
       // cel decide list reads each workspace's inbox mailbox (lib/decide.sh): kept while the inbox and the checkpoint records are
       // unchanged and its read is current for them (decisionsFresh), and 30 seconds otherwise: the net for what no file shows
-      case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, decisionFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: () => decisionsFresh() && !ckBehind.size, kept: DECISIONS_KEPT() }), at: Date.now() };
+      case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, decisionFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: () => decisionsFresh() && !ckBehind.size, kept: DECISIONS_KEPT(), whole: riskRead }), at: Date.now() };
       // the files themselves, read each ask (store.mjs keeps them parsed); the
       // gate is gate.py's, kept while no record changes
       case 'checkpoint': return { v: await sharedOf('checkpoint', wss, 15000, (w) => filesUnder(w, 'checkpoint', /\.jsonl$/), () => checkpointFeed(wss), { kept: 60000, fresh: checkpointFresh }), at: Date.now() };
@@ -3830,7 +3836,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // next ask composes again, the inner caches re-reading once their own floors allow.
   const partial = {};
   const failedRead = {};
-  const sharedOf = (name, wss, ttlMs, srcOf, fn, { env = '', kept = KEYED_TTL(), fresh = () => true, keyed = () => true } = {}) => {
+  // `whole`: false for an answer that says itself, somewhere in it, that a part is still being read.
+  const sharedOf = (name, wss, ttlMs, srcOf, fn, { env = '', kept = KEYED_TTL(), fresh = () => true, keyed = () => true, whole = () => true } = {}) => {
     // No re-read floor here: the reads a feed is composed from hold it (the gate's too: ckPages), and a second one, begun
     // at each compose, would keep a change back for up to two of them.
     // `feed:` apart from the keys the feed's own reads use (runs:<ws>, pfiles:<ws>): one key is one flight
@@ -3843,7 +3850,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       let v;
       try { v = await fn(); } catch (err) { failedRead[key] = err; delete partial[key]; throw err; }
       delete failedRead[key];
-      const keep = current && fresh(wss) && !(v && ((v.loading && v.loading.length) || (v.unavailable && v.unavailable.length)));
+      const keep = current && fresh(wss) && whole(v) && !(v && ((v.loading && v.loading.length) || (v.unavailable && v.unavailable.length)));
       // the next ask reads again (from the reads' own caches, so it costs no more than a compose)
       if (!keep) { partial[key] = v; delete flights[key]; return null; }
       delete partial[key];
@@ -4209,6 +4216,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     settled.add(sk);
     // a home whose roster failed is answered live but not kept: a copy of no agents would read as the box's truth
     if (name === 'home' && Array.isArray(v.unavailable) && v.unavailable.includes('agents')) return;
+    // cards whose PRs are still being read are live, but no copy: the next answer has them whole
+    if (name === 'decisions' && !riskRead(v)) return;
     const at = Date.parse(name === 'pipeline' ? v.read_at : v.at) || Date.now();
     const failed = Array.isArray(v.unavailable) ? [...v.unavailable].sort() : [];
     saved.note(name, key, failed);
