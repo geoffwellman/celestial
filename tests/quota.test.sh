@@ -269,6 +269,265 @@ test_a_gateway_account_that_cannot_be_read_still_says_its_window_reset() {
   _quota_teardown
 }
 
+# --- ONE EMAIL, TWO ORGANISATIONS (b256) ------------------------------------
+#
+# One person signed in to two organisations is two vault files with one email
+# and no account uuid. Both readings were kept under that email, so the second
+# read overwrote the first: a dead login passed as good, or a good one was
+# refused. Each sign-in file is its own account and keeps its own reading, and
+# its row says which organisation it is.
+_cpa_one_email_vault() {
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR"; chmod 700 "$CEL_CPA_AUTH_DIR"
+  jq -nc '{type: "claude", access_token: "fixture-cpa-dead", refresh_token: "fixture-cpa-refresh-dead",
+    expire: "2020-01-01T00:00:00Z", account: {email_address: "ana@alpha.test"}}' \
+    > "$CEL_CPA_AUTH_DIR/claude-aaaa1111-ana@alpha.test.json"
+  jq -nc '{type: "claude", access_token: "fixture-cpa-live", refresh_token: "fixture-cpa-refresh-live",
+    expire: "2099-01-01T00:00:00Z", account: {email_address: "ana@alpha.test"}}' \
+    > "$CEL_CPA_AUTH_DIR/claude-bbbb2222-ana@alpha.test.json"
+  printf '%s\n' fixture-cpa-live > "$T/fresh"
+  # the gateway's own refresh of the dead one was refused: that is what makes it a login
+  export CEL_GATEWAY_STATE="$T/gw" CEL_CPA_GATEWAY_URL="http://127.0.0.1:$(cat "$T/port")"
+  mkdir -p "$CEL_GATEWAY_STATE"; chmod 700 "$CEL_GATEWAY_STATE"
+  printf 'fixture-mgmt-secret\n' > "$CEL_GATEWAY_STATE/management-key"
+  chmod 600 "$CEL_GATEWAY_STATE/management-key"
+  jq -nc '{files: [
+    {name: "claude-aaaa1111-ana@alpha.test.json", status: "error", status_message: "invalid grant", unavailable: true},
+    {name: "claude-bbbb2222-ana@alpha.test.json", status: "active", status_message: ""}]}' > "$T/auth-files.json"
+}
+
+test_two_sign_ins_for_one_email_each_keep_their_own_reading() {
+  _quota_setup
+  _cpa_stub_server "$(_cpa_claude_body)" "$(_codex_body)" "$(_cpa_opencode_body)"
+  _cpa_one_email_vault
+  . "$CEL_ROOT/lib/quota.sh"
+  local out dead live human
+  out="$(subscription_list)"
+  # the cache is what the fleet and the steward read: it must hold a row for each sign-in, not one shared row
+  assert_eq "$(subscription_list --cached | jq '[.[] | select(.provider == "claude")] | length')" 2 || return 1
+  dead="$(printf '%s' "$out" | jq -c '.[] | select(.label == "ana@alpha.test (org aaaa1111)")')"
+  live="$(printf '%s' "$out" | jq -c '.[] | select(.label == "ana@alpha.test (org bbbb2222)")')"
+  assert_eq "$(printf '%s' "$dead" | jq -r '.extra.state')" needs_login
+  assert_eq "$(printf '%s' "$dead" | jq -r '.windows | length')" 0
+  assert_eq "$(printf '%s' "$live" | jq -r '.extra.state')" enabled
+  assert_eq "$(printf '%s' "$live" | jq -r '.windows[] | select(.name == "5h") | .used_pct')" 16
+  # the cache says the same to the fleet and the steward, which read it without asking anyone
+  assert_eq "$(subscription_list --cached | jq -r '[.[] | select(.provider == "claude") | .label] | sort | join(",")')" \
+    'ana@alpha.test (org aaaa1111),ana@alpha.test (org bbbb2222)'
+  # one file per sign-in, named by a hash: no email and no organisation in the name
+  assert_eq "$(ls "$CEL_CACHE" | grep -c '^subscription-claude-')" 2
+  assert_eq "$(ls "$CEL_CACHE" | grep -c '@')" 0
+  # the human answer draws each row with its own organisation
+  human="$(cmd_quota --refresh 2>/dev/null)"
+  assert_contains "$human" '(org aaaa1111)'
+  assert_contains "$human" '(org bbbb2222)'
+  unset CEL_CPA_GATEWAY_URL CEL_GATEWAY_STATE
+  _quota_stub_stop
+  _quota_teardown
+}
+
+# THE OLD SHARED READING IS NOT ANYONE'S (b256). Before a sign-in's file was part of its
+# name, two sign-ins with one email wrote one reading, and that reading is carried to
+# neither. A sign-in alone with its email keeps its reading under the new name, read
+# time and all: it is the same login, so the reading it had is its own.
+_cpa_legacy_name() { # <email> -> where a claude sign-in with that email (and no uuid) was kept before
+  printf '%s/subscription-claude-%s.json' "$CEL_CACHE" "$(printf 'claude\t%s' "$1" | sha256sum | cut -c1-16)"
+}
+
+test_an_old_shared_reading_is_carried_for_one_account_and_used_for_neither_of_two() {
+  _quota_setup
+  _cpa_stub_server "$(_cpa_claude_body)" "$(_codex_body)" "$(_cpa_opencode_body)"
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR"; chmod 700 "$CEL_CPA_AUTH_DIR"
+  jq -nc '{type: "claude", access_token: "fixture-cpa-solo", expire: "2099-01-01T00:00:00Z",
+    account: {email_address: "solo@alpha.test"}}' > "$CEL_CPA_AUTH_DIR/claude-cccc3333-solo@alpha.test.json"
+  jq -nc '{type: "claude", access_token: "fixture-cpa-dup-dead", expire: "2020-01-01T00:00:00Z",
+    account: {email_address: "dup@alpha.test"}}' > "$CEL_CPA_AUTH_DIR/claude-dddd4444-dup@alpha.test.json"
+  jq -nc '{type: "claude", access_token: "fixture-cpa-dup-live", expire: "2099-01-01T00:00:00Z",
+    account: {email_address: "dup@alpha.test"}}' > "$CEL_CPA_AUTH_DIR/claude-eeee5555-dup@alpha.test.json"
+  printf '%s\n' fixture-cpa-solo fixture-cpa-dup-live > "$T/fresh"
+  . "$CEL_ROOT/lib/quota.sh"
+  mkdir -p "$CEL_CACHE"
+  local r solo_new was cached out
+  r="$(_reset_iso 3600)"
+  solo_new="$(_sub_cache_file claude solo@alpha.test claude-cccc3333-solo@alpha.test.json)"
+  jq -nc --arg r "$r" '{provider: "claude", account: "solo@alpha.test", label: "solo@alpha.test", source: "cliproxy",
+    windows: [{name: "5h", scope: null, used_pct: 77, resets_at: $r}], extra: {state: "enabled", reason: ""}}' \
+    > "$(_cpa_legacy_name solo@alpha.test)"
+  jq -nc --arg r "$r" '{provider: "claude", account: "dup@alpha.test", label: "dup@alpha.test", source: "cliproxy",
+    windows: [{name: "5h", scope: null, used_pct: 99, resets_at: $r}], extra: {state: "enabled", reason: ""}}' \
+    > "$(_cpa_legacy_name dup@alpha.test)"
+  touch -d "@$(( $(date +%s) - 3600 ))" "$(_cpa_legacy_name solo@alpha.test)"
+  was="$(stat -c %Y "$(_cpa_legacy_name solo@alpha.test)")"
+  cached="$(subscription_list --cached)"
+  # the single account keeps its 77% under its new name, with the time it was read
+  assert_eq "$(printf '%s' "$cached" | jq -r '.[] | select(.label == "solo@alpha.test") | .windows[0].used_pct')" 77
+  [ ! -e "$(_cpa_legacy_name solo@alpha.test)" ] || { printf 'a single account kept its old name\n' >&2; return 1; }
+  assert_eq "$(stat -c %Y "$solo_new")" "$was"
+  # the shared one is used for neither: no row from it, and its name is gone
+  [ ! -e "$(_cpa_legacy_name dup@alpha.test)" ] || { printf 'the shared old reading survived\n' >&2; return 1; }
+  assert_eq "$(printf '%s' "$cached" | jq -r '[.[] | select((.label // "") | startswith("dup@"))] | length')" 0
+  # the next read asks each of them afresh: the dead one is not called live, the live one reads its own windows
+  out="$(subscription_list)"
+  assert_eq "$(printf '%s' "$out" | jq -r '[.[] | select((.label // "") | startswith("dup@")) | .extra.state] | sort | join(",")')" 'enabled,stale'
+  assert_eq "$(printf '%s' "$out" | jq -r '[.. | numbers | select(. == 99)] | length')" 0
+  _quota_stub_stop
+  _quota_teardown
+}
+
+# OMP'S OWN READING KEEPS ITS NAME (b256). omp's login for an account is kept under the provider and
+# account alone, the name a vault sign-in had before. Settling the old names must not take it for one,
+# the first time or on any later call, nor drop the saved reading with it.
+test_an_omp_reading_under_an_old_name_is_never_moved_or_dropped() {
+  _quota_setup
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR" "$CEL_CACHE"; chmod 700 "$CEL_CPA_AUTH_DIR"
+  local who old before
+  for who in solo dup; do
+    jq -nc --arg e "$who@alpha.test" '{type: "claude", access_token: "fixture-cpa", expire: "2099-01-01T00:00:00Z", account: {email_address: $e}}' \
+      > "$CEL_CPA_AUTH_DIR/claude-cccc3333-$who@alpha.test.json"
+  done
+  cp "$CEL_CPA_AUTH_DIR/claude-cccc3333-dup@alpha.test.json" "$CEL_CPA_AUTH_DIR/claude-dddd4444-dup@alpha.test.json"
+  . "$CEL_ROOT/lib/quota.sh"
+  for who in solo dup; do
+    jq -nc --arg e "$who@alpha.test" --arg r "$(_reset_iso 3600)" '{provider: "claude", account: $e, label: $e, source: "omp",
+      windows: [{name: "5h", scope: null, used_pct: 12, resets_at: $r}], extra: {state: "enabled", reason: ""}}' > "$(_cpa_legacy_name "$who@alpha.test")"
+  done
+  printf '{}' > "$(_quota_reading_file)"
+  before="$(cd "$CEL_CACHE" && stat -c '%n %i' subscription-*.json quota-reading.json)"
+  subscription_list --cached >/dev/null
+  assert_eq "$(cd "$CEL_CACHE" && stat -c '%n %i' subscription-*.json quota-reading.json)" "$before" || return 1
+  # and once settled, a file with an old name is nobody's to settle again: the vault is not even listed for it
+  old="$(_cpa_legacy_name solo@alpha.test)"
+  jq '.source = "cliproxy"' "$old" > "$T/r" && cat "$T/r" > "$old"
+  assert_eq "$(_cpa_accounts() { echo listed >&2; }; _sub_migrate_vault 2>&1)" "" || return 1
+  assert_eq "$(cd "$CEL_CACHE" && stat -c '%n %i' subscription-*.json quota-reading.json)" "$before" || return 1
+  _quota_teardown
+}
+
+# A SIGN-IN FILE THAT CANNOT BE READ SETTLES NOTHING (b256). Empty or cut short, it has no email, so the other
+# sign-in of that email looks like the only one. The shared reading must not go to it, then or later.
+test_an_old_reading_waits_until_every_sign_in_file_can_be_read() {
+  _quota_setup
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR" "$CEL_CACHE"; chmod 700 "$CEL_CPA_AUTH_DIR"
+  local one="$CEL_CPA_AUTH_DIR/claude-dddd4444-dup@alpha.test.json" two="$CEL_CPA_AUTH_DIR/claude-eeee5555-dup@alpha.test.json" old part
+  jq -nc '{type: "claude", access_token: "fixture-cpa", expire: "2099-01-01T00:00:00Z", account: {email_address: "dup@alpha.test"}}' > "$one"
+  . "$CEL_ROOT/lib/quota.sh"
+  old="$(_cpa_legacy_name dup@alpha.test)"
+  jq -nc --arg r "$(_reset_iso 3600)" '{provider: "claude", account: "dup@alpha.test", label: "dup@alpha.test", source: "cliproxy",
+    windows: [{name: "5h", scope: null, used_pct: 99, resets_at: $r}], extra: {state: "enabled", reason: ""}}' > "$old"
+  for part in '' '{"type": "claude", "acc'; do
+    printf '%s' "$part" > "$two"
+    subscription_list --cached >/dev/null
+    [ -e "$old" ] && [ ! -e "$CEL_CACHE/.sign-in-names" ] || { echo "settled with a sign-in file of: '$part'"; ls -A "$CEL_CACHE"; return 1; }
+  done
+  # whole again, both are seen, and the reading is neither's
+  cp "$one" "$two"
+  assert_eq "$(subscription_list --cached | jq 'length')" 0 || return 1
+  [ ! -e "$old" ] && [ -e "$CEL_CACHE/.sign-in-names" ] || { echo 'not settled once the files are whole'; return 1; }
+  assert_eq "$(ls "$CEL_CACHE" | grep -c '^subscription-')" 0
+  _quota_teardown
+}
+
+# TWO SIGN-INS NEVER SHOW ONE LABEL (b256). The organisation is read only where the file's name has its hash, right
+# before the email: an email may itself start with letters that look like one, and a plan may have dashes. Names that
+# say the same are told apart by the file.
+test_every_sign_in_of_a_shared_email_has_a_label_of_its_own() {
+  _quota_setup
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR"
+  local f e
+  while read -r f e; do
+    jq -nc --arg t "${f%%-*}" --arg e "$e" '{type: $t, email: $e}' > "$CEL_CPA_AUTH_DIR/$f"
+  done <<'EOF'
+claude-abcdef-foo@x.test.json abcdef-foo@x.test
+claude-cccc3333-abcdef-foo@x.test.json abcdef-foo@x.test
+claude-dddd4444-solo@x.test.json solo@x.test
+codex-Ana@my-co.test-plus.json ana@my-co.test
+codex-bbbb2222-ana@my-co.test-self-serve-team.json ana@my-co.test
+codex-eeee5555-twin@x.test-team.json twin@x.test
+codex-old-eeee5555-twin@x.test-team.json twin@x.test
+EOF
+  # a second name for one sign-in's file: everything the label reads from it is the same
+  mv "$CEL_CPA_AUTH_DIR/codex-old-eeee5555-twin@x.test-team.json" "$CEL_CPA_AUTH_DIR/copy-eeee5555-twin@x.test-team.json"
+  jq '.type = "codex"' "$CEL_CPA_AUTH_DIR/codex-eeee5555-twin@x.test-team.json" > "$CEL_CPA_AUTH_DIR/copy-eeee5555-twin@x.test-team.json"
+  . "$CEL_ROOT/lib/quota.sh"
+  assert_eq "$(_cpa_labels | cut -f3)" "abcdef-foo@x.test (no org)
+abcdef-foo@x.test (org cccc3333)
+solo@x.test
+ana@my-co.test (no org, plus)
+ana@my-co.test (org bbbb2222, self-serve-team)
+twin@x.test (org eeee5555, team, file codex-eeee5555-twin@x.test-team.json)
+twin@x.test (org eeee5555, team, file copy-eeee5555-twin@x.test-team.json)" || return 1
+  assert_eq "$(_cpa_labels | cut -f1,2,4)" "$(_cpa_accounts | cut -f1,2,4)" || return 1
+  # in the narrow column the plan goes before the organisation does
+  assert_eq "$(_quota_label_fit 'ana@my-co.test (org bbbb2222, self-serve-team)' 24)" 'ana@my-co (org bbbb2222)' || return 1
+  assert_eq "$(_quota_label_fit 'a.long.address@my-co.test (no org, plus)' 24)" 'a.long.ad (no org, plus)'
+  _quota_teardown
+}
+
+# OMP KNOWS AN ACCOUNT BY ITS EMAIL ALONE (b256), so with two sign-ins of one email it cannot say which it read. Its row
+# gives way when the gateway read either of them, and so does its word that the login is lost; read by neither, omp's
+# own reading stands beside both.
+test_omps_row_for_a_shared_email_gives_way_to_either_sign_in() {
+  _quota_setup
+  _omp_stub
+  . "$CEL_ROOT/lib/quota.sh"
+  _cpa_accounts() { printf 'claude\tone@example.invalid\tone@example.invalid\tclaude-%s-one@example.invalid.json\n' aaaa1111 bbbb2222; }
+  _sub_opencode_rows() { :; }
+  _sub_cliproxy_rows() {
+    printf 'claude-aaaa1111-one@example.invalid.json\x1f'; _cpa_unreadable_row claude one@example.invalid 'one@example.invalid (org aaaa1111)'
+    printf 'claude-bbbb2222-one@example.invalid.json\x1f'
+    _cpa_unreadable_row claude one@example.invalid 'one@example.invalid (org bbbb2222)' | jq -c --argjson w "$READ" '.windows = $w'
+  }
+  _rows() { subscription_list 2>/dev/null | jq -r '[.[] | select(.provider == "claude" and (.label | startswith("one@"))) | .source + ":" + .label] | sort | join("\n")'; }
+  local both=$'cliproxy:one@example.invalid (org aaaa1111)\ncliproxy:one@example.invalid (org bbbb2222)'
+  READ='[]'; assert_eq "$(_rows)" "$both"$'\nomp:one@example.invalid' || return 1
+  READ="$(jq -nc --arg r "$(_reset_iso 3600)" '[{name: "5h", scope: null, used_pct: 7, resets_at: $r}]')"
+  assert_eq "$(_rows)" "$both" || return 1
+  assert_eq "$(ls "$CEL_CACHE" | grep -c "^$(basename "$(_sub_cache_file claude one@example.invalid claude-bbbb2222-one@example.invalid.json)")\$")" 1 || return 1
+  # omp's own copy has lost its login: that says nothing of the gateway's two
+  jq '.reports |= map(select((.email // .metadata.email) != "one@example.invalid" or .provider != "anthropic"))
+    | .disabledCredentials = [{id: 10, provider: "anthropic", type: "oauth", email: "one@example.invalid", accountId: "ant-one"}]' "$(fixture omp-usage.json)" > "$T/omp-usage.json"
+  READ='[]'; assert_eq "$(_rows)" "$both"
+  _quota_teardown
+}
+
+# THE NAME IS A HASH OF THE SIGN-IN, NEVER THE SIGN-IN (b256). Whatever the email, organisation or
+# file name, a vault account's cache name is `subscription-<provider>-<16 hex>.json`: it carries no
+# address and no organisation, and no character from a file name that a shell or a listing would
+# have to quote.
+test_a_sign_in_cache_name_is_a_hash_that_carries_no_address_and_no_odd_character() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local f g
+  f="$(basename "$(_sub_cache_file claude "ana@alpha.test" "claude-aaaa1111-ana@alpha.test.json")")"
+  g="$(basename "$(_sub_cache_file claude "a b'c\"d\$e" "x y'z\"\$ (org).json")")"
+  assert_eq "$(printf '%s\n' "$f" | grep -cE '^subscription-claude-[0-9a-f]{16}\.json$')" 1 || return 1
+  assert_eq "$(printf '%s\n' "$g" | grep -cE '^subscription-claude-[0-9a-f]{16}\.json$')" 1 || return 1
+  _quota_teardown
+}
+
+# THE HUMAN ANSWER KEEPS THE ORGANISATION OF A LONG SHARED EMAIL (b256). A row's label is cut to
+# its column, and the organisation tag is what tells two rows of one email apart: the email gives
+# way first, so the tag is still on the row.
+test_the_human_reading_keeps_the_organisation_tag_of_a_long_shared_email() {
+  _quota_setup
+  . "$CEL_ROOT/lib/quota.sh"
+  local reading human
+  reading="$(jq -nc --argjson at "$(date +%s)" --arg r "$(_reset_iso 3600)" '{at: $at, failed: null, pool_view: null,
+    doc: {balances: [], gateway: [], orch_pool: null, subscriptions: [
+      {provider: "claude", label: "a.long.shared.address@alpha.test (org aaaa1111)", account: "x1", source: "cliproxy",
+       windows: [{name: "5h", used_pct: 16, resets_at: $r}], extra: {state: "enabled", reason: ""}},
+      {provider: "claude", label: "a.long.shared.address@alpha.test (org bbbb2222)", account: "x2", source: "cliproxy",
+       windows: [], extra: {state: "needs_login", reason: "needs login: cel gateway login claude"}}]}}')"
+  human="$(_quota_human "$reading" "")"
+  assert_contains "$human" '(org aaaa1111)' || return 1
+  assert_contains "$human" '(org bbbb2222)'
+  _quota_teardown
+}
+
 # The projection reads the same spelling: 85% with an hour of five left is on
 # pace for ~106% - and was reported as 85%, "no reset known", not at risk.
 test_quota_at_risk_reads_the_providers_reset_spelling() {

@@ -241,7 +241,8 @@ message anywhere anyone looks.
 
 `cel quota` answers from the last reading of every signed-in account, at once,
 and says how old that reading is. The reading lists the accounts above the API
-balances, one row per account (provider plus email): first the CLIProxyAPI
+balances, one row per sign-in (provider plus email; when two sign-ins share an
+email, each row also names its organisation): first the CLIProxyAPI
 vault (each account's usage read with the vault's own access token, never
 refreshed), then `omp usage --json`, then the credential files of pi, Claude
 Code and the Codex CLI for any provider neither answered for, and OpenCode

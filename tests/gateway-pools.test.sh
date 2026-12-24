@@ -1125,7 +1125,7 @@ _gw_reading_path() { # <auth file name> -> the cache file its reading is kept in
   . "$CEL_ROOT/lib/quota.sh"
   local p a l f
   while IFS=$'\t' read -r p a l f; do
-    [ "${f##*/}" = "$1" ] && { _sub_cache_file "$p" "$a"; return 0; }
+    [ "${f##*/}" = "$1" ] && { _sub_cache_file "$p" "$a" "${f##*/}"; return 0; }
   done < <(_cpa_accounts)
   return 1
 }
@@ -1213,6 +1213,39 @@ test_a_sign_in_reading_that_cannot_be_made_is_unknown_for_every_account_it_would
   assert_contains "$(jq -r '[.warnings[] | select(.field == "gateway.sign_in") | .line] | join(" ")' <<<"$js")" "$SOLO" || { _gw_teardown; return 1; }
   _gw_pools_check
   assert_contains "$POOLS_OUT" "could not be read" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# TWO SIGN-INS WITH ONE EMAIL HAVE TWO SIGN-IN READINGS (b256). One person in two organisations is two
+# vault files that share an email and carry no uuid. Their readings were kept under the email, so one
+# sign-in read the other's: the dead login could pass as usable, and the good one could be refused.
+test_the_pools_sign_in_is_per_file_when_two_sign_ins_share_an_email() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  local d; d="$(gateway_auth_dir)"; mkdir -p "$d"; chmod 700 "$d"
+  printf '{"type":"claude","access_token":"%s","email":"ana@alpha.test"}\n' "$GW_FIXTURE_SECRET" >"$d/claude-aaaa1111-ana@alpha.test.json"
+  printf '{"type":"claude","access_token":"%s","email":"ana@alpha.test"}\n' "$GW_FIXTURE_SECRET" >"$d/claude-bbbb2222-ana@alpha.test.json"
+  chmod 600 "$d"/*.json
+  _gw_door_bin_stub
+  _gw_ws alpha hustle >/dev/null
+  # the gateway id of a file with no uuid is its organisation's hash: aaaa11 and bbbb22
+  _gw_pools_config "  default_pool: work
+  pools:
+    work: { accounts: [aaaa11, bbbb22] }
+  workspace_pools:
+    alpha: work"
+  local f1 f2 r
+  r="$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
+  f1="$(_gw_reading_path claude-aaaa1111-ana@alpha.test.json)" || { echo "no reading path for the dead sign-in"; _gw_teardown; return 1; }
+  f2="$(_gw_reading_path claude-bbbb2222-ana@alpha.test.json)" || { echo "no reading path for the good sign-in"; _gw_teardown; return 1; }
+  mkdir -p "${f1%/*}"
+  jq -nc '{provider: "claude", account: "ana@alpha.test", label: "ana@alpha.test", source: "cliproxy", windows: [],
+    extra: {state: "needs_login", reason: "needs login: cel gateway login claude"}}' > "$f1"
+  jq -nc --arg r "$r" '{provider: "claude", account: "ana@alpha.test", label: "ana@alpha.test", source: "cliproxy",
+    windows: [{name: "5h", scope: null, used_pct: 16, resets_at: $r}], extra: {state: "enabled", reason: ""}}' > "$f2"
+  local js; js="$(cmd_gateway pools --json)"
+  assert_eq "$(jq -c '[.accounts[] | select(.id == "aaaa11") | [.sign_in.state, .usable]]' <<<"$js")" '[["needs_login",false]]' || { _gw_teardown; return 1; }
+  assert_eq "$(jq -c '[.accounts[] | select(.id == "bbbb22") | [.sign_in.state, .usable]]' <<<"$js")" '[["ok",true]]' || { _gw_teardown; return 1; }
   _gw_teardown
 }
 

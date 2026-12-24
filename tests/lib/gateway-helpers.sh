@@ -304,11 +304,22 @@ EOS
   export CEL_TEST_DOOR_BIN
 }
 
+# The reading file of the vault sign-in with this email. A reading is kept under the sign-in's own file
+# (b256), so a seeded reading must name that file, never the email alone.
+_gw_seat_reading() { # <seat email> -> the cache file its reading is kept in
+  . "$CEL_ROOT/lib/quota.sh"
+  local p a l f
+  while IFS=$'\t' read -r p a l f; do
+    [ "$l" = "$1" ] && { _sub_cache_file "$p" "$a" "${f##*/}"; return 0; }
+  done < <(_cpa_accounts)
+  return 1
+}
+
 # Home shows an account whose provider rejected its token as needing a login again; its pool must not
 # count it. The last quota reading says so (needs_login); nothing here reads a provider.
 _gw_login_dead() { # <seat email> - the cached quota reading that says its login is dead, taken three hours ago
   . "$CEL_ROOT/lib/quota.sh"
-  local f; f="$(_sub_cache_file claude "$1")"; mkdir -p "${f%/*}"
+  local f; f="$(_gw_seat_reading "$1")" || return 1; mkdir -p "${f%/*}"
   jq -nc --arg a "$1" '{provider: "claude", account: $a, label: $a, source: "cliproxy", windows: [], extra: {state: "needs_login", reason: "needs login: cel gateway login claude"}}' >"$f"
   touch -d '3 hours ago' "$f"
 }
@@ -319,7 +330,7 @@ _gw_email_seat_one() { # the seat-one credential names its email, as a logged-in
 }
 _gw_spent_reading() { # <seat email> - a live reading: the five-hour window at 100%, resetting in two hours
   . "$CEL_ROOT/lib/quota.sh"
-  local f r; f="$(_sub_cache_file claude "$1")"; mkdir -p "${f%/*}"
+  local f r; f="$(_gw_seat_reading "$1")" || return 1; mkdir -p "${f%/*}"
   r="$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
   jq -nc --arg a "$1" --arg r "$r" '{provider: "claude", account: $a, label: $a, source: "cliproxy",
     windows: [{name: "5h", scope: null, used_pct: 100, resets_at: $r}], extra: {state: "enabled", reason: ""}}' >"$f"

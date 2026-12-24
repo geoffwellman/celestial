@@ -149,9 +149,18 @@ _QUOTA_REFRESH_SECS="${CEL_QUOTA_REFRESH_SECS:-$_SUB_TTL}"
 # cache may follow - so the name is derived from provider+account and the
 # identity itself travels inside the JSON. The provider prefix is cosmetic and
 # kept only when it is plain.
-_sub_cache_file() { # <provider> <account>
+#
+# A VAULT SIGN-IN IS ITS OWN FILE (b256). Two vault sign-ins can share an account
+# value: one person in two organisations has one email, and a file with no uuid has
+# no other field to tell them apart. So a vault sign-in's name also takes the name of
+# its sign-in file - the one CLIProxyAPI gave it, which carries its organisation's
+# hash and its email and survives a token refresh - and the caller passes that as the
+# third argument. Every other account is named by provider and account alone, as it
+# always was.
+_sub_cache_file() { # <provider> <account> [<vault sign-in file name>]
   local p="$1" h
-  h="$(printf '%s\t%s' "$1" "$2" | sha256sum | cut -c1-16)"
+  if [ -n "${3:-}" ]; then h="$(printf '%s\t%s\t%s' "$1" "$2" "$3" | sha256sum | cut -c1-16)"
+  else h="$(printf '%s\t%s' "$1" "$2" | sha256sum | cut -c1-16)"; fi
   case "$p" in ''|*[!a-z0-9]*) p=x ;; esac
   printf '%s/subscription-%s-%s.json' "$(_sub_cache_dir)" "$p" "$h"
 }
@@ -456,6 +465,43 @@ _cpa_accounts() {
   return 0
 }
 
+# THE LABEL A VAULT ROW SHOWS (b256). The email, unless another sign-in in the vault has the same provider and
+# email: then what tells them apart follows it, `(org <hash>, <plan>)`. Both come from the file's name, which is
+# <provider>-<hash>-<email>-<plan>.json: the hash is the one `cel gateway status` prints as the organisation, and a
+# name with none (an older file, a plan with no organisation) says `no org`. Names that still agree, as with a file
+# copied by hand, are told apart by the file. Same rows and columns as _cpa_accounts.
+_cpa_labels() {
+  _cpa_accounts | awk -F'\t' 'BEGIN { OFS = "\t" }
+    function tag(i,    name, at, org, plan) {
+      name = file[i]; sub(/\.json$/, "", name)
+      at = index(tolower(name), tolower(label[i]))
+      if (!at) return "no org"
+      org = substr(name, 1, at - 1); plan = substr(name, at + length(label[i]))
+      sub(/^[^-]*-/, "", org); sub(/-$/, "", org); sub(/^-/, "", plan)
+      return (org ~ /^[0-9a-f]+$/ && length(org) >= 6 ? "org " org : "no org") (plan == "" ? "" : ", " plan)
+    }
+    { n++; prov[n] = $1; acct[n] = $2; label[n] = $3; path[n] = $4
+      m = split($4, s, "/"); file[n] = s[m]; key[n] = tolower($1 "\t" $3); same[key[n]]++ }
+    END {
+      for (i = 1; i <= n; i++) if (same[key[i]] > 1) { t[i] = tag(i); used[key[i] "\t" t[i]]++ }
+      for (i = 1; i <= n; i++) {
+        if (same[key[i]] > 1) label[i] = label[i] " (" t[i] (used[key[i] "\t" t[i]] > 1 ? ", file " file[i] : "") ")"
+        print prov[i], acct[i], label[i], path[i]
+      }
+    }'
+}
+
+# 0 when every sign-in file in the vault is one whole JSON object. A file cut short, being written or not readable
+# has no email of its own to compare with the others'.
+_cpa_vault_whole() {
+  local d f out; d="$(_cpa_auth_dir)"
+  local -a files=()
+  for f in "$d"/*.json; do [ -f "$f" ] && files+=("$f"); done
+  [ ${#files[@]} -gt 0 ] || return 0
+  out="$(jq -r 'select(type == "object") | input_filename' "${files[@]}" 2>/dev/null)" || return 1
+  [ "$(sort -u <<<"$out" | grep -c .)" -eq ${#files[@]} ]
+}
+
 _cpa_field() { # <file> <jq-path>
   jq -r "$2 // empty" "$1" 2>/dev/null || true
 }
@@ -754,10 +800,11 @@ _cpa_stale_verdict() { # <states-json> <file-name>
 # file:line evidence). A 401 is the second place an expiry shows up, because a
 # file can claim a live token and be wrong; the answer to that is a
 # `needs_login` row, never a retry through a token endpoint.
-_sub_cliproxy_rows() {
+_sub_cliproxy_rows() { # one row a line: its sign-in's file name, \x1f, the row
   local p a label f tok states="" v
   while IFS=$'\t' read -r p a label f; do
     [ -n "$p" ] || continue
+    printf '%s\x1f' "${f##*/}"
     tok="$(_cpa_access_token "$f")"
     # A file that says its token has already expired is not worth a call: the
     # only thing that could refresh it is CLIProxyAPI, and it has not - so it
@@ -778,7 +825,7 @@ _sub_cliproxy_rows() {
     # thing that must not happen on the way to saying so is a token endpoint
     # call that retires the vault's refresh token.
     _cpa_usage_row "$p" "$tok" "$a" "$label"
-  done < <(_cpa_accounts)
+  done < <(_cpa_labels)
   return 0
 }
 
@@ -965,6 +1012,7 @@ subscription_usage() { # <provider> <token> [account] [label]
 # a provider having a bad afternoon must not put its latency in front of a
 # draw.
 subscription_list() { # [--cached]
+  _sub_migrate_vault
   local dir; dir="$(_sub_cache_dir)"
   if [ "${1:-}" = --cached ]; then
     # each file on its own: one unparseable file is one missing row, never the
@@ -989,15 +1037,25 @@ subscription_list() { # [--cached]
   # answers for it when the vault holds it and could read it, omp's row
   # otherwise, and an account either source knows appears exactly once. An
   # empty or absent vault leaves the omp and direct reads exactly as they are.
+  # omp names an account by its email alone, so where two of the vault's sign-ins
+  # share one it cannot say which it read: it gives way when either was read, and
+  # stands as a row of its own beside both when neither was.
   local vrow vk cpa_rows="" cpa_usable=" " cpa_held=" "
+  local -a cpa_row=() cpa_file=() # one of each a vault row: the row, and its sign-in's file name ("" for a key)
   if [ -n "$(_cpa_accounts)" ]; then
     while IFS= read -r vrow; do
       [ -n "$vrow" ] || continue
+      case "$vrow" in
+        *$'\x1f'*) cpa_file+=("${vrow%%$'\x1f'*}"); vrow="${vrow#*$'\x1f'}" ;;
+        *) cpa_file+=("") ;;
+      esac
+      cpa_row+=("$vrow")
       cpa_rows="$cpa_rows$vrow
 "
-      cpa_held="$cpa_held$(_sub_key "$vrow") "
+      vk="$(_sub_email_key "$vrow")"
+      cpa_held="$cpa_held$vk "
       if [ "$(printf '%s' "$vrow" | jq -r '(.windows | length) > 0')" = true ]; then
-        cpa_usable="$cpa_usable$(_sub_key "$vrow") "
+        cpa_usable="$cpa_usable$vk "
       fi
     done < <( _sub_cliproxy_rows; _sub_opencode_rows )
   fi
@@ -1060,20 +1118,20 @@ subscription_list() { # [--cached]
 
   # The vault's rows: every usable one, and an unusable one only for an
   # account omp could not answer for either - a stale row is still news.
-  local vp va
-  while IFS= read -r vrow; do
-    [ -n "$vrow" ] || continue
+  local vp va vi
+  for vi in ${cpa_row[@]+"${!cpa_row[@]}"}; do
+    vrow="${cpa_row[vi]}"
     vk="$(_sub_key "$vrow")"
     case "$omp_keys" in *" $vk "*) continue ;; esac
     vp="$(printf '%s' "$vrow" | jq -r '.provider')"
     va="$(printf '%s' "$vrow" | jq -r '.account')"
-    f="$(_sub_cache_file "$vp" "$va")"
+    f="$(_sub_cache_file "$vp" "$va" "${cpa_file[vi]}")"
     case "$vrow" in *'"windows":[]'*) vrow="$(printf '%s' "$vrow" | _sub_carry_last "$f")" ;; esac
     pub_f+=("$f"); pub_d+=("$vrow")
     rows="$rows$vrow
 "
     keep="$keep ${f##*/}"
-  done <<< "$cpa_rows"
+  done
 
   # PUBLISH, THEN THE SWEEP, under the cache lock and after every network read
   # is done: each file is renamed into place whole, and every file that is not
@@ -1082,6 +1140,56 @@ subscription_list() { # [--cached]
   _sub_cache_locked _sub_publish_set "$dir" "$keep" || true
 
   printf '%s' "$rows" | _sub_fold
+}
+
+# THE OLD NAMES OF THE VAULT SIGN-INS (b256). A vault sign-in's reading was kept under its provider and its account
+# value: the account uuid, the codex account id, or the email when the file has no uuid. Sign-ins that shared that
+# value shared one reading, so a dead login could pass as good. Now a vault sign-in's name also takes its file name
+# (_sub_cache_file), and each old name is settled once, here, before any read or list:
+#   - when exactly one sign-in has its provider and email, and no other has its account value, the old reading is
+#     that login's own: it moves to the new name, read time kept;
+#   - otherwise two sign-ins share it, and neither may use it: it is removed, and both read afresh. The dashboard
+#     reading drawn from it is dropped with it.
+# ONCE A BOX, and the file .sign-in-names in the cache says it is done: a later file with such a name is not an old
+# one but omp's or this box's own login's, whose names did not change, and a call after the first pays one test for a
+# file. A reading of theirs found here the first time is left too. The cached list runs this as well: a fleet or
+# steward read must not fold a shared reading in before the first live read.
+# NOTHING IS SETTLED WHILE A SIGN-IN FILE CANNOT BE READ, nor while the vault is changing: the file that says nothing
+# may be the other half of a shared email, and the reading would go to the wrong one for good. The next call looks again.
+_sub_migrate_vault() {
+  local raw done_file; done_file="$(_sub_cache_dir)/.sign-in-names"
+  [ ! -e "$done_file" ] || return 0
+  raw="$(_cpa_accounts)"
+  [ -n "$raw" ] || return 0
+  _cpa_vault_whole && [ "$(_cpa_accounts)" = "$raw" ] || return 0
+  _sub_cache_locked _sub_migrate_apply "$raw" "$done_file"
+}
+
+_sub_migrate_apply() { # <vault listing, as _cpa_accounts prints it> <the file that says it is done>
+  local raw="$1" p a label f legacy new ek ak dropped=0
+  local -A by_email=() by_acct=()
+  [ ! -e "$2" ] || return 0 # another call did it while this one waited for the lock
+  while IFS=$'\t' read -r p a label f; do
+    [ -n "$p" ] || continue
+    ek="$p"$'\t'"${label,,}"; ak="$p"$'\t'"$a"
+    by_email[$ek]=$(( ${by_email[$ek]:-0} + 1 ))
+    by_acct[$ak]=$(( ${by_acct[$ak]:-0} + 1 ))
+  done <<< "$raw"
+  while IFS=$'\t' read -r p a label f; do
+    [ -n "$p" ] || continue
+    legacy="$(_sub_cache_file "$p" "$a")"
+    [ -e "$legacy" ] || continue
+    case "$(jq -r '.source? // empty' "$legacy" 2>/dev/null)" in omp|direct) continue ;; esac
+    new="$(_sub_cache_file "$p" "$a" "${f##*/}")"
+    ek="$p"$'\t'"${label,,}"; ak="$p"$'\t'"$a"
+    if [ "${by_email[$ek]}" -eq 1 ] && [ "${by_acct[$ak]}" -eq 1 ] && [ ! -e "$new" ]; then
+      mv -f -- "$legacy" "$new"
+    else
+      rm -f -- "$legacy"; dropped=1
+    fi
+  done <<< "$raw"
+  [ "$dropped" = 0 ] || rm -f -- "$(_quota_reading_file)"
+  { : > "$2"; } 2>/dev/null || true
 }
 
 # subscription_list's write half, run under _sub_cache_locked. The files and
@@ -1115,6 +1223,11 @@ _sub_publish_set() { # <dir> <keep>
 _SUB_KEY_JQ='def sub_key: (.provider + "|" + ((.label // .account) | ascii_downcase)) | gsub("\\s"; "_");'
 _sub_key() { # <row-json>
   printf '%s' "$1" | jq -r "$_SUB_KEY_JQ"'sub_key'
+}
+# The same key by the email alone, without what _cpa_labels adds to tell two sign-ins of it apart.
+_sub_email_key() { # <row-json>
+  local k; k="$(_sub_key "$1")"
+  k="${k%%"_(org_"*}"; printf '%s' "${k%%"_(no_org"*}"
 }
 
 _sub_fold() {
@@ -1336,7 +1449,7 @@ _sub_line() { # <usage-json> [bar-width]
 # {"<vault file name>": "<row key>"}: the key (_SUB_KEY_JQ) of the row each
 # vault file produces - the omp row that may stand in for it has the same one.
 _quota_vault_keys() {
-  _cpa_accounts | jq -Rsc "$_SUB_KEY_JQ"'[split("\n")[] | select(length > 0) | split("\t")
+  _cpa_labels | jq -Rsc "$_SUB_KEY_JQ"'[split("\n")[] | select(length > 0) | split("\t")
     | {key: (.[3] | split("/") | last), value: ({provider: .[0], label: .[2]} | sub_key)}] | from_entries' \
     2>/dev/null || printf '{}'
 }
@@ -1491,7 +1604,7 @@ quota_sign_in() {
     if [ -z "$acct" ]; then
       state=unknown; why="its credential is not a claude account in the vault listing"
     else
-      f="$(_sub_cache_file claude "$acct")"
+      f="$(_sub_cache_file claude "$acct" "$file")"
       fs="$(_sign_path_state "$f")"
       case "$fs" in
         absent)
@@ -1535,7 +1648,7 @@ quota_login_recorded() { # <marker: a file made just before the login ran>
   [ -n "$written" ] || return 0
   while IFS=$'\t' read -r p a label path; do
     grep -qxF -- "${path##*/}" <<<"$written" || continue
-    f="$(_sub_cache_file "$p" "$a")"
+    f="$(_sub_cache_file "$p" "$a" "${path##*/}")"
     [ -f "$f" ] && jq -e '.extra.state == "needs_login"' "$f" >/dev/null 2>&1 || continue
     doc="$(jq -c '.extra = {state: "stale", reason: "signed in again, not read since - cel quota --refresh re-reads it"}' "$f")" || continue
     _sub_cache_locked _sub_cache_put "$f" "$doc" || true
@@ -1669,7 +1782,7 @@ quota_read_doc() {
     done < <(_quota_owners "$p" "$wsdir")
   done
   pool="$(quota_orch_pool)"
-  gw="$(_cpa_accounts | awk -F'\t' '{print tolower($1 "|" $3)}' | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  gw="$(_cpa_labels | awk -F'\t' '{print tolower($1 "|" $3)}' | jq -Rsc 'split("\n") | map(select(length > 0))')"
   jq -nc --argjson s "$subs" --argjson b "$bal" --argjson o "$pool" --argjson g "$gw" \
     --argjson v "$view" --argjson a "$agents" \
     '{doc: ({subscriptions: $s, balances: $b, orch_pool: $o, gateway: $g}
@@ -1819,6 +1932,21 @@ if (type == "object") and ((.doc | type) == "object") then
 else empty end
 ';
 
+# A ROW'S LABEL IN ITS COLUMN (b256). A label wider than its column loses its email first: the tag that follows a
+# shared email is what tells two rows apart. A tag that leaves the email no room loses its plan.
+_quota_label_fit() { # <label> <width>
+  local l="$1" w="$2" tag email
+  [ "${#l}" -le "$w" ] && { printf '%s' "$l"; return 0; }
+  case "$l" in
+    *" (org "*|*" (no org"*)
+      email="${l%% (*}"; tag="${l#"$email"}"
+      if [ $(( w - ${#tag} )) -lt 6 ]; then case "$tag" in *" (org "*,*) tag="${tag%%,*})" ;; esac; fi
+      if [ "${#tag}" -lt "$w" ]; then printf '%s%s' "${email:0:w-${#tag}}" "$tag"
+      else printf '%s' "${tag:1:w}"; fi ;;
+    *) printf '%s' "${l:0:w}" ;;
+  esac
+}
+
 _quota_human() { # <reading> <provider>
   local reading="$1" only="$2" now bw cols recs kind a b c d e f g view=0 st refreshing=false
   if [ "$reading" = null ]; then
@@ -1842,8 +1970,8 @@ _quota_human() { # <reading> <provider>
            if [ "$view" = 1 ]; then printf '  %-12s %-24s %-10s %s\n' SUBSCRIPTION ACCOUNT POOL WINDOWS
            else printf '  %-12s %-24s %s\n' SUBSCRIPTION ACCOUNT WINDOWS; fi ;;
       NONE) printf '  none - no signed-in Claude or Codex credential on this box\n' ;;
-      ROW) if [ "$view" = 1 ]; then printf '  %-12s %-24s %-10s %s\n' "$a" "${b:0:24}" "$c" "$d"
-           else printf '  %-12s %-24s %s\n' "$a" "${b:0:24}" "$d"; fi
+      ROW) if [ "$view" = 1 ]; then printf '  %-12s %-24s %-10s %s\n' "$a" "$(_quota_label_fit "$b" 24)" "$c" "$d"
+           else printf '  %-12s %-24s %s\n' "$a" "$(_quota_label_fit "$b" 24)" "$d"; fi
            [ -z "$e" ] || printf '%s\n' "$e"
            printf '               plan renewal not known\n' ;;
       BLANK) printf '\n' ;;
@@ -1872,6 +2000,7 @@ cmd_quota() { # [provider] [--json] [--cached] [--refresh]
       *) only="$1"; shift ;;
     esac
   done
+  _sub_migrate_vault
   # The answer is the reading as it stands. A read happens only where asked for
   # one: --refresh waits for it; a plain ask starts one behind the answer when the
   # reading is due; --cached starts nothing.
