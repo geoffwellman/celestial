@@ -89,22 +89,32 @@ test_store_import_again_skips_unchanged_and_takes_the_tail() {
   rm -rf "$F" "$S"
 }
 
-# A mailbox and archive whose files went away leave the store, and the same files come back whole: what the store
-# remembers of an earlier import must not make it skip them.
+# A mailbox or an archive whose file went away leaves the store, and the same file comes back whole: what the store
+# remembers of an earlier import must not make it skip it. With both gone, import keeps what it has and verify says so.
 test_store_import_takes_back_a_mailbox_that_went_away() {
   _store_fixture
   local S out; S="$(mktemp -d)"
   _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S"; return 1; }
-  mkdir "$F/away" && mv "$F/widget.jsonl" "$F/widget.archive.jsonl" "$F/away/"
-  out="$(_store import --from "$F" --to "$S")"
-  assert_contains "$out" "widget: 0 records, 0 archive, 2 cursors - removed (its file is gone)" || { rm -rf "$F" "$S"; return 1; }
-  out="$(_store verify --from "$F" --to "$S")" || { echo "after it went: $out"; rm -rf "$F" "$S"; return 1; }
-  mv "$F/away/widget.jsonl" "$F/away/widget.archive.jsonl" "$F/" && rmdir "$F/away"
-  out="$(_store import --from "$F" --to "$S")"
-  assert_contains "$out" "widget: 6 records, 1 archive, 2 cursors - imported" || { rm -rf "$F" "$S"; return 1; }
-  out="$(_store verify --from "$F" --to "$S")" || { echo "after it came back: $out"; rm -rf "$F" "$S"; return 1; }
-  assert_contains "$out" "widget: 6 records, 1 archive, 2 cursors - identical" || { rm -rf "$F" "$S"; return 1; }
-  rm -rf "$F" "$S"
+  local away f went back
+  away="$(mktemp -d)"
+  for f in widget.jsonl widget.archive.jsonl; do
+    went="0 records, 1 archive, 2 cursors - removed (its file is gone)" back="6 records, 1 archive, 2 cursors - imported"
+    [ "$f" = widget.jsonl ] || { went="6 records, 0 archive, 2 cursors - unchanged"; back="6 records, 1 archive, 2 cursors - unchanged"; }
+    mv "$F/$f" "$away/"
+    out="$(_store import --from "$F" --to "$S")"
+    assert_contains "$out" "widget: $went" || { rm -rf "$F" "$S" "$away"; return 1; }
+    out="$(_store verify --from "$F" --to "$S")" || { echo "after $f went: $out"; rm -rf "$F" "$S" "$away"; return 1; }
+    mv "$away/$f" "$F/"
+    out="$(_store import --from "$F" --to "$S")"
+    assert_contains "$out" "widget: $back" || { rm -rf "$F" "$S" "$away"; return 1; }
+    out="$(_store verify --from "$F" --to "$S")" || { echo "after $f came back: $out"; rm -rf "$F" "$S" "$away"; return 1; }
+    assert_contains "$out" "widget: 6 records, 1 archive, 2 cursors - identical" || { rm -rf "$F" "$S" "$away"; return 1; }
+  done
+  mv "$F/widget.jsonl" "$F/widget.archive.jsonl" "$away/"
+  _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S" "$away"; return 1; }
+  out="$(_store verify --from "$F" --to "$S" 2>&1)" && { echo "verify passed over it: $out"; rm -rf "$F" "$S" "$away"; return 1; }
+  assert_contains "$out" "widget: the store holds a mailbox that the files do not" || { rm -rf "$F" "$S" "$away"; return 1; }
+  rm -rf "$F" "$S" "$away"
 }
 
 # A changed record is found by verify, which names the line and the field.
