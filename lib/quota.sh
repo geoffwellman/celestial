@@ -32,7 +32,7 @@ _quota_dir() { printf '%s' "${CEL_QUOTA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share
 _QUOTA_TTL="${CEL_QUOTA_TTL:-300}"
 
 provider_balance() { # <provider> <key>
-  yq -r --arg p "$1" --arg k "$2" '.providers[$p].balance[$k] // "" | tostring' "$CEL_MANIFEST"
+  _mq -r --arg p "$1" --arg k "$2" '.providers[$p].balance[$k] // "" | tostring'
 }
 
 # Read the provider key with workspace overrides in a subshell. The caller's
@@ -434,7 +434,7 @@ _cpa_accounts() {
   local f base p acct label
   for f in "$d"/*.json; do
     [ -f "$f" ] || continue
-    base="$(basename "$f")"
+    base="${f##*/}"
     p="$(jq -r '.type // .provider // empty' "$f" 2>/dev/null || true)"
     if [ -z "$p" ]; then
       case "$base" in claude-*) p=claude ;; codex-*) p=codex ;; *) p="" ;; esac
@@ -1684,6 +1684,13 @@ quota_refresh_now() {
   local _SUB_TTL=0 doc now file old=""
   now="$(date +%s)"
   file="$(_quota_reading_file)"
+  # what it reads again for each provider and workspace, parsed once in this shell
+  cel_config_warm
+  local f ws
+  for ws in $(registry_names); do
+    ws="$(registry_path "$ws")" || continue
+    for f in "$ws/workspace.yaml" "$ws/workspace.local.yaml"; do [ ! -f "$f" ] || _yaml_json "$f" >/dev/null || true; done
+  done
   doc="$(quota_read_doc 2>/dev/null || true)"
   if printf '%s' "$doc" | jq -e 'type == "object"' >/dev/null 2>&1; then
     _sub_cache_put "$file" "$(jq -nc --argjson at "$now" --argjson r "$doc" \
@@ -1967,7 +1974,7 @@ quota_unread() {
 # provider that declares one.
 _quota_providers() { # [provider]
   if [ -n "${1:-}" ]; then printf '%s' "$1"; return 0; fi
-  yq -r '.providers | to_entries[] | select(.value.balance != null) | .key' "$CEL_MANIFEST"
+  _mq -r '.providers | to_entries[] | select(.value.balance != null) | .key'
 }
 
 # name<TAB>wsdir for every registered workspace whose OWN env (workspace.yaml

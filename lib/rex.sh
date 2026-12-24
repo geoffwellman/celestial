@@ -55,14 +55,45 @@ _rex_call() { # <rex args...>
 # in the same state dir (lib/run.sh _run_subagent_overlay_args writes it on each
 # launch; the receipt's restore line names it). It goes with the receipt.
 _rex_subagent_overlay() { printf '%s' "${1%.json}.subagents.yml"; } # <receipt> -> its overlay
-_rex_pid_start() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1; s="${s##*) }"; set -- $s; printf '%s' "${20}"; }
-_rex_receipt_valid() {
-  jq -e 'type == "object" and (.name | type == "string") and (.pid | type == "number") and .pid > 1 and (.pid_start | type == "string" and length > 0)' "$1" >/dev/null 2>&1
+_rex_pid_start() {
+  local s=""
+  { IFS= read -r -d '' s <"/proc/$1/stat"; } 2>/dev/null || [ -n "$s" ] || return 1
+  s="${s##*) }"; set -- $s; printf '%s' "${20}"
 }
+_REX_VALID_JQ='type == "object" and (.name | type == "string") and (.pid | type == "number") and .pid > 1 and (.pid_start | type == "string" and length > 0)'
+_rex_receipt_valid() {
+  jq -e "$_REX_VALID_JQ" "$1" >/dev/null 2>&1
+}
+# EVERY RECEIPT IN ONE READ (b263): a tick looks at all of them several times, and
+# asked jq half a dozen times about each. One line a receipt, in name order, its
+# fields split by \x1f: its path, 1 when it is a receipt (_rex_receipt_valid) and 0
+# when not, then its pid, pid_start, scope, session, window, block, cwd, name, agent,
+# backend, pane_id and the native session its hook last named. One jq reads them
+# all; a file it cannot read ends it, and then each is asked alone.
+_REX_LINE_JQ="[input_filename] + (if ($_REX_VALID_JQ) then"' ["1", .pid, .pid_start, (.rex_scope // "session"), (.rex_session // ""),
+  (.rex_window // ""), (.rex_block // ""), (.cwd // ""), .name, (.agent // ""), (.backend // ""), (.pane_id // ""),
+  ((.agent_session | objects | .value) // "")] else ["0"] end) | map(tostring | gsub("\n"; " ")) | join("\u001f")'
+_rex_receipt_lines() {
+  local f line
+  local -a files=() lines=()
+  for f in "$(_rex_state)"/*.json; do [ -f "$f" ] && files+=("$f"); done
+  [ ${#files[@]} -gt 0 ] || return 0
+  mapfile -t lines < <(jq -r "$_REX_LINE_JQ" "${files[@]}" 2>/dev/null)
+  if [ ${#lines[@]} != ${#files[@]} ]; then
+    lines=()
+    for f in "${files[@]}"; do
+      line=""; ! _rex_receipt_valid "$f" || line="$(jq -r "$_REX_LINE_JQ" "$f" 2>/dev/null)" || line=""
+      [ -n "$line" ] || line="$f"$'\x1f'0
+      lines+=("$line")
+    done
+  fi
+  printf '%s\n' "${lines[@]}"
+}
+_rex_live_is() { [ -n "$1" ] && [ -n "$2" ] && [ "$(_rex_pid_start "$1")" = "$2" ]; } # <pid> <start>: as _rex_live
 _rex_live() { # record -> prove this is the same process, not a reused PID; a missing or corrupt record is not live
-  local pid start
-  pid="$(jq -r '.pid // empty' "$1" 2>/dev/null)"; start="$(jq -r '.pid_start // empty' "$1" 2>/dev/null)"
-  [ -n "$pid" ] && [ -n "$start" ] && [ "$(_rex_pid_start "$pid")" = "$start" ]
+  local pid="" start=""
+  IFS=$'\x1f' read -r pid start < <(jq -r '[(.pid // ""), (.pid_start // "")] | map(tostring) | join("\u001f")' "$1" 2>/dev/null) || true
+  _rex_live_is "$pid" "$start"
 }
 # THE RUNTIME REX'S TERMINAL SHOWS FOR A RECEIPT (b158). A receipt's pid goes stale
 # while its launch still runs: the runtime is in the block Rex reports for the
@@ -175,17 +206,18 @@ _rex_sandbox_row() {
 }
 
 rex_agent_list() { # same roster shape as Herdr; unknown observation never means idle
-  local f rows='[]' row status
-  for f in "$(_rex_state)"/*.json; do
-    [ -f "$f" ] || continue
-    _rex_receipt_valid "$f" || return 1
-    row="$(jq -c . "$f" 2>/dev/null)" || return 1
-    if _rex_live "$f"; then
-      jq -e "all([.cwd,.agent,.agent_status,.rex_session,.rex_block,.workspace,.role][]; type == \"string\" and length > 0)
-        and .backend == \"rex\" and .pane_id == (\"rex/\" + .rex_session + \"/\" + .rex_block) and $_REX_SCOPE_JQ" "$f" >/dev/null 2>&1 || return 1
-      rows="$(jq --argjson r "$row" '. + [$r]' <<<"$rows")"
-    fi
-  done
+  local f valid pid start rows='[]'
+  local -a live=()
+  while IFS=$'\x1f' read -r f valid pid start _; do
+    [ "$valid" = 1 ] || return 1
+    ! _rex_live_is "$pid" "$start" || live+=("$f")
+  done < <(_rex_receipt_lines)
+  if [ ${#live[@]} -gt 0 ]; then
+    rows="$(jq -cs --argjson n "${#live[@]}" "if length == \$n and all(.[];
+        all([.cwd,.agent,.agent_status,.rex_session,.rex_block,.workspace,.role][]; type == \"string\" and length > 0)
+        and .backend == \"rex\" and .pane_id == (\"rex/\" + .rex_session + \"/\" + .rex_block) and $_REX_SCOPE_JQ)
+      then . else error(\"a live receipt is no roster row\") end" "${live[@]}" 2>/dev/null)" || return 1
+  fi
   # A sandboxed agent's Rex window carries only its launch state: the turn its
   # runtime reports is in the sandbox's receipt (the relay brings it in). Read
   # it there, from the receipt itself as the host's other readers do (run.sh,
@@ -252,13 +284,14 @@ sandbox_orchestrator_present() { # <agent name> <workspace name>
 # -> the pane of the live receipt that names <block>; with none, the environment's
 # rex/<session>/<block>; rc 1 when neither says.
 rex_terminal_pane() { # <REX_SESSION|""> <REX_BLOCK|""> -> pane
-  local s="$1" b="$2" f
+  local s="$1" b="$2" row pid start blk pane
+  local -a rows=()
   [ -n "$b" ] || return 1
-  for f in "$(_rex_state)"/*.json; do
-    [ -f "$f" ] || continue
-    jq -e --arg b "$b" '.rex_block == $b' "$f" >/dev/null 2>&1 || continue
-    _rex_receipt_valid "$f" && _rex_live "$f" || continue
-    jq -r .pane_id "$f"; return 0
+  mapfile -t rows < <(_rex_receipt_lines)
+  for row in ${rows[@]+"${rows[@]}"}; do
+    IFS=$'\x1f' read -r _ _ pid start _ _ _ blk _ _ _ _ pane _ <<<"$row"
+    [ "$blk" = "$b" ] && _rex_live_is "$pid" "$start" || continue
+    printf '%s\n' "$pane"; return 0
   done
   [ -n "$s" ] || return 1
   printf 'rex/%s/%s' "$s" "$b"
@@ -872,21 +905,30 @@ _rex_reconcile_receipt() { # <receipt>
 # A named block whose recorded session Rex no longer lists is kept without a scan:
 # no session Rex lists can hold it, so such a receipt costs the pass one rex ls,
 # not a session inspect per session. Rex not answering ends the pass with the list unchanged.
+#
+# MOST RECEIPTS NEED NOTHING, and that is seen without their locks (b263): one whose
+# process is live and whose terminal is where it says, in ONE look at each session
+# for the whole pass (_rex_session_blocks), is what _rex_reconcile_receipt would
+# leave as it is. Any other goes to it, which looks again for itself.
 _rex_follow_receipts() {
-  local dir f name blk rc line named keep="" old sess listed="" listed_read=0
+  local dir f name blk rc line named keep="" old sess listed="" listed_read=0 row valid pid start scope win at
+  local -a rows=()
+  local -A seen=()
   dir="$(_rex_state)"
   named="$(cat -- "$dir/.unplaced" 2>/dev/null)" || named=""
-  for f in "$dir"/*.json; do
-    [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || continue
-    blk="$(jq -r '.rex_block // empty' "$f" 2>/dev/null)"
-    [ -n "$blk" ] || continue
-    name="$(basename "$f" .json)"; line="$name"$'\t'"$blk"
-    if [ -n "$named" ] && grep -qxF -- "$line" <<<"$named"; then
-      sess="$(jq -r '.rex_session // empty' "$f" 2>/dev/null)"
-      if [ -n "$sess" ]; then
-        [ "$listed_read" = 1 ] || { listed="$(_rex_listed_sessions)" || return 0; listed_read=1; }
-        grep -qxF -- "$sess" <<<"$listed" || { keep+="$line"$'\n'; continue; }
-      fi
+  mapfile -t rows < <(_rex_receipt_lines)
+  for row in ${rows[@]+"${rows[@]}"}; do
+    IFS=$'\x1f' read -r f valid pid start scope sess win blk _ <<<"$row"
+    [ "$valid" = 1 ] && [ ! -L "$f" ] && [ -n "$blk" ] || continue
+    name="${f##*/}"; name="${name%.json}"; line="$name"$'\t'"$blk"
+    if [ -n "$named" ] && [ -n "$sess" ] && grep -qxF -- "$line" <<<"$named"; then
+      [ "$listed_read" = 1 ] || { listed="$(_rex_listed_sessions)" || return 0; listed_read=1; }
+      grep -qxF -- "$sess" <<<"$listed" || { keep+="$line"$'\n'; continue; }
+    fi
+    if [ -n "$sess" ] && _rex_live_is "$pid" "$start"; then
+      [ -n "${seen[$sess]+x}" ] || seen[$sess]="$(_rex_session_blocks "$sess")"
+      at=$'\n'"$blk"$'\t'; [ "$scope" != window ] || at+="$win"$'\n'
+      [[ $'\n'"${seen[$sess]}"$'\n' != *"$at"* ]] || continue
     fi
     rc=0; ( _regroup_hold "$f" || exit 3; _rex_reconcile_receipt "$f" ) || rc=$?
     case "$rc" in
@@ -901,6 +943,14 @@ _rex_follow_receipts() {
   [ "$(printf '%s' "$keep")" = "$old" ] && return 0
   if [ -z "$keep" ]; then rm -f -- "$dir/.unplaced"; return 0; fi
   printf '%s' "$keep" > "$dir/.unplaced" || return 0
+}
+# The terminals in <session>, one <block><TAB><window> a line, each in the first
+# window that holds it; nothing when Rex does not answer with its windows.
+_rex_session_blocks() { # <session>
+  _rex_cli --autostart=false session inspect "$1" --json 2>/dev/null | jq -r '
+    reduce ((.windows // [])[] | .window_id as $w | .layers[]?.blocks[]? | {b: (.block_id | tostring), w: $w}) as $x
+      ({}; if has($x.b) then . else .[$x.b] = $x.w end)
+    | to_entries[] | [.key, .value] | @tsv' 2>/dev/null || true
 }
 # A RESTART OR A LAUNCH IS IN PROGRESS, and the sweep takes no session while one
 # is: a receipt a restart has set aside (.replacing), a launch whose receipt is not
@@ -1014,14 +1064,12 @@ _rex_lane_window_close() ( # <receipt> <gone>
 # One line per receipt that names a Rex block: <receipt name>, its block, its
 # session, its pid, and 1 when that process is live (_rex_live).
 _rex_receipt_rows() {
-  local f live
-  for f in "$(_rex_state)"/*.json; do
-    [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || continue
-    live=0; _rex_live "$f" && live=1
-    jq -r --arg n "$(basename "$f" .json)" --arg l "$live" \
-      'select((.rex_block // "") | type == "string" and length > 0)
-       | [$n, .rex_block, (.rex_session // ""), (.pid | tostring), $l] | @tsv' "$f" 2>/dev/null
-  done
+  local f valid pid start sess blk live
+  while IFS=$'\x1f' read -r f valid pid start _ sess _ blk _; do
+    [ "$valid" = 1 ] && [ ! -L "$f" ] && [ -n "$blk" ] || continue
+    live=0; _rex_live_is "$pid" "$start" && live=1
+    f="${f##*/}"; printf '%s\t%s\t%s\t%s\t%s\n' "${f%.json}" "$blk" "$sess" "$pid" "$live"
+  done < <(_rex_receipt_lines)
 }
 # 0 every terminal in <session> is an idle shell a Rex restart left in a dead
 # agent's own terminal (_rex_block_runs rc 4), with no resume still owed for that
@@ -1925,15 +1973,13 @@ _rex_server_instance() {
 _rex_tailscale_of() { jq -r '.tailscale.state // "off"' <<<"$1"; } # <status-json>
 
 _rex_live_generation() { # -> [{name,pid,pid_start}] of live launches; rc 1 when unreadable
-  local f rows='[]'
-  for f in "$(_rex_state)"/*.json; do
-    [ -f "$f" ] || continue
-    _rex_receipt_valid "$f" || return 1
-    _rex_live "$f" || continue
-    rows="$(jq -c --arg n "$(basename "$f" .json)" --slurpfile r "$f" \
-      '. + [{name: $n, pid: $r[0].pid, pid_start: $r[0].pid_start}]' <<<"$rows")" || return 1
-  done
-  printf '%s' "$rows"
+  local f valid pid start rows=""
+  while IFS=$'\x1f' read -r f valid pid start _; do
+    [ "$valid" = 1 ] || return 1
+    _rex_live_is "$pid" "$start" || continue
+    f="${f##*/}"; rows+="${f%.json}"$'\x1f'"$pid"$'\x1f'"$start"$'\n'
+  done < <(_rex_receipt_lines)
+  printf '%s' "$rows" | jq -Rnc '[inputs | split("\u001f") | {name: .[0], pid: (.[1] | tonumber), pid_start: .[2]}]'
 }
 
 # What a later restore needs of this server: who it is, what it ran, whether

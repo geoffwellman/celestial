@@ -28,13 +28,43 @@ function key_of(line,   rest, q, end) {
 }
 '
 
+# PARSED ONCE, KEPT IN MEMORY ONLY (b263). `yq` is a Python start, and one
+# steward pass read this file some fifty times. A long-lived caller (the
+# steward's tick, a quota read) warms it in its own shell, and every subshell
+# started from there inherits the parse. It answers only while the file's text
+# is the one that was parsed; else, or unwarmed, a read asks yq as before. The
+# parse is never written to disk: the file can hold a provider key, and a copy
+# would outlive the key's removal.
+_CEL_CONFIG_AT="" _CEL_CONFIG_TEXT="" _CEL_CONFIG_JSON=""
+_cel_config_text() { # <file> <var>: the whole text, by builtins; fails on a NUL
+  local -n _cct="$2"
+  _cct=""
+  { if IFS= read -r -d '' _cct; then return 1; fi; } <"$1" 2>/dev/null
+}
+cel_config_warm() {
+  local f before="" after="" json
+  f="$(cel_config_file)"
+  _CEL_CONFIG_AT=""
+  [ -f "$f" ] && _cel_config_text "$f" before && json="$(yq -c . "$f" 2>/dev/null)" || return 0
+  _cel_config_text "$f" after && [ "$after" = "$before" ] || return 0
+  _CEL_CONFIG_AT="$f" _CEL_CONFIG_TEXT="$before" _CEL_CONFIG_JSON="$json"
+}
+cel_config_yq() { # <flag> <program> <the config file>: what `yq` prints for it
+  local now=""
+  if [ -n "$_CEL_CONFIG_AT" ] && [ "$3" = "$_CEL_CONFIG_AT" ] && _cel_config_text "$3" now && [ "$now" = "$_CEL_CONFIG_TEXT" ]; then
+    printf '%s\n' "$_CEL_CONFIG_JSON" | jq "$1" "$2"
+  else
+    yq "$1" "$2" "$3"
+  fi
+}
+
 # Empty when the file, the section or the key is absent - callers pick their
 # own default rather than being handed the word "null".
 cel_config_get() { # <section> <key>
   local f v
   f="$(cel_config_file)"
   [ -f "$f" ] || return 0
-  v="$(yq -r ".$1.$2 // \"\"" "$f" 2>/dev/null || true)"
+  v="$(cel_config_yq -r ".$1.$2 // \"\"" "$f" 2>/dev/null || true)"
   [ "$v" = null ] && v=""
   printf '%s' "$v"
   return 0
@@ -47,7 +77,7 @@ cel_config_get_json() { # <section> <key>
   local f
   f="$(cel_config_file)"
   [ -f "$f" ] || return 0
-  yq -c ".$1.$2 // empty" "$f" 2>/dev/null
+  cel_config_yq -c ".$1.$2 // empty" "$f" 2>/dev/null
 }
 
 # Rewrites one key in place and leaves every other section alone: the

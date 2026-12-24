@@ -27,6 +27,9 @@ pub trait Mailboxes: Send + Sync {
     fn create(&self, ws: &str) -> io::Result<()>;
     /// When the mailbox of `ws` last changed; None when it has none.
     fn changed(&self, ws: &str) -> Option<SystemTime>;
+    /// Which mail `ws` holds now: two equal stamps are the same mail. None
+    /// when it has no mailbox, or it cannot be told.
+    fn stamp(&self, ws: &str) -> Option<Stamp>;
     /// The mailbox read and scanned without its lock (a torn last line is
     /// settled as every lock-free reader settles it); None when there is none.
     fn look(&self, ws: &str) -> io::Result<Option<Scan>>;
@@ -92,6 +95,14 @@ pub trait Follow: Send {
     fn new_lines(&mut self) -> Vec<Vec<u8>>;
 }
 
+/// See [`Mailboxes::stamp`]: the file, its length, and when it last changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    ino: u64,
+    pub len: u64,
+    changed: (i64, i64),
+}
+
 type Opener = fn(&Path) -> Box<dyn Mailboxes>;
 
 static KEPT_BY: OnceLock<Opener> = OnceLock::new();
@@ -146,6 +157,15 @@ impl Mailboxes for Files {
         std::fs::metadata(self.path(ws))
             .and_then(|m| m.modified())
             .ok()
+    }
+
+    fn stamp(&self, ws: &str) -> Option<Stamp> {
+        let m = std::fs::metadata(self.path(ws)).ok()?;
+        Some(Stamp {
+            ino: m.ino(),
+            len: m.size(),
+            changed: (m.ctime(), m.ctime_nsec()),
+        })
     }
 
     fn look(&self, ws: &str) -> io::Result<Option<Scan>> {

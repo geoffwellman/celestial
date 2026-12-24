@@ -5,6 +5,48 @@
 
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/yaml.sh"
+source "$CEL_ROOT/lib/config.sh"
+
+# THE BOX CONFIG, PARSED ONCE (b263). Warmed, a shell and its subshells read it with no yq and give yq's own
+# answers; an edit is seen at once; and nothing of it, a key least of all, is written anywhere.
+test_config_warmed_reads_answer_as_yq_does_without_starting_it() {
+  _yc_setup || return 1
+  local real warm f="$T/config.yaml" k
+  real="$(command -v yq)"
+  mkdir -p "$T/bin"
+  printf '#!/bin/sh\necho x >> "%s/yq.log"\nexec "%s" "$@"\n' "$T" "$real" >"$T/bin/yq"; chmod +x "$T/bin/yq"
+  printf 'classifier:\n  key: sk-test-secret\n  tries: 3\n  on: false\n  who: "a: b"\npools:\n  work: {accounts: [x, "y z"]}\nbare: text\n' >"$f"
+  export CEL_CONFIG_FILE="$f"
+  _yc_all() {
+    for k in "classifier key" "classifier tries" "classifier on" "classifier who" "classifier none" "pools work" "bare word" "gone x"; do
+      # shellcheck disable=SC2086
+      printf '%s=[%s][%s]\n' "$k" "$(cel_config_get $k)" "$(cel_config_get_json $k)"
+    done
+  }
+  local PATH="$T/bin:$PATH" cold
+  cold="$(_yc_all)"; : >"$T/yq.log"
+  cel_config_warm
+  assert_eq "$(wc -l <"$T/yq.log")" 1 || { _yc_down; return 1; }
+  warm="$(_yc_all)"
+  assert_eq "$warm" "$cold" || { _yc_down; return 1; }
+  assert_eq "$(wc -l <"$T/yq.log")" 1 || { echo "a warmed read started yq"; _yc_down; return 1; }
+  assert_contains "$warm" 'classifier key=[sk-test-secret]["sk-test-secret"]' || { _yc_down; return 1; }
+  # an edit of the same length, and its time put back
+  touch -r "$f" "$T/when"; sed -i 's/tries: 3/tries: 4/' "$f"; touch -r "$T/when" "$f"
+  assert_eq "$(cel_config_get classifier tries)" 4 || { echo "an edit was not seen"; _yc_down; return 1; }
+  # another file, and none
+  printf 'classifier:\n  tries: 9\n' >"$T/other.yaml"
+  assert_eq "$(CEL_CONFIG_FILE="$T/other.yaml" cel_config_get classifier tries)" 9 || { _yc_down; return 1; }
+  rm "$f"
+  assert_eq "$(cel_config_get classifier tries)" "" || { _yc_down; return 1; }
+  if grep -rq 'sk-test-secret' "$CEL_YAML_CACHE"; then echo "the key was written to the cache"; _yc_down; return 1; fi
+  # a file that does not parse is remembered as nothing
+  printf 'a: [\n' >"$f"; cel_config_warm
+  assert_eq "$(cel_config_get a b)" "" || { _yc_down; return 1; }
+  ! cel_config_get_json a b || { echo "an unreadable config answered"; _yc_down; return 1; }
+  unset CEL_CONFIG_FILE
+  _yc_down
+}
 
 _yc_setup() { # -> T: a fresh cache folder and a workspace with a YAML file
   T="$(mktemp -d)"

@@ -94,6 +94,7 @@ fn warm_one(t: &mut Tick, f: &str) -> Step<()> {
 }
 
 fn warm(t: &mut Tick) -> Step<()> {
+    t.ok(&["cel_bridge_quiet", "cel_config_warm"])?;
     for v in ["CEL_REGISTRY", "CEL_MANIFEST"] {
         let f = get(t, v)?;
         warm_one(t, &f)?;

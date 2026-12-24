@@ -2177,7 +2177,7 @@ _gateway_pool_of() {
 gateway_pool_settings_json() {
   local f; f="$(cel_config_file)"
   [ -f "$f" ] || { printf '%s' '{"set":false,"default_pool":null,"workspace_pools":{}}'; return 0; }
-  yq -c '(.gateway // {}) | {set: (.pools != null), default_pool: (.default_pool // null), workspace_pools: (.workspace_pools // {})}' "$f" 2>/dev/null \
+  cel_config_yq -c '(.gateway // {}) | {set: (.pools != null), default_pool: (.default_pool // null), workspace_pools: (.workspace_pools // {})}' "$f" 2>/dev/null \
     || printf '%s' '{"set":false,"default_pool":null,"workspace_pools":{}}'
 }
 
