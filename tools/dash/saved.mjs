@@ -56,15 +56,22 @@ export const createSaved = (dir) => {
   // per file, when each read now failing was first seen failing by this process
   const failingSince = new Map();
   const SETTLE = () => Number(process.env.CEL_DASH_SAVED_SETTLE_MS) || 3600000;
-  // true when written; `failed` - the reads that had no value under this build
-  const write = (kind, key, v, at, { force = false, failed = [] } = {}) => {
+  // notes what failed under a build, written or not, and says since when each has
+  const note = (kind, key, failed) => {
+    const id = `${kind}.${key}`;
+    const was = failingSince.get(id) || new Map();
+    const since = new Map(failed.map((k) => [k, was.get(k) || Date.now()]));
+    failingSince.set(id, since);
+    return since;
+  };
+  // true when written; `failed` - the reads that had no value under this build; `extra` - what the caller keeps with the
+  // answer (its shape, its build, the stamp of the files it was read from): it never replaces at, failed or v
+  const write = (kind, key, v, at, { force = false, failed = [], extra = {} } = {}) => {
     const f = file(kind, key);
     if (!f) return false;
     const id = `${kind}.${key}`;
     const now = Date.now();
-    const was = failingSince.get(id) || new Map();
-    const since = new Map(failed.map((k) => [k, was.get(k) || now]));
-    failingSince.set(id, since);
+    const since = note(kind, key, failed);
     if (!force && !due(kind, key)) return false;
     const before = failedUnder(kind, key);
     if (before && failed.some((k) => !before.has(k) && now - since.get(k) < SETTLE())) return false;
@@ -74,7 +81,7 @@ export const createSaved = (dir) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       chmodSync(dir, 0o700);
       fd = openSync(tmp, 'wx', 0o600);
-      writeSync(fd, JSON.stringify({ at: new Date(at).toISOString(), failed, v }));
+      writeSync(fd, JSON.stringify({ ...extra, at: new Date(at).toISOString(), failed, v }));
       fsyncSync(fd);
       closeSync(fd); fd = null;
       renameSync(tmp, f);
@@ -88,5 +95,5 @@ export const createSaved = (dir) => {
       return false;
     }
   };
-  return { read, write, due };
+  return { read, write, due, note };
 };

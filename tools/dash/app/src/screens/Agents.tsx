@@ -6,6 +6,7 @@ import { useEffect, useState } from "react"
 import { Attach, type Open } from "../attach"
 import { sendControl, type Agent, type Home, type Sent } from "../api"
 import { NO_ANSWER, failedWords, usePress } from "../press"
+import { copiedLine } from "../copied"
 import { ago, resetAt } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { Link, hrefFor, navigate, useLocation } from "../router"
@@ -423,6 +424,7 @@ export function Agents({ ws, home }: { ws: string; home: Home | null }) {
       </div>
     )
   }
+  const copied = copiedLine(home, "Reading the agents again; this is the list from", "agents", "fleet")
   const products = [...new Set(home.agents.map(productOf))]
   const shown = filter === "all" ? home.agents : home.agents.filter((a) => productOf(a) === filter)
   return (
@@ -430,6 +432,7 @@ export function Agents({ ws, home }: { ws: string; home: Home | null }) {
       <header className="screen-head">
         <h1 tabIndex={-1}>Agents</h1>
         <p className="sub">Every agent on the box: what each is doing, its state, and what it runs on and costs.</p>
+        {copied && <p className="meta" role="status">{copied}</p>}
       </header>
       <ToggleGroup
         aria-label="Products"
@@ -451,7 +454,8 @@ export function Agents({ ws, home }: { ws: string; home: Home | null }) {
       </ToggleGroup>
       <AgentsPanel
         agents={shown}
-        reading={home.loading.includes("agents")}
+        // a list from before is shown while it is read again
+        reading={home.loading.includes("agents") && !home.agents.length}
         unavailable={home.unavailable.includes("agents")}
         scope={ws === "all" ? (filter === "all" ? "on this box" : `in ${filter}`) : `in ${ws}`}
         asked={asked}

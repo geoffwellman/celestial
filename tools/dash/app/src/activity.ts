@@ -29,6 +29,12 @@ export interface NewsFeed {
   items: NewsRow[]
   loading: string[]
   unavailable: string[]
+  // a copy saved before a restart (b108): `saved` with `as_of` its time while the box is read again; `from_copy` once only
+  // the rows of the sources still being read come from it
+  saved?: boolean
+  as_of?: string
+  from_copy?: string[]
+  last_good_as_of?: string
 }
 
 export const useNews = (ws: string) => usePoll<NewsFeed>(`/api/v2/news?${new URLSearchParams({ ws })}`, 4000)

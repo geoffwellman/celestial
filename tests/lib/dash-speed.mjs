@@ -39,7 +39,7 @@ export const SCREENS = {
   '/': { name: 'Factory', first: "!!document.querySelector('section[aria-labelledby=products-h] tbody tr')" },
   '/pipelines': { name: 'Pipelines', first: "!!document.querySelector('section[aria-labelledby=pipe-step-h]')" },
   '/runs': { name: 'Runs', first: "!!document.querySelector('table[aria-label=Runs]')" },
-  '/inbox': { name: 'Inbox', first: "!!document.querySelector('section[aria-label=\"Selected decision\"] h2') || /Nothing is waiting on you/.test(document.querySelector('#main')?.innerText || '')" },
+  '/inbox': { name: 'Inbox', first: "!!document.querySelector('section[aria-label=\"Selected decision\"] h2') || /No asks are waiting on you/.test(document.querySelector('#main')?.innerText || '')" },
   '/backlog': { name: 'Backlog', first: "!!document.querySelector('section[aria-labelledby^=bl-h-]')" },
   '/pulls': { name: 'Pull requests', first: "!!document.querySelector('section.pulls-group')" },
   '/pr?pr=alpha%2Fwidget%237': { name: 'Pull request', first: "!!document.querySelector('.pr-page h1')" },

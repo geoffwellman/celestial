@@ -3,7 +3,8 @@ import { Meter, MeterIndicator, MeterTrack } from "@ui-sdk/react/meter"
 import type { ReactNode } from "react"
 import { useAccounts } from "../accounts"
 import type { Home } from "../api"
-import { dayOnly, plural } from "../format"
+import { copiedAt } from "../copied"
+import { clock, dayOnly, plural } from "../format"
 import {
   decimalText,
   diskLevelText,
@@ -30,6 +31,9 @@ export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
   const box = feed?.box ?? null
   const pools = accounts.data?.usage?.pools ?? null
   const openrouter = home?.usage?.balances.find((b) => b.provider.toLowerCase() === "openrouter") ?? null
+  // the balance comes with Home's answer: after a restart it may still be the one from before
+  const copied = copiedAt(home, "usage")
+  const asOf = copied ? `, as of ${clock(copied)}` : ""
   return (
     <div className="screen hosts">
       <header className="screen-head">
@@ -43,9 +47,9 @@ export function Hosts({ ws, home }: { ws: string; home: Home | null }) {
           {box ? <BoxCard box={box} /> : <p className="meta">Reading this box.</p>}
         </section>
         <Sandboxes feed={feed} reading={!feed || feed.loading.includes("sandboxes")} />
-        <ModelAccounts ws={ws} home={home} pools={pools} poolsError={accounts.error} openrouter={openrouter} />
+        <ModelAccounts ws={ws} home={home} pools={pools} poolsError={accounts.error} openrouter={openrouter} asOf={asOf} />
       </div>
-      <BoxDetail box={box} sandboxes={feed?.sandboxes ?? null} pools={pools} openrouter={openrouter} />
+      <BoxDetail box={box} sandboxes={feed?.sandboxes ?? null} pools={pools} openrouter={openrouter} asOf={asOf} />
       <Services />
       <Week feed={feed} reading={!feed || feed.loading.includes("week")} />
     </div>
@@ -118,11 +122,14 @@ function BoxDetail({
   sandboxes,
   pools,
   openrouter,
+  asOf,
 }: {
   box: BoxFacts | null
   sandboxes: HostsFeed["sandboxes"]
   pools: Pools
   openrouter: { remaining: number | null; vetoed: boolean } | null
+  // when the balance was read, in words, while it is one from before a restart; else empty
+  asOf: string
 }) {
   return (
     <>
@@ -154,7 +161,7 @@ function BoxDetail({
           {openrouter?.vetoed && (
             <>
               <dt>OpenRouter</dt>
-              <dd>sandbox work is held back below its floor</dd>
+              <dd>sandbox work is held back below its floor{asOf}</dd>
             </>
           )}
         </dl>
@@ -322,12 +329,14 @@ function ModelAccounts({
   pools,
   poolsError,
   openrouter,
+  asOf,
 }: {
   ws: string
   home: Home | null
   pools: Pools
   poolsError: string | null
   openrouter: { remaining: number | null } | null
+  asOf: string
 }) {
   let rows: ReactNode
   if (pools) {
@@ -356,7 +365,7 @@ function ModelAccounts({
       {rows}
       <dl className="kv">
         <dt>OpenRouter</dt>
-        <dd>{openrouter ? (openrouter.remaining == null ? "?" : `${usdText(openrouter.remaining)} left`) : home ? "?" : "Reading the balance."}</dd>
+        <dd>{openrouter ? (openrouter.remaining == null ? "?" : `${usdText(openrouter.remaining)} left${asOf}`) : home ? "?" : "Reading the balance."}</dd>
       </dl>
       <div className="actions">
         <Button render={<Link href={hrefFor("/accounts", ws)} />}>Open Accounts</Button>
