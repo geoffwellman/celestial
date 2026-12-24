@@ -554,6 +554,15 @@ long-lived process of its own still running under it (one started after its
 first two minutes) reads busy, so it is never restarted; that is left as it
 is.
 
+**An asked agent always hears how it ended**, since it starts again only when
+it is told. If there is no restart after all - its memory fell back under the
+limit, memory restarts were turned off, or its product was switched off on
+this box - it is told that, with its memory now and where its handoff is, and
+root hears it is over. A message that cannot be sent keeps the episode, and is
+tried again on the next tick. An asked agent that has read idle for 30 minutes
+and is still not restarted is named to root, once, with what the restart waits
+on.
+
 An in-place restart that is refused (the agent was working again) or fails
 keeps the ask: root hears of the failure, and the steward tries the restart
 again the next time it finds the agent idle, once 15 minutes have passed

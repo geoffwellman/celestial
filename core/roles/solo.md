@@ -308,7 +308,8 @@ When the steward asks you to stop for memory
 - Background work that finishes on its own may finish - never cut off a push
   or a land halfway - but start nothing else to wait on.
 - Then end your turn and stay stopped. Do not exit your runtime: the steward
-  restarts you in place once you are idle, and tells you. If you come back in
+  restarts you in place once you are idle, and tells you - or tells you that
+  no restart is coming: then carry on from your handoff. If you come back in
   a fresh session, the handoff is all you have: read it first.
 
 Owner commands

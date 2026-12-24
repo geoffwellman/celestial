@@ -70,7 +70,18 @@
 //! next time the agent is idle once RETRY_SECS have passed since that attempt
 //! (recorded in the episode), with no second ask and no second word to
 //! root. A restart whose follow-up cannot be recorded is said so, the agent
-//! told at once, and held to the window like any other. Core is told (root's
+//! told at once, and held to the window like any other.
+//!
+//! AN ASKED AGENT ALWAYS HEARS HOW IT ENDED. It stopped because it was asked
+//! to, and starts again only when it is told. On 2026-12-24 an asked agent's
+//! memory fell under the limit once its builders had stopped: the step forgot
+//! the ask, said so on its own output alone, and the agent sat stopped for an
+//! hour. So an episode that ends with no restart - back under the limit,
+//! memory restarts turned off, its product switched off on this box - ends
+//! with a message to the agent, then one to root, and is kept, and tried again
+//! next tick, until each is sent. One that has read idle for WAIT_SECS and is
+//! still not restarted is named to root, once, with what its restart waits on
+//! (steward state `mem-idle-<name>`). Core is told (root's
 //! mailbox is its own), never asked and never restarted; an agent its owner
 //! stopped or switched off is left alone, as above.
 //!
@@ -111,9 +122,15 @@ const SETTLE_SECS: i64 = 300;
 /// How long after a refused or failed restart of an asked agent it is tried
 /// again: a refusal that persists is not retried every tick.
 const RETRY_SECS: i64 = 900;
+/// How long an asked agent may read idle without its restart before root is
+/// told what the restart waits on.
+const WAIT_SECS: i64 = 1800;
 
 /// An agent's ceiling episode in the steward's state: `mem-ceiling-<name>`.
 const EPISODE: &str = "mem-ceiling-";
+/// Since when an asked agent has read idle, and whether root was told that its
+/// restart still waits: `mem-idle-<name>`.
+const IDLE: &str = "mem-idle-";
 /// A configured ceiling the step refused, said once while it stands.
 const CEILING_NOTE: &str = "memory-ceiling-config";
 
@@ -139,8 +156,39 @@ enum Episode {
     /// first tick after its new runtime has run SETTLE_SECS says whether that
     /// gave the memory back.
     Resumed { at: i64, mb: u64 },
+    /// Asked at `mb`, and told since that no restart is coming, for `why`;
+    /// root is still to hear it.
+    Over { mb: u64, why: Why },
     /// Core: told, never asked.
     Told,
+}
+
+/// Why an asked agent is not restarted after all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// Back under the limit.
+    Under,
+    /// `memory.restart: false`.
+    Off,
+    /// Its product is switched off on this box.
+    Switched,
+}
+
+impl Why {
+    const ALL: [(Why, &'static str); 3] = [
+        (Why::Under, "under"),
+        (Why::Off, "off"),
+        (Why::Switched, "switched"),
+    ];
+    fn word(self) -> &'static str {
+        Why::ALL
+            .iter()
+            .find(|(w, _)| *w == self)
+            .map_or("", |(_, s)| s)
+    }
+    fn of(word: &str) -> Option<Why> {
+        Why::ALL.iter().find(|(_, s)| *s == word).map(|(w, _)| *w)
+    }
 }
 
 impl Episode {
@@ -154,6 +202,10 @@ impl Episode {
                 tried: n(3).map(|v| v as i64),
             }),
             (Some("resumed"), Some(at), Some(mb)) => Some(Episode::Resumed { at: at as i64, mb }),
+            (Some("over"), Some(mb), _) => Some(Episode::Over {
+                mb,
+                why: r.get(2).and_then(|w| Why::of(w))?,
+            }),
             (Some("told"), _, _) => Some(Episode::Told),
             _ => None,
         }
@@ -232,7 +284,8 @@ fn ceiling(t: &mut Tick, limit_mb: u64) -> Step<u64> {
 }
 
 fn sweep(t: &mut Tick) -> Step<()> {
-    if switched_off(t)? {
+    let off = switched_off(t)?;
+    if off && !t.state.any(EPISODE) {
         return Ok(());
     }
     let Ok(roster) = json::parse(&t.agents) else {
@@ -254,6 +307,13 @@ fn sweep(t: &mut Tick) -> Step<()> {
             .collect();
         t.state.forget_unseen(EPISODE, &keep);
     }
+    if t.state.any(IDLE) {
+        let keep: Vec<String> = candidates
+            .iter()
+            .map(|a| format!("{IDLE}{}", a.name))
+            .collect();
+        t.state.forget_unseen(IDLE, &keep);
+    }
     if candidates.is_empty() && core.is_none() {
         return Ok(());
     }
@@ -264,6 +324,18 @@ fn sweep(t: &mut Tick) -> Step<()> {
         hours: positive(&config(t, "restart_every_hours")?, DEFAULT_HOURS),
     };
     let procs = Procs::read();
+    // Turned off with an agent still waiting for its restart: it is told, and
+    // nothing else is done.
+    if off {
+        for a in candidates {
+            let key = format!("{EPISODE}{}", a.name);
+            if let Some(ep) = Episode::read(t, &key) {
+                let mb = procs.tree_kib(a.pid) / 1024;
+                stand_down(t, &a, &key, ep, Why::Off, mb, &l)?;
+            }
+        }
+        return Ok(());
+    }
     if let Some(c) = &core {
         core_ceiling(t, c, &procs, &l)?;
     }
@@ -278,8 +350,28 @@ fn sweep(t: &mut Tick) -> Step<()> {
 fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     let mb = procs.tree_kib(a.pid) / 1024;
     let key = format!("{EPISODE}{}", a.name);
-    let ep = Episode::read(t, &key);
+    let mut ep = Episode::read(t, &key);
     let (size, limit) = (human(mb), human(l.limit_mb));
+    // Told that no restart is coming; root still to hear it.
+    if let Some(e @ Episode::Over { why, .. }) = ep {
+        if !stand_down(t, a, &key, e, why, mb, l)? {
+            return Ok(());
+        }
+        ep = None;
+    }
+    let ikey = format!("{IDLE}{}", a.name);
+    if ep.is_none() || a.status != "idle" {
+        if t.state.has(&ikey) {
+            t.state.forget(&ikey);
+        }
+    } else if !t.state.has(&ikey) {
+        let _ = t.state.set(&ikey, &[&epoch_secs().to_string()]);
+    }
+    // Its processes could not be read (it is ending, or just ended): no
+    // reading of its memory, so an ask is not called over by one.
+    if mb == 0 && ep.is_some() {
+        return Ok(());
+    }
     if let Some(Episode::Resumed { .. }) = ep {
         if let Some(age) = procs.age(a.pid).filter(|s| *s < SETTLE_SECS) {
             ok(&format!(
@@ -290,26 +382,26 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
         }
     }
     if mb <= l.limit_mb {
-        if let Some(e) = ep {
-            t.state.forget(&key);
-            if let Episode::Resumed { mb: was, .. } = e {
+        match ep {
+            Some(Episode::Resumed { mb: was, .. }) => {
+                let ws = ws_of(t, a)?;
+                if !ws.is_empty() && !t.inbox.send(&ws, &a.name, "status", "", &format!(
+                    "steward: you were restarted in place, in your own Rex window and your saved session, to free memory, as the steward told you it would: you had grown to {}, over this box's hard ceiling of {}, and are at {size} now. Read your handoff at {} if you wrote one, and carry on from where you stopped.",
+                    human(was), human(l.ceiling_mb), a.handoff
+                )) {
+                    untold(a, &ws);
+                    return Ok(());
+                }
+                t.state.forget(&key);
                 ok(&format!(
                     "{} was restarted in its saved session to free memory and is at {size} now, under the limit of {limit}",
                     a.name
                 ));
-                let ws = ws_of(t, a)?;
-                if !ws.is_empty() {
-                    t.inbox.send(&ws, &a.name, "status", "", &format!(
-                        "steward: you were restarted in place, in your own Rex window and your saved session, to free memory, as the steward told you it would: you had grown to {}, over this box's hard ceiling of {}, and are at {size} now. Read your handoff at {} if you wrote one, and carry on from where you stopped.",
-                        human(was), human(l.ceiling_mb), a.handoff
-                    ));
-                }
-            } else {
-                ok(&format!(
-                    "{} is back under the memory limit ({size}, limit {limit}): it is no longer waited on to hand off and stop",
-                    a.name
-                ));
             }
+            Some(e) => {
+                stand_down(t, a, &key, e, Why::Under, mb, l)?;
+            }
+            None => {}
         }
         return Ok(());
     }
@@ -322,8 +414,13 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     let mut f = m.split('\n').next().unwrap_or("").split('\t');
     let (mode, src) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
     if mode == "none" || src == "workspace.local.yaml" || retiring(&a.name, a.pid) {
-        if ep.is_some() {
-            t.state.forget(&key);
+        match ep {
+            // stopped by its owner: there is nobody to tell
+            Some(_) if retiring(&a.name, a.pid) => t.state.forget(&key),
+            Some(e) => {
+                stand_down(t, a, &key, e, Why::Switched, mb, l)?;
+            }
+            None => {}
         }
         return Ok(());
     }
@@ -355,8 +452,16 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
             l.hours
         ))
     };
+    let held_for = format!(
+        "it was restarted for memory {}h ago, and is not again within {}h",
+        (now - last) / 3600,
+        l.hours
+    );
     if held && mb <= l.ceiling_mb {
         window();
+        if asked {
+            waiting(t, a, &size, &limit, &held_for)?;
+        }
         return Ok(());
     }
     if let Some(why) = busy(a, procs) {
@@ -372,10 +477,16 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
                 ""
             }
         ));
+        if asked {
+            waiting(t, a, &size, &limit, &why)?;
+        }
         return Ok(());
     }
     if held {
         window();
+        if asked {
+            waiting(t, a, &size, &limit, &held_for)?;
+        }
         return Ok(());
     }
     if let Some(ago) = tried.map(|t| now - t).filter(|s| *s < RETRY_SECS) {
@@ -383,6 +494,13 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
             "{} is at {size} of memory (limit {limit}) - its restart was refused or failed {ago}s ago, and is tried again once {}s have passed",
             a.name, RETRY_SECS
         ));
+        waiting(
+            t,
+            a,
+            &size,
+            &limit,
+            "its last restart was refused or failed",
+        )?;
         return Ok(());
     }
     // Recorded before it runs: a restart that fails is not retried
@@ -475,10 +593,11 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     );
     ok(&happened);
     notice(t, &ws, &a.name, &happened);
-    // The agent hears of it once its new runtime has settled, which says
-    // whether its session gave the memory back. A follow-up that cannot be
-    // recorded leaves the ask, which the window then holds (see `held`): the
-    // agent is told now, and not restarted again before the window passes.
+    t.state.forget(&ikey); // it waits for its follow-up from here
+                           // The agent hears of it once its new runtime has settled, which says
+                           // whether its session gave the memory back. A follow-up that cannot be
+                           // recorded leaves the ask, which the window then holds (see `held`): the
+                           // agent is told now, and not restarted again before the window passes.
     let resumed = [String::from("resumed"), at.to_string(), was.to_string()];
     let resumed: Vec<&str> = resumed.iter().map(String::as_str).collect();
     if t.state.set(&key, &resumed).is_err() {
@@ -540,6 +659,113 @@ fn ask(t: &mut Tick, a: &Agent, key: &str, mb: u64, l: &Limits) -> Step<()> {
     Ok(())
 }
 
+/// The steward's word to an asked agent could not be mailed: its episode is
+/// kept, so it is tried again next tick.
+fn untold(a: &Agent, ws: &str) {
+    warn(&format!(
+        "{} was asked to hand off and stop, and how that ended could not be mailed to it in {ws}: it is told next tick",
+        a.name
+    ));
+}
+
+/// An agent asked to stop is not restarted after all: it is told so, then
+/// root, and only then is the episode over. True when it is.
+fn stand_down(
+    t: &mut Tick,
+    a: &Agent,
+    key: &str,
+    ep: Episode,
+    why: Why,
+    mb: u64,
+    l: &Limits,
+) -> Step<bool> {
+    let (was, told) = match ep {
+        Episode::Asked { mb, .. } | Episode::Resumed { mb, .. } => (mb, false),
+        Episode::Over { mb, .. } => (mb, true),
+        Episode::Told => return Ok(true),
+    };
+    let ws = ws_of(t, a)?;
+    if ws.is_empty() {
+        warn(&format!(
+            "{} was asked to hand off and stop and is not restarted after all, but its workspace has no name to mail it in",
+            a.name
+        ));
+        return Ok(false);
+    }
+    let (size, limit) = (human(mb), human(l.limit_mb));
+    let (reason, next) = match why {
+        Why::Under => (
+            format!("at {size} now, under the restart limit of {limit} (memory.restart_mb)"),
+            "Carry on from where you stopped",
+        ),
+        Why::Off => (
+            format!("at {size} now, and memory restarts have been turned off on this box (memory.restart: false)"),
+            "Carry on from where you stopped",
+        ),
+        Why::Switched => (
+            format!("at {size} now, and product {} has been switched off on this box, so the steward leaves its agent as it is", a.product),
+            "Do not wait for a restart",
+        ),
+    };
+    if !told {
+        let msg = format!(
+            "steward: no restart is coming. You were asked to hand off and stop because you had grown to {}, over this box's hard ceiling of {}; you are {reason}. {next}: this is the same session, and your handoff is at {} if you wrote one. The steward is not waiting for you any more.",
+            human(was), human(l.ceiling_mb), a.handoff
+        );
+        if !t.inbox.send(&ws, &a.name, "status", "", &msg) {
+            untold(a, &ws);
+            return Ok(false);
+        }
+        let _ = t.state.set(key, &["over", &was.to_string(), why.word()]);
+    }
+    let over = format!(
+        "steward: {} is not restarted after all. It was asked to hand off and stop at {} of memory; it is {reason}. It has been told{}",
+        a.name,
+        human(was),
+        if why == Why::Switched { "." } else { " to carry on." }
+    );
+    if !t.inbox.send(&ws, "root", "status", key, &over) {
+        warn(&format!(
+            "{} was told that no restart is coming, but root could not be mailed in {ws}: tried again next tick",
+            a.name
+        ));
+        return Ok(false);
+    }
+    ok(&over);
+    t.state.forget(key);
+    Ok(true)
+}
+
+/// An asked agent that is not restarted this tick, because of `why`: once it
+/// has read idle for WAIT_SECS, root is told, once. It does no work meanwhile.
+fn waiting(t: &mut Tick, a: &Agent, size: &str, limit: &str, why: &str) -> Step<()> {
+    let ikey = format!("{IDLE}{}", a.name);
+    let rec = t.state.record(&ikey);
+    let Some(since) = rec.first().and_then(|v| v.parse::<i64>().ok()) else {
+        return Ok(());
+    };
+    let idle = epoch_secs() - since;
+    if rec.len() > 1 || idle < WAIT_SECS {
+        return Ok(());
+    }
+    let ws = ws_of(t, a)?;
+    if ws.is_empty() {
+        return Ok(());
+    }
+    let msg = format!(
+        "steward: {} was asked to hand off and stop for a memory restart, and has been idle for {} minutes without it. It is at {size} of memory (limit {limit}), and its restart still waits: {why}. It does no work while it waits. The steward restarts it as soon as it can; to end the wait by hand: {}, or tell it to carry on: cel inbox send {} --workspace {ws} \"carry on\"",
+        a.name,
+        idle / 60,
+        a.restart_cmd,
+        a.name
+    );
+    if t.inbox.send(&ws, "root", "escalation", &ikey, &msg) {
+        warn(&msg);
+        let _ = t.state.set(&ikey, &[&since.to_string(), "said"]);
+    }
+    Ok(())
+}
+
 /// An asked agent restarted in its saved session, once its new runtime has
 /// settled: still over the limit, it is restarted fresh from the handoff it
 /// wrote since it was asked - once it is idle.
@@ -560,24 +786,27 @@ fn after_resume(
             "{} is at {size} right after its restart in its saved session (limit {limit}) - its fresh restart from its handoff waits until it is idle: {why}",
             a.name
         ));
+        waiting(t, a, &size, &limit, &why)?;
         return Ok(());
     }
     let since = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at.max(0) as u64);
     let handed_off = std::fs::metadata(&a.handoff)
         .is_ok_and(|m| m.is_file() && m.len() > 0 && m.modified().is_ok_and(|w| w >= since));
     if !handed_off {
-        t.state.forget(key);
         warn(&format!(
             "{}'s saved session did not give the memory back ({size}, limit {limit}), and it wrote no handoff to {} since it was asked, so it is not restarted fresh: it is restarted for memory again only after {}h",
             a.name, a.handoff, l.hours
         ));
         let ws = ws_of(t, a)?;
-        if !ws.is_empty() {
-            t.inbox.send(&ws, &a.name, "status", "", &format!(
+        if !ws.is_empty()
+            && !t.inbox.send(&ws, &a.name, "status", "", &format!(
                 "steward: you were restarted in place, in your own Rex window and your saved session, to free memory: you had grown to {}, over this box's hard ceiling of {ceiling}. You are still at {size}, over the limit of {limit}, and there is no handoff from you at {} written since the steward asked, so you were not restarted again. Carry on from where you stopped.",
                 human(was), a.handoff
-            ));
+            )) {
+            untold(a, &ws);
+            return Ok(());
         }
+        t.state.forget(key);
         return Ok(());
     }
     let rkey = format!("mem-restart-{}", a.name);
