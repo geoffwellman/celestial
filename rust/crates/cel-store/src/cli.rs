@@ -11,7 +11,8 @@ use cel_format::mailbox::box_inbox_dir;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "cel store - the inbox's mailboxes in one SQLite file, <folder>/cel.db
-  cel store import [--from DIR] [--to DIR]  read the files of DIR into the store in DIR-to
+  cel store import [--from DIR] [--to DIR] [--replace]  read the files of DIR into the store in DIR-to; what was
+                                changed in the store since its last import is kept, unless --replace lets the files win
   cel store verify [--from DIR] [--to DIR] check the store against the files: each record, then what the readers see
   cel store export [--from DIR] --to DIR    write the store back as files, byte for byte
 DIR defaults to this box's inbox folder for import (with --to) and verify, but
@@ -31,10 +32,14 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("cel store: no such verb '{sub}'\n{USAGE}");
         return 2;
     }
-    let (mut from, mut to) = (None::<PathBuf>, None::<PathBuf>);
+    let (mut from, mut to, mut replace) = (None::<PathBuf>, None::<PathBuf>, false);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let slot = match a.as_str() {
+            "--replace" if sub == "import" => {
+                replace = true;
+                continue;
+            }
             "--from" => &mut from,
             "--to" => &mut to,
             other => {
@@ -60,7 +65,7 @@ pub fn main(args: &[String]) -> i32 {
         );
     }
     let result = match sub {
-        "import" => run_import(&from, to, &real),
+        "import" => run_import(&from, to, &real, replace),
         "verify" => run_verify(&from, to),
         "export" => run_export(&from, to, &real),
         _ => unreachable!("the verb was checked above"),
@@ -74,7 +79,12 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-fn run_import(from: &Path, to: Option<PathBuf>, real: &Path) -> std::io::Result<i32> {
+fn run_import(
+    from: &Path,
+    to: Option<PathBuf>,
+    real: &Path,
+    replace: bool,
+) -> std::io::Result<i32> {
     let to = match to {
         Some(t) => t,
         None if same_folder(from, real) => {
@@ -92,7 +102,7 @@ fn run_import(from: &Path, to: Option<PathBuf>, real: &Path) -> std::io::Result<
         ));
     }
     let store = Store::at(&to);
-    let out = import::import(from, &store)?;
+    let out = import::import(from, &store, replace)?;
     for l in &out.lines {
         println!("{l}");
     }
@@ -100,7 +110,7 @@ fn run_import(from: &Path, to: Option<PathBuf>, real: &Path) -> std::io::Result<
         eprintln!("cel store import: REFUSED {r}");
     }
     println!(
-        "total: {} mailboxes imported or unchanged, {} refused - store {}",
+        "total: {} workspaces imported or unchanged, {} refused - store {}",
         out.lines.len(),
         out.refused.len(),
         store.file().display()

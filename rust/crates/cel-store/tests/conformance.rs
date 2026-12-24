@@ -454,6 +454,29 @@ fn a_change_is_kept_when_its_call_returns() {
     });
 }
 
+/// The first writers of a new folder, each to its own mailbox: whoever makes
+/// the store, no one is turned away.
+#[test]
+fn the_first_writers_of_many_mailboxes_all_succeed() {
+    for round in 0..15 {
+        both(&format!("first-{round}"), |mb, _, _| {
+            std::thread::scope(|scope| {
+                for w in 0..8 {
+                    scope.spawn(move || {
+                        let ws = format!("w{w}");
+                        for i in 0..3 {
+                            let line = rec(&format!("{i}"), "status", "ana", "");
+                            mb.hold(&ws).unwrap().append(&line).unwrap();
+                            assert_eq!(mb.look(&ws).unwrap().unwrap().entries.len(), i + 1);
+                        }
+                    });
+                }
+            });
+            assert_eq!(mb.workspaces().unwrap().len(), 8);
+        });
+    }
+}
+
 /// One mailbox held (a slow `cel inbox read`) keeps nobody from another.
 #[test]
 fn a_hold_is_of_one_mailbox() {

@@ -35,10 +35,11 @@ pub struct Outcome {
 /// ended it.
 pub(crate) type FileLine = (String, bool, bool);
 
-/// The workspaces a folder of files holds: each `<ws>.jsonl` and each
-/// `<ws>.archive.jsonl`, in name order.
-pub fn file_workspaces(src: &Path) -> io::Result<Vec<String>> {
-    let mut set = BTreeSet::new();
+/// The workspaces a folder of files holds anything of: each `<ws>.jsonl`, each
+/// `<ws>.archive.jsonl`, and each `<ws>.<name>.cursor` of a workspace with
+/// neither (its name is then what comes before the first dot).
+pub fn file_workspaces(src: &Path) -> io::Result<BTreeSet<String>> {
+    let (mut set, mut cursors) = (BTreeSet::new(), Vec::new());
     for e in std::fs::read_dir(src)? {
         let name = e?.file_name().to_string_lossy().into_owned();
         let ws = name
@@ -46,22 +47,41 @@ pub fn file_workspaces(src: &Path) -> io::Result<Vec<String>> {
             .or_else(|| name.strip_suffix(".jsonl"));
         if let Some(ws) = ws.filter(|w| !w.is_empty()) {
             set.insert(ws.to_string());
+        } else if let Some(c) = name.strip_suffix(".cursor") {
+            cursors.push(c.to_string());
         }
     }
-    Ok(set.into_iter().collect())
+    for c in cursors {
+        let theirs = |ws: &String| {
+            c.strip_prefix(ws.as_str())
+                .is_some_and(|r| r.starts_with('.'))
+        };
+        if let Some((ws, name)) = c.split_once('.') {
+            if !ws.is_empty() && !name.is_empty() && !set.iter().any(theirs) {
+                set.insert(ws.to_string());
+            }
+        }
+    }
+    Ok(set)
 }
 
 /// Imports every workspace of `src` into `store`. `Err` only for a failure
 /// that stops the whole run (a folder that cannot be read, a store that cannot
 /// be written); a mailbox that cannot be imported is in `refused`.
-pub fn import(src: &Path, store: &Store) -> io::Result<Outcome> {
+///
+/// The files are taken over the store only while the store is a copy of them:
+/// a workspace changed in the store since its last import, or whose mail is
+/// only in the store, is refused, unless `replace` says the files win.
+pub fn import(src: &Path, store: &Store, replace: bool) -> io::Result<Outcome> {
     let dir = store.dir();
     std::fs::create_dir_all(dir)?;
     let _lock = lock_store_import(dir)?;
     let conn = store.connect()?;
     let mut out = Outcome::default();
-    for ws in file_workspaces(src)? {
-        match import_one(store, &conn, src, &ws)? {
+    let mut wss = file_workspaces(src)?;
+    wss.extend(db::known(&conn)?);
+    for ws in wss {
+        match import_one(store, &conn, src, &ws, replace)? {
             Ok(line) => out.lines.push(line),
             Err(why) => out.refused.push(why),
         }
@@ -240,6 +260,7 @@ fn import_one(
     conn: &Connection,
     src: &Path,
     ws: &str,
+    replace: bool,
 ) -> io::Result<Result<String, String>> {
     // Locks first, in the writers' order: the decide lock, then the mailbox,
     // the file's and the store's.
@@ -258,9 +279,27 @@ fn import_one(
     let cursors = cursor_files(src, ws)?;
 
     // Check everything before writing anything: a refusal writes nothing.
+    if !replace {
+        if let Some(why) = only_here(conn, ws, mail.is_some(), arc.is_some())? {
+            return Ok(Err(format!(
+                "{ws}: {why} - not imported; cel store import --replace takes the files instead, and what only the store holds is lost"
+            )));
+        }
+    }
     let mail_lines = match &mail {
         Some(b) => match classify(b) {
-            Ok(l) => Some(l),
+            Ok(l) => {
+                for (i, (raw, rec, _)) in l.iter().enumerate() {
+                    if *rec && !db::reads(conn, raw)? {
+                        return Ok(Err(format!(
+                            "{ws}: {}: line {}: SQLite cannot read this record as JSON - not imported; which lines to keep is a person's decision",
+                            mail_path.display(),
+                            i + 1
+                        )));
+                    }
+                }
+                Some(l)
+            }
             Err(why) => {
                 return Ok(Err(format!(
                     "{ws}: {}: {why} - not imported; which lines to keep is a person's decision",
@@ -302,6 +341,7 @@ fn import_one(
         &cursor_bodies,
         &mail_path,
         &arc_path,
+        replace,
     );
     match done {
         Ok(line) => {
@@ -313,6 +353,35 @@ fn import_one(
             Err(e)
         }
     }
+}
+
+/// What only the store holds of `ws`, which an import would lose: a change
+/// made in the store since the last import, or mail whose file is gone.
+fn only_here(conn: &Connection, ws: &str, mail: bool, archive: bool) -> io::Result<Option<String>> {
+    if db::written(conn, ws)? {
+        return Ok(Some("the store was changed since it was imported".into()));
+    }
+    for (there, table, what) in [
+        (mail, "mail", "mailbox"),
+        (archive, "mail_archive", "archive"),
+    ] {
+        if there {
+            continue;
+        }
+        let n: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE ws = ?1"),
+                [ws],
+                |r| r.get(0),
+            )
+            .io()?;
+        if n > 0 {
+            return Ok(Some(format!(
+                "its {what} file is gone and the store holds {n} lines of it"
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// The writes of one workspace, inside its transaction. Returns its report line.
@@ -327,12 +396,21 @@ fn write_one(
     cursor_bodies: &[(String, String)],
     mail_path: &Path,
     arc_path: &Path,
+    replace: bool,
 ) -> io::Result<String> {
+    // What the last import read, which says what is new in a file. Replacing,
+    // the store may hold anything: every file is taken whole.
+    let last = |key: &str| -> io::Result<Option<Provenance>> {
+        if replace {
+            return Ok(None);
+        }
+        Ok(db::meta_get(conn, key)?.and_then(|t| provenance_read(&t)))
+    };
     let mut status = String::from("unchanged");
     let mut records = 0usize;
     if let (Some(bytes), Some(lines)) = (mail, mail_lines) {
         let key = format!("import:mail:{ws}");
-        let prev = db::meta_get(conn, &key)?.and_then(|t| provenance_read(&t));
+        let prev = last(&key)?;
         let mode = mode_of(mail_path)?;
         records = lines.iter().filter(|l| l.1).count();
         match plan(bytes, prev.as_ref()) {
@@ -369,7 +447,7 @@ fn write_one(
     let mut archived = 0usize;
     if let (Some(bytes), Some(lines)) = (arc, arc_lines) {
         let key = format!("import:archive:{ws}");
-        let prev = db::meta_get(conn, &key)?.and_then(|t| provenance_read(&t));
+        let prev = last(&key)?;
         let mode = mode_of(arc_path)?;
         archived = lines.len();
         match plan(bytes, prev.as_ref()) {
@@ -395,6 +473,8 @@ fn write_one(
         )
         .io()?;
     }
+    conn.execute("DELETE FROM meta WHERE key = ?1", [format!("written:{ws}")])
+        .io()?;
     // The cursors: the files as they are; a cursor whose file is gone is removed.
     let mut stored: BTreeMap<String, String> = {
         let mut st = conn

@@ -4,8 +4,6 @@
 
 use crate::db::{self, IoExt, Store};
 use crate::import::recorded_mode;
-use cel_format::mailboxes::Mailboxes;
-use std::collections::BTreeSet;
 use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -16,18 +14,8 @@ use std::path::Path;
 pub fn export(store: &Store, to: &Path) -> io::Result<Vec<String>> {
     std::fs::create_dir_all(to)?;
     let c = store.connect()?;
-    let mut wss: BTreeSet<String> = store.workspaces()?.into_iter().collect();
-    for sql in [
-        "SELECT DISTINCT ws FROM mail_archive",
-        "SELECT DISTINCT ws FROM cursor",
-    ] {
-        let mut st = c.prepare(sql).io()?;
-        for ws in st.query_map([], |r| r.get::<_, String>(0)).io()? {
-            wss.insert(ws.io()?);
-        }
-    }
     let mut written = Vec::new();
-    for ws in wss {
+    for ws in db::known(&c)? {
         if db::mailbox_exists(&c, &ws)? {
             let name = format!("{ws}.jsonl");
             let mode = recorded_mode(&c, &format!("import:mail:{ws}"))?;

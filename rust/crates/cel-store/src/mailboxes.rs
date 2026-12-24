@@ -300,6 +300,7 @@ impl StoreHeld {
     fn step<T>(&self, f: impl FnOnce(&Connection) -> io::Result<T>) -> io::Result<T> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).io()?;
         let v = f(&tx)?;
+        db::mark_written(&tx, &self.ws)?;
         tx.commit().io()?;
         Ok(v)
     }
@@ -317,6 +318,12 @@ impl Held for StoreHeld {
             let mut recs = Vec::new();
             for (i, line) in lines.split('\n').enumerate() {
                 match parse_line(line.as_bytes()) {
+                    Ok(Some(_)) if !db::reads(c, line)? => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("line {} is not kept: SQLite cannot read it as JSON", i + 1),
+                        ))
+                    }
                     Ok(Some(_)) => recs.push(1i64),
                     Ok(None) => recs.push(0),
                     Err(why) => {

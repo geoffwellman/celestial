@@ -829,7 +829,8 @@ test_store_move_is_cores_and_the_owners_and_agents_only_read() {
     done
   done
   for r in solo orchestrator root member lead; do
-    for c in 'cel store import --from /tmp/x --to /tmp/y' 'cel store export --from /tmp/y --to /tmp/z' 'cel store import --from /tmp/x --to /tmp/y && cel inbox read'; do
+    for c in 'cel store import --from /tmp/x --to /tmp/y' 'cel store export --from /tmp/y --to /tmp/z' 'cel store import --from /tmp/x --to /tmp/y && cel inbox read' \
+             'bin/cel store import --from /tmp/x' '/usr/local/bin/cel store export --from /tmp/y --to /tmp/z' './cel store import'; do
       case "$(guard_classify $r "$c")" in deny*) ;; *) echo "$r allowed: $c"; return 1;; esac
     done
   done

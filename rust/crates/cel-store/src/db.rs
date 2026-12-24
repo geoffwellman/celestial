@@ -10,11 +10,12 @@ use cel_format::json::Value;
 use cel_format::mailbox::{parse_line, Entry, Scan};
 use cel_format::mailboxes::Stamp;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The store's file name, beside the mailboxes it holds.
 pub const STORE_FILE: &str = "cel.db";
@@ -149,6 +150,29 @@ fn connect_at(path: &Path) -> io::Result<Connection> {
             .mode(0o600)
             .open(path)?;
     }
+    // SQLite turns an opener away at once, whatever its busy timeout, while
+    // another connection makes the file a WAL one or tidies up as the last to
+    // close it. Every cel command opens and closes the store, so that is
+    // waited out here.
+    let end = Instant::now() + BUSY;
+    loop {
+        match open(path) {
+            Err(e) if is_busy(&e) && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn is_busy(e: &io::Error) -> bool {
+    e.get_ref()
+        .and_then(|e| e.downcast_ref::<rusqlite::Error>())
+        .and_then(rusqlite::Error::sqlite_error_code)
+        == Some(rusqlite::ErrorCode::DatabaseBusy)
+}
+
+fn open(path: &Path) -> io::Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -225,6 +249,49 @@ pub(crate) fn meta_put(conn: &Connection, key: &str, value: &str) -> io::Result<
     )
     .io()
     .map(drop)
+}
+
+/// Every workspace the store holds anything of: a mailbox, an archive or a
+/// cursor.
+pub(crate) fn known(conn: &Connection) -> io::Result<BTreeSet<String>> {
+    let mut st = conn
+        .prepare(
+            "SELECT substr(key, 9) FROM meta WHERE substr(key, 1, 8) = 'mailbox:' \
+             UNION SELECT ws FROM mail UNION SELECT ws FROM mail_archive \
+             UNION SELECT ws FROM cursor",
+        )
+        .io()?;
+    let v = st
+        .query_map([], |r| r.get(0))
+        .io()?
+        .collect::<rusqlite::Result<_>>()
+        .io()?;
+    Ok(v)
+}
+
+/// Records that `ws` was changed in the store itself, so that no import takes
+/// the files over it unasked. An import clears it.
+pub(crate) fn mark_written(conn: &Connection, ws: &str) -> io::Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')")
+        .io()?
+        .execute([format!("written:{ws}")])
+        .io()
+        .map(drop)
+}
+
+/// Whether `ws` was changed in the store since it was last imported.
+pub(crate) fn written(conn: &Connection, ws: &str) -> io::Result<bool> {
+    Ok(meta_get(conn, &format!("written:{ws}"))?.is_some())
+}
+
+/// Whether SQLite reads `raw` as a JSON object, which the schema asks of a
+/// record. cel's own reader takes a few lines SQLite does not (a bare tab in a
+/// string, a number with a leading zero).
+pub(crate) fn reads(conn: &Connection, raw: &str) -> io::Result<bool> {
+    conn.prepare_cached("SELECT CASE WHEN json_valid(?1) THEN json_type(?1) = 'object' ELSE 0 END")
+        .io()?
+        .query_row([raw], |r| r.get(0))
+        .io()
 }
 
 /// Whether the mailbox `ws` exists: it was held, imported or created.

@@ -1901,7 +1901,7 @@ _guard_inbox_count_owner() { # <--for value> <own mailbox> <the count's words...
 # store is cel's own file beside the mailboxes; an agent that moves them would decide what the next runtime reads.
 _GUARD_STORE_MOVE_DENY='deny cel store import and export move every mailbox between the files and the store - core and the owner run them; an agent does not. Ask core: cel inbox send root "<what you need>"'
 _guard_store_move() { # <command> -> 0 when it runs cel store import or export
-  [[ "$1" =~ (^|[^[:alnum:]_./-])cel[[:space:]]+store[[:space:]]+(import|export)([[:space:]]|$) ]]
+  [[ "$1" =~ (^|[^[:alnum:]_.-])cel[[:space:]]+store[[:space:]]+(import|export)([[:space:]]|$) ]]
 }
 
 _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused

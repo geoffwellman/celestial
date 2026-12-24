@@ -27,14 +27,14 @@ pub struct Verdict {
 
 pub fn verify(src: &Path, store: &Store) -> io::Result<Verdict> {
     let files = Files::open(src);
-    let mut wss: BTreeSet<String> = file_workspaces(src)?.into_iter().collect();
-    wss.extend(store.workspaces()?);
+    let mut wss = file_workspaces(src)?;
+    wss.extend(db::known(&store.connect()?)?);
     let (mut boxes, mut records, mut cursors) = (0usize, 0usize, 0usize);
     let mut v = Verdict::default();
     for ws in wss {
         match check_one(src, &*files, store, &ws)? {
             Ok(c) => {
-                boxes += 1;
+                boxes += usize::from(c.mailbox);
                 records += c.records;
                 cursors += c.cursors;
                 v.lines.push(c.line);
@@ -52,6 +52,7 @@ pub fn verify(src: &Path, store: &Store) -> io::Result<Verdict> {
 /// What one checked mailbox counted, for the total.
 struct Checked {
     line: String,
+    mailbox: bool,
     records: usize,
     cursors: usize,
 }
@@ -202,6 +203,7 @@ fn check_one(
             "{ws}: {records} records, {archive} archive, {cursors} cursors - identical; unread identical for {} readers; open identical",
             fm.unread.len()
         ),
+        mailbox: in_store,
         records,
         cursors,
     }))
