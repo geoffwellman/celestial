@@ -328,9 +328,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     pullsLate++;
   };
   const reviewsFile = (ws) => join(ws.path, '.cel', 'solo-reviews.json');
-  const arrived = () => {
+  const arrived = (wait = 200) => {
     arrivals++;
-    lookIn(200); // parts that arrive together are said together
+    lookIn(wait); // parts that arrive together are said together; a whole answer has nothing to wait for (0)
     for (const k of Object.keys(flights)) if (/^(homefeed:|pulls:home:)/.test(k)) delete flights[k];
     // the Pull requests page is told too when its answer lacked a part, or is being made without it
     for (const [k, f] of [...feeds]) if (k.startsWith('pulls:') && (f.p || f.v?.loading?.length)) { feeds.delete(k); pullsLate++; }
@@ -4191,7 +4191,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const sk = `${name}:${key}`;
     if (behindNow.has(sk)) return;
     behindNow.add(sk);
-    liveRun(name, key, req, url).catch(() => {}).finally(() => { behindNow.delete(sk); if (settled.has(sk)) arrived(); });
+    liveRun(name, key, req, url).catch(() => {}).finally(() => { behindNow.delete(sk); if (settled.has(sk)) arrived(0); });
   };
   // one screen's answer: the copy at once while its screen is not settled (its live read starts behind it); else the live
   // answer, which waits as its feeds do and keeps the rows they hold.
