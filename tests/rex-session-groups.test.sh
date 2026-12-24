@@ -969,6 +969,34 @@ test_rex_receipt_lines_name_an_unreadable_one_among_the_others() {
     || { _sg_down; return 1; }
   ! _rex_live_generation >/dev/null || { echo 'an unreadable receipt was passed over'; _sg_down; return 1; }
   ! rex_agent_list >/dev/null || { echo 'a roster was given over an unreadable receipt'; _sg_down; return 1; }
+  # an empty file and one of two records are not two receipts because they give two lines between them
+  rm -f "$CEL_REX_STATE/a-torn.json" "$CEL_REX_STATE/z-init.json"
+  cat "$CEL_REX_STATE/widget-orch.json" "$CEL_REX_STATE/widget-orch.json" > "$CEL_REX_STATE/c-two.json"
+  ! _rex_live_generation >/dev/null || { echo 'two records in one file made up for an empty one'; _sg_down; return 1; }
+  rm -f "$CEL_REX_STATE/b-empty.json"
+  assert_eq "$(_rex_live_generation | jq -c 'map(.name)')" '["widget-orch"]' || { _sg_down; return 1; }
+  _sg_down
+}
+# AN AGENT THAT STOPS WHILE THE RECEIPTS ARE READ has none by the time it is looked
+# at. It is not an unreadable one, which would leave every check of the pass
+# without an answer, and nothing is said or written down about it.
+test_rex_receipt_removed_during_a_read_is_passed_over() {
+  _sg_setup
+  _sg_host || { _sg_down; return 1; }
+  local gone="$CEL_REX_STATE/a-gone.json" own="$CEL_REX_STATE/widget-orch.json" want roster lines
+  want="$(_rex_receipt_lines)"; roster="$(rex_agent_list)" || { _sg_down; return 1; }
+  # between the list of files and the read of them
+  cp "$own" "$gone"
+  assert_eq "$(jq() { rm -f -- "$gone"; command jq "$@"; }; _rex_receipt_lines)" "$want" || { _sg_down; return 1; }
+  cp "$own" "$gone"
+  ( jq() { rm -f -- "$gone"; command jq "$@"; }; _rex_live_generation >/dev/null ) || { echo 'a removed receipt read as an unreadable one'; _sg_down; return 1; }
+  # between its line and the next look at it: the roster, then the follower
+  cp "$own" "$gone"; lines="$(_rex_receipt_lines)"
+  assert_eq "$(wc -l <<<"$lines" | tr -d ' ')" 2
+  assert_eq "$(_rex_receipt_lines() { printf '%s\n' "$lines"; rm -f -- "$gone"; }; rex_agent_list)" "$roster" || { _sg_down; return 1; }
+  jq '.pid_start = "1" | .rex_block = "block:nowhere"' "$own" > "$gone"; lines="$(_rex_receipt_lines)"
+  assert_eq "$(_rex_receipt_lines() { printf '%s\n' "$lines"; rm -f -- "$gone"; }; _rex_follow_receipts 2>&1)" "" || { _sg_down; return 1; }
+  assert_eq "$(cd "$CEL_REX_STATE" && find . -name 'a-gone*' -o -name .unplaced)" "" || { _sg_down; return 1; }
   _sg_down
 }
 

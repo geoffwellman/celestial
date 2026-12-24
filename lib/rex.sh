@@ -69,25 +69,32 @@ _rex_receipt_valid() {
 # fields split by \x1f: its path, 1 when it is a receipt (_rex_receipt_valid) and 0
 # when not, then its pid, pid_start, scope, session, window, block, cwd, name, agent,
 # backend, pane_id and the native session its hook last named. One jq reads them
-# all; a file it cannot read ends it, and then each is asked alone.
+# all; a file it cannot read ends it, and then each is asked alone. An agent that
+# stopped meanwhile has no receipt any more: it has no line, and is no unreadable one.
 _REX_LINE_JQ="[input_filename] + (if ($_REX_VALID_JQ) then"' ["1", .pid, .pid_start, (.rex_scope // "session"), (.rex_session // ""),
   (.rex_window // ""), (.rex_block // ""), (.cwd // ""), .name, (.agent // ""), (.backend // ""), (.pane_id // ""),
   ((.agent_session | objects | .value) // "")] else ["0"] end) | map(tostring | gsub("\n"; " ")) | join("\u001f")'
 _rex_receipt_lines() {
-  local f line
+  local f line i
   local -a files=() lines=()
   for f in "$(_rex_state)"/*.json; do [ -f "$f" ] && files+=("$f"); done
   [ ${#files[@]} -gt 0 ] || return 0
   mapfile -t lines < <(jq -r "$_REX_LINE_JQ" "${files[@]}" 2>/dev/null)
+  # each file's own line, and no other: an empty file has none, and one of two records has two
+  for i in "${!files[@]}"; do
+    [[ "${lines[i]:-}" == "${files[i]}"$'\x1f'* ]] || { lines=(); break; }
+  done
   if [ ${#lines[@]} != ${#files[@]} ]; then
     lines=()
     for f in "${files[@]}"; do
       line=""; ! _rex_receipt_valid "$f" || line="$(jq -r "$_REX_LINE_JQ" "$f" 2>/dev/null)" || line=""
+      [ -f "$f" ] || continue
       [ -n "$line" ] || line="$f"$'\x1f'0
+      [[ "$line" != *$'\n'* ]] || line="$f"$'\x1f'1 # two records: no pid of its own, so not live
       lines+=("$line")
     done
   fi
-  printf '%s\n' "${lines[@]}"
+  [ ${#lines[@]} = 0 ] || printf '%s\n' "${lines[@]}"
 }
 _rex_live_is() { [ -n "$1" ] && [ -n "$2" ] && [ "$(_rex_pid_start "$1")" = "$2" ]; } # <pid> <start>: as _rex_live
 _rex_live() { # record -> prove this is the same process, not a reused PID; a missing or corrupt record is not live
@@ -206,18 +213,23 @@ _rex_sandbox_row() {
 }
 
 rex_agent_list() { # same roster shape as Herdr; unknown observation never means idle
-  local f valid pid start rows='[]'
-  local -a live=()
+  local f valid pid start n rows='[]'
+  local -a live=() still
   while IFS=$'\x1f' read -r f valid pid start _; do
     [ "$valid" = 1 ] || return 1
     ! _rex_live_is "$pid" "$start" || live+=("$f")
   done < <(_rex_receipt_lines)
-  if [ ${#live[@]} -gt 0 ]; then
-    rows="$(jq -cs --argjson n "${#live[@]}" "if length == \$n and all(.[];
+  while n=${#live[@]}; [ "$n" -gt 0 ]; do
+    rows="$(jq -cs --argjson n "$n" "if length == \$n and all(.[];
         all([.cwd,.agent,.agent_status,.rex_session,.rex_block,.workspace,.role][]; type == \"string\" and length > 0)
         and .backend == \"rex\" and .pane_id == (\"rex/\" + .rex_session + \"/\" + .rex_block) and $_REX_SCOPE_JQ)
-      then . else error(\"a live receipt is no roster row\") end" "${live[@]}" 2>/dev/null)" || return 1
-  fi
+      then . else error(\"a live receipt is no roster row\") end" "${live[@]}" 2>/dev/null)" && break
+    # an agent that stopped meanwhile is no row; one still there that is none leaves the roster unknown
+    rows='[]' still=()
+    for f in "${live[@]}"; do [ ! -f "$f" ] || still+=("$f"); done
+    [ ${#still[@]} -lt "$n" ] || return 1
+    live=(${still[@]+"${still[@]}"})
+  done
   # A sandboxed agent's Rex window carries only its launch state: the turn its
   # runtime reports is in the sandbox's receipt (the relay brings it in). Read
   # it there, from the receipt itself as the host's other readers do (run.sh,
@@ -919,7 +931,8 @@ _rex_follow_receipts() {
   mapfile -t rows < <(_rex_receipt_lines)
   for row in ${rows[@]+"${rows[@]}"}; do
     IFS=$'\x1f' read -r f valid pid start scope sess win blk _ <<<"$row"
-    [ "$valid" = 1 ] && [ ! -L "$f" ] && [ -n "$blk" ] || continue
+    # the pass is long: an agent may have stopped since its line was read
+    [ "$valid" = 1 ] && [ -f "$f" ] && [ ! -L "$f" ] && [ -n "$blk" ] || continue
     name="${f##*/}"; name="${name%.json}"; line="$name"$'\t'"$blk"
     if [ -n "$named" ] && [ -n "$sess" ] && grep -qxF -- "$line" <<<"$named"; then
       [ "$listed_read" = 1 ] || { listed="$(_rex_listed_sessions)" || return 0; listed_read=1; }
@@ -930,7 +943,7 @@ _rex_follow_receipts() {
       at=$'\n'"$blk"$'\t'; [ "$scope" != window ] || at+="$win"$'\n'
       [[ $'\n'"${seen[$sess]}"$'\n' != *"$at"* ]] || continue
     fi
-    rc=0; ( _regroup_hold "$f" || exit 3; _rex_reconcile_receipt "$f" ) || rc=$?
+    rc=0; ( _regroup_hold "$f" || exit 3; [ -f "$f" ] || exit 0; _rex_reconcile_receipt "$f" ) || rc=$?
     case "$rc" in
       0) ;;
       1) grep -qxF -- "$line" <<<"$named" || c_warn "Rex: $name's terminal $blk is in no Rex session - its receipt is left as recorded, and nothing was moved or closed" >&2
