@@ -1,0 +1,138 @@
+# shellcheck shell=bash
+# THE STORE (b37, docs/inbox.md): `cel store import|verify|export` on a made-up
+# inbox with the odd shapes of the design's section 0 - ids that repeat and step
+# back in time, an item resolved twice, a blank line and a `null` line, and a
+# cursor with and without its final newline. Names are made up (ana, alpha,
+# widget). Nothing here reads or writes the box's own inbox folder: the box's
+# folder is named by XDG_DATA_HOME, which each test points at a folder of its own.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install
+
+_store() { "$CEL_ROOT/bin/cel" store "$@"; }
+
+# The fixture folder of files: F. Each test gets its own copy.
+_store_fixture() { # -> F
+  F="$(mktemp -d)"
+  cat >"$F/widget.jsonl" <<'JSONL'
+{"id":"1700000000000000005","ts":"2026-12-01T10:00:00+11:00","to":"ana","from":"steward","kind":"status","message":"first, id 5"}
+{"id":"1700000000000000003","ts":"2026-12-01T10:01:00+11:00","to":"ana","from":"steward","kind":"status","message":"id 3 steps back"}
+
+null
+{"id":"1700000000000000005","ts":"2026-12-01T10:02:00+11:00","to":"ana","from":"steward","kind":"status","message":"id 5 again"}
+{"id":"1700000000000000007","ts":"2026-12-01T10:03:00+11:00","to":"all","from":"steward","kind":"decision","message":"approve the widget?"}
+{"id":"1700000000000000008","ts":"2026-12-01T10:04:00+11:00","to":"ana","from":"alpha","kind":"resolution","ref":"1700000000000000007","by":"ana","message":"resolved by ana"}
+{"id":"1700000000000000009","ts":"2026-12-01T10:05:00+11:00","to":"ana","from":"alpha","kind":"resolution","ref":"1700000000000000007","by":"dashboard","message":"resolved by dashboard"}
+JSONL
+  printf '{"id":"1700000000000000001","ts":"2026-11-30T09:00:00+11:00","to":"ana","from":"alpha","kind":"status","message":"archived once"}\n' >"$F/widget.archive.jsonl"
+  printf '1700000000000000004' >"$F/widget.ana.cursor"
+  printf '1700000000000000006\n1700000000000000003\n#merged old-name\n' >"$F/widget.ana.ops.cursor"
+  printf '{"id":"1700000000000000002","ts":"2026-12-02T09:00:00+11:00","to":"bo","from":"steward","kind":"status","message":"a second mailbox"}\n' >"$F/alpha.jsonl"
+}
+
+# Every file of a folder as `<sha256>  <name>`, sorted: the folder's bytes.
+_store_sums() { ( cd "$1" && for f in *; do [ -f "$f" ] && sha256sum "$f"; done ) | sort; }
+
+test_store_verify_says_identical_on_the_odd_fixture() {
+  _store_fixture
+  local S out rc=0; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || { echo "import failed" >&2; return 1; }
+  out="$(_store verify --from "$F" --to "$S")" || rc=$?
+  assert_eq "$rc" 0 || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "widget: 6 records, 1 archive, 2 cursors - identical" || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "total: 2 mailboxes" || { rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}
+
+test_store_round_trip_is_byte_identical() {
+  _store_fixture
+  local S E; S="$(mktemp -d)"; E="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || return 1
+  _store export --from "$S" --to "$E" >/dev/null || return 1
+  assert_eq "$(_store_sums "$E")" "$(_store_sums "$F")" || { rm -rf "$F" "$S" "$E"; return 1; }
+  rm -rf "$F" "$S" "$E"
+}
+
+# The exported folder is read by today's reader with the same answers as the
+# original: count, open and a look at every reader, byte for byte.
+test_store_export_is_read_by_cel_inbox_with_the_same_answers() {
+  _store_fixture
+  local S E a b; S="$(mktemp -d)"; E="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || return 1
+  _store export --from "$S" --to "$E" >/dev/null || return 1
+  for who in ana bo; do
+    a="$(CEL_INBOX_DIR="$F" "$CEL_ROOT/bin/cel" inbox count --for "$who" --workspace widget --json; CEL_INBOX_DIR="$F" "$CEL_ROOT/bin/cel" inbox open --for "$who" --workspace widget --json)"
+    b="$(CEL_INBOX_DIR="$E" "$CEL_ROOT/bin/cel" inbox count --for "$who" --workspace widget --json; CEL_INBOX_DIR="$E" "$CEL_ROOT/bin/cel" inbox open --for "$who" --workspace widget --json)"
+    assert_eq "$b" "$a" || { rm -rf "$F" "$S" "$E"; return 1; }
+  done
+  rm -rf "$F" "$S" "$E"
+}
+
+# A changed record is found by verify, which names the line and the field.
+test_store_verify_names_a_changed_record() {
+  _store_fixture
+  local S out rc=0; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || return 1
+  sed -i '2s/id 3 steps back/id 3 was changed/' "$F/widget.jsonl"
+  out="$(_store verify --from "$F" --to "$S" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: line 2 differs in its text" || { rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}
+
+# A corrupt line refuses its own mailbox, names the line, and the others import.
+test_store_refuses_a_corrupt_mailbox_and_imports_the_rest() {
+  _store_fixture
+  local S out rc=0; S="$(mktemp -d)"
+  printf '{"id":"1700000000000000010","to":"bo","kind":"status"}\n{not json\n' >"$F/gamma.jsonl"
+  out="$(_store import --from "$F" --to "$S" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "gamma.jsonl: line 2" || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "widget: 6 records" || { rm -rf "$F" "$S"; return 1; }
+  [ -e "$S/cel.db" ] || { echo "the store was not made for the other mailboxes" >&2; rm -rf "$F" "$S"; return 1; }
+  out="$(_store verify --from "$F" --to "$S" 2>&1)" || rc=$?
+  assert_contains "$out" "DIFFERENT gamma: the mailbox is in the files but not in the store" || { rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}
+
+# Import, verify and export never change a source file or add one to its folder.
+test_store_never_changes_the_source_folder() {
+  _store_fixture
+  local S E before after; S="$(mktemp -d)"; E="$(mktemp -d)"
+  before="$(_store_sums "$F")"; ls -A "$F" >"$F.before"
+  _store import --from "$F" --to "$S" >/dev/null || return 1
+  _store verify --from "$F" --to "$S" >/dev/null || return 1
+  after="$(_store_sums "$F")"; ls -A "$F" >"$F.after"
+  assert_eq "$after" "$before" || { rm -rf "$F" "$S" "$E" "$F.before" "$F.after"; return 1; }
+  assert_eq "$(cat "$F.after")" "$(cat "$F.before")" || { rm -rf "$F" "$S" "$E" "$F.before" "$F.after"; return 1; }
+  rm -rf "$F" "$S" "$E" "$F.before" "$F.after"
+}
+
+# The box's own inbox folder (named by XDG_DATA_HOME here) is refused unless
+# it is named with --from, import needs an explicit --to for it, and nothing
+# is written into it.
+test_store_refuses_the_box_folder_unless_named() {
+  _store_fixture
+  local T real rc=0 out; T="$(mktemp -d)"; real="$T/xdg/cel/inbox"
+  mkdir -p "$real" && cp "$F/widget.jsonl" "$real/"
+  out="$(XDG_DATA_HOME="$T/xdg" _store import 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$T"; return 1; }
+  assert_contains "$out" "name it with --from" || { rm -rf "$F" "$T"; return 1; }
+  rc=0; out="$(XDG_DATA_HOME="$T/xdg" _store import --from "$real" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$T"; return 1; }
+  assert_contains "$out" "needs an explicit --to" || { rm -rf "$F" "$T"; return 1; }
+  rc=0; out="$(XDG_DATA_HOME="$T/xdg" _store export --from "$T" --to "$real" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F" "$T"; return 1; }
+  [ ! -e "$real/cel.db" ] || { echo "a store was made in the box's folder" >&2; rm -rf "$F" "$T"; return 1; }
+  assert_eq "$(ls -A "$real")" "widget.jsonl" || { rm -rf "$F" "$T"; return 1; }
+  rm -rf "$F" "$T"
+}
+
+# The store file and its write-ahead log are owner-only.
+test_store_file_is_owner_only() {
+  _store_fixture
+  local S; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || return 1
+  assert_eq "$(stat -c %a "$S/cel.db")" 600 || { rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}

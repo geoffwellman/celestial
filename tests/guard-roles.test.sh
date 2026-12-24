@@ -821,6 +821,24 @@ test_regroup_is_cores_and_the_owners_and_a_product_agent_may_only_dry_run_it() {
     done
   done
 }
+test_store_move_is_cores_and_the_owners_and_agents_only_read() {
+  local r c
+  for r in core other; do
+    for c in 'cel store import --from /tmp/x --to /tmp/y' 'cel store export --from /tmp/y --to /tmp/z'; do
+      assert_eq "$(guard_classify $r "$c")" allow || { echo "$r: $c"; return 1; }
+    done
+  done
+  for r in solo orchestrator root member lead; do
+    for c in 'cel store import --from /tmp/x --to /tmp/y' 'cel store export --from /tmp/y --to /tmp/z' 'cel store import --from /tmp/x --to /tmp/y && cel inbox read'; do
+      case "$(guard_classify $r "$c")" in deny*) ;; *) echo "$r allowed: $c"; return 1;; esac
+    done
+  done
+  for r in orchestrator solo; do
+    for c in 'cel store verify --from /tmp/x' 'cel inbox export --workspace widget' 'cel inbox cursors --workspace widget' 'cel inbox workspaces'; do
+      assert_eq "$(guard_classify $r "$c")" allow || { echo "$r may not read: $c"; return 1; }
+    done
+  done
+}
 test_core_may_read_coordinate_and_switch_mode() {
   local c
   for c in 'cel fleet --json' 'cel inbox send games-orch "x" --workspace w' 'cel decide list' \

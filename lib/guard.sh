@@ -1897,6 +1897,13 @@ _guard_inbox_count_owner() { # <--for value> <own mailbox> <the count's words...
   ( . "$lib/workspace.sh" && . "$lib/rex.sh" && . "$lib/reviewer-retirement.sh" \
       && reviewer_count_owner "$_GAN" "$own" "${CEL_WORKSPACE:-}" ) 2>/dev/null
 }
+# `cel store import|export` copy every mailbox between the files and the store: core and the owner run them. The
+# store is cel's own file beside the mailboxes; an agent that moves them would decide what the next runtime reads.
+_GUARD_STORE_MOVE_DENY='deny cel store import and export move every mailbox between the files and the store - core and the owner run them; an agent does not. Ask core: cel inbox send root "<what you need>"'
+_guard_store_move() { # <command> -> 0 when it runs cel store import or export
+  [[ "$1" =~ (^|[^[:alnum:]_./-])cel[[:space:]]+store[[:space:]]+(import|export)([[:space:]]|$) ]]
+}
+
 _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
   [[ "$2" == *inbox* && "$2" == *--for* ]] || return 1
   [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
@@ -5385,6 +5392,11 @@ guard_classify() { # <role> <command>
   if _guard_shared_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_bots_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
+  # `cel store import|export` move every mailbox between the files and the store (cel store, docs/inbox.md): core and the
+  # owner run them. An agent does not; reading the store (cel store verify, cel inbox export|cursors|workspaces) is open.
+  if [ "$role" != core ] && [ "$role" != other ] && _guard_store_move "$cmd"; then
+    printf '%s' "$_GUARD_STORE_MOVE_DENY"; return 0
+  fi
   if _guard_rex_upgrade_force "$role" "$cmd"; then printf '%s' "$_GUARD_REX_FORCE_DENY"; return 0; fi
   # A REGROUP MOVES EVERY PRODUCT'S AGENTS BETWEEN REX SESSIONS (cel agent regroup,
   # lib/rex.sh): core and the owner run it; a product agent or the root may only plan it.

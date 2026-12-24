@@ -7,6 +7,7 @@
 
 use crate::cursor::{self, Cursor};
 use crate::index::{self, Index};
+pub use crate::journal::{fold_cursor, migrate_line, migration_groups, migration_pairs};
 use crate::json::Value;
 use crate::mailbox::{self, Locked, Scan};
 use crate::{journal, lock};
@@ -23,6 +24,15 @@ pub trait Mailboxes: Send + Sync {
     fn path(&self, ws: &str) -> PathBuf;
     /// Whether `ws` has a mailbox; an empty one counts.
     fn exists(&self, ws: &str) -> bool;
+    /// Whether `ws` holds any line at all (`[ -s <mailbox> ]`): the same
+    /// answer as reading the whole mailbox, at the cost of one stat.
+    fn has_mail(&self, ws: &str) -> bool;
+    /// The workspaces that have a mailbox, in name order.
+    fn workspaces(&self) -> io::Result<Vec<String>>;
+    /// Every complete line of `ws` after `after` (the `seq` an earlier line
+    /// reported; None for every line), raw, blank lines included. A last
+    /// line without its newline is not complete.
+    fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>>;
     /// Gives `ws` an empty mailbox when it has none.
     fn create(&self, ws: &str) -> io::Result<()>;
     /// When the mailbox of `ws` last changed; None when it has none.
@@ -49,6 +59,9 @@ pub trait Mailboxes: Send + Sync {
     /// The name of every cursor kept for `ws` (`<recipient>` or
     /// `<recipient>.<reader>`, see [`cursor::coord`]), in name order.
     fn cursors(&self, ws: &str) -> Vec<String>;
+    /// The cursor kept under `name` (`<recipient>` or `<recipient>.<reader>`,
+    /// as [`Mailboxes::cursors`] lists it), read as [`Mailboxes::cursor`] reads one.
+    fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<Cursor>>;
     /// Whether a `migrate` of `ws` was interrupted and waits to be finished.
     fn interrupted(&self, ws: &str) -> bool;
     /// The mailbox of `ws` under its lock, created when missing; an
@@ -103,6 +116,23 @@ pub struct Stamp {
     changed: (i64, i64),
 }
 
+/// One complete line of a mailbox: its `seq` (the position
+/// [`Mailboxes::raw_lines`] reports: a byte offset for files) and its bytes
+/// without the newline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawLine {
+    pub seq: u64,
+    pub raw: Vec<u8>,
+}
+
+impl Stamp {
+    /// A stamp from its parts, for an implementation other than files. Two
+    /// equal stamps must mean the same mail.
+    pub fn new(ino: u64, len: u64, changed: (i64, i64)) -> Stamp {
+        Stamp { ino, len, changed }
+    }
+}
+
 type Opener = fn(&Path) -> Box<dyn Mailboxes>;
 
 static KEPT_BY: OnceLock<Opener> = OnceLock::new();
@@ -143,6 +173,46 @@ impl Files {
 impl Mailboxes for Files {
     fn path(&self, ws: &str) -> PathBuf {
         mailbox::mailbox_path(&self.dir, ws)
+    }
+
+    fn has_mail(&self, ws: &str) -> bool {
+        std::fs::File::open(self.path(ws))
+            .and_then(|f| f.metadata())
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+    }
+
+    fn workspaces(&self) -> io::Result<Vec<String>> {
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut names: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_file())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|n| n.strip_suffix(".jsonl").map(str::to_string))
+            .filter(|ws| !ws.is_empty() && !ws.ends_with(".archive"))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>> {
+        let bytes = std::fs::read(self.path(ws))?;
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        while let Some(nl) = bytes[pos..].iter().position(|&b| b == b'\n') {
+            let seq = pos as u64;
+            if after.is_none_or(|a| seq > a) {
+                out.push(RawLine {
+                    seq,
+                    raw: bytes[pos..pos + nl].to_vec(),
+                });
+            }
+            pos += nl + 1;
+        }
+        Ok(out)
     }
 
     fn exists(&self, ws: &str) -> bool {
@@ -191,6 +261,10 @@ impl Mailboxes for Files {
         reader: Option<&str>,
     ) -> io::Result<Option<Cursor>> {
         Cursor::read(&mailbox::cursor_path(&self.dir, ws, recipient, reader))
+    }
+
+    fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<Cursor>> {
+        Cursor::read(&self.dir.join(format!("{ws}.{name}.cursor")))
     }
 
     fn cursors(&self, ws: &str) -> Vec<String> {

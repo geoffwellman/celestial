@@ -1,0 +1,439 @@
+//! `cel store import`: the mailboxes, archives and cursors of a folder of
+//! files, into the store beside it (design section 4).
+//!
+//! The source folder is only read. Each source is locked read-only (flock
+//! works on a descriptor opened for reading), in the order the writers take
+//! them: the workspace's decide lock, then its mailbox. Nothing is created,
+//! written or renamed in the folder, so an interrupted migration is refused
+//! rather than finished (finishing it would write the file).
+//!
+//! Each mailbox is imported in one transaction. A mailbox with a corrupt line
+//! is refused, the line named, and the others still import. A mailbox that
+//! grew since the last import has only its new lines added; any other change
+//! imports it again whole.
+
+use crate::db::{self, IoExt, Store};
+use cel_format::json;
+use cel_format::mailbox::{corrupt_reason, parse_line, Corrupt};
+use rusqlite::{params, Connection};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+/// What one import did: a line per mailbox, and the refusals (a mailbox that
+/// was not imported, with the reason).
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub lines: Vec<String>,
+    pub refused: Vec<String>,
+}
+
+/// One line of a file: its text, whether it is a record, whether a newline
+/// ended it.
+pub(crate) type FileLine = (String, bool, bool);
+
+/// The workspaces a folder of files holds: each `<ws>.jsonl` and each
+/// `<ws>.archive.jsonl`, in name order.
+pub fn file_workspaces(src: &Path) -> io::Result<Vec<String>> {
+    let mut set = BTreeSet::new();
+    for e in std::fs::read_dir(src)? {
+        let name = e?.file_name().to_string_lossy().into_owned();
+        let ws = name
+            .strip_suffix(".archive.jsonl")
+            .or_else(|| name.strip_suffix(".jsonl"));
+        if let Some(ws) = ws.filter(|w| !w.is_empty()) {
+            set.insert(ws.to_string());
+        }
+    }
+    Ok(set.into_iter().collect())
+}
+
+/// Imports every workspace of `src` into `store`. `Err` only for a failure
+/// that stops the whole run (a folder that cannot be read, a store that cannot
+/// be written); a mailbox that cannot be imported is in `refused`.
+pub fn import(src: &Path, store: &Store) -> io::Result<Outcome> {
+    let dir = store.dir();
+    std::fs::create_dir_all(dir)?;
+    let _lock = lock_store_import(dir)?;
+    let conn = store.connect()?;
+    let mut out = Outcome::default();
+    for ws in file_workspaces(src)? {
+        match import_one(&conn, src, &ws)? {
+            Ok(line) => out.lines.push(line),
+            Err(why) => out.refused.push(why),
+        }
+    }
+    Ok(out)
+}
+
+/// The import lock: one import at a time, held for the whole run.
+fn lock_store_import(dir: &Path) -> io::Result<File> {
+    let f = cel_format::lock::open_append(&dir.join("cel.db.import.lock"))?;
+    cel_format::lock::lock(&f)?;
+    Ok(f)
+}
+
+/// A source's lock, taken on a descriptor opened for reading. None when the
+/// file does not exist.
+fn hold_source(p: &Path) -> io::Result<Option<File>> {
+    match File::open(p) {
+        Ok(f) => {
+            cel_format::lock::lock(&f)?;
+            Ok(Some(f))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_opt(p: &Path) -> io::Result<Option<Vec<u8>>> {
+    match std::fs::read(p) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The provenance a source is recorded with: its size, its sha256 and its mode.
+struct Provenance {
+    size: u64,
+    sha256: String,
+    mode: u32,
+}
+
+fn provenance_of(bytes: &[u8], mode: u32) -> Provenance {
+    Provenance {
+        size: bytes.len() as u64,
+        sha256: sha_hex(bytes),
+        mode,
+    }
+}
+
+fn provenance_text(p: &Provenance) -> String {
+    format!(
+        "{{\"size\":{},\"sha256\":\"{}\",\"mode\":{}}}",
+        p.size, p.sha256, p.mode
+    )
+}
+
+fn provenance_read(text: &str) -> Option<Provenance> {
+    let v = json::parse(text).ok()?;
+    Some(Provenance {
+        size: v.get("size")?.interp().parse().ok()?,
+        sha256: v.get_str("sha256")?.to_string(),
+        mode: v.get("mode")?.interp().parse().ok()?,
+    })
+}
+
+fn mode_of(p: &Path) -> io::Result<u32> {
+    Ok(std::fs::metadata(p)?.permissions().mode() & 0o7777)
+}
+
+/// The lines of a mailbox file, each checked: a line that does not parse as
+/// a record, or is not UTF-8, refuses the file and names its line.
+fn classify(bytes: &[u8]) -> Result<Vec<FileLine>, String> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ends = bytes.ends_with(b"\n");
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let n = body.split(|&b| b == b'\n').count();
+    let mut out = Vec::with_capacity(n);
+    for (i, raw) in body.split(|&b| b == b'\n').enumerate() {
+        let line = i + 1;
+        let text = std::str::from_utf8(raw).map_err(|_| format!("line {line} is not UTF-8"))?;
+        let rec = match parse_line(raw) {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(why) => return Err(corrupt_reason(&Corrupt { line, why })),
+        };
+        out.push((text.to_string(), rec, ends || i + 1 < n));
+    }
+    Ok(out)
+}
+
+/// The lines of an archive file: text only (an archive keeps the records prune
+/// moved, and no line of it is judged).
+fn archive_lines(bytes: &[u8]) -> Result<Vec<(String, bool)>, String> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ends = bytes.ends_with(b"\n");
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let n = body.split(|&b| b == b'\n').count();
+    body.split(|&b| b == b'\n')
+        .enumerate()
+        .map(|(i, raw)| {
+            std::str::from_utf8(raw)
+                .map(|t| (t.to_string(), ends || i + 1 < n))
+                .map_err(|_| format!("archive line {} is not UTF-8", i + 1))
+        })
+        .collect()
+}
+
+/// The cursor files of `ws`, by the name rule cel-format uses: `<ws>.<name>.cursor`.
+pub(crate) fn cursor_files(
+    src: &Path,
+    ws: &str,
+) -> io::Result<BTreeMap<String, std::path::PathBuf>> {
+    let prefix = format!("{ws}.");
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let file = e.file_name().to_string_lossy().into_owned();
+        if !(file.starts_with(&prefix) && file.ends_with(".cursor"))
+            || file.len() <= prefix.len() + 7
+        {
+            continue;
+        }
+        if !e.path().is_file() {
+            continue;
+        }
+        let name = file[prefix.len()..file.len() - 7].to_string();
+        out.insert(name, e.path());
+    }
+    Ok(out)
+}
+
+/// How a source compares with what the store holds for it.
+enum Plan {
+    /// The same bytes as the last import.
+    Same,
+    /// The same start, and new lines after it: only those are added.
+    Grew,
+    /// Anything else: imported again whole.
+    Whole,
+}
+
+fn plan(bytes: &[u8], prev: Option<&Provenance>) -> Plan {
+    let Some(p) = prev else {
+        return Plan::Whole;
+    };
+    let size = bytes.len() as u64;
+    if p.size == size && p.sha256 == sha_hex(bytes) {
+        return Plan::Same;
+    }
+    // Only a start that ended on a newline is an earlier file: a line cut
+    // there would have been joined to the new bytes.
+    let at = p.size as usize;
+    if size > p.size && (at == 0 || bytes[at - 1] == b'\n') && sha_hex(&bytes[..at]) == p.sha256 {
+        return Plan::Grew;
+    }
+    Plan::Whole
+}
+
+/// One workspace: its mailbox, its archive and its cursors, each in its own
+/// transaction. The outer `Result` is for a failure that stops the run; the
+/// inner one is the refusal of this workspace.
+fn import_one(conn: &Connection, src: &Path, ws: &str) -> io::Result<Result<String, String>> {
+    // Locks first, in the writers' order: the decide lock, then the mailbox.
+    let _decide = hold_source(&src.join(format!("{ws}.decide.lock")))?;
+    let mail_path = src.join(format!("{ws}.jsonl"));
+    let _mailbox = hold_source(&mail_path)?;
+    if src.join(format!("{ws}.migrate.pending")).exists() {
+        return Ok(Err(format!(
+            "{ws}: an interrupted migration is waiting to be finished - finish it with cel inbox migrate --apply, then import; nothing of {ws} was imported"
+        )));
+    }
+    let mail = read_opt(&mail_path)?;
+    let arc_path = src.join(format!("{ws}.archive.jsonl"));
+    let arc = read_opt(&arc_path)?;
+    let cursors = cursor_files(src, ws)?;
+
+    // Check everything before writing anything: a refusal writes nothing.
+    let mail_lines = match &mail {
+        Some(b) => match classify(b) {
+            Ok(l) => Some(l),
+            Err(why) => {
+                return Ok(Err(format!(
+                    "{ws}: {}: {why} - not imported; which lines to keep is a person's decision",
+                    mail_path.display()
+                )))
+            }
+        },
+        None => None,
+    };
+    let arc_lines = match &arc {
+        Some(b) => match archive_lines(b) {
+            Ok(l) => Some(l),
+            Err(why) => return Ok(Err(format!("{ws}: {why} - not imported"))),
+        },
+        None => None,
+    };
+    let mut cursor_bodies = Vec::new();
+    for (name, path) in &cursors {
+        let bytes = std::fs::read(path)?;
+        match String::from_utf8(bytes) {
+            Ok(body) => cursor_bodies.push((name.clone(), body)),
+            Err(_) => {
+                return Ok(Err(format!(
+                    "{ws}: cursor {} is not UTF-8 - not imported",
+                    path.display()
+                )))
+            }
+        }
+    }
+
+    conn.execute_batch("BEGIN IMMEDIATE").io()?;
+    let done = write_one(
+        conn,
+        ws,
+        mail.as_deref(),
+        mail_lines,
+        arc.as_deref(),
+        arc_lines,
+        &cursor_bodies,
+        &mail_path,
+        &arc_path,
+    );
+    match done {
+        Ok(line) => {
+            conn.execute_batch("COMMIT").io()?;
+            Ok(Ok(line))
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+/// The writes of one workspace, inside its transaction. Returns its report line.
+#[allow(clippy::too_many_arguments)]
+fn write_one(
+    conn: &Connection,
+    ws: &str,
+    mail: Option<&[u8]>,
+    mail_lines: Option<Vec<FileLine>>,
+    arc: Option<&[u8]>,
+    arc_lines: Option<Vec<(String, bool)>>,
+    cursor_bodies: &[(String, String)],
+    mail_path: &Path,
+    arc_path: &Path,
+) -> io::Result<String> {
+    let mut status = String::from("unchanged");
+    let mut records = 0usize;
+    if let (Some(bytes), Some(lines)) = (mail, mail_lines) {
+        let key = format!("import:mail:{ws}");
+        let prev = db::meta_get(conn, &key)?.and_then(|t| provenance_read(&t));
+        let mode = mode_of(mail_path)?;
+        records = lines.iter().filter(|l| l.1).count();
+        match plan(bytes, prev.as_ref()) {
+            Plan::Same => {}
+            Plan::Grew => {
+                let at = prev.map_or(0, |p| p.size as usize);
+                let tail = classify(&bytes[at..]).map_err(io::Error::other)?;
+                let n = tail.len();
+                insert_lines(conn, ws, &tail)?;
+                status = format!("took its {n} new line{}", if n == 1 { "" } else { "s" });
+                db::mark_changed(conn, ws, bytes.len() as u64)?;
+            }
+            Plan::Whole => {
+                conn.execute("DELETE FROM mail WHERE ws = ?1", [ws]).io()?;
+                insert_lines(conn, ws, &lines)?;
+                status = "imported".into();
+                db::mark_changed(conn, ws, bytes.len() as u64)?;
+            }
+        }
+        db::mailbox_create(conn, ws)?;
+        db::meta_put(conn, &key, &provenance_text(&provenance_of(bytes, mode)))?;
+    } else if db::mailbox_exists(conn, ws)? {
+        // The file is gone: the store follows it.
+        conn.execute("DELETE FROM mail WHERE ws = ?1", [ws]).io()?;
+        conn.execute("DELETE FROM meta WHERE key = ?1", [format!("mailbox:{ws}")])
+            .io()?;
+        status = "removed (its file is gone)".into();
+    }
+    let mut archived = 0usize;
+    if let (Some(bytes), Some(lines)) = (arc, arc_lines) {
+        let key = format!("import:archive:{ws}");
+        let prev = db::meta_get(conn, &key)?.and_then(|t| provenance_read(&t));
+        let mode = mode_of(arc_path)?;
+        archived = lines.len();
+        match plan(bytes, prev.as_ref()) {
+            Plan::Same => {}
+            Plan::Grew => {
+                let at = prev.map_or(0, |p| p.size as usize);
+                let tail = archive_lines(&bytes[at..]).map_err(io::Error::other)?;
+                insert_archive(conn, ws, &tail)?;
+            }
+            Plan::Whole => {
+                conn.execute("DELETE FROM mail_archive WHERE ws = ?1", [ws])
+                    .io()?;
+                insert_archive(conn, ws, &lines)?;
+            }
+        }
+        db::meta_put(conn, &key, &provenance_text(&provenance_of(bytes, mode)))?;
+    }
+    // The cursors: the files as they are; a cursor whose file is gone is removed.
+    let mut stored: BTreeMap<String, String> = {
+        let mut st = conn
+            .prepare("SELECT name, body FROM cursor WHERE ws = ?1")
+            .io()?;
+        let rows = st
+            .query_map([ws], |r| Ok((r.get(0)?, r.get(1)?)))
+            .io()?
+            .collect::<rusqlite::Result<BTreeMap<String, String>>>()
+            .io()?;
+        rows
+    };
+    for (name, body) in cursor_bodies {
+        if stored.remove(name).as_deref() != Some(body.as_str()) {
+            conn.execute(
+                "INSERT INTO cursor (ws, name, body) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (ws, name) DO UPDATE SET body = excluded.body",
+                params![ws, name, body],
+            )
+            .io()?;
+        }
+    }
+    for name in stored.keys() {
+        conn.execute(
+            "DELETE FROM cursor WHERE ws = ?1 AND name = ?2",
+            params![ws, name],
+        )
+        .io()?;
+    }
+    let cursors = cursor_bodies.len();
+    Ok(format!(
+        "{ws}: {records} records, {archived} archive, {cursors} cursors - {status}"
+    ))
+}
+
+fn insert_lines(conn: &Connection, ws: &str, lines: &[FileLine]) -> io::Result<()> {
+    let mut st = conn
+        .prepare_cached("INSERT INTO mail (ws, raw, rec, nl) VALUES (?1, ?2, ?3, ?4)")
+        .io()?;
+    for (raw, rec, nl) in lines {
+        st.execute(params![ws, raw, i64::from(*rec), i64::from(*nl)])
+            .io()?;
+    }
+    Ok(())
+}
+
+fn insert_archive(conn: &Connection, ws: &str, lines: &[(String, bool)]) -> io::Result<()> {
+    let mut st = conn
+        .prepare_cached("INSERT INTO mail_archive (ws, raw, nl) VALUES (?1, ?2, ?3)")
+        .io()?;
+    for (raw, nl) in lines {
+        st.execute(params![ws, raw, i64::from(*nl)]).io()?;
+    }
+    Ok(())
+}
+
+/// The recorded mode of a source, from its provenance (export restores it).
+pub(crate) fn recorded_mode(conn: &Connection, key: &str) -> io::Result<Option<u32>> {
+    Ok(db::meta_get(conn, key)?
+        .and_then(|t| provenance_read(&t))
+        .map(|p| p.mode))
+}

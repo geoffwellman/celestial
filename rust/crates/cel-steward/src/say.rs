@@ -60,7 +60,7 @@ impl Inbox {
 
     /// `[ -s <mailbox> ]`: there is a mailbox and it holds something.
     pub fn has_mail(&self, ws: &str) -> bool {
-        self.mail.bytes(ws).is_ok_and(|b| !b.is_empty())
+        self.mail.has_mail(ws)
     }
 
     /// `cmd_inbox send <to> <message> --from steward --workspace <ws>

@@ -25,6 +25,7 @@ fn main() {
         Some("steward") => cel_steward::main(&args[1..]),
         Some("gateway-door") => cel_gateway_door::main(&args[1..]),
         Some("processes-started") => cel_proc::started::main(&args[1..]),
+        Some("store") => cel_store::main(&args[1..]),
         _ => cel_format::version::main("cel", &args),
     };
     std::process::exit(code);
