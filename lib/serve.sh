@@ -331,72 +331,86 @@ _serve_unit_row() { # <unit> [execstart]
     '{unit:$unit,pid:(if $pid==0 then null else $pid end),port:$port,memory_mb:$mem,age_seconds:$age,worktree:$cwd,command:$command,managed:false}'
 }
 
-_serve_adopt_rows() {
-  local now unit pid age row mem
-  now="$(_serve_now)"
-  if [ "${CEL_SERVE_PROC_DATA+x}" = x ]; then
-    while IFS=$'\t' read -r pid port rss elapsed cwd command; do
-      [ -n "$pid" ] || continue
-      jq -cn --argjson pid "$pid" --argjson port "${port:-0}" --argjson mem "$(( ${rss:-0} / 1024 ))" \
-        --argjson age "${elapsed:-0}" --arg cwd "$cwd" --arg command "$command" \
-        --arg pid_start "$(_serve_pid_start_in "${CEL_SERVE_PROC_ROOT:-/proc}" "$pid")" \
-        '{pid:$pid,pid_start:$pid_start,port:$port,memory_mb:$mem,age_seconds:$age,worktree:$cwd,command:$command,managed:false}'
-    done <<<"$CEL_SERVE_PROC_DATA"
-  else
-    local proc cmd cwd listen_pids='' listeners='' owner_uid
-    if have ss; then
-      listeners="$(ss -H -ltnp 2>/dev/null || true)"
-      listen_pids="$(printf '%s\n' "$listeners" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true)"
-    fi
-    while IFS= read -r pid; do
-      [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
-      proc="/proc/$pid"
-      [ -r "$proc/cmdline" ] || continue
-      owner_uid="$(awk '/^Uid:/{print $2; exit}' "$proc/status" 2>/dev/null || true)"
-      [ "$owner_uid" = "$EUID" ] || continue
-      cmd="$(tr '\0' ' ' < "$proc/cmdline" 2>/dev/null || true)"
-      cwd="$(readlink -f "$proc/cwd" 2>/dev/null || true)"
-      [ -n "$cwd" ] || continue
-      age="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
-      [[ "$age" =~ ^[0-9]+$ ]] || age=0
-      mem="$(awk '/^VmRSS:/{print int($2/1024)}' "$proc/status" 2>/dev/null || printf 0)"
-      local port; port="$(printf '%s' "$cmd" | grep -oE -- '--port(=| +)[0-9]+' | grep -oE '[0-9]+$' | sed -n '1p' || true)"
-      if [ -z "$port" ] && [ -n "$listeners" ]; then
-        port="$(printf '%s\n' "$listeners" | awk -v p="pid=$pid," 'index($0,p) && !found {x=$4; sub(/^.*:/,"",x); print x; found=1}')"
-      fi
-      jq -cn --argjson pid "$pid" --argjson port "${port:-0}" --argjson mem "$mem" --argjson age "$age" \
-        --arg cwd "$cwd" --arg command "$cmd" --arg pid_start "$(_serve_pid_start "$pid")" \
-        '{pid:$pid,pid_start:$pid_start,port:$port,memory_mb:$mem,age_seconds:$age,worktree:$cwd,command:$command,managed:false}'
-    done <<<"$listen_pids"
+# THE SCAN'S BUILDING BLOCKS. A scan reads /proc with builtins only: a process
+# per row is what made it cost seconds. Results are left in REPLY (or _js, a
+# JSON string), since a $(...) is a process too.
+_serve_read_cmdline() { # <proc> <pid> -> REPLY: argv joined by spaces, as tr '\0' ' ' made it
+  local part=''
+  REPLY=''
+  while IFS= read -r -d '' part; do REPLY+="$part "; done 2>/dev/null < "$1/$2/cmdline"
+  [ -n "$part" ] && REPLY+="$part"
+  return 0
+}
+_serve_pid_start_into() { # <proc> <pid> -> REPLY: the start time (stat field 22), empty when unreadable
+  local line='' rest
+  local -a f=()
+  { IFS= read -r line < "$1/$2/stat"; } 2>/dev/null || true
+  rest="${line##*)}"; read -ra f <<<"$rest"
+  REPLY="${f[19]:-}"
+  return 0
+}
+_serve_age_of() { # <proc> <pid> -> REPLY: whole seconds since the process started, 0 when unknown
+  local line='' rest up ip fp now start
+  local -a f=()
+  REPLY=0
+  { IFS= read -r line < "$1/$2/stat"; } 2>/dev/null || return 0
+  rest="${line##*)}"; read -ra f <<<"$rest"
+  [[ "${f[19]:-}" =~ ^[0-9]+$ ]] || return 0
+  { read -r up _ < /proc/uptime; } 2>/dev/null || return 0
+  ip="${up%%.*}"; fp="${up#*.}00"; fp="${fp:0:2}"
+  # USER_HZ is 100 on every Linux: a stat start time is in centiseconds
+  now=$(( 10#$ip * 100 + 10#$fp )); start=$(( 10#${f[19]} ))
+  if (( now > start )); then REPLY=$(( (now - start) / 100 )); fi
+  return 0
+}
+_serve_status_field_into() { # <proc> <pid> <Key:> -> REPLY: that line's value in /proc/<pid>/status, empty when absent
+  local k v _
+  REPLY=''
+  while read -r k v _; do
+    if [ "$k" = "$3" ]; then REPLY="$v"; return 0; fi
+  done 2>/dev/null < "$1/$2/status"
+  return 0
+}
+_serve_cmd_has_ssh_flag() { # <proc> <pid> -> 0 when its argv has the flag _cel_hermes_desktop_server reads
+  local part=''
+  while IFS= read -r -d '' part; do
+    [[ "$part" == --ssh-session-token-file* ]] && return 0
+  done 2>/dev/null < "$1/$2/cmdline"
+  return 1
+}
+# A JSON string literal for <string>, in _js: quotes, backslashes and control
+# characters escaped, the rest as it is.
+_serve_jstr() {
+  local s="$1" out='' i c
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"
+  if [[ "$s" == *[[:cntrl:]]* ]]; then
+    for ((i = 0; i < ${#s}; i++)); do
+      c="${s:i:1}"
+      if [[ "$c" == [[:cntrl:]] ]]; then printf -v c '\\u%04x' "'$c"; fi
+      out+="$c"
+    done
+    s="$out"
   fi
-  # the suite's rows, listed as a scan lists them: a pid's start time read
-  # from the proc root now, unless the row brings its own
-  if [ -n "${CEL_SERVE_ADOPT_DATA:-}" ]; then
-    while IFS= read -r row; do
-      pid="$(jq -r '.pid // 0' <<<"$row")"
-      if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$(jq -r 'has("pid_start")' <<<"$row")" = false ]; then
-        row="$(jq -c --arg s "$(_serve_pid_start_in "${CEL_SERVE_PROC_ROOT:-/proc}" "$pid")" '. + {pid_start:$s}' <<<"$row")"
-      fi
-      printf '%s\n' "$row"
-    done < <(printf '%s\n' "$CEL_SERVE_ADOPT_DATA" | jq -c '.[] | . + {managed:false}')
-  fi
-  local description execstart
-  while IFS= read -r unit; do
-    [ -n "$unit" ] || continue
-    local short="${unit%.service}"
-    [ -f "$(_serve_file "$short")" ] && continue
-    # Celestial's own services are the plane, not previews
-    # (_serve_cel_own_unit). Any other cel-* name - a cel-serve-* unit it ran
-    # for someone, or a unit only named like the plane's - is judged below.
-    _serve_cel_own_unit "$short" && continue
-    description="$(_serve_systemctl show "$unit" -p Description --value 2>/dev/null || true)"
-    execstart="$(_serve_systemctl show "$unit" -p ExecStart --value 2>/dev/null || true)"
-    case "$unit $description $execstart" in
-      *cel-serve-*|*server*|*preview*|*dev*|*wrangler*|*vite*|*playground*) ;;
-      *) continue;;
-    esac
-    _serve_unit_row "$short" "$execstart"
-  done < <(_serve_systemctl list-units --type=service --state=running --plain --no-legend 2>/dev/null | awk '{print $1}')
+  _js="\"$s\""
+}
+# One candidate row of the scan, before the classifiers judge it. The arrays
+# are serve_adopt_json's locals (dynamic scope): a key given again replaces the
+# row it had, so the last row for a key wins, as the scan's unique_by always did.
+_serve_cand() { # <key> <pid> <unit> <command> <pid_start> <port> <json>
+  local i
+  if [ -n "${cidx[$1]+x}" ]; then i="${cidx[$1]}"; else i="${#ck[@]}"; cidx[$1]="$i"; fi
+  ck[i]="$1"; cp[i]="$2"; cu[i]="$3"; cc[i]="$4"; cs[i]="$5"; cport[i]="$6"; cj[i]="$7"
+}
+# A pid's row: <pid> <port> <memory MB> <age> <cwd> <command> <pid start>
+_serve_pid_row() {
+  local row jw jc js
+  _serve_jstr "$5"; jw="$_js"
+  _serve_jstr "$6"; jc="$_js"
+  _serve_jstr "$7"; js="$_js"
+  printf -v row '{"pid":%s,"pid_start":%s,"port":%s,"memory_mb":%s,"age_seconds":%s,"worktree":%s,"command":%s,"managed":false}' \
+    "$1" "$js" "$2" "$3" "$4" "$jw" "$jc"
+  _serve_cand "pid:$1" "$1" "" "$6" "$7" "$2" "$row"
 }
 
 # CELESTIAL'S OWN UNITS: the user services cel installs and runs as the plane,
@@ -415,12 +429,19 @@ _serve_own_load() {
   _SERVE_OWN_READ=1
 }
 _serve_cel_own_unit() { # <unit> -> 0 when it is one of cel's own, loaded from cel's unit file
-  local u="${1%.service}" n
+  local u="${1%.service}" n frag
   _serve_own_load
   for n in "${_SERVE_OWN_UNITS[@]}"; do
     [ "$u" = "$n" ] || continue
-    [ "$(_serve_systemctl show "$u.service" -p FragmentPath --value 2>/dev/null)" \
-      = "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}/$u.service" ]
+    # asked once per scan: serve_adopt_json declares the memo, and a unit is
+    # met again when a process inside it is judged
+    if [ "${_SERVE_OWN_FRAG+x}" = x ]; then
+      [ -n "${_SERVE_OWN_FRAG[$u]+x}" ] || _SERVE_OWN_FRAG[$u]="$(_serve_systemctl show "$u.service" -p FragmentPath --value 2>/dev/null)"
+      frag="${_SERVE_OWN_FRAG[$u]}"
+    else
+      frag="$(_serve_systemctl show "$u.service" -p FragmentPath --value 2>/dev/null)"
+    fi
+    [ "$frag" = "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}/$u.service" ]
     return
   done
   return 1
@@ -468,9 +489,11 @@ _serve_cgroup_is_ledgered_unit() { # <cgroup-path> <unit...>
   return 1
 }
 _serve_pid_in_ledgered_unit() { # <pid> <unit...>
-  local pid="$1" cgroup
+  local pid="$1" cgroup='' a b c
   shift
-  cgroup="$(awk -F: '$1 == "0" {print $3; exit}' "${CEL_SERVE_PROC_ROOT:-/proc}/$pid/cgroup" 2>/dev/null || true)"
+  { while IFS=: read -r a b c _; do
+      if [ "$a" = 0 ]; then cgroup="$c"; break; fi
+    done < "${CEL_SERVE_PROC_ROOT:-/proc}/$pid/cgroup"; } 2>/dev/null
   [ -n "$cgroup" ] && _serve_cgroup_is_ledgered_unit "$cgroup" "$@"
 }
 # The user service a pid runs inside: one of the user manager's own services,
@@ -506,7 +529,14 @@ _serve_pid_unit() { # <pid> -> unit name, or status 1
 #   - anything whose command contains an entry of box config `serve.ignore`
 #     (comma-separated substrings) - the operator's own standing tools.
 _serve_ignored() { # <command> -> 0 when box config serve.ignore matches it
-  local ignore pat; ignore="$(cel_config_get serve ignore 2>/dev/null || true)"
+  local ignore pat
+  if [ -n "${_SERVE_IGNORE_SET:-}" ]; then
+    ignore="$_SERVE_IGNORE"
+  else
+    ignore="$(cel_config_get serve ignore 2>/dev/null || true)"
+    # read once per scan: serve_adopt_json declares the memo as its own local
+    if [ "${_SERVE_IGNORE_SET+x}" = x ]; then _SERVE_IGNORE="$ignore"; _SERVE_IGNORE_SET=1; fi
+  fi
   local IFS=,
   for pat in $ignore; do
     pat="${pat#"${pat%%[![:space:]]*}"}"; pat="${pat%"${pat##*[![:space:]]}"}"
@@ -619,11 +649,11 @@ _serve_suite_canary() { # <pid> <command> -> 0 when it is the suite's canary
   line=''; { IFS= read -r line < "$proc/$pid/stat"; } 2>/dev/null || true
   rest="${line##*)}"; read -ra f <<<"$rest"; ppid="${f[1]:-}"
   [[ "$ppid" =~ ^[1-9][0-9]*$ ]] || return 1
-  parent="$(tr '\0' ' ' < "$proc/$ppid/cmdline" 2>/dev/null || true)"
+  _serve_read_cmdline "$proc" "$ppid"; parent="$REPLY"
   [[ "$parent" =~ (^|[[:space:]])[^[:space:]]*tests/run\.sh([[:space:]]|$) ]]
 }
 _serve_not_a_preview() { # <pid> <command> [port]
-  local pid="$1" cmd="$2" cg unit exe proc="${CEL_SERVE_PROC_ROOT:-/proc}"
+  local pid="$1" cmd="$2" cg unit exe a b c proc="${CEL_SERVE_PROC_ROOT:-/proc}"
   _serve_suite_canary "$pid" "$cmd" && return 0
   _serve_agent_argv "$cmd" && return 0
   _serve_build_daemon "$pid" "$cmd" && return 0
@@ -631,15 +661,19 @@ _serve_not_a_preview() { # <pid> <command> [port]
   if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
     _serve_agent_browser "$pid" "$cmd" "${3:-0}" && return 0
     _serve_rex_server "$pid" "$cmd" && return 0
-    exe="$(readlink "$proc/$pid/exe" 2>/dev/null || true)"
-    _cel_hermes_desktop_server "$exe" "$proc/$pid/cmdline" && return 0
-    cg="$(awk -F: '$1 == "0" {print $3; exit}' "$proc/$pid/cgroup" 2>/dev/null || true)"
+    # the hermes signature is in the argv: the exe is asked for only when that
+    # argv carries the flag the signature reads (the only argv it can accept)
+    if _serve_cmd_has_ssh_flag "$proc" "$pid"; then
+      exe="$(readlink "$proc/$pid/exe" 2>/dev/null || true)"
+      _cel_hermes_desktop_server "$exe" "$proc/$pid/cmdline" && return 0
+    fi
+    cg=''
+    { while IFS=: read -r a b c _; do
+        if [ "$a" = 0 ]; then cg="$c"; break; fi
+      done < "$proc/$pid/cgroup"; } 2>/dev/null
     unit="${cg##*/}"
     # only services of the user's own manager - a system service (a CI
     # runner, sshd) says nothing about what the process inside it serves.
-    # Celestial's own units are the plane (_serve_cel_own_unit); any other
-    # cel-* name - a cel-serve-* unit, or one only named like the plane's -
-    # earns nothing from its name and is judged as a loose process.
     case "$cg" in
       */user@*.service/*.service)
         _serve_cel_own_unit "$unit" && return 0
@@ -730,68 +764,175 @@ _serve_covering_server() { # <pid> -> name, or status 1
 }
 
 serve_adopt_json() {
-  local rows row pid unit id f kind start
-  local -a ledger_units=() ledger_starts=()
-  local -A ledger_pids=() ledger_names=() covered=()
+  local proc="${CEL_SERVE_PROC_ROOT:-/proc}" d f out prog line tag a b rest listeners=''
+  local pid port mem age cwd cmd start key unit short path mbv row i re_port='--port(=| +)([0-9]+)'
+  local -a ledger_units=() ledger_starts=() ck=() cp=() cu=() cc=() cs=() cport=() cj=() keep=() pids=() listen=() want=()
+  local -A ledger_pids=() ledger_names=() covered=() cidx=() port_of=() seen=()
   # one read of the plane's own services and of the rex server's pid, for this
-  # scan (the classifiers below see these locals)
-  local _SERVE_OWN_READ='' _SERVE_REX_PID=''
+  # scan: the classifiers see these locals, so nothing outlives the scan
+  local _SERVE_OWN_READ='' _SERVE_REX_PID='' _SERVE_IGNORE_SET='' _SERVE_IGNORE=''
   local -a _SERVE_OWN_UNITS=() _SERVE_OWN_CMDS=()
+  local -A _SERVE_OWN_FRAG=()
   _serve_own_load
-  mapfile -t ledger_starts < <(_serve_ledgered_pid_starts)
-  for f in "$(_serve_state)"/*.json; do
-    [ -f "$f" ] || continue
-    kind="$(jq -r '.kind // "unit"' "$f" 2>/dev/null)"
-    if [ "$kind" = pid ]; then
-      pid="$(jq -r '.pid // 0' "$f" 2>/dev/null)"
-      [[ "$pid" =~ ^[1-9][0-9]*$ ]] && ledger_pids["$pid"]=1
-    else
-      unit="$(jq -r '.unit // ""' "$f" 2>/dev/null)"
-      if [ -n "$unit" ]; then
-        id="${unit%.service}"
-        ledger_names["$id"]=1
-        ledger_units+=("$unit")
+  d="$(_serve_state)"
+  # 1. the ledger: one jq reads every record; a file that does not parse is
+  # read on its own and skipped, as the records always were
+  prog='if (.kind // "unit") == "pid" then ["P", ((.pid // 0) | tostring), ((.pid_start // "") | tostring)] else ["U", ((.unit // "") | tostring)] end | @tsv'
+  if compgen -G "$d/*.json" >/dev/null; then
+    out="$(jq -r "$prog" "$d"/*.json 2>/dev/null)" \
+      || out="$(for f in "$d"/*.json; do [ -f "$f" ] && jq -r "$prog" "$f" 2>/dev/null; done)"
+    while IFS=$'\t' read -r tag a b; do
+      if [ "$tag" = P ]; then
+        if [[ "$a" =~ ^[1-9][0-9]*$ ]]; then
+          ledger_pids["$a"]=1
+          [[ "$b" =~ ^[0-9]+$ ]] && ledger_starts+=("$a:$b")
+        fi
+      elif [ -n "$a" ]; then
+        ledger_names["${a%.service}"]=1
+        ledger_units+=("$a")
       fi
-    fi
-  done
-  rows="$(_serve_adopt_rows | jq -s 'reverse | unique_by(if (.pid // 0) > 0 then "pid:\(.pid)" else "unit:\(.unit)" end)')"
-  if [ "${#ledger_starts[@]}" -gt 0 ]; then
-    while read -r pid _; do covered["$pid"]=1; done \
-      < <(printf '%s' "$rows" | jq -r '.[] | .pid // empty' | _serve_ledgered_descendants "${ledger_starts[@]}")
+    done <<<"$out"
   fi
-  while IFS= read -r row; do
-    pid="$(jq -r '.pid // 0' <<<"$row")"
+  # 2. the listeners, once: each pid's port is the first line that names it
+  have ss && listeners="$(ss -H -ltnp 2>/dev/null || true)"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    read -r _ _ _ a _ <<<"$line"
+    port="${a##*:}"; rest="$line"
+    while [[ "$rest" =~ pid=([0-9]+), ]]; do
+      pid="${BASH_REMATCH[1]}"
+      rest="${rest#*pid=$pid,}"
+      [ -n "${port_of[$pid]+x}" ] || port_of[$pid]="$port"
+      if [ -z "${seen[$pid]+x}" ]; then seen[$pid]=1; listen+=("$pid"); fi
+    done
+  done <<<"$listeners"
+  # 3. the pids that listen, as this user's processes with a cwd. Candidates
+  # are added in the order the scan always had: pids, the suite's rows, units
+  if [ "${CEL_SERVE_PROC_DATA+x}" = x ]; then
+    while IFS=$'\t' read -r pid port mem age cwd cmd; do
+      [ -n "$pid" ] || continue
+      _serve_pid_start_into "$proc" "$pid"; start="$REPLY"
+      [[ "$port" =~ ^[0-9]+$ ]] || port=0
+      [[ "$mem" =~ ^[0-9]+$ ]] || mem=0
+      _serve_pid_row "$pid" "$port" "$(( mem / 1024 ))" "${age:-0}" "$cwd" "$cmd" "$start"
+    done <<<"$CEL_SERVE_PROC_DATA"
+  else
+    for pid in "${listen[@]}"; do
+      [ -r "$proc/$pid/cmdline" ] || continue
+      _serve_status_field_into "$proc" "$pid" Uid:
+      [ "$REPLY" = "$EUID" ] || continue
+      _serve_read_cmdline "$proc" "$pid"; cmd="$REPLY"
+      cwd="$(readlink -f "$proc/$pid/cwd" 2>/dev/null || true)"
+      [ -n "$cwd" ] || continue
+      _serve_age_of "$proc" "$pid"; age="$REPLY"
+      _serve_status_field_into "$proc" "$pid" VmRSS:
+      mem=0; [[ "$REPLY" =~ ^[0-9]+$ ]] && mem=$(( REPLY / 1024 ))
+      port=''
+      [[ "$cmd" =~ $re_port ]] && port="${BASH_REMATCH[2]}"
+      if [ -z "$port" ] && [ -n "$listeners" ]; then port="${port_of[$pid]:-}"; fi
+      [[ "$port" =~ ^[0-9]+$ ]] || port=0
+      _serve_pid_start_into "$proc" "$pid"; start="$REPLY"
+      _serve_pid_row "$pid" "$port" "$mem" "$age" "$cwd" "$cmd" "$start"
+    done
+  fi
+  # the suite's own rows (CEL_SERVE_ADOPT_DATA: a test seam), read as a scan reads them
+  if [ -n "${CEL_SERVE_ADOPT_DATA:-}" ]; then
+    while IFS= read -r row; do
+      pid="$(jq -r '.pid // 0' <<<"$row")"
+      if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$(jq -r 'has("pid_start")' <<<"$row")" = false ]; then
+        _serve_pid_start_into "$proc" "$pid"
+        row="$(jq -c --arg s "$REPLY" '. + {pid_start:$s}' <<<"$row")"
+      fi
+      unit="$(jq -r '.unit // ""' <<<"$row")"
+      if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then key="pid:$pid"; else key="unit:$unit"; fi
+      _serve_cand "$key" "$pid" "$unit" "$(jq -r '.command // ""' <<<"$row")" \
+        "$(jq -r '.pid_start // ""' <<<"$row")" "$(jq -r '.port // 0' <<<"$row")" "$row"
+    done < <(printf '%s\n' "$CEL_SERVE_ADOPT_DATA" | jq -c '.[] | . + {managed:false}')
+  fi
+  # 4. the running user units, asked for ALL their properties in one systemctl
+  # (a scan asks it once, not twice a unit). Celestial's own services are the
+  # plane, not previews (_serve_cel_own_unit); a cel-serve-* unit it ran for
+  # someone, or one only named like the plane's, is judged below.
+  while read -r unit _; do
+    [ -n "$unit" ] || continue
+    short="${unit%.service}"
+    [ -f "$d/$short.json" ] && continue
+    _serve_cel_own_unit "$short" && continue
+    want+=("$unit")
+  done < <(_serve_systemctl list-units --type=service --state=running --plain --no-legend 2>/dev/null)
+  if [ "${#want[@]}" -gt 0 ]; then
+    local -A desc=() exe=() mpid=() cg=()
+    local cur=''
+    while IFS= read -r line; do
+      case "$line" in
+        Id=*) cur="${line#Id=}" ;;
+        *) [ -n "$cur" ] || continue
+           case "$line" in
+             Description=*) desc[$cur]="${line#*=}" ;;
+             ExecStart=*) exe[$cur]="${line#*=}" ;;
+             MainPID=*) mpid[$cur]="${line#*=}" ;;
+             ControlGroup=*) cg[$cur]="${line#*=}" ;;
+           esac ;;
+      esac
+    done < <(_serve_systemctl show -p Id -p Description -p ExecStart -p MainPID -p ControlGroup "${want[@]}" 2>/dev/null)
+    for unit in "${want[@]}"; do
+      case "$unit ${desc[$unit]:-} ${exe[$unit]:-}" in
+        *cel-serve-*|*server*|*preview*|*dev*|*wrangler*|*vite*|*playground*) ;;
+        *) continue ;;
+      esac
+      short="${unit%.service}"
+      pid="${mpid[$unit]:-0}"; [[ "$pid" =~ ^[0-9]+$ ]] || pid=0
+      mem=0; path="${cg[$unit]:-}"
+      if [ -n "$path" ]; then
+        mbv=''; { read -r mbv < "${CEL_SERVE_CGROUP_ROOT:-/sys/fs/cgroup}$path/memory.current"; } 2>/dev/null
+        [[ "$mbv" =~ ^[0-9]+$ ]] && mem=$(( mbv / 1048576 ))
+      fi
+      cwd=''; port=0; age=0
+      if [ "$pid" -gt 0 ]; then
+        cwd="$(readlink -f "$proc/$pid/cwd" 2>/dev/null || true)"
+        _serve_age_of "$proc" "$pid"; age="$REPLY"
+        port="${port_of[$pid]:-0}"; [[ "$port" =~ ^[0-9]+$ ]] || port=0
+      fi
+      _serve_jstr "$short"; a="$_js"
+      _serve_jstr "$cwd"; b="$_js"
+      _serve_jstr "${exe[$unit]:-}"; rest="$_js"
+      if [ "$pid" -gt 0 ]; then key="pid:$pid"; tag="$pid"; else key="unit:$short"; tag=null; fi
+      printf -v row '{"unit":%s,"pid":%s,"port":%s,"memory_mb":%s,"age_seconds":%s,"worktree":%s,"command":%s,"managed":false}' \
+        "$a" "$tag" "$port" "$mem" "$age" "$b" "$rest"
+      _serve_cand "$key" "$pid" "$short" "${exe[$unit]:-}" "" "$port" "$row"
+    done
+  fi
+  # 5. the classifiers, one candidate at a time, as the scan always judged them
+  for ((i = 0; i < ${#ck[@]}; i++)); do
+    [[ "${cp[i]}" =~ ^[1-9][0-9]*$ ]] && pids+=("${cp[i]}")
+  done
+  if [ "${#ledger_starts[@]}" -gt 0 ] && [ "${#pids[@]}" -gt 0 ]; then
+    while read -r pid _; do covered["$pid"]=1; done \
+      < <(printf '%s\n' "${pids[@]}" | _serve_ledgered_descendants "${ledger_starts[@]}")
+  fi
+  for ((i = 0; i < ${#ck[@]}; i++)); do
+    pid="${cp[i]}"; unit="${cu[i]}"; cmd="${cc[i]}"; port="${cport[i]}"; start="${cs[i]}"
     if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
       [[ -n "${ledger_pids[$pid]:-}" ]] && continue
       [[ -n "${covered[$pid]:-}" ]] && continue
       if [ "${#ledger_units[@]}" -gt 0 ] && _serve_pid_in_ledgered_unit "$pid" "${ledger_units[@]}"; then continue; fi
       # A LOOSE PID IS JUDGED ONLY WHILE IT IS THE PROCESS THAT WAS LISTED: its
-      # start time read again now must be the one read when it was listed. One
-      # gone since (or never readable - no start time), or another process by
-      # now, is dropped: its cgroup and argv can no longer be read, and a unit
-      # restarting mid-scan (cel update) left its own service reported as a
-      # loose preview. The next scan sees whatever listens there then. A unit
-      # row is the unit's, judged by its name.
-      if [ -z "$(jq -r '.unit // ""' <<<"$row")" ]; then
-        start="$(jq -r '.pid_start // ""' <<<"$row")"
-        [ -n "$start" ] && [ "$(_serve_pid_start_in "${CEL_SERVE_PROC_ROOT:-/proc}" "$pid")" = "$start" ] || continue
+      # start time read again now must be the one read when it was listed.
+      if [ -z "$unit" ]; then
+        _serve_pid_start_into "$proc" "$pid"
+        [ -n "$start" ] && [ "$REPLY" = "$start" ] || continue
       fi
     fi
-    # a unit row is already judged by its name (and the ignore list); a loose
-    # pid is judged here
-    if [ -z "$(jq -r '.unit // ""' <<<"$row")" ]; then
-      _serve_not_a_preview "$pid" "$(jq -r '.command // ""' <<<"$row")" "$(jq -r '.port // 0' <<<"$row")" && continue
+    if [ -z "$unit" ]; then
+      _serve_not_a_preview "$pid" "$cmd" "$port" && continue
     else
-      _serve_ignored "$(jq -r '.command // ""' <<<"$row")" && continue
+      _serve_ignored "$cmd" && continue
+      [[ -n "${ledger_names[${unit%.service}]:-}" ]] && continue
     fi
-    unit="$(jq -r '.unit // ""' <<<"$row")"
-    if [ -n "$unit" ]; then
-      id="${unit%.service}"
-      [[ -n "${ledger_names[$id]:-}" ]] && continue
-    fi
-    printf '%s\n' "$row"
-  done < <(printf '%s\n' "$rows" | jq -c '.[]') |
-    jq -s 'map(. + {group:(.unit // .worktree // "unknown")}) | sort_by(-.memory_mb)'
+    keep+=("$i")
+  done
+  for i in "${keep[@]}"; do printf '%s\n' "${cj[i]}"; done |
+    jq -s 'map(. + {group:(.unit // .worktree // "unknown")}) | sort_by([-.memory_mb, (if (.pid // 0) > 0 then "pid:\(.pid)" else "unit:\(.unit)" end)])'
 }
 # EXPLICIT ADOPTION ONLY. A TTL adoption takes a row `cel serve adopt` lists:
 # the classifier above is what keeps agents and standing services off a clock
