@@ -17,7 +17,7 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git tmux procps iproute2 \
-      python3 python3-pip python3-venv build-essential unzip jq yq openssh-client ncurses-term \
+      python3 python3-pip python3-venv build-essential musl-tools unzip jq yq openssh-client ncurses-term \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /bin/bash agent \
  && mkdir -p /cel \

@@ -1,0 +1,518 @@
+//! One conformance suite for the mailbox interface, run against both
+//! implementations from the same test bodies: the files (cel-format's
+//! `Files`) and the store (`cel_store::Store`). Each body gets a fresh folder
+//! and the implementation under test, and says what the store does where a
+//! file can do more (see `corrupt_line_is_refused_by_the_store`).
+
+use cel_format::cursor::Cursor;
+use cel_format::json::Value;
+use cel_format::mailboxes::{Files, Mailboxes};
+use cel_store::Store;
+use std::path::{Path, PathBuf};
+
+const FILES: &str = "files";
+const STORE: &str = "store";
+
+/// Runs `body` on each implementation, in its own fresh folder.
+fn both(name: &str, body: fn(&dyn Mailboxes, &Path, &str)) {
+    for kind in [FILES, STORE] {
+        let dir = folder(name, kind);
+        let mb: Box<dyn Mailboxes> = match kind {
+            FILES => Files::open(&dir),
+            _ => Box::new(Store::at(&dir)),
+        };
+        body(&*mb, &dir, kind);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn folder(name: &str, kind: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("cel-conf-{name}-{kind}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The mailbox's bytes as the implementation keeps them.
+fn text(mb: &dyn Mailboxes, ws: &str) -> String {
+    String::from_utf8(mb.bytes(ws).unwrap()).unwrap()
+}
+
+/// What a file keeps of an archive, and what the store keeps (the store has no
+/// archive file: it keeps the archived lines as rows of its own).
+fn archived(dir: &Path, ws: &str, kind: &str) -> String {
+    match kind {
+        FILES => {
+            std::fs::read_to_string(dir.join(format!("{ws}.archive.jsonl"))).unwrap_or_default()
+        }
+        _ => String::from_utf8(Store::at(dir).archive_bytes(ws).unwrap()).unwrap(),
+    }
+}
+
+fn rec(id: &str, kind: &str, to: &str, extra: &str) -> String {
+    format!("{{\"id\":\"{id}\",\"kind\":\"{kind}\",\"to\":\"{to}\"{extra}}}")
+}
+
+#[test]
+fn append_and_look_keep_every_line_in_order() {
+    both("append", |mb, _, _| {
+        let h = mb.hold("w").unwrap();
+        h.append(&format!(
+            "{}\n\nnull\n{}",
+            rec("1", "status", "ana", ""),
+            rec("2", "status", "bo", "")
+        ))
+        .unwrap();
+        drop(h);
+        let want = format!(
+            "{}\n\nnull\n{}\n",
+            rec("1", "status", "ana", ""),
+            rec("2", "status", "bo", "")
+        );
+        assert_eq!(text(mb, "w"), want, "the bytes are the lines, as written");
+        let s = mb.look("w").unwrap().unwrap();
+        let ids: Vec<&str> = s
+            .entries
+            .iter()
+            .map(|e| e.value.get_str("id").unwrap())
+            .collect();
+        assert_eq!(ids, ["1", "2"]);
+        let lines: Vec<usize> = s.entries.iter().map(|e| e.line).collect();
+        assert_eq!(
+            lines,
+            [1, 4],
+            "blank and null lines are counted, not records"
+        );
+        assert!(s.null_line, "a null line is seen");
+        assert!(s.corrupt.is_none());
+        assert!(mb.look("nobody").unwrap().is_none());
+        assert!(!mb.exists("nobody"));
+    });
+}
+
+/// The files can hold a corrupt line (a torn or hand-edited write) and report
+/// it; the store has no such line: its append refuses one, so there is
+/// nothing for a read to report. Says so in the test, not by skipping it.
+#[test]
+fn corrupt_line_is_refused_by_the_store() {
+    both("corrupt", |mb, _, kind| {
+        let h = mb.hold("w").unwrap();
+        let r = h.append(&format!("{}\n{{not json", rec("1", "status", "ana", "")));
+        drop(h);
+        if kind == STORE {
+            // the refused append wrote nothing: the first record was not kept either
+            assert!(
+                r.is_err(),
+                "the store refuses a corrupt line before it writes any"
+            );
+            assert!(mb.look("w").unwrap().unwrap().entries.is_empty());
+        } else {
+            r.unwrap();
+            let s = mb.look("w").unwrap().unwrap();
+            assert_eq!(
+                s.corrupt.as_ref().map(|c| c.line),
+                Some(2),
+                "the files report line 2"
+            );
+            assert_eq!(s.entries.len(), 1, "records stop at the corrupt line");
+        }
+    });
+}
+
+#[test]
+fn roll_up_folds_a_repeat_into_one_open_item() {
+    both("rollup", |mb, _, _| {
+        // the same condition twice: the second is an update of the first
+        let open_id = {
+            let h = mb.hold("w").unwrap();
+            let s = h.load().unwrap();
+            assert!(s.entries.is_empty());
+            h.append(&rec("10", "decision", "ana", ",\"fp\":\"k\""))
+                .unwrap();
+            "10"
+        };
+        {
+            let h = mb.hold("w").unwrap();
+            let s = h.load().unwrap();
+            let open = s
+                .entries
+                .iter()
+                .rev()
+                .find(|e| {
+                    e.value.get_str("fp") == Some("k")
+                        && e.value.get_str("kind") == Some("decision")
+                })
+                .and_then(|e| e.value.get_str("id"))
+                .map(str::to_string);
+            assert_eq!(open.as_deref(), Some(open_id));
+            h.append(&format!(
+                "{{\"id\":\"11\",\"kind\":\"update\",\"ref\":\"{open_id}\",\"to\":\"ana\",\"message\":\"again\"}}"
+            ))
+            .unwrap();
+        }
+        let s = mb.look("w").unwrap().unwrap();
+        let updates = s
+            .entries
+            .iter()
+            .filter(|e| e.value.get_str("kind") == Some("update"))
+            .count();
+        assert_eq!(updates, 1, "one update, not a second item");
+        assert_eq!(s.entries.len(), 2);
+    });
+}
+
+#[test]
+fn resolve_closes_an_item_and_resolving_it_again_is_seen_as_twice() {
+    both("resolve", |mb, _, _| {
+        let h = mb.hold("w").unwrap();
+        h.append(&rec("20", "blocked", "ana", "")).unwrap();
+        h.append("{\"id\":\"21\",\"kind\":\"resolution\",\"ref\":\"20\",\"by\":\"ana\"}")
+            .unwrap();
+        // an item resolved twice: both resolutions stay in the mailbox
+        h.append("{\"id\":\"22\",\"kind\":\"resolution\",\"ref\":\"20\",\"by\":\"dashboard\"}")
+            .unwrap();
+        drop(h);
+        let s = mb.look("w").unwrap().unwrap();
+        let resolutions = s
+            .entries
+            .iter()
+            .filter(|e| e.value.get_str("kind") == Some("resolution"))
+            .count();
+        assert_eq!(resolutions, 2, "a second resolution is kept, not refused");
+        let open = s
+            .entries
+            .iter()
+            .filter(|e| matches!(e.value.get_str("kind"), Some("decision" | "blocked")))
+            .filter(|e| {
+                !s.entries.iter().any(|r| {
+                    r.value.get_str("kind") == Some("resolution")
+                        && r.value.get_str("ref") == e.value.get_str("id")
+                })
+            })
+            .count();
+        assert_eq!(open, 0, "the item is closed");
+    });
+}
+
+#[test]
+fn open_items_are_read_by_addressee() {
+    both("open", |mb, _, _| {
+        let h = mb.hold("w").unwrap();
+        h.append(&format!(
+            "{}\n{}",
+            rec("30", "decision", "ana", ""),
+            rec("31", "decision", "bo", "")
+        ))
+        .unwrap();
+        h.append(&rec("32", "escalation", "ana", "")).unwrap();
+        drop(h);
+        let s = mb.look("w").unwrap().unwrap();
+        let for_ana: Vec<&str> = s
+            .entries
+            .iter()
+            .filter(|e| matches!(e.value.get_str("kind"), Some("decision" | "blocked")))
+            .filter(|e| e.value.get_str("to") == Some("ana"))
+            .map(|e| e.value.get_str("id").unwrap())
+            .collect();
+        assert_eq!(for_ana, ["30"], "an escalation is not an open item");
+    });
+}
+
+#[test]
+fn read_and_cursors_hold_a_mark_and_name_it() {
+    both("cursors", |mb, _, _| {
+        mb.hold("w")
+            .unwrap()
+            .append(&format!(
+                "{}\n{}\n{}",
+                rec("1", "status", "ana", ""),
+                rec("2", "status", "ana", ""),
+                rec("3", "status", "ana", "")
+            ))
+            .unwrap();
+        assert!(
+            mb.cursor("w", "ana", None).unwrap().is_none(),
+            "no cursor, nothing read"
+        );
+        mb.hold("w").unwrap().put_cursor("ana", None, "2").unwrap();
+        mb.hold("w")
+            .unwrap()
+            .put_cursor("ana", Some("ops"), "1")
+            .unwrap();
+        let c: Cursor = mb.cursor("w", "ana", None).unwrap().unwrap();
+        assert_eq!(c.mark, "2");
+        let unread: Vec<String> = mb
+            .look("w")
+            .unwrap()
+            .unwrap()
+            .entries
+            .iter()
+            .filter_map(|e| e.value.get_str("id").map(str::to_string))
+            .filter(|id| c.unread(&Value::str(id.as_str())))
+            .collect();
+        assert_eq!(unread, ["3"]);
+        assert_eq!(
+            mb.cursor("w", "ana", Some("ops")).unwrap().unwrap().mark,
+            "1"
+        );
+        assert_eq!(
+            mb.cursors("w"),
+            ["ana", "ana.ops"],
+            "name order, as the files sort"
+        );
+        assert_eq!(mb.cursor_named("w", "ana.ops").unwrap().unwrap().mark, "1");
+        assert!(mb.workspaces().unwrap().contains(&"w".to_string()));
+    });
+}
+
+#[test]
+fn prune_archives_what_it_drops_and_keeps_the_rest() {
+    both("prune", |mb, dir, kind| {
+        let keep_line = rec("40", "status", "root", "");
+        let drop_line = rec("41", "status", "gone-worker", "");
+        let h = mb.hold("w").unwrap();
+        h.append(&format!("{keep_line}\n{drop_line}\n\n{keep_line}"))
+            .unwrap();
+        drop(h);
+        let before = text(mb, "w");
+        assert_eq!(before.lines().count(), 4);
+        let h = mb.hold("w").unwrap();
+        // the archive first, then the rewrite, as prune does, under one lock
+        h.archive(format!("{drop_line}\n").as_bytes()).unwrap();
+        h.rewrite(format!("{keep_line}\n{keep_line}\n").as_bytes())
+            .unwrap();
+        drop(h);
+        assert_eq!(
+            text(mb, "w"),
+            format!("{keep_line}\n{keep_line}\n"),
+            "blank and dropped lines are gone"
+        );
+        assert_eq!(
+            archived(dir, "w", kind),
+            format!("{drop_line}\n"),
+            "the archive keeps what was dropped"
+        );
+    });
+}
+
+#[test]
+fn migrate_moves_mail_and_folds_cursors() {
+    both("migrate", |mb, _, _| {
+        mb.hold("w")
+            .unwrap()
+            .append(&format!(
+                "{}\n{}",
+                rec("50", "status", "old-name", ""),
+                rec("51", "status", "new-name", "")
+            ))
+            .unwrap();
+        mb.hold("w")
+            .unwrap()
+            .put_cursor("old-name", None, "5")
+            .unwrap();
+        mb.hold("w")
+            .unwrap()
+            .put_cursor("new-name", None, "3")
+            .unwrap();
+        let map = Value::obj([("old-name", Value::str("new-name"))]);
+        mb.hold("w").unwrap().migrate(&map).unwrap();
+        let s = mb.look("w").unwrap().unwrap();
+        let tos: Vec<&str> = s
+            .entries
+            .iter()
+            .map(|e| e.value.get_str("to").unwrap())
+            .collect();
+        assert_eq!(tos, ["new-name", "new-name"]);
+        assert_eq!(s.entries[0].value.get_str("legacy_to"), Some("old-name"));
+        let c = mb.cursor("w", "new-name", None).unwrap().unwrap();
+        assert_eq!(c.mark, "5", "the folded mark is the furthest of the two");
+        assert_eq!(c.merged, ["old-name"]);
+        assert!(
+            mb.cursor("w", "old-name", None).unwrap().is_none(),
+            "the legacy cursor is gone"
+        );
+    });
+}
+
+#[test]
+fn ids_that_repeat_or_step_back_keep_file_order() {
+    both("ids", |mb, _, _| {
+        mb.hold("w")
+            .unwrap()
+            .append(&format!(
+                "{}\n{}\n{}\n",
+                rec("5", "status", "ana", ""),
+                rec("3", "status", "ana", ""),
+                rec("5", "status", "ana", "")
+            ))
+            .unwrap();
+        let s = mb.look("w").unwrap().unwrap();
+        let ids: Vec<&str> = s
+            .entries
+            .iter()
+            .map(|e| e.value.get_str("id").unwrap())
+            .collect();
+        assert_eq!(ids, ["5", "3", "5"], "file order, never id order");
+        // a reader at mark 4 has 5 (twice) unread and not 3
+        mb.hold("w").unwrap().put_cursor("ana", None, "4").unwrap();
+        let c = mb.cursor("w", "ana", None).unwrap().unwrap();
+        let unread = s
+            .entries
+            .iter()
+            .filter_map(|e| e.value.get("id"))
+            .filter(|id| c.unread(id))
+            .count();
+        assert_eq!(unread, 2);
+    });
+}
+
+#[test]
+fn two_writers_at_once_both_succeed() {
+    both("writers", |mb, _, _| {
+        std::thread::scope(|scope| {
+            for w in 0..2 {
+                scope.spawn(move || {
+                    for i in 0..150 {
+                        let line = rec(&format!("{w}{i:04}"), "status", "ana", "");
+                        mb.hold("w").unwrap().append(&line).unwrap();
+                    }
+                });
+            }
+        });
+        let s = mb.look("w").unwrap().unwrap();
+        assert_eq!(s.entries.len(), 300, "every append landed, none lost");
+        assert!(s.corrupt.is_none());
+    });
+}
+
+#[test]
+fn watch_follows_only_what_arrives_after_it_began() {
+    both("follow", |mb, _, _| {
+        mb.hold("w")
+            .unwrap()
+            .append(&rec("60", "status", "ana", ""))
+            .unwrap();
+        let mut f = mb.follow("w");
+        assert!(
+            f.new_lines().is_empty(),
+            "the mail before the follow is not new"
+        );
+        mb.hold("w")
+            .unwrap()
+            .append(&format!(
+                "{}\n{}",
+                rec("61", "status", "ana", ""),
+                rec("62", "status", "ana", "")
+            ))
+            .unwrap();
+        let got: Vec<String> = f
+            .new_lines()
+            .into_iter()
+            .map(|l| String::from_utf8(l).unwrap())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                rec("61", "status", "ana", ""),
+                rec("62", "status", "ana", "")
+            ]
+        );
+        assert!(f.new_lines().is_empty());
+    });
+}
+
+/// A relay's ack can cut every line: what arrives next is new all the same,
+/// and must be announced.
+#[test]
+fn watch_sees_what_arrives_after_the_mailbox_was_emptied() {
+    both("follow-emptied", |mb, _, _| {
+        let old: Vec<String> = (0..5)
+            .map(|i| rec(&format!("7{i}"), "status", "ana", ""))
+            .collect();
+        mb.hold("w").unwrap().append(&old.join("\n")).unwrap();
+        let mut f = mb.follow("w");
+        mb.hold("w").unwrap().rewrite(b"").unwrap();
+        assert!(f.new_lines().is_empty());
+        let new = rec("80", "status", "ana", "");
+        mb.hold("w").unwrap().append(&new).unwrap();
+        assert_eq!(f.new_lines(), [new.into_bytes()]);
+    });
+}
+
+/// A change is kept when its call returns, not when the hold ends: a sender
+/// says "sent" on that answer.
+#[test]
+fn a_change_is_kept_when_its_call_returns() {
+    both("kept", |mb, _, _| {
+        let h = mb.hold("w").unwrap();
+        h.append(&rec("90", "status", "ana", "")).unwrap();
+        assert_eq!(mb.look("w").unwrap().unwrap().entries.len(), 1);
+        h.put_cursor("ana", None, "90").unwrap();
+        assert!(mb.cursor_named("w", "ana").unwrap().is_some());
+        drop(h);
+        assert_eq!(mb.look("w").unwrap().unwrap().entries.len(), 1);
+    });
+}
+
+/// The first writers of a new folder, each to its own mailbox: whoever makes
+/// the store, no one is turned away.
+#[test]
+fn the_first_writers_of_many_mailboxes_all_succeed() {
+    for round in 0..15 {
+        both(&format!("first-{round}"), |mb, _, _| {
+            std::thread::scope(|scope| {
+                for w in 0..8 {
+                    scope.spawn(move || {
+                        let ws = format!("w{w}");
+                        for i in 0..3 {
+                            let line = rec(&format!("{i}"), "status", "ana", "");
+                            mb.hold(&ws).unwrap().append(&line).unwrap();
+                            assert_eq!(mb.look(&ws).unwrap().unwrap().entries.len(), i + 1);
+                        }
+                    });
+                }
+            });
+            assert_eq!(mb.workspaces().unwrap().len(), 8);
+        });
+    }
+}
+
+/// One mailbox held (a slow `cel inbox read`) keeps nobody from another.
+#[test]
+fn a_hold_is_of_one_mailbox() {
+    both("hold-one", |mb, _, _| {
+        let slow = mb.hold("w").unwrap();
+        slow.append(&rec("91", "status", "ana", "")).unwrap();
+        let t = std::time::Instant::now();
+        mb.hold("other")
+            .unwrap()
+            .append(&rec("92", "status", "bo", ""))
+            .unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+        drop(slow);
+        assert!(mb.has_mail("w") && mb.has_mail("other"));
+    });
+}
+
+#[test]
+fn has_mail_is_the_size_test_not_the_existence_test() {
+    both("has-mail", |mb, _, _| {
+        assert!(!mb.has_mail("w"), "no mailbox, no mail");
+        mb.create("w").unwrap();
+        assert!(mb.exists("w"), "an empty mailbox exists");
+        assert!(!mb.has_mail("w"), "but it holds no mail");
+        mb.hold("w")
+            .unwrap()
+            .append(&rec("70", "status", "ana", ""))
+            .unwrap();
+        assert!(mb.has_mail("w"));
+        assert_eq!(mb.workspaces().unwrap(), ["w"]);
+        let raws: Vec<String> = mb
+            .raw_lines("w", None)
+            .unwrap()
+            .into_iter()
+            .map(|l| String::from_utf8(l.raw).unwrap())
+            .collect();
+        assert_eq!(raws, [rec("70", "status", "ana", "")]);
+    });
+}

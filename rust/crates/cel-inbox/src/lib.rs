@@ -11,6 +11,7 @@
 //! stays inside `cel-agent`'s dependency fence (rust/deny-deps.toml).
 
 mod ident;
+mod list;
 mod look;
 mod mail;
 mod migrate;
@@ -156,6 +157,9 @@ pub fn main(args: &[String]) -> i32 {
         "resolve" => open::resolve(&ctx, rest),
         "prune" => prune::prune(&ctx, rest),
         "migrate" => migrate::migrate(&ctx, rest),
+        "export" => list::export(&ctx, rest),
+        "cursors" => list::cursors(&ctx, rest),
+        "workspaces" => list::workspaces(&ctx, rest),
         "whoami" => {
             sys::out(format!("{}\n", ctx.me()).as_bytes());
             0

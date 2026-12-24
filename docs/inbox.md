@@ -170,3 +170,16 @@ bash watcher (`bash …/bin/cel inbox watch` with `tail` and `jq` children)
 until it restarts. Reviewer retirement, run evidence, the steward's hook
 check, `cel doctor` and orphan cleanup accept both shapes, and `cel doctor`
 says `bash watchers still running: N`; the window has closed when that is 0.
+
+## The store (b37): nothing uses it yet
+
+`cel store` keeps the inbox's mailboxes, archives and cursors in one SQLite file, `cel.db`, in the inbox folder. **Nothing uses it yet.** Every command still reads and writes the files, and the store is written only by its own import. Moving the commands onto it is a later change.
+
+- `cel store import [--from DIR] [--to DIR] [--replace WS]` reads the files of DIR and writes the store into DIR-to. Each mailbox goes in one transaction. A mailbox with a corrupt line, or a line SQLite cannot read as JSON, is not imported and the line is named; the others are. A file that only grew since the last import gets its new lines added; any other change imports it again whole. The files are taken only while the store is a copy of them: a workspace that was changed in the store since its last import, or whose mailbox or archive file is gone while the store holds its lines, is refused. `--replace WS` says the files win for that workspace, and what only the store held of it is lost.
+- `cel store verify [--from DIR] [--to DIR]` checks the store against the files: each line, each archive, each cursor's bytes, then what each reader sees unread and what each recipient has open. It prints a line per mailbox and a total, and on the first difference it names it and exits 1.
+- `cel store export [--from DIR] --to DIR` writes the store back as files, byte for byte.
+- `cel inbox export`, `cel inbox cursors` and `cel inbox workspaces` read the mailboxes through the interface that both the files and the store implement.
+
+DIR defaults to this box's inbox folder for import and verify, but that folder must be named with `--from`; import into it also needs `--to`. Nothing ever makes the store in the box's own folder, and export never writes into it. Import and export are for core and the owner: an agent is refused, and reading (verify, `cel inbox export|cursors|workspaces`) is open as the other `cel inbox` reads are. The source files are read only: nothing is created, written or renamed in their folder. The store file and its write-ahead log are owner-only (0600).
+
+A store has no torn line (a row is whole or absent) and no migration journal. Its append refuses a line that is not a record; the files can still hold one, and import refuses that mailbox.

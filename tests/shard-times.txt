@@ -130,6 +130,7 @@
 12	dash-settings.test.sh
 12	guard-subagents.test.sh
 12	inbox-conformance.test.sh
+20	store.test.sh
 12	lane-repo-owner.test.sh
 12	suite-isolation.test.sh
 12	workspace-skills.test.sh

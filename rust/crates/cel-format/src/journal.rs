@@ -99,13 +99,7 @@ pub(crate) fn rewrite(bytes: &[u8], map: &[(String, String)]) -> Vec<u8> {
     }
     for raw in body.split(|&b| b == b'\n') {
         let text = String::from_utf8_lossy(raw);
-        let changed = json::parse_object(&text).and_then(|mut v| {
-            let to = v.get_str("to")?.to_string();
-            let (_, canon) = map.iter().find(|(k, _)| *k == to)?;
-            v.set("legacy_to", Value::str(to.clone()));
-            v.set("to", Value::str(canon.clone()));
-            Some(v.compact())
-        });
+        let changed = migrate_line(&text, map);
         match changed {
             Some(c) => out.extend_from_slice(c.as_bytes()),
             None => out.extend_from_slice(text.as_bytes()),
@@ -174,20 +168,11 @@ fn run(dir: &Path, ws: &str) -> io::Result<()> {
     }
 
     // ---- 2. cursors: one atomic rename each, then the legacy files go
-    let tgts: BTreeSet<String> = map.iter().map(|(_, t)| t.clone()).collect();
-    let mut groups: BTreeSet<(String, String)> = BTreeSet::new();
-    for cf in cursor_files(dir, ws) {
-        let Some((r, rd)) = cursor_name(ws, &cf).as_deref().and_then(coord) else {
-            continue;
-        };
-        let key = match map.iter().find(|(s, _)| *s == r) {
-            Some((_, t)) => t.clone(),
-            None if tgts.contains(&r) => r.clone(),
-            None => continue, // not part of any migrated pair
-        };
-        let rd = if rd == key { String::new() } else { rd };
-        groups.insert((key, rd));
-    }
+    let names: Vec<String> = cursor_files(dir, ws)
+        .iter()
+        .filter_map(|cf| cursor_name(ws, cf))
+        .collect();
+    let groups = migration_groups(&names, &map);
     let mut first = true;
     for (t, rd) in groups {
         group(dir, ws, &f, &map, &t, &rd, first)?;
@@ -206,6 +191,139 @@ fn un(m: &Cursor, id: &Value) -> bool {
     m.unread(id)
 }
 
+/// The pairs of a migration's map (legacy name -> canonical name), in order.
+pub fn migration_pairs(map: &Value) -> Vec<(String, String)> {
+    pairs(map)
+}
+
+/// One line of a mailbox as a migration leaves it: the line re-written when
+/// its `to` is a legacy name (`legacy_to` keeps the old one), None when it
+/// stays exactly as it is.
+pub fn migrate_line(text: &str, map: &[(String, String)]) -> Option<String> {
+    let mut v = json::parse_object(text)?;
+    let to = v.get_str("to")?.to_string();
+    let (_, canon) = map.iter().find(|(k, _)| *k == to)?;
+    v.set("legacy_to", Value::str(to.clone()));
+    v.set("to", Value::str(canon.clone()));
+    Some(v.compact())
+}
+
+/// The (target, reader) cursors a migration folds the legacy names into,
+/// from the names of the cursors that exist (`<recipient>` or
+/// `<recipient>.<reader>`). A name that is in no migrated pair is left out.
+pub fn migration_groups(names: &[String], map: &[(String, String)]) -> BTreeSet<(String, String)> {
+    let tgts: BTreeSet<String> = map.iter().map(|(_, t)| t.clone()).collect();
+    let mut groups: BTreeSet<(String, String)> = BTreeSet::new();
+    for name in names {
+        let Some((r, rd)) = coord(name) else {
+            continue;
+        };
+        let key = match map.iter().find(|(s, _)| *s == r) {
+            Some((_, t)) => t.clone(),
+            None if tgts.contains(&r) => r.clone(),
+            None => continue, // not part of any migrated pair
+        };
+        let rd = if rd == key { String::new() } else { rd };
+        groups.insert((key, rd));
+    }
+    groups
+}
+
+/// What a migration writes for one target cursor `t`, read as `target`: the
+/// cursor it becomes once every legacy name in `map` that points at it is
+/// folded in, from the mailbox's bytes (`bytes` is asked only when there is
+/// something to fold) and the legacy cursors `legacy`. None when all of them
+/// were folded already, so nothing is written.
+pub fn fold_cursor(
+    bytes: &mut dyn FnMut() -> io::Result<Vec<u8>>,
+    map: &[(String, String)],
+    t: &str,
+    target: Option<Cursor>,
+    legacy: &[(&str, Option<Cursor>)],
+) -> io::Result<Option<Cursor>> {
+    let mut members: Vec<Member> = Vec::new();
+    let mut merged: Vec<String> = Vec::new();
+    if let Some(c) = target {
+        merged = c.merged.clone();
+        members.push(Member {
+            r: t.to_string(),
+            c,
+        });
+    }
+    let srcs: Vec<&str> = map
+        .iter()
+        .filter(|(_, v)| v == t)
+        .map(|(k, _)| k.as_str())
+        .collect();
+    let mut todo: Vec<String> = Vec::new();
+    for n in &srcs {
+        if merged.iter().any(|m| m == *n) {
+            continue; // already folded in: never twice
+        }
+        todo.push(n.to_string());
+        if let Some((_, Some(c))) = legacy.iter().find(|(name, _)| name == n) {
+            members.push(Member {
+                r: n.to_string(),
+                c: c.clone(),
+            });
+        }
+    }
+    if todo.is_empty() {
+        return Ok(None);
+    }
+    let newk = members
+        .iter()
+        .map(|m| m.c.mark.clone())
+        .max()
+        .unwrap_or_default();
+    let file = bytes()?;
+    let mut holes = Vec::new();
+    let body = file.strip_suffix(b"\n").unwrap_or(&file);
+    for raw in body.split(|&b| b == b'\n') {
+        if file.is_empty() {
+            break;
+        }
+        let Some(x) = json::parse_object(&String::from_utf8_lossy(raw)) else {
+            continue;
+        };
+        if x.get_str("kind") == Some("resolution") {
+            continue;
+        }
+        let id = x.get("id").cloned().unwrap_or(Value::Null);
+        if id.cmp_str(&newk) == std::cmp::Ordering::Greater {
+            continue;
+        }
+        let to = x.get("to").cloned().unwrap_or(Value::Null);
+        let legacy = x.get_str("legacy_to").unwrap_or("");
+        let r = if todo.iter().any(|s| s == legacy) {
+            Value::str(legacy)
+        } else {
+            to.clone()
+        };
+        let rs = r.as_str();
+        let keep = if to.as_str() == Some("all") {
+            members.iter().all(|m| un(&m.c, &id))
+        } else if rs == Some(t) || rs.is_some_and(|r| todo.iter().any(|s| s == r)) {
+            match members.iter().find(|m| Some(m.r.as_str()) == rs) {
+                None => true,
+                Some(m) => un(&m.c, &id),
+            }
+        } else {
+            false
+        };
+        if keep {
+            holes.push(id.interp());
+        }
+    }
+    let mut all_merged = merged;
+    all_merged.extend(todo);
+    Ok(Some(Cursor {
+        mark: newk,
+        holes,
+        merged: all_merged,
+    }))
+}
+
 /// One (target, reader) cursor: fold in every legacy name not yet folded.
 fn group(
     dir: &Path,
@@ -218,78 +336,13 @@ fn group(
 ) -> io::Result<()> {
     let reader = (!rd.is_empty()).then_some(rd);
     let tfile = cursor_path(dir, ws, t, reader);
-    let mut members: Vec<Member> = Vec::new();
-    let mut merged: Vec<String> = Vec::new();
-    if let Some(c) = Cursor::read(&tfile)? {
-        merged = c.merged.clone();
-        members.push(Member {
-            r: t.to_string(),
-            c,
-        });
-    }
+    let target = Cursor::read(&tfile)?;
     let srcs: Vec<&String> = map.iter().filter(|(_, v)| v == t).map(|(k, _)| k).collect();
-    let mut todo: Vec<String> = Vec::new();
+    let mut legacy: Vec<(&str, Option<Cursor>)> = Vec::with_capacity(srcs.len());
     for n in &srcs {
-        if merged.iter().any(|m| m == *n) {
-            continue; // already folded in: never twice
-        }
-        todo.push((*n).clone());
-        if let Some(c) = Cursor::read(&cursor_path(dir, ws, n, reader))? {
-            members.push(Member { r: (*n).clone(), c });
-        }
+        legacy.push((n.as_str(), Cursor::read(&cursor_path(dir, ws, n, reader))?));
     }
-    if !todo.is_empty() {
-        let newk = members
-            .iter()
-            .map(|m| m.c.mark.clone())
-            .max()
-            .unwrap_or_default();
-        let mut holes = Vec::new();
-        let bytes = fs::read(f)?;
-        let body = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-        for raw in body.split(|&b| b == b'\n') {
-            if bytes.is_empty() {
-                break;
-            }
-            let Some(x) = json::parse_object(&String::from_utf8_lossy(raw)) else {
-                continue;
-            };
-            if x.get_str("kind") == Some("resolution") {
-                continue;
-            }
-            let id = x.get("id").cloned().unwrap_or(Value::Null);
-            if id.cmp_str(&newk) == std::cmp::Ordering::Greater {
-                continue;
-            }
-            let to = x.get("to").cloned().unwrap_or(Value::Null);
-            let legacy = x.get_str("legacy_to").unwrap_or("");
-            let r = if todo.iter().any(|s| s == legacy) {
-                Value::str(legacy)
-            } else {
-                to.clone()
-            };
-            let rs = r.as_str();
-            let keep = if to.as_str() == Some("all") {
-                members.iter().all(|m| un(&m.c, &id))
-            } else if rs == Some(t) || rs.is_some_and(|r| todo.iter().any(|s| s == r)) {
-                match members.iter().find(|m| Some(m.r.as_str()) == rs) {
-                    None => true,
-                    Some(m) => un(&m.c, &id),
-                }
-            } else {
-                false
-            };
-            if keep {
-                holes.push(id.interp());
-            }
-        }
-        let mut all_merged = merged.clone();
-        all_merged.extend(todo.iter().cloned());
-        let out = Cursor {
-            mark: newk,
-            holes,
-            merged: all_merged,
-        };
+    if let Some(out) = fold_cursor(&mut || fs::read(f), map, t, target, &legacy)? {
         let tmp = tfile.with_extension(format!("cursor.{}", std::process::id()));
         fs::write(&tmp, out.render())?;
         fs::rename(&tmp, &tfile)?; // the one atomic step
