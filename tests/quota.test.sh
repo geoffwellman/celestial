@@ -1932,7 +1932,8 @@ test_a_failing_refresh_keeps_the_last_good_reading_and_says_so() {
 test_each_window_shows_its_reset_as_local_time_and_time_left() {
   _quota_setup
   local at body out
-  at="$(date -u -d "@$(( $(date +%s) + 8100 ))" +%Y-%m-%dT%H:%M:%SZ)"
+  # half a minute past a whole one, as above: at 8100 it read "2h 15m" whenever the answer came within the same second
+  at="$(date -u -d "@$(( $(date +%s) + 8070 ))" +%Y-%m-%dT%H:%M:%SZ)"
   body="$(jq -nc --arg r "$at" '{five_hour: {utilization: 16.0, resets_at: $r}, seven_day: {utilization: 41.0, resets_at: $r}, extra_usage: {disabled_reason: "out_of_credits"}, limits: []}')"
   _quota_stub_server "$body" "$(_codex_body)"
   . "$CEL_ROOT/lib/quota.sh"

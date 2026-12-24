@@ -12,10 +12,12 @@ _v2_bulk_decisions() {
   done
 }
 
+# the first answers may say only that the list is being read: a hundred bytes, too few to compress
 test_v2_feed_is_compressed_when_the_client_asks_and_decodes_to_the_plain_answer() {
   _v2_boot; _v2_bulk_decisions
   local url plain
   url="$(_v2_url 'decisions?ws=alpha')"
+  _v2_until 'decisions?ws=alpha' '.loading == [] and (.items | length == 40)' || { echo "the list was not read"; _v2_down; return 1; }
   plain="$(curl -s -m 20 "$url" | wc -c)"
   curl -s -m 20 -D "$T/br.h" -o "$T/br.b" -H 'Accept-Encoding: br, gzip' "$url"
   assert_contains "$(tr -d '\r' < "$T/br.h" | tr 'A-Z' 'a-z')" "content-encoding: br"
@@ -29,6 +31,7 @@ test_v2_feed_falls_back_to_gzip_and_stays_plain_when_asked_for_neither() {
   _v2_boot; _v2_bulk_decisions
   local url
   url="$(_v2_url 'decisions?ws=alpha')"
+  _v2_until 'decisions?ws=alpha' '.loading == [] and (.items | length == 40)' || { echo "the list was not read"; _v2_down; return 1; }
   curl -s -m 20 -D "$T/gz.h" -o /dev/null -H 'Accept-Encoding: gzip' "$url"
   assert_contains "$(tr -d '\r' < "$T/gz.h" | tr 'A-Z' 'a-z')" "content-encoding: gzip"
   curl -s -m 20 -D "$T/none.h" -o /dev/null "$url"
