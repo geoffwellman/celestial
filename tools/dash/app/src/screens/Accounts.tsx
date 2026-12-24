@@ -7,11 +7,11 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useState } from "react"
 import type { Usage } from "../api"
+import { NO_ANSWER, usePress } from "../press"
 import { Account, ReadingLine } from "../usageAccount"
 import { clock, hhmm } from "../format"
 import {
   addPool,
-  applyPools,
   bodyOf,
   mapWorkspace,
   placeAccount,
@@ -19,11 +19,14 @@ import {
   removePool,
   renamePool,
   sameDraft,
-  saveDraft,
   savedDraftOf,
+  sendApply,
+  sendSave,
+  sendSwitch,
+  switchOf,
+  writeOf,
   setCorePool,
   setDefaultPool,
-  switchAccount,
   switchQuestion,
   useAccounts,
   type Draft,
@@ -193,23 +196,32 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
   const [newFault, setNewFault] = useState<string | null>(null)
   // an account's switch the owner is asked about: the account and the state it would be set to
   const [askSwitch, setAskSwitch] = useState<{ account: GatewayAccount; on: boolean } | null>(null)
+  const { pressing, press } = usePress()
+  const working = busy || pressing !== null
 
   // The draft starts as the saved pools and is what Save posts; nothing is written until Save. An unreadable
   // gateway has no saved pools to start from, so there is no draft to edit or save.
   const current: Draft | null = feed && feed.set !== null ? (draft ?? savedDraftOf(feed)) : null
   const dirty = feed !== null && current !== null && draft !== null && !sameDraft(draft, savedDraftOf(feed))
-  const canApply = !!feed && feed.set === true && !dirty && feed.applied === false && feed.ok === true && !busy
+  const canApply = !!feed && feed.set === true && !dirty && feed.applied === false && feed.ok === true && !working
 
   const edit = (change: (d: Draft) => Draft) => {
     if (current) setDraft(change(current))
   }
 
   const save = async () => {
-    if (!feed || !current || busy || !dirty) return
+    if (!feed || !current || working || !dirty) return
     const sent = current
     setBusy(true)
-    const r = await saveDraft(bodyOf(sent, savedDraftOf(feed)))
+    const pressed = await press("Saving the gateway pools.", () => sendSave(bodyOf(sent, savedDraftOf(feed))))
     setBusy(false)
+    // a server error is no answer from cel either: the change may or may not have been made
+    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+      setSaid([NO_ANSWER])
+      refresh()
+      return
+    }
+    const r = writeOf(pressed.sent)
     if (r.ok && r.answer.saved) {
       setDraft((d) => (d === sent ? null : d))
       setSaid(["Saved.", ...r.answer.changed])
@@ -220,10 +232,16 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
   }
 
   const apply = async () => {
-    if (busy) return
+    if (working) return
     setBusy(true)
-    const r = await applyPools()
+    const pressed = await press("Applying the saved gateway pools.", sendApply)
     setBusy(false)
+    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+      setSaid([NO_ANSWER])
+      refresh()
+      return
+    }
+    const r = writeOf(pressed.sent)
     if (r.ok && r.answer.applied) {
       setSaid(["Applied.", ...r.answer.changed])
       refresh()
@@ -234,14 +252,21 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
 
   // Switch one account on or off: cel's own verb, its answer (the state it reads back, or its words) said as it is.
   const doSwitch = async () => {
-    if (!askSwitch || busy) return
+    if (!askSwitch || working) return
     const { account, on } = askSwitch
     setAskSwitch(null)
     setBusy(true)
-    const r = await switchAccount(account.id, on)
-    setBusy(false)
     const label = account.email ?? account.id
     const word = on ? "on" : "off"
+    const pressed = await press(`Switching ${label} ${word}.`, () => sendSwitch(account.id, on))
+    setBusy(false)
+    // no answer at all, or a server error: the change may or may not have been made, so the page says so and reads the gateway again
+    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+      setSaid([NO_ANSWER])
+      refresh()
+      return
+    }
+    const r = switchOf(pressed.sent)
     // three answers: read back as asked, read back as not asked (cel's words), or not read back, so the state is unknown
     if (r.ok && r.answer.read_back === "as_asked") {
       setSaid([`${label} is ${word} (read back from the gateway).`, ...r.answer.warnings])
@@ -250,7 +275,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
     } else if (r.answer) {
       setSaid([`Not switched: ${r.answer.refused ?? "cel did not switch it"}`])
     } else {
-      setSaid([`The state of ${label} is unknown: cel did not answer (${r.ok ? "" : r.text}), so it may have changed. The page is reading it again.`])
+      setSaid([`Not switched: ${(!r.ok && r.text) || "cel did not switch it"}`])
     }
     refresh()
   }
@@ -329,6 +354,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
         {lines.map((l) => (
           <p key={l}>{l}</p>
         ))}
+        {pressing && <p>{pressing}</p>}
         {said.map((l) => (
           <p key={l}>{l}</p>
         ))}
@@ -370,7 +396,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
       )}
       {feed && current && (
         <div className="ac-actions">
-          <Button className="primary" focusableWhenDisabled aria-disabled={!dirty || busy} data-agent-confirm="Saves the gateway pools to the box config" onClick={() => void save()}>
+          <Button className="primary" focusableWhenDisabled aria-disabled={!dirty || working} data-agent-confirm="Saves the gateway pools to the box config" onClick={() => void save()}>
             Save
           </Button>
           {feed.set === true && (
@@ -472,7 +498,7 @@ export function Accounts({ usage }: { usage: Usage | null | undefined }) {
                     <td data-label="Email">{a.email ?? <span className="meta">no email</span>}</td>
                     <td data-label="Status">{a.disabled ? "Disabled" : a.usable ? "Enabled" : a.sign_in?.state === "unknown" ? "Enabled, sign-in unknown" : "Enabled, not usable"}</td>
                     <td data-label="Switch">
-                      <Switch checked={!a.disabled} disabled={busy} aria-label={`Switch ${label}`} onCheckedChange={(on) => setAskSwitch({ account: a, on })}>
+                      <Switch checked={!a.disabled} aria-disabled={working || undefined} aria-label={`Switch ${label}`} onCheckedChange={(on) => !working && setAskSwitch({ account: a, on })}>
                         <SwitchThumb />
                       </Switch>
                     </td>

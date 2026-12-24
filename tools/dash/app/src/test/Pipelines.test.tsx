@@ -4,6 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { parseDocument } from "yaml"
 import { App } from "../App"
+import { NO_ANSWER } from "../press"
 import { addRule, addStep, draw, removeStep, setRule, setUnmatched } from "../pipelineDraft"
 import type { Checked, PipelineFile, PipelinesFeed } from "../pipelines"
 import type { SharedFeed } from "../runs"
@@ -22,6 +23,9 @@ let files: Record<string, PipelineFile> = {}
 let saveReply: { status: number; body: string } | null = null
 // a pipeline file read held until the test lets it go: a slow load, forced (a loaded box makes one by itself)
 let fileHeld: Promise<void> | null = null
+// a held answer: while `gate` is set a POST waits for it; `failing` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let failing = false
 let shared: SharedFeed | Error = sharedFeed()
 const asked: string[] = []
 const posted: { url: string; body: { ws: string; product: string; text: string }; csrf: string | null }[] = []
@@ -65,6 +69,8 @@ beforeEach(() => {
   shared = sharedFeed()
   asked.length = 0
   posted.length = 0
+  gate = null
+  failing = false
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
   token.setAttribute("content", "test-token")
   document.head.append(token)
@@ -75,6 +81,8 @@ beforeEach(() => {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body))
         posted.push({ url, body, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        if (gate) await gate
+        if (failing) throw new TypeError("Failed to fetch")
         const c = judge(body.text)
         if (url === "/api/v2/pipeline/save") {
           if (saveReply) return new Response(saveReply.body, { status: saveReply.status })
@@ -270,6 +278,56 @@ test("a valid edit is saved through cel and the screen shows what was saved; Val
   expect(yaml()).toHaveValue(`${PIPELINE_TEXT}# a note`)
   expect(save).toHaveAttribute("aria-disabled", "true")
   expect(screen.getByText("Nothing to save: the editor holds the saved file.")).toBeInTheDocument()
+})
+
+test("Validate says it is asking cel at once, holds Validate and Save until cel answers, and a second press sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  await open()
+  await user.click(screen.getByRole("tab", { name: "YAML" }))
+  await user.type(yaml(), "# a note")
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled"), { timeout: 3000 })
+  gate = promise
+  const checks = () => posted.filter((p) => p.url === "/api/v2/pipeline/check").length
+  const before = checks()
+  const validate = screen.getByRole("button", { name: "Validate" })
+  await user.click(validate)
+  expect(screen.getByText("Asking cel to check the draft.")).toBeInTheDocument()
+  expect(validate).toHaveAttribute("aria-disabled", "true")
+  expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(validate)
+  resolve()
+  expect(await screen.findByText("Valid: 5 steps, the same check save makes.")).toBeInTheDocument()
+  expect(screen.queryByText("Asking cel to check the draft.")).toBeNull()
+  expect(checks()).toBe(before + 1)
+})
+
+test("Save says it is saving the file at once, and when cel gives no answer it says so and keeps the draft", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  await open()
+  await user.click(screen.getByRole("tab", { name: "YAML" }))
+  await user.type(yaml(), "# a note")
+  const save = screen.getByRole("button", { name: "Save" })
+  await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled"), { timeout: 3000 })
+  gate = promise
+  failing = true
+  await user.click(save)
+  expect(screen.getByText(`Saving ${FILE}.`)).toBeInTheDocument()
+  expect(save).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  expect(yaml()).toHaveValue(`${PIPELINE_TEXT}# a note`)
+  expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled")
+})
+
+test("Start from the example says at once that a draft has started", async () => {
+  const user = userEvent.setup()
+  await open("/product?product=beta%2Fgadget&tab=pipeline")
+  await user.click(screen.getByRole("tab", { name: "YAML" }))
+  await user.click(screen.getByRole("button", { name: "Start from the example" }))
+  expect(screen.getByText("Started a draft from the example.")).toBeInTheDocument()
+  expect(yaml()).toHaveValue("# <plane workspace>/.cel/pipelines/celestial.yaml\npipeline: gadget\nversion: 1\n")
 })
 
 test("a save the server refuses says why and keeps the draft", async () => {

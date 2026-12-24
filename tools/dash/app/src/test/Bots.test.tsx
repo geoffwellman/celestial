@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { Bot, BotDetail, BotsFeed } from "../bots"
+import { NO_ANSWER } from "../press"
 import { home, shellFeed } from "./fixture"
 
 const feedOf = (): BotsFeed => ({
@@ -162,11 +163,18 @@ let feed: BotsFeed = feedOf()
 let reply: { status: number; text: string } | null = null
 let onPost: ((url: string) => void) | null = null
 const posted: { url: string; body: { id: string }; csrf: string | null }[] = []
+// a held answer: while `gate` is set a POST waits for it; `failing` makes cel give no answer at all; `reads` counts the bots list reads
+let gate: Promise<void> | null = null
+let failing = false
+let reads = 0
 
 beforeEach(() => {
   feed = feedOf()
   reply = null
   onPost = null
+  gate = null
+  failing = false
+  reads = 0
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
   token.setAttribute("content", "test-token")
@@ -178,11 +186,16 @@ beforeEach(() => {
       if (init?.method === "POST") {
         posted.push({ url, body: JSON.parse(String(init.body)) as { id: string }, csrf: new Headers(init.headers).get("x-cel-csrf") })
         onPost?.(url)
+        if (gate) await gate
+        if (failing) throw new TypeError("Failed to fetch")
         if (reply) return new Response(reply.text, { status: reply.status })
         return new Response(`${JSON.parse(String(init.body)).id} is on`, { status: 200 })
       }
       if (url === "/api/v2/settings") return Response.json({ keys: [], workspaces: [], unused: [], box_config: null, error: null })
-      if (url === "/api/v2/bots") return Response.json(feed)
+      if (url === "/api/v2/bots") {
+        reads++
+        return Response.json(feed)
+      }
       if (url.startsWith("/api/v2/bots/detail")) return Response.json(detailOf(new URL(url, "http://x").searchParams.get("id") ?? ""))
       return Response.json(home())
     }),
@@ -400,6 +413,72 @@ const withWorkspace = (id: string, workspace: string, known: boolean): BotsFeed 
   const base = feedOf()
   return { ...base, bots: base.bots.map((b) => (b.id === id ? { ...b, scope: { kind: "box", workspace }, workspace_known: known } : b)) }
 }
+
+test("the switch says what it is turning on at once, holds the row until cel answers, and does not flip before", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  const table = await open()
+  const docs = within(row(table, "docs"))
+  const sw = docs.getByRole("switch", { name: "Enable docs" })
+  await userEvent.click(sw)
+  expect(screen.getByText("Turning docs on.")).toBeInTheDocument()
+  expect(sw).not.toBeChecked()
+  expect(sw).toHaveAttribute("aria-disabled", "true")
+  expect(docs.getByRole("button", { name: "Run now docs" })).toHaveAttribute("aria-disabled", "true")
+  await userEvent.click(sw)
+  resolve()
+  expect(await screen.findByText("docs is on")).toBeInTheDocument()
+  expect(screen.queryByText("Turning docs on.")).toBeNull()
+  expect(posted).toHaveLength(1)
+})
+
+test("Run now says it is running at once, holds the row until cel answers, and a second press sends nothing", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  const table = await open()
+  const run = within(row(table, "housekeeper")).getByRole("button", { name: "Run now housekeeper" })
+  await userEvent.click(run)
+  expect(screen.getByText("Running housekeeper now.")).toBeInTheDocument()
+  expect(run).toHaveAttribute("aria-disabled", "true")
+  await userEvent.click(run)
+  resolve()
+  expect(await screen.findByText("housekeeper is on")).toBeInTheDocument()
+  expect(screen.queryByText("Running housekeeper now.")).toBeNull()
+  expect(posted).toHaveLength(1)
+})
+
+test("Add from template says it is adding at once, holds the template until cel answers, and a refusal says cel's words", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  reply = { status: 409, text: "cel bot: not added: security already exists" }
+  const table = await open()
+  await userEvent.selectOptions(within(row(table, "security")).getByRole("combobox", { name: "Workspace for security" }), "alpha")
+  const add = within(row(table, "security")).getByRole("button", { name: "Add from template security" })
+  await userEvent.click(add)
+  expect(screen.getByText("Adding security from its template to alpha.")).toBeInTheDocument()
+  expect(add).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByRole("alert")).toHaveTextContent("security already exists")
+  expect(within(row(table, "security")).getByRole("button", { name: "Add from template security" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("Set workspace says it is setting the workspace at once, and when cel gives no answer it says so and reads the bots again", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  failing = true
+  feed = withWorkspace("housekeeper", "gamma", false)
+  const table = await open()
+  const hk = within(row(table, "housekeeper"))
+  const save = hk.getByRole("button", { name: "Set workspace housekeeper" })
+  await userEvent.selectOptions(hk.getByRole("combobox", { name: "Workspace for housekeeper" }), "beta")
+  await userEvent.click(save)
+  expect(screen.getByText("Setting housekeeper's workspace to beta.")).toBeInTheDocument()
+  expect(save).toHaveAttribute("aria-disabled", "true")
+  const before = reads
+  resolve()
+  expect(await screen.findByRole("alert")).toHaveTextContent(NO_ANSWER)
+  await waitFor(() => expect(reads).toBeGreaterThan(before))
+})
 
 test("a bot whose workspace cel does not know says so on its row: which workspace it names, and that it cannot run or bill until one is chosen", async () => {
   feed = withWorkspace("housekeeper", "gamma", false)

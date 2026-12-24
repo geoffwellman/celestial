@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
 import { onTalkLive, refreshMs } from "./liveTalk"
-import { sendControl } from "./api"
 import { useLive } from "./live"
 
 export const STATUSES = ["proposed", "ready", "building", "built", "accepted", "rejected", "landed", "dropped"] as const
@@ -131,15 +130,6 @@ export type BacklogAct =
   | { action: "rank"; rank: number }
   | { action: "ready" }
   | { action: "drop"; why: string }
-
-export async function actOn(item: Pick<Item, "ws" | "product" | "id">, act: BacklogAct): Promise<{ ok: boolean; text: string }> {
-  try {
-    const sent = await sendControl("/api/v2/backlog/act", JSON.stringify({ ws: item.ws, product: item.product, id: item.id, ...act }))
-    return { ok: sent.ok, text: sent.text || `${sent.status}` }
-  } catch (error) {
-    return { ok: false, text: error instanceof Error ? error.message : String(error) }
-  }
-}
 
 // What happened to an item, in the order work goes, from the record the item keeps: when it was written, signed off, taken,
 // reviewed, judged and last changed. (A backlog item holds no event log of its own, so this is what its fields say.)

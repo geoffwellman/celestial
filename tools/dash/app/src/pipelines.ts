@@ -1,4 +1,4 @@
-import { sendControl } from "./api"
+import { sendControl, type Sent } from "./api"
 import { usePoll, type Field, type RunsProduct } from "./runs"
 
 // The Pipelines screen's feeds: GET /api/v2/pipelines (each workspace's
@@ -134,22 +134,29 @@ export const lineOf = (p: Problem) => {
 
 export type DraftAnswer = { ok: true; checked: Checked } | { ok: false; status: number; text: string; checked?: Checked }
 
-// A draft through cel: checked (writes nothing) or saved (the owner's: the
-// server runs `cel pipeline save`, which refuses an agent and an invalid
-// file).
+// A draft through cel: checked (writes nothing) or saved (the owner's, which cel checks again and refuses for an agent). Sent as it is,
+// so a press holds its controls until the answer.
+export const sendDraftRequest = (what: "check" | "save", ws: string, product: string, text: string): Promise<Sent> =>
+  sendControl(`/api/v2/pipeline/${what}`, JSON.stringify({ ws, product, text }))
+
+// cel's answer to a draft: the checked file, or its refusal in its words.
+export function draftOf(sent: Sent): DraftAnswer {
+  const json = (() => {
+    try {
+      return JSON.parse(sent.text) as Checked
+    } catch {
+      return null
+    }
+  })()
+  if (sent.ok && json) return { ok: true, checked: json }
+  if (sent.status === 409 && json) return { ok: false, status: 409, text: "", checked: json }
+  return { ok: false, status: sent.status, text: sent.text || String(sent.status) }
+}
+
+// The background check of an edit: no press waits on it, so a request that fails is said as a refusal.
 export async function sendDraft(what: "check" | "save", ws: string, product: string, text: string): Promise<DraftAnswer> {
   try {
-    const sent = await sendControl(`/api/v2/pipeline/${what}`, JSON.stringify({ ws, product, text }))
-    const json = (() => {
-      try {
-        return JSON.parse(sent.text) as Checked
-      } catch {
-        return null
-      }
-    })()
-    if (sent.ok && json) return { ok: true, checked: json }
-    if (sent.status === 409 && json) return { ok: false, status: 409, text: "", checked: json }
-    return { ok: false, status: sent.status, text: sent.text || String(sent.status) }
+    return draftOf(await sendDraftRequest(what, ws, product, text))
   } catch (error) {
     return { ok: false, status: 0, text: error instanceof Error ? error.message : String(error) }
   }

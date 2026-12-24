@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import { searchRows, type Setting, type SettingsFeed } from "../settings"
+import { NO_ANSWER } from "../press"
 import { home, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
@@ -58,10 +59,15 @@ const fixture = (): SettingsFeed => ({
 let feed: SettingsFeed = fixture()
 let reply: { status: number; body: object } | null = null
 const posted: { url: string; body: { key: string; value: string }; csrf: string | null }[] = []
+// a held answer: while `gate` is set a change's POST waits for it; `failing` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let failing = false
 
 beforeEach(() => {
   feed = fixture()
   reply = null
+  gate = null
+  failing = false
   posted.length = 0
   localStorage.clear()
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
@@ -74,6 +80,8 @@ beforeEach(() => {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as { key: string; value: string }
         posted.push({ url, body, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        if (gate) await gate
+        if (failing) throw new TypeError("Failed to fetch")
         if (reply) return new Response(JSON.stringify(reply.body), { status: reply.status })
         return Response.json({ ok: true, key: body.key, value: body.value, message: `${body.key} = ${body.value} saved` })
       }
@@ -219,6 +227,62 @@ test("a refusal reads in cel's words, the value stays unsaved and nothing is cla
   expect(await within(field("Refuse above swap")).findByRole("alert")).toHaveTextContent("must be from 1 to 100 %, not 101; nothing written")
   expect(screen.getByText(/Nothing was saved/)).toBeInTheDocument()
   expect(screen.getByText(/Unsaved changes: 1/)).toBeInTheDocument()
+})
+
+test("Check says it is checking at once, holds its buttons until cel answers, and a second press sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  const input = within(field("Refuse new work below")).getByRole("textbox")
+  await user.clear(input)
+  await user.type(input, "4500")
+  const bar = screen.getByRole("region", { name: "Save changes" })
+  await user.click(within(bar).getByRole("button", { name: "Check" }))
+  expect(within(bar).getByText("Checking Refuse new work below.")).toBeInTheDocument()
+  for (const name of ["Check", "Save", "Discard"]) expect(within(bar).getByRole("button", { name })).toHaveAttribute("aria-disabled", "true")
+  await user.click(within(bar).getByRole("button", { name: "Check" }))
+  resolve()
+  expect(await within(bar).findByText("cel checked: valid.")).toBeInTheDocument()
+  expect(within(bar).queryByText("Checking Refuse new work below.")).toBeNull()
+  expect(posted).toHaveLength(1)
+})
+
+test("Save says it is saving at once, and when cel gives no answer it says so and keeps the value unsaved", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  failing = true
+  await open()
+  const input = within(field("Refuse new work below")).getByRole("textbox")
+  await user.clear(input)
+  await user.type(input, "4500")
+  const bar = screen.getByRole("region", { name: "Save changes" })
+  await user.click(within(bar).getByRole("button", { name: "Save" }))
+  expect(within(bar).getByText("Saving Refuse new work below.")).toBeInTheDocument()
+  expect(within(bar).getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await within(bar).findByText(NO_ANSWER)).toBeInTheDocument()
+  expect(input).toHaveValue("4500")
+  expect(within(bar).getByText(/Unsaved changes: 1/)).toBeInTheDocument()
+})
+
+test("a Save held for cel's answer says a refusal in cel's words beside the row, and nothing is claimed saved", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  reply = { status: 409, body: { ok: false, key: "box.min_available_mb", message: "box.min_available_mb must be at least 256 MB, not 100; nothing written" } }
+  await open()
+  const input = within(field("Refuse new work below")).getByRole("textbox")
+  await user.clear(input)
+  await user.type(input, "100")
+  const bar = screen.getByRole("region", { name: "Save changes" })
+  await user.click(within(bar).getByRole("button", { name: "Save" }))
+  expect(within(bar).getByText("Saving Refuse new work below.")).toBeInTheDocument()
+  resolve()
+  expect(await within(field("Refuse new work below")).findByRole("alert")).toHaveTextContent("must be at least 256 MB, not 100; nothing written")
+  expect(within(bar).getByText(/Nothing was saved/)).toBeInTheDocument()
+  expect(within(bar).queryByText("Saving Refuse new work below.")).toBeNull()
 })
 
 test("an enum is a select and a restart is said in words", async () => {

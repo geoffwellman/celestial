@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { sendControl } from "./api"
+import { sendControl, type Sent } from "./api"
 
 // The Accounts screen's feed: GET /api/v2/accounts (the box's gateway accounts
 // and pools as `cel gateway pools --json` gives them, each pool's usage as
@@ -211,17 +211,18 @@ export function switchQuestion(feed: AccountsFeed, a: GatewayAccount, on: boolea
   return { title, lines, warnings }
 }
 
-// The owner's switch of one account, through `cel gateway account on|off`: cel reads the state back and refuses in its own words.
-export async function switchAccount(id: string, on: boolean): Promise<{ ok: true; answer: SwitchAnswer } | { ok: false; text: string; answer?: SwitchAnswer }> {
-  try {
-    const sent = await sendControl("/api/v2/accounts/switch", JSON.stringify({ id, on }))
-    const answer = parseAnswer(sent.text) as SwitchAnswer | null
-    if (sent.ok && answer) return { ok: true, answer }
-    if (sent.status === 409 && answer) return { ok: false, text: "", answer }
-    return { ok: false, text: sent.text || String(sent.status) }
-  } catch (error) {
-    return { ok: false, text: error instanceof Error ? error.message : String(error) }
-  }
+// The owner's switch of one account, through `cel gateway account on|off`, sent as it is so the screen holds its controls until
+// cel answers. cel reads the state back and refuses in its own words.
+export const sendSwitch = (id: string, on: boolean): Promise<Sent> => sendControl("/api/v2/accounts/switch", JSON.stringify({ id, on }))
+
+export type SwitchResult = { ok: true; answer: SwitchAnswer } | { ok: false; text: string; answer?: SwitchAnswer }
+
+// cel's answer to a switch: the state it reads back, or its words.
+export function switchOf(sent: Sent): SwitchResult {
+  const answer = parseAnswer(sent.text) as SwitchAnswer | null
+  if (sent.ok && answer) return { ok: true, answer }
+  if (sent.status === 409 && answer) return { ok: false, text: "", answer }
+  return { ok: false, text: sent.text || String(sent.status) }
 }
 
 export const addPool = (d: Draft, name: string): Draft => ({ ...d, pools: { ...d.pools, [name]: [] } })
@@ -348,22 +349,17 @@ function parseAnswer(text: string): WriteAnswer | null {
   }
 }
 
-async function post(url: string, body?: SaveBody): Promise<WriteResult> {
-  try {
-    const sent = await sendControl(url, body === undefined ? undefined : JSON.stringify(body))
-    const answer = parseAnswer(sent.text)
-    if (sent.ok && answer) return { ok: true, answer }
-    if (sent.status === 409 && answer) return { ok: false, text: "", answer }
-    return { ok: false, text: sent.text || String(sent.status) }
-  } catch (error) {
-    return { ok: false, text: error instanceof Error ? error.message : String(error) }
-  }
+// cel's answer to a write: its answer, a draft it found invalid included (an answer, not a failure of the request); its words otherwise.
+export function writeOf(sent: Sent): WriteResult {
+  const answer = parseAnswer(sent.text)
+  if (sent.ok && answer) return { ok: true, answer }
+  if (sent.status === 409 && answer) return { ok: false, text: "", answer }
+  return { ok: false, text: sent.text || String(sent.status) }
 }
 
-// The owner's Save: the whole draft, through `cel gateway pools set`, which checks
-// it, refuses an agent and writes nothing when it is invalid.
-export const saveDraft = (body: SaveBody) => post("/api/v2/accounts/save", body)
+// The owner's Save, sent as it is: the whole draft, through `cel gateway pools set`, which checks it, refuses an agent and
+// writes nothing when it is invalid.
+export const sendSave = (body: SaveBody): Promise<Sent> => sendControl("/api/v2/accounts/save", JSON.stringify(body))
 
-// The owner's Apply, through `cel gateway pools --apply`: the saved pools, never
-// the draft on the screen.
-export const applyPools = () => post("/api/v2/accounts/apply")
+// The owner's Apply, sent as it is: `cel gateway pools --apply` applies the saved pools, never the draft on the screen.
+export const sendApply = (): Promise<Sent> => sendControl("/api/v2/accounts/apply")

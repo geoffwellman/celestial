@@ -2,7 +2,9 @@ import { Button } from "@ui-sdk/react/button"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import type { Home } from "../api"
-import { KINDS, KIND_LABEL, hrefOfRow, markSeen, newsOf, productOf, useMarked, type NewsFeed, type NewsRow } from "../activity"
+import { useState } from "react"
+import { KINDS, KIND_LABEL, hrefOfRow, newsOf, productOf, seenOf, sendSeen, useMarked, type NewsFeed, type NewsRow } from "../activity"
+import { NO_ANSWER, usePress } from "../press"
 import { productKey } from "../backlog"
 import { ago, clock, plural } from "../format"
 import { Link, navigate, useLocation } from "../router"
@@ -49,6 +51,19 @@ export function Activity({ feed, ws, home }: { feed: { data: NewsFeed | null; er
   const mark = useMarked()
   const kind = KINDS.find((k) => k.value === query.get("kind"))?.value ?? "all"
   const product = query.get("product") ?? "all"
+  const { pressing, press } = usePress()
+  const [markNote, setMarkNote] = useState("")
+  // Mark as seen: its words show at once and hold the button; cel's answer says what came of it, and no answer at all is said so
+  const markNow = async () => {
+    setMarkNote("")
+    const pressed = await press("Marking the news as seen.", sendSeen)
+    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+      setMarkNote(NO_ANSWER)
+      return
+    }
+    const r = seenOf(pressed.sent)
+    if (!r.ok) setMarkNote(`Not marked as seen: ${r.text}`)
+  }
   const { items, seen, fresh } = newsOf(feed.data, mark)
   const products = (home?.products ?? []).map((p) => ({ value: productKey(p), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}` }))
   const productChoices = [{ value: "all", label: "All products" }, ...products]
@@ -105,9 +120,12 @@ export function Activity({ feed, ws, home }: { feed: { data: NewsFeed | null; er
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
-        <Button disabled={!fresh.length} onClick={() => void markSeen()}>
+        <Button disabled={!fresh.length} aria-disabled={pressing !== null || undefined} onClick={() => pressing === null && void markNow()}>
           Mark as seen
         </Button>
+        <span role="status" className="meta">
+          {pressing ?? markNote}
+        </span>
       </div>
       {d ? (
         shown.length || items.length ? (

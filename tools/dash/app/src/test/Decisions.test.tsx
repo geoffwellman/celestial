@@ -13,6 +13,9 @@ let feed: DecisionsFeed | Error = decisionsFeed()
 let reply: { status: number; text: string } = { status: 200, text: "ok" }
 // the cards /api/decide-bulk refuses, by id, with the words cel gave; any other card in a batch is answered
 let batchRefusal: Record<string, string> = {}
+// a held answer for POST /api/decide: while set it waits; `fail` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let fail = false
 const asked: string[] = []
 const posts: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = []
 
@@ -24,6 +27,8 @@ beforeEach(() => {
   feed = decisionsFeed()
   reply = { status: 200, text: "ok" }
   batchRefusal = {}
+  gate = null
+  fail = false
   approve = false
   asked.length = 0
   posts.length = 0
@@ -37,6 +42,10 @@ beforeEach(() => {
         if (url === "/api/decide-bulk") {
           const sent = JSON.parse(String(init.body)) as { items: { id: string }[] }
           return Response.json({ results: sent.items.map((it) => (batchRefusal[it.id] ? { id: it.id, ok: false, error: batchRefusal[it.id] } : { id: it.id, ok: true })) })
+        }
+        if (url === "/api/decide") {
+          if (gate) await gate
+          if (fail) throw new TypeError("Failed to fetch")
         }
         return new Response(reply.text, { status: reply.status })
       }
@@ -404,6 +413,49 @@ test("with no routine notices it says so", async () => {
   expect(screen.getByText("No routine notices.")).toBeInTheDocument()
 })
 
+test("an answer says it is sending at once, and says it is answered only once cel has said so", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  expect(screen.getByText("Sending: widget#31: migration renames a column.")).toBeInTheDocument()
+  expect(screen.queryByText(/^Answered:/)).toBeNull()
+  resolve()
+  expect(await screen.findByText("Answered: widget#31: migration renames a column")).toBeInTheDocument()
+  expect(posts.filter((p) => p.url === "/api/decide")).toHaveLength(1)
+})
+
+test("a refused answer comes back to its place with cel's reason, and says it was not sent", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  reply = { status: 409, text: "not recorded: already answered, or no such decision" }
+  await open()
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  expect(screen.getByText("Sending: widget#31: migration renames a column.")).toBeInTheDocument()
+  resolve()
+  expect(await screen.findByText("Not sent: widget#31: migration renames a column")).toBeInTheDocument()
+  expect(within(card()).getByRole("alert")).toHaveTextContent("Not sent: not recorded: already answered, or no such decision")
+  expect(within(card()).getByRole("button", { name: "Choose this" })).toBeEnabled()
+})
+
+test("when cel gives no answer, the card comes back and the page says it does not know whether it was sent", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  fail = true
+  await open()
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  expect(screen.getByText("Sending: widget#31: migration renames a column.")).toBeInTheDocument()
+  resolve()
+  await waitFor(() => expect(screen.getAllByText("Not sure it was done: the dashboard did not answer. Reading it again.").length).toBeGreaterThan(0))
+  expect(within(card()).getByRole("alert")).toHaveTextContent("Not sure it was done: the dashboard did not answer. Reading it again.")
+  expect(screen.queryByText(/^Not sent:/)).toBeNull()
+  expect(screen.queryByText(/^Answered:/)).toBeNull()
+  expect(within(card()).getByRole("button", { name: "Choose this" })).toBeInTheDocument()
+})
+
 test("Choose this posts the option number to /api/decide with the page's CSRF token", async () => {
   const user = userEvent.setup()
   await open()
@@ -568,7 +620,8 @@ test("a server that does not answer the post is a failure too", async () => {
     throw new Error("connection refused")
   })
   await user.click(within(card()).getByRole("button", { name: "Choose this" }))
-  expect(await within(card()).findByRole("alert")).toHaveTextContent("Not sent: connection refused")
+  expect(await within(card()).findByRole("alert")).toHaveTextContent("Not sure it was done: the dashboard did not answer. Reading it again.")
+  expect(screen.queryByText(/connection refused/)).toBeNull()
 })
 
 test("a delayed refusal restores the question, count and reason after the next card opened", async () => {
@@ -603,7 +656,8 @@ test("answering moves on at once, before the server has answered", async () => {
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(entries()).not.toContain(title)
   expect(within(card()).getByRole("heading", { level: 2 })).not.toHaveTextContent(title)
-  expect(screen.getByText(`Answered: ${title}`)).toBeInTheDocument()
+  expect(screen.getByText(`Sending: ${title}.`)).toBeInTheDocument()
+  expect(screen.queryByText(`Answered: ${title}`)).toBeNull()
   release()
   await waitFor(() => expect(entries()).not.toContain(title))
 })
@@ -767,8 +821,15 @@ test("an agent finds every control by name, and answering waits for a person", a
   const choose = { steps: [{ ref: "Choose this", action: "press" }] }
   expect((await agent.act(choose)).ok).toBe(false)
   expect(posts).toHaveLength(0)
+  // the answer is held until the test lets it go: the agent's act waits for the press's own answer, so its settling is
+  // decided here, not by how fast the box answers
+  const { promise: held, resolve: release } = Promise.withResolvers<void>()
+  gate = held
   approve = true
-  result = await agent.act(choose)
+  const acting = agent.act(choose)
+  await waitFor(() => expect(posts.filter((p) => p.url === "/api/decide")).toHaveLength(1))
+  release()
+  result = await acting
   expect(result.ok, result.error?.message).toBe(true)
   await waitFor(() => expect(posts).toHaveLength(2))
 })
@@ -1151,6 +1212,42 @@ test("Go with the recommendation from the bar sends what each card showed; a car
   await waitFor(() => expect(within(card()).getByRole("radio", { name: "Upgrade recommended" })).toBeInTheDocument())
 })
 
+test("a grouped answer refused first and unanswered second is not known, and says how many were sent and why one was refused", async () => {
+  const user = userEvent.setup()
+  feed = grouped([{ id: "2001", options: ["Upgrade", "Hold"] }, { id: "2002", options: ["Upgrade", "Hold"] }])
+  await open()
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  let decide = 0
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/decide" && ++decide === 1) return new Response("not recorded: already answered, or no such decision", { status: 409 })
+    if (url === "/api/decide" && decide === 2) throw new TypeError("Failed to fetch")
+    return inner(url, init)
+  })
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  await waitFor(() => expect(decide).toBe(2))
+  await waitFor(() => expect(within(card()).getByRole("alert")).toHaveTextContent("Not sure it was done: the dashboard did not answer. Reading it again."))
+  expect(within(card()).getByRole("alert")).toHaveTextContent("not recorded: already answered, or no such decision")
+  expect(within(card()).getByRole("alert")).not.toHaveTextContent("Not sent:")
+})
+
+test("a batch with one card refused and one part unanswered gives each card its own outcome, and the line counts done, not done and not known", async () => {
+  const user = userEvent.setup()
+  const titles = Array.from({ length: 101 }, (_, i) => `case ${String(i).padStart(3, "0")}`)
+  feed = decisionsFeed({ items: titles.map((t, i) => pick(`${1500 + i}`, t)) })
+  batchRefusal = { "1500": "not recorded: already answered, or no such decision" }
+  await open()
+  await user.click(screen.getByRole("button", { name: "Select several" }))
+  for (const t of titles) await user.click(chosen(t))
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  let decideBulk = 0
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/decide-bulk" && ++decideBulk === 2) throw new TypeError("Failed to fetch")
+    return inner(url, init)
+  })
+  await user.click(within(bar()).getByRole("button", { name: "Put off until tomorrow" }))
+  expect(await screen.findByText("Put off until tomorrow: 99 done; not done: case 000: not recorded: already answered, or no such decision; 1 not known: Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+}, 60000)
+
 // The server takes at most 100 answers a request, so 101 picked cards go as a batch of 100 and then one; the second waits
 // for the first to land, and the count sent shows meanwhile.
 test("more than 100 picked cards go in batches of 100, with the count sent shown as each batch lands", async () => {
@@ -1170,7 +1267,7 @@ test("more than 100 picked cards go in batches of 100, with the count sent shown
     return inner(url, init)
   })
   await user.click(within(bar()).getByRole("button", { name: "Put off until tomorrow" }))
-  expect(await screen.findByText("Put off until tomorrow: 100 of 101 sent")).toBeInTheDocument()
+  expect(await screen.findByText("Sending: 100 of 101 sent.")).toBeInTheDocument()
   expect(batches()).toHaveLength(1)
   release()
   await waitFor(() => expect(batches()).toHaveLength(2))

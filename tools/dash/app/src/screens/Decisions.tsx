@@ -33,6 +33,7 @@ import {
   type Decision,
   type Entry,
 } from "../decisions"
+import { NO_ANSWER } from "../press"
 import { age, clock } from "../format"
 import { Linked } from "../linked"
 import { Link, hrefFor, navigate, useLocation } from "../router"
@@ -342,7 +343,7 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
           </div>
           {draft.error && (
             <p className="error" role="alert">
-              Not sent: {draft.error}
+              {draft.error}
             </p>
           )}
           <div className="actions">
@@ -450,7 +451,7 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
         )}
         {draft.error && (
           <p className="error" role="alert">
-            Not sent: {draft.error}
+            {draft.error}
           </p>
         )}
         <div className="actions">
@@ -634,26 +635,41 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
     setClosed((c) => ({ ...c, ...Object.fromEntries(bodies.map((b) => [b.id, true as const])) }))
     setMarked(new Set())
     setPicking(false)
-    const results = new Map<string, { ok: boolean; text: string }>()
-    setSaid(`${verb}: 0 of ${bodies.length} sent`)
+    const results = new Map<string, { ok: boolean; text: string; unknown?: true }>()
+    setSaid(`Sending ${groups.length} ${groups.length === 1 ? "card" : "cards"}.`)
     for (let at = 0; at < bodies.length; at += BATCH_MAX) {
       const part = bodies.slice(at, at + BATCH_MAX)
       const reply = await sendBatch(part)
-      for (const b of part) results.set(b.id, reply.results.get(b.id) ?? { ok: false, text: reply.text || "not sent" })
-      setSaid(`${verb}: ${at + part.length} of ${bodies.length} sent`)
+      // a card cel never answered is unknown on its own, not the whole batch's
+      for (const b of part) results.set(b.id, reply.results.get(b.id) ?? { ok: false, text: reply.text || "not sent", unknown: reply.unknown })
+      setSaid(`Sending: ${at + part.length} of ${bodies.length} sent.`)
     }
     const failedIds = new Set<string>()
-    const refused: { entry: Entry; why: string }[] = []
+    const refused: { entry: Entry; why: string; unknown: boolean }[] = []
     for (const g of groups) {
       const failed = g.bodies.filter((b) => !results.get(b.id)?.ok)
       if (!failed.length) continue
       for (const b of failed) failedIds.add(b.id)
-      refused.push({ entry: g.entry, why: results.get(failed[0].id)?.text || "not sent" })
+      // a card with any unanswered body is unknown; its reason is the first refusal, if any
+      const refusal = failed.map((b) => results.get(b.id)).find((r) => r && !r.unknown)?.text
+      const unknown = failed.some((b) => results.get(b.id)?.unknown)
+      refused.push({ entry: g.entry, why: [refusal, unknown ? NO_ANSWER : ""].filter(Boolean).join("; ") || "not sent", unknown })
     }
     setClosed((c) => Object.fromEntries(Object.entries(c).filter(([id]) => !failedIds.has(id))) as Record<string, true>)
-    setDrafts((all) => ({ ...all, ...Object.fromEntries(refused.map((r) => [r.entry.key, { ...all[r.entry.key], error: r.why }])) }))
+    setDrafts((all) => ({ ...all, ...Object.fromEntries(refused.map((r) => [r.entry.key, { ...all[r.entry.key], error: r.unknown ? r.why : `Not sent: ${r.why}` }])) }))
     if (refused.length) setSelected(refused[0].entry.key)
-    setSaid(`${verb}: ${groups.length - refused.length} done${refused.length ? `; not done: ${refused.map((r) => `${r.entry.lead.title}: ${r.why}`).join("; ")}` : ""}`)
+    // the line counts each outcome that is not zero: done, not done with cel's reason, and not known
+    const notDone = refused.filter((r) => !r.unknown)
+    const notKnown = refused.filter((r) => r.unknown)
+    setSaid(
+      [
+        `${verb}: ${groups.length - refused.length} done`,
+        notDone.length ? `not done: ${notDone.map((r) => `${r.entry.lead.title}: ${r.why}`).join("; ")}` : "",
+        notKnown.length ? `${notKnown.length} not known: ${NO_ANSWER}` : "",
+      ]
+        .filter(Boolean)
+        .join("; "),
+    )
     feed.refresh()
   }
 
@@ -717,21 +733,26 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
     setClosed((c) => ({ ...c, ...Object.fromEntries(ids.map((id) => [id, true as const])) }))
     setDrafts(({ [entry.key]: _, ...rest }) => rest)
     setSelected(after && after.key !== entry.key ? after.key : null)
-    setSaid(`${verb}: ${entry.lead.title}`)
+    setSaid(`Sending: ${entry.lead.title}.`)
     const sent: string[] = []
-    let failed = ""
+    let refusal = ""
+    let unknownCount = 0
     for (const body of bodies) {
       const r = await send(body)
       if (r.ok) sent.push(body.id)
-      else if (!failed) failed = r.text
+      else if (r.unknown) unknownCount++
+      else if (!refusal) refusal = r.text
     }
-    if (failed) {
-      const note = sent.length ? `${sent.length} of ${bodies.length} sent; the rest: ${failed}` : failed
+    // any body cel never answered makes the entry unknown: it may have been recorded, so it is not said to be not sent
+    if (sent.length < bodies.length) {
+      const unknown = unknownCount > 0
+      const rest = [refusal, unknown ? NO_ANSWER : ""].filter(Boolean).join("; ")
+      const note = sent.length ? `${sent.length} of ${bodies.length} sent; the rest: ${rest}` : rest
       setClosed((c) => Object.fromEntries(Object.entries(c).filter(([id]) => sent.includes(id) || !ids.includes(id))) as Record<string, true>)
-      setDrafts((all) => ({ ...all, [entry.key]: { ...draft, error: note } }))
+      setDrafts((all) => ({ ...all, [entry.key]: { ...draft, error: unknown ? note : `Not sent: ${note}` } }))
       setSelected(entry.key)
-      setSaid(`Not sent: ${entry.lead.title}`)
-    }
+      setSaid(unknown ? NO_ANSWER : `Not sent: ${entry.lead.title}`)
+    } else setSaid(`${verb}: ${entry.lead.title}`)
     feed.refresh()
   }
 

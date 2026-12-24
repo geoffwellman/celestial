@@ -2,6 +2,7 @@ import type { Visual } from "./prs"
 import { useCallback, useEffect, useState } from "react"
 import { onTalkLive, refreshMs } from "./liveTalk"
 import { sendControl } from "./api"
+import { NO_ANSWER } from "./press"
 import { useLive } from "./live"
 
 export interface DecisionOption {
@@ -318,25 +319,26 @@ export type Answer =
 
 // The classic panel's one guarded route: POST /api/decide with the page's
 // control token, as cel decide answer|drop.
-export async function send(body: Answer): Promise<{ ok: boolean; text: string }> {
+export async function send(body: Answer): Promise<{ ok: boolean; text: string; unknown?: true }> {
   try {
     const sent = await sendControl("/api/decide", JSON.stringify(body))
     return { ok: sent.ok, text: sent.text || `${sent.status}` }
-  } catch (error) {
-    return { ok: false, text: error instanceof Error ? error.message : String(error) }
+  } catch {
+    // cel gave no answer at all: it is not known whether the answer was recorded
+    return { ok: false, text: NO_ANSWER, unknown: true }
   }
 }
 
 // Several cards in one request to POST /api/decide-bulk, each with its own action; the reply says each card's own
 // result. A request that did not go through says so for every card, with the words the server gave.
-export async function sendBatch(items: Answer[]): Promise<{ results: Map<string, { ok: boolean; text: string }>; text: string }> {
+export async function sendBatch(items: Answer[]): Promise<{ results: Map<string, { ok: boolean; text: string }>; text: string; unknown?: true }> {
   try {
     const sent = await sendControl("/api/decide-bulk", JSON.stringify({ items }))
     if (!sent.ok) return { results: new Map(), text: sent.text || `${sent.status}` }
     const reply = JSON.parse(sent.text) as { results: { id: string; ok: boolean; error?: string }[] }
     return { results: new Map(reply.results.map((r) => [r.id, { ok: r.ok, text: r.error ?? "" }])), text: "" }
-  } catch (error) {
-    return { results: new Map(), text: error instanceof Error ? error.message : String(error) }
+  } catch {
+    return { results: new Map(), text: NO_ANSWER, unknown: true }
   }
 }
 

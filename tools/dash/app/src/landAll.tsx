@@ -3,6 +3,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle }
 import { useEffect, useState } from "react"
 import { sendControl, type PullRequest } from "./api"
 import { clock, plural } from "./format"
+import { NO_ANSWER, usePress } from "./press"
 
 // One PR of a Land all as the server keeps it: waiting its turn, landing now, landed or refused, with cel's words.
 interface Landing {
@@ -67,7 +68,9 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
   // this opening started or joined the run shown, so it shows that run alone
   const [following, setFollowing] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
+  // cel gave no answer to the last Land all press: it is not known whether it landed anything
+  const [unknown, setUnknown] = useState(false)
+  const { pressing, press } = usePress()
   // bumped to read the run again at once (after a Land all starts or is refused for a running one)
   const [reads, setReads] = useState(0)
 
@@ -106,32 +109,42 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
     onOpenChange(next)
   }
 
+  // the words say at once that cel is landing them; cel's own line comes with its answer
   const land = async () => {
-    setSending(true)
-    try {
-      const sent = await sendControl(LAND, JSON.stringify({ prs: offered.map((p) => ({ ws: p.ws, repo: p.repo, number: p.number })) }))
-      if (sent.status === 409) {
-        setFollowing(true)
-        setReads((n) => n + 1)
-      } else if (!sent.ok) {
-        setFailed(sent.text || String(sent.status))
-      } else {
-        // the server's own answer to its own route: the run it started
+    setFailed(null)
+    setUnknown(false)
+    const body = JSON.stringify({ prs: offered.map((p) => ({ ws: p.ws, repo: p.repo, number: p.number })) })
+    const pressed = await press(`Landing ${plural(offered.length, "PR")}.`, () => sendControl(LAND, body))
+    if (pressed.kind === "busy") return
+    if (pressed.kind === "unknown") {
+      setUnknown(true)
+      setReads((n) => n + 1)
+      return
+    }
+    const sent = pressed.sent
+    if (sent.status === 409) {
+      setFollowing(true)
+      setReads((n) => n + 1)
+    } else if (!sent.ok) {
+      setFailed(sent.text || String(sent.status))
+    } else {
+      // the server's own answer to its own route: the run it started
+      try {
         const started = JSON.parse(sent.text) as { run: LandRun }
         setRun(started.run)
         setFollowing(true)
         setReads((n) => n + 1)
+      } catch {
+        setUnknown(true)
+        setReads((n) => n + 1)
       }
-    } catch (error) {
-      setFailed(error instanceof Error ? error.message : String(error))
-    } finally {
-      setSending(false)
     }
   }
 
   const running = !!run && !run.done
   const shown = run && (running || following) ? run : null
-  const asking = !shown && !failed
+  // a refused Land all keeps the confirm, so it can be sent again
+  const asking = !shown
 
   return (
     <Dialog open={open} onOpenChange={change}>
@@ -168,6 +181,8 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
             The dashboard did not answer ({unread}). Trying again.
           </p>
         )}
+        {pressing && <p role="status">{pressing}</p>}
+        {unknown && <p role="status">{NO_ANSWER}</p>}
         {failed && <p role="alert">Nothing was landed: {failed}</p>}
         <div className="actions">
           {asking ? (
@@ -175,7 +190,8 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
               <Button onClick={() => change(false)}>Cancel</Button>
               <Button
                 className="primary"
-                disabled={!offered.length || run === undefined || sending}
+                disabled={!offered.length || run === undefined}
+                aria-disabled={pressing !== null || undefined}
                 data-agent-confirm={`Lands ${plural(offered.length, "PR")} with cel pr land`}
                 onClick={() => void land()}
               >

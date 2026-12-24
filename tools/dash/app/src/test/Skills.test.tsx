@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { SkillsFeed } from "../skills"
-import { bigFeed, skill, skillDetail, skills, skillsFeed } from "./skills-fixture"
+import { audit, bigFeed, skill, skillDetail, skills, skillsFeed } from "./skills-fixture"
+import { NO_ANSWER } from "../press"
 import { home, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
@@ -11,6 +12,9 @@ let feed: SkillsFeed | Error = skillsFeed()
 let replies: Record<string, { status: number; body: object }> = {}
 const asked: string[] = []
 const posted: { verb: string; body: Record<string, unknown>; csrf: string | null }[] = []
+// a held answer: while `gate` is set a change's POST waits for it; `failing` makes cel give no answer at all
+let gate: Promise<void> | null = null
+let failing = false
 
 // cel's answer to a change when the test does not set one
 const answer = (verb: string, body: Record<string, unknown>): object => {
@@ -43,6 +47,8 @@ beforeEach(() => {
   localStorage.clear()
   feed = skillsFeed()
   replies = {}
+  gate = null
+  failing = false
   asked.length = 0
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
@@ -56,6 +62,8 @@ beforeEach(() => {
         const verb = url.replace("/api/v2/skills/", "")
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
         posted.push({ verb, body, csrf: new Headers(init.headers).get("x-cel-csrf") })
+        if (gate) await gate
+        if (failing) throw new TypeError("Failed to fetch")
         const reply = replies[verb]
         if (reply) return new Response(JSON.stringify(reply.body), { status: reply.status })
         return Response.json(answer(verb, body))
@@ -451,6 +459,151 @@ test("a skill switched off in some places says so on its list row", async () => 
   await userEvent.setup().click(screen.getByRole("radio", { name: "Learned" }))
   const row = screen.getByRole("button", { name: "widget-review" }).closest("li")
   expect(row).toHaveTextContent("Off in 2 places")
+})
+
+test("a set's switch says it is turning on at once, holds until cel answers, and a second press sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  const sw = within(screen.getByRole("article", { name: "Set tidy-set" })).getByRole("switch", { name: "tidy-set in beta" })
+  await user.click(sw)
+  expect(screen.getByText("Turning tidy-set on in beta.")).toBeInTheDocument()
+  expect(sw).toHaveAttribute("aria-checked", "false")
+  expect(sw).toHaveAttribute("aria-disabled", "true")
+  await user.click(sw)
+  resolve()
+  expect(await screen.findByText("tidy-set is on in beta. Agents pick this up at their next start.")).toBeInTheDocument()
+  expect(screen.queryByText("Turning tidy-set on in beta.")).toBeNull()
+  expect(posts("set-on")).toHaveLength(1)
+})
+
+test("a skill's switch says what it is turning at once, does not flip until cel answers, and a refusal says cel's reason", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  replies.off = { status: 409, body: { ok: false, message: "widget-review is the only copy in beta" } }
+  await open()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  const beta = await screen.findByRole("switch", { name: "widget-review in beta" })
+  await user.click(beta)
+  expect(screen.getByText("Turning widget-review off in beta.")).toBeInTheDocument()
+  expect(beta).toHaveAttribute("aria-checked", "true")
+  expect(beta).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByText("widget-review is the only copy in beta")).toBeInTheDocument()
+  expect(screen.queryByText("Turning widget-review off in beta.")).toBeNull()
+  expect(screen.getByRole("switch", { name: "widget-review in beta" })).toHaveAttribute("aria-checked", "true")
+  expect(screen.getByRole("switch", { name: "widget-review in beta" })).not.toHaveAttribute("aria-disabled", "true")
+  expect(posts("off")).toHaveLength(1)
+})
+
+test("Move to trash says it is moving the skill at once, and the row stays until cel answers", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await user.click(await screen.findByRole("button", { name: "Delete" }))
+  await user.click(screen.getByRole("button", { name: "Move to trash" }))
+  expect(screen.getByText("Moving widget-review to the trash.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Delete" })).toHaveAttribute("aria-disabled", "true")
+  expect(rowNames()).toContain("widget-review")
+  resolve()
+  expect(await screen.findByText(/Moved 1 skill to the trash: widget-review\./)).toBeInTheDocument()
+  expect(posts("rm")).toHaveLength(1)
+})
+
+test("Restore says it is restoring at once, and when cel gives no answer it says so and reads the skills again", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  failing = true
+  feed = skillsFeed({ audit: audit() })
+  await open()
+  const before = asked.filter((u) => u === "/api/v2/skills").length
+  await user.click(screen.getByRole("button", { name: "Restore tidy-recipe" }))
+  expect(screen.getByText("Restoring tidy-recipe from the trash.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Restore tidy-recipe" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  await waitFor(() => expect(asked.filter((u) => u === "/api/v2/skills").length).toBeGreaterThan(before))
+  expect(screen.queryByText("Restoring tidy-recipe from the trash.")).toBeNull()
+})
+
+test("Move to... says where it is moving the skill at once, and a refusal says cel's reason and moves nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  replies.scope = { status: 409, body: { ok: false, message: "beta's lead holds this skill" } }
+  await open()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await user.click(await screen.findByRole("combobox", { name: "Where it is loaded" }))
+  await user.click(await screen.findByRole("option", { name: "Workspace beta: its agents" }))
+  await user.click(screen.getByRole("button", { name: "Move to..." }))
+  expect(screen.getByText("Moving widget-review to Workspace beta.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Move to..." })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByText("Not moved: widget-review (beta's lead holds this skill).")).toBeInTheDocument()
+  expect(screen.queryByText("Moving widget-review to Workspace beta.")).toBeNull()
+  expect(posts("scope")).toHaveLength(1)
+})
+
+test("Save says it is saving at once, and when cel gives no answer the editor keeps the text and says so", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  failing = true
+  await open()
+  await user.click(screen.getByRole("radio", { name: "Learned" }))
+  await user.click(screen.getByRole("button", { name: "widget-review" }))
+  await user.click(await screen.findByRole("button", { name: "Edit" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(screen.getByText("Saving widget-review.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  expect((screen.getByRole("textbox", { name: "SKILL.md text" }) as HTMLTextAreaElement).value).toContain("Steps for widget-review.")
+  expect(posts("edit")).toHaveLength(1)
+})
+
+test("Check the link says it is checking at once, and Add skill waits until cel has answered", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(screen.getByRole("button", { name: "Add a skill" }))
+  await user.click(await screen.findByRole("radio", { name: "From a URL" }))
+  await user.type(screen.getByRole("textbox", { name: "GitHub link" }), "https://github.com/alpha/skills/blob/main/linked/SKILL.md")
+  await user.click(screen.getByRole("button", { name: "Check the link" }))
+  expect(screen.getByText("Checking the link.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Add skill" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByLabelText("Preview from cel")).toHaveTextContent("Links to a skill")
+  expect(screen.getByRole("button", { name: "Add skill" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
+test("Add skill says what it is adding at once, and the dialog stays open until cel has answered", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(screen.getByRole("button", { name: "Add a skill" }))
+  await user.type(await screen.findByRole("textbox", { name: "Name" }), "field-notes")
+  await user.type(screen.getByRole("textbox", { name: "Description" }), "Notes from the field")
+  await user.type(screen.getByRole("textbox", { name: "Body" }), "Keep notes short.")
+  await user.click(screen.getByRole("combobox", { name: "Where it lives" }))
+  await user.click(await screen.findByRole("option", { name: "Workspace alpha: its agents" }))
+  await user.click(screen.getByRole("button", { name: "Add skill" }))
+  expect(screen.getByText("Adding field-notes to Workspace alpha.")).toBeInTheDocument()
+  expect(screen.getByRole("dialog")).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Adding…" }))
+  resolve()
+  expect(await screen.findByText("Added field-notes to Workspace alpha. Agents pick this up at their next start.")).toBeInTheDocument()
+  expect(posts("add")).toHaveLength(1)
 })
 
 test("a loading feed is not an empty list of skills or sets", async () => {

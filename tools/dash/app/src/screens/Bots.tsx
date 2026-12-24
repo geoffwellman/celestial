@@ -1,7 +1,8 @@
 import { Button } from "@ui-sdk/react/button"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
 import { useState } from "react"
-import { botAction, runWords, useBotDetail, useBots, type Bot, type BotDetail, type BotRunSpec, type BotSaid, type BotScope, type BotState, type BotTemplate } from "../bots"
+import { botOf, runWords, sendBot, useBotDetail, useBots, type Bot, type BotDetail, type BotRunSpec, type BotSaid, type BotScope, type BotState, type BotTemplate } from "../bots"
+import { NO_ANSWER, usePress } from "../press"
 import { useHome } from "../api"
 import { dayTime } from "../format"
 import { hrefFor, Link, useLocation } from "../router"
@@ -46,7 +47,7 @@ function WorkspacePick({ id, value, busy, workspaces, onChange }: { id: string; 
   return (
     <label>
       <span className="bots-note">Belongs to workspace</span>{" "}
-      <select aria-label={`Workspace for ${id}`} value={value} disabled={busy} onChange={(e) => onChange(e.target.value)}>
+      <select aria-label={`Workspace for ${id}`} value={value} aria-disabled={busy || undefined} onChange={(e) => !busy && onChange(e.target.value)}>
         <option value="">Choose a workspace</option>
         {workspaces.map((ws) => (
           <option key={ws} value={ws}>
@@ -122,17 +123,17 @@ function BotLine({ bot, ws, busy, focus, workspaces, onAct }: LineProps) {
         </td>
         <td data-label="On, run, details or add">
           <div className="bots-act">
-            <Switch checked={bot.enabled} disabled={busy} autoFocus={focus} aria-label={`Enable ${id}`} onCheckedChange={(on) => onAct(on ? "enable" : "disable", id)}>
+            <Switch checked={bot.enabled} aria-disabled={busy || undefined} autoFocus={focus} aria-label={`Enable ${id}`} onCheckedChange={(on) => !busy && onAct(on ? "enable" : "disable", id)}>
               <SwitchThumb />
             </Switch>
-            <Button aria-label={`Run now ${id}`} disabled={busy} onClick={() => onAct("run", id)}>
+            <Button aria-label={`Run now ${id}`} aria-disabled={busy || undefined} onClick={() => !busy && onAct("run", id)}>
               Run now
             </Button>
             <Link href={hrefFor("/settings", ws, { page: BOTS, bot: id })} aria-label={`Details for ${id}`}>
               Details
             </Link>
             <WorkspacePick id={id} value={chosen} busy={busy} workspaces={workspaces} onChange={setPick} />
-            <Button aria-label={`Set workspace ${id}`} disabled={busy || chosen === "" || chosen === current} onClick={save}>
+            <Button aria-label={`Set workspace ${id}`} disabled={chosen === "" || chosen === current} aria-disabled={busy || undefined} onClick={() => !busy && void save()}>
               Set workspace
             </Button>
           </div>
@@ -202,7 +203,7 @@ function TemplateLine({ tpl, busy, workspaces, onAdd }: { tpl: BotTemplate; busy
             <SwitchThumb />
           </Switch>
           <WorkspacePick id={id} value={workspace} busy={busy} workspaces={workspaces} onChange={setWorkspace} />
-          <Button aria-label={`Add from template ${id}`} disabled={busy || workspace === ""} onClick={() => onAdd(id, workspace)}>
+          <Button aria-label={`Add from template ${id}`} disabled={workspace === ""} aria-disabled={busy || undefined} onClick={() => !busy && onAdd(id, workspace)}>
             Add from template
           </Button>
         </div>
@@ -306,20 +307,30 @@ export function Bots({ ws }: { ws: string }) {
   const { feed, error, refresh } = useBots()
   const { query } = useLocation()
   const open = query.get("bot")
-  const [pending, setPending] = useState<string | null>(null)
   const [said, setSaid] = useState<BotSaid | null>(null)
   const [focus, setFocus] = useState<string | null>(null)
+  const { pressing, press } = usePress()
   const detail = useBotDetail(open, feed?.at ?? "")
 
   const home = useHome(ws)
   const workspaces = home.data?.registry ?? []
+  // The words a press shows while cel answers it
+  const doing = (verb: Verb, id: string, workspace?: string) => {
+    if (verb === "enable") return `Turning ${id} on.`
+    if (verb === "disable") return `Turning ${id} off.`
+    if (verb === "run") return `Running ${id} now.`
+    if (verb === "add") return `Adding ${id} from its template to ${workspace}.`
+    return `Setting ${id}'s workspace to ${workspace}.`
+  }
   const act = async (verb: Verb, id: string, workspace?: string) => {
-    setPending(id)
+    if (pressing !== null) return
     setSaid(null)
     setFocus(null)
-    const got = await botAction(verb, id, workspace)
+    const pressed = await press(doing(verb, id, workspace), () => sendBot(verb, id, workspace))
+    if (pressed.kind === "busy") return
+    // a server error or a dropped request is no answer from cel: the change may or may not have been made, so the page says so and reads the bots again
+    const got: BotSaid = pressed.kind === "answered" && pressed.sent.status < 500 ? botOf(pressed.sent) : { ok: false, text: NO_ANSWER }
     setSaid(got)
-    setPending(null)
     if (verb === "add" && got.ok) setFocus(id)
     refresh()
   }
@@ -378,15 +389,16 @@ export function Bots({ ws }: { ws: string }) {
             </thead>
             <tbody>
               {bots.map((bot) => (
-                <BotLine key={bot.file ?? bot.id ?? ""} bot={bot} ws={ws} busy={pending === bot.id} focus={focus === bot.id} workspaces={workspaces} onAct={act} />
+                <BotLine key={bot.file ?? bot.id ?? ""} bot={bot} ws={ws} busy={pressing !== null} focus={focus === bot.id} workspaces={workspaces} onAct={act} />
               ))}
               {templates.map((tpl) => (
-                <TemplateLine key={tpl.file ?? tpl.id ?? ""} tpl={tpl} busy={pending === tpl.id} workspaces={workspaces} onAdd={(id, workspace) => act("add", id, workspace)} />
+                <TemplateLine key={tpl.file ?? tpl.id ?? ""} tpl={tpl} busy={pressing !== null} workspaces={workspaces} onAdd={(id, workspace) => act("add", id, workspace)} />
               ))}
             </tbody>
           </table>
         </div>
       )}
+      {pressing && <p role="status" className="st-ok">{pressing}</p>}
       {said && (
         <p role={said.ok ? "status" : "alert"} className={said.ok ? "st-ok" : "st-bad"}>
           {said.text}

@@ -9,6 +9,9 @@ import { PICTURE, card, pulls } from "./pulls-fixture"
 
 let feed: PullsFeed
 const posts: { url: string; body: Record<string, unknown> }[] = []
+// a held answer for the orchestrator message: while set it waits; `actFail` makes cel give no answer at all
+let actGate: Promise<void> | null = null
+let actFail = false
 
 // widget#8: a UI change with a before and after pair, a QA video, a backlog item with one criterion evidenced, and a
 // floor-tripped risk call on the UI file it names
@@ -53,6 +56,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   posts.length = 0
+  actGate = null
+  actFail = false
   history.replaceState(null, "", `/pr?${new URLSearchParams({ pr: "alpha/widget#8" })}`)
   vi.stubGlobal(
     "fetch",
@@ -66,6 +71,8 @@ beforeEach(() => {
       if (u === "/api/actions/land-all") return Response.json({ run: null })
       if (u === "/api/v2/act") {
         posts.push({ url: u, body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+        if (actGate) await actGate
+        if (actFail) throw new TypeError("Failed to fetch")
         return new Response("ok")
       }
       return Response.json(home())
@@ -151,6 +158,49 @@ test("Request changes sends the note to the product's orchestrator, naming the P
     body: { action: "message", target: "widget-orch", args: { ws: "alpha", text: "Changes requested on widget#8: please split the file" } },
   })
   expect(await screen.findByText("Sent to widget-orch.")).toBeInTheDocument()
+})
+
+test("a request to the orchestrator says it is being sent at once, holds both buttons until it answers, and sends once", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  actGate = promise
+  feed = pulls([widget8()])
+  render(<PullRequest ws="all" />)
+  await user.type(await screen.findByRole("textbox"), "please split the file")
+  await user.click(screen.getByRole("button", { name: "Request changes" }))
+  expect(screen.getByText("Sending the changes request to widget-orch.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Request changes" })).toHaveAttribute("aria-disabled", "true")
+  expect(screen.getByRole("button", { name: "Ask a question" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(screen.getByRole("button", { name: "Ask a question" }))
+  resolve()
+  expect(await screen.findByText("Sent to widget-orch.")).toBeInTheDocument()
+  expect(screen.queryByText("Sending the changes request to widget-orch.")).toBeNull()
+  expect(posts).toHaveLength(1)
+})
+
+test("asking for visuals says it is asking at once, and says it is asked only once the orchestrator has answered", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  actGate = promise
+  feed = pulls([widget8({ visuals: [], visualsKind: null })])
+  render(<PullRequest ws="all" />)
+  await user.click(await screen.findByRole("button", { name: "Ask for visuals" }))
+  expect(screen.getByText("Asking widget-orch for visuals.")).toBeInTheDocument()
+  expect(screen.queryByText("Asked widget-orch for visuals.")).toBeNull()
+  resolve()
+  expect(await screen.findByText("Asked widget-orch for visuals.")).toBeInTheDocument()
+})
+
+test("when cel gives no answer to the orchestrator message, the page says it does not know, and the text is kept", async () => {
+  const user = userEvent.setup()
+  actFail = true
+  feed = pulls([widget8()])
+  render(<PullRequest ws="all" />)
+  await user.type(await screen.findByRole("textbox"), "please split the file")
+  await user.click(screen.getByRole("button", { name: "Request changes" }))
+  expect(await screen.findByText("Not sure it was done: the dashboard did not answer. Reading it again.")).toBeInTheDocument()
+  expect(screen.getByRole("textbox")).toHaveValue("please split the file")
+  expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("a UI PR with no screenshots or video says so, and asks its orchestrator for them", async () => {

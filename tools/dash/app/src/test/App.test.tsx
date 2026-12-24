@@ -71,6 +71,36 @@ test("the rail shows when away mode started and switches it off", async () => {
   expect(await screen.findByRole("button", { name: "Away mode: off" })).toBeEnabled()
 })
 
+test("away mode says it is turning off at once, holds its button until cel answers, and says what cel said", async () => {
+  feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
+  await ready()
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  const { promise, resolve } = Promise.withResolvers<void>()
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/v2/act") await promise
+    return inner(url, init)
+  })
+  await userEvent.click(screen.getByRole("button", { name: "Away mode: on" }))
+  expect(screen.getByText("Turning away mode off.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Away mode: on" })).toHaveAttribute("aria-disabled", "true")
+  resolve()
+  expect(await screen.findByRole("button", { name: "Away mode: off" })).toBeEnabled()
+  expect(screen.queryByText("Turning away mode off.")).toBeNull()
+})
+
+test("when cel gives no answer to away mode, the rail says it does not know whether it changed, and the button works again", async () => {
+  feed = home({ away: { on: true, since: "2026-12-19T12:00:00Z" } })
+  await ready()
+  const inner = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === "/api/v2/act") throw new TypeError("Failed to fetch")
+    return inner(url, init)
+  })
+  await userEvent.click(screen.getByRole("button", { name: "Away mode: on" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not sure it was done: the dashboard did not answer. Reading it again.")
+  expect(screen.getByRole("button", { name: "Away mode: on" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
 test("folded on a phone, the menu names the settings page that is open, not Home", async () => {
   const wide = window.matchMedia
   window.matchMedia = ((query: string) => ({ ...wide(query), matches: true })) as typeof window.matchMedia

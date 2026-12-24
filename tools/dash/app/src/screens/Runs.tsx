@@ -18,12 +18,15 @@ import {
   LIVE,
   SHARED,
   askOf,
-  mail,
+  mailOf,
+  sendMail,
   parseRunKey,
   runKey,
   sharedOwner,
-  startFreshOf,
-  stopRunOf,
+  freshOf,
+  sendFresh,
+  sendStop,
+  stopOf,
   usePane,
   useRun,
   useRuns,
@@ -37,6 +40,7 @@ import {
   type Step,
 } from "../runs"
 import { useListKeys } from "../listDetail"
+import { NO_ANSWER, usePress } from "../press"
 import { WIDE, useMedia } from "../media"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
@@ -389,6 +393,7 @@ function Box({ r, s }: { r: RunRef; s: Step }) {
   const [text, setText] = useState("")
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState("")
+  const { press } = usePress()
   return (
     <form
       className="run-box"
@@ -397,8 +402,14 @@ function Box({ r, s }: { r: RunRef; s: Step }) {
         const words = text.trim()
         if (!words || busy) return
         setBusy(true)
-        const res = await mail(r, s.id, words)
+        setSaid(`Sending your message to ${s.agent}.`)
+        const pressed = await press(`Sending your message to ${s.agent}.`, () => sendMail(r, s.id, words))
         setBusy(false)
+        if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+          setSaid(NO_ANSWER)
+          return
+        }
+        const res = mailOf(pressed.sent)
         if (res.ok) {
           setText("")
           setSaid(`Sent to ${s.agent}'s inbox as one message from you.`)
@@ -414,7 +425,7 @@ function Box({ r, s }: { r: RunRef; s: Step }) {
           placeholder={`Write to ${s.agent} (sent to its inbox, never typed into its terminal)`}
         />
       </Field>
-      <Button type="submit" disabled={busy || !text.trim()} data-agent-confirm={`Sends your message to ${s.agent}'s inbox`}>
+      <Button type="submit" disabled={!text.trim()} aria-disabled={busy || undefined} data-agent-confirm={`Sends your message to ${s.agent}'s inbox`}>
         Send
       </Button>
       <span role="status" className="meta">
@@ -1124,18 +1135,26 @@ function RunActions({
   onNote: (text: string) => void
 }) {
   const [busy, setBusy] = useState<"stop" | "fresh" | null>(null)
+  const { press } = usePress()
   const act = async (what: "stop" | "fresh") => {
+    if (busy !== null) return
+    const words = what === "stop" ? `Stopping run ${r.id}.` : `Starting run ${r.id}'s ask again.`
     setBusy(what)
-    const res = what === "stop" ? await stopRunOf(r) : await startFreshOf(r, ask)
+    onNote(words)
+    const pressed = await press(words, () => (what === "stop" ? sendStop(r) : sendFresh(r, ask)))
     setBusy(null)
-    onNote(res.text)
+    if (pressed.kind !== "answered" || pressed.sent.status >= 500) {
+      onNote(NO_ANSWER)
+      return
+    }
+    onNote((what === "stop" ? stopOf(r, pressed.sent) : freshOf(pressed.sent)).text)
   }
   return (
     <span className="run-actions" data-compact={compact || undefined}>
-      <Button disabled={!LIVE(status) || busy !== null} aria-label={`Stop run ${r.id}`} data-agent-confirm={`Stops run ${r.id}: nothing more of it runs, and its open card is closed`} onClick={() => act("stop")}>
+      <Button disabled={!LIVE(status)} aria-disabled={busy !== null || undefined} aria-label={`Stop run ${r.id}`} data-agent-confirm={`Stops run ${r.id}: nothing more of it runs, and its open card is closed`} onClick={() => act("stop")}>
         {busy === "stop" ? "Stopping…" : "Stop"}
       </Button>{" "}
-      <Button disabled={!ask || busy !== null} aria-label={`Start fresh: run ${r.id}'s ask again`} data-agent-confirm={`Starts run ${r.id}'s ask again as a new run`} onClick={() => act("fresh")}>
+      <Button disabled={!ask} aria-disabled={busy !== null || undefined} aria-label={`Start fresh: run ${r.id}'s ask again`} data-agent-confirm={`Starts run ${r.id}'s ask again as a new run`} onClick={() => act("fresh")}>
         {busy === "fresh" ? "Starting…" : "Start fresh"}
       </Button>
     </span>
