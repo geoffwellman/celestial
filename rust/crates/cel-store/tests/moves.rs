@@ -294,6 +294,21 @@ fn a_damaged_store_file_is_refused_alone() {
     assert_eq!(b.mail("beta"), rec("2"));
 }
 
+/// Something that is no file where a store file belongs, and nothing else
+/// wrong: export and verify say so and exit 1, where passing it over would
+/// call the way back whole.
+#[test]
+fn a_folder_in_a_store_files_place_is_refused_not_passed_over() {
+    let b = Box2::new("folder");
+    b.put("alpha.jsonl", &rec("1"));
+    assert_eq!(b.cel("import", "files", "store", &[]), 0);
+    assert_eq!(b.cel("export", "store", "whole", &[]), 0);
+    std::fs::create_dir(b.at("store").join("gamma.db")).unwrap();
+    assert_eq!(b.cel("export", "store", "out", &[]), 1);
+    assert!(b.at("out").join("alpha.jsonl").exists(), "alpha is written");
+    assert_eq!(b.cel("verify", "files", "store", &[]), 1);
+}
+
 /// Verify reads: a workspace that is only in the files is reported, and no
 /// store file is made for it.
 #[test]

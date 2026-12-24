@@ -652,9 +652,9 @@ fn a_damaged_file_stops_its_own_workspace_only() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A file that opens but is broken further in, and something that is no file at
-/// all: each read fails and names it. Neither is taken for a workspace with no
-/// mail.
+/// A file that opens but is broken further in, a folder in its place and a link
+/// to nothing: each read fails and names it, and each is listed with the
+/// workspaces. None is taken for a workspace with no mail.
 #[test]
 fn a_file_that_cannot_be_read_is_an_error_that_names_it_never_no_mail() {
     let dir = folder("unreadable", STORE);
@@ -670,7 +670,9 @@ fn a_file_that_cannot_be_read_is_an_error_that_names_it_never_no_mail() {
     b[60_000..n].fill(0xa5);
     std::fs::write(&file, &b).unwrap();
     std::fs::create_dir(dir.join("beta.db")).unwrap();
-    for ws in ["alpha", "beta"] {
+    std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("gamma.db")).unwrap();
+    assert_eq!(s.workspaces().unwrap(), ["alpha", "beta", "gamma"]);
+    for ws in ["alpha", "beta", "gamma"] {
         for (what, err) in [
             ("look", s.look(ws).map(drop)),
             ("bytes", s.bytes(ws).map(drop)),
@@ -682,6 +684,25 @@ fn a_file_that_cannot_be_read_is_an_error_that_names_it_never_no_mail() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A store file that is a link is read through it, as a mailbox file that is a
+/// link is, and is listed with the others.
+#[test]
+fn a_mailbox_behind_a_link_is_read_and_listed() {
+    both("linked", |mb, dir, kind| {
+        mb.hold("w")
+            .unwrap()
+            .append(&rec("1", "status", "ana", ""))
+            .unwrap();
+        let name = if kind == FILES { "w.jsonl" } else { "w.db" };
+        let away = dir.join("away");
+        std::fs::create_dir(&away).unwrap();
+        std::fs::rename(dir.join(name), away.join(name)).unwrap();
+        std::os::unix::fs::symlink(away.join(name), dir.join(name)).unwrap();
+        assert_eq!(mb.workspaces().unwrap(), ["w"]);
+        assert_eq!(mb.look("w").unwrap().unwrap().entries.len(), 1);
+    });
 }
 
 /// Every cel command opens the mailbox and closes it again, and the last to

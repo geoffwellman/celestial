@@ -134,7 +134,9 @@ impl Store {
     }
 
     /// The workspaces with a store file in the folder, in name order: every
-    /// `<ws>.db`, whether or not it holds a mailbox.
+    /// `<ws>.db`, whether or not it holds a mailbox, and whatever it is. A
+    /// folder or a link of that name is listed too: what opens it says what is
+    /// wrong, where passing it over would read as no mail.
     pub fn names(&self) -> io::Result<Vec<String>> {
         let rd = match std::fs::read_dir(&self.dir) {
             Ok(rd) => rd,
@@ -143,11 +145,7 @@ impl Store {
         };
         let mut names = BTreeSet::new();
         for e in rd {
-            let e = e?;
-            if !e.file_type()?.is_file() {
-                continue;
-            }
-            let Ok(name) = e.file_name().into_string() else {
+            let Ok(name) = e?.file_name().into_string() else {
                 continue;
             };
             if let Some(ws) = name.strip_suffix(".db").filter(|w| !w.is_empty()) {
@@ -187,8 +185,8 @@ impl Store {
     pub(crate) fn open_read(&self, ws: &str) -> io::Result<Option<Connection>> {
         let path = self.file(ws);
         // Only a file that is not there is no mail: one that cannot be looked
-        // at is an error.
-        match std::fs::metadata(&path) {
+        // at, or a link to nothing, is an error.
+        match std::fs::symlink_metadata(&path) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
@@ -211,16 +209,16 @@ impl Store {
     /// when there is no file yet.
     pub(crate) fn open_write(&self, ws: &str) -> io::Result<Connection> {
         let path = self.file(ws);
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
+        let cannot = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+        std::fs::create_dir_all(&self.dir).map_err(cannot)?;
         if !path.exists() {
             // Made 0600 before SQLite sees it: the file holds the mail.
             OpenOptions::new()
                 .create(true)
                 .append(true)
                 .mode(0o600)
-                .open(&path)?;
+                .open(&path)
+                .map_err(cannot)?;
         }
         // SQLite turns an opener away at once, whatever its busy timeout, while
         // another connection makes the file a WAL one or tidies up as the last

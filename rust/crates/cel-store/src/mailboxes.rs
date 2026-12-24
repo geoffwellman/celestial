@@ -163,7 +163,8 @@ impl Mailboxes for Store {
     }
 
     fn create(&self, ws: &str) -> io::Result<()> {
-        db::mailbox_create(&self.open_write(ws)?)
+        let c = self.open_write(ws)?;
+        db::naming(&self.file(ws), db::mailbox_create(&c))
     }
 
     fn changed(&self, ws: &str) -> Option<SystemTime> {
@@ -306,14 +307,15 @@ impl StoreHeld {
     fn take(store: &Store, ws: &str) -> io::Result<StoreHeld> {
         let lock = store.lock(ws)?;
         let conn = store.open_write(ws)?;
+        let file = store.file(ws);
         // Asked first: a hold that only reads writes nothing.
-        if !db::mailbox_exists(&conn)? {
-            db::mailbox_create(&conn)?;
+        if !db::naming(&file, db::mailbox_exists(&conn))? {
+            db::naming(&file, db::mailbox_create(&conn))?;
         }
         Ok(StoreHeld {
             conn,
             ws: ws.to_string(),
-            file: store.file(ws),
+            file,
             _lock: lock,
         })
     }
