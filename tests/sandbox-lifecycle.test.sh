@@ -283,6 +283,43 @@ test_sandbox_life_branches_are_saved_to_the_host_before_a_stop_or_a_destroy() {
   _lc_down
 }
 
+# A save its agent could work on after is not all its work: a destroy that makes no save
+# of its own says so on the receipt, and one of a sandbox that stopped by itself since
+# keeps it. A stop's own save stands, discarded or not.
+test_sandbox_life_a_save_the_agent_worked_on_after_never_counts_as_all_its_work() {
+  _lc || return 1
+  local id n rc=0 commit="echo x >>f && git add f && $_git_id commit -qm more"
+  _host_repo || { _lc_down; return 1; }
+  # saved while it runs, worked on, then discarded
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && $commit" || { _lc_down; return 1; }
+  _cel sandbox save "$id" >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.saved.complete)" true || { _lc_down; return 1; }
+  _in "$id" "cd work && $commit" || { _lc_down; return 1; }
+  _cel sandbox destroy "$id" --discard >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state) $(_field "$id" life.saved.complete)" "destroyed false" || { _lc_down; return 1; }
+  assert_contains "$(_field "$id" life.saved.error)" "destroyed with --discard" || { _lc_down; return 1; }
+  # saved, worked on, stopped by its provider: a destroy keeps it, stopped
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && $commit" && _cel sandbox save "$id" >/dev/null || { _lc_down; return 1; }
+  _in "$id" "cd work && $commit" || { _lc_down; return 1; }
+  _provider_stops "$id"
+  _cel sandbox destroy "$id" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc $(_field "$id" state)" "1 stopped" || { echo "work after its last save was destroyed"; _lc_down; return 1; }
+  # stopped on its save: whole, and it stays so when it is discarded; a plain destroy of a running one saves first
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && $commit" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 )); _idle_at "$id" "$n"; _reap "$n"
+  assert_eq "$(_field "$id" state) $(_field "$id" 'life.saved | [.complete, (.working // false)] | tostring')" 'stopped [true,false]' || { _lc_down; return 1; }
+  _cel sandbox destroy "$id" --discard >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state) $(_field "$id" life.saved.complete)" "destroyed true" || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && $commit" || { _lc_down; return 1; }
+  _cel sandbox destroy "$id" >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state) $(_field "$id" 'life.saved | [.complete, (.working // false)] | tostring')" 'destroyed [true,false]' || { _lc_down; return 1; }
+  _lc_down
+}
+
 test_sandbox_life_a_failed_save_blocks_a_destroy_but_never_a_stop() {
   _lc || return 1
   local id n rc=0 out

@@ -552,7 +552,12 @@ pub async fn save(p: &Any, r: &Receipt, pid: &str, infer: bool) -> Saved {
         )
     };
     eprintln!("cel sandbox: {}: {msg}", r.id);
-    let rec = s.clone();
+    // The stop or the destroy made on this save takes `working` off; one that is
+    // called off, or a plain save of a running sandbox, leaves it.
+    let rec = Saved {
+        working: r.state != State::Stopped,
+        ..s.clone()
+    };
     if let Err(e) = receipt::update(&r.id, |x| {
         x.life.saved = Some(rec);
         Ok(())
@@ -1006,24 +1011,68 @@ pub enum Go {
 /// For the reaper, before an agent sandbox is destroyed (its end of life,
 /// or a destroy asked for): saved; if its work is not all saved it is
 /// stopped instead, and at its end of life root is told, once.
+///
+/// The receipt of one that goes says whether all its work is saved: a save its
+/// agent could work on after (`Saved::working`) is not all of it, unless the
+/// save made here says so.
 pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64) -> Result<Go> {
-    if !is_agent(r) || r.life.discard_work {
+    if !is_agent(r) {
         return Ok(Go::Destroy);
     }
-    let Some(i) = found else {
-        return Ok(Go::Destroy);
+    let i = match found {
+        Some(i) if !r.life.discard_work => i,
+        _ => {
+            let how = if r.life.discard_work {
+                "it was destroyed with --discard"
+            } else {
+                "its provider no longer had it to save again"
+            };
+            if r.life
+                .saved
+                .as_ref()
+                .is_some_and(|s| s.complete && s.working)
+            {
+                receipt::update(&r.id, |x| {
+                    if let Some(s) = x.life.saved.as_mut() {
+                        s.complete = false;
+                        s.error = Some(format!("its agent could work on after it, and {how}"));
+                    }
+                    Ok(())
+                })?;
+            }
+            return Ok(Go::Destroy);
+        }
     };
     let asked = r.state == State::DestroyRequested;
     let running = i.state == "running";
     let saved = if running {
         save(p, r, &i.provider_id, true).await
     } else {
-        r.life.saved.clone().unwrap_or_else(|| Saved {
-            error: Some("it was stopped without a save".into()),
-            ..Saved::default()
-        })
+        match r.life.saved.clone() {
+            Some(s) if s.complete && s.working => Saved {
+                complete: false,
+                error: Some(
+                    "its agent could work on after its last save, and it stopped without another"
+                        .into(),
+                ),
+                ..s
+            },
+            Some(s) => s,
+            None => Saved {
+                error: Some("it was stopped without a save".into()),
+                ..Saved::default()
+            },
+        }
     };
     if saved.complete {
+        if running {
+            receipt::update(&r.id, |x| {
+                if let Some(s) = x.life.saved.as_mut() {
+                    s.working = false;
+                }
+                Ok(())
+            })?;
+        }
         return Ok(Go::Destroy);
     }
     // another save of it holds the lock: not a failed save, and stopping the sandbox now would cut

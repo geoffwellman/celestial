@@ -471,6 +471,10 @@ pub struct Saved {
     /// Every commit not on its remote is under refs/cel-sandbox in the host
     /// checkout: nothing would be lost if the sandbox went.
     pub complete: bool,
+    /// Made while its agent could go on working, so what it did since may not be
+    /// in it. Off once this host stops or destroys the sandbox on this save.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working: bool,
     /// The refs it fetched (or found already there).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,

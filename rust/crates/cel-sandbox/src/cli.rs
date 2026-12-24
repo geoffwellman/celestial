@@ -775,9 +775,12 @@ async fn attach_window(a: &Args, id: &str) -> Out {
     let poll = Duration::from_secs(window::poll_secs());
     let retry_max = window::retry_max_secs();
     let state_now = || receipt::load(id).ok().map(|r| r.state);
-    let (mut waiting, mut attempt, mut code) = (false, 0u32, 0i64);
+    // what it last said it waits on
+    let mut waiting: Option<State> = None;
+    let (mut attempt, mut code) = (0u32, 0i64);
     loop {
-        match window::next(state_now()) {
+        let state = state_now();
+        match window::next(state) {
             Next::End(what) => {
                 let saved = receipt::load(id).ok().and_then(|r| r.life.saved);
                 eprintln!(
@@ -787,20 +790,20 @@ async fn attach_window(a: &Args, id: &str) -> Out {
                 return Ok((Value::Null, if code == 0 { 0 } else { 1 }));
             }
             Next::Wait => {
-                if !waiting {
+                if waiting != state {
                     eprintln!(
-                        "cel sandbox attach --window: sandbox {id} is stopped: its lane is asleep. Mail to its agent, or cel sandbox attach {id}, wakes it, and this window attaches again - the window does not wake it"
+                        "cel sandbox attach --window: {}",
+                        window::wait_words(id, state)
                     );
-                    waiting = true;
+                    waiting = state;
                 }
                 tokio::time::sleep(poll).await;
                 continue;
             }
             Next::Attach => {}
         }
-        if waiting {
+        if waiting.take().is_some() {
             eprintln!("cel sandbox attach --window: sandbox {id} runs again: attaching");
-            waiting = false;
         }
         let started = std::time::Instant::now();
         code = match attach_once(a, id).await {
