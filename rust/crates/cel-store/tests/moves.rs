@@ -172,3 +172,159 @@ fn an_archive_whose_workspace_left_the_files_is_not_passed_over() {
     assert_eq!(b.cel("import", "files", "store", &gone), 0);
     assert_eq!(b.cel("verify", "files", "store", &[]), 0);
 }
+
+/// The folder's entries, sorted.
+fn listing(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn each_verb_names_one_workspace_at_a_time() {
+    let b = Box2::new("only");
+    b.put("alpha.jsonl", &rec("1"));
+    b.put("beta.jsonl", &rec("2"));
+    assert_eq!(
+        b.cel("import", "files", "store", &["--workspace", "alpha"]),
+        0
+    );
+    assert_eq!(
+        b.store().names().unwrap(),
+        ["alpha"],
+        "only alpha has a store file"
+    );
+    assert_ne!(
+        b.cel("import", "files", "store", &["--workspace", "nobody"]),
+        0,
+        "an unknown workspace is refused"
+    );
+    assert_eq!(
+        b.store().names().unwrap(),
+        ["alpha"],
+        "and nothing was done"
+    );
+    assert_eq!(b.cel("import", "files", "store", &[]), 0);
+    assert_eq!(b.store().names().unwrap(), ["alpha", "beta"]);
+    b.put("beta.jsonl", &(rec("2") + &rec("3")));
+    assert_eq!(
+        b.cel("verify", "files", "store", &["--workspace", "alpha"]),
+        0
+    );
+    assert_eq!(
+        b.cel("verify", "files", "store", &["--workspace", "beta"]),
+        1
+    );
+    assert_eq!(b.cel("verify", "files", "store", &[]), 1);
+    assert_eq!(
+        b.cel("export", "store", "out", &["--workspace", "alpha"]),
+        0
+    );
+    assert!(b.at("out").join("alpha.jsonl").exists());
+    assert!(
+        !b.at("out").join("beta.jsonl").exists(),
+        "beta was not asked for"
+    );
+}
+
+/// Export is the way back to files: a workspace asked for by name that the
+/// store does not hold is refused, not reported as zero files written.
+#[test]
+fn export_refuses_a_workspace_the_store_does_not_hold() {
+    let b = Box2::new("absent");
+    b.put("alpha.jsonl", &rec("1"));
+    b.put("beta.jsonl", &rec("2"));
+    assert_eq!(
+        b.cel("import", "files", "store", &["--workspace", "alpha"]),
+        0
+    );
+    let to = b.at("out");
+    let args: Vec<String> = [
+        "export",
+        "--from",
+        b.at("store").to_str().unwrap(),
+        "--to",
+        to.to_str().unwrap(),
+        "--workspace",
+        "beta",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    std::fs::copy(
+        b.at("files").join("beta.jsonl"),
+        b.at("store").join("beta.jsonl"),
+    )
+    .unwrap();
+    assert_ne!(
+        cel_store::main(&args),
+        0,
+        "beta is only a file, not in the store"
+    );
+    assert!(!to.join("beta.jsonl").exists());
+}
+
+/// A damaged store file refuses its own workspace, named, and the others are
+/// still verified, exported and read. The damaged workspace comes first in
+/// name order, so a run that stopped at its refusal would leave the rest out.
+#[test]
+fn a_damaged_store_file_is_refused_alone() {
+    let b = Box2::new("damage");
+    b.put("alpha.jsonl", &rec("1"));
+    b.put("beta.jsonl", &rec("2"));
+    assert_eq!(b.cel("import", "files", "store", &[]), 0);
+    std::fs::write(b.at("store").join("alpha.db"), b"not a store\n").unwrap();
+    assert_eq!(
+        b.cel("verify", "files", "store", &["--workspace", "beta"]),
+        0
+    );
+    assert_eq!(
+        b.cel("verify", "files", "store", &[]),
+        1,
+        "alpha is refused"
+    );
+    assert_eq!(b.cel("export", "store", "out", &[]), 1, "alpha is refused");
+    assert!(
+        b.at("out").join("beta.jsonl").exists(),
+        "beta, after alpha, is exported"
+    );
+    assert_eq!(b.mail("beta"), rec("2"));
+}
+
+/// Something that is no file where a store file belongs, and nothing else
+/// wrong: export and verify say so and exit 1, where passing it over would
+/// call the way back whole.
+#[test]
+fn a_folder_in_a_store_files_place_is_refused_not_passed_over() {
+    let b = Box2::new("folder");
+    b.put("alpha.jsonl", &rec("1"));
+    assert_eq!(b.cel("import", "files", "store", &[]), 0);
+    assert_eq!(b.cel("export", "store", "whole", &[]), 0);
+    std::fs::create_dir(b.at("store").join("gamma.db")).unwrap();
+    assert_eq!(b.cel("export", "store", "out", &[]), 1);
+    assert!(b.at("out").join("alpha.jsonl").exists(), "alpha is written");
+    assert_eq!(b.cel("verify", "files", "store", &[]), 1);
+}
+
+/// Verify reads: a workspace that is only in the files is reported, and no
+/// store file is made for it.
+#[test]
+fn verify_makes_no_store_file_for_a_workspace_it_only_reads() {
+    let b = Box2::new("noread");
+    b.put("alpha.jsonl", &rec("1"));
+    b.put("beta.jsonl", &rec("2"));
+    assert_eq!(
+        b.cel("import", "files", "store", &["--workspace", "alpha"]),
+        0
+    );
+    let before = listing(&b.at("store"));
+    assert_eq!(
+        b.cel("verify", "files", "store", &[]),
+        1,
+        "beta is in the files only"
+    );
+    assert_eq!(listing(&b.at("store")), before, "verify made no file");
+}

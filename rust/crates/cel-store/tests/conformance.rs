@@ -516,3 +516,243 @@ fn has_mail_is_the_size_test_not_the_existence_test() {
         assert_eq!(raws, [rec("70", "status", "ana", "")]);
     });
 }
+
+/// The folder's entries, sorted.
+fn listing(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A reader over every workspace, as `cel inbox export --all-workspaces` walks
+/// them: the workspaces in name order, each one's lines in its own file order.
+/// Ids are unique within a workspace, not across them: `7` is an item of
+/// `alpha` and of `gamma`, and a reader keeps both.
+#[test]
+fn a_reader_over_every_workspace_sees_name_order_then_file_order() {
+    both("every-ws", |mb, _, _| {
+        for (ws, id) in [
+            ("gamma", "9"),
+            ("alpha", "7"),
+            ("beta", "3"),
+            ("alpha", "2"),
+            ("gamma", "7"),
+            ("beta", "8"),
+            ("alpha", "5"),
+        ] {
+            mb.hold(ws)
+                .unwrap()
+                .append(&rec(id, "status", "ana", ""))
+                .unwrap();
+        }
+        assert_eq!(mb.workspaces().unwrap(), ["alpha", "beta", "gamma"]);
+        let mut seen: Vec<String> = Vec::new();
+        for ws in mb.workspaces().unwrap() {
+            let lines = mb.raw_lines(&ws, None).unwrap();
+            assert!(
+                lines.windows(2).all(|p| p[0].seq < p[1].seq),
+                "{ws}: positions rise in file order"
+            );
+            for e in mb.look(&ws).unwrap().unwrap().entries {
+                seen.push(format!("{ws}:{}", e.value.get_str("id").unwrap()));
+            }
+        }
+        assert_eq!(
+            seen,
+            ["alpha:7", "alpha:2", "alpha:5", "beta:3", "beta:8", "gamma:9", "gamma:7"]
+        );
+        // The positions are each implementation's own (a byte offset, a row);
+        // `after` is exclusive in both.
+        let alpha = mb.raw_lines("alpha", None).unwrap();
+        let rest = mb.raw_lines("alpha", Some(alpha[0].seq)).unwrap();
+        assert_eq!(
+            rest.len(),
+            2,
+            "after the first line of alpha: its other two"
+        );
+        assert_eq!(rest[0].raw, alpha[1].raw);
+    });
+}
+
+/// A read creates nothing: reading, counting, watching or listing a workspace
+/// with no file leaves the folder as it was, and so does reading one with mail.
+#[test]
+fn reads_create_nothing_in_the_folder() {
+    both("reads-create", |mb, dir, _| {
+        mb.hold("live")
+            .unwrap()
+            .append(&rec("1", "status", "ana", ""))
+            .unwrap();
+        let before = listing(dir);
+        assert!(!mb.exists("ghost"));
+        assert!(!mb.has_mail("ghost"));
+        assert!(mb.look("ghost").unwrap().is_none());
+        assert!(mb.bytes("ghost").is_err());
+        assert!(mb.raw_lines("ghost", None).is_err());
+        assert!(mb.unread_index("ghost").unwrap().is_none());
+        assert!(mb.record("ghost", 1).is_none());
+        assert!(mb.cursor("ghost", "ana", None).unwrap().is_none());
+        assert!(mb.cursors("ghost").is_empty());
+        assert!(mb.changed("ghost").is_none());
+        assert!(mb.stamp("ghost").is_none());
+        assert!(mb.follow("ghost").new_lines().is_empty());
+        assert_eq!(mb.workspaces().unwrap(), ["live"]);
+        assert_eq!(
+            listing(dir),
+            before,
+            "reads of a missing workspace changed the folder"
+        );
+        assert_eq!(mb.look("live").unwrap().unwrap().entries.len(), 1);
+        assert_eq!(mb.raw_lines("live", None).unwrap().len(), 1);
+        assert!(mb.has_mail("live"));
+        assert!(mb.follow("live").new_lines().is_empty());
+        assert_eq!(
+            listing(dir),
+            before,
+            "reads of a workspace with mail changed the folder"
+        );
+    });
+}
+
+/// One workspace's file is its own. A damaged file stops its workspace alone:
+/// the error names the file, the workspace stays listed so a command over all of
+/// them can say why, and the others read and write as before.
+#[test]
+fn a_damaged_file_stops_its_own_workspace_only() {
+    let dir = folder("damaged", STORE);
+    let s = Store::at(&dir);
+    s.hold("alpha")
+        .unwrap()
+        .append(&rec("1", "status", "ana", ""))
+        .unwrap();
+    s.hold("beta")
+        .unwrap()
+        .append(&rec("2", "status", "ana", ""))
+        .unwrap();
+    let junk = b"this is text, not a store file\n".to_vec();
+    std::fs::write(dir.join("gamma.db"), &junk).unwrap();
+    let err = s.look("gamma").unwrap_err().to_string();
+    assert!(err.contains("gamma.db"), "the error names the file: {err}");
+    assert!(s.hold("gamma").is_err(), "a write to it is refused too");
+    assert_eq!(s.workspaces().unwrap(), ["alpha", "beta", "gamma"]);
+    assert_eq!(s.look("alpha").unwrap().unwrap().entries.len(), 1);
+    s.hold("beta")
+        .unwrap()
+        .append(&rec("3", "status", "ana", ""))
+        .unwrap();
+    assert_eq!(s.look("beta").unwrap().unwrap().entries.len(), 2);
+    assert_eq!(
+        std::fs::read(dir.join("gamma.db")).unwrap(),
+        junk,
+        "the damaged file is left as it was"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file that opens but is broken further in, a folder in its place and a link
+/// to nothing: each read fails and names it, and each is listed with the
+/// workspaces. None is taken for a workspace with no mail.
+#[test]
+fn a_file_that_cannot_be_read_is_an_error_that_names_it_never_no_mail() {
+    let dir = folder("unreadable", STORE);
+    let s = Store::at(&dir);
+    let many: Vec<String> = (0..2000)
+        .map(|i| rec(&format!("{i}"), "status", "ana", ""))
+        .collect();
+    s.hold("alpha").unwrap().append(&many.join("\n")).unwrap();
+    let file = dir.join("alpha.db");
+    let mut b = std::fs::read(&file).unwrap();
+    assert!(b.len() > 200_000, "the mail is well past the first pages");
+    let n = b.len();
+    b[60_000..n].fill(0xa5);
+    std::fs::write(&file, &b).unwrap();
+    std::fs::create_dir(dir.join("beta.db")).unwrap();
+    std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("gamma.db")).unwrap();
+    assert_eq!(s.workspaces().unwrap(), ["alpha", "beta", "gamma"]);
+    for ws in ["alpha", "beta", "gamma"] {
+        for (what, err) in [
+            ("look", s.look(ws).map(drop)),
+            ("bytes", s.bytes(ws).map(drop)),
+            ("raw_lines", s.raw_lines(ws, None).map(drop)),
+            ("unread_index", s.unread_index(ws).map(drop)),
+        ] {
+            let e = err.expect_err(&format!("{what} of {ws}")).to_string();
+            assert!(e.contains(&format!("{ws}.db")), "{what} of {ws}: {e}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A store file that is a link is read through it, as a mailbox file that is a
+/// link is, and is listed with the others.
+#[test]
+fn a_mailbox_behind_a_link_is_read_and_listed() {
+    both("linked", |mb, dir, kind| {
+        mb.hold("w")
+            .unwrap()
+            .append(&rec("1", "status", "ana", ""))
+            .unwrap();
+        let name = if kind == FILES { "w.jsonl" } else { "w.db" };
+        let away = dir.join("away");
+        std::fs::create_dir(&away).unwrap();
+        std::fs::rename(dir.join(name), away.join(name)).unwrap();
+        std::os::unix::fs::symlink(away.join(name), dir.join(name)).unwrap();
+        assert_eq!(mb.workspaces().unwrap(), ["w"]);
+        assert_eq!(mb.look("w").unwrap().unwrap().entries.len(), 1);
+    });
+}
+
+/// Every cel command opens the mailbox and closes it again, and the last to
+/// close a store tidies it up, with everyone else shut out while it does. A
+/// reader that comes then waits; it never fails, and never says there is no mail.
+#[test]
+fn a_reader_waits_while_others_open_and_close_the_mailbox() {
+    both("read-close", |mb, _, _| {
+        mb.hold("w")
+            .unwrap()
+            .append(&rec("0", "status", "ana", ""))
+            .unwrap();
+        std::thread::scope(|scope| {
+            for t in 0..2 {
+                scope.spawn(move || {
+                    for i in 0..60 {
+                        let line = rec(&format!("{t}-{i}"), "status", "ana", "");
+                        mb.hold("w").unwrap().append(&line).unwrap();
+                    }
+                });
+            }
+            for _ in 0..6 {
+                scope.spawn(move || {
+                    for _ in 0..400 {
+                        let got = mb.look("w").expect("a read is never turned away");
+                        assert!(!got.expect("the mailbox is there").entries.is_empty());
+                    }
+                });
+            }
+        });
+        assert_eq!(mb.look("w").unwrap().unwrap().entries.len(), 121);
+    });
+}
+
+/// A store file copied or renamed by hand names another workspace, and is
+/// refused with both names. The file it was copied from is unaffected.
+#[test]
+fn a_file_copied_by_hand_is_refused_naming_both() {
+    let dir = folder("copied", STORE);
+    let s = Store::at(&dir);
+    s.hold("alpha")
+        .unwrap()
+        .append(&rec("1", "status", "ana", ""))
+        .unwrap();
+    std::fs::copy(dir.join("alpha.db"), dir.join("delta.db")).unwrap();
+    let err = s.look("delta").unwrap_err().to_string();
+    assert!(
+        err.contains("delta") && err.contains("alpha"),
+        "names both: {err}"
+    );
+    assert_eq!(s.look("alpha").unwrap().unwrap().entries.len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}

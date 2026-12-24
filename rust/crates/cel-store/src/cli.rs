@@ -1,8 +1,9 @@
-//! `cel store`: import, verify and export between the files and the store.
+//! `cel store`: import, verify and export between the files and the store
+//! files, one workspace at a time.
 //!
 //! The box's own inbox folder is refused unless it is named with `--from`.
 //! Import also needs an explicit `--to` for it, and nothing here ever makes
-//! the store in the box's folder. Only import writes, and only into the
+//! a store file in the box's folder. Only import writes, and only into the
 //! store; the source files are read and never changed.
 
 use crate::db::Store;
@@ -11,13 +12,21 @@ use cel_format::mailbox::box_inbox_dir;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "cel store - the inbox's mailboxes in one SQLite file, <folder>/cel.db
-  cel store import [--from DIR] [--to DIR] [--replace WS]...  read the files of DIR into the store in DIR-to; a workspace
-                                changed in the store since its last import is refused, unless --replace names it: the files win
-  cel store verify [--from DIR] [--to DIR] check the store against the files: each record, then what the readers see
-  cel store export [--from DIR] --to DIR    write the store back as files, byte for byte
-DIR defaults to this box's inbox folder for import (with --to) and verify, but
-the box's folder must be named with --from. Nothing uses the store yet.";
+const USAGE: &str = "cel store - the inbox's mailboxes, one SQLite file per workspace: <folder>/<ws>.db
+  cel store import [--from DIR] [--to DIR] [--workspace WS]... [--replace WS]...
+                                read the files of DIR into the store files in DIR-to, one workspace at a
+                                time; a workspace changed in the store since its last import is refused,
+                                unless --replace names it: the files win
+  cel store verify [--from DIR] [--to DIR] [--workspace WS]...
+                                check the store files against the files, workspace by workspace: each
+                                record, then what the readers see
+  cel store export [--from DIR] --to DIR [--workspace WS]...
+                                write the store back as files, byte for byte
+--workspace limits a verb to the workspaces named (repeatable). A name that neither the files nor the
+store know is refused, and for export one that the store does not hold; nothing is done then. A
+workspace refused for its own mail does not stop the others.
+DIR defaults to this box's inbox folder for import (with --to) and verify, but the box's folder must be
+named with --from. Nothing uses the store yet.";
 
 /// `cel store <verb> ...`; returns the exit status.
 pub fn main(args: &[String]) -> i32 {
@@ -34,7 +43,7 @@ pub fn main(args: &[String]) -> i32 {
         return 2;
     }
     let (mut from, mut to) = (None::<PathBuf>, None::<PathBuf>);
-    let mut replace = BTreeSet::new();
+    let (mut replace, mut only) = (BTreeSet::new(), BTreeSet::new());
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let slot = match a.as_str() {
@@ -45,6 +54,16 @@ pub fn main(args: &[String]) -> i32 {
                 }
                 _ => {
                     eprintln!("cel store import: --replace needs a workspace");
+                    return 2;
+                }
+            },
+            "--workspace" => match it.next() {
+                Some(ws) if !ws.starts_with("--") => {
+                    only.insert(ws.clone());
+                    continue;
+                }
+                _ => {
+                    eprintln!("cel store {sub}: --workspace needs a workspace");
                     return 2;
                 }
             },
@@ -63,6 +82,17 @@ pub fn main(args: &[String]) -> i32 {
             }
         }
     }
+    if let Some(ws) = replace
+        .iter()
+        .find(|w| !only.is_empty() && !only.contains(*w))
+    {
+        return refuse(
+            sub,
+            &format!(
+                "--replace {ws} names a workspace that --workspace does not - nothing was done"
+            ),
+        );
+    }
     let real = box_inbox_dir();
     let named = from.is_some();
     let from = from.unwrap_or_else(|| real.clone());
@@ -73,9 +103,9 @@ pub fn main(args: &[String]) -> i32 {
         );
     }
     let result = match sub {
-        "import" => run_import(&from, to, &real, &replace),
-        "verify" => run_verify(&from, to),
-        "export" => run_export(&from, to, &real),
+        "import" => run_import(&from, to, &real, &replace, &only),
+        "verify" => run_verify(&from, to, &only),
+        "export" => run_export(&from, to, &real, &only),
         _ => unreachable!("the verb was checked above"),
     };
     match result {
@@ -92,6 +122,7 @@ fn run_import(
     to: Option<PathBuf>,
     real: &Path,
     replace: &BTreeSet<String>,
+    only: &BTreeSet<String>,
 ) -> std::io::Result<i32> {
     let to = match to {
         Some(t) => t,
@@ -110,7 +141,7 @@ fn run_import(
         ));
     }
     let store = Store::at(&to);
-    let out = import::import(from, &store, replace)?;
+    let out = import::import(from, &store, replace, only)?;
     for l in &out.lines {
         println!("{l}");
     }
@@ -118,36 +149,46 @@ fn run_import(
         eprintln!("cel store import: REFUSED {r}");
     }
     println!(
-        "total: {} workspaces imported or unchanged, {} refused - store {}",
+        "total: {} workspaces imported or unchanged, {} refused - store files in {}",
         out.lines.len(),
         out.refused.len(),
-        store.file().display()
+        store.dir().display()
     );
     Ok(if out.refused.is_empty() { 0 } else { 1 })
 }
 
-fn run_verify(from: &Path, to: Option<PathBuf>) -> std::io::Result<i32> {
+fn run_verify(from: &Path, to: Option<PathBuf>, only: &BTreeSet<String>) -> std::io::Result<i32> {
     let store = Store::at(&to.unwrap_or_else(|| from.to_path_buf()));
-    if !store.file().is_file() {
+    if store.names()?.is_empty() {
         eprintln!(
-            "cel store verify: there is no store at {} - run cel store import first",
-            store.file().display()
+            "cel store verify: there is no store in {} - run cel store import first",
+            store.dir().display()
         );
         return Ok(1);
     }
-    let v = verify::verify(from, &store)?;
+    if let Some(ws) = unknown(only, from, &store)? {
+        return Ok(refuse(
+            "verify",
+            &format!("--workspace {ws}: neither the files nor the store know that workspace - nothing was done"),
+        ));
+    }
+    let v = verify::verify(from, &store, only)?;
     for l in &v.lines {
         println!("{l}");
     }
-    if let Some(d) = &v.difference {
+    for d in &v.differences {
         eprintln!("cel store verify: DIFFERENT {d}");
-        return Ok(1);
     }
     println!("{}", v.total);
-    Ok(0)
+    Ok(if v.differences.is_empty() { 0 } else { 1 })
 }
 
-fn run_export(from: &Path, to: Option<PathBuf>, real: &Path) -> std::io::Result<i32> {
+fn run_export(
+    from: &Path,
+    to: Option<PathBuf>,
+    real: &Path,
+    only: &BTreeSet<String>,
+) -> std::io::Result<i32> {
     let Some(to) = to else {
         return Ok(refuse(
             "export",
@@ -161,16 +202,38 @@ fn run_export(from: &Path, to: Option<PathBuf>, real: &Path) -> std::io::Result<
         ));
     }
     let store = Store::at(from);
-    if !store.file().is_file() {
+    if store.names()?.is_empty() {
         eprintln!(
-            "cel store export: there is no store at {} - run cel store import first",
-            store.file().display()
+            "cel store export: there is no store in {} - run cel store import first",
+            store.dir().display()
         );
         return Ok(1);
     }
-    let written = export::export(&store, &to)?;
-    println!("exported {} files to {}", written.len(), to.display());
-    Ok(0)
+    // Only what the store holds can be written back: a workspace that is still
+    // only files is refused, not reported as no files written.
+    let held = store.names()?;
+    if let Some(ws) = only.iter().find(|w| !held.contains(w)) {
+        return Ok(refuse(
+            "export",
+            &format!("--workspace {ws}: the store does not hold that workspace - nothing was done"),
+        ));
+    }
+    let out = export::export(&store, &to, only)?;
+    for r in &out.refused {
+        eprintln!("cel store export: REFUSED {r}");
+    }
+    println!("exported {} files to {}", out.written.len(), to.display());
+    Ok(if out.refused.is_empty() { 0 } else { 1 })
+}
+
+/// The first `--workspace` that neither the files of `from` nor the store know.
+fn unknown(only: &BTreeSet<String>, from: &Path, store: &Store) -> std::io::Result<Option<String>> {
+    if only.is_empty() {
+        return Ok(None);
+    }
+    let mut known = import::file_workspaces(from).unwrap_or_default();
+    known.extend(store.names()?);
+    Ok(only.iter().find(|w| !known.contains(*w)).cloned())
 }
 
 fn refuse(sub: &str, why: &str) -> i32 {

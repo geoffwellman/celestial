@@ -1,12 +1,14 @@
 //! [`Mailboxes`], [`Held`] and [`Follow`] for [`Store`]: the meanings the
-//! file implementation gives (docs/mailbox-contract.md), on SQLite.
+//! file implementation gives (docs/mailbox-contract.md), on SQLite, one file
+//! per workspace.
 //!
 //! Where a file has no store equivalent, the store says so: a store has no
 //! torn line (a row is whole or absent), no migrate journal and no unread
 //! index file, so `interrupted` is always false, `finish_interrupted` does
 //! nothing, and `unread_index` is read from the rows. A corrupt line cannot
 //! be written to the store at all: `append` refuses it, and import refuses
-//! the mailbox that holds one.
+//! the mailbox that holds one. A read of a workspace with no file creates
+//! nothing (see `db`).
 
 use crate::db::{self, IoExt, Store};
 use cel_format::cursor::Cursor;
@@ -32,23 +34,24 @@ pub(crate) fn cursor_name(recipient: &str, reader: Option<&str>) -> String {
     }
 }
 
-fn cursor_names(c: &Connection, ws: &str) -> io::Result<Vec<String>> {
-    let mut names = (|| -> rusqlite::Result<Vec<String>> {
-        let mut st = c.prepare("SELECT name FROM cursor WHERE ws = ?1")?;
-        let names = st
-            .query_map([ws], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<String>>>();
-        names
-    })()
-    .io()?;
-    names.sort_by_key(|n| format!("{ws}.{n}.cursor"));
+/// Every cursor name of the workspace, in the order the files sort: by the
+/// file name `<ws>.<name>.cursor`, which is `<name>.cursor` once `<ws>.` is
+/// set aside.
+fn cursor_names(c: &Connection) -> io::Result<Vec<String>> {
+    let mut st = c.prepare("SELECT name FROM cursor").io()?;
+    let mut names = st
+        .query_map([], |r| r.get::<_, String>(0))
+        .io()?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .io()?;
+    names.sort_by_key(|n| format!("{n}.cursor"));
     Ok(names)
 }
 
-pub(crate) fn cursor_body(c: &Connection, ws: &str, name: &str) -> io::Result<Option<String>> {
+pub(crate) fn cursor_body(c: &Connection, name: &str) -> io::Result<Option<String>> {
     c.query_row(
-        "SELECT body FROM cursor WHERE ws = ?1 AND name = ?2",
-        params![ws, name],
+        "SELECT body FROM cursor WHERE name = ?1",
+        params![name],
         |r| r.get(0),
     )
     .optional()
@@ -75,112 +78,130 @@ pub(crate) fn text_lines(bytes: &[u8]) -> io::Result<Vec<(&str, bool)>> {
         .collect()
 }
 
-impl Mailboxes for Store {
-    fn path(&self, _ws: &str) -> PathBuf {
-        self.file()
+fn no_mailbox(ws: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("{ws}: there is no mailbox"),
+    )
+}
+
+impl Store {
+    /// The store of `ws` for reading its mailbox: None when the workspace has
+    /// no mailbox (a file without one, a cursor-only workspace, or no file).
+    fn mailbox_read(&self, ws: &str) -> io::Result<Option<Connection>> {
+        let Some(c) = self.open_read(ws)? else {
+            return Ok(None);
+        };
+        Ok(db::naming(&self.file(ws), db::mailbox_exists(&c))?.then_some(c))
     }
 
+    /// The rows of the mailbox `ws`, or None when it has none.
+    fn rows_of(&self, ws: &str) -> io::Result<Option<Vec<db::Row>>> {
+        let Some(c) = self.mailbox_read(ws)? else {
+            return Ok(None);
+        };
+        db::naming(&self.file(ws), db::rows(&c)).map(Some)
+    }
+}
+
+impl Mailboxes for Store {
+    fn path(&self, ws: &str) -> PathBuf {
+        self.file(ws)
+    }
+
+    /// A damaged file counts as there: the command that reads it then says why.
     fn exists(&self, ws: &str) -> bool {
-        self.connect()
-            .and_then(|c| db::mailbox_exists(&c, ws))
-            .unwrap_or(false)
+        match self.open_read(ws) {
+            Ok(Some(c)) => db::mailbox_exists(&c).unwrap_or(true),
+            Ok(None) => false,
+            Err(_) => true,
+        }
     }
 
     fn has_mail(&self, ws: &str) -> bool {
-        self.connect()
-            .and_then(|c| db::has_rows(&c, ws))
-            .unwrap_or(false)
+        match self.open_read(ws) {
+            Ok(Some(c)) => db::has_rows(&c).unwrap_or(true),
+            Ok(None) => false,
+            Err(_) => true,
+        }
     }
 
+    /// The workspaces with a mailbox, in name order. A damaged file is listed
+    /// too, so that what reads it names the damage; the others are unaffected.
     fn workspaces(&self) -> io::Result<Vec<String>> {
-        let c = self.connect()?;
-        let keys = (|| -> rusqlite::Result<Vec<String>> {
-            let mut st = c.prepare("SELECT key FROM meta WHERE substr(key, 1, 8) = 'mailbox:'")?;
-            let keys = st
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<String>>>();
-            keys
-        })()
-        .io()?;
-        let mut names: Vec<String> = keys
-            .iter()
-            .filter_map(|k| k.strip_prefix("mailbox:").map(str::to_string))
-            .collect();
-        names.sort();
-        Ok(names)
+        let mut out = Vec::new();
+        for ws in self.names()? {
+            match self.open_read(&ws) {
+                Ok(Some(c)) => {
+                    if db::mailbox_exists(&c).unwrap_or(true) {
+                        out.push(ws);
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => out.push(ws),
+            }
+        }
+        Ok(out)
     }
 
     fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>> {
-        let c = self.connect()?;
+        let c = self.mailbox_read(ws)?.ok_or_else(|| no_mailbox(ws))?;
         let after = after.map_or(-1, |a| a as i64);
         let mut st = c
-            .prepare_cached(
-                "SELECT seq, raw FROM mail WHERE ws = ?1 AND nl = 1 AND seq > ?2 ORDER BY seq",
-            )
+            .prepare_cached("SELECT seq, raw FROM mail WHERE nl = 1 AND seq > ?1 ORDER BY seq")
             .io()?;
         let lines = st
-            .query_map(params![ws, after], |r| {
+            .query_map(params![after], |r| {
                 Ok(RawLine {
                     seq: r.get::<_, i64>(0)? as u64,
                     raw: r.get::<_, String>(1)?.into_bytes(),
                 })
             })
-            .io()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .io()?;
-        Ok(lines)
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .io();
+        db::naming(&self.file(ws), lines)
     }
 
     fn create(&self, ws: &str) -> io::Result<()> {
-        db::mailbox_create(&self.connect()?, ws)
+        let c = self.open_write(ws)?;
+        db::naming(&self.file(ws), db::mailbox_create(&c))
     }
 
     fn changed(&self, ws: &str) -> Option<SystemTime> {
-        self.connect()
-            .and_then(|c| db::changed_at(&c, ws))
+        self.open_read(ws)
             .ok()
             .flatten()
+            .and_then(|c| db::changed_at(&c).ok().flatten())
     }
 
     fn stamp(&self, ws: &str) -> Option<Stamp> {
-        self.connect()
-            .and_then(|c| db::stamp_of(&c, ws))
+        self.open_read(ws)
             .ok()
             .flatten()
+            .and_then(|c| db::stamp_of(&c).ok().flatten())
     }
 
     fn look(&self, ws: &str) -> io::Result<Option<Scan>> {
-        let c = self.connect()?;
-        if !db::mailbox_exists(&c, ws)? {
-            return Ok(None);
-        }
-        Ok(Some(db::scan_of(&db::rows(&c, ws)?)))
+        Ok(self.rows_of(ws)?.map(|rows| db::scan_of(&rows)))
     }
 
     fn bytes(&self, ws: &str) -> io::Result<Vec<u8>> {
-        let c = self.connect()?;
-        if !db::mailbox_exists(&c, ws)? {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{ws}: there is no mailbox"),
-            ));
-        }
-        Ok(db::bytes_of(&db::rows(&c, ws)?))
+        let rows = self.rows_of(ws)?.ok_or_else(|| no_mailbox(ws))?;
+        Ok(db::bytes_of(&rows))
     }
 
     fn unread_index(&self, ws: &str) -> io::Result<Option<Index>> {
-        let c = self.connect()?;
-        if !db::mailbox_exists(&c, ws)? {
+        let Some(c) = self.mailbox_read(ws)? else {
             return Ok(None);
-        }
+        };
         let mut st = c
             .prepare_cached(
-                "SELECT seq, raw, to_ FROM mail WHERE ws = ?1 AND rec = 1 \
+                "SELECT seq, raw, to_ FROM mail WHERE rec = 1 \
                  AND kind IS NOT 'resolution' AND to_ IS NOT NULL ORDER BY seq",
             )
             .io()?;
         let items = st
-            .query_map([ws], |r| {
+            .query_map([], |r| {
                 let raw: String = r.get(1)?;
                 let id = db::value_of(&raw)
                     .and_then(|v| v.get("id").cloned())
@@ -191,21 +212,20 @@ impl Mailboxes for Store {
                     to: r.get(2)?,
                 })
             })
-            .io()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .io()?;
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .io();
         Ok(Some(Index {
-            items,
+            items: db::naming(&self.file(ws), items)?,
             corrupt: None,
         }))
     }
 
     fn record(&self, ws: &str, seq: u64) -> Option<Value> {
-        let c = self.connect().ok()?;
+        let c = self.open_read(ws).ok()??;
         let raw: Option<String> = c
             .query_row(
-                "SELECT raw FROM mail WHERE ws = ?1 AND seq = ?2 AND rec = 1",
-                params![ws, seq as i64],
+                "SELECT raw FROM mail WHERE seq = ?1 AND rec = 1",
+                params![seq as i64],
                 |r| r.get(0),
             )
             .optional()
@@ -223,14 +243,18 @@ impl Mailboxes for Store {
     }
 
     fn cursors(&self, ws: &str) -> Vec<String> {
-        self.connect()
-            .and_then(|c| cursor_names(&c, ws))
-            .unwrap_or_default()
+        match self.open_read(ws) {
+            Ok(Some(c)) => cursor_names(&c).unwrap_or_default(),
+            _ => Vec::new(),
+        }
     }
 
     fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<Cursor>> {
-        let c = self.connect()?;
-        Ok(cursor_body(&c, ws, name)?.map(|b| Cursor::parse(&b)))
+        let Some(c) = self.open_read(ws)? else {
+            return Ok(None);
+        };
+        let body = db::naming(&self.file(ws), cursor_body(&c, name))?;
+        Ok(body.map(|b| Cursor::parse(&b)))
     }
 
     fn interrupted(&self, _ws: &str) -> bool {
@@ -246,17 +270,14 @@ impl Mailboxes for Store {
     }
 
     fn follow(&self, ws: &str) -> Box<dyn Follow> {
-        let last = self
-            .connect()
-            .and_then(|c| {
-                c.query_row(
-                    "SELECT COALESCE(MAX(seq), 0) FROM mail WHERE ws = ?1",
-                    [ws],
-                    |r| r.get::<_, i64>(0),
-                )
-                .io()
-            })
-            .unwrap_or(0);
+        let last = match self.open_read(ws) {
+            Ok(Some(c)) => c
+                .query_row("SELECT COALESCE(MAX(seq), 0) FROM mail", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0),
+            _ => 0,
+        };
         Box::new(StoreFollow {
             store: self.clone(),
             ws: ws.to_string(),
@@ -264,15 +285,17 @@ impl Mailboxes for Store {
         })
     }
 
+    /// The folder: every workspace's file is in it, so one inotify watch on the
+    /// folder sees every write.
     fn wake_dir(&self, _ws: &str) -> PathBuf {
         self.dir().to_path_buf()
     }
 }
 
-/// One mailbox held for writing, by a lock of its own ([`Store::lock`]): a
-/// hold of one mailbox keeps nobody from another. Each change is a
-/// transaction committed before its call returns, so an `Ok` is mail kept
-/// and a commit that fails (a full disk) is the caller's error.
+/// One workspace's mailbox held for writing, by its own lock
+/// ([`Store::lock`]): a hold of one mailbox keeps nobody from another. Each
+/// change is a transaction committed before its call returns, so an `Ok` is
+/// mail kept and a commit that fails (a full disk) is the caller's error.
 pub struct StoreHeld {
     conn: Connection,
     ws: String,
@@ -283,32 +306,37 @@ pub struct StoreHeld {
 impl StoreHeld {
     fn take(store: &Store, ws: &str) -> io::Result<StoreHeld> {
         let lock = store.lock(ws)?;
-        let conn = store.connect()?;
+        let conn = store.open_write(ws)?;
+        let file = store.file(ws);
         // Asked first: a hold that only reads writes nothing.
-        if !db::mailbox_exists(&conn, ws)? {
-            db::mailbox_create(&conn, ws)?;
+        if !db::naming(&file, db::mailbox_exists(&conn))? {
+            db::naming(&file, db::mailbox_create(&conn))?;
         }
         Ok(StoreHeld {
             conn,
             ws: ws.to_string(),
-            file: store.file(),
+            file,
             _lock: lock,
         })
     }
 
     /// Runs `f` as one transaction: all of its changes kept, or none.
     fn step<T>(&self, f: impl FnOnce(&Connection) -> io::Result<T>) -> io::Result<T> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).io()?;
-        let v = f(&tx)?;
-        db::mark_written(&tx, &self.ws)?;
-        tx.commit().io()?;
-        Ok(v)
+        let done = (|| {
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).io()?;
+            let v = f(&tx)?;
+            db::mark_written(&tx)?;
+            tx.commit().io()?;
+            Ok(v)
+        })();
+        db::naming(&self.file, done)
     }
 }
 
 impl Held for StoreHeld {
     fn load(&self) -> io::Result<Scan> {
-        Ok(db::scan_of(&db::rows(&self.conn, &self.ws)?))
+        let rows = db::naming(&self.file, db::rows(&self.conn))?;
+        Ok(db::scan_of(&rows))
     }
 
     fn append(&self, lines: &str) -> io::Result<()> {
@@ -339,8 +367,8 @@ impl Held for StoreHeld {
             // have joined the new line to it.
             let last: Option<(i64, bool)> = c
                 .query_row(
-                    "SELECT seq, nl FROM mail WHERE ws = ?1 ORDER BY seq DESC LIMIT 1",
-                    [&self.ws],
+                    "SELECT seq, nl FROM mail ORDER BY seq DESC LIMIT 1",
+                    [],
                     |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == 1)),
                 )
                 .optional()
@@ -351,14 +379,14 @@ impl Held for StoreHeld {
                 added += 1;
             }
             let mut ins = c
-                .prepare_cached("INSERT INTO mail (ws, raw, rec, nl) VALUES (?1, ?2, ?3, 1)")
+                .prepare_cached("INSERT INTO mail (raw, rec, nl) VALUES (?1, ?2, 1)")
                 .io()?;
             for (line, rec) in lines.split('\n').zip(recs) {
-                ins.execute(params![self.ws, line, rec]).io()?;
+                ins.execute(params![line, rec]).io()?;
                 added += line.len() as u64 + 1;
             }
-            let len = db::len_of(c, &self.ws)? + added;
-            db::mark_changed(c, &self.ws, len)
+            let len = db::len_of(c)? + added;
+            db::mark_changed(c, len)
         })
     }
 
@@ -369,7 +397,7 @@ impl Held for StoreHeld {
             // every other line is removed.
             let kept = text_lines(keep)?;
             let mut ptr = 0usize;
-            for r in db::rows(c, &self.ws)? {
+            for r in db::rows(c)? {
                 if ptr < kept.len() && kept[ptr].0 == r.raw {
                     let want_nl = kept[ptr].1;
                     if r.nl != want_nl {
@@ -393,8 +421,8 @@ impl Held for StoreHeld {
                     ),
                 ));
             }
-            let len = db::bytes_of(&db::rows(c, &self.ws)?).len() as u64;
-            db::mark_changed(c, &self.ws, len)
+            let len = db::bytes_of(&db::rows(c)?).len() as u64;
+            db::mark_changed(c, len)
         })
     }
 
@@ -402,8 +430,8 @@ impl Held for StoreHeld {
         self.step(|c| {
             for (line, nl) in text_lines(lines)? {
                 c.execute(
-                    "INSERT INTO mail_archive (ws, raw, nl) VALUES (?1, ?2, ?3)",
-                    params![self.ws, line, i64::from(nl)],
+                    "INSERT INTO mail_archive (raw, nl) VALUES (?1, ?2)",
+                    params![line, i64::from(nl)],
                 )
                 .io()?;
             }
@@ -415,9 +443,9 @@ impl Held for StoreHeld {
         let name = cursor_name(recipient, reader);
         self.step(|c| {
             c.execute(
-                "INSERT INTO cursor (ws, name, body) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT (ws, name) DO UPDATE SET body = excluded.body",
-                params![self.ws, name, mark],
+                "INSERT INTO cursor (name, body) VALUES (?1, ?2) \
+                 ON CONFLICT (name) DO UPDATE SET body = excluded.body",
+                params![name, mark],
             )
             .io()
             .map(drop)
@@ -434,7 +462,7 @@ impl Held for StoreHeld {
         self.step(|c| {
             // The mailbox: a line whose `to` is a legacy name is re-written, and
             // every line ends in a newline, as a file rewrite leaves it.
-            for r in db::rows(c, &self.ws)? {
+            for r in db::rows(c)? {
                 let new = if r.rec {
                     migrate_line(&r.raw, &pairs)
                 } else {
@@ -448,16 +476,16 @@ impl Held for StoreHeld {
                     .io()?;
                 }
             }
-            let len = db::bytes_of(&db::rows(c, &self.ws)?).len() as u64;
-            db::mark_changed(c, &self.ws, len)?;
+            let len = db::bytes_of(&db::rows(c)?).len() as u64;
+            db::mark_changed(c, len)?;
 
             // The cursors: each target folds in the legacy names that point at
             // it, by the same rule as the file migration.
-            let names = cursor_names(c, &self.ws)?;
+            let names = cursor_names(c)?;
             for (t, rd) in migration_groups(&names, &pairs) {
                 let reader = (!rd.is_empty()).then_some(rd.as_str());
                 let target_name = cursor_name(&t, reader);
-                let target = cursor_body(c, &self.ws, &target_name)?.map(|b| Cursor::parse(&b));
+                let target = cursor_body(c, &target_name)?.map(|b| Cursor::parse(&b));
                 let srcs: Vec<String> = pairs
                     .iter()
                     .filter(|(_, v)| *v == t)
@@ -465,23 +493,22 @@ impl Held for StoreHeld {
                     .collect();
                 let mut legacy = Vec::with_capacity(srcs.len());
                 for n in &srcs {
-                    let body = cursor_body(c, &self.ws, &cursor_name(n, reader))?;
+                    let body = cursor_body(c, &cursor_name(n, reader))?;
                     legacy.push((n.as_str(), body.map(|b| Cursor::parse(&b))));
                 }
-                let mailbox =
-                    || -> io::Result<Vec<u8>> { Ok(db::bytes_of(&db::rows(c, &self.ws)?)) };
+                let mailbox = || -> io::Result<Vec<u8>> { Ok(db::bytes_of(&db::rows(c)?)) };
                 if let Some(out) = fold_cursor(&mut || mailbox(), &pairs, &t, target, &legacy)? {
                     c.execute(
-                        "INSERT INTO cursor (ws, name, body) VALUES (?1, ?2, ?3) \
-                         ON CONFLICT (ws, name) DO UPDATE SET body = excluded.body",
-                        params![self.ws, target_name, out.render()],
+                        "INSERT INTO cursor (name, body) VALUES (?1, ?2) \
+                         ON CONFLICT (name) DO UPDATE SET body = excluded.body",
+                        params![target_name, out.render()],
                     )
                     .io()?;
                 }
                 for n in &srcs {
                     c.execute(
-                        "DELETE FROM cursor WHERE ws = ?1 AND name = ?2",
-                        params![self.ws, cursor_name(n, reader)],
+                        "DELETE FROM cursor WHERE name = ?1",
+                        params![cursor_name(n, reader)],
                     )
                     .io()?;
                 }
@@ -502,15 +529,15 @@ pub struct StoreFollow {
 
 impl Follow for StoreFollow {
     fn new_lines(&mut self) -> Vec<Vec<u8>> {
-        let Ok(c) = self.store.connect() else {
+        let Ok(Some(c)) = self.store.open_read(&self.ws) else {
             return Vec::new();
         };
         let rows = (|| -> rusqlite::Result<Vec<(i64, String)>> {
             let mut st = c.prepare_cached(
-                "SELECT seq, raw FROM mail WHERE ws = ?1 AND seq > ?2 AND nl = 1 ORDER BY seq",
+                "SELECT seq, raw FROM mail WHERE seq > ?1 AND nl = 1 ORDER BY seq",
             )?;
             let rows = st
-                .query_map(params![self.ws, self.last], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![self.last], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<(i64, String)>>>();
             rows
         })();
@@ -547,12 +574,12 @@ mod tests {
         let s = Store::at(&d);
         // A deferred constraint is checked at COMMIT: the insert succeeds and
         // the commit fails, as it does when the disk fills up.
-        s.connect()
+        s.open_write("w")
             .unwrap()
             .execute_batch(
                 "CREATE TABLE p (id INTEGER PRIMARY KEY); \
                  CREATE TABLE q (p INTEGER REFERENCES p (id) DEFERRABLE INITIALLY DEFERRED); \
-                 CREATE TRIGGER t AFTER INSERT ON mail WHEN new.id = 'bad' \
+                 CREATE TRIGGER t AFTER INSERT ON mail WHEN new.raw = '{\"id\":\"bad\"}' \
                  BEGIN INSERT INTO q VALUES (1); END;",
             )
             .unwrap();
