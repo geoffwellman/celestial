@@ -1190,7 +1190,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     });
     const readIds = async () => {
       const had = homeIds.get(k);
-      const r = await within(idP, had && Date.now() - had.at <= HOME_IDS_MAX ? HELD_WAIT() : wait);
+      // the full wait, also with a roster held: the one from before is not named in `loading` (the Agents page would go blank)
+      const r = await within(idP, wait);
       if (!r) {
         // a roster that failed answers with the last one, or none
         idP.then(() => { if (goodRead('agents')) arrived(); }, () => {});
@@ -1686,10 +1687,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     return n;
   };
-  const backlogFeed = async (wss) => {
+  // `wait`: how long to wait for a new read, for a caller that does not say what is still being read (the PR cards)
+  const backlogFeed = async (wss, wait = undefined) => {
     const now = Date.now();
     const per = await Promise.all(wss.map(async (ws) => {
-      const r = await withinSaid(backlogRead(ws), (c) => !!c?.v && !c.failed, () => (blReads[ws.name]?.v ? blReads[ws.name] : null));
+      const r = await withinSaid(backlogRead(ws), (c) => !!c?.v && !c.failed, () => (blReads[ws.name]?.v ? blReads[ws.name] : null), wait);
       const c = r && r.v;
       const state = !c ? 'loading' : !c.v ? (c.failed ? 'unavailable' : 'loading')
         : c.saved ? (now - c.good > BL_STALE() ? (c.failed ? 'unavailable' : 'loading') : c.failed ? 'stale' : 'read') : !c.failed ? 'read' : now - c.good > BL_STALE() ? 'unavailable' : 'stale';
@@ -3062,7 +3064,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     workspaces,
     homeOf: (wss) => slow(`pulls:home:${wsKey(wss)}`, 3000, () => home(wss, false)),
     checkpointOf: (wss) => checkpointFeed(wss),
-    backlogOf: (wss) => backlogFeed(wss),
+    backlogOf: (wss) => backlogFeed(wss, FAST_WAIT()),
     listedOf: (kind, wss, days) => listedInfo(kind, wss, days, true),
     withheldPr,
     // A legacy call can need the original head label as well as the forge's ref.

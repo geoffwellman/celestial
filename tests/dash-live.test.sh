@@ -193,6 +193,19 @@ test_live_an_agent_change_shows_when_its_slow_read_is_done() {
   _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
 }
 
+# Home has an agent list from before; the new one takes 0.6 s. One ask after the change has the change, or says it is still
+# reading the agents: an old list is never given as the whole answer (b108, the reviewer's finding on #852).
+test_live_one_ask_after_an_agent_change_is_never_an_old_list_given_as_final() {
+  _live_boot
+  local i body; for i in {1..40}; do curl -fsS "$base/home?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
+  sleep 3.2
+  printf '#!/bin/sh\nsleep 0.6\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
+  printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
+  body="$(curl -fsS "$base/home?ws=alpha")"
+  jq -e 'any(.agents[]; .name == "widget-orch" and .status == "working") or (.loading | index("agents") != null)' <<<"$body" >/dev/null ||
+    { echo "an old agent list was given as final: $(jq -c '{loading, agents: [.agents[].name]}' <<<"$body")"; return 1; }
+}
+
 # The worst moment for a change: just after the roster was read, inside the 3 s before it may be read again. Every part of
 # Home is late here, as on a busy box.
 test_live_an_agent_change_just_after_a_read_still_shows_within_five_seconds() {
