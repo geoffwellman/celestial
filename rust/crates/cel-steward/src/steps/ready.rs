@@ -517,7 +517,7 @@ fn ready_clear(t: &Tick, ws: &str, id: &str, message: &str) {
     if !t.inbox.mail.exists(ws) {
         return;
     }
-    let n = {
+    {
         let Ok(mb) = t.inbox.mail.hold(ws) else {
             return;
         };
@@ -525,11 +525,11 @@ fn ready_clear(t: &Tick, ws: &str, id: &str, message: &str) {
             Ok(s) if s.corrupt.is_none() => clear_items(&s, id).unwrap_or_default(),
             _ => Vec::new(),
         };
-        items
+        let lines: Vec<String> = items
             .iter()
             .filter(|(iid, _)| !iid.is_empty())
-            .filter(|(iid, ito)| {
-                mb.append(&record(&[
+            .map(|(iid, ito)| {
+                record(&[
                     ("id", &id_now()),
                     ("ts", &iso_now()),
                     ("kind", "resolution"),
@@ -537,13 +537,12 @@ fn ready_clear(t: &Tick, ws: &str, id: &str, message: &str) {
                     ("by", "steward"),
                     ("to", ito),
                     ("message", message),
-                ]))
-                .is_ok()
+                ])
             })
-            .count()
-    };
-    if n == 0 {
-        return;
+            .collect();
+        if lines.is_empty() || mb.append(&lines.join("\n")).is_err() {
+            return;
+        }
     }
     t.inbox
         .send(ws, "root", "status", "", &format!("cleared: {message}"));

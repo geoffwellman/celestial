@@ -48,21 +48,40 @@ fn readers(mb: &dyn Mailboxes, ws: &str, recipients: &BTreeSet<String>) -> io::R
     Ok(out)
 }
 
-fn unread_by(recs: &[&Value], readers: &[Reader]) -> BTreeMap<String, Vec<String>> {
-    readers
-        .iter()
-        .map(|(key, who, cur)| {
-            let ids = recs
-                .iter()
-                .filter(|v| v.get_str("kind") != Some("resolution"))
-                .filter(|v| matches!(v.get_str("to"), Some(t) if t == who || t == "all"))
-                .filter_map(|v| v.get("id"))
-                .filter(|id| cur.as_ref().is_none_or(|c| c.unread(id)))
-                .map(Value::compact)
-                .collect();
-            (key.clone(), ids)
-        })
-        .collect()
+/// The mail each reader can have unread, by whom it is addressed to: the id
+/// and its place in the mailbox. Made once, since a box has over a thousand
+/// readers and each looks only at its own and at `all`'s.
+#[derive(Default)]
+struct Addressed(BTreeMap<String, Vec<(usize, Value)>>);
+
+impl Addressed {
+    fn add(&mut self, at: usize, to: &str, id: &Value) {
+        let mine = match self.0.get_mut(to) {
+            Some(m) => m,
+            None => self.0.entry(to.to_string()).or_default(),
+        };
+        mine.push((at, id.clone()));
+    }
+
+    fn unread(&self, readers: &[Reader]) -> BTreeMap<String, Vec<String>> {
+        readers
+            .iter()
+            .map(|(key, who, cur)| {
+                let everyone = (who != "all").then_some("all");
+                let mut ids: Vec<&(usize, Value)> = std::iter::once(who.as_str())
+                    .chain(everyone)
+                    .filter_map(|to| self.0.get(to))
+                    .flatten()
+                    .filter(|(_, id)| cur.as_ref().is_none_or(|c| c.unread(id)))
+                    .collect();
+                ids.sort_unstable_by_key(|(at, _)| *at);
+                (
+                    key.clone(),
+                    ids.iter().map(|(_, id)| id.compact()).collect(),
+                )
+            })
+            .collect()
+    }
 }
 
 /// `open_items`' count per id, from the updates and the resolutions.
@@ -84,20 +103,24 @@ fn tallies(recs: &[&Value]) -> (BTreeSet<String>, BTreeMap<String, u64>) {
 
 fn open_by(recs: &[&Value], recipients: &BTreeSet<String>) -> BTreeMap<String, Vec<(String, u64)>> {
     let (resolved, updates) = tallies(recs);
+    // The open items once, then each recipient's of them.
+    let open: Vec<(&str, String, u64)> = recs
+        .iter()
+        .filter(|v| matches!(v.get_str("kind"), Some("decision" | "blocked")))
+        .filter_map(|v| Some((v.get_str("to")?, v.get("id")?.compact())))
+        .filter(|(_, id)| !resolved.contains(id))
+        .map(|(to, id)| {
+            let n = 1 + updates.get(&id).copied().unwrap_or(0);
+            (to, id, n)
+        })
+        .collect();
     recipients
         .iter()
         .map(|who| {
-            let items = recs
+            let items = open
                 .iter()
-                .filter(|v| matches!(v.get_str("kind"), Some("decision" | "blocked")))
-                .filter(|v| matches!(v.get_str("to"), Some(t) if t == who || t == "all"))
-                .filter_map(|v| v.get("id"))
-                .map(Value::compact)
-                .filter(|id| !resolved.contains(id))
-                .map(|id| {
-                    let n = 1 + updates.get(&id).copied().unwrap_or(0);
-                    (id, n)
-                })
+                .filter(|(to, _, _)| to == who || *to == "all")
+                .map(|(_, id, n)| (id.clone(), *n))
                 .collect();
             (who.clone(), items)
         })
@@ -122,8 +145,18 @@ pub fn of_files(mb: &dyn Mailboxes, ws: &str) -> io::Result<Meaning> {
         }
     }
     let rs = readers(mb, ws, &recipients)?;
+    let mut mail = Addressed::default();
+    for (at, v) in recs.iter().enumerate() {
+        if let (true, Some(to), Some(id)) = (
+            v.get_str("kind") != Some("resolution"),
+            v.get_str("to"),
+            v.get("id"),
+        ) {
+            mail.add(at, to, id);
+        }
+    }
     Ok(Meaning {
-        unread: unread_by(&recs, &rs),
+        unread: mail.unread(&rs),
         open: open_by(&recs, &recipients),
     })
 }
@@ -166,23 +199,28 @@ pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
     }
     let recs: Vec<&Value> = every.iter().collect();
     let rs = readers(store, ws, &recipients)?;
-    // The unread rows: the reader's own candidates, straight from the indexed
-    // columns; the cursor then decides, as it does for files.
-    let mut unread = BTreeMap::new();
-    for (key, who, cur) in &rs {
-        let rows = parse(
-            "SELECT raw FROM mail WHERE ws = ?1 AND rec = 1 AND kind IS NOT 'resolution' \
-             AND to_ IN (?2, 'all') ORDER BY seq",
-            &[ws, who.as_str()],
-        )?;
-        let ids = rows
-            .iter()
-            .filter_map(|v| v.get("id"))
-            .filter(|id| cur.as_ref().is_none_or(|c| c.unread(id)))
-            .map(Value::compact)
-            .collect();
-        unread.insert(key.clone(), ids);
+    // The unread rows: whom each is for and what is no resolution, straight
+    // from the store's columns; the cursor then decides, as it does for files.
+    let mut mail = Addressed::default();
+    {
+        let mut st = c
+            .prepare(
+                "SELECT to_, raw FROM mail WHERE ws = ?1 AND rec = 1 AND to_ IS NOT NULL \
+                 AND kind IS NOT 'resolution' ORDER BY seq",
+            )
+            .map_err(io::Error::other)?;
+        let mut rows = st.query([ws]).map_err(io::Error::other)?;
+        let mut at = 0;
+        while let Some(r) = rows.next().map_err(io::Error::other)? {
+            let to: String = r.get(0).map_err(io::Error::other)?;
+            let raw: String = r.get(1).map_err(io::Error::other)?;
+            if let Some(id) = db::value_of(&raw).as_ref().and_then(|v| v.get("id")) {
+                mail.add(at, &to, id);
+            }
+            at += 1;
+        }
     }
+    let unread = mail.unread(&rs);
     // Open items: the decisions and blockers addressed to each recipient.
     let open = open_by(&recs, &recipients);
     Ok(Meaning { unread, open })
@@ -191,6 +229,40 @@ pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both sides of a verify go through this, so it is checked against
+    /// answers written out here and not against itself.
+    #[test]
+    fn each_reader_sees_its_own_mail_and_everyones_in_order() {
+        let mail = [
+            ("ana", "1"),
+            ("all", "2"),
+            ("bo", "3"),
+            ("ana", "4"),
+            ("all", "2"),
+            ("ana", "3"),
+        ];
+        let mut a = Addressed::default();
+        for (at, (to, id)) in mail.iter().enumerate() {
+            a.add(at, to, &Value::str(*id));
+        }
+        let reader = |key: &str, who: &str, cur: Option<&str>| -> Reader {
+            (key.into(), who.into(), cur.map(Cursor::parse))
+        };
+        let got = a.unread(&[
+            reader("ana", "ana", None),
+            reader("ana.ops", "ana", Some("2")),
+            reader("bo", "bo", Some("3")),
+            reader("all", "all", None),
+            reader("cy", "cy", None),
+        ]);
+        let ids = |l: &[&str]| l.iter().map(|i| format!("\"{i}\"")).collect::<Vec<_>>();
+        assert_eq!(got["ana"], ids(&["1", "2", "4", "2", "3"]));
+        assert_eq!(got["ana.ops"], ids(&["4", "3"]));
+        assert_eq!(got["bo"], ids(&[]));
+        assert_eq!(got["all"], ids(&["2", "2"]));
+        assert_eq!(got["cy"], ids(&["2", "2"]));
+    }
 
     #[test]
     fn an_update_counts_and_a_resolution_closes_an_item() {

@@ -37,7 +37,7 @@ pub fn accept(dir: &Path, ws: &str, batch: &[u8]) -> Result<usize, String> {
         .iter()
         .filter_map(|e| e.value.get("id").map(Value::interp))
         .collect();
-    let mut n = 0;
+    let mut new: Vec<String> = Vec::new();
     for raw in batch.split(|&b| b == b'\n') {
         let Ok(Some(v)) = parse_line(raw) else {
             continue;
@@ -48,11 +48,15 @@ pub fn accept(dir: &Path, ws: &str, batch: &[u8]) -> Result<usize, String> {
         if !have.insert(id) {
             continue;
         }
-        mb.append(&v.compact())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        n += 1;
+        new.push(v.compact());
     }
-    Ok(n)
+    // One append for the batch. One that fails is sent again whole, and what
+    // of it is here by then is passed over by its id.
+    if !new.is_empty() {
+        mb.append(&new.join("\n"))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(new.len())
 }
 
 /// The longest line an outbox keeps: one longer can never be carried up
