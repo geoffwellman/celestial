@@ -119,6 +119,11 @@ fn kind_wanted(raw: &[u8], kinds: &[String]) -> bool {
     let Ok(text) = std::str::from_utf8(raw) else {
         return false;
     };
+    // A record of a kind holds the kind's name as a JSON string, so a line without one of
+    // those is no such record: the parse is for the lines that pass that.
+    if !kinds.iter().any(|k| text.contains(&format!("\"{k}\""))) {
+        return false;
+    }
     cel_format::json::parse_object(text).is_some_and(
         |v| matches!(v.get("kind"), Some(Value::Str(k)) if kinds.iter().any(|w| w == k)),
     )
