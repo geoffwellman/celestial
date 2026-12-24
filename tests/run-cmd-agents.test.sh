@@ -830,16 +830,33 @@ _claude_line_is() { # <wanted> <role> [launch words]
   [ "$got" = "$1" ] || { printf '%s\n  wanted %s\n  got    %s\n' "${*:2}" "$1" "$got"; return 1; }
 }
 
+# In three tests: each line is a whole launch, about 3.4 s on the box, and all seventeen in one went past a CI runner's 120 s.
 test_a_claude_gateway_launch_with_a_model_on_its_line_runs_on_its_workspaces_pool() {
   _claude_line_ws; _pools_apply
-  local fail=0 what d="$T/.cel/solo/bundle/lane-ui"
+  local fail=0 what
   for what in orchestrator lead direct lane; do
     _claude_line_is "work/claude-opus-5-5 work/claude-opus-5-6" "$what" --model claude-opus-5-5 || fail=1
     _claude_line_is "work/claude-opus-5-6 work/claude-opus-5-6" "$what" --model opus || fail=1
+  done
+  _pools_clean
+  return "$fail"
+}
+
+test_a_claude_gateway_launch_with_a_pools_model_on_its_line_runs_on_that_pool() {
+  _claude_line_ws; _pools_apply
+  local fail=0 what
+  for what in orchestrator lead direct lane; do
     _claude_line_is "personal/claude-opus-5-5 personal/claude-opus-5-6" "$what" --model personal/claude-opus-5-5 || fail=1
   done
   # the gateway's own spelling, as pi and omp take it
   _claude_line_is "work/claude-opus-5-5 work/claude-opus-5-6" orchestrator --model ompgw-claude/claude-opus-5-5 || fail=1
+  _pools_clean
+  return "$fail"
+}
+
+test_a_claude_gateway_launch_keeps_a_long_context_mark_and_a_lanes_remembered_model() {
+  _claude_line_ws; _pools_apply
+  local fail=0 what d="$T/.cel/solo/bundle/lane-ui"
   # a model marked for the long context, by alias or by id
   _claude_line_is "work/claude-opus-5-6[1m] work/claude-opus-5-6" orchestrator --model 'opus[1m]' || fail=1
   _claude_line_is "work/claude-opus-5-5[1m] work/claude-opus-5-6" lane --model 'claude-opus-5-5[1m]' || fail=1
