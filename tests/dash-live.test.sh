@@ -26,6 +26,9 @@ case "$*" in *--state\ open*) cat "$PRS_FILE" ;; *) printf '[]' ;; esac
 STUB
   printf '#!/bin/sh\necho '\''{"result":{"agents":[],"workspaces":[],"panes":[]}}'\''\n' > "$T/bin/herdr"
   chmod +x "$T/bin/gh" "$T/bin/herdr"
+  _live_launch
+}
+_live_launch() { # the dashboard on the state folder as it is: the first start, or one more after _dash_stop_group
   _dash_launch "$T/dash.log" "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"acme/widget\"}],\"services\":[]}" "$T/bin:$PATH"
   base="http://127.0.0.1:$DASH_PORT/api/v2"
 }
@@ -204,6 +207,24 @@ test_live_one_ask_after_an_agent_change_is_never_an_old_list_given_as_final() {
   body="$(curl -fsS "$base/home?ws=alpha")"
   jq -e 'any(.agents[]; .name == "widget-orch" and .status == "working") or (.loading | index("agents") != null)' <<<"$body" >/dev/null ||
     { echo "an old agent list was given as final: $(jq -c '{loading, agents: [.agents[].name]}' <<<"$body")"; return 1; }
+}
+
+# After a restart the page shows its saved copy at once and the live read runs behind it. That read's answer goes to nobody,
+# so the open page is told when it is in (b108): left to its own next look, it showed the live answer up to 2 s late. Every
+# part is waited for here, so no part says it arrived late by itself.
+test_live_a_page_on_its_saved_copy_is_told_when_the_live_answer_is_in() {
+  export CEL_DASH_SNAPSHOT_FAST_MS=9000
+  _live_boot
+  local i body start
+  for i in {1..60}; do curl -fsS "$base/home?ws=alpha" >/dev/null; compgen -G "$T/state/dash-saved/home.*" >/dev/null && break; sleep 0.2; done
+  compgen -G "$T/state/dash-saved/home.*" >/dev/null || { echo "Home was never saved"; return 1; }
+  printf '#!/bin/sh\nsleep 2\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
+  _dash_stop_group "$DASH_PID"; _live_launch
+  _live_open 'w=/api/v2/home%3Fws%3Dalpha'
+  start="$(date +%s%3N)"
+  body="$(curl -fsS "$base/home?ws=alpha")"
+  jq -e '.saved == true and (.loading | length > 0)' <<<"$body" >/dev/null || { echo "not the saved copy: $(jq -c '{saved, loading}' <<<"$body")"; return 1; }
+  _live_follow 'home?ws=alpha' '(.saved | not) and .loading == [] and any(.agents[]; .name == "widget-orch")' 12000 "$start"
 }
 
 # The worst moment for a change: just after the roster was read, inside the 3 s before it may be read again. Every part of

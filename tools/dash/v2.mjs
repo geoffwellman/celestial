@@ -4184,12 +4184,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     settleAndSave(name, key, v, meta);
     return { code: 200, v: await afterLive(name, key, v, url, req) };
   };
-  // the live read behind a copy, one at a time per screen: it settles the screen, and its answer is given to nobody
+  // the live read behind a copy, one at a time per screen: it settles the screen, and its answer is given to nobody, so the
+  // open pages are told it is in (they ask again at once, not at their next look). Only when it settled: a read that was
+  // not whole is asked for again at the pages' own pace, never in a loop of its own.
   const readBehind = (name, key, req, url) => {
     const sk = `${name}:${key}`;
     if (behindNow.has(sk)) return;
     behindNow.add(sk);
-    liveRun(name, key, req, url).catch(() => {}).finally(() => behindNow.delete(sk));
+    liveRun(name, key, req, url).catch(() => {}).finally(() => { behindNow.delete(sk); if (settled.has(sk)) arrived(); });
   };
   // one screen's answer: the copy at once while its screen is not settled (its live read starts behind it); else the live
   // answer, which waits as its feeds do and keeps the rows they hold.
