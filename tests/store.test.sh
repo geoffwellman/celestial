@@ -89,7 +89,7 @@ test_store_import_again_skips_unchanged_and_takes_the_tail() {
   rm -rf "$F" "$S"
 }
 
-# A mailbox or an archive whose file went away stays in the store until --replace says the files win; then it leaves,
+# A mailbox or an archive whose file went away stays in the store until --replace names its workspace; then it leaves,
 # and the same file coming back is taken whole: what the store remembers of an earlier import must not make it skip it.
 test_store_import_takes_back_a_mailbox_that_went_away() {
   _store_fixture
@@ -108,7 +108,7 @@ test_store_import_takes_back_a_mailbox_that_went_away() {
     out="$(_store import --from "$F" --to "$S" 2>&1)" && { echo "import dropped $f unasked: $out"; rm -rf "$F" "$S" "$away"; return 1; }
     assert_contains "$out" "widget: $kept" || { rm -rf "$F" "$S" "$away"; return 1; }
     assert_contains "$out" "alpha: 1 records" || { rm -rf "$F" "$S" "$away"; return 1; }
-    out="$(_store import --from "$F" --to "$S" --replace)"
+    out="$(_store import --from "$F" --to "$S" --replace widget)"
     assert_contains "$out" "widget: $went" || { rm -rf "$F" "$S" "$away"; return 1; }
     out="$(_store verify --from "$F" --to "$S")" || { echo "after $f went: $out"; rm -rf "$F" "$S" "$away"; return 1; }
     mv "$away/$f" "$F/"

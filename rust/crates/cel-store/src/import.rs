@@ -71,8 +71,9 @@ pub fn file_workspaces(src: &Path) -> io::Result<BTreeSet<String>> {
 ///
 /// The files are taken over the store only while the store is a copy of them:
 /// a workspace changed in the store since its last import, or whose mail is
-/// only in the store, is refused, unless `replace` says the files win.
-pub fn import(src: &Path, store: &Store, replace: bool) -> io::Result<Outcome> {
+/// only in the store, is refused, unless `replace` names it: there the files
+/// win.
+pub fn import(src: &Path, store: &Store, replace: &BTreeSet<String>) -> io::Result<Outcome> {
     let dir = store.dir();
     std::fs::create_dir_all(dir)?;
     let _lock = lock_store_import(dir)?;
@@ -80,8 +81,14 @@ pub fn import(src: &Path, store: &Store, replace: bool) -> io::Result<Outcome> {
     let mut out = Outcome::default();
     let mut wss = file_workspaces(src)?;
     wss.extend(db::known(&conn)?);
+    if let Some(ws) = replace.iter().find(|w| !wss.contains(*w)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("--replace {ws}: neither the files nor the store know that workspace - nothing was imported"),
+        ));
+    }
     for ws in wss {
-        match import_one(store, &conn, src, &ws, replace)? {
+        match import_one(store, &conn, src, &ws, replace.contains(&ws))? {
             Ok(line) => out.lines.push(line),
             Err(why) => out.refused.push(why),
         }
@@ -282,7 +289,7 @@ fn import_one(
     if !replace {
         if let Some(why) = only_here(conn, ws, mail.is_some(), arc.is_some())? {
             return Ok(Err(format!(
-                "{ws}: {why} - not imported; cel store import --replace takes the files instead, and what only the store holds is lost"
+                "{ws}: {why} - not imported; cel store import --replace {ws} takes the files instead, and what only the store holds of it is lost"
             )));
         }
     }

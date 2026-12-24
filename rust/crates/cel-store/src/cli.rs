@@ -8,11 +8,12 @@
 use crate::db::Store;
 use crate::{export, import, verify};
 use cel_format::mailbox::box_inbox_dir;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "cel store - the inbox's mailboxes in one SQLite file, <folder>/cel.db
-  cel store import [--from DIR] [--to DIR] [--replace]  read the files of DIR into the store in DIR-to; what was
-                                changed in the store since its last import is kept, unless --replace lets the files win
+  cel store import [--from DIR] [--to DIR] [--replace WS]...  read the files of DIR into the store in DIR-to; a workspace
+                                changed in the store since its last import is refused, unless --replace names it: the files win
   cel store verify [--from DIR] [--to DIR] check the store against the files: each record, then what the readers see
   cel store export [--from DIR] --to DIR    write the store back as files, byte for byte
 DIR defaults to this box's inbox folder for import (with --to) and verify, but
@@ -32,14 +33,21 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("cel store: no such verb '{sub}'\n{USAGE}");
         return 2;
     }
-    let (mut from, mut to, mut replace) = (None::<PathBuf>, None::<PathBuf>, false);
+    let (mut from, mut to) = (None::<PathBuf>, None::<PathBuf>);
+    let mut replace = BTreeSet::new();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let slot = match a.as_str() {
-            "--replace" if sub == "import" => {
-                replace = true;
-                continue;
-            }
+            "--replace" if sub == "import" => match it.next() {
+                Some(ws) if !ws.starts_with("--") => {
+                    replace.insert(ws.clone());
+                    continue;
+                }
+                _ => {
+                    eprintln!("cel store import: --replace needs a workspace");
+                    return 2;
+                }
+            },
             "--from" => &mut from,
             "--to" => &mut to,
             other => {
@@ -65,7 +73,7 @@ pub fn main(args: &[String]) -> i32 {
         );
     }
     let result = match sub {
-        "import" => run_import(&from, to, &real, replace),
+        "import" => run_import(&from, to, &real, &replace),
         "verify" => run_verify(&from, to),
         "export" => run_export(&from, to, &real),
         _ => unreachable!("the verb was checked above"),
@@ -83,7 +91,7 @@ fn run_import(
     from: &Path,
     to: Option<PathBuf>,
     real: &Path,
-    replace: bool,
+    replace: &BTreeSet<String>,
 ) -> std::io::Result<i32> {
     let to = match to {
         Some(t) => t,

@@ -87,8 +87,15 @@ fn mail_only_the_store_holds_is_kept_until_told_otherwise() {
     assert_eq!(b.cel("import", "files", "store", &[]), 1);
     assert_eq!(b.mail("w"), rec("1") + &rec("2"));
     assert_eq!(b.mail("quiet"), rec("5") + &rec("6"));
-    // Told that the files win, nothing is there twice.
-    assert_eq!(b.cel("import", "files", "store", &["--replace"]), 0);
+    // Told that the files win for another, this one is refused all the same.
+    let other = ["--replace", "quiet"];
+    assert_eq!(b.cel("import", "files", "store", &other), 1);
+    assert_eq!(b.mail("w"), rec("1") + &rec("2"));
+    for wrong in [&["--replace"][..], &["--replace", "nobody"]] {
+        assert_ne!(b.cel("import", "files", "store", wrong), 0);
+    }
+    // Told that they win here, nothing is there twice.
+    assert_eq!(b.cel("import", "files", "store", &["--replace", "w"]), 0);
     assert_eq!(b.mail("w"), rec("1") + &rec("2") + &rec("3"));
     assert_eq!(b.store().archive_bytes("w").unwrap(), rec("0").as_bytes());
     assert_eq!(b.cel("verify", "files", "store", &[]), 0);
@@ -161,6 +168,7 @@ fn an_archive_whose_workspace_left_the_files_is_not_passed_over() {
     assert_eq!(b.cel("verify", "files", "store", &[]), 1);
     assert_eq!(b.cel("import", "files", "store", &[]), 1);
     assert_eq!(b.store().archive_bytes("old").unwrap(), rec("2").as_bytes());
-    assert_eq!(b.cel("import", "files", "store", &["--replace"]), 0);
+    let gone = ["--replace", "old"];
+    assert_eq!(b.cel("import", "files", "store", &gone), 0);
     assert_eq!(b.cel("verify", "files", "store", &[]), 0);
 }
