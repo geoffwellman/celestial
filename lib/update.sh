@@ -915,20 +915,28 @@ _update_status_join() { # <status> <status>
   esac
 }
 
-# cel doctor on the box as it now is, shown as it runs and kept in
-# _UPDATE_AFTER for _update_judge. Its own last line is its verdict: a pipe's
-# status would be tee's.
+# What a doctor said, kept beside the update's log: one file each for the last
+# update's doctor before the install and the one after it.
+_update_doctor_file() { # <before|after> -> its path, emptied
+  local f; f="$(_update_dir)/doctor.$1"
+  mkdir -p "$(_update_dir)" && ( umask 077; : >"$f" ) && printf '%s' "$f"
+}
+_update_doctor_text() { sed -E $'s/\x1b\\[[0-9;]*m//g' "${1:-/dev/null}" 2>/dev/null; } # <file>: without its colours
+# Its own last word is its verdict; one that was cut short gave none.
+_update_doctor_said() { _update_doctor_text "$1" | grep -xE "doctor: ($2)" >/dev/null; } # <file> <verdict|verdict>
+# cel doctor on the box as it now is, shown as it runs and kept for
+# _update_judge. A pipe's status would be tee's.
 _update_verify() {
   c_hd "Verifying"
-  _UPDATE_AFTER="$(mktemp)" || return 1
+  _UPDATE_AFTER="$(_update_doctor_file after)" || return 1
   "$CEL_ROOT/bin/cel" doctor 2>&1 | tee -p "$_UPDATE_AFTER" || true
-  grep -q 'doctor: OK' "$_UPDATE_AFTER"
+  _update_doctor_said "$_UPDATE_AFTER" OK
 }
 # WHAT WAS RED BEFORE THE INSTALL (b262): cel doctor, run while the new runtime
 # builds and waited for before anything moves, for three minutes at the most:
 # one cut short says nothing of what was red (_update_judge).
 _update_before() {
-  _UPDATE_BEFORE="$(mktemp)" || { _UPDATE_BEFORE=""; return 0; }
+  _UPDATE_BEFORE="$(_update_doctor_file before)" || { _UPDATE_BEFORE=""; return 0; }
   ( _update_timeout "${CEL_UPDATE_BEFORE_S:-180}" "$CEL_ROOT/bin/cel" doctor >"$_UPDATE_BEFORE" 2>&1 </dev/null || true ) &
   _UPDATE_BEFORE_PID=$!
 }
@@ -937,30 +945,44 @@ _update_before_wait() {
   wait "$_UPDATE_BEFORE_PID" || true
   _UPDATE_BEFORE_PID=""
 }
-# A doctor's red lines, one check a line, colour and mark taken off; and one as
-# the same check reads with other counts, times and commits in it.
-_update_reds() { sed -E $'s/\x1b\\[[0-9;]*m//g' "$1" 2>/dev/null | sed -nE 's/^ *✗ +//p'; }
-_update_red_key() { sed -E 's/\b[0-9a-f]*[0-9][0-9a-f]*\b/#/g' <<<"$1"; }
+# A doctor's red lines, one check a line, colour and mark taken off.
+_update_reds() { _update_doctor_text "$1" | sed -nE 's/^ *✗ +//p'; }
+# A red line as the same check reads a few minutes later: without what moves by
+# itself - ages and spells of time, dates and clock times, commit ids. Every
+# other number stays: it is part of a name (a PR's reviewer), or how bad it is.
+_update_red_key() {
+  sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)?/#/g
+    s/(^|[^0-9.:])[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?($|[^0-9:])/\1#\3/g
+    s/\b([0-9]+(\.[0-9]+)? ?(ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?))+\b/#/g' <<<"$1" \
+  | awk '{ out = ""
+      while (match($0, /[0-9A-Za-z_-]+/)) {
+        w = substr($0, RSTART, RLENGTH)
+        if (w ~ /^[0-9a-f]+$/ && w ~ /[0-9]/ && w ~ /[a-f]/ && length(w) >= 7 && length(w) <= 40) w = "#"
+        out = out substr($0, 1, RSTART - 1) w; $0 = substr($0, RSTART + RLENGTH)
+      }
+      print out $0 }'
+}
 # A RED DOCTOR AFTER AN UPDATE offers the way back only for what the update can
-# have broken (b262). 0: every red line was red before it, or is box load,
-# which no version causes by being installed: each is a warning, and the update
-# carries on. 1: something is newly red, or doctor did not end, or named
-# nothing: the rollback is offered, with the new lines.
+# have broken (b262). 0: every red line was red before it - one then for one
+# now - or is box load, which no version causes by being installed: each is a
+# warning, and the update carries on. 1: something is newly red, or doctor did
+# not end, or named nothing: the rollback is offered, with the new lines.
 _update_judge() {
-  local line old="" new="" n=0
+  local line key new="" n=0
+  local -A old=()
   # one that did not end says nothing of what was red
-  if grep -q 'doctor: ' "${_UPDATE_BEFORE:-/dev/null}" 2>/dev/null; then
-    while IFS= read -r line; do old+="$(_update_red_key "$line")"$'\n'; done < <(_update_reds "$_UPDATE_BEFORE")
+  if _update_doctor_said "${_UPDATE_BEFORE:-}" 'OK|problems found'; then
+    while IFS= read -r line; do key="$(_update_red_key "$line")"; old["$key"]=$(( ${old["$key"]:-0} + 1 )); done < <(_update_reds "$_UPDATE_BEFORE")
   fi
-  if grep -q 'doctor: problems found' "${_UPDATE_AFTER:-/dev/null}" 2>/dev/null; then
+  if _update_doctor_said "${_UPDATE_AFTER:-}" 'problems found'; then
     while IFS= read -r line; do
       n=$((n + 1))
       case "$line" in "processes started:"*) c_warn "the box is busy, which this update did not cause: $line"; continue ;; esac
-      if grep -qxF -- "$(_update_red_key "$line")" <<<"$old"; then c_warn "red before this update too: $line"
+      key="$(_update_red_key "$line")"
+      if [ "${old["$key"]:-0}" -gt 0 ]; then old["$key"]=$(( ${old["$key"]} - 1 )); c_warn "red before this update too: $line"
       else new+="  $line"$'\n'; fi
     done < <(_update_reds "$_UPDATE_AFTER")
   fi
-  rm -f -- ${_UPDATE_BEFORE:+"$_UPDATE_BEFORE"} ${_UPDATE_AFTER:+"$_UPDATE_AFTER"}
   if [ "$n" -gt 0 ] && [ -z "$new" ]; then
     c_warn "doctor is red, but not from this update: there is nothing to roll back"
     return 0

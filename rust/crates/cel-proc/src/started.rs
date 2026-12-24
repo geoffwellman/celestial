@@ -1,6 +1,8 @@
 //! Who starts the box's processes (b262): the kernel's own count of every
 //! process started since boot, and a watch that names the service or agent
-//! each new one belongs to, by its cgroup.
+//! each new one belongs to, by its cgroup. The kernel's count has every thread
+//! in it too; the watch sees processes alone, and of those only the ones that
+//! live from one look to the next.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;

@@ -394,8 +394,8 @@ test_update_offers_no_rollback_for_box_load() {
 }
 test_update_offers_no_rollback_for_what_was_red_before_it() {
   local out rc
-  # the same check, with other counts and another commit in it
-  _upd_with_doctors "steward: last ran 12 min ago at 0f31bd77 (3 behind)" "steward: last ran 14 min ago at ac48eb52 (5 behind)"
+  # the same check, at another time and with another commit in it
+  _upd_with_doctors "steward: last ran 12 min ago at 0f31bd77, 2026-12-24 19:22" "steward: last ran 14 min ago at ac48eb52, 2026-12-24 19:27"
   assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
   assert_contains "$out" "red before this update too: steward: last ran 14 min ago" || { echo "$out"; _upd_cleanup; return 1; }
   [[ "$out" != *--rollback* ]] || { echo "offered a rollback: $out"; _upd_cleanup; return 1; }
@@ -408,6 +408,43 @@ test_update_offers_the_rollback_for_what_is_newly_red_and_names_it() {
   assert_contains "$out" $'newly red:\n  gateway: the door does not answer\n' || { echo "$out"; _upd_cleanup; return 1; }
   assert_contains "$out" "cel update --rollback" || { echo "$out"; _upd_cleanup; return 1; }
   _upd_cleanup
+}
+# WHAT MAKES TWO RED LINES THE SAME CHECK: only what moves by itself may differ.
+# A number in a name, a count or a status is another fault, and one old line
+# excuses one new one.
+_upd_judged() { # <before: red lines> <after: red lines> -> its words; its status
+  _UPDATE_BEFORE="$(mktemp)"; _UPDATE_AFTER="$(mktemp)"
+  { sed 's/^/  ✗ /' <<<"$1"; echo 'doctor: problems found'; } >"$_UPDATE_BEFORE"
+  { sed 's/^/  ✗ /' <<<"$2"; echo 'doctor: problems found'; } >"$_UPDATE_AFTER"
+  local rc=0; _update_judge 2>&1 || rc=$?
+  rm -f "$_UPDATE_BEFORE" "$_UPDATE_AFTER"; return "$rc"
+}
+test_update_takes_no_new_fault_for_one_that_was_there() {
+  local out was now
+  while IFS='|' read -r was now; do
+    ! out="$(_upd_judged "$was" "$now")" || { echo "passed over '$now' for '$was': $out"; return 1; }
+    assert_contains "$out" $'newly red:\n  '"$now" || return 1
+  done <<'E'
+widget-pr-863-review (alpha) is running without its inbox hook|widget-pr-864-review (alpha) is running without its inbox hook
+inbox watchers: 61 (bound 60)|inbox watchers: 900 (bound 60)
+gateway: HTTP 401 from the door|gateway: HTTP 500 from the door
+sandbox sbx-1797760367-0d1db5c6: no relay|sandbox sbx-1796374849-ab7dba2f: no relay
+dashboard: nothing answers on 127.0.0.1:7770|dashboard: nothing answers on 127.0.0.1:7780
+E
+  # two now for one then
+  ! out="$(_upd_judged 'an agent is deaf' $'an agent is deaf\nan agent is deaf')" || { echo "one line excused two: $out"; return 1; }
+  assert_contains "$out" "red before this update too: an agent is deaf" || return 1
+}
+test_update_knows_an_old_fault_by_all_but_its_age_and_commit() {
+  local out was now
+  while IFS='|' read -r was now; do
+    out="$(_upd_judged "$was" "$now")" || { echo "'$now' is not '$was': $out"; return 1; }
+  done <<'E'
+steward: last ran 12 min ago|steward: last ran 1h5m ago
+steward: runs 0f31bd77, not ac48eb52312d|steward: runs 1f2e3d4c, not 183bba6d8808
+card filed 2026-12-24T19:22:01+11:00, 95 s ago|card filed 2026-12-24T19:27:44+11:00, 3 minutes ago
+lock held since 19:22|lock held since 9:05:10
+E
 }
 # The doctor before the install cannot hold the update up: one that hangs is cut
 # short, and what it had said by then excuses nothing.

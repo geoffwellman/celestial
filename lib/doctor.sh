@@ -461,7 +461,7 @@ doctor_repo_owns_paths_lines() { # <wsdir> <workspace name> -> warning lines, or
 # Everything else it might contain is silently ignored by the merge, on
 # purpose - but silent is wrong for a hand-written, per-box, uncovered-by-CI
 # file, so doctor says out loud what the merge would otherwise just drop.
-doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_err; 1 if any
+doctor_ws_local_lines() { # <wsdir> <name> -> a red line for each, for each fails doctor; 1 if any
   local wsdir="$1" n="$2" localf="$1/workspace.local.yaml" fail=0
   [ -f "$localf" ] || return 0
   if ! yq . "$localf" >/dev/null 2>&1; then
@@ -472,7 +472,7 @@ doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_
   for k in $(yq -r 'keys_unsorted[]' "$localf" 2>/dev/null); do
     case " $_WS_LOCAL_KEYS " in
       *" $k "*) ;;
-      *) c_warn "$n: workspace.local.yaml declares '$k' - only ${_WS_LOCAL_KEYS// /, } are read from this file (the rest is team-only, from workspace.yaml), so this is silently ignored"; fail=1 ;;
+      *) c_err "$n: workspace.local.yaml declares '$k' - only ${_WS_LOCAL_KEYS// /, } are read from this file (the rest is team-only, from workspace.yaml), so this is silently ignored"; fail=1 ;;
     esac
   done
   local kind name
@@ -480,7 +480,7 @@ doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_
     while IFS= read -r name; do
       [ -n "$name" ] || continue
       if ! yq -e --arg n "$name" ".${kind}[]? | select(.name == \$n)" "$wsdir/workspace.yaml" >/dev/null 2>&1; then
-        c_warn "$n: workspace.local.yaml names $kind '$name', which workspace.yaml does not declare - this override is silently ignored"
+        c_err "$n: workspace.local.yaml names $kind '$name', which workspace.yaml does not declare - this override is silently ignored"
         fail=1
       fi
     done < <(yq -r ".${kind}[]?.name // empty" "$localf" 2>/dev/null)
@@ -491,7 +491,7 @@ doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_
     [ "$kind" = products ] && allowed="$allowed and . != \"orchestrator\""
     while IFS=$'\t' read -r name k; do
       [ -n "$k" ] || continue
-      c_warn "$n: workspace.local.yaml $kind '$name' declares '$k' - only role_profiles$([ "$kind" = products ] && printf ' and orchestrator: manual are' || printf ' is') read inside an entry, so this is silently ignored"
+      c_err "$n: workspace.local.yaml $kind '$name' declares '$k' - only role_profiles$([ "$kind" = products ] && printf ' and orchestrator: manual are' || printf ' is') read inside an entry, so this is silently ignored"
       fail=1
     done < <(yq -r ".${kind}[]? | .name as \$e | keys_unsorted[] | select($allowed) | [\$e, .] | @tsv" "$localf" 2>/dev/null)
   done
@@ -502,7 +502,7 @@ doctor_ws_local_lines() { # <wsdir> <name> -> warns/errs on stderr via c_warn/c_
   while IFS=$'\t' read -r name v; do
     [ -n "$name" ] || continue
     [ "$v" = manual ] && continue
-    c_warn "$n: workspace.local.yaml product '$name' declares orchestrator: $v - ignored: locally only orchestrator: manual is honoured (it can turn this box's agent off, never on), so $name stays $(ws_orchestrator_mode "$wsdir" "$name" | cut -f1) as workspace.yaml says"
+    c_err "$n: workspace.local.yaml product '$name' declares orchestrator: $v - ignored: locally only orchestrator: manual is honoured (it can turn this box's agent off, never on), so $name stays $(ws_orchestrator_mode "$wsdir" "$name" | cut -f1) as workspace.yaml says"
     fail=1
   done < <(yq -r '.products[]? | select(has("orchestrator")) | [.name, (.orchestrator | tostring)] | @tsv' "$localf" 2>/dev/null)
   [ "$fail" -eq 0 ]
@@ -866,7 +866,8 @@ _doctor_started_since() {
   read -r now boot <<<"$(awk '/^processes /{p = $2} /^btime /{b = $2} END{print p, b}' "$proc/stat" 2>/dev/null)"
   [ -n "$boot" ] && [ -r "$f" ] || return 0
   tail -n 200 "$f" | jq -Rrn --argjson n "$now" --argjson b "$boot" --argjson t "$(date +%s)" '
-    [inputs | fromjson? | select(type == "object" and .boot == $b and (.started | type) == "number" and .started <= $n)
+    def near: (. - $b) as $d | $d >= -2 and $d <= 2; # a clock step can move the boot time by a second
+    [inputs | fromjson? | select(type == "object" and (.boot | type) == "number" and (.boot | near) and (.started | type) == "number" and .started <= $n)
       | {started, age: ($t - ((.ts | fromdateiso8601?) // $t))} | select(.age >= 600 and .age <= 1800)]
     | max_by(.age) // empty | "\((($n - .started) / .age) | floor) \((.age / 60) | round)"' 2>/dev/null || true
 }

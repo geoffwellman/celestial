@@ -129,6 +129,8 @@ test_doctor_ws_local_lines_warns_on_an_unrelated_top_level_key() {
 policy: { workers: 8 }
 YAML
   local out; out="$(doctor_ws_local_lines "$T" alpha)" || true
+  # it fails doctor, so it is a red line: cel update reads those (b262)
+  assert_contains "$out" "✗"
   assert_contains "$out" "'policy'"
   assert_contains "$out" "silently ignored"
   rm -rf "$T"
