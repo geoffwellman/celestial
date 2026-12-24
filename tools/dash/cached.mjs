@@ -35,14 +35,18 @@ export const createCached = ({ owed = () => {} } = {}) => {
   // re-read floor): the read is made again and awaited, so the ask gets the change. A stamp, not a file's mtime
   // against the clock, so a coarse file clock or an mv of an older file hides nothing. Unchanged files leave
   // the answer for its whole TTL, and nothing is spawned. A read that failed is not tried again for min(ttl, 60 s).
-  const cached = (key, ttlMs, fn, empty, changedAt = null) => {
-    const e = cache[key] || (cache[key] = { v: undefined, t: 0, began: 0, good: 0, hold: 0, p: null, probe: null, bad: false });
+  // `join` (b108), for a read whose caller names it in `loading` when it is slow: an ask that finds the source moved and a
+  // read running waits for that read, as v2's `slow` does - the value from before it, given at once, would read as the whole
+  // answer. A read that began before the newest change does not have it: the ask then waits for one more, and only one.
+  // Without `join` such an ask gets the last good value and `owed` tells the page (the roster: Home keeps the one it has).
+  const cached = (key, ttlMs, fn, empty, changedAt = null, { join = false } = {}) => {
+    const e = cache[key] || (cache[key] = { v: undefined, t: 0, began: 0, good: 0, hold: 0, p: null, probe: null, at: null, bad: false });
     const answer = () => (e.v === undefined ? empty : e.v);
     const refresh = () => {
       if (!e.p) {
         const failed = () => { e.bad = true; if (e.v !== undefined) { e.t = Date.now(); e.hold = Math.min(ttlMs, 60000); } };
         const probe = changedAt ? changedAt() : null;
-        e.began = Date.now();
+        e.began = Date.now(); e.at = probe;
         e.p = Promise.resolve().then(fn).then((v) => {
           if (v === undefined) { failed(); return answer(); }
           e.t = Date.now(); e.good = e.t; e.probe = probe; e.bad = false; e.v = v; e.hold = ttlMs; return v;
@@ -50,11 +54,24 @@ export const createCached = ({ owed = () => {} } = {}) => {
       }
       return e.p;
     };
+    // the floor is from the read's start, as v2's `slow` has it: from its end, a read slow on a busy box adds itself twice
+    const freeAt = () => (e.bad ? e.t + e.hold : e.began + (Number(process.env.CEL_DASH_REREAD_FLOOR_MS) || 3000));
+    if (join && e.p && changedAt && changedAt() !== e.probe) {
+      if (e.at === changedAt()) return e.v === undefined ? e.p : e.p.catch(() => answer());
+      const next = () => {
+        if (cache[key] !== e) return cached(key, ttlMs, fn, empty, changedAt, { join });  // dropped meanwhile: read afresh
+        if (e.p) return e.v === undefined ? e.p : e.p.catch(() => answer());  // began after the read this ask joined
+        if (e.v === undefined || changedAt() === e.probe) return answer();
+        if (Date.now() >= freeAt()) return refresh().catch(() => answer());
+        if (!e.bad) owed(key, freeAt());
+        return answer();
+      };
+      return e.p.then(next, (err) => { if (e.v === undefined) throw err; return next(); });
+    }
     const due = Date.now() - e.t >= e.hold;
     if (e.v === undefined) return refresh();
     if (changedAt && changedAt() !== e.probe) {
-      // the floor is from the read's start, as v2's `slow` has it: from its end, a read slow on a busy box adds itself twice
-      const free = e.bad ? e.t + e.hold : e.began + (Number(process.env.CEL_DASH_REREAD_FLOOR_MS) || 3000);
+      const free = freeAt();
       if (e.p) e.p.catch(() => {}).then(() => { if (!e.bad) owed(key, Date.now()); });
       else if (Date.now() >= free || !e.t) return refresh().catch(() => answer());
       else if (!e.bad) owed(key, free);

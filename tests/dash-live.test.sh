@@ -541,6 +541,12 @@ _live_two_changes() { # <asks before the changes: 1, the page's answer is not ke
 }
 test_live_a_change_during_a_read_is_in_the_first_final_answer_with_none_kept() { _live_two_changes 1; }
 test_live_a_change_during_a_read_is_in_the_first_final_answer_with_one_kept() { _live_two_changes 3; }
+# The Inbox: the ask right after a card arrives starts the read, and one made while it runs is not given the list from before
+# as the whole answer (b108; seen in CI on 24 December, dash-v2-approvals).
+test_live_the_inbox_keeps_its_cards_during_a_slow_read() {
+  _live_slow_decide 1.6; _live_ask_row 1000000000000000071 'Pick a colour'; _live_ask_row 1000000000000000072 'Pick a name'
+  _live_keeps 'decisions?ws=alpha' '[.items[].title] | sort' '["Pick a colour","Pick a name"]' '["Pick a colour","Pick a day","Pick a name"]' _live_ask_row 1000000000000000073 'Pick a day'
+}
 test_live_skills_keep_their_rows_during_a_slow_read() {
   export CEL_DASH_SKILLS_WRITE_WAIT_MS=1000
   _live_slow_boot; _live_skill gadget-notes; _live_skill widget-notes

@@ -139,6 +139,35 @@ console.log(r.join('|'));
   assert_eq "$out" "old|old|mid|new|new"
 }
 
+# THE INBOX'S READ (`join`, b108): an ask that finds the source moved while a read runs waits for it; when that read began before
+# the newest change, for one more after it - one read for every ask waiting, and none more. With no value yet the same. Inside
+# the re-read floor it gets the held value and the page is told when. A failed read gives the held one. Without `join` as before.
+test_dash_cached_join_never_gives_the_value_from_before_a_running_read() {
+  local out; out="$(CEL_DASH_REREAD_FLOOR_MS=20 _df_node "
+import { createCached } from '$CEL_ROOT/tools/dash/cached.mjs';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const box = (join, floor) => {
+  if (floor) process.env.CEL_DASH_REREAD_FLOOR_MS = floor;
+  const b = { src: 'a', calls: 0, owed: 0, fail: false };
+  const { cached } = createCached({ owed: () => { b.owed++; } });
+  const fn = async () => { b.calls++; const v = b.src; await sleep(40); return b.fail ? undefined : v; };
+  b.ask = () => cached('k', 300000, fn, 'empty', () => b.src, { join });
+  return b;
+};
+const row = [];
+let b = box(true); await b.ask(); await sleep(30);
+b.src = 'b'; const one = b.ask(); await sleep(5); const two = b.ask(); b.src = 'c'; await sleep(5); const three = b.ask(), four = b.ask();
+row.push([...await Promise.all([one, two, three, four]), b.calls].join());
+b = box(true); const first = b.ask(); await sleep(5); b.src = 'b'; const cold = b.ask(); row.push([await first, await cold, b.calls].join());
+b = box(true); await b.ask(); await sleep(30); b.src = 'b'; b.fail = true; const f = b.ask(); await sleep(5); row.push([await b.ask(), await f, b.calls].join());
+b = box(false); await b.ask(); await sleep(30); b.src = 'b'; const old = b.ask(); await sleep(5); row.push([await b.ask(), await old].join());
+b = box(true, '5000'); const g = b.ask(); await sleep(5); b.src = 'b'; row.push([await g, await b.ask(), b.owed].join());
+console.log(row.join('|'));
+")"
+  # one and two were asked before the change to c, three and four after it, while the read of b still ran
+  assert_eq "$out" "b,b,c,c,3|a,b,2|a,a,2|a,b|a,a,1"
+}
+
 # With no last good value a failure holds nothing off: the next ask reads
 # again at once (a cold throw is the caller's 500, and the next ask survives).
 test_dash_cached_cold_failure_retries_at_once() {
