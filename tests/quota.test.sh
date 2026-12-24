@@ -405,6 +405,95 @@ test_an_omp_reading_under_an_old_name_is_never_moved_or_dropped() {
   _quota_teardown
 }
 
+# A SIGN-IN FILE THAT CANNOT BE READ SETTLES NOTHING (b256). Empty or cut short, it has no email, so the other
+# sign-in of that email looks like the only one. The shared reading must not go to it, then or later.
+test_an_old_reading_waits_until_every_sign_in_file_can_be_read() {
+  _quota_setup
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR" "$CEL_CACHE"; chmod 700 "$CEL_CPA_AUTH_DIR"
+  local one="$CEL_CPA_AUTH_DIR/claude-dddd4444-dup@alpha.test.json" two="$CEL_CPA_AUTH_DIR/claude-eeee5555-dup@alpha.test.json" old part
+  jq -nc '{type: "claude", access_token: "fixture-cpa", expire: "2099-01-01T00:00:00Z", account: {email_address: "dup@alpha.test"}}' > "$one"
+  . "$CEL_ROOT/lib/quota.sh"
+  old="$(_cpa_legacy_name dup@alpha.test)"
+  jq -nc --arg r "$(_reset_iso 3600)" '{provider: "claude", account: "dup@alpha.test", label: "dup@alpha.test", source: "cliproxy",
+    windows: [{name: "5h", scope: null, used_pct: 99, resets_at: $r}], extra: {state: "enabled", reason: ""}}' > "$old"
+  for part in '' '{"type": "claude", "acc'; do
+    printf '%s' "$part" > "$two"
+    subscription_list --cached >/dev/null
+    [ -e "$old" ] && [ ! -e "$CEL_CACHE/.sign-in-names" ] || { echo "settled with a sign-in file of: '$part'"; ls -A "$CEL_CACHE"; return 1; }
+  done
+  # whole again, both are seen, and the reading is neither's
+  cp "$one" "$two"
+  assert_eq "$(subscription_list --cached | jq 'length')" 0 || return 1
+  [ ! -e "$old" ] && [ -e "$CEL_CACHE/.sign-in-names" ] || { echo 'not settled once the files are whole'; return 1; }
+  assert_eq "$(ls "$CEL_CACHE" | grep -c '^subscription-')" 0
+  _quota_teardown
+}
+
+# TWO SIGN-INS NEVER SHOW ONE LABEL (b256). The organisation is read only where the file's name has its hash, right
+# before the email: an email may itself start with letters that look like one, and a plan may have dashes. Names that
+# say the same are told apart by the file.
+test_every_sign_in_of_a_shared_email_has_a_label_of_its_own() {
+  _quota_setup
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR"
+  local f e
+  while read -r f e; do
+    jq -nc --arg t "${f%%-*}" --arg e "$e" '{type: $t, email: $e}' > "$CEL_CPA_AUTH_DIR/$f"
+  done <<'EOF'
+claude-abcdef-foo@x.test.json abcdef-foo@x.test
+claude-cccc3333-abcdef-foo@x.test.json abcdef-foo@x.test
+claude-dddd4444-solo@x.test.json solo@x.test
+codex-Ana@my-co.test-plus.json ana@my-co.test
+codex-bbbb2222-ana@my-co.test-self-serve-team.json ana@my-co.test
+codex-eeee5555-twin@x.test-team.json twin@x.test
+codex-old-eeee5555-twin@x.test-team.json twin@x.test
+EOF
+  # a second name for one sign-in's file: everything the label reads from it is the same
+  mv "$CEL_CPA_AUTH_DIR/codex-old-eeee5555-twin@x.test-team.json" "$CEL_CPA_AUTH_DIR/copy-eeee5555-twin@x.test-team.json"
+  jq '.type = "codex"' "$CEL_CPA_AUTH_DIR/codex-eeee5555-twin@x.test-team.json" > "$CEL_CPA_AUTH_DIR/copy-eeee5555-twin@x.test-team.json"
+  . "$CEL_ROOT/lib/quota.sh"
+  assert_eq "$(_cpa_labels | cut -f3)" "abcdef-foo@x.test (no org)
+abcdef-foo@x.test (org cccc3333)
+solo@x.test
+ana@my-co.test (no org, plus)
+ana@my-co.test (org bbbb2222, self-serve-team)
+twin@x.test (org eeee5555, team, file codex-eeee5555-twin@x.test-team.json)
+twin@x.test (org eeee5555, team, file copy-eeee5555-twin@x.test-team.json)" || return 1
+  assert_eq "$(_cpa_labels | cut -f1,2,4)" "$(_cpa_accounts | cut -f1,2,4)" || return 1
+  # in the narrow column the plan goes before the organisation does
+  assert_eq "$(_quota_label_fit 'ana@my-co.test (org bbbb2222, self-serve-team)' 24)" 'ana@my-co (org bbbb2222)' || return 1
+  assert_eq "$(_quota_label_fit 'a.long.address@my-co.test (no org, plus)' 24)" 'a.long.ad (no org, plus)'
+  _quota_teardown
+}
+
+# OMP KNOWS AN ACCOUNT BY ITS EMAIL ALONE (b256), so with two sign-ins of one email it cannot say which it read. Its row
+# gives way when the gateway read either of them, and so does its word that the login is lost; read by neither, omp's
+# own reading stands beside both.
+test_omps_row_for_a_shared_email_gives_way_to_either_sign_in() {
+  _quota_setup
+  _omp_stub
+  . "$CEL_ROOT/lib/quota.sh"
+  _cpa_accounts() { printf 'claude\tone@example.invalid\tone@example.invalid\tclaude-%s-one@example.invalid.json\n' aaaa1111 bbbb2222; }
+  _sub_opencode_rows() { :; }
+  _sub_cliproxy_rows() {
+    printf 'claude-aaaa1111-one@example.invalid.json\x1f'; _cpa_unreadable_row claude one@example.invalid 'one@example.invalid (org aaaa1111)'
+    printf 'claude-bbbb2222-one@example.invalid.json\x1f'
+    _cpa_unreadable_row claude one@example.invalid 'one@example.invalid (org bbbb2222)' | jq -c --argjson w "$READ" '.windows = $w'
+  }
+  _rows() { subscription_list 2>/dev/null | jq -r '[.[] | select(.provider == "claude" and (.label | startswith("one@"))) | .source + ":" + .label] | sort | join("\n")'; }
+  local both=$'cliproxy:one@example.invalid (org aaaa1111)\ncliproxy:one@example.invalid (org bbbb2222)'
+  READ='[]'; assert_eq "$(_rows)" "$both"$'\nomp:one@example.invalid' || return 1
+  READ="$(jq -nc --arg r "$(_reset_iso 3600)" '[{name: "5h", scope: null, used_pct: 7, resets_at: $r}]')"
+  assert_eq "$(_rows)" "$both" || return 1
+  assert_eq "$(ls "$CEL_CACHE" | grep -c "^$(basename "$(_sub_cache_file claude one@example.invalid claude-bbbb2222-one@example.invalid.json)")\$")" 1 || return 1
+  # omp's own copy has lost its login: that says nothing of the gateway's two
+  jq '.reports |= map(select((.email // .metadata.email) != "one@example.invalid" or .provider != "anthropic"))
+    | .disabledCredentials = [{id: 10, provider: "anthropic", type: "oauth", email: "one@example.invalid", accountId: "ant-one"}]' "$(fixture omp-usage.json)" > "$T/omp-usage.json"
+  READ='[]'; assert_eq "$(_rows)" "$both"
+  _quota_teardown
+}
+
 # THE NAME IS A HASH OF THE SIGN-IN, NEVER THE SIGN-IN (b256). Whatever the email, organisation or
 # file name, a vault account's cache name is `subscription-<provider>-<16 hex>.json`: it carries no
 # address and no organisation, and no character from a file name that a shell or a listing would

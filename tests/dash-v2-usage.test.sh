@@ -327,6 +327,20 @@ test_v2_usage_groups_by_provider_and_tags_who_runs_on_each_account() {
   _v2_down
 }
 
+# Two sign-ins of one email (b256): omp's word on who runs on it names the email alone, so it is about both.
+test_v2_usage_tags_both_sign_ins_of_a_shared_email() {
+  _v2_boot; _v2_quota_fixture
+  jq '(.subscriptions[] | select(.account == "ant-ana") | .label) = "ana@alpha.test (org aaaa1111)"
+    | .subscriptions += [.subscriptions[] | select(.account == "ant-ana") | .account = "ant-two" | .label = "ana@alpha.test (org bbbb2222, max)"]
+    | .gateway += ["claude|ana@alpha.test (org aaaa1111)", "claude|ana@alpha.test (org bbbb2222, max)"]' "$T/quota.json" > "$T/q" && mv "$T/q" "$T/quota.json"
+  local u; u="$(_v2_get "$(_v2_url 'usage?ws=all')")"
+  assert_eq "$(printf '%s' "$u" | jq -r '.groups[0].accounts[] | select(.who | startswith("ana@")) | .who + ": " + (.tags | join(","))')" \
+    "ana@alpha.test (org aaaa1111): orch,workers
+ana@alpha.test (org bbbb2222, max): orch,workers" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$u" | jq -r '.summary.orch.serving, .summary.orch.of' | paste -sd/)" "2/3"
+  _v2_down
+}
+
 test_v2_usage_projects_each_window_and_flags_the_account_at_risk() {
   _v2_boot; _v2_quota_fixture
   local u; u="$(_v2_get "$(_v2_url usage)")"

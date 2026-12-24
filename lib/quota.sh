@@ -466,36 +466,40 @@ _cpa_accounts() {
 }
 
 # THE LABEL A VAULT ROW SHOWS (b256). The email, unless another sign-in in the vault has the same provider and
-# email: then the email is followed by the organisation's name hash - CLIProxyAPI's own, the one `cel gateway
-# status` prints as the organisation - and the plan when the name carries one, so two rows of one email can be
-# told apart on screen. Same rows and columns as _cpa_accounts.
+# email: then what tells them apart follows it, `(org <hash>, <plan>)`. Both come from the file's name, which is
+# <provider>-<hash>-<email>-<plan>.json: the hash is the one `cel gateway status` prints as the organisation, and a
+# name with none (an older file, a plan with no organisation) says `no org`. Names that still agree, as with a file
+# copied by hand, are told apart by the file. Same rows and columns as _cpa_accounts.
 _cpa_labels() {
   _cpa_accounts | awk -F'\t' 'BEGIN { OFS = "\t" }
-    { n++; row[n] = $0; split($0, c, "\t"); key[n] = c[1] "\t" c[3]; count[key[n]]++ }
+    function tag(i,    name, at, org, plan) {
+      name = file[i]; sub(/\.json$/, "", name)
+      at = index(tolower(name), tolower(label[i]))
+      if (!at) return "no org"
+      org = substr(name, 1, at - 1); plan = substr(name, at + length(label[i]))
+      sub(/^[^-]*-/, "", org); sub(/-$/, "", org); sub(/^-/, "", plan)
+      return (org ~ /^[0-9a-f]+$/ && length(org) >= 6 ? "org " org : "no org") (plan == "" ? "" : ", " plan)
+    }
+    { n++; prov[n] = $1; acct[n] = $2; label[n] = $3; path[n] = $4
+      m = split($4, s, "/"); file[n] = s[m]; key[n] = tolower($1 "\t" $3); same[key[n]]++ }
     END {
+      for (i = 1; i <= n; i++) if (same[key[i]] > 1) { t[i] = tag(i); used[key[i] "\t" t[i]]++ }
       for (i = 1; i <= n; i++) {
-        split(row[i], c, "\t")
-        label = c[3]
-        if (count[key[i]] > 1) {
-          name = c[4]; sub(/.*\//, "", name); sub(/\.json$/, "", name)
-          rest = name; sub(/^[^-]*-/, "", rest)
-          org = rest; sub(/-.*$/, "", org)
-          tail = rest; sub(/^[^-]*-/, "", tail)
-          plan = ""
-          if (tail ~ /-[^@-]*$/) { plan = tail; sub(/.*-/, "", plan) }
-          label = label " (org " org (plan == "" ? "" : ", " plan) ")"
-        }
-        print c[1], c[2], label, c[4]
+        if (same[key[i]] > 1) label[i] = label[i] " (" t[i] (used[key[i] "\t" t[i]] > 1 ? ", file " file[i] : "") ")"
+        print prov[i], acct[i], label[i], path[i]
       }
     }'
 }
 
-# THE VAULT FILE A VAULT ROW CAME FROM: the file name of the one _cpa_labels line with its provider, account and
-# label. A row's label is unique within the vault (two sign-ins with one email carry different organisation tags),
-# so the line is one line.
-_cpa_file_of() { # <_cpa_labels listing> <provider> <account> <label> -> the file name
-  printf '%s' "$1" | P="$2" A="$3" L="$4" awk -F'\t' '
-    $1 == ENVIRON["P"] && $2 == ENVIRON["A"] && $3 == ENVIRON["L"] { n = split($4, s, "/"); print s[n]; exit }'
+# 0 when every sign-in file in the vault is one whole JSON object. A file cut short, being written or not readable
+# has no email of its own to compare with the others'.
+_cpa_vault_whole() {
+  local d f out; d="$(_cpa_auth_dir)"
+  local -a files=()
+  for f in "$d"/*.json; do [ -f "$f" ] && files+=("$f"); done
+  [ ${#files[@]} -gt 0 ] || return 0
+  out="$(jq -r 'select(type == "object") | input_filename' "${files[@]}" 2>/dev/null)" || return 1
+  [ "$(sort -u <<<"$out" | grep -c .)" -eq ${#files[@]} ]
 }
 
 _cpa_field() { # <file> <jq-path>
@@ -796,10 +800,11 @@ _cpa_stale_verdict() { # <states-json> <file-name>
 # file:line evidence). A 401 is the second place an expiry shows up, because a
 # file can claim a live token and be wrong; the answer to that is a
 # `needs_login` row, never a retry through a token endpoint.
-_sub_cliproxy_rows() {
+_sub_cliproxy_rows() { # one row a line: its sign-in's file name, \x1f, the row
   local p a label f tok states="" v
   while IFS=$'\t' read -r p a label f; do
     [ -n "$p" ] || continue
+    printf '%s\x1f' "${f##*/}"
     tok="$(_cpa_access_token "$f")"
     # A file that says its token has already expired is not worth a call: the
     # only thing that could refresh it is CLIProxyAPI, and it has not - so it
@@ -1032,15 +1037,25 @@ subscription_list() { # [--cached]
   # answers for it when the vault holds it and could read it, omp's row
   # otherwise, and an account either source knows appears exactly once. An
   # empty or absent vault leaves the omp and direct reads exactly as they are.
+  # omp names an account by its email alone, so where two of the vault's sign-ins
+  # share one it cannot say which it read: it gives way when either was read, and
+  # stands as a row of its own beside both when neither was.
   local vrow vk cpa_rows="" cpa_usable=" " cpa_held=" "
+  local -a cpa_row=() cpa_file=() # one of each a vault row: the row, and its sign-in's file name ("" for a key)
   if [ -n "$(_cpa_accounts)" ]; then
     while IFS= read -r vrow; do
       [ -n "$vrow" ] || continue
+      case "$vrow" in
+        *$'\x1f'*) cpa_file+=("${vrow%%$'\x1f'*}"); vrow="${vrow#*$'\x1f'}" ;;
+        *) cpa_file+=("") ;;
+      esac
+      cpa_row+=("$vrow")
       cpa_rows="$cpa_rows$vrow
 "
-      cpa_held="$cpa_held$(_sub_key "$vrow") "
+      vk="$(_sub_email_key "$vrow")"
+      cpa_held="$cpa_held$vk "
       if [ "$(printf '%s' "$vrow" | jq -r '(.windows | length) > 0')" = true ]; then
-        cpa_usable="$cpa_usable$(_sub_key "$vrow") "
+        cpa_usable="$cpa_usable$vk "
       fi
     done < <( _sub_cliproxy_rows; _sub_opencode_rows )
   fi
@@ -1103,23 +1118,20 @@ subscription_list() { # [--cached]
 
   # The vault's rows: every usable one, and an unusable one only for an
   # account omp could not answer for either - a stale row is still news.
-  local vp va vl vf vmap=""
-  if [ -n "$cpa_rows" ]; then vmap="$(_cpa_labels)"; fi
-  while IFS= read -r vrow; do
-    [ -n "$vrow" ] || continue
+  local vp va vi
+  for vi in ${cpa_row[@]+"${!cpa_row[@]}"}; do
+    vrow="${cpa_row[vi]}"
     vk="$(_sub_key "$vrow")"
     case "$omp_keys" in *" $vk "*) continue ;; esac
     vp="$(printf '%s' "$vrow" | jq -r '.provider')"
     va="$(printf '%s' "$vrow" | jq -r '.account')"
-    vl="$(printf '%s' "$vrow" | jq -r '.label')"
-    vf="$(_cpa_file_of "$vmap" "$vp" "$va" "$vl")"
-    f="$(_sub_cache_file "$vp" "$va" "$vf")"
+    f="$(_sub_cache_file "$vp" "$va" "${cpa_file[vi]}")"
     case "$vrow" in *'"windows":[]'*) vrow="$(printf '%s' "$vrow" | _sub_carry_last "$f")" ;; esac
     pub_f+=("$f"); pub_d+=("$vrow")
     rows="$rows$vrow
 "
     keep="$keep ${f##*/}"
-  done <<< "$cpa_rows"
+  done
 
   # PUBLISH, THEN THE SWEEP, under the cache lock and after every network read
   # is done: each file is renamed into place whole, and every file that is not
@@ -1142,11 +1154,14 @@ subscription_list() { # [--cached]
 # one but omp's or this box's own login's, whose names did not change, and a call after the first pays one test for a
 # file. A reading of theirs found here the first time is left too. The cached list runs this as well: a fleet or
 # steward read must not fold a shared reading in before the first live read.
+# NOTHING IS SETTLED WHILE A SIGN-IN FILE CANNOT BE READ, nor while the vault is changing: the file that says nothing
+# may be the other half of a shared email, and the reading would go to the wrong one for good. The next call looks again.
 _sub_migrate_vault() {
   local raw done_file; done_file="$(_sub_cache_dir)/.sign-in-names"
   [ ! -e "$done_file" ] || return 0
   raw="$(_cpa_accounts)"
   [ -n "$raw" ] || return 0
+  _cpa_vault_whole && [ "$(_cpa_accounts)" = "$raw" ] || return 0
   _sub_cache_locked _sub_migrate_apply "$raw" "$done_file"
 }
 
@@ -1156,7 +1171,7 @@ _sub_migrate_apply() { # <vault listing, as _cpa_accounts prints it> <the file t
   [ ! -e "$2" ] || return 0 # another call did it while this one waited for the lock
   while IFS=$'\t' read -r p a label f; do
     [ -n "$p" ] || continue
-    ek="$p"$'\t'"$label"; ak="$p"$'\t'"$a"
+    ek="$p"$'\t'"${label,,}"; ak="$p"$'\t'"$a"
     by_email[$ek]=$(( ${by_email[$ek]:-0} + 1 ))
     by_acct[$ak]=$(( ${by_acct[$ak]:-0} + 1 ))
   done <<< "$raw"
@@ -1166,7 +1181,7 @@ _sub_migrate_apply() { # <vault listing, as _cpa_accounts prints it> <the file t
     [ -e "$legacy" ] || continue
     case "$(jq -r '.source? // empty' "$legacy" 2>/dev/null)" in omp|direct) continue ;; esac
     new="$(_sub_cache_file "$p" "$a" "${f##*/}")"
-    ek="$p"$'\t'"$label"; ak="$p"$'\t'"$a"
+    ek="$p"$'\t'"${label,,}"; ak="$p"$'\t'"$a"
     if [ "${by_email[$ek]}" -eq 1 ] && [ "${by_acct[$ak]}" -eq 1 ] && [ ! -e "$new" ]; then
       mv -f -- "$legacy" "$new"
     else
@@ -1208,6 +1223,11 @@ _sub_publish_set() { # <dir> <keep>
 _SUB_KEY_JQ='def sub_key: (.provider + "|" + ((.label // .account) | ascii_downcase)) | gsub("\\s"; "_");'
 _sub_key() { # <row-json>
   printf '%s' "$1" | jq -r "$_SUB_KEY_JQ"'sub_key'
+}
+# The same key by the email alone, without what _cpa_labels adds to tell two sign-ins of it apart.
+_sub_email_key() { # <row-json>
+  local k; k="$(_sub_key "$1")"
+  k="${k%%"_(org_"*}"; printf '%s' "${k%%"_(no_org"*}"
 }
 
 _sub_fold() {
@@ -1912,18 +1932,17 @@ if (type == "object") and ((.doc | type) == "object") then
 else empty end
 ';
 
-# A ROW'S LABEL IN ITS COLUMN (b256). A label wider than its column loses its email first: the organisation tag that
-# follows a shared email is what tells two rows apart, so it stays whole.
+# A ROW'S LABEL IN ITS COLUMN (b256). A label wider than its column loses its email first: the tag that follows a
+# shared email is what tells two rows apart. A tag that leaves the email no room loses its plan.
 _quota_label_fit() { # <label> <width>
-  local l="$1" w="$2" tag email keep
+  local l="$1" w="$2" tag email
   [ "${#l}" -le "$w" ] && { printf '%s' "$l"; return 0; }
   case "$l" in
-    *" (org "*)
-      tag=" (org ${l##* (org }"
-      email="${l%"$tag"}"
-      keep=$(( w - ${#tag} ))
-      if [ "$keep" -gt 0 ]; then printf '%s%s' "${email:0:keep}" "$tag"
-      else printf '%s' "${tag:0:w}"; fi ;;
+    *" (org "*|*" (no org"*)
+      email="${l%% (*}"; tag="${l#"$email"}"
+      if [ $(( w - ${#tag} )) -lt 6 ]; then case "$tag" in *" (org "*,*) tag="${tag%%,*})" ;; esac; fi
+      if [ "${#tag}" -lt "$w" ]; then printf '%s%s' "${email:0:w-${#tag}}" "$tag"
+      else printf '%s' "${tag:1:w}"; fi ;;
     *) printf '%s' "${l:0:w}" ;;
   esac
 }

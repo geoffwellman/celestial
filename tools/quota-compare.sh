@@ -14,7 +14,7 @@ CEL_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 # shellcheck source=lib/quota.sh
 . "$CEL_ROOT/lib/quota.sh"
 
-cpa="$( { _sub_cliproxy_rows; _sub_opencode_rows; } | jq -sc '.' 2>/dev/null || printf '[]')"
+cpa="$( { _sub_cliproxy_rows | sed $'s/^[^\x1f]*\x1f//'; _sub_opencode_rows; } | jq -sc '.' 2>/dev/null || printf '[]')"
 omp="$(_sub_omp_rows | jq -sc '.' 2>/dev/null || printf '[]')"
 
 printf '  %-10s %-28s %-14s %-12s %-12s %s\n' PROVIDER ACCOUNT WINDOW cliproxy omp AGREES

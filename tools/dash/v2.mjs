@@ -2757,11 +2757,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     for (const s of Array.isArray(q.subscriptions) ? q.subscriptions : []) {
       const who = String(s.label || s.account || s.provider);
       const lw = who.toLowerCase();
+      // omp names an account by its email alone, so its word is about every sign-in of that email (b256: a shared one is
+      // followed by what tells the sign-ins apart, lib/quota.sh _cpa_labels)
+      const email = lw.replace(/ \((?:org |no org).*\)$/, '');
       const tags = [];
       if (s.provider === 'claude') {
-        if (live.has(lw) && !dead.has(lw)) tags.push('orch');
+        if (live.has(email) && !dead.has(email)) tags.push('orch');
         if (gw.has(`claude|${lw}`)) tags.push('workers');
-        if (dead.has(lw)) tags.push('not orch');
+        if (dead.has(email)) tags.push('not orch');
       } else if (gw.has(`${s.provider}|${lw}`)) tags.push('workers');
       const windows = (s.windows || []).map((w) => {
         const len = winLen(w.name);
