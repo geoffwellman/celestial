@@ -249,7 +249,9 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const [query, setQuery] = useState("")
   const [error, setError] = useState("")
   const [said, setSaid] = useState("")
-  const search = useBacklogSearch(ws, query)
+  // the page's feed, as a stamp: a change of any item's status, title or archive place asks the server again, quietly
+  const pageStamp = (feed.data?.items ?? []).map((i) => `${itemKey(i)}\u0001${i.status}\u0001${i.archived === true ? 1 : 0}\u0001${i.title}`).join("\u0002")
+  const search = useBacklogSearch(ws, query, pageStamp)
 
   const data = feed.data
   const products = data?.products ?? []
@@ -282,15 +284,14 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const words = parts.join(" ")
   const searching = parts.length > 0
   const complete = !!data && data.loading.length === 0
-  // THE SEARCH'S ROWS: the page's own matches show at once; the archive's answer is added when it comes, and only once it has
-  // answered does a page match it lacks go. Rows keep their order as an answer lands (keepOrder), so none moves.
-  const answered = new Map(search.items.map((i) => [itemKey(i), i] as const))
+  // THE SEARCH'S ROWS: the page's own matches show at once and the archive's answer is added when it comes; rows keep their order
+  // as an answer lands (keepOrder), so none moves. THE PAGE DECIDES ITS OWN ITEMS, both ways: a page item is shown when the page's own feed matches it, and only then, whatever the
+  // server's answer says. The server adds only the items the page does not hold (the archive it has not read); an item the page holds
+  // is shown once, with the page's version.
   const candidates = new Map<string, Item>()
-  for (const i of searching && data ? data.items.filter((x) => searchHit(x, parts)) : []) {
-    const k = itemKey(i)
-    if (search.archive !== "done" || answered.has(k)) candidates.set(k, answered.get(k) ?? i)
-  }
-  for (const i of search.items) candidates.set(itemKey(i), i)
+  for (const i of searching && data ? data.items.filter((x) => searchHit(x, parts)) : []) candidates.set(itemKey(i), i)
+  const pageHeld = new Set((data?.items ?? []).map(itemKey))
+  for (const i of search.items) if (!pageHeld.has(itemKey(i)) && !candidates.has(itemKey(i))) candidates.set(itemKey(i), i)
   // The order the rows were last shown in is state, written by an effect once a render has been committed: a render that React
   // throws away changes nothing, and what is drawn is always what the effect stores (the same keepOrder over the same state).
   const [shown, setShown] = useState<{ key: string; order: string[] }>({ key: "", order: [] })

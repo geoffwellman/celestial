@@ -177,9 +177,9 @@ export interface SearchFeed {
 }
 
 // THE SEARCH RULE. cel's `backlog search` (lib/backlog.sh _backlog_do_search) and the dashboard's own search
-// (v2.mjs searchAll) are this rule: the words are the query split on spaces, each one must hold, ignoring ASCII case,
+// (v2.mjs backlogSearch) are this rule: the words are the query split on spaces, each one must hold, ignoring ASCII case,
 // in the item's id, title, why, each criterion's text and evidence, and its verdict's note; one word that is a
-// backlog id (b<n>) names that item instead. The order is the one searchAll gives: the working items before the
+// backlog id (b<n>) names that item instead. The order is the one backlogSearch gives: the working items before the
 // archive, each group by workspace, product, then rank (unranked last) or id.
 export const SEARCH_WORD_MAX = 200
 export const searchWords = (query: string): string[] => query.slice(0, SEARCH_WORD_MAX).split(/\s+/).filter(Boolean)
@@ -240,12 +240,19 @@ const SEARCH_DEBOUNCE_MS = 250
 // The archive's half of a search: asked of the server once the words stop changing for a moment, never per keystroke. The
 // answer for an older query is dropped the moment the words change (the request is aborted and its result ignored), and a
 // server still reading a workspace's backlog is asked again. The page's own matches are computed by the screen from its feed.
-export function useBacklogSearch(ws: string, query: string): SearchState {
+export function useBacklogSearch(ws: string, query: string, pageStamp: string): SearchState {
   const words = searchWords(query)
   const key = `${ws} ${words.join(" ")}`
+  // The state is the answer to one query (its key). A new query, or an empty one, starts pending: an answer from an earlier
+  // query is never read as this one's. A change of the page's own feed (pageStamp) asks again quietly: the last answer for the
+  // same query stays on screen until the new one comes.
   const [state, setState] = useState<{ key: string; data: SearchFeed | null; error: string | null }>({ key: "", data: null, error: null })
   useEffect(() => {
-    if (!words.length) return
+    if (!words.length) {
+      setState((s) => (s.key === "" && s.data === null && s.error === null ? s : { key: "", data: null, error: null }))
+      return
+    }
+    setState((s) => (s.key === key ? s : { key: "", data: null, error: null }))
     let alive = true
     let timer: ReturnType<typeof setTimeout> | undefined
     const controller = new AbortController()
@@ -279,7 +286,7 @@ export function useBacklogSearch(ws: string, query: string): SearchState {
     }
     // words is derived from query, which key already names
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, ws])
+  }, [key, ws, pageStamp])
   if (!words.length) return { archive: "idle", items: [], unavailable: [], error: null }
   if (state.key !== key) return { archive: "pending", items: [], unavailable: [], error: null }
   if (state.error !== null) return { archive: "failed", items: [], unavailable: [], error: state.error }
