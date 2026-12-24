@@ -51,14 +51,17 @@ _update_move() { # <target commit> <ff|reset>
   before="$(git -C "$CEL_ROOT" rev-parse HEAD)"
   here="$(git -C "$CEL_ROOT" rev-parse --short HEAD)"
   short="$(git -C "$CEL_ROOT" rev-parse --short "$target")"
+  [ "$2" != ff ] || _update_before
   if [ ! -x "$(rt_bin_base)/$target/cel" ]; then
     rt_build "$target" || rc=$?
     [ "$rc" -ne 0 ] || rt_install_folder "$target" || rc=1
     if [ "$rc" -eq 1 ]; then
+      _update_before_wait
       c_err "the runtime for $short did not build, so nothing moved: the plane stays at $here and the installed runtime keeps running everything, the steward included - fix the cause above and rerun cel update"
       return 1
     fi
   fi
+  _update_before_wait
   rt_switch_hold || return 1
   if [ "$(git -C "$CEL_ROOT" rev-parse HEAD)" != "$before" ] || [ -n "$(git -C "$CEL_ROOT" status --porcelain 2>/dev/null)" ]; then
     rt_switch_release
@@ -912,9 +915,59 @@ _update_status_join() { # <status> <status>
   esac
 }
 
+# cel doctor on the box as it now is, shown as it runs and kept in
+# _UPDATE_AFTER for _update_judge. Its own last line is its verdict: a pipe's
+# status would be tee's.
 _update_verify() {
   c_hd "Verifying"
-  "$CEL_ROOT/bin/cel" doctor
+  _UPDATE_AFTER="$(mktemp)" || return 1
+  "$CEL_ROOT/bin/cel" doctor 2>&1 | tee -p "$_UPDATE_AFTER" || true
+  grep -q 'doctor: OK' "$_UPDATE_AFTER"
+}
+# WHAT WAS RED BEFORE THE INSTALL (b262): cel doctor, run while the new runtime
+# builds and waited for before anything moves, for three minutes at the most:
+# one cut short says nothing of what was red (_update_judge).
+_update_before() {
+  _UPDATE_BEFORE="$(mktemp)" || { _UPDATE_BEFORE=""; return 0; }
+  ( _update_timeout "${CEL_UPDATE_BEFORE_S:-180}" "$CEL_ROOT/bin/cel" doctor >"$_UPDATE_BEFORE" 2>&1 </dev/null || true ) &
+  _UPDATE_BEFORE_PID=$!
+}
+_update_before_wait() {
+  [ -n "${_UPDATE_BEFORE_PID:-}" ] || return 0
+  wait "$_UPDATE_BEFORE_PID" || true
+  _UPDATE_BEFORE_PID=""
+}
+# A doctor's red lines, one check a line, colour and mark taken off; and one as
+# the same check reads with other counts, times and commits in it.
+_update_reds() { sed -E $'s/\x1b\\[[0-9;]*m//g' "$1" 2>/dev/null | sed -nE 's/^ *✗ +//p'; }
+_update_red_key() { sed -E 's/\b[0-9a-f]*[0-9][0-9a-f]*\b/#/g' <<<"$1"; }
+# A RED DOCTOR AFTER AN UPDATE offers the way back only for what the update can
+# have broken (b262). 0: every red line was red before it, or is box load,
+# which no version causes by being installed: each is a warning, and the update
+# carries on. 1: something is newly red, or doctor did not end, or named
+# nothing: the rollback is offered, with the new lines.
+_update_judge() {
+  local line old="" new="" n=0
+  # one that did not end says nothing of what was red
+  if grep -q 'doctor: ' "${_UPDATE_BEFORE:-/dev/null}" 2>/dev/null; then
+    while IFS= read -r line; do old+="$(_update_red_key "$line")"$'\n'; done < <(_update_reds "$_UPDATE_BEFORE")
+  fi
+  if grep -q 'doctor: problems found' "${_UPDATE_AFTER:-/dev/null}" 2>/dev/null; then
+    while IFS= read -r line; do
+      n=$((n + 1))
+      case "$line" in "processes started:"*) c_warn "the box is busy, which this update did not cause: $line"; continue ;; esac
+      if grep -qxF -- "$(_update_red_key "$line")" <<<"$old"; then c_warn "red before this update too: $line"
+      else new+="  $line"$'\n'; fi
+    done < <(_update_reds "$_UPDATE_AFTER")
+  fi
+  rm -f -- ${_UPDATE_BEFORE:+"$_UPDATE_BEFORE"} ${_UPDATE_AFTER:+"$_UPDATE_AFTER"}
+  if [ "$n" -gt 0 ] && [ -z "$new" ]; then
+    c_warn "doctor is red, but not from this update: there is nothing to roll back"
+    return 0
+  fi
+  [ -z "$new" ] || printf 'newly red:\n%s' "$new"
+  c_err "update landed but doctor is red - inspect above, or: cel update --rollback"
+  return 1
 }
 
 # An agent that was already running keeps the previous build's role prompt and
@@ -1205,9 +1258,8 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
     _update_reconcile_fresh || crc=1
     _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
     _update_components_fresh ${agents[@]+"${agents[@]}"} || crc="$(_update_status_join "$crc" "$?")"
-    if ! _update_verify; then
+    if ! _update_verify && ! _update_judge; then
       [ "$crc" -eq 0 ] || _update_finish 1 || true
-      c_err "update landed but doctor is red - inspect above, or: cel update --rollback"
       return 1
     fi
     _update_stale_agents
@@ -1246,9 +1298,8 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
 
   _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
   _update_components_fresh ${agents[@]+"${agents[@]}"} || crc="$(_update_status_join "$crc" "$?")"
-  if ! _update_verify; then
+  if ! _update_verify && ! _update_judge; then
     [ "$crc" -eq 0 ] || _update_finish 1 || true
-    c_err "update landed but doctor is red - inspect above, or: cel update --rollback"
     return 1
   fi
   _update_stale_agents

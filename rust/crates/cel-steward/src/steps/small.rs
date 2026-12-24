@@ -155,9 +155,18 @@ fn used_pct(meminfo: &str, total: &str, free: &str) -> String {
     }
 }
 
-/// `{ts, load, mem_pct, swap_pct, panes: [{cwd, status}]}` from the tick's
-/// roster, as `jq -c` printed it; None where jq failed or had no input.
-fn sample_line(agents: &str, ts: &str, load: &str, mem: &str, swap: &str) -> Option<String> {
+/// `{ts, load, mem_pct, swap_pct, panes: [{cwd, status}], started, boot}` from
+/// the tick's roster; None where jq failed or had no input. `started` is the
+/// kernel's count of processes since `boot`: `cel doctor` reads the box's rate
+/// from two of them, minutes apart (b262).
+fn sample_line(
+    agents: &str,
+    ts: &str,
+    load: &str,
+    mem: &str,
+    swap: &str,
+    started: Option<(u64, u64)>,
+) -> Option<String> {
     let arg = |s: &str| json::parse(s).ok();
     let (load, mem, swap) = (arg(load)?, arg(mem)?, arg(swap)?);
     let doc = json::parse(agents).ok()?;
@@ -188,16 +197,18 @@ fn sample_line(agents: &str, ts: &str, load: &str, mem: &str, swap: &str) -> Opt
             ("status", field("agent_status")?),
         ]));
     }
-    Some(
-        Value::obj([
-            ("ts", Value::str(ts)),
-            ("load", load),
-            ("mem_pct", mem),
-            ("swap_pct", swap),
-            ("panes", Value::Arr(panes)),
-        ])
-        .compact(),
-    )
+    let mut line = vec![
+        ("ts", Value::str(ts)),
+        ("load", load),
+        ("mem_pct", mem),
+        ("swap_pct", swap),
+        ("panes", Value::Arr(panes)),
+    ];
+    if let Some((n, boot)) = started {
+        line.push(("started", arg(&n.to_string())?));
+        line.push(("boot", arg(&boot.to_string())?));
+    }
+    Some(Value::obj(line).compact())
 }
 
 fn take_sample(agents: &str, f: &Path) {
@@ -232,7 +243,10 @@ fn take_sample(agents: &str, f: &Path) {
     }
     let mut line = None;
     if !agents.is_empty() {
-        match sample_line(agents, &ts, &load, &mem, &swap) {
+        let started = std::fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|s| cel_proc::started::counted(&s));
+        match sample_line(agents, &ts, &load, &mem, &swap, started) {
             Some(l) => line = Some(l),
             None => return,
         }
@@ -498,15 +512,15 @@ mod tests {
     fn a_sample_line_is_what_jq_printed() {
         let a = r#"{"result":{"agents":[{"cwd":"/a","agent_status":"idle"},{"pane_id":"x"}]}}"#;
         assert_eq!(
-            sample_line(a, "T", "0.50", "45.0", "0").unwrap(),
+            sample_line(a, "T", "0.50", "45.0", "0", None).unwrap(),
             r#"{"ts":"T","load":0.50,"mem_pct":45.0,"swap_pct":0,"panes":[{"cwd":"/a","status":"idle"},{"cwd":null,"status":null}]}"#
         );
         assert_eq!(
-            sample_line("{}", "T", "1", "2", "3").unwrap(),
-            r#"{"ts":"T","load":1,"mem_pct":2,"swap_pct":3,"panes":[]}"#
+            sample_line("{}", "T", "1", "2", "3", Some((123456, 1796000000))).unwrap(),
+            r#"{"ts":"T","load":1,"mem_pct":2,"swap_pct":3,"panes":[],"started":123456,"boot":1796000000}"#
         );
-        assert!(sample_line("{", "T", "1", "2", "3").is_none());
-        assert!(sample_line(r#"{"result":{"agents":3}}"#, "T", "1", "2", "3").is_none());
+        assert!(sample_line("{", "T", "1", "2", "3", None).is_none());
+        assert!(sample_line(r#"{"result":{"agents":3}}"#, "T", "1", "2", "3", None).is_none());
     }
 
     #[test]

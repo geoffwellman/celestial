@@ -34,6 +34,7 @@ dependencies = [
  "cel-gc",
  "cel-inbox",
  "cel-pipeline",
+ "cel-proc",
  "cel-proxy",
  "cel-sandbox",
  "cel-steward",
