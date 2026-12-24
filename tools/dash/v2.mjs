@@ -209,12 +209,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   const flights = {};
   const slow = (key, ttlMs, fn, changedAt = null, floor = REREAD_FLOOR()) => {
-    const f = flights[key] || (flights[key] = { v: undefined, t: 0, p: null, probe: null, tried: 0, hold: 0 });
+    const f = flights[key] || (flights[key] = { v: undefined, t: 0, p: null, probe: null, began: null, tried: 0, hold: 0 });
     const refresh = () => {
       if (!f.p) {
         const probe = changedAt === null ? null : changedAt();
         const failed = () => { f.hold = Date.now() + Math.min(ttlMs, 60000); };
-        f.tried = Date.now();
+        f.tried = Date.now(); f.began = probe;
         f.p = Promise.resolve().then(fn).then((v) => {
           if (v !== null && v !== undefined) { f.v = v; f.t = Date.now(); f.probe = probe; f.hold = 0; } else failed();
           return v;
@@ -222,12 +222,28 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       }
       return f.p;
     };
+    const orHeld = (v) => (v === null || v === undefined ? f.v : v);
+    // when the next read may start; an ask before then is given the value held, and the page is told once it may
+    const free = () => Math.max(f.hold || 0, (f.tried || 0) + floor);
+    const stamp = changedAt === null ? null : changedAt();
+    // A read already running that began before the newest change does not have it, and its answer would read as the whole one
+    // (b108): the ask waits for one more read after it, and only one.
+    if (f.p && f.began !== stamp) {
+      return f.p.then((v) => {
+        if (flights[key] !== f) return slow(key, ttlMs, fn, changedAt, floor);  // not kept, or dropped: read afresh
+        if (f.p) return f.p.then(orHeld);  // began after the read this ask joined, so after its change
+        if (f.v === undefined) return v;   // no read has worked yet: as that one answered
+        if (changedAt() === f.probe) return f.v;
+        if (Date.now() >= free()) return refresh().then(orHeld);
+        if (!f.hold) owed(key, free());
+        return f.v;
+      });
+    }
     if (f.v !== undefined) {
-      const free = Math.max(f.hold || 0, (f.tried || 0) + floor);
-      const moved = changedAt !== null && changedAt() !== f.probe;
-      // a read already running is joined: the value from before it, given meanwhile, would read as the whole answer (b108)
-      if (moved && (f.p || Date.now() >= free)) return refresh().then((v) => (v === null || v === undefined ? f.v : v));
-      if (moved && !f.hold) owed(key, free);
+      const moved = changedAt !== null && stamp !== f.probe;
+      // a read of the newest change is already running: joined, never the value from before it given meanwhile (b108)
+      if (moved && (f.p || Date.now() >= free())) return refresh().then(orHeld);
+      if (moved && !f.hold) owed(key, free());
       if (Date.now() >= (f.hold || 0) && Date.now() - f.t >= ttlMs) refresh();
       return Promise.resolve(f.v);
     }

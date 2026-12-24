@@ -476,8 +476,9 @@ EOF
 }
 # A PAGE KEEPS ITS LIST WHILE THE NEW ONE LOADS (b238). Each feed holds two rows; its read then takes 3 s, past the page's
 # wait of 1 s, and one change is made. Every ask until the new list is in answers two rows or more and names what it is
-# still reading, and the last one is the new list: an ask during the read is never given the old list as final. The list it holds is shown at once (b108): the quickest of those answers
-# takes under 700 ms, where waiting out the page's wait takes 1 s. Skills waits for its own write, so it is not timed.
+# still reading, and the last one is the new list: an ask during the read is never given the old list as final. The list it
+# holds is shown at once (b108): the quickest of those answers takes under 700 ms, where waiting out the page's wait takes 1 s.
+# Skills waits for its own write, so it is not timed.
 _live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is there; gh answers as it was when asked
   local W; W="$(mktemp -d)"
   printf '#!/usr/bin/env bash\necho "$*" >> "$CEL_DASH_STATE_DIR/cel.asks"\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
@@ -518,6 +519,28 @@ test_live_pipelines_keep_their_rows_during_a_slow_read() {
   _live_break() { printf 'pipeline: widget\n' > "$T/next"; mv "$T/next" "$p/widget.yaml"; }
   _live_keeps 'pipelines?ws=alpha' '[.products[] | "\(.name) \(.pipeline)" | select(endswith("valid"))] | sort' '["gadget invalid","widget valid"]' '["gadget invalid","widget invalid"]' _live_break
 }
+# A second change lands while the first one is being read (the reviewer's finding on #852). The page's wait is long here, so
+# each ask waits for the read it joins: that read began before the second change and must not be given as the whole answer.
+_live_two_changes() { # <asks before the changes: 1, the page's answer is not kept yet; 3, it is>
+  export CEL_DASH_SNAPSHOT_FAST_MS=9000 CEL_DASH_HELD_WAIT_MS=9000
+  _live_slow_boot; _live_run_record
+  # this cel reads first and is slow to answer: the other one waits, then reads, and so would have the second change too
+  printf '#!/usr/bin/env bash\nout="$("%s/bin/cel" "$@")"; rc=$?\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nprintf "%%s\\n" "$out"; exit $rc\n' "$CEL_ROOT" > "$T/cel.new"
+  chmod +x "$T/cel.new"; mv "$T/cel.new" "$CEL_DASH_CEL"
+  local p="$T/alpha/.cel/pipelines" names='[.products[] | select(.pipeline == "valid" or .pipeline == "invalid") | .name] | sort' i body first
+  _live_add() { printf 'pipeline: %s\n' "$1" > "$T/next"; mv "$T/next" "$p/$1.yaml"; }
+  for i in {1..40}; do curl -fsS "$base/pipelines?ws=alpha" | jq -e "(.loading == []) and ($names) == [\"widget\"]" >/dev/null && break; sleep 0.2; done
+  [ "$i" -lt 40 ] || { echo "widget's pipeline was never read"; return 1; }
+  for ((i = 1; i < $1; i++)); do curl -fsS "$base/pipelines?ws=alpha" >/dev/null; done
+  sleep 3.2; touch "$T/state/slow"
+  _live_add gadget; curl -fsS "$base/pipelines?ws=alpha" > /dev/null & first=$!   # the read of the first change
+  sleep 1.5; _live_add plain
+  for i in {1..6}; do body="$(curl -fsS "$base/pipelines?ws=alpha")"; jq -e '.loading == []' <<<"$body" >/dev/null && break; done
+  wait "$first"
+  assert_eq "$(jq -c "$names" <<<"$body")" '["gadget","plain","widget"]'
+}
+test_live_a_change_during_a_read_is_in_the_first_final_answer_with_none_kept() { _live_two_changes 1; }
+test_live_a_change_during_a_read_is_in_the_first_final_answer_with_one_kept() { _live_two_changes 3; }
 test_live_skills_keep_their_rows_during_a_slow_read() {
   export CEL_DASH_SKILLS_WRITE_WAIT_MS=1000
   _live_slow_boot; _live_skill gadget-notes; _live_skill widget-notes
