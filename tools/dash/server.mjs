@@ -51,8 +51,8 @@ const CEL_ROOT = process.env.CEL_ROOT || join(dirname(fileURLToPath(import.meta.
 const FX_DIR = process.env.CEL_EFFECTS_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/vendor/canvasui');
 const WORKTREES = join(homedir(), '.herdr', 'worktrees');
 // Port 0 binds whatever the kernel hands out - a test seam, honoured only under
-// this checkout's own suite (under-suite.mjs); anywhere else 0 is unset, 7770,
-// as it always was. The Host and Origin checks are then built for the real
+// this checkout's own suite (under-suite.mjs); anywhere else a
+// configured 0 is refused, and no port at all is 7770. The Host and Origin checks are then built for the real
 // port once it is known, before any request.
 const secure = (port) => controlSecurity({
   host: cfg.host || '127.0.0.1', port,
@@ -60,6 +60,11 @@ const secure = (port) => controlSecurity({
   csrfToken: process.env.CEL_DASH_CSRF_TOKEN,
 });
 const PORT = listenPort(cfg.port, 7770);
+// 0 given by hand means "any free port", and 7770 is the one that is not: refused, never guessed
+if (cfg.port === 0 && PORT !== 0) {
+  console.error('dash: port 0 is a test seam, refused outside the test suite: name a free port');
+  process.exit(2);
+}
 const ANY_PORT = PORT === 0;
 let security = ANY_PORT ? null : secure(PORT);
 // files the classic page loads by name; anything else under / is not served
