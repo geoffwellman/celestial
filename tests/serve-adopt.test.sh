@@ -235,11 +235,12 @@ test_serve_adopt_rows_match_the_committed_scan_row_for_row() {
 # One systemctl asks for every unit's properties at once (a call per unit was the
 # scan's cost on a busy box). The committed scan asked per unit: red there.
 test_serve_adopt_asks_systemctl_for_all_units_in_one_show() {
-  local w n
+  local w n rc=0 log
   w="$(mktemp -d)"; _adopt_world "$w"
-  serve_adopt_json >/dev/null
-  n="$(grep -c -- '--user show -p Id' "$w/log")"
+  serve_adopt_json >/dev/null || rc=$?
+  log="$(cat "$w/log" 2>&1)"; n="$(grep -c -- '--user show -p Id' <<<"$log" || true)"
   _adopt_clean; rm -rf "$w"
+  [ "$n" = 1 ] || echo "the scan ended $rc, and asked: $log"
   assert_eq "$n" 1
 }
 

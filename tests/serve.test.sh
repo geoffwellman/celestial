@@ -432,6 +432,10 @@ test_serve_unit_pass_offers_a_unit_only_named_like_celestials() {
   printf '{}\n' > "$CEL_CONFIG_FILE"
   cat > "$CEL_SERVE_SYSTEMCTL" <<EOF
 #!/usr/bin/env bash
+if [[ "\$*" == *"-p Id"* ]]; then
+  for a in "\$@"; do case "\$a" in *.service) printf 'Id=%s\nDescription=dev server\nExecStart={ path=/usr/bin/node ; argv[]=/usr/bin/node vite.js }\nMainPID=0\nControlGroup=\n\n' "\$a" ;; esac; done
+  exit 0
+fi
 case "\$2 \$3 \$5" in
   list-units*) printf 'cel-evil.service loaded active running x\ncel-dash.service loaded active running x\n' ;;
   "show cel-dash.service FragmentPath") printf '%s\n' "$t/units/cel-dash.service" ;;
@@ -670,18 +674,18 @@ _sp_setup() {
 printf '%s\n' "$*" >> "$SP_CALLS"
 read -r st pid < "$SP_UNIT"
 case "$*" in
+  *"-p Id"*)
+    for a in "$@"; do
+      case "$a" in *.service)
+        printf 'Id=%s\nDescription=shop live server\nExecStart={ path=/opt/shop/run ; argv[]=/opt/shop/run }\n' "$a"
+        if [ "$a" = shop-server.service ] && [ "$st" = active ]; then printf 'MainPID=%s\nControlGroup=%s\n\n' "$pid" /user.slice/user-1000.slice/user@1000.service/app.slice/shop-server.service; else printf 'MainPID=0\nControlGroup=\n\n'; fi ;;
+      esac
+    done ;;
   *list-units*) [ "$st" = active ] && printf 'shop-server.service loaded active running shop live server\n' ;;
   *LoadState*) if [ "$st" = active ]; then printf 'LoadState=loaded\nActiveState=active\n'; else printf 'LoadState=not-found\nActiveState=inactive\n'; fi ;;
   *Description*) printf 'shop live server\n' ;;
   *ExecStart*) printf '{ path=/opt/shop/run ; argv[]=/opt/shop/run }\n' ;;
   *MainPID*) if [ "$st" = active ]; then printf '%s\n' "$pid"; else printf '0\n'; fi ;;
-  *"-p Id -p ControlGroup"*)
-    for a in "$@"; do
-      case "$a" in *.service)
-        printf 'Id=%s\n' "$a"
-        if [ "$a" = shop-server.service ] && [ "$st" = active ]; then printf 'ControlGroup=%s\n\n' /user.slice/user-1000.slice/user@1000.service/app.slice/shop-server.service; else printf 'ControlGroup=\n\n'; fi ;;
-      esac
-    done ;;
   *ControlGroup*) [ "$st" != active ] || printf '%s\n' /user.slice/user-1000.slice/user@1000.service/app.slice/shop-server.service ;;
   *WorkingDirectory*) printf '/srv/shop\n' ;;
 esac

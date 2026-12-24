@@ -510,14 +510,20 @@ const decisionAt = new Map();
 // the Inbox's Deferred tab reads them from `deferredServed`, read beside it. A read that fails keeps the last.
 let deferredServed = [];
 const parseLines = (out) => out.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+// When each card was answered, dropped or put off here: a read that began before that still lists it, so it is left out of
+// that read, and the card he has just answered does not come back until the next one. A read that begins later is believed.
+const goneAt = new Map();
 const readDecisions = async () => {
+  const began = Date.now();
+  for (const [id, at] of goneAt) if (began - at > 120000) goneAt.delete(id); // longer than any read runs
+  const still = (d) => !(goneAt.get(String(d?.id)) >= began);
   const [out, later] = await Promise.all([
     run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json'], 30000),
     run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json', '--deferred'], 30000),
   ]);
   if (out === null) return undefined;
-  const list = parseLines(out);
-  if (later !== null) deferredServed = parseLines(later);
+  const list = parseLines(out).filter(still);
+  if (later !== null) deferredServed = parseLines(later).filter(still);
   decisionAt.clear();
   for (const d of [...list, ...deferredServed]) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;
@@ -537,6 +543,7 @@ const decisionsFresh = () => { const e = cache.decisions; return !!e && e.v !== 
 // An answer cel has recorded leaves the served list at once, so the page redraws
 // without waiting for another whole read.
 const dropServed = (key) => {
+  goneAt.set(key, Date.now());
   const e = cache.decisions;
   if (e && Array.isArray(e.v)) { e.v = e.v.filter((x) => String(x.id) !== key); e.t = 0; }
   deferredServed = deferredServed.filter((x) => String(x.id) !== key);
