@@ -195,6 +195,11 @@ export interface Home {
   unavailable: string[]
   // why, for an unavailable source no declared account can read
   reasons?: Record<string, string>
+  // a copy saved before a restart (b108): `saved` with `as_of` its time while the box is read again; `last_good_as_of` the
+  // time of the last good answer a failed live read falls back on
+  saved?: boolean
+  as_of?: string
+  last_good_as_of?: string
 }
 
 const REFRESH_MS = 8000

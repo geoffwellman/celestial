@@ -56,8 +56,9 @@ export const createSaved = (dir) => {
   // per file, when each read now failing was first seen failing by this process
   const failingSince = new Map();
   const SETTLE = () => Number(process.env.CEL_DASH_SAVED_SETTLE_MS) || 3600000;
-  // true when written; `failed` - the reads that had no value under this build
-  const write = (kind, key, v, at, { force = false, failed = [] } = {}) => {
+  // true when written; `failed` - the reads that had no value under this build; `extra` - what the caller keeps with the
+  // answer (its shape, its build, the stamp of the files it was read from): it never replaces at, failed or v
+  const write = (kind, key, v, at, { force = false, failed = [], extra = {} } = {}) => {
     const f = file(kind, key);
     if (!f) return false;
     const id = `${kind}.${key}`;
@@ -74,7 +75,7 @@ export const createSaved = (dir) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       chmodSync(dir, 0o700);
       fd = openSync(tmp, 'wx', 0o600);
-      writeSync(fd, JSON.stringify({ at: new Date(at).toISOString(), failed, v }));
+      writeSync(fd, JSON.stringify({ ...extra, at: new Date(at).toISOString(), failed, v }));
       fsyncSync(fd);
       closeSync(fd); fd = null;
       renameSync(tmp, f);

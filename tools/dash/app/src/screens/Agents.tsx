@@ -6,7 +6,7 @@ import { useEffect, useState } from "react"
 import { Attach, type Open } from "../attach"
 import { sendControl, type Agent, type Home, type Sent } from "../api"
 import { NO_ANSWER, failedWords, usePress } from "../press"
-import { ago, resetAt } from "../format"
+import { ago, clock, resetAt } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { Link, hrefFor, navigate, useLocation } from "../router"
 
@@ -430,6 +430,7 @@ export function Agents({ ws, home }: { ws: string; home: Home | null }) {
       <header className="screen-head">
         <h1 tabIndex={-1}>Agents</h1>
         <p className="sub">Every agent on the box: what each is doing, its state, and what it runs on and costs.</p>
+        {home.saved && home.as_of && <p className="meta" role="status">Reading the agents again; this is the list from {clock(home.as_of)}.</p>}
       </header>
       <ToggleGroup
         aria-label="Products"

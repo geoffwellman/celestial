@@ -140,11 +140,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const evidenceWithheld = (path, ws) => !Array.isArray(ws.readOnly) || path.split('/').some((s) => ws.readOnly.includes(s)) || namesWithheld(path, ws);
   const workspaces = () => slow('v2ws', keyedTtl(wsFiles(), 30000), async () => {
     const list = await registryRows();
-    const out = [];
-    for (const w of list) {
-      const path = w.name === cfg.name ? cfg.wsdir : String(w.path || '').replace(/^~(?=\/|$)/, homedir());
-      out.push(await workspaceRow(w.name, path));
-    }
+    // the rows are independent: read together, so a cold start waits for the slowest, not the sum; the registry's order is kept
+    const out = await Promise.all(list.map((w) => workspaceRow(w.name, w.name === cfg.name ? cfg.wsdir : String(w.path || '').replace(/^~(?=\/|$)/, homedir()))));
     // the dashboard's own workspace, when the registry does not list it; a config with no name is named by its folder, never "undefined"
     const selfName = cfg.name || String(cfg.wsdir || '').split('/').filter(Boolean).pop() || '';
     if (cfg.wsdir && !out.some((w) => w.name === selfName)) out.unshift({ ...await workspaceRow(selfName, cfg.wsdir), repos: cfg.repos || [] });
@@ -749,7 +746,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const tok = cookieToken(req);
     const at = iso(url.searchParams.get('at')) || (tok && iso(seenStore()[tok])) || new Date(Date.now() - DAY).toISOString();
     const now = Date.now();
-    const [a, bl, rn, dc] = await Promise.all([feed(`activity:${wsKey(wss)}`, () => activity(wss)), backlogFeed(wss), runsFeed(wss), decisionsFeed(wss, false)]);
+    // the activity read waits the wait like the rest (b108): one still reading is named, and it lands behind the answer
+    const ap = feed(`activity:${wsKey(wss)}`, () => activity(wss));
+    const [aw, bl, rn, dc] = await Promise.all([within(ap, FAST_WAIT()), backlogFeed(wss), runsFeed(wss), decisionsFeed(wss, false)]);
+    const a = aw ? aw.v : null;
+    if (!aw) ap.then(() => arrived(), () => {});
     const items = [];
     // a routine notice is news, not an ask, and is said once: by its card while that is open, else by its mail
     const open = new Set((dc.items || []).filter((d) => d.routine).map((d) => `${d.workspace}\n${String(d.title || '').slice(0, 200)}`));
@@ -771,7 +772,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     items.sort((x, y) => (x.ts < y.ts ? 1 : x.ts > y.ts ? -1 : 0));
     return {
       at: new Date(now).toISOString(), seen: at, new: items.filter((i) => i.ts > at).length, items: items.slice(0, NEWS_KEEP),
-      loading: [...bl.loading, ...rn.loading, ...dc.loading], unavailable: [...bl.unavailable, ...rn.unavailable, ...dc.unavailable],
+      loading: [...(aw ? [] : ['activity']), ...bl.loading, ...rn.loading, ...dc.loading], unavailable: [...bl.unavailable, ...rn.unavailable, ...dc.unavailable],
     };
   };
 
@@ -1201,8 +1202,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const k = wsKey(wss);
     const prsP = slow(`home:open:${k}`, 60000, () => open(wss));
     const apprP = prsP.then((p) => (p ? approvals(wss, p) : new Map()));
-    const idP = Promise.all([identities(wss), agents()]).then(([v, list]) => {
-      const got = { id: v, roster: list || [] };
+    // a roster that failed is said so (`failed`): not an answer of no agents, and not kept as a whole copy
+    const rosterP = agentsCold().then((l) => ({ l, failed: false }), () => ({ l: cache.agents?.v || [], failed: true }));
+    const idP = Promise.all([identities(wss), rosterP]).then(([v, { l: list, failed }]) => {
+      const got = { id: v, roster: list || [], failed };
       homeIds.set(k, { v: got, at: Date.now() });
       return got;
     });
@@ -1217,7 +1220,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         loading.push('agents');
         return null;
       }
-      if (!r.v) unavailable.push('agents');
+      if (!r.v || r.v.failed) unavailable.push('agents');
       return r.v;
     };
     const [who, doc, needsRead, pullsRead, use, apprRead] = await Promise.all([
@@ -4064,6 +4067,162 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // A route says which when it knows; without one, a 5xx is unknown and any other refused.
   const json = (res, code, v, kind) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(JSON.stringify(v));
 
+  // ---- SAVED FIRST (b108) ----------------------------------------------------
+  // After a restart the first content of the screen feeds is the last good answer saved for each (saved.mjs), at once: marked
+  // `saved` with `as_of` its time, and naming in `loading` what is still being read. The live answer is read behind it, and
+  // the page asks again until that one is whole (settled: from then on no ask in this process is answered from a copy).
+  // A copy is served as it was written only while the files it was read from are unchanged (a stat, no read); when a
+  // registry or workspace file has moved, it is filtered by what is registered and withheld now, or not served. A copy of
+  // another build or shape, or one that does not read, is ignored. A failed live read after a copy says so with the copy's
+  // age (`as_of` for a whole feed, `last_good_as_of` for a part). NOTHING SAVED IS PUT IN A CACHE an action reads: copies are
+  // answered per request, and the live reads (cache, flights, feeds) are never written from them.
+  const SAVED_BUILD = 'b108.1';
+  const SAVED_SHAPE = { home: 'home/1', decisions: 'decisions/1', news: 'news/1', pipelines: 'pipelines/1', pipeline: 'pipeline/1' };
+  const SAVED_ROUTES = new Set(['home', 'decisions', 'news', 'pipelines']);
+  // what a screen's copy is still being read for, named in `loading` while the copy stands
+  const HOME_READS = ['fleet', 'decisions', 'prs', 'approvals', 'usage', 'agents'];
+  const LOADING_OF = (name, v) => (name === 'home' ? HOME_READS : name === 'decisions' ? ['decisions'] : name === 'news' ? ['news']
+    : name === 'pipeline' ? ['pipeline'] : (v.workspaces || []).length ? (v.workspaces || []).map((w) => `pipelines:${w}`) : ['pipelines']);
+  // the registry and each workspace's own file: the stamp a copy was read under (taken before the read)
+  const copyPaths = (wss) => [REGISTRY(), aliasRule, ...wss.map((w) => join(w.path, 'workspace.yaml'))];
+  const copyMeta = (name, wss) => { const paths = copyPaths(wss); return { shape: SAVED_SHAPE[name], build: SAVED_BUILD, paths, files: stampOf(paths) }; };
+  // the copy for a screen and key, when it is ours: this build and shape, and a copy that reads as one
+  const copyOf = (name, key) => {
+    const s = saved.read(name, key);
+    return s && s.build === SAVED_BUILD && s.shape === SAVED_SHAPE[name] && Array.isArray(s.paths) && typeof s.files === 'string' ? s : null;
+  };
+  // what a copy shows now: as it was while its files are the same (no read); else filtered by what is registered and withheld now
+  const copyNow = async (name, s, url) => {
+    if (stampOf(s.paths) === s.files) return s.v;
+    const all = await workspaces();
+    if (name === 'pipeline') {
+      const ws = all.find((w) => w.name === (url.searchParams.get('ws') || ''));
+      return ws && (ws.products || []).some((p) => p.name === s.v.product) ? s.v : null;
+    }
+    const wss = pick(all, filterOf(url));
+    if (!wss) return null;
+    const names = new Set(wss.map((w) => w.name));
+    const byName = new Map(all.map((w) => [w.name, w]));
+    const hidden = (ws, repo) => { const w = byName.get(ws); return !w || withheld(w, repo); };
+    const v = s.v;
+    if (name === 'decisions') {
+      const keep = (d) => d && names.has(d.workspace) && !withheldCard(d, all);
+      return { ...v, items: Array.isArray(v.items) ? v.items.filter(keep) : v.items, deferred: Array.isArray(v.deferred) ? v.deferred.filter(keep) : v.deferred };
+    }
+    if (name === 'news') return { ...v, items: v.items.filter((i) => names.has(i.ws) && !(i.repo && hidden(i.ws, i.repo))) };
+    if (name === 'pipelines') return { ...v, workspaces: [...names], products: v.products.filter((p) => names.has(p.ws)) };
+    return { ...v, registry: all.map((w) => w.name), workspaces: [...names], needsYou: null,
+      products: v.products.filter((p) => names.has(p.ws)).map((p) => ({ ...p, repos: p.repos.filter((r) => !hidden(p.ws, r)) })),
+      agents: v.agents.filter((a) => names.has(a.ws) && !(a.repo && hidden(a.ws, a.repo))),
+      prs: v.prs.filter((p) => names.has(p.ws) && !hidden(p.ws, p.repo)) };
+  };
+  // the answer for a screen with no copy and no live answer within the wait: its parts empty, each named in `loading`
+  const placeholderOf = (name, url, req) => {
+    const at = new Date().toISOString();
+    if (name === 'news') {
+      const tok = cookieToken(req);
+      const seen = iso(url.searchParams.get('at')) || (tok && iso(seenStore()[tok])) || new Date(Date.now() - DAY).toISOString();
+      return { at, seen, new: 0, items: [], loading: ['news'], unavailable: [] };
+    }
+    if (name === 'decisions') return { at, items: [], deferred: [], loading: ['decisions'], unavailable: [] };
+    if (name === 'pipelines') return { at, workspaces: [], products: [], loading: ['pipelines'], unavailable: [] };
+    return { at, workspaces: [], registry: [], products: [], agents: [], prs: [], needsYou: null, usage: null, box: { host: '' }, saved: false,
+      loading: HOME_READS, unavailable: [] };
+  };
+  // the answer a copy gives at once: marked, and naming what is still read; news counts what is new for THIS browser
+  const copyAnswer = (name, v, s, url, req) => {
+    const out = { ...v, saved: true, as_of: s.at, loading: LOADING_OF(name, v) };
+    if (name === 'home') out.away = awayStatus();
+    if (name === 'news') {
+      const tok = cookieToken(req);
+      const at = iso(url.searchParams.get('at')) || (tok && iso(seenStore()[tok])) || new Date(Date.now() - DAY).toISOString();
+      out.seen = at; out.new = v.items.filter((i) => i.ts > at).length;
+    }
+    return out;
+  };
+  // what a copy keeps: the answer as it was read - nothing that belongs to this ask or this browser
+  const copyable = (v) => { const out = { ...v }; for (const k of ['away', 'seen', 'new', 'saved', 'as_of', 'last_good_as_of']) delete out[k]; return out; };
+  const written = new Set();
+  const settled = new Set();
+  const liveFlight = new Map();
+  // a whole answer (nothing still read) settles its screen for this process and is saved; a part still read is neither
+  const settleAndSave = (name, key, v, meta) => {
+    if (!v || (v.loading && v.loading.length)) return;
+    const sk = `${name}:${key}`;
+    settled.add(sk);
+    // a home whose roster failed is answered live but not kept: a copy of no agents would read as the box's truth
+    if (name === 'home' && Array.isArray(v.unavailable) && v.unavailable.includes('agents')) return;
+    const at = Date.parse(name === 'pipeline' ? v.read_at : v.at) || Date.now();
+    const failed = Array.isArray(v.unavailable) ? [...v.unavailable].sort() : [];
+    const first = !written.has(sk);
+    if (saved.write(name, key, copyable(v), at, { force: first, failed, extra: meta })) written.add(sk);
+  };
+  // a live answer that failed after a copy: a whole feed's failure (Inbox's list) is the copy's list with the failure named;
+  // a part's failure is the live answer with the copy's time as the last good one
+  const afterLive = async (name, key, v, url, req) => {
+    if (!v || !(Array.isArray(v.unavailable) && v.unavailable.length)) return v;
+    const s = copyOf(name, key);
+    if (!s) return v;
+    if (name === 'decisions' && v.items === null) {
+      const c = await copyNow(name, s, url);
+      if (c) return { ...copyAnswer(name, c, s, url, req), loading: [], unavailable: v.unavailable };
+    }
+    return { ...v, last_good_as_of: s.at };
+  };
+  // the live answer of one screen, once at a time per key: a whole answer settles it and is saved
+  const liveRun = (name, key, req, url) => {
+    const sk = `${name}:${key}`;
+    if (liveFlight.has(sk)) return liveFlight.get(sk);
+    const p = (async () => {
+      const wss = name === 'pipeline' ? pick(await workspaces(), url.searchParams.get('ws') || '') : await scope(url);
+      if (!wss || (name === 'pipeline' && wss.length !== 1)) return { code: 400, error: 'unknown workspace' };
+      const meta = copyMeta(name, wss);
+      let v;
+      if (name === 'pipeline') {
+        const r = await pipelineFeed(url);
+        if (r.error) return { code: r.code, error: r.error };
+        v = r.v;
+      } else {
+        const r = await answer(name, req, url, wss);
+        if (!r) return { code: 502, error: `${name} did not answer` };
+        v = r.v;
+      }
+      settleAndSave(name, key, v, meta);
+      return { code: 200, v: await afterLive(name, key, v, url, req) };
+    })().finally(() => liveFlight.delete(sk));
+    liveFlight.set(sk, p);
+    return p;
+  };
+  // one screen's answer: the copy at once while its screen is not settled (its live read starts behind it); else the live
+  // answer. Pipeline's file waits no longer than the wait, and its read goes on behind, as the feeds' do.
+  const savedRoute = async (name, req, url) => {
+    const key = name === 'pipeline' ? `${url.searchParams.get('ws') || ''}.${url.searchParams.get('product') || ''}` : filterOf(url);
+    if (!settled.has(`${name}:${key}`)) {
+      const s = copyOf(name, key);
+      const v = s && (await copyNow(name, s, url));
+      if (v) {
+        liveRun(name, key, req, url).catch(() => {});
+        return { code: 200, v: copyAnswer(name, v, s, url, req) };
+      }
+    }
+    // no copy: News and Inbox are answered within the page's wait with nothing in yet, named in `loading` (their read goes on
+    // behind). Home awaits its live answer: its own reads are each bounded by the wait, so the parts that are in are shown.
+    if (name === 'news' || name === 'decisions' || name === 'pipelines') {
+      const got = await within(liveRun(name, key, req, url), FAST_WAIT());
+      if (got && got.v) return got.v.code === 200 ? { code: 200, v: got.v.v } : got.v;
+      return { code: 200, v: placeholderOf(name, url, req) };
+    }
+    if (name !== 'pipeline') { const out = await liveRun(name, key, req, url); return out.code === 200 ? { code: 200, v: out.v } : out; }
+    const got = await within(liveRun(name, key, req, url), FAST_WAIT());
+    if (got) return got.v.code === 200 ? { code: 200, v: got.v.v } : got.v;
+    return { code: 200, v: { ws: url.searchParams.get('ws') || '', product: url.searchParams.get('product') || '', file: '', text: null, valid: false,
+      problems: [], pipeline: null, example: null, loading: ['pipeline'], read_at: new Date().toISOString() } };
+  };
+  const sendSaved = (res, out) => {
+    if (out.code !== 200) { res.writeHead(out.code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(out.error || 'unknown workspace'); return; }
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(out.v));
+  };
+
   // true when the request was ours
   const handle = async (req, res, readBody) => {
     if (!String(req.url || '').startsWith('/api/v2/')) return false;
@@ -4232,10 +4391,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     // the box's gateway accounts and pools (the Accounts screen): box-wide
     if (name === 'accounts') { json(res, 200, await accountsFeed()); return true; }
-    // one run, and a step's agent terminal, for the Runs screen; one
-    // product's pipeline file, for the Pipelines screen
-    if (name === 'run' || name === 'run-pane' || name === 'pipeline') {
-      const r = await (name === 'run' ? runFeed(url) : name === 'run-pane' ? paneFeed(url) : pipelineFeed(url));
+    // one run, and a step's agent terminal, for the Runs screen
+    // the Pipeline file (the Pipelines screen) is SAVED FIRST: the copy at once while it is read again, else the live read in its wait
+    if (name === 'pipeline') { sendSaved(res, await savedRoute(name, req, url)); return true; }
+    if (name === 'run' || name === 'run-pane') {
+      const r = await (name === 'run' ? runFeed(url) : paneFeed(url));
       if (r.error) { res.writeHead(r.code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(r.error); return true; }
       json(res, 200, r.v); return true;
     }
@@ -4253,6 +4413,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       sendMedia(req, res, got);
       return true;
     }
+    // the screen feeds that have a copy from before a restart answer at once from it (SAVED FIRST), before any read of the
+    // workspaces: a cold start does not wait on the registry, the workspace files or the reads behind them
+    if (SAVED_ROUTES.has(name)) { sendSaved(res, await savedRoute(name, req, url)); return true; }
     const wss = await scope(url);
     if (!wss) { res.writeHead(400).end('unknown workspace'); return true; }
     if (name === 'backlog/search') {

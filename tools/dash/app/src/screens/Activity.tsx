@@ -71,7 +71,7 @@ export function Activity({ feed, ws, home }: { feed: { data: NewsFeed | null; er
   const newShown = shown.filter((i) => seen && i.ts > seen)
   const older = shown.filter((i) => !seen || i.ts <= seen)
   const d = feed.data
-  const reading = d?.loading.length ? `Still reading ${plural(d.loading.length, "source")}.` : ""
+  const reading = d?.saved && d.as_of ? `Reading what happened again; this is the list from ${clock(d.as_of)}.` : d?.loading.length ? `Still reading ${plural(d.loading.length, "source")}.` : ""
   const missing = d?.unavailable.length ? `Could not read ${d.unavailable.join(", ")}, so rows from there may be missing.` : ""
 
   const refine = (next: { kind?: string; product?: string }) => {

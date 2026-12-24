@@ -78,6 +78,11 @@ export interface Pipeline {
 }
 
 export interface PipelineFile {
+  // a copy saved before a restart (b108): `saved` with `as_of` its time, and `loading` while the file is read again; a copy
+  // is not saved over, so Save waits for the live file
+  saved?: boolean
+  as_of?: string
+  loading?: string[]
   ws: string
   product: string
   file: string

@@ -21,6 +21,7 @@ _v2_boot() {
   cat >"$T/bin/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/gh.log"
+[ -f "$T/hold" ] && sleep "\$(cat "$T/hold")"
 case "\$*" in
   *--state\ merged*) printf '[{"number":7,"title":"add widget","url":"https://example.invalid/pr/7","headRefName":"ABC-1-widget","createdAt":"$c1","mergedAt":"$m1"},{"number":6,"title":"gadget fix","url":"https://example.invalid/pr/6","headRefName":"ABC-2-gadget","createdAt":"$c2","mergedAt":"$m2"}]' ;;
   *--state\ open*) printf '[{"number":9,"title":"clash","url":"https://example.invalid/pr/9","headRefName":"ABC-3-clash","mergeable":"CONFLICTING","reviewDecision":"","updatedAt":"$m1","statusCheckRollup":[{"name":"suite","status":"COMPLETED","conclusion":"FAILURE"}]},{"number":10,"title":"redo","url":"https://example.invalid/pr/10","headRefName":"ABC-4-redo","mergeable":"MERGEABLE","reviewDecision":"CHANGES_REQUESTED","updatedAt":"$m1","statusCheckRollup":[{"name":"suite","status":"COMPLETED","conclusion":"SUCCESS"}]}]' ;;
@@ -31,6 +32,7 @@ EOF
   cat >"$T/bin/cel" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/cel.log"
+[ -f "$T/hold" ] && sleep "\$(cat "$T/hold")"
 # a launch, a restart or a stop is only recorded, argument by argument: a test never starts or stops a pane
 case "\$1 \$2" in "agent start"|"agent restart"|"agent stop") printf '%q ' "\$@" >> "$T/run.log"; printf '\n' >> "$T/run.log"; [ -x "$T/on-run" ] && "$T/on-run"; exit 0;; esac
 if [ "\$1" = serve ]; then
@@ -403,6 +405,31 @@ _v2_relaunch() {
   _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
   _dash_launch "$T/dash2.log" "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"alpha/widget\"}],\"services\":[]}" "$T/bin:$PATH" || return 1
   local i; for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+}
+# b108: while $T/hold exists, the stubs' cel and gh reads wait the seconds it names first. A restart with the reads held
+# shows what a saved copy answers before any live read can.
+_v2_hold() { printf '%s' "$1" > "$T/hold"; }
+_v2_unhold() { rm -f "$T/hold"; }
+_v2_saved_file() { printf '%s/state/dash-saved/%s.%s.json' "$T" "$1" "$2"; }
+# the page's own ask for a screen's copy: a copy is written by a whole read, so the wait asks until one lands
+_v2_ask_of() { if [ "$1" = pipeline ]; then printf 'pipeline?ws=%s&product=%s' "${2%%.*}" "${2#*.}"; else printf '%s?ws=%s' "$1" "$2"; fi; }
+_v2_saved_ready() { _v2_wait_for 60 bash -c "curl -sf -m 20 '$(_v2_url "$(_v2_ask_of "$1" "$2")")' >/dev/null; test -s '$(_v2_saved_file "$1" "$2")'"; }
+# one GET: its time in ms, its body left in $T/last.json
+_v2_timed() { local t0 t1; t0="$(date +%s%N)"; curl -sf -m 20 -o "$T/last.json" "$1" || return 1; t1="$(date +%s%N)"; echo $(( (t1 - t0) / 1000000 )); }
+# the server stops and starts again on the same state folder, with every read held for $1 seconds
+_v2_restart_held() { _v2_hold "$1"; _v2_relaunch; }
+# one screen's first content after a restart: its saved copy at once (under 500 ms), marked (saved, as_of) and read live
+# behind it. $1 saved kind, $2 saved key, $3 the feed's url, $4 a jq condition the answer must meet
+_v2_saved_screen() {
+  _v2_boot
+  _v2_get "$(_v2_url "$3")" >/dev/null || { echo "no live $1 answer"; _v2_down; return 1; }
+  _v2_saved_ready "$1" "$2" || { echo "no saved $1 copy"; _v2_down; return 1; }
+  _v2_restart_held 5 || { _v2_down; return 1; }
+  local ms; ms="$(_v2_timed "$(_v2_url "$3")")" || { echo "no answer after the restart"; _v2_down; return 1; }
+  [ "$ms" -lt 500 ] || { echo "$1 answered in $ms ms after a restart"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, (.as_of | type)]' "$T/last.json")" '[true,"string"]' || { _v2_down; return 1; }
+  assert_eq "$(jq -c "$4" "$T/last.json")" 'true' || { echo "answer: $(jq -c '{saved, loading, agents: (.agents | length), products: (.products | length), workspaces}' "$T/last.json")"; _v2_down; return 1; }
+  _v2_unhold; _v2_down
 }
 # `cel pr approvals`: counted; slow for the seconds in approvals-slow, failing while approvals-fail exists;
 # each run records ok or fail in approvals.outcome

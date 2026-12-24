@@ -31,6 +31,8 @@ function Notice({ feed, reading, lines: more }: { feed: Feed; reading: string[];
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
   const still = [...new Set([...(d?.loading ?? []).map(sourceName), ...reading])]
   if (still.length) lines.push(`Still reading ${still.join(", ")}.`)
+  if (d?.saved && d.as_of) lines.push(`Reading the box again; this is the answer from ${clock(d.as_of)}.`)
+  if (d?.last_good_as_of) lines.push(`A read failed; the last good answer is from ${clock(d.last_good_as_of)}.`)
   if (d?.unavailable.length) {
     const plain = d.unavailable.filter((s) => !d.reasons?.[s])
     if (plain.length) lines.push(`Unavailable: ${plain.map(sourceName).join(", ")}. Shown as unknown, not as none.`)

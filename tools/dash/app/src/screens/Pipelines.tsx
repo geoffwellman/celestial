@@ -297,8 +297,9 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   }, [draft, row.ws, row.name])
 
   const dirty = draft !== null && draft !== savedText
-  const canSave = dirty && !!now?.valid && !busy
-  const why = !dirty ? "Nothing to save: the editor holds the saved file." : !now ? "Checking the draft." : !now.valid ? "Save waits until the draft is valid." : ""
+  // a copy from before a restart is not saved over: Save waits until the live file is read
+  const canSave = dirty && !!now?.valid && !busy && !f.saved
+  const why = !dirty ? "Nothing to save: the editor holds the saved file." : f.saved ? "Save waits until the file is read again." : !now ? "Checking the draft." : !now.valid ? "Save waits until the draft is valid." : ""
 
   const save = async () => {
     if (!canSave || draft === null) return
@@ -498,6 +499,7 @@ export function PipelinePanel({ ws, product }: { ws: string; product: string }) 
       {!feed.data && !feed.error && <p className="empty">Reading pipelines.</p>}
       {feed.data && !row && !feed.data.loading.length && <p className="empty">No pipeline for {product} here.</p>}
       {row && !f && !file.error && <p className="empty">Reading {row.name}'s pipeline file.</p>}
+      {row && f?.saved && f.as_of && <p className="meta" role="status">Reading {row.name}'s pipeline file again; this is the file from {clock(f.as_of)}.</p>}
       {row && f && <Editor key={pipelineKey(row)} row={row} f={f} />}
     </div>
   )
