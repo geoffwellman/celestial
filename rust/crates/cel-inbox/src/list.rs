@@ -46,6 +46,8 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             Arg::Flag(x) => return a.unknown(x),
         }
     }
+    // a kind's name as a JSON string: the text a line of that kind must hold
+    let needles: Vec<String> = kinds.iter().flatten().map(|k| format!("\"{k}\"")).collect();
     if all {
         let names = match ctx.mail.workspaces() {
             Ok(n) => n,
@@ -55,7 +57,10 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             match ctx.mail.raw_lines(&n, after) {
                 Ok(lines) => {
                     for l in lines {
-                        if kinds.as_ref().is_some_and(|k| !kind_wanted(&l.raw, k)) {
+                        if kinds
+                            .as_ref()
+                            .is_some_and(|k| !kind_wanted(&l.raw, k, &needles))
+                        {
                             continue;
                         }
                         let mut out = format!("[{n}] ");
@@ -94,7 +99,10 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     match ctx.mail.raw_lines(&name, after) {
         Ok(lines) => {
             for l in lines {
-                if kinds.as_ref().is_some_and(|k| !kind_wanted(&l.raw, k)) {
+                if kinds
+                    .as_ref()
+                    .is_some_and(|k| !kind_wanted(&l.raw, k, &needles))
+                {
                     continue;
                 }
                 let mut out = if after.is_some() || seq {
@@ -115,13 +123,13 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
 
 /// Whether a line is a record of one of `kinds` (`--kind`): a JSON object
 /// whose `kind` is named. A line that does not parse is no record.
-fn kind_wanted(raw: &[u8], kinds: &[String]) -> bool {
+fn kind_wanted(raw: &[u8], kinds: &[String], needles: &[String]) -> bool {
     let Ok(text) = std::str::from_utf8(raw) else {
         return false;
     };
     // A record of a kind holds the kind's name as a JSON string, so a line without one of
-    // those is no such record: the parse is for the lines that pass that.
-    if !kinds.iter().any(|k| text.contains(&format!("\"{k}\""))) {
+    // those (the needles, quoted) is no such record: the parse is for the lines that pass that.
+    if !needles.iter().any(|n| text.contains(n.as_str())) {
         return false;
     }
     cel_format::json::parse_object(text).is_some_and(
@@ -136,27 +144,19 @@ mod tests {
     #[test]
     fn a_line_is_kept_by_its_kind_only() {
         let kinds = vec!["decision".to_string(), "resolution".to_string()];
-        assert!(kind_wanted(
-            br#"{"id":"1","kind":"decision","title":"q"}"#,
-            &kinds
-        ));
-        assert!(kind_wanted(
-            br#"{"id":"2","kind":"resolution","ref":"1"}"#,
-            &kinds
-        ));
-        assert!(!kind_wanted(
-            br#"{"id":"3","kind":"status","message":"decision"}"#,
-            &kinds
+        let needles: Vec<String> = kinds.iter().map(|k| format!("\"{k}\"")).collect();
+        let wanted = |raw: &[u8]| kind_wanted(raw, &kinds, &needles);
+        assert!(wanted(br#"{"id":"1","kind":"decision","title":"q"}"#));
+        assert!(wanted(br#"{"id":"2","kind":"resolution","ref":"1"}"#));
+        assert!(!wanted(
+            br#"{"id":"3","kind":"status","message":"decision"}"#
         ));
         // a line that merely mentions a kind is not a record of it
-        assert!(!kind_wanted(
-            br#"{"id":"4","message":"\"kind\":\"decision\""}"#,
-            &kinds
-        ));
+        assert!(!wanted(br#"{"id":"4","message":"\"kind\":\"decision\""}"#));
         // a torn line and a non-object are no record
-        assert!(!kind_wanted(br#"{"id":"5","kind":"decision","ti"#, &kinds));
-        assert!(!kind_wanted(b"null", &kinds));
-        assert!(!kind_wanted(&[0xff, 0xfe], &kinds));
+        assert!(!wanted(br#"{"id":"5","kind":"decision","ti"#));
+        assert!(!wanted(b"null"));
+        assert!(!wanted(&[0xff, 0xfe]));
     }
 }
 
