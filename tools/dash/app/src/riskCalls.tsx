@@ -61,6 +61,7 @@ interface Item {
   url?: string
   visuals: Visual[] | null
   ui: boolean | null
+  reading: boolean
   row: CallRecord | null
 }
 
@@ -112,6 +113,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
           url: p.url,
           visuals: p.visuals ?? null,
           ui: p.ui ?? null,
+          reading: p.reading === true,
           // the call it asks about: the one at the head its card names, else that PR's latest call
           row: (head ? mine.find((r) => r.head.startsWith(head)) : mine[0]) ?? null,
         }
@@ -184,7 +186,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                     {it.row ? `called ${it.row.call}` : "call not in the record"} · {several ? `${it.product}${ws === "all" ? ` (${it.d.workspace})` : ""} · ` : ""}asked {age(it.d.age_secs)}
                   </span>
                 </h3>
-                <VisualStrip label={it.ref} visuals={it.visuals} ui={it.ui} />
+                <VisualStrip label={it.ref} visuals={it.visuals} ui={it.ui} reading={it.reading} />
                 {what.line && (
                   <p className="ck-what ck-line" title={what.line}>
                     {what.label && <b>What changed: </b>}

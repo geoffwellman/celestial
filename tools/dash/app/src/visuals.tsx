@@ -7,6 +7,7 @@ import { tooLargeNote, visualLabel, visualRank, type Visual } from "./prs"
 // playing inline (muted, with controls), and a thumbnail opening its picture large in a dialog. Every source is the
 // dashboard's own /api/v2/pr-media route (pulls.mjs), never a forge link. A visual over the size the route serves is named
 // with its size instead, as the Pull requests screen names it. `null` means the pictures could not be read: never "none".
+// `reading`: the PR is still being read, so what is here so far is not all there is, and nothing here is not "none".
 export const STRIP_MAX = 4
 
 // the risk-check cards the checkpoint files (asker `checkpoint`, group `checkpoint-labels:<product>`)
@@ -29,8 +30,11 @@ export function noVisualsLine(ui: boolean | null): string {
   return "No screenshots or video for this change"
 }
 
-export function VisualStrip({ label, visuals, ui }: { label: string; visuals: Visual[] | null; ui: boolean | null }) {
+export const READING_LINE = "Still reading this PR's details."
+
+export function VisualStrip({ label, visuals, ui, reading = false }: { label: string; visuals: Visual[] | null; ui: boolean | null; reading?: boolean }) {
   const [open, setOpen] = useState<number | null>(null)
+  if (reading && !visuals?.length) return <p className="meta visuals-none">{READING_LINE}</p>
   if (visuals === null) return <p className="meta visuals-none">Pictures unavailable</p>
   if (visuals.length === 0) return <p className="meta visuals-none">{noVisualsLine(ui)}</p>
   const fits = visuals.filter((v) => !v.too_large)
@@ -59,6 +63,7 @@ export function VisualStrip({ label, visuals, ui }: { label: string; visuals: Vi
           {tooLargeNote(v)}: {[visualLabel(v), v.name].filter(Boolean).join(" · ")}
         </p>
       ))}
+      {reading && <p className="meta">{READING_LINE}</p>}
       <Dialog open={at !== null} onOpenChange={(o) => !o && setOpen(null)}>
         <DialogBackdrop />
         <DialogContent className="visual-lightbox">

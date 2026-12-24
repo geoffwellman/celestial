@@ -45,7 +45,7 @@ export interface Decision {
   blocks?: string
   urgent?: boolean
   confirmed?: string
-  prs?: { ref: string; url?: string; media?: PrMedia[]; visuals?: Visual[] | null; ui?: boolean | null }[]
+  prs?: { ref: string; url?: string; media?: PrMedia[]; visuals?: Visual[] | null; ui?: boolean | null; reading?: boolean }[]
   topic?: string
   route?: { role: string; product?: string; people: string[] }
   me?: string | null
