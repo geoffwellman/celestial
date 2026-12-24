@@ -1227,7 +1227,9 @@ Linear and quota HTTP requests keep credential headers out of curl's argument
 list. A signed-in subscription is identified by where the credential lives
 (`claude/pi`, `claude/claude-code`, `codex/<account id>`,
 `gateway/<provider>/<id>`), never by a hash of the token, so a token refresh
-overwrites one cache entry instead of inventing an account; `cel quota`,
+overwrites one cache entry instead of inventing an account. A vault sign-in's
+entry is also named by its sign-in file, so two sign-ins that share an email
+keep two readings; `cel quota`,
 `cel fleet --json` and the dashboard all render that
 one list, and no token is ever printed. Credentials still exist in process environments/memory; the local user
 and root are trusted. Linear's private temporary header file is removed on

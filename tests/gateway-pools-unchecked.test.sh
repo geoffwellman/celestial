@@ -488,7 +488,7 @@ test_the_real_pools_json_command_answers_when_a_sign_in_reading_cannot_be_read()
   }
   f=""
   while IFS=$'\t' read -r p a l pth; do
-    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a" "${pth##*/}")"; fi
   done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
   [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
   mkdir -p "${f%/*}"; printf 'not json' >"$f"
@@ -505,7 +505,7 @@ test_the_real_pools_json_command_says_a_reading_whose_extra_is_not_a_map_is_unkn
   _guc_fixture; _gw_ws alpha hustle >/dev/null
   local f="" p a l pth rc=0 js
   while IFS=$'\t' read -r p a l pth; do
-    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a" "${pth##*/}")"; fi
   done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
   [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
   mkdir -p "${f%/*}"; printf '{"provider":"claude","account":"x","extra":"x"}' >"$f"
@@ -551,7 +551,7 @@ test_a_bot_runs_on_an_account_whose_sign_in_could_not_be_read() {
       "$CEL_ROOT/tools/bots/session.mjs" "$T/facts.json" "$1" 2>&1
   }
   while IFS=$'\t' read -r p a l pth; do
-    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a")"; fi
+    if [ "${pth##*/}" = "claude-c0ffee11-seat-one@example.com.json" ]; then f="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_file "$p" "$a" "${pth##*/}")"; fi
   done < <(. "$CEL_ROOT/lib/quota.sh"; _cpa_accounts)
   [ -n "$f" ] || { echo "no reading path for seat one"; _gw_teardown; return 1; }
   # seat two is switched off in the fixture, so seat one is all that pool work has

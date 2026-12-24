@@ -1475,7 +1475,7 @@ test_gateway_account_off_on_a_last_account_whose_sign_in_is_unknown_says_so() {
   workspace_pools:
     bundle: personal"
   local f
-  f="$(. "$CEL_ROOT/lib/quota.sh"; while IFS=$'\t' read -r p a l pth; do if [ "${pth##*/}" = "claude-d00d0001-solo@example.com.json" ]; then _sub_cache_file "$p" "$a"; fi; done < <(_cpa_accounts); true)"
+  f="$(. "$CEL_ROOT/lib/quota.sh"; while IFS=$'\t' read -r p a l pth; do if [ "${pth##*/}" = "claude-d00d0001-solo@example.com.json" ]; then _sub_cache_file "$p" "$a" "${pth##*/}"; fi; done < <(_cpa_accounts); true)"
   [ -n "$f" ] || { echo "no reading path for solo"; _gw_teardown; return 1; }
   mkdir -p "${f%/*}"; printf 'not json' >"$f"
   : >"$(gateway_pools_applied_file)"

@@ -1,0 +1,2 @@
+### Fixed
+- Two sign-ins of one provider that share an email (one person in two organisations) each keep their own subscription reading, so a dead login no longer shows as the other's usable one in `cel quota`, `cel gateway pools --check` or the dashboard's Accounts. A reading kept under the old shared name moves to its sign-in only when that email has one sign-in; otherwise both sign-ins are read afresh [b256].
