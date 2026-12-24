@@ -104,12 +104,20 @@ ROWS
 # rest on the workspace's pool: tests/run-cmd-rest.test.sh starts these); a model no launch puts on a pool is said to need one.
 test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
   _ga_setup
-  local start='"agent","start","orchestrator","--product","alpha"' js d
+  local start='"agent","start","orchestrator","--product","alpha"' js d b
   _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/omp/claude-opus-5-6\",\"--thinking\",\"low\"]"
   _ga_rex b-pi pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/claude-opus-5-6\"]"
   _ga_rex c-gone pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/gone/claude-opus-5-6\"]"
-  _ga_rex d-bare claude "$T/ws-none" "[$start,\"--model\",\"claude-opus-5-5\"]"
+  _ga_rex d-bare claude "$T/ws-none" "[$start,\"--model\",\"claude-opus-5-5\"]" claude-opus-5-5
+  _ga_rex d-gone claude "$T/ws-none" "[$start,\"--model\",\"gone/claude-opus-5-5\"]" gone/claude-opus-5-5
+  _ga_rex d-plan claude "$T/ws-none" "[$start,\"--model\",\"opusplan\"]" opusplan
+  _ga_rex d-route claude "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/gone/claude-opus-5-5\"]" gone/claude-opus-5-5
   d="$(_gw_ws lane-omp hustle '')"
+  # no gateway id on either receipt. Nothing is bound to d-own's role, so it runs on the box's own login, which the apply does
+  # not touch: not listed. d-bound's role has a gateway profile, so it is on the gateway since before the id was kept.
+  _ga_rex d-own claude "$d" "[$start,\"--model\",\"claude-opus-5-5\"]"
+  b="$(_gw_ws bound hustle $'worker_profiles:\n  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }\nrole_profiles: { solo: gcl }')"
+  _ga_rex d-bound claude "$b" "[$start,\"--model\",\"claude-opus-5-5\"]"
   _ga_rex e-lane omp "$d" '["agent","start","solo","--product","alpha","--lane","e-lane"]'
   printf '{"runtime":"omp","model":"celgw/omp/claude-opus-5-6"}\n' >"$d/launch-model"
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
@@ -117,7 +125,11 @@ test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
 a-omp: cel agent start orchestrator --product alpha --model celgw/claude-opus-5-6 --thinking low --restart
 b-pi: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart
 c-gone: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart
-d-bare: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart; that line starts it on claude-opus-5-5 again, which is refused, so give it --model with a pool's own id (<pool>/<id>)
+d-bare: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart
+d-bound: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart
+d-gone: cel agent start orchestrator --product alpha --model claude-opus-5-5 --restart
+d-plan: cel agent start orchestrator --product alpha --model opusplan --restart; that line starts it on opusplan again, which is refused, so give it --model with a pool's own id (<pool>/<id>)
+d-route: cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-5 --restart
 e-lane: cel agent start solo --product alpha --lane e-lane --model celgw/claude-opus-5-6 --restart
 LINES
 )" || { _ga_teardown; return 1; }
@@ -156,7 +168,7 @@ test_gateway_apply_does_not_list_an_agent_again_once_it_was_restarted_onto_its_p
 # the apply goes ahead. An agent on a served spelling is not listed at all.
 test_gateway_apply_lists_a_box_agent_by_name_with_its_restart_and_asks_nothing_for_it() {
   _ga_setup
-  _ga_rex alpha-lane claude "$T/ws-none" '["agent","start","solo","--product","alpha","--lane","lane","--session-backend","rex","--model","claude-opus-5-5"]'
+  _ga_rex alpha-lane claude "$T/ws-none" '["agent","start","solo","--product","alpha","--lane","lane","--session-backend","rex","--model","claude-opus-5-5"]' claude-opus-5-5
   _ga_rex alpha-served claude "$T/ws-none" '["agent","start","solo","--product","alpha","--lane","served","--session-backend","rex"]' "work/claude-opus-5-5"
   local js; js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
   assert_eq "$(jq -c '[[.affected.agents[].name], .affected.runs, .affected.sandboxes, .affected.unread, .affected.agents[0].restart]' <<<"$js")" \
@@ -290,7 +302,7 @@ test_gateway_apply_names_a_source_it_cannot_read_and_asks_instead_of_reporting_n
 test_gateway_apply_dry_run_names_what_it_would_break_and_changes_nothing() {
   _ga_setup
   _ga_sbx sbx-one alpha-lane running '["claude-opus-5-5"]'
-  _ga_rex alpha-lane claude "$T/ws-none" '["agent","start","solo","--product","alpha","--lane","lane","--session-backend","rex","--model","claude-opus-5-5"]'
+  _ga_rex alpha-lane claude "$T/ws-none" '["agent","start","solo","--product","alpha","--lane","lane","--session-backend","rex","--model","claude-opus-5-5"]' claude-opus-5-5
   local before out rc=0
   before="$(_ga_sha "$CEL_CONFIG_FILE")"
   out="$(cmd_gateway pools --apply --dry-run 2>&1)" || rc=$?
@@ -357,7 +369,7 @@ test_gateway_apply_names_a_pipeline_run_in_progress_with_its_step_and_what_happe
   local agent
   agent="$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show "$SAMPLE_PRODUCT" "$SAMPLE_LIVE" --json | jq -r '[.steps[] | select(.state == "running") | .agent][0]')"
   [ -n "$agent" ] && [ "$agent" != null ] || { echo "the live run has no running agent step"; _ga_teardown; return 1; }
-  _ga_rex "$agent" claude "$SAMPLE_WS" '["agent","start","orchestrator","--product","widget","--session-backend","rex","--model","claude-opus-5-5"]'
+  _ga_rex "$agent" claude "$SAMPLE_WS" '["agent","start","orchestrator","--product","widget","--session-backend","rex","--model","claude-opus-5-5"]' claude-opus-5-5
   local js rc=0
   js="$(cmd_gateway pools --apply --dry-run --json)" || rc=$?
   assert_eq "$rc" 0

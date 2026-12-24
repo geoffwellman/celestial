@@ -2331,6 +2331,26 @@ gateway_claude_route_p() { # <model spelling>
   case "$1" in "$GATEWAY_OMP_PROVIDER"/*|ompgw-claude/*|ompgw/claude/*) [[ "${1##*/}" == claude-* ]] ;; *) return 1 ;; esac
 }
 
+# CLAUDE CODE'S ALIASES ON A GATEWAY ROUTE, as the ids they stand for: a launch sets Claude Code's own alias settings from here,
+# and once pools apply an alias on its line is launched as that id. [1m] is kept; any other spelling is given back as it is.
+gateway_claude_alias_id() { # <alias>
+  local long=""
+  [[ "$1" != *"[1m]" ]] || long="[1m]"
+  case "${1%"[1m]"}" in
+    opus) printf 'claude-opus-5-6%s' "$long" ;;
+    sonnet) printf 'claude-sonnet-5-6%s' "$long" ;;
+    haiku) printf 'claude-haiku-5-5%s' "$long" ;;
+    fable) printf 'claude-fable-5%s' "$long" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# A model on a Claude Code launch's line, as its gateway route takes one: <id>, or <pool>/<id> when it names a pool.
+gateway_claude_line_model() { # <model spelling>
+  local pool; pool="$(_gateway_spelled_pool "$1")"
+  printf '%s%s' "${pool:+$pool/}" "$(gateway_claude_alias_id "${1##*/}")"
+}
+
 # The pool a gateway Claude spelling names, whether or not this box has it; nothing when it names none.
 _gateway_spelled_pool() { # <model spelling>
   local rest="${1#"$GATEWAY_OMP_PROVIDER"/}"; rest="${rest#ompgw-claude/}"; rest="${rest#ompgw/claude/}"
@@ -2590,6 +2610,34 @@ _gateway_row_named() { # <row json>
   printf 'none\t'
 }
 
+# Where a Claude Code agent's launch sends it: `gateway`, `own` (the box's own login), or nothing when that cannot be told. Its
+# line's profile says, else the one bound to its role, read in the order the launch reads them (cel_run_role, lib/run.sh).
+_gateway_row_route() { # <row json> <the profile its line names, or ""> <workspace dir>
+  local role product key via profile="$2"; local -a keys=()
+  IFS=$'\x1f' read -r role product < <(jq -r '(.relaunch // []) as $a | ($a | index("--product")) as $i
+    | [(.role // ""), (if $i == null then .product // "" else $a[$i + 1] // "" end)] | join("\u001f")' <<<"$1")
+  case "$role" in
+    # core has a gateway route on omp and pi only (_run_core_check)
+    core) printf own; return 0 ;;
+    solo) keys=(solo orchestrator) ;;
+    orchestrator) keys=(orchestrator) ;;
+    lead) keys=(lead solo orchestrator) ;;
+  esac
+  [ -d "$3" ] || return 0
+  if [ -z "$profile" ]; then
+    [ "${#keys[@]}" -gt 0 ] || return 0
+    for key in "${keys[@]}"; do
+      profile="$(role_profile_for "$3" "$key" "$product" 2>/dev/null)" || return 0
+      [ -z "$profile" ] || break
+    done
+    # nothing bound: Claude Code is there as the default runtime, which has no route
+    [ -n "$profile" ] || { printf own; return 0; }
+  fi
+  profile_exists "$3" "$profile" 2>/dev/null || return 0
+  via="$(profile_get "$3" "$profile" via 2>/dev/null)" || return 0
+  if [ "$via" = gateway ]; then printf gateway; else printf own; fi
+}
+
 # A box agent's model spelling, from its receipt: "gw<TAB><spelling>" for a launch
 # through the gateway, "direct<TAB>" for one that runs on the box's own login
 # (its profile is not via gateway), or "unknown<TAB>" when the receipt names no
@@ -2603,12 +2651,21 @@ _gateway_row_spelling() { # <row json>
   gm="$(jq -r '.gateway_model // ""' <<<"$row")"
   if [ -n "$gm" ]; then printf 'gw\t%s' "$gm"; return 0; fi
   IFS=$'\t' read -r kind model < <(_gateway_row_named "$row")
-  case "$kind" in
-    named) printf 'gw\t%s' "$model"; return 0 ;;
-    unknown) printf 'unknown\t'; return 0 ;;
-  esac
   profile="$(jq -r '(.relaunch // []) as $a | ($a | index("--profile")) as $i | if $i == null then "" else ($a[$i + 1] // "") end' <<<"$row")"
   ws="$(jq -r '.workspace // ""' <<<"$row")"
+  # A CLAUDE CODE AGENT WITH NO ID ON ITS RECEIPT, whose line names a bare id or an alias, may be on the box's own login, which
+  # the apply does not touch, or on the gateway since before the id was kept (b265). The missing id proves neither: its route does.
+  if [ "$kind" = named ] && [[ "$model" != */* ]] && [ "$(jq -r '.agent // ""' <<<"$row")" = claude ]; then
+    case "$(_gateway_row_route "$row" "$profile" "$ws")" in
+      gateway) ;;
+      own) kind=direct ;;
+      *) kind=unknown ;;
+    esac
+  fi
+  case "$kind" in
+    named) printf 'gw\t%s' "$model"; return 0 ;;
+    unknown|direct) printf '%s\t' "$kind"; return 0 ;;
+  esac
   if [ -z "$profile" ] || [ ! -d "$ws" ] || ! profile_exists "$ws" "$profile" 2>/dev/null; then printf 'unknown\t'; return 0; fi
   via="$(profile_get "$ws" "$profile" via 2>/dev/null || true)"
   [ "$via" = gateway ] || { printf 'direct\t'; return 0; }
@@ -2680,8 +2737,14 @@ _gwa_restart_of() { # <box row> [model]
 
 # A refused spelling, as a launch takes it once pools apply. A launch puts a gateway id that names no pool on its workspace's
 # own (_profile_gateway_pool, lib/profiles.sh), so only a named pool this box does not have (celgw/omp/<id>) is taken out.
-# Nothing for a spelling no launch puts on a pool: a bare claude id, or a runtime's alias.
-_gwa_launch_model() { # <spelling>
+# Claude Code's launch on a gateway profile does so for a bare claude id and an alias too. Nothing for a spelling no launch
+# puts on a pool: those two on another runtime, or an alias that stands for no one id (opusplan).
+_gwa_launch_model() { # <spelling> <runtime>
+  # the gateway's own spelling keeps its prefix below: it is what sends a launch with no gateway profile there
+  if [ "$2" = claude ] && ! gateway_claude_route_p "$1"; then
+    [[ "$(gateway_claude_alias_id "${1##*/}")" != claude-* ]] || printf '%s' "${1##*/}"
+    return 0
+  fi
   gateway_claude_route_p "$1" || return 0
   if [ -z "$(_gateway_spelled_pool "$1")" ]; then printf '%s' "$1"
   elif [[ "$1" == "$GATEWAY_OMP_PROVIDER"/* ]]; then printf '%s/%s' "$GATEWAY_OMP_PROVIDER" "${1##*/}"
@@ -2773,7 +2836,7 @@ _gateway_affected_compute() { # <plan json>
       refused)
         # the model its line starts it on is respelled in the line when the launch would refuse it as it stands
         IFS=$'\t' read -r _ named < <(_gateway_row_named "$row")
-        to="$(_gwa_launch_model "$named")"
+        to="$(_gwa_launch_model "$named" "$rt")"
         words="$(_gwa_restart_of "$row" "$([ "$to" = "$named" ] || printf '%s' "$to")")"
         text="agent $name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${words:+: $words}"
         if [ -n "$named" ] && [ -z "$to" ]; then text+="; that line starts it on $named again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi

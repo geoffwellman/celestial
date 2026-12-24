@@ -293,8 +293,10 @@ counts as cannot tell, never as fine. What is named, with cel's own words:
   same words. A run's agent judges every live sandbox of that name in the run's workspace,
   and names the refused ones; a sandbox that is only unknown is listed on its own;
 - a box agent, with the restart it needs. That line works as it is printed: a launch puts a
-  gateway id that names no pool on the workspace's own, and a stale pool in the id
-  (`celgw/omp/...`) is taken out of the line. Box agents alone never ask: they are listed
+  gateway id that names no pool on the workspace's own (for Claude Code a bare id and an alias
+  too), and a stale pool in the id (`celgw/omp/...`) is taken out of the line. Where no launch
+  would take the model (`opusplan`), the line says so. A Claude Code agent on the box's own login
+  is not listed: the apply does not touch it. Box agents alone never ask: they are listed
   before and after the apply, and under `--dry-run` too. A lane's model is read from its
   folder's `launch-model` (its restart line does not carry it), when that file is for the
   lane's runtime; a file that cannot be read or parsed is cannot tell. Once pools apply,
@@ -510,7 +512,10 @@ run it, and the guard refuses an agent the switch.
 key, substituted by the pane at launch and never written to a file. Before pools
 are applied the model is the bare id the gateway serves today; once applied it is
 `<pool>/<id>`, and a launch that resolves to no pool is refused before a pane
-spawns. The launch's one `--settings` keeps the runtime's three hooks and carries
+spawns. The same goes for a `--model` on the launch and for a lane's remembered
+model: an id with no pool, or the alias opus, sonnet, haiku or fable, runs on the
+workspace's pool, and `<pool>/<id>` on that one, if this box has it and the workspace
+bills it. The launch's one `--settings` keeps the runtime's three hooks and carries
 the route's model env (`ANTHROPIC_DEFAULT_OPUS_MODEL`, `_SONNET_`, `_HAIKU_`,
 `_FABLE_`, all in the same pool) and the session header
 `x-session-id`, the gateway's balancing key. Claude Code reads only the last

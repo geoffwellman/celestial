@@ -3783,11 +3783,12 @@ _run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS
   done
   [ "$n" = 1 ] || die "cel agent start: claude's launch carries $n --settings flags, not one - nothing was launched"
   case "$model" in */*) pool_prefix="${model%/*}/" ;; esac
-  env_json="$(jq -nc --arg p "$pool_prefix" --arg s "$_GATEWAY_SESSION_ID" '{
-    ANTHROPIC_DEFAULT_OPUS_MODEL: ($p + "claude-opus-5-6"),
-    ANTHROPIC_DEFAULT_SONNET_MODEL: ($p + "claude-sonnet-5-6"),
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: ($p + "claude-haiku-5-5"),
-    ANTHROPIC_DEFAULT_FABLE_MODEL: ($p + "claude-fable-5"),
+  env_json="$(jq -nc --arg p "$pool_prefix" --arg s "$_GATEWAY_SESSION_ID" --arg opus "$(gateway_claude_alias_id opus)" \
+    --arg sonnet "$(gateway_claude_alias_id sonnet)" --arg haiku "$(gateway_claude_alias_id haiku)" --arg fable "$(gateway_claude_alias_id fable)" '{
+    ANTHROPIC_DEFAULT_OPUS_MODEL: ($p + $opus),
+    ANTHROPIC_DEFAULT_SONNET_MODEL: ($p + $sonnet),
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: ($p + $haiku),
+    ANTHROPIC_DEFAULT_FABLE_MODEL: ($p + $fable),
     ANTHROPIC_CUSTOM_HEADERS: ("x-session-id: " + $s)}')" \
     || die "cel agent start: could not build claude's gateway env - nothing was launched"
   # THE TASK CLASSES (cel subagents) in Claude Code's own subagent settings, in this route's pool: the routine class is
@@ -4212,10 +4213,17 @@ _run_lane_choices_commit() { # cwd explicit-profile explicit-model runtime dry
 }
 
 _run_lane_model_valid() { # runtime model; offline syntax, never a provider probe
+  local m="$2" long=""
   [ -n "$(agent_model_flag "$1")" ] || return 1
   if [ "$1" = claude ]; then
-    case "$2" in sonnet|opus|haiku|fable|sonnet\[1m\]|opus\[1m\]) return 0 ;; esac
-    [[ "$2" =~ ^claude-(sonnet|opus|haiku|fable)-[0-9]+(-[0-9]+)*$ ]] || return 1
+    # once pools apply an id may be marked for the long context, as an alias may, and a model may name its pool; whether
+    # this box has it and the workspace bills it, the launch asks
+    if gateway_pools_applied; then
+      long='(\[1m\])?'
+      if [[ "$m" == */* && "${m%%/*}" =~ $_GATEWAY_POOL_NAME_RE ]]; then m="${m#*/}"; fi
+    fi
+    case "$m" in sonnet|opus|haiku|fable|sonnet\[1m\]|opus\[1m\]) return 0 ;; esac
+    [[ "$m" =~ ^claude-(sonnet|opus|haiku|fable)-[0-9]+(-[0-9]+)*${long}$ ]] || return 1
   else
     [[ "$2" =~ ^[a-zA-Z[:digit:]][a-zA-Z[:digit:]_./:+@-]*$ ]] || return 1
   fi
@@ -5040,7 +5048,16 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # its pool (one it names, else the profile's pool:, else the box default),
   # and one naming no pool this box has - a stale celgw/omp/<id> included -
   # is refused by name before anything moves: the gateway would refuse it.
-  if _run_model_routes_gateway "$role" "$model_opt"; then
+  # Claude Code asks for an id as it is given one, so on its gateway route any
+  # --model, a bare id, an alias and a lane's remembered one included, goes the
+  # way its profile's model does.
+  if [ "$runtime" = claude ] && [ -n "$model_opt" ] && gateway_pools_applied \
+    && { [ "${PROFILE_VIA:-}" = gateway ] || gateway_claude_route_p "$model_opt"; }; then
+    PROFILE_MODEL="$(gateway_claude_line_model "$model_opt")" PROFILE_VETO="" PROFILE_VIA=gateway
+    _profile_gateway_route_claude "${profile:-claude}"
+    [ -z "$PROFILE_VETO" ] || die "cel agent start: --model $model_opt is refused - $PROFILE_VETO"
+    model="$PROFILE_MODEL"
+  elif _run_model_routes_gateway "$role" "$model_opt"; then
     PROFILE_MODEL="$model" PROFILE_VETO="" PROFILE_VIA=gateway
     if [ "$runtime" = omp ]; then _profile_gateway_pool "$GATEWAY_OMP_PROVIDER"; else _profile_gateway_pool ompgw-claude; fi \
       || die "cel agent start: --model $model is refused - $PROFILE_VETO"
