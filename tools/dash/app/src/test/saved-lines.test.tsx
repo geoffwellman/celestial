@@ -86,6 +86,15 @@ test("Home says a failed live read with the copy's age of the last good answer",
   expect(await screen.findByText(`A read failed; the last good answer is from ${clock(GOOD_AS_OF)}.`)).toBeTruthy()
 })
 
+test("Inbox from a copy says the list's age, until the live answer is in", async () => {
+  const line = new RegExp(`Reading decisions again; this is the list from ${clock(AS_OF)}`)
+  served.decisions = { ...decisionsFeed(), at: AS_OF, saved: true, as_of: AS_OF, loading: ["decisions"] }
+  open("/inbox")
+  expect(await screen.findByText(line)).toBeTruthy()
+  served.decisions = decisionsFeed()
+  await waitFor(() => expect(screen.queryByText(line)).toBeNull(), { timeout: 8000 })
+})
+
 test("Activity from a copy says the list's age", async () => {
   served.news = copy(newsFeed())
   open("/activity")
