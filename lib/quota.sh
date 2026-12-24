@@ -262,15 +262,38 @@ def sub_row_now:
 #     next read that worked. Everything that alerts or vetoes reads it as the
 #     number it is; everything that says it says it is the last known one.
 #
+# NOR DOES IT MAKE A WORKING ACCOUNT LOOK BROKEN (b267). A row whose read failed
+# (_cpa_unreadable_row) carries `extra.failed`: why, since when its reads have
+# failed, and read_at, the last one that worked. An account that worked at that
+# last reading keeps the state it had until its reads have failed for
+# CEL_SUB_FAILING_AFTER_MIN minutes (default 30); from then on it is
+# `unreadable`. A row that was not asked for (`held`: the provider said when it
+# may be asked again) is no new failure, so it keeps the state it has. A sign-in
+# the provider refused, and an account never read, are what they are at once.
+#
 # Reads the new row on stdin.
+_SUB_FAILING_SECS="${CEL_SUB_FAILING_AFTER_MIN:-30}"
+case "$_SUB_FAILING_SECS" in ''|*[!0-9]*) _SUB_FAILING_SECS=30 ;; esac
+_SUB_FAILING_SECS=$(( _SUB_FAILING_SECS * 60 ))
 _sub_carry_last() { # <cache-file>
   local doc read; doc="$(cat)"
   if [ -f "$1" ]; then
     read="$(date -u -d "@$(stat -c %Y "$1" 2>/dev/null || echo 0)" +%Y-%m-%dT%H:%M:%SZ)"
-    jq -c --slurpfile o "$1" --arg read "$read" "$_SUB_RESET_JQ"'
+    jq -c --slurpfile o "$1" --arg read "$read" --argjson after "$_SUB_FAILING_SECS" "$_SUB_RESET_JQ"'
       if type == "object" and ((.windows // []) | length) == 0
       then .windows = [($o[0].windows // [])[]? | select(type == "object") | sub_window_now
                        | if .reset == true then . else . + {stale: true, read_at: (.read_at // $read)} end]
+        | if (.extra.failed | type) != "object" then . else
+            ($o[0].extra // {}) as $was
+            | (if ($was.failed | type) == "object" then $was.failed else null end) as $f
+            | (($f.since // null) as $s | if ($s | sub_epoch) != null then $s else (now | floor | todate) end) as $since
+            | (if $f != null then $f.read_at elif $was.state == "enabled" or $was.state == "disabled" then $read else null end) as $good
+            | .extra.failed += {since: $since, read_at: $good}
+            | if ($was.state == "enabled" or $was.state == "disabled")
+                 and (.extra.failed.held == true or (now - ($since | sub_epoch)) < $after)
+              then .extra += {state: $was.state, reason: ($was.reason // "")} else . end
+            | del(.extra.failed.held)
+          end
       else . end' <<< "$doc" 2>/dev/null && return 0
   fi
   printf '%s\n' "$doc"
@@ -612,8 +635,11 @@ def limitwindows: (.limits // [])
 # The body on stdout, and WHICH failure in the status: 0 a 2xx answer, 2 the
 # provider rejected the token (401/403), 1 anything else - no connection, a
 # timeout, a 5xx. Only the second is a login; the rest is the endpoint.
+# On 1 and 2 stdout is what happened, in words, and on a rate limit that says
+# when it may be asked again, a tab and that time in epoch seconds.
+_SUB_ASK_SECS="${CEL_SUB_ASK_SECS:-10}"
 _cpa_usage_fetch() { # <provider> <token> <account>
-  local url out code
+  local url out code after rc=0 at=""
   local -a hdr=()
   case "$1" in
     claude) url="$_SUB_ANTHROPIC_URL"; hdr=(-H 'anthropic-beta: oauth-2025-04-20') ;;
@@ -622,13 +648,43 @@ _cpa_usage_fetch() { # <provider> <token> <account>
     *) return 1 ;;
   esac
   out="$(printf 'authorization: Bearer %s\n' "$2" |
-    curl -s -m 10 "$url" -H @- "${hdr[@]}" -w '\n%{http_code}' 2>/dev/null)" || return 1
-  code="${out##*$'\n'}"
+    curl -s -m "$_SUB_ASK_SECS" "$url" -H @- "${hdr[@]}" -w '\n%{http_code} %header{retry-after}' 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0) ;;
+    28) printf 'no answer within %s seconds' "$_SUB_ASK_SECS"; return 1 ;;
+    *) printf 'no connection (curl exit %s)' "$rc"; return 1 ;;
+  esac
+  read -r code after <<<"${out##*$'\n'}"
   case "$code" in
     2??) printf '%s' "${out%$'\n'*}"; return 0 ;;
-    401|403) return 2 ;;
-    *) return 1 ;;
+    401|403) printf 'the sign-in was refused (HTTP %s)' "$code"; return 2 ;;
+    429)
+      # seconds from now, or a date (RFC 9110); anything else, or a time already past, is no time.
+      # Kept to for a week at most, so no answer can leave an account unasked for good.
+      case "$after" in
+        '') ;;
+        *[!0-9]*) at="$(date -d "$after" +%s 2>/dev/null)" || at="" ;;
+        *) [ "${#after}" -le 9 ] || after=999999999; at=$(( $(date +%s) + 10#$after )) ;;
+      esac
+      [ -n "$at" ] && [ "$at" -gt "$(date +%s)" ] || at=""
+      [ -z "$at" ] || [ $(( at - $(date +%s) )) -le 604800 ] || at=$(( $(date +%s) + 604800 ))
+      printf 'rate limited (HTTP 429)%s' "${at:+$'\t'$at}"; return 1 ;;
+    *) printf 'it answered HTTP %s' "$code"; return 1 ;;
   esac
+}
+
+# WHEN AN ACCOUNT MAY BE ASKED AGAIN, where its rate limit said (b267): a file
+# beside its cache file with that time in epoch seconds, kept whichever source
+# answers for the account meanwhile. No read of any kind asks before it.
+_sub_hold_until() { # <cache-file> -> the time, when it is still ahead
+  local at=""
+  read -r at 2>/dev/null <"${1%.json}.hold" || true
+  case "$at" in ''|*[!0-9]*) return 0 ;; esac
+  if [ "$at" -gt "$(date +%s)" ]; then printf '%s' "$at"; else rm -f -- "${1%.json}.hold"; fi
+}
+_sub_hold_words() { # <epoch seconds>
+  local f=%H:%M; [ $(( $1 - $(date +%s) )) -lt 86400 ] || f='%a %-d %b %H:%M'
+  printf 'rate limited (HTTP 429), not asked again before %s' "$(date -d "@$1" "+$f")"
 }
 
 _cpa_map_usage() { # <provider> <account> <label> <source>  (body on stdin)
@@ -700,11 +756,12 @@ _cpa_stale_row() { # <provider> <account> <label> [reason]
       extra: {state: "stale", reason: $r}}'
 }
 
-_cpa_unreadable_row() { # <provider> <account> <label>
-  jq -nc --arg p "$1" --arg a "$2" --arg l "$3" \
-    '{provider: $p, account: $a, label: $l, source: "cliproxy", windows: [],
+_cpa_unreadable_row() { # <provider> <account> <label> <what happened> [held] [source]
+  jq -nc --arg p "$1" --arg a "$2" --arg l "$3" --arg w "${4:-}" --arg held "${5:-}" --arg s "${6:-cliproxy}" \
+    '{provider: $p, account: $a, label: $l, source: $s, windows: [],
       extra: {state: "unreadable",
-              reason: "the usage endpoint could not be read - it may be down"}}'
+              reason: ("the usage endpoint could not be read" + (if $w == "" then "" else ": " + $w end)),
+              failed: ({why: $w} + (if $held == "" then {} else {held: true} end))}}'
 }
 
 # WHY A TOKEN IS STALE IS THE GATEWAY'S TO SAY (AH-261118). An expired token
@@ -824,24 +881,42 @@ _sub_cliproxy_rows() { # one row a line: its sign-in's file name, \x1f, the row
     # disagreed, which is a credential only a human can replace - and the one
     # thing that must not happen on the way to saying so is a token endpoint
     # call that retires the vault's refresh token.
-    _cpa_usage_row "$p" "$tok" "$a" "$label"
+    _cpa_usage_row "$p" "$tok" "$a" "$label" "${f##*/}"
   done < <(_cpa_labels)
   return 0
 }
 
+# One usage read of an account, unless its rate limit said to wait: the body on
+# stdout with 0; else what happened, in words, with 2 for a refused sign-in, 3
+# for a read that was not made, and 1 for any other failure.
+_sub_usage_ask() { # <provider> <token> <account> <cache-file>
+  local out rc=0 at
+  at="$(_sub_hold_until "$4")"
+  [ -z "$at" ] || { _sub_hold_words "$at"; return 3; }
+  out="$(_cpa_usage_fetch "$1" "$2" "$3")" || rc=$?
+  if [ "$rc" = 1 ] && [[ "$out" == *$'\t'* ]]; then
+    at="${out##*$'\t'}"
+    _sub_cache_put "${4%.json}.hold" "$at" || true
+    out="$(_sub_hold_words "$at")"
+  fi
+  printf '%s' "$out"
+  return "$rc"
+}
+
 # One account's row from one usage read: needs_login ONLY when the provider
 # answered 401/403; no answer, a 5xx or a body that is not usage is unreadable.
-_cpa_usage_row() { # <provider> <token> <account> <label>
+_cpa_usage_row() { # <provider> <token> <account> <label> [<vault sign-in file name>]
   local resp doc rc=0
-  resp="$(_cpa_usage_fetch "$1" "$2" "$3")" || rc=$?
+  resp="$(_sub_usage_ask "$1" "$2" "$3" "$(_sub_cache_file "$1" "$3" "${5:-}")")" || rc=$?
   case "$rc" in
     0) ;;
     2) _cpa_needs_login_row "$1" "$3" "$4"; return 0 ;;
-    *) _cpa_unreadable_row "$1" "$3" "$4"; return 0 ;;
+    3) _cpa_unreadable_row "$1" "$3" "$4" "$resp" held; return 0 ;;
+    *) _cpa_unreadable_row "$1" "$3" "$4" "$resp"; return 0 ;;
   esac
   doc="$(printf '%s' "$resp" | _cpa_map_usage "$1" "$3" "$4" cliproxy)"
   if [ -n "$doc" ]; then printf '%s\n' "$doc"
-  else _cpa_unreadable_row "$1" "$3" "$4"; fi
+  else _cpa_unreadable_row "$1" "$3" "$4" "it answered, but not with usage"; fi
   return 0
 }
 
@@ -928,14 +1003,12 @@ subscription_usage() { # <provider> <token> [account] [label]
     if [ "$age" -lt "$_SUB_TTL" ]; then sub_row_now < "$cache"; return 0; fi
   fi
 
-  local resp="" doc=""
-  case "$p" in
+  # The token goes in on STDIN, never on the command line (_cpa_usage_fetch): an
+  # argv is world-readable in /proc for as long as the process lives.
+  local resp doc="" rc=0
+  resp="$(_sub_usage_ask "$p" "$tok" "$acct" "$cache")" || rc=$?
+  [ "$rc" != 0 ] || case "$p" in
     claude)
-      # The token goes in on STDIN, never on the command line: an argv is
-      # world-readable in /proc for as long as the process lives.
-      resp="$(printf 'authorization: Bearer %s\n' "$tok" |
-        curl -sf -m 10 "$_SUB_ANTHROPIC_URL" -H @- \
-          -H 'anthropic-beta: oauth-2025-04-20' 2>/dev/null || true)"
       [ -n "$resp" ] && doc="$(printf '%s' "$resp" | jq -c --arg a "$acct" --arg l "$label" '
         {provider: "claude", account: $a, label: $l, source: "direct",
          windows: ([{name: "5h", used_pct: (.five_hour.utilization // null),
@@ -955,9 +1028,6 @@ subscription_usage() { # <provider> <token> [account] [label]
                                   else ($dr | gsub("_"; " ")) end)} end)}' 2>/dev/null || true)"
       ;;
     codex)
-      resp="$(printf 'authorization: Bearer %s\n' "$tok" |
-        curl -sf -m 10 "$_SUB_CODEX_URL" -H @- \
-          -H "chatgpt-account-id: $acct" -H 'originator: codex_cli_rs' 2>/dev/null || true)"
       # `window_minutes` names the window, not the order of the fields: Codex
       # calls them primary and secondary, and which of those is the five hour
       # one is a decision nobody should have to remember.
@@ -984,12 +1054,11 @@ subscription_usage() { # <provider> <token> [account] [label]
     # CACHED, deliberately. A cached failure holds for sixty seconds, which is
     # the price of the row being THERE at all - in `cel fleet`
     # and the steward - instead of an account whose wall arrives as a mystery.
-    # The reason travels with it.
-    doc="$(jq -nc --arg p "$p" --arg a "$acct" --arg l "$label" \
-      '{provider: $p, account: $a, label: $l, source: "direct", windows: [],
-        extra: {state: "unreadable",
-                reason: "the usage endpoint could not be read - not signed in here, or it is down"}}' \
-      | _sub_carry_last "$cache")"
+    # The reason travels with it. A refused sign-in is said at once: it is no
+    # failed read, so the account does not go on looking as if it worked.
+    [ "$rc" != 0 ] || resp="it answered, but not with usage"
+    doc="$(_cpa_unreadable_row "$p" "$acct" "$label" "$resp" "$([ "$rc" != 3 ] || echo held)" direct \
+      | if [ "$rc" = 2 ]; then jq -c 'del(.extra.failed)'; else cat; fi | _sub_carry_last "$cache")"
   fi
   # 0700 ON THE DIRECTORY, 0600 ON THE FILE. These answers are derived from a
   # credentialed request against the owner's own accounts: they carry no token,
@@ -1860,11 +1929,14 @@ _quota_json() { # <reading> <provider>
 _QUOTA_HUMAN_JQ="$_QUOTA_JQ_DEFS"'
 def refresh_line:
   ((.extra.state // "") as $st | $st == "unreadable" or $st == "needs_login") as $bad
-  | if $bad | not then ""
-    else ([.windows[]? | select(.stale == true) | (.read_at // empty)] | sort | last // "") as $since
-      | if $since == "" then "               refresh failed - there is no good reading to keep"
+  | (.extra.failed // null) as $failed
+  | if ($bad | not) and $failed == null then ""
+    else ([.windows[]? | select(.stale == true) | (.read_at // empty)] | sort | last // $failed.read_at // "") as $since
+      # a working account whose newest read failed says why here; a bad one says it on its own line
+      | (if $bad or ($failed.why // "") == "" then "" else ", \($failed.why)" end) as $why
+      | if $since == "" then "               refresh failed\($why) - there is no good reading to keep"
         else (($since | sub_epoch) // 0) as $e
-          | "               refresh failed - the windows above are the last good reading, read \($since | reset_human) (\(($now - $e) | fmt_age) ago)"
+          | "               refresh failed\($why) - the windows above are the last good reading, read \($since | reset_human) (\(($now - $e) | fmt_age) ago)"
         end
     end;
 def pool_parts:
@@ -2087,7 +2159,9 @@ quota_unread() {
       | [(.windows // [])[] | select(type == "object" and .unread == true)] as $u
       | select(($u | length) > 0)
       | (.extra.state // "") as $st
-      | ((.extra.reason // "") | if . == "" then "the read failed" else . end) as $r
+      # a working account keeps its own reason (its top-up is off, say): what matters here is why its read failed
+      | (((if $st == "enabled" or $st == "disabled" then .extra.failed.why else null end) // .extra.reason // "")
+         | if . == "" then "the read failed" else . end) as $r
       | {provider: $s.provider, who: ($s.label // $s.account), state: $st,
          read_at: ($u | map(.read_at) | sort | first),
          why: (if $st == "needs_login" then $r

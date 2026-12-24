@@ -21,8 +21,11 @@ export function ReadingLine({ r }: { r: UsageReading | null | undefined }) {
 }
 
 export function Account({ a }: { a: UsageAccount }) {
-  const failed = a.state === "unreadable" || a.state === "needs_login"
-  const lastGood = a.windows.flatMap((w) => (w.read_at ? [w.read_at] : [])).sort().pop()
+  const broken = a.state === "unreadable" || a.state === "needs_login"
+  const failed = broken || !!a.read_failed
+  // a broken account says why beside its name; one that goes on working says it here
+  const why = !broken && a.read_failed?.why ? `: ${a.read_failed.why}` : ""
+  const lastGood = a.windows.flatMap((w) => (w.read_at ? [w.read_at] : [])).sort().pop() ?? a.read_failed?.read_at
   return (
     <li className="account" data-at-risk={a.at_risk || undefined}>
       <p className="who">
@@ -34,8 +37,8 @@ export function Account({ a }: { a: UsageAccount }) {
       {failed && (
         <p className="refresh-failed">
           {lastGood
-            ? `Refresh failed. The windows are the last good reading, read ${resetAt(lastGood)} (${ago(lastGood)} ago).`
-            : "Refresh failed. There is no good reading to keep."}
+            ? `Refresh failed${why}. The windows are the last good reading, read ${resetAt(lastGood)} (${ago(lastGood)} ago).`
+            : `Refresh failed${why}. There is no good reading to keep.`}
         </p>
       )}
       {a.windows.map((w) => (

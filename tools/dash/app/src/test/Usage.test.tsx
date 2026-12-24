@@ -81,6 +81,17 @@ test("each window shows its reset as local time and time left, and says renewal 
   expect(within(card).getAllByText("plan renewal not known")).toHaveLength(1)
 })
 
+test("an account whose newest read failed goes on as it was, and says why and how old its reading is", async () => {
+  const lastGood = new Date(Date.now() - 12 * 60_000).toISOString()
+  const window: UsageWindow = { ...fiveHour(8100), last_known: true, read_at: lastGood }
+  withUsage(reading(), [account({ state: "enabled", reason: "", read_failed: { why: "rate limited (HTTP 429), not asked again before 04:12", read_at: lastGood }, windows: [window] })])
+  render(<App />)
+  const card = await screen.findByRole("region", { name: "Usage" })
+  expect(card).toHaveTextContent("Refresh failed: rate limited (HTTP 429), not asked again before 04:12. The windows are the last good reading")
+  expect(card).toHaveTextContent("(12 min ago)")
+  expect(card).not.toHaveTextContent(/unreadable|could not be read/)
+})
+
 test("a refresh that failed keeps the last good reading and says so in cel's words", async () => {
   const lastGood = new Date(Date.now() - 3 * 3600_000).toISOString()
   const window: UsageWindow = { ...fiveHour(8100), last_known: true, read_at: lastGood }

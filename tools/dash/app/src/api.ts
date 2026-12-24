@@ -154,6 +154,8 @@ export interface UsageAccount {
   who: string
   state: string
   reason: string
+  // its newest read failed: why, and when one last worked. The account itself may be fine (state).
+  read_failed?: { why: string; read_at: string | null }
   at_risk: boolean
   tags: string[]
   windows: UsageWindow[]

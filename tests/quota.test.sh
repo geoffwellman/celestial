@@ -207,7 +207,7 @@ test_a_failed_read_after_the_reset_says_reset_no_fresh_reading() {
   touch -d '-5 minutes' "$f"
   m="$(stat -c %Y "$f")"; read="$(date -u -d "@$m" +%Y-%m-%dT%H:%M:%SZ)"
   local row; row="$(subscription_usage claude "$PI_TOKEN" pi)"
-  assert_eq "$(printf '%s' "$row" | jq -r '.extra.state')" unreadable
+  assert_eq "$(printf '%s' "$row" | jq -r '[.extra.state, .extra.failed.why, .extra.failed.read_at] | join(" | ")')" "enabled | no connection (curl exit 7) | $read"
   assert_eq "$(printf '%s' "$row" | jq -c '[.windows[] | [.name, (.reset // false), .used_pct, (.stale // false), .read_at]]')" \
     "[[\"5h\",true,null,false,null],[\"7d\",false,48,true,\"$read\"]]"
   # cached that way, so the next read and the fleet path see the same row -
@@ -263,7 +263,7 @@ test_a_gateway_account_that_cannot_be_read_still_says_its_window_reset() {
                 {name: "7d", scope: null, used_pct: 48, resets_at: $n}],
       extra: {state: "enabled", reason: ""}}' > "$(_sub_cache_file claude ant-one)"
   local row; row="$(subscription_list | jq -c '.[] | select(.account == "ant-one")')"
-  assert_eq "$(printf '%s' "$row" | jq -r '.extra.state')" unreadable
+  assert_eq "$(printf '%s' "$row" | jq -r '[.extra.state, .extra.failed.why] | join(" | ")')" "enabled | no connection (curl exit 7)"
   assert_eq "$(printf '%s' "$row" | jq -c '[.windows[] | [.name, (.reset // false), .used_pct, (.stale // false)]]')" '[["5h",true,null,false],["7d",false,48,true]]'
   assert_eq "$(subscription_list --cached | jq -c '.[] | select(.account == "ant-one") | [.windows[] | [.name, (.reset // false), (.stale // false)]]')" '[["5h",true,false],["7d",false,true]]'
   _quota_teardown
@@ -931,11 +931,14 @@ const s = createServer((req, res) => {
       return f ? json(200, f) : json(404, { error: 'not found' });
     }
     // `codes`: `<token> <status> [body]` per line answers that bearer with
-    // exactly that status and body, before any other rule.
+    // exactly that status and body, before any other rule. `<token> never`
+    // is not answered at all; `retry` is the Retry-After the others carry.
     const coded = read('codes').split('\n').map((x) => x.trim().split(' '))
       .find(([t]) => t && t === auth);
     if (coded) {
-      res.writeHead(Number(coded[1]), { 'content-type': 'application/json' });
+      if (coded[1] === 'never') return undefined;
+      const retry = read('retry').trim();
+      res.writeHead(Number(coded[1]), { 'content-type': 'application/json', ...(retry ? { 'retry-after': retry } : {}) });
       return res.end(coded.slice(2).join(' '));
     }
     if (!fresh().includes(auth)) return json(401, { error: 'token_expired' });
@@ -1177,13 +1180,17 @@ test_a_last_known_window_read_hours_ago_is_unread_and_not_forecast() {
      extra: {state: "unreadable", reason: "the usage endpoint could not be read - it may be down"}},
     {provider: "claude", account: "cy", label: "cy@alpha.test",
      windows: [{name: "7d", used_pct: 50, resets_at: $r, stale: true, read_at: $o}],
-     extra: {state: "stale", reason: "token stale - refreshed next time this account serves traffic"}}]')"
+     extra: {state: "stale", reason: "token stale - refreshed next time this account serves traffic"}},
+    {provider: "claude", account: "di", label: "di@alpha.test",
+     windows: [{name: "7d", used_pct: 50, resets_at: $r, stale: true, read_at: $o}],
+     extra: {state: "disabled", reason: "top-up is off", failed: {why: "it answered HTTP 503", read_at: $o}}}]')"
   assert_eq "$(printf '%s' "$subs" | jq -c '.[0]' | sub_row_now | jq -c '[.windows[].unread]')" '[true,true]'
   assert_eq "$(printf '%s' "$subs" | jq -c '.[1]' | sub_row_now | jq -c '[.windows[].unread]')" '[null]'
   # ben's ten-minute-old reading still forecasts; ana's three-hour-old one does not
   assert_eq "$(printf '%s' "$subs" | quota_at_risk | jq -r '[.[].who] | join(",")')" 'ben@alpha.test'
   local u; u="$(printf '%s' "$subs" | quota_unread)"
-  assert_eq "$(printf '%s' "$u" | jq -r '[.[].who] | join(",")')" 'ana@alpha.test,cy@alpha.test'
+  assert_eq "$(printf '%s' "$u" | jq -r '[.[].who] | join(",")')" 'ana@alpha.test,cy@alpha.test,di@alpha.test'
+  assert_eq "$(printf '%s' "$u" | jq -r '.[2].why')" 'it answered HTTP 503 - see cel quota'
   assert_eq "$(printf '%s' "$u" | jq -c '.[0] | [.read_at, .state, .last]')" "[\"$old\",\"needs_login\",[\"7d 90% not forecast\",\"7d Fable 37% not forecast\"]]"
   assert_eq "$(printf '%s' "$u" | jq -r '.[0].why')" \
     'needs login: cel gateway login claude - the gateway cannot refresh it (invalid grant)'
@@ -1339,6 +1346,115 @@ test_only_a_401_or_403_reads_as_needs_login() {
   [ -s "$T/refreshes" ] && { printf 'a failed read was met with a refresh\n' >&2; return 1; }
   _quota_stub_stop
   _quota_teardown
+}
+
+# A READ THAT FAILS SAYS WHAT HAPPENED (b267): the provider's own status, or that no answer came. Never a guess.
+_one_read() { subscription_list | jq -c '.[] | select(.account == "ant-one") | .extra'; }
+test_a_failed_read_says_what_happened() {
+  _quota_setup
+  _cpa_stub_server "$(_cpa_claude_body)" "$(_codex_body)" "$(_cpa_opencode_body)"
+  _cpa_vault
+  mkdir -p "$T/empty"; export PATH="$T/empty:/usr/bin:/bin"
+  export CEL_SUB_ASK_SECS=1
+  . "$CEL_ROOT/lib/quota.sh"
+  local fail=0 code want got pre="the usage endpoint could not be read: "
+  while IFS='|' read -r code want; do
+    printf 'fixture-cpa-claude-one %s\n' "$code" > "$T/codes"
+    got="$(_one_read | jq -r '.state + " | " + .reason')"
+    [ "$got" = "unreadable | $pre$want" ] || { printf '%s\n  wanted %s\n  got    %s\n' "$code" "unreadable | $pre$want" "$got"; fail=1; }
+  done <<'CASES'
+429 {"error":"slow down"}|rate limited (HTTP 429)
+503 down|it answered HTTP 503
+200 not-json|it answered, but not with usage
+never|no answer within 1 seconds
+CASES
+  # the CLIs' own sign-ins, read without the vault, say it in the same words
+  printf 'fixture-direct 503\n' > "$T/codes"
+  assert_eq "$(subscription_usage claude fixture-direct one | jq -r '.extra.reason')" "${pre}it answered HTTP 503" || fail=1
+  printf 'fixture-direct 401\n' > "$T/codes"
+  assert_eq "$(subscription_usage claude fixture-direct two | jq -c '.extra')" "{\"state\":\"unreadable\",\"reason\":\"${pre}the sign-in was refused (HTTP 401)\"}" || fail=1
+  _quota_stub_stop
+  _quota_teardown
+  return "$fail"
+}
+
+# ONE FAILED READ IS NOT A BROKEN ACCOUNT. It goes on as it was, with its last reading and what went wrong, until its reads
+# have failed for half an hour; a good read clears it, and a sign-in that is refused is said at once.
+test_an_account_whose_reads_fail_is_unreadable_only_after_half_an_hour() {
+  _quota_setup
+  _cpa_stub_server "$(_cpa_claude_body)" "$(_codex_body)" "$(_cpa_opencode_body)"
+  _cpa_vault
+  mkdir -p "$T/empty"; export PATH="$T/empty:/usr/bin:/bin"
+  . "$CEL_ROOT/lib/quota.sh"
+  local f good fail=0
+  assert_eq "$(_one_read)" '{"state":"enabled","reason":""}' || fail=1
+  f="$(_sub_cache_file claude ant-one claude-aaaa1111-one@example.invalid.json)"
+  touch -d '-5 minutes' "$f"; good="$(date -u -d "@$(stat -c %Y "$f")" +%Y-%m-%dT%H:%M:%SZ)"
+  printf 'fixture-cpa-claude-one 503 down\n' > "$T/codes"
+  assert_eq "$(_one_read | jq -c '[.state, .reason, .failed.why, .failed.read_at]')" "[\"enabled\",\"\",\"it answered HTTP 503\",\"$good\"]" || fail=1
+  _age() { jq -c --arg s "$(date -u -d "$1" +%Y-%m-%dT%H:%M:%SZ)" '.extra.failed.since = $s' "$f" > "$f.new" && mv "$f.new" "$f"; }
+  _age '-29 minutes'
+  assert_eq "$(_one_read | jq -c '[.state, .failed.read_at]')" "[\"enabled\",\"$good\"]" || fail=1
+  _age '-31 minutes'
+  assert_eq "$(_one_read | jq -c '[.state, .reason, .failed.read_at]')" "[\"unreadable\",\"the usage endpoint could not be read: it answered HTTP 503\",\"$good\"]" || fail=1
+  assert_eq "$(subscription_list --cached | jq -c '.[] | select(.account == "ant-one") | [.windows[] | [.name, .used_pct, .stale, .read_at]] | first')" "[\"5h\",16,true,\"$good\"]" || fail=1
+  # still failing: it does not start its half hour again
+  assert_eq "$(_one_read | jq -r '.state')" unreadable || fail=1
+  : > "$T/codes"
+  assert_eq "$(_one_read)" '{"state":"enabled","reason":""}' || fail=1
+  printf 'fixture-cpa-claude-one 403\n' > "$T/codes"
+  assert_eq "$(_one_read | jq -r '.state')" needs_login || fail=1
+  _quota_stub_stop
+  _quota_teardown
+  return "$fail"
+}
+
+# A RATE LIMIT THAT SAYS WHEN TO COME BACK IS KEPT TO: nothing asks for that account before then, a refresh included, and
+# the wait is no second failure. Without a time, or with one already past, the next read asks as it always did.
+test_a_rate_limited_account_is_not_asked_before_the_time_it_was_given() {
+  _quota_setup
+  _cpa_stub_server "$(_cpa_claude_body)" "$(_codex_body)" "$(_cpa_opencode_body)"
+  _cpa_vault
+  # one account, so a hit is a read of it
+  rm -f "$CEL_CPA_AUTH_DIR"/claude-bbbb* "$CEL_CPA_AUTH_DIR"/codex-*
+  mkdir -p "$T/empty"; export PATH="$T/empty:/usr/bin:/bin"
+  . "$CEL_ROOT/lib/quota.sh"
+  local fail=0 f hold at
+  _reads() { grep -c '/oauth/usage' "$T/hits"; }
+  f="$(_sub_cache_file claude ant-one claude-aaaa1111-one@example.invalid.json)"; hold="${f%.json}.hold"
+  for at in 600 "$(LC_ALL=C date -u -d '+10 minutes' '+%a, %d %b %Y %H:%M:%S GMT')"; do
+    # each starts from an account that works
+    rm -f "$hold"; : > "$T/codes"; _one_read >/dev/null
+    printf 'fixture-cpa-claude-one 429 slow\n' > "$T/codes"; printf '%s' "$at" > "$T/retry"; : > "$T/hits"
+    assert_eq "$(_one_read | jq -r '.state + " | " + .failed.why')" "enabled | rate limited (HTTP 429), not asked again before $(date -d "@$(cat "$hold")" +%H:%M)" || fail=1
+    [ $(( $(cat "$hold") - $(date +%s) )) -gt 590 ] || { echo "the time given was not kept: $at"; fail=1; }
+    # its half hour is long over, but it has not been asked again, so it is not called unreadable
+    jq -c '.extra.failed.since = "2026-01-01T00:00:00Z"' "$f" > "$f.new" && mv "$f.new" "$f"
+    assert_eq "$(_one_read | jq -r '.state')" enabled || fail=1
+    cmd_quota --refresh >/dev/null 2>&1
+    assert_eq "$(_reads)" 1 || { echo "  after: $at"; fail=1; }
+  done
+  # the time has come: it is asked, and a good answer clears everything
+  date -d '-1 second' +%s > "$hold"; : > "$T/codes"
+  assert_eq "$(_one_read)" '{"state":"enabled","reason":""}' || fail=1
+  assert_eq "$(_reads)" 2 || fail=1
+  [ ! -e "$hold" ] || { echo "a time that is past was kept"; fail=1; }
+  printf 'fixture-cpa-claude-one 429 slow\n' > "$T/codes"
+  # years away: a week, no more
+  for at in 999999999 99999999999999999999 'Fri, 01 Jan 2060 00:00:00 GMT'; do
+    rm -f "$hold"; printf '%s' "$at" > "$T/retry"; _one_read >/dev/null
+    [ $(( $(cat "$hold") - $(date +%s) )) -le 604800 ] && [ $(( $(cat "$hold") - $(date +%s) )) -gt 604700 ] \
+      || { echo "not kept to a week: $at"; fail=1; }
+  done
+  rm -f "$hold"
+  for at in '' 0 soon 'Thu, 01 Jan 2026 00:00:00 GMT'; do
+    printf '%s' "$at" > "$T/retry"; : > "$T/hits"
+    _one_read >/dev/null; _one_read >/dev/null
+    assert_eq "$(_reads)" 2 || { echo "  Retry-After: '$at'"; fail=1; }
+  done
+  _quota_stub_stop
+  _quota_teardown
+  return "$fail"
 }
 
 test_an_unreachable_usage_endpoint_is_unreadable_not_a_login() {
@@ -2162,8 +2278,8 @@ test_the_cached_answer_before_any_reading_says_so_and_asks_nobody() {
 
 # A REFRESH THAT FAILS KEEPS THE LAST GOOD READING, WITH ITS AGE, AND SAYS SO IN
 # CEL'S WORDS. The provider goes down after a good read: the windows stay on the
-# row as last known, the row says the refresh failed and why, and the next good
-# read clears it.
+# row as last known, the account goes on as it was, a line says the refresh failed
+# and why, and the next good read clears it.
 test_a_failing_refresh_keeps_the_last_good_reading_and_says_so() {
   _quota_setup
   _quota_stub_server "$(_claude_body)" "$(_codex_body)"
@@ -2174,11 +2290,11 @@ test_a_failing_refresh_keeps_the_last_good_reading_and_says_so() {
   js="$(cmd_quota --refresh --json 2>/dev/null)"
   out="$(cmd_quota --cached 2>/dev/null)"
   claude="$(printf '%s' "$js" | jq -c '[.subscriptions[] | select(.provider == "claude")] | first')"
-  assert_eq "$(printf '%s' "$claude" | jq -r '.extra.state')" unreadable
+  assert_eq "$(printf '%s' "$claude" | jq -r '.extra.state + " | " + .extra.failed.why')" "disabled | it answered HTTP 503"
   assert_eq "$(printf '%s' "$claude" | jq -r '[.windows[] | select(.name == "5h") | .used_pct | floor] | first')" 16
   assert_eq "$(printf '%s' "$claude" | jq -r '[.windows[] | select(.name == "5h") | .stale] | first')" true
-  assert_contains "$out" 'unreadable: the usage endpoint could not be read'
-  assert_contains "$out" 'refresh failed - the windows above are the last good reading'
+  ! grep -q unreadable <<<"$out" || { printf 'one failed read made the account look broken\n%s\n' "$out"; return 1; }
+  assert_contains "$out" 'refresh failed, it answered HTTP 503 - the windows above are the last good reading'
   assert_contains "$out" 'last good reading'
   rm -f "$T/fail"
   js="$(cmd_quota --refresh --json 2>/dev/null)"
