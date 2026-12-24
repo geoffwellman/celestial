@@ -30,7 +30,7 @@
 //! | cost    | `GET /sandbox/{id}`: size times running time at the published prices |
 //! | refresh_activity | `POST /sandbox/{id}/last-activity` (operationId updateLastActivity) |
 //! | set_end | `POST /sandbox/{id}/ttl/{minutes}` (its wall-clock TTL, from now) |
-//! | last_start | `GET /sandbox/{id}` (its `organizationId`), then `GET /audit/organizations/{org}?targetId[eq]=…&action[eq]=start&createdAt[gte]=…&limit=200` (read-only; operationId getOrganizationAuditLogs) |
+//! | last_start | `GET /sandbox/{id}` (its `organizationId`), then `GET /audit/organizations/{org}?targetId[eq]=…&action[eq]=start&createdAt[gte]=…&limit=200` (read-only; operationId getOrganizationAuditLogs; an Enterprise plan, read with an organization key or a user's sign-in, a project key refused) |
 //! | attach  | `GET /sandbox/{id}`, `POST /sandbox/{id}/ssh-access?expiresInMinutes=1`, then the system `ssh -t` |
 //! | link    | as attach, with `ssh -T`: the program's stdin and stdout, raw |
 //!
@@ -1896,6 +1896,14 @@ impl Provider for Daytona {
         )
         .await
         .map(|_| ())
+    }
+
+    fn keeps_audit_log(&self) -> bool {
+        true
+    }
+
+    fn key_sha256(&self) -> String {
+        util::sha256_hex(self.key.0.as_bytes())
     }
 
     /// daytona.io's audit log, read-only: whoever started the sandbox last

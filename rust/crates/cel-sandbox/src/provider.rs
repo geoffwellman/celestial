@@ -360,11 +360,30 @@ pub trait Provider {
         Ok(())
     }
     /// The newest successful start of the sandbox at or after `since` (unix
-    /// seconds) in the provider's own audit log; None when it has none, or
-    /// keeps no such log. An error when the log could not be read.
+    /// seconds) in the provider's own audit log; None when the log has none.
+    /// An error when the log could not be read, a refusal included (see
+    /// [`refused`]). Only asked where [`Provider::keeps_audit_log`] says so.
     async fn last_start(&self, _pid: &str, _since: u64) -> Result<Option<Start>> {
         Ok(None)
     }
+    /// Whether the provider keeps an audit log that says who started a
+    /// sandbox. False: a start of one is never placed, and says so.
+    fn keeps_audit_log(&self) -> bool {
+        false
+    }
+    /// The sha256 (hex) of the API key the audit log is read with, never the
+    /// key: a remembered refusal stands only for the key it was made with
+    /// (reaper::audit_refusal_stands). Empty for a provider with no key.
+    fn key_sha256(&self) -> String {
+        String::new()
+    }
+}
+
+/// True for the error of a read the provider refused for its plan or the kind
+/// of key (HTTP 401 or 403): the same answer on every pass until the key or
+/// the plan changes. Daytona's error text ends in `HTTP <status>)`.
+pub fn refused(e: &Error) -> bool {
+    e.0.contains("HTTP 401)") || e.0.contains("HTTP 403)")
 }
 
 pub const NAMES: &[&str] = &["fake", "local-docker", "daytona"];
@@ -608,6 +627,12 @@ impl Any {
     }
     pub async fn last_start(&self, pid: &str, since: u64) -> Result<Option<Start>> {
         each!(self, p => within(p.name(), "last_start", deadline(), p.last_start(pid, since)).await)
+    }
+    pub fn keeps_audit_log(&self) -> bool {
+        each!(self, p => p.keeps_audit_log())
+    }
+    pub fn key_sha256(&self) -> String {
+        each!(self, p => p.key_sha256())
     }
 }
 

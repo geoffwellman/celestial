@@ -698,6 +698,27 @@ test_daytona_a_start_missing_from_the_audit_log_is_not_relaunched() {
   rm -rf "$T"
 }
 
+# A REFUSED AUDIT READ IS NOT ASKED ON EVERY PASS. Daytona's audit log refuses
+# a project key (and any plan but Enterprise) with 403. That answer says nothing
+# of who started the sandbox, and it changes only with the key or the plan, so
+# the reaper remembers it on the receipt and asks again once the key changes or
+# the refusal is a day old. Three passes read the log once and root is told
+# once. A failure that is not a refusal is asked again: see the unit tests.
+test_daytona_a_refused_audit_log_is_asked_once_not_on_every_pass() {
+  _dt || return 1
+  local id pid
+  _owner_box || return 1
+  printf '{"GET /audit/": {"status": 403}}' >"$D/faults.json"
+  curl -s -X POST -d "{\"id\":\"$pid\",\"by\":\"none\"}" "$DAYTONA_API_URL/_fake/start" >/dev/null
+  _reap_w1 || return 1
+  _reap_w1 || return 1
+  _reap_w1 || return 1
+  assert_eq "$(_calls '.method == "GET" and (.path | test("^/audit/organizations/"))')" 1 || { echo "the refused log was asked on every pass"; return 1; }
+  assert_eq "$(_started_notes)" 1 || return 1
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
 # A program cannot be written over while it runs (Linux: ETXTBSY); a put of
 # an executable goes in beside it under a temporary name and is renamed over
 # it, so a running cel relay keeps the old file until it starts again.

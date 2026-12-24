@@ -273,8 +273,8 @@ test_v2_idle_reset_and_the_lifetime_timeout_follow_the_receipt() {
 # the owner does, from his shell. A start at the dashboard cannot be known
 # for his: v2's audit log is not open to a project API key (an organization
 # key, or a plan with the audit log, is needed), so it is recorded as a start
-# that was not his, its agent not started, root told once. Where the log can
-# be read and shows his login, it is his resume.
+# cel cannot place, its agent not started, root told once that cel cannot tell
+# who started it. Where the log can be read and shows his login, it is his resume.
 _owner_box() { # -> id, pid: an agent sandbox for w1 in demo, with a tmux and a launch, stopped by Daytona
   _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-image \
     >"$T/out" 2>"$T/err" || { echo "create failed: $(cat "$T/err")"; return 1; }
@@ -352,8 +352,12 @@ test_v2_a_dashboard_start_is_not_known_for_the_owners_without_the_audit_log() {
   [ "$(_c2 '.method == "GET" and (.path | test("^/orgs/[^/]+/audit-logs[?]target_type=sandbox&target_id="))')" -ge 1 ] || return 1
   _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || return 1
   assert_eq "$(_started_notes)" 1 || return 1
-  # A plan with the audit log: his login at the dashboard is his resume.
+  # A plan with the audit log: his login at the dashboard is his resume. The
+  # refusal stands for its life (reaper::AUDIT_REFUSAL_MAX, a day), so the log
+  # is asked again only once that life is over: this ages the receipt's memory
+  # past it, as a day would, and the next pass asks.
   : >"$D2/audit-entitled"
+  jq '.life.audit_refused.at = 0' "$SB/receipts/$id.json" >"$T/rc.t" && mv "$T/rc.t" "$SB/receipts/$id.json"
   _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || return 1
   assert_eq "$(_field "$id" life.resumed_by)" "owner (dashboard)" || { cat "$T/reap.json"; _cel sandbox status "$id"; return 1; }
   assert_eq "$(_relaunched)" 1 || return 1

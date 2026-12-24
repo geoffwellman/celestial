@@ -1037,8 +1037,8 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
             r
         }
     } else {
-        // Started at its provider by someone not put to the owner: his
-        // resume starts its agent.
+        // Started at its provider and not taken as the owner's: his resume
+        // starts its agent.
         if owner && r.state == State::Running && r.life.provider_start.is_some() {
             let r = receipt::update(&r.id, |x| {
                 crate::agentlife::clear_owner_stop(x, "owner (shell)", util::now());

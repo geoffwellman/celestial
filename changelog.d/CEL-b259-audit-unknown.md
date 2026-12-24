@@ -1,0 +1,3 @@
+### Fixed
+- When Daytona's audit log cannot say who started a sandbox that cel stopped, the report now says that cel cannot tell who started it and why (the log refused the read, timed out, or the provider keeps none), and never that it was not the owner's; the start is still not taken as the owner's and its agent is still not started. [b259]
+- A refusal of the audit log (401 or 403, for the plan or the kind of key) is remembered on the receipt for the same key and for a day, rather than asked again on every reaper pass; a changed key is asked at once, and a timeout or 5xx is still asked on every pass. [b259]
