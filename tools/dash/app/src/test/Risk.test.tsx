@@ -872,6 +872,21 @@ test("a call's evidence still being read, or not readable, says so under the cal
   expect(detail()).not.toHaveTextContent("No floor fired")
 })
 
+test("a newly picked call never shows the evidence of the one before it", async () => {
+  const user = userEvent.setup()
+  const held = partFails("call", "hang")
+  held.how = "answer"
+  await page()
+  await user.click(rowOf("widget#32"))
+  await settled()
+  expect(detail()).toHaveTextContent(".github/workflows/deploy.yml: a CI workflow")
+  held.how = "hang"
+  await user.click(rowOf("widget#31"))
+  expect(detail()).toHaveTextContent("widget#31 · called ask (41)")
+  expect(detail()).toHaveTextContent("Reading its evidence.")
+  expect(detail()).not.toHaveTextContent("deploy.yml")
+})
+
 test("a filter's calls still being read, or not readable, say so with their count, never as none", async () => {
   const user = userEvent.setup()
   partFails("calls", "hang")
