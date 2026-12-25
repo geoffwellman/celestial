@@ -167,6 +167,10 @@ pub trait Follow: Send {
     fn settled(&self) -> bool {
         true
     }
+    /// Begins as of the id `id`: a line with a higher id is new, though the follow
+    /// read it before this call. Only the mixed follow (what every program opens)
+    /// takes it; the others keep the end of the mail as their start.
+    fn begin_at(&mut self, _id: &str) {}
 }
 
 /// See [`Mailboxes::stamp`]: the file, its length, and when it last changed.

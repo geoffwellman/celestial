@@ -134,6 +134,34 @@ pub fn kill_group(pgid: i32) {
     }
 }
 
+/// The id of the moment this process started, 100 ms earlier for the grain of the
+/// clock: an epoch-nanosecond id, as a mail id is. From the start time in
+/// /proc/self/stat (clock ticks since boot, USER_HZ 100 on Linux) and the uptime,
+/// paired with the wall clock now. None where /proc does not say.
+pub fn process_start_id() -> Option<String> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The fields after the command name: field 22, starttime, is index 19.
+    let ticks: f64 = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()?;
+    let up: f64 = std::fs::read_to_string("/proc/uptime")
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos() as f64;
+    let start = now - (up - ticks / 100.0) * 1e9 - 100e6;
+    (start > 0.0).then(|| format!("{:019}", start as u128))
+}
+
 pub fn parent_pid() -> i32 {
     // SAFETY: no arguments.
     unsafe { getppid() }

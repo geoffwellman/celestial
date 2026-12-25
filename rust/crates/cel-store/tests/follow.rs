@@ -15,6 +15,57 @@ fn child() {
     child_main();
 }
 
+#[test]
+fn a_line_after_the_process_started_is_new_when_the_follow_begins_later_on_files() {
+    let d = folder("begin-at-files");
+    seed(&d, WS);
+    let mb = mixed::open(&d);
+    send(&*mb, "1700000000000000100"); // before the process started
+    send(&*mb, "1700000000000000600"); // after it started, before the follow began
+    let mut f = mb.follow(WS);
+    f.begin_at("1700000000000000500");
+    let got = look(&mut *f);
+    assert_eq!(got.len(), 1, "the line after the start, once: {got:?}");
+    assert!(got[0].contains("1700000000000000600"), "{got:?}");
+    assert!(look(&mut *f).is_empty(), "announced once");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_line_after_the_process_started_is_new_when_the_follow_begins_later_in_the_store() {
+    let d = folder("begin-at-store");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let mb = mixed::open(&d);
+    send(&*mb, "1700000000000000100");
+    send(&*mb, "1700000000000000600");
+    let mut f = mb.follow(WS);
+    f.begin_at("1700000000000000500");
+    let got = look(&mut *f);
+    assert_eq!(got.len(), 1, "the line after the start, once: {got:?}");
+    assert!(got[0].contains("1700000000000000600"), "{got:?}");
+    assert!(look(&mut *f).is_empty(), "announced once");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_restarted_watch_does_not_repeat_what_its_predecessor_announced() {
+    let d = folder("begin-at-restart");
+    seed(&d, WS);
+    let mb = mixed::open(&d);
+    let mut old = mb.follow(WS);
+    send(&*mb, "1700000000000001000");
+    assert_eq!(look(&mut *old).len(), 1);
+    // Started two seconds later, as a hook restarts a watch.
+    let mut new = mb.follow(WS);
+    new.begin_at("1700000002000000000");
+    assert!(
+        look(&mut *new).is_empty(),
+        "the predecessor's line is old now"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 fn msg(id: &str) -> String {
     line(id, "status", "ana", "root", "sent")
 }

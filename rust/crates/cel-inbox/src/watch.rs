@@ -321,6 +321,16 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         });
         dirs.push(ctx.mail.wake_dir(n));
     }
+    // With --parent the watch begins at the moment its process started, not at the
+    // moment it reads the mail: a hook counts the mail as it starts the watch, so a
+    // message that lands between is new, and is announced once.
+    if !parent.is_empty() {
+        if let Some(start) = sys::process_start_id() {
+            for f in followed.iter_mut() {
+                f.follow.begin_at(&start);
+            }
+        }
+    }
     dirs.sort();
     dirs.dedup();
     if followed.is_empty() {
@@ -711,6 +721,20 @@ mod tests {
         let woke = sys::wait_readable(&[ino.0], 0)[0];
         std::fs::remove_dir_all(&d).unwrap();
         assert!(woke, "an unlink in the watched folder must wake the watch");
+    }
+
+    #[test]
+    fn the_process_start_is_a_recent_epoch_id() {
+        let id: u128 = sys::process_start_id().unwrap().parse().unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        assert!(id <= now, "the start is not after now");
+        assert!(
+            now - id < 600_000_000_000,
+            "the start is within ten minutes"
+        );
     }
 
     struct Fake {

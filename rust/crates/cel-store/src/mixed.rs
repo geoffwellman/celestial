@@ -246,6 +246,10 @@ impl MixedFollow {
 }
 
 impl Follow for MixedFollow {
+    fn begin_at(&mut self, id: &str) {
+        self.track.begin_at(id);
+    }
+
     fn settled(&self) -> bool {
         self.seen.is_some()
     }

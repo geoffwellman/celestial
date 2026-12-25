@@ -201,6 +201,15 @@ impl Track {
         })
     }
 
+    /// Begins as of `id`: the mail with ids above it is new. The place is dropped,
+    /// so the next look reads the whole mail to find those lines.
+    pub fn begin_at(&mut self, id: &str) {
+        if id_cmp(id, &self.base) == Ordering::Less {
+            self.base = id.to_string();
+        }
+        self.place = None;
+    }
+
     /// Whether a line with this line's id was announced, or taken as new, since
     /// the follow began.
     pub fn knows(&self, raw: &[u8]) -> bool {
