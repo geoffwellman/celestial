@@ -289,6 +289,12 @@ it can carry an id below the highest id a watch began with and still be written
 after that watch began; the watch does not announce it. The Rust writer
 (`cel inbox send`) takes its id under the lock, so it has no such gap.
 
+A watch started with `--parent` begins at the start of its own process, not at
+the moment it reads the mail, so a message that lands between the two is
+announced once. A look that could not settle (the store was refused, or the mail
+changed while it was read) is asked again within half a second, without waiting
+for another change to the folder.
+
 A line a writer delivered through a file descriptor that a seal had left open
 reaches the watcher when it arrives, and is announced once then, even if later
 messages were announced first.
