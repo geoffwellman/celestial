@@ -293,7 +293,8 @@ A watch started with `--parent` begins at the start of its own process, not at
 the moment it reads the mail, so a message that lands between the two is
 announced once. A look that could not settle (the store was refused, or the mail
 changed while it was read) is asked again within half a second, without waiting
-for another change to the folder.
+for another change to the folder, and then at twice the interval each time, up to
+half a minute.
 
 A line a writer delivered through a file descriptor that a seal had left open
 reaches the watcher when it arrives, and is announced once then, even if later
@@ -328,8 +329,9 @@ take it exits 0 without output. The watcher exits when process `N` exits.
 steward's `old_watchers` step, each tick, sends TERM to one an agent's hook
 started (`--parent` names its own parent) whose program file is not the
 installed build's; the hook starts another within seconds and counts the unread
-mail then. A watcher started by hand, with no `--parent`, is left alone: nothing
-would start it again.
+mail then. A watcher with no `--parent` is left alone: nothing would start it
+again. One started by hand with `--parent` naming its own shell is ended like a
+hook's, and stays ended.
 
 **Process shapes.** Recognisers (reviewer retirement, run evidence, the
 steward's hook check, `cel doctor`, orphan cleanup) accept both while any

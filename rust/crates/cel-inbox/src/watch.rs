@@ -206,8 +206,11 @@ enum Woke {
     Timeout,
 }
 
-/// How soon a look that did not settle is asked again.
+/// How soon a look that did not settle is asked again; each time it does not,
+/// twice as long, up to the most. A store that is busy settles on the first; a
+/// workspace that cannot be read costs a look every half minute, not two a second.
 const RETRY: Duration = Duration::from_millis(500);
+const RETRY_MOST: Duration = Duration::from_secs(30);
 
 /// Sleeps until a mailbox write (when `ino` watches one), the parent's
 /// exit, INT/TERM or `timeout`.
@@ -350,6 +353,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     let Ok(ino) = sys::inotify(&dirs.iter().map(PathBuf::as_path).collect::<Vec<_>>()) else {
         return 1;
     };
+    let mut retry = RETRY;
     loop {
         for f in followed.iter_mut() {
             let mut raws = f.follow.new_lines();
@@ -372,10 +376,12 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         notices.tend();
         // A follow whose look did not settle is asked again soon, not on the next
         // change (see `Follow::settled`).
-        let retry = followed.iter().any(|f| !f.follow.settled());
-        let wait = if retry {
-            notices.next().min(RETRY)
+        let wait = if followed.iter().any(|f| !f.follow.settled()) {
+            let again = notices.next().min(retry);
+            retry = (retry * 2).min(RETRY_MOST);
+            again
         } else {
+            retry = RETRY;
             notices.next()
         };
         match sleep_for(Some(&ino), &sig, &parent, wait) {
