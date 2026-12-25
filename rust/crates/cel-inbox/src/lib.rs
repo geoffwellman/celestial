@@ -42,9 +42,11 @@ pub use open::{resolve_id, Refused};
 /// records, None when the mailbox does not parse (nothing said about it).
 pub fn unread_quiet(ws: &str, who: &str) -> Option<Vec<cel_format::json::Value>> {
     match mail::unread_rows(&Ctx::new(), ws, who) {
-        None => Some(Vec::new()),
-        Some((_, Some(_))) => None,
-        Some((rows, None)) => Some(rows),
+        Ok(None) => Some(Vec::new()),
+        Ok(Some((_, Some(_)))) => None,
+        Ok(Some((rows, None))) => Some(rows),
+        // A refusal says nothing here: the steward's own read says why.
+        Err(_) => None,
     }
 }
 

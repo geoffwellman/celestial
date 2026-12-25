@@ -175,7 +175,7 @@ test_rt_seam_reaches_the_real_built_runtime() {
   head="$(git -C "$CEL_ROOT" rev-parse HEAD)"
   out="$("$XDG_DATA_HOME/cel/bin/current/cel" version --json)"
   assert_contains "$out" "\"commit\":\"$head\"" || return 1
-  assert_contains "$out" '"mailbox_protocol":1' || return 1
+  assert_contains "$out" '"mailbox_protocol":2' || return 1
   out="$(CEL_RT_TEST_PORTED=rtprobe "$CEL_ROOT/bin/cel" rtprobe --json 2>&1)" || rc=$?
   assert_eq "$rc" 2 || return 1
   assert_eq "$out" "cel: usage: cel version [--json]" || return 1
@@ -206,7 +206,7 @@ test_rt_seam_update_window_serves_mail_from_the_installed_runtime() {
   assert_eq "$rc" 0 || { cat "$CEL_INBOX_DIR/err"; return 1; }
   # the window's own line comes first; what `send` itself says follows it
   err="$(head -n 1 "$CEL_INBOX_DIR/err")"
-  assert_eq "$err" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short (cel update not finished): cel inbox send served by the installed runtime, mailbox protocol 1" || return 1
+  assert_eq "$err" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short (cel update not finished): cel inbox send served by the installed runtime, mailbox protocol 2" || return 1
   assert_eq "$(grep -c 'served by the installed runtime' "$CEL_INBOX_DIR/err")" 1 || return 1
   assert_eq "$("$CEL_ROOT/bin/cel" inbox count --for widget-orch --workspace demo 2>/dev/null)" 1 || return 1
   out="$("$CEL_ROOT/bin/cel" inbox read --for widget-orch --workspace demo 2>/dev/null)" || return 1
@@ -257,20 +257,20 @@ test_rt_seam_update_window_refuses_another_mailbox_protocol_and_other_commands()
 if [ "$1" = version ]; then echo "cel 0123456789abcdef0123456789abcdef01234567 mailbox-protocol $RT_PROBE_PROTOCOL profile release"; exit 0; fi
 printf '%s\n' "$$" "$@" >"$RT_PROBE_OUT"
 EOS2
-  out="$(RT_PROBE_PROTOCOL=2 "$CEL_ROOT/bin/cel" inbox count --for widget-orch --workspace demo 2>&1)" || rc=$?
+  out="$(RT_PROBE_PROTOCOL=1 "$CEL_ROOT/bin/cel" inbox count --for widget-orch --workspace demo 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
-  assert_eq "$out" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short, and the runtime's mailbox protocol is 2 where the checkout's is 1: run cel update" || { rm -rf "$T"; return 1; }
+  assert_eq "$out" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short, and the runtime's mailbox protocol is 1 where the checkout's is 2: run cel update" || { rm -rf "$T"; return 1; }
   [ ! -e "$OUT" ] || { echo "a runtime of another mailbox protocol was handed the mailbox"; rm -rf "$T"; return 1; }
   rc=0; out="$(RT_PROBE_PROTOCOL=x "$CEL_ROOT/bin/cel" inbox count --for widget-orch --workspace demo 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
   assert_contains "$out" "mailbox protocol is unknown" || { rm -rf "$T"; return 1; }
   [ ! -e "$OUT" ] || { echo "a runtime of unknown protocol was handed the mailbox"; rm -rf "$T"; return 1; }
   # the same protocol: served
-  RT_PROBE_PROTOCOL=1 "$CEL_ROOT/bin/cel" inbox count --for widget-orch --workspace demo >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  RT_PROBE_PROTOCOL=2 "$CEL_ROOT/bin/cel" inbox count --for widget-orch --workspace demo >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
   assert_eq "$(sed -n 2p "$OUT")" inbox || { rm -rf "$T"; return 1; }
   rm -f "$OUT"
   for c in gc steward sandbox; do
-    rc=0; out="$(RT_PROBE_PROTOCOL=1 "$CEL_ROOT/bin/cel" "$c" --dry-run 2>&1)" || rc=$?
+    rc=0; out="$(RT_PROBE_PROTOCOL=2 "$CEL_ROOT/bin/cel" "$c" --dry-run 2>&1)" || rc=$?
     assert_eq "$rc" 1 || { echo "cel $c ran in the window"; rm -rf "$T"; return 1; }
     assert_eq "$out" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short: run cel update" || { rm -rf "$T"; return 1; }
   done
@@ -288,7 +288,7 @@ test_rt_seam_update_window_serves_read_and_append_verbs_only() {
   short="$(git -C "$CEL_ROOT" rev-parse --short HEAD)"
   cat >"$XDG_DATA_HOME/cel/bin/$_SEAM_OTHER/cel" <<'EOS2'
 #!/usr/bin/env bash
-if [ "$1" = version ]; then echo "cel 0123456789abcdef0123456789abcdef01234567 mailbox-protocol 1 profile release"; exit 0; fi
+if [ "$1" = version ]; then echo "cel 0123456789abcdef0123456789abcdef01234567 mailbox-protocol 2 profile release"; exit 0; fi
 printf '%s\n' "$@" >>"$RT_PROBE_OUT"
 EOS2
   for v in "send x y" read count "wait --check" watch open "resolve 1" whoami; do

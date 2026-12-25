@@ -90,6 +90,8 @@ fn inbox_runtime_entry() {
     let args: Vec<String> = (0..n)
         .map(|i| std::env::var(format!("CEL_DISK_INBOX_ARG_{i}")).unwrap_or_default())
         .collect();
+    // mail is kept as files (docs/mailbox-contract.md), as cel-agent keeps it
+    cel_format::mailboxes::keep(cel_format::mailboxes::Files::open);
     std::process::exit(cel_inbox::main(&args));
 }
 

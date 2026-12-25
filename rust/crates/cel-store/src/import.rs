@@ -123,7 +123,7 @@ fn read_opt(p: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn sha_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -131,13 +131,13 @@ fn sha_hex(bytes: &[u8]) -> String {
 }
 
 /// The provenance a source is recorded with: its size, its sha256 and its mode.
-struct Provenance {
-    size: u64,
-    sha256: String,
-    mode: u32,
+pub(crate) struct Provenance {
+    pub size: u64,
+    pub sha256: String,
+    pub mode: u32,
 }
 
-fn provenance_of(bytes: &[u8], mode: u32) -> Provenance {
+pub(crate) fn provenance_of(bytes: &[u8], mode: u32) -> Provenance {
     Provenance {
         size: bytes.len() as u64,
         sha256: sha_hex(bytes),
@@ -145,14 +145,14 @@ fn provenance_of(bytes: &[u8], mode: u32) -> Provenance {
     }
 }
 
-fn provenance_text(p: &Provenance) -> String {
+pub(crate) fn provenance_text(p: &Provenance) -> String {
     format!(
         "{{\"size\":{},\"sha256\":\"{}\",\"mode\":{}}}",
         p.size, p.sha256, p.mode
     )
 }
 
-fn provenance_read(text: &str) -> Option<Provenance> {
+pub(crate) fn provenance_read(text: &str) -> Option<Provenance> {
     let v = json::parse(text).ok()?;
     Some(Provenance {
         size: v.get("size")?.interp().parse().ok()?,
@@ -161,13 +161,21 @@ fn provenance_read(text: &str) -> Option<Provenance> {
     })
 }
 
-fn mode_of(p: &Path) -> io::Result<u32> {
-    Ok(std::fs::metadata(p)?.permissions().mode() & 0o7777)
+/// The mode a source is recorded with: its own, unless it is sealed (no owner
+/// write bit). A seal keeps the mode the record already has, so a sealed file
+/// records that mode again; a file with no record is 0644, the mode cel gives
+/// a file it makes.
+fn mode_now(p: &Path, recorded: Option<u32>) -> io::Result<u32> {
+    let m = std::fs::metadata(p)?.permissions().mode() & 0o7777;
+    if m & 0o200 != 0 {
+        return Ok(m);
+    }
+    Ok(recorded.unwrap_or(0o644))
 }
 
 /// The lines of a mailbox file, each checked: a line that does not parse as
 /// a record, or is not UTF-8, refuses the file and names its line.
-fn classify(bytes: &[u8]) -> Result<Vec<FileLine>, String> {
+pub(crate) fn classify(bytes: &[u8]) -> Result<Vec<FileLine>, String> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
@@ -190,7 +198,7 @@ fn classify(bytes: &[u8]) -> Result<Vec<FileLine>, String> {
 
 /// The lines of an archive file: text only (an archive keeps the records prune
 /// moved, and no line of it is judged).
-fn archive_lines(bytes: &[u8]) -> Result<Vec<(String, bool)>, String> {
+pub(crate) fn archive_lines(bytes: &[u8]) -> Result<Vec<(String, bool)>, String> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
@@ -277,9 +285,21 @@ fn import_ws(
     // the decide lock, then the mailbox, the file's and the store's.
     let _import = store.import_lock(ws)?;
     let _decide = hold_source(&src.join(format!("{ws}.decide.lock")))?;
-    let mail_path = src.join(format!("{ws}.jsonl"));
-    let _mailbox = hold_source(&mail_path)?;
+    let _mailbox = hold_source(&src.join(format!("{ws}.jsonl")))?;
     let _stored = store.lock(ws)?;
+    import_locked(store, src, ws, replace)
+}
+
+/// [`import_ws`] for a caller that holds the workspace's locks already: the
+/// switch, which must hold them from its import to its last step. Taking them
+/// again here would wait on the caller's own hold.
+pub(crate) fn import_locked(
+    store: &Store,
+    src: &Path,
+    ws: &str,
+    replace: bool,
+) -> io::Result<Result<String, String>> {
+    let mail_path = src.join(format!("{ws}.jsonl"));
     if src.join(format!("{ws}.migrate.pending")).exists() {
         return Ok(Err(format!(
             "{ws}: an interrupted migration is waiting to be finished - finish it with cel inbox migrate --apply, then import; nothing of {ws} was imported"
@@ -297,6 +317,13 @@ fn import_ws(
         Ok(r) => r,
         Err(e) => return Ok(Err(format!("{ws}: {e} - not imported"))),
     };
+    if let Some(c) = read.as_ref() {
+        if db::in_charge(c)? {
+            return Ok(Err(format!(
+                "{ws}: the store is in charge of its mail (switched) - not imported; cel store back {ws} brings the files back first"
+            )));
+        }
+    }
     if !replace {
         if let Some(why) = only_here(read.as_ref(), mail.is_some(), arc.is_some())? {
             return Ok(Err(format!(
@@ -429,12 +456,14 @@ fn write_one(
         }
         Ok(db::meta_get(conn, key)?.and_then(|t| provenance_read(&t)))
     };
-    let mut status = String::from("unchanged");
+    // What this import took, in words: an import that took only cursors or an
+    // archive says so, and "unchanged" is said only when nothing was taken.
+    let mut took: Vec<String> = Vec::new();
     let mut records = 0usize;
     if let (Some(bytes), Some(lines)) = (mail, mail_lines) {
         let key = "import:mail";
         let prev = last(key)?;
-        let mode = mode_of(mail_path)?;
+        let mode = mode_now(mail_path, prev.as_ref().map(|p| p.mode))?;
         records = lines.iter().filter(|l| l.1).count();
         match plan(bytes, prev.as_ref()) {
             Plan::Same => {}
@@ -443,13 +472,16 @@ fn write_one(
                 let tail = classify(&bytes[at..]).map_err(io::Error::other)?;
                 let n = tail.len();
                 insert_lines(conn, &tail)?;
-                status = format!("took its {n} new line{}", if n == 1 { "" } else { "s" });
+                took.push(format!(
+                    "took its {n} new line{}",
+                    if n == 1 { "" } else { "s" }
+                ));
                 db::mark_changed(conn, bytes.len() as u64)?;
             }
             Plan::Whole => {
                 conn.execute("DELETE FROM mail", []).io()?;
                 insert_lines(conn, &lines)?;
-                status = "imported".into();
+                took.push("imported its mailbox".into());
                 db::mark_changed(conn, bytes.len() as u64)?;
             }
         }
@@ -465,13 +497,13 @@ fn write_one(
         )
         .io()?;
         db::mark_changed(conn, 0)?;
-        status = "removed (its file is gone)".into();
+        took.push("removed its mailbox (its file is gone)".into());
     }
     let mut archived = 0usize;
     if let (Some(bytes), Some(lines)) = (arc, arc_lines) {
         let key = "import:archive";
         let prev = last(key)?;
-        let mode = mode_of(arc_path)?;
+        let mode = mode_now(arc_path, prev.as_ref().map(|p| p.mode))?;
         archived = lines.len();
         match plan(bytes, prev.as_ref()) {
             Plan::Same => {}
@@ -479,14 +511,23 @@ fn write_one(
                 let at = prev.map_or(0, |p| p.size as usize);
                 let tail = archive_lines(&bytes[at..]).map_err(io::Error::other)?;
                 insert_archive(conn, &tail)?;
+                took.push(format!(
+                    "took {} archive line{}",
+                    tail.len(),
+                    if tail.len() == 1 { "" } else { "s" }
+                ));
             }
             Plan::Whole => {
                 conn.execute("DELETE FROM mail_archive", []).io()?;
                 insert_archive(conn, &lines)?;
+                took.push("imported its archive".into());
             }
         }
         db::meta_put(conn, key, &provenance_text(&provenance_of(bytes, mode)))?;
     } else {
+        if db::meta_get(conn, "import:archive")?.is_some() {
+            took.push("removed its archive (its file is gone)".into());
+        }
         conn.execute("DELETE FROM mail_archive", []).io()?;
         conn.execute("DELETE FROM meta WHERE key = 'import:archive'", [])
             .io()?;
@@ -503,6 +544,7 @@ fn write_one(
             .io()?;
         rows
     };
+    let mut moved = 0usize;
     for (name, body) in cursor_bodies {
         if stored.remove(name).as_deref() != Some(body.as_str()) {
             conn.execute(
@@ -511,30 +553,46 @@ fn write_one(
                 params![name, body],
             )
             .io()?;
+            moved += 1;
         }
     }
+    moved += stored.len();
     for name in stored.keys() {
         conn.execute("DELETE FROM cursor WHERE name = ?1", params![name])
             .io()?;
     }
+    if moved > 0 {
+        took.push(format!(
+            "took {moved} cursor change{}",
+            if moved == 1 { "" } else { "s" }
+        ));
+    }
+    let status = if took.is_empty() {
+        "unchanged".to_string()
+    } else {
+        took.join(", ")
+    };
     let cursors = cursor_bodies.len();
     Ok(format!(
         "{ws}: {records} records, {archived} archive, {cursors} cursors - {status}"
     ))
 }
 
-fn insert_lines(conn: &Connection, lines: &[FileLine]) -> io::Result<()> {
-    let mut st = conn
-        .prepare_cached("INSERT INTO mail (raw, rec, nl) VALUES (?1, ?2, ?3)")
-        .io()?;
-    for (raw, rec, nl) in lines {
-        st.execute(params![raw, i64::from(*rec), i64::from(*nl)])
-            .io()?;
-    }
-    Ok(())
+pub(crate) fn insert_lines(conn: &Connection, lines: &[FileLine]) -> io::Result<()> {
+    let items: Vec<(&str, bool, bool)> = lines
+        .iter()
+        .map(|(raw, rec, nl)| (raw.as_str(), *rec, *nl))
+        .collect();
+    db::append_lines(conn, &items)
 }
 
-fn insert_archive(conn: &Connection, lines: &[(String, bool)]) -> io::Result<()> {
+/// Adds `lines` after the archive's last line, which gets its newline first when
+/// it lacks one, as [`db::append_lines`] does for the mail.
+pub(crate) fn insert_archive(conn: &Connection, lines: &[(String, bool)]) -> io::Result<()> {
+    if !lines.is_empty() {
+        conn.execute("UPDATE mail_archive SET nl = 1 WHERE nl = 0", [])
+            .io()?;
+    }
     let mut st = conn
         .prepare_cached("INSERT INTO mail_archive (raw, nl) VALUES (?1, ?2)")
         .io()?;

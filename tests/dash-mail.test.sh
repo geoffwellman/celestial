@@ -16,6 +16,7 @@ _mail_record() { # <id> <kind> <to> <message>: one record line, stamped a few se
 }
 _mail_spawns() { grep -cE 'inbox (export|cursors)' "$CEL_SPAWN_LOG" 2>/dev/null || true; }
 _mail_is() { [ "$(_mail_ids)" = "$1" ]; }
+_mail_n_is() { [ "$(_mail_ids | tr ',' '\n' | wc -l | tr -d ' ')" = "$1" ]; }
 _mail_row_is() { [ "$(_mail_row "$1")" = "$2" ]; }
 
 test_mail_new_record_reaches_the_card_and_the_activity_feed() {
@@ -39,6 +40,29 @@ test_mail_a_prune_that_rewrites_the_mailbox_loses_and_doubles_nothing() {
   { _mail_record 1000000000000000003 blocked root "provider down"
     _mail_record 1000000000000000006 blocked root "queue stuck"; } > "$T/inbox/alpha.jsonl"
   _v2_wait_for 10 _mail_is "1000000000000000003,1000000000000000006" || { echo "rewrite of the last line: card is $(_mail_ids)"; _v2_down; return 1; }
+  _v2_down
+}
+
+# A prune on a switched workspace, seen by the dashboard's own reader: mail before the prune, the prune (which
+# renumbers the lines after it, as a file does), then one new line. The card shows the pruned list and the new
+# line, and nothing twice.
+test_mail_a_prune_on_a_switched_workspace_is_seen_once_and_the_new_line_too() {
+  _v2_boot
+  _mail_ids >/dev/null || { echo "no first answer"; _v2_down; return 1; }
+  # a worker that is gone has a line in the mailbox: the prune archives it, and the card loses it
+  CEL_INBOX_ME=t "$CEL_ROOT/bin/cel" inbox send widget-wg-9-dead "gone worker" --from steward --kind status --workspace alpha >/dev/null 2>&1 || { echo "the gone worker's line was not sent"; _v2_down; return 1; }
+  _v2_wait_for 10 _mail_n_is 4 || { echo "before the switch the card is $(_mail_ids)"; _v2_down; return 1; }
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch alpha >/dev/null || { echo "the switch failed"; _v2_down; return 1; }
+  assert_eq "$(_mail_ids | tr ',' '\n' | wc -l | tr -d ' ')" 4 || { _v2_down; return 1; }
+  # the prune: only root is live, so the mail for alpha-orch and widget-orch is archived out of the store
+  local pruned
+  pruned="$(_INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=root "$CEL_ROOT/bin/cel" inbox prune --workspace alpha 2>&1)" || { echo "the prune failed: $pruned"; _v2_down; return 1; }
+  _v2_wait_for 10 _mail_is "1000000000000000001,1000000000000000003,1000000000000000004" || { echo "after the prune ($pruned) the card is $(_mail_ids)"; _v2_down; return 1; }
+  CEL_INBOX_ME=t "$CEL_ROOT/bin/cel" inbox send root "gizmo wedged" --from steward --kind blocked --workspace alpha >/dev/null 2>&1 || { echo "the new line was not sent"; _v2_down; return 1; }
+  _v2_wait_for 10 _mail_shows "gizmo wedged" || { echo "the new line did not reach the card: $(_mail_ids)"; _v2_down; return 1; }
+  assert_eq "$(_mail_ids | tr ',' '\n' | wc -l | tr -d ' ')" 4 || { echo "card: $(_mail_ids)"; _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'activity?limit=50')" | grep -o 'provider down' | wc -l | tr -d ' ')" "1" || { echo "a line was shown twice or not at all"; _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'activity?limit=50')" | grep -o 'gizmo wedged' | wc -l | tr -d ' ')" "1" || { echo "the new line was shown twice or not at all"; _v2_down; return 1; }
   _v2_down
 }
 

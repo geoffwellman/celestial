@@ -194,7 +194,11 @@ pub fn cursors(ctx: &Ctx, args: &[String]) -> i32 {
         }
     };
     for ws in names {
-        for name in ctx.mail.cursors(&ws) {
+        let cursor_names = match ctx.mail.cursors(&ws) {
+            Ok(n) => n,
+            Err(e) => return die(&format!("cel inbox cursors: {ws}: {e}")),
+        };
+        for name in cursor_names {
             let c = match ctx.mail.cursor_named(&ws, &name) {
                 Ok(Some(c)) => c,
                 Ok(None) => continue,

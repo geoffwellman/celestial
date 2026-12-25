@@ -33,8 +33,10 @@ pub trait Mailboxes: Send + Sync {
     /// reported; None for every line), raw, blank lines included. A last
     /// line without its newline is not complete.
     fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>>;
-    /// Gives `ws` an empty mailbox when it has none.
-    fn create(&self, ws: &str) -> io::Result<()>;
+    /// Whether `ws` can be read and written as it is: an error says why it
+    /// cannot be (a store that is damaged or refused, a sealed mailbox with
+    /// no store). Nothing else is checked, and nothing is created.
+    fn usable(&self, ws: &str) -> io::Result<()>;
     /// When the mailbox of `ws` last changed; None when it has none.
     fn changed(&self, ws: &str) -> Option<SystemTime>;
     /// Which mail `ws` holds now: two equal stamps are the same mail. None
@@ -57,8 +59,9 @@ pub trait Mailboxes: Send + Sync {
     fn cursor(&self, ws: &str, recipient: &str, reader: Option<&str>)
         -> io::Result<Option<Cursor>>;
     /// The name of every cursor kept for `ws` (`<recipient>` or
-    /// `<recipient>.<reader>`, see [`cursor::coord`]), in name order.
-    fn cursors(&self, ws: &str) -> Vec<String>;
+    /// `<recipient>.<reader>`, see [`cursor::coord`]), in name order. An error
+    /// names what could not be read: a refused workspace is never no cursors.
+    fn cursors(&self, ws: &str) -> io::Result<Vec<String>>;
     /// The cursor kept under `name` (`<recipient>` or `<recipient>.<reader>`,
     /// as [`Mailboxes::cursors`] lists it), read as [`Mailboxes::cursor`] reads one.
     fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<Cursor>>;
@@ -100,6 +103,30 @@ pub trait Held {
     fn migrate(&self, map: &Value) -> io::Result<PathBuf>;
 }
 
+/// Appends `lines` (complete lines, one record each) in one call: one commit.
+/// When the mailbox refuses a line as invalid data (the store cannot keep it),
+/// the batch is tried one line at a time, so the good lines are kept and only
+/// the refused ones are returned, with their reasons. Any other failure is
+/// returned as it is: the batch is then sent again whole.
+pub fn append_batch(held: &dyn Held, lines: &[String]) -> io::Result<Vec<(usize, io::Error)>> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    match held.append(&lines.join("\n")) {
+        Ok(()) => Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            let mut refused = Vec::new();
+            for (i, line) in lines.iter().enumerate() {
+                if let Err(why) = held.append(line) {
+                    refused.push((i, why));
+                }
+            }
+            Ok(refused)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// A mailbox followed from where it ended when the follow began.
 pub trait Follow: Send {
     /// The complete lines appended since the last look. A mailbox made
@@ -138,15 +165,31 @@ type Opener = fn(&Path) -> Box<dyn Mailboxes>;
 static KEPT_BY: OnceLock<Opener> = OnceLock::new();
 
 /// How this program keeps its mailboxes, chosen once by its `main` before
-/// any mail is touched (`cel` and `cel-agent`: [`Files::open`]).
+/// any mail is touched: `cel` keeps each workspace in the store once the
+/// store has it (cel-store), `cel-agent` keeps files (it cannot link the
+/// store). A second choice is a bug, and fails.
 pub fn keep(open: Opener) {
-    let _ = KEPT_BY.set(open);
+    if KEPT_BY.set(open).is_err() {
+        panic!("mail was kept twice: a program chooses how its mail is kept once, before it touches any");
+    }
 }
 
-/// The mailboxes of the inbox directory `dir`, kept as this program's
-/// `main` chose; as files where nothing was chosen (a test).
+/// The mailboxes of the inbox directory `dir`, kept as this program's `main`
+/// chose. Opening mail before that choice fails: a program that reads or
+/// writes mail must say whether it keeps it as files or in the store.
 pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
-    (KEPT_BY.get().copied().unwrap_or(Files::open as Opener))(dir)
+    match KEPT_BY.get() {
+        Some(open) => open(dir),
+        None => panic!(
+            "mail was opened before its program chose how it is kept (cel_format::mailboxes::keep)"
+        ),
+    }
+}
+
+/// For a test process that opens mail without being a program: files, once.
+/// A test of the store chooses it with [`keep`] instead.
+pub fn keep_files_for_tests() {
+    let _ = KEPT_BY.set(Files::open as Opener);
 }
 
 /// The mailboxes as files in one directory (docs/mailbox-contract.md).
@@ -219,8 +262,8 @@ impl Mailboxes for Files {
         self.path(ws).is_file()
     }
 
-    fn create(&self, ws: &str) -> io::Result<()> {
-        lock::open_append(&self.path(ws)).map(drop)
+    fn usable(&self, _ws: &str) -> io::Result<()> {
+        Ok(())
     }
 
     fn changed(&self, ws: &str) -> Option<SystemTime> {
@@ -267,11 +310,11 @@ impl Mailboxes for Files {
         Cursor::read(&self.dir.join(format!("{ws}.{name}.cursor")))
     }
 
-    fn cursors(&self, ws: &str) -> Vec<String> {
-        journal::cursor_files(&self.dir, ws)
+    fn cursors(&self, ws: &str) -> io::Result<Vec<String>> {
+        Ok(journal::cursor_files(&self.dir, ws)
             .iter()
             .filter_map(|f| journal::cursor_name(ws, f))
-            .collect()
+            .collect())
     }
 
     fn interrupted(&self, ws: &str) -> bool {
@@ -483,8 +526,86 @@ mod tests {
             .unwrap();
         mb.hold("w").unwrap().put_cursor("a", None, "5").unwrap();
         assert_eq!(mb.cursor("w", "a", Some("b")).unwrap().unwrap().mark, "7");
-        assert_eq!(mb.cursors("w"), ["a.b", "a"]); // file name order
+        assert_eq!(mb.cursors("w").unwrap(), ["a.b", "a"]); // file name order
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A mailbox double that keeps the lines it is given. It refuses a line
+    /// holding "bad" as invalid data, as the store refuses a line it cannot read;
+    /// with `broken` set, every append fails for another reason.
+    struct Double {
+        kept: std::cell::RefCell<Vec<String>>,
+        broken: bool,
+    }
+
+    impl Held for Double {
+        fn load(&self) -> io::Result<Scan> {
+            Ok(Scan::default())
+        }
+        fn append(&self, lines: &str) -> io::Result<()> {
+            if self.broken {
+                return Err(io::Error::other("disk full"));
+            }
+            if lines.contains("bad") {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "not kept"));
+            }
+            self.kept
+                .borrow_mut()
+                .extend(lines.split('\n').map(str::to_string));
+            Ok(())
+        }
+        fn rewrite(&self, _: &[u8]) -> io::Result<()> {
+            Err(io::Error::other("not used by this test"))
+        }
+        fn archive(&self, _: &[u8]) -> io::Result<()> {
+            Err(io::Error::other("not used by this test"))
+        }
+        fn put_cursor(&self, _: &str, _: Option<&str>, _: &str) -> io::Result<()> {
+            Err(io::Error::other("not used by this test"))
+        }
+        fn finish_interrupted(&self) -> io::Result<()> {
+            Err(io::Error::other("not used by this test"))
+        }
+        fn migrate(&self, _: &Value) -> io::Result<PathBuf> {
+            Err(io::Error::other("not used by this test"))
+        }
+    }
+
+    #[test]
+    fn a_refused_line_does_not_hold_back_the_good_ones() {
+        let h = Double {
+            kept: Default::default(),
+            broken: false,
+        };
+        let batch: Vec<String> = [
+            "{\"id\":\"1\"}",
+            "{\"id\":\"2\",\"m\":\"bad\"}",
+            "{\"id\":\"3\"}",
+        ]
+        .map(String::from)
+        .to_vec();
+        let refused = append_batch(&h, &batch).unwrap();
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].0, 1, "the second line is the one refused");
+        assert_eq!(
+            *h.kept.borrow(),
+            ["{\"id\":\"1\"}", "{\"id\":\"3\"}"],
+            "the good lines are kept, in order"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_is_not_a_refusal_is_returned_whole() {
+        let h = Double {
+            kept: Default::default(),
+            broken: true,
+        };
+        let batch = vec!["{\"id\":\"1\"}".to_string(), "{\"id\":\"2\"}".to_string()];
+        assert!(append_batch(&h, &batch).is_err());
+        assert!(
+            h.kept.borrow().is_empty(),
+            "nothing is kept line by line either"
+        );
     }
 
     #[test]

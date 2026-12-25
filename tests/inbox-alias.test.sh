@@ -20,6 +20,7 @@ _ia_setup() {
   IA="$(mktemp -d)"
   export HOME="$IA/home" CEL_INBOX_DIR="$IA/inbox" XDG_RUNTIME_DIR="$IA/run"
   mkdir -p "$HOME" "$CEL_INBOX_DIR" "$XDG_RUNTIME_DIR" "$IA/bin"
+  rt_mail_switch "$CEL_INBOX_DIR" || exit 1
   unset CEL_INBOX_ME CEL_INBOX_WS HERDR_ENV
   export PATH="$IA/bin:$PATH"
   assert_eq "${#CANON}" "32" || return 1
@@ -73,6 +74,7 @@ test_alias_rule_is_one_rule_across_inbox_and_run() {
 # --- one worker, one mailbox, through the CLI --------------------------------
 
 test_full_name_and_canonical_alias_reach_the_same_worker_mailbox() {
+  rt_mail_cannot_switch "reads the mailbox file with jq (_ia_tos)" && return 0
   _ia_setup || return 1
   _ia_cel inbox send "$FULL" "via the full name" --from orch --workspace demo >/dev/null 2>&1
   _ia_cel inbox send "$CANON" "via the alias" --from orch --workspace demo >/dev/null 2>&1
@@ -89,6 +91,7 @@ test_full_name_and_canonical_alias_reach_the_same_worker_mailbox() {
 }
 
 test_reading_for_the_full_name_finds_the_canonical_mailbox() {
+  rt_mail_cannot_switch "reads the mailbox file with jq (_ia_tos)" && return 0
   _ia_setup || return 1
   _ia_cel inbox send "$CANON" "hello" --from orch --workspace demo >/dev/null 2>&1
   assert_eq "$(_ia_cel inbox count --for "$FULL" --workspace demo 2>/dev/null)" "1"
@@ -101,7 +104,8 @@ test_reading_for_the_full_name_finds_the_canonical_mailbox() {
 test_watch_delivers_to_the_canonical_alias_whichever_way_it_was_sent() {
   _ia_setup || return 1
   _ia_cel inbox send "$CANON" "seed" --from orch --workspace demo >/dev/null 2>&1
-  ( CEL_INBOX_ME="$CANON" timeout 6 bash "$CEL_ROOT/bin/cel" inbox watch --workspace demo >"$IA/watch.out" 2>/dev/null & )
+  CEL_INBOX_ME="$CANON" timeout 6 bash "$CEL_ROOT/bin/cel" inbox watch --workspace demo >"$IA/watch.out" 2>/dev/null &
+  local watcher=$!
   sleep 2
   _ia_cel inbox send "$FULL" "by full name" --from orch --workspace demo >/dev/null 2>&1
   _ia_cel inbox send "$CANON" "by alias" --from orch --workspace demo >/dev/null 2>&1
@@ -110,6 +114,8 @@ test_watch_delivers_to_the_canonical_alias_whichever_way_it_was_sent() {
   assert_contains "$out" "by full name"
   assert_contains "$out" "by alias"
   assert_eq "$(printf '%s\n' "$out" | grep -c 'by full name')" "1"
+  # the watch ends before the folder is removed: a store read may still create its files there
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null || true
   rm -rf "$IA"
 }
 
@@ -144,6 +150,7 @@ _ia_msgs() { # <reader>  -> the messages that reader receives, in order, space s
 }
 
 test_migrate_is_a_dry_run_unless_applied() {
+  rt_mail_cannot_switch "seeds a split mailbox file and checksums its files (_ia_split_fixture)" && return 0
   _ia_split_fixture || return 1
   local sum; sum="$(cd "$CEL_INBOX_DIR" && find . -type f | sort | xargs cksum)"
   local out; out="$(_ia_cel inbox migrate --workspace demo 2>&1)"
@@ -154,6 +161,7 @@ test_migrate_is_a_dry_run_unless_applied() {
 }
 
 test_migrate_keeps_every_message_and_each_readers_unread_exactly_once() {
+  rt_mail_cannot_switch "seeds a split mailbox file and migrates it" && return 0
   _ia_split_fixture || return 1
   _ia_cel inbox migrate --workspace demo --apply --only "$PHANTOM" >"$IA/mig.out" 2>&1 || { cat "$IA/mig.out"; return 1; }
   local f="$CEL_INBOX_DIR/demo.jsonl"
@@ -178,6 +186,7 @@ test_migrate_keeps_every_message_and_each_readers_unread_exactly_once() {
 }
 
 test_migrate_count_and_unread_views_agree_before_anyone_reads() {
+  rt_mail_cannot_switch "seeds a split mailbox file and migrates it (_ia_split_fixture, migrate)" && return 0
   _ia_split_fixture || return 1
   _ia_cel inbox migrate --workspace demo --apply --only "$PHANTOM" >/dev/null 2>&1 || return 1
   assert_eq "$(CEL_INBOX_ME="$CANON" _ia_cel inbox count --workspace demo 2>/dev/null)" "6"
@@ -189,6 +198,7 @@ test_migrate_count_and_unread_views_agree_before_anyone_reads() {
 }
 
 test_migrate_survives_sends_and_reads_running_through_it() {
+  rt_mail_cannot_switch "seeds a split mailbox file and rewrites it with migrate" && return 0
   _ia_split_fixture || return 1
   local got="$IA/got" i
   : > "$got"
@@ -218,6 +228,7 @@ test_migrate_survives_sends_and_reads_running_through_it() {
 # --- identity collisions fail safe -------------------------------------------
 
 test_migrate_refuses_when_the_shorter_name_is_a_live_identity_too() {
+  rt_mail_cannot_switch "seeds a split mailbox file (_ia_split_fixture, migrate)" && return 0
   _ia_split_fixture || return 1
   _ia_roster "$CANON" "$PHANTOM"          # a genuine 31-character agent exists as well
   local rc=0
@@ -233,6 +244,7 @@ test_migrate_refuses_when_the_shorter_name_is_a_live_identity_too() {
 }
 
 test_migrate_refuses_when_the_shorter_name_has_sent_mail_as_itself() {
+  rt_mail_cannot_switch "seeds a split mailbox file (_ia_split_fixture, migrate)" && return 0
   _ia_split_fixture || return 1
   printf '\n' >> "$CEL_INBOX_DIR/demo.jsonl"   # finish the torn tail first
   jq -nc --arg id "$(_ia_id 10)" --arg from "$PHANTOM" \
@@ -248,6 +260,7 @@ test_migrate_refuses_when_the_shorter_name_has_sent_mail_as_itself() {
 }
 
 test_migrate_refuses_when_neither_name_has_identity_evidence() {
+  rt_mail_cannot_switch "seeds a split mailbox file (_ia_split_fixture, migrate)" && return 0
   _ia_split_fixture || return 1
   _ia_roster                                  # nobody alive
   rm -f "$CEL_INBOX_DIR/demo.$CANON.cursor" "$CEL_INBOX_DIR/demo.$CANON.rdr.cursor"
@@ -261,6 +274,7 @@ test_migrate_refuses_when_neither_name_has_identity_evidence() {
 }
 
 test_migrate_refuses_without_a_roster() {
+  rt_mail_cannot_switch "seeds a split mailbox file (_ia_split_fixture, migrate)" && return 0
   _ia_split_fixture || return 1
   printf '#!/usr/bin/env bash\nexit 1\n' > "$IA/bin/herdr"; chmod +x "$IA/bin/herdr"
   local rc=0
@@ -274,6 +288,7 @@ test_migrate_refuses_without_a_roster() {
 # --- the data can disprove a phantom, never prove one ---------------------------
 
 test_migrate_does_not_guess_for_a_source_with_no_trace() {
+  rt_mail_cannot_switch "seeds a split mailbox file (_ia_split_fixture, migrate)" && return 0
   _ia_split_fixture || return 1
   # a live target, and a shorter name that has left no trace at all: this is
   # also exactly what a genuine dead sibling worker looks like
@@ -292,6 +307,7 @@ test_migrate_does_not_guess_for_a_source_with_no_trace() {
 }
 
 test_migrate_target_must_be_a_live_agent_or_own_a_worktree() {
+  rt_mail_cannot_switch "seeds a split mailbox file (_ia_split_fixture, migrate)" && return 0
   _ia_split_fixture || return 1
   _ia_roster                                   # nobody alive; the target only has self-asserted traces
   printf '\n' >> "$CEL_INBOX_DIR/demo.jsonl"   # finish the torn tail first
@@ -312,6 +328,7 @@ test_migrate_target_must_be_a_live_agent_or_own_a_worktree() {
 # --- the rewrite itself ---------------------------------------------------------
 
 test_migrate_a_rewrite_that_shrinks_the_file_leaves_no_stale_tail() {
+  rt_mail_cannot_switch "rewrites the mailbox file with migrate" && return 0
   _ia_setup || return 1
   local f="$CEL_INBOX_DIR/demo.jsonl" msg
   msg="$(printf 'é%.0s' $(seq 1 40))"
@@ -347,6 +364,7 @@ _ia_kill_at() { # <step>
 }
 
 test_migrate_killed_at_any_step_changes_no_readers_unread_set() {
+  rt_mail_cannot_switch "seeds a split mailbox file and kills migrate mid-rewrite" && return 0
   local step via extra
   for step in pending file-partial file cursor-1 cursors; do
     for via in read apply send; do

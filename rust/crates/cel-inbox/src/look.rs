@@ -134,11 +134,20 @@ pub fn mail(ctx: &Ctx, args: &[String]) -> i32 {
         let (unread, oldest, count, open) = match &scan {
             None => (0, 0, 0, 0),
             Some(s) => {
-                let rows = mail::unread_rows(ctx, &wsname, who)
-                    .map(|(r, _)| r)
-                    .unwrap_or_default();
-                let count = mail::unread(ctx, &wsname, who, &count_cursors(ctx, who))
-                    .map_or(0, |u| u.items.len());
+                let rows = match mail::unread_rows(ctx, &wsname, who) {
+                    Ok(r) => r.map(|(r, _)| r).unwrap_or_default(),
+                    Err(e) => {
+                        sys::err(format!("cel inbox look: {}: {e}\n", f.display()).as_bytes());
+                        return 1;
+                    }
+                };
+                let count = match mail::unread(ctx, &wsname, who, &count_cursors(ctx, who)) {
+                    Ok(u) => u.map_or(0, |u| u.items.len()),
+                    Err(e) => {
+                        sys::err(format!("cel inbox look: {}: {e}\n", f.display()).as_bytes());
+                        return 1;
+                    }
+                };
                 (
                     rows.len(),
                     oldest_secs(&rows),

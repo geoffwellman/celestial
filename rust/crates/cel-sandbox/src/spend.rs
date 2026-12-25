@@ -221,14 +221,19 @@ fn notice(title: &str, msg: &str, group: &str) -> Result<()> {
 /// this does not send (a send that failed, this process stopped) the receipt
 /// still owes, and the reaper's next pass sends.
 pub fn warn_cap(id: &str) {
+    let owed = id.to_string();
     let id = id.to_string();
-    let _ = std::thread::Builder::new()
+    let started = std::thread::Builder::new()
         .name("cap-warning".into())
         .spawn(move || {
             for e in send_owed(&id, true) {
                 eprintln!("cel sandbox: {e}");
             }
         });
+    // Said, not dropped: what owed is still owed, and the reaper's next pass sends it.
+    if let Err(e) = started {
+        eprintln!("cel sandbox: {owed}: its cap warnings were not sent, and are tried again by the reaper: {e}");
+    }
 }
 
 /// Sends the mail receipt `id` owes (`usage.owed`): a cap warning to the agent

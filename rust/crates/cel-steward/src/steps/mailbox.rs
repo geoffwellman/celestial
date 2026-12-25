@@ -185,9 +185,10 @@ fn unread(t: &mut Tick) -> Step<()> {
         // Only what a person must answer, decide or unblock. A mailbox that
         // does not parse is unknown: neither "read" nor news.
         let Some(rows) = cel_inbox::unread_quiet(&ws, "root") else {
-            warn(&format!(
-                "{ws}: root's mailbox {} is corrupt - its unread mail is unknown",
-                f.display()
+            warn(&super::mail_sweep::unreadable(
+                &*t.inbox.mail,
+                &ws,
+                &format!("root's mailbox {}", f.display()),
             ));
             continue;
         };
