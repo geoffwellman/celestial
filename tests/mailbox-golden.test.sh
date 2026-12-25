@@ -57,7 +57,7 @@ _golden_write() { # <out dir>
     local cel="$CEL_ROOT/bin/cel" id
     "$cel" inbox send widget-orch "first status" --from widget-pr-7-review --workspace demo --kind status >/dev/null
     "$cel" inbox send widget-orch "a blocker" --from widget-pr-7-review --workspace demo --kind escalation --fp golden-key >/dev/null
-    if [ "$p" -ge 2 ]; then "$cel" store switch demo >/dev/null || exit 1; fi
+    if [ "$p" -ge 2 ]; then CEL_ROLE=core "$cel" store switch demo >/dev/null || exit 1; fi
     "$cel" inbox send widget-orch "the same blocker again" --from widget-pr-7-review --workspace demo --kind escalation --fp golden-key >/dev/null
     "$cel" inbox send root "for root" --from widget-orch --workspace demo >/dev/null
     "$cel" inbox read --for widget-orch --workspace demo >/dev/null

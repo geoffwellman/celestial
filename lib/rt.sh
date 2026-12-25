@@ -437,8 +437,23 @@ rt_require_current() { # <what>
 # command does. Before the lock it passes the switch's intent: a tick is admitted
 # or skipped (_rt_tick_admit); any other steward or gc command waits for the
 # intent to clear (_rt_wait_intent).
+# A MAIL MOVE IS CORE'S OR A PERSON'S. `cel store switch|back|reconcile` take one workspace's mail out of the
+# files or put it back, so the runtime asks the test `cel decide` uses to tell an agent from a person
+# (lib/decide.sh _decide_via): core, or a person at a shell or the dashboard. An agent is refused here, as the
+# guard refuses it, so the verb holds for a process the guard does not see.
+_rt_store_move_guard() { # <argv...> -> 0, or refused and 1
+  [ "${1:-}" = store ] || return 0
+  case "${2:-}" in switch | back | reconcile) ;; *) return 0 ;; esac
+  local out
+  out="$( (. "$_RT_LIB/decide.sh" && _decide_via "$2") 2>&1)" || {
+    printf 'cel store %s: refused - only core and the owner move a workspace'"'"'s mail; an agent does not (the test cel decide uses to tell an agent from a person: %s)\n' \
+      "$2" "${out#cel decide "$2": }" >&2
+    return 1
+  }
+}
 rt_exec() { # <original argv...>
   local f
+  _rt_store_move_guard "$@" || exit 1
   if [[ $RT_TICKS == *" ${1:-} "* ]] && have flock && f="$(rt_switch_lock_file)" \
       && mkdir -p "${f%/*}" 2>/dev/null && { : >>"$f"; } 2>/dev/null; then
     if _rt_is_real_tick "$@"; then _rt_tick_admit "$f" "$@"; else _rt_wait_intent "$f" "$@"; fi

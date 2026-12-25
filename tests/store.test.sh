@@ -10,6 +10,8 @@ source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 rt_fixture_install
 
 _store() { "$CEL_ROOT/bin/cel" store "$@"; }
+# switch and reconcile are core's (or a person's): a test that moves mail runs as core
+_store_core() { CEL_ROLE=core "$CEL_ROOT/bin/cel" store "$@"; }
 
 # The fixture folder of files: F. Each test gets its own copy.
 _store_fixture() { # -> F
@@ -28,6 +30,24 @@ JSONL
   printf '1700000000000000004' >"$F/widget.ana.cursor"
   printf '1700000000000000006\n1700000000000000003\n#merged old-name\n' >"$F/widget.ana.ops.cursor"
   printf '{"id":"1700000000000000002","ts":"2026-12-02T09:00:00+11:00","to":"bo","from":"steward","kind":"status","message":"a second mailbox"}\n' >"$F/alpha.jsonl"
+}
+
+# switch, back and reconcile are core's and the owner's: an agent is refused by the verb itself, the test cel
+# decide uses to tell an agent from a person, and the workspace's mail is left as it was (not sealed).
+test_store_switch_back_and_reconcile_refuse_an_agent_and_leave_the_files() {
+  _store_fixture
+  local I verb rc out mode
+  I="$(_store_box)"
+  cp "$F/widget.jsonl" "$I/widget.jsonl"
+  mode="$(stat -c %a "$I/widget.jsonl")"
+  for verb in switch back reconcile; do
+    rc=0
+    out="$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" store "$verb" widget 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || { rm -rf "$F" "$I"; return 1; }
+    assert_contains "$out" "refused - only core and the owner move a workspace's mail" || { echo "$out"; rm -rf "$F" "$I"; return 1; }
+  done
+  assert_eq "$(stat -c %a "$I/widget.jsonl")" "$mode" || { rm -rf "$F" "$I"; return 1; }
+  rm -rf "$F" "$I"
 }
 
 # Every file of a folder as `<sha256>  <name>`, sorted: the folder's bytes.
@@ -317,7 +337,7 @@ test_store_switch_prints_its_verify_lines_and_time_and_then_cel_reads_the_store(
   _store_fixture
   local I out; I="$(_store_box)"
   cp "$F/widget.jsonl" "$I/widget.jsonl"
-  out="$("$CEL_ROOT/bin/cel" store switch widget)" || { rm -rf "$F"; return 1; }
+  out="$(_store_core switch widget)" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "widget: 6 records" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "identical" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "switched in " || { rm -rf "$F"; return 1; }
@@ -335,12 +355,12 @@ test_store_a_late_line_is_taken_once_and_said_once() {
   local I out; I="$(_store_box)"
   cp "$F/widget.jsonl" "$I/widget.jsonl"
   exec 7>>"$I/widget.jsonl"
-  "$CEL_ROOT/bin/cel" store switch widget >/dev/null || { exec 7>&-; rm -rf "$F"; return 1; }
+  _store_core switch widget >/dev/null || { exec 7>&-; rm -rf "$F"; return 1; }
   printf '%s\n' '{"id":"1700000000000000042","ts":"2026-12-02T10:00:00+11:00","to":"ana","from":"late","kind":"status","message":"a late writer"}' >&7
   exec 7>&-
-  out="$("$CEL_ROOT/bin/cel" store reconcile widget)" || { rm -rf "$F"; return 1; }
+  out="$(_store_core reconcile widget)" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "took 1 late line" || { rm -rf "$F"; return 1; }
-  out="$("$CEL_ROOT/bin/cel" store reconcile widget)" || { rm -rf "$F"; return 1; }
+  out="$(_store_core reconcile widget)" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "no late lines - nothing taken" || { rm -rf "$F"; return 1; }
   rm -rf "$F"
 }
@@ -363,7 +383,7 @@ test_store_mixed_box_lists_both_kinds_with_one_answer() {
   local I out; I="$(_store_box)"
   printf '%s\n' '{"id":"1700000000000000001","ts":"2026-12-01T10:00:00+11:00","to":"ana","from":"steward","kind":"status","message":"files one"}' >"$I/alpha.jsonl"
   cp "$F/widget.jsonl" "$I/widget.jsonl"
-  "$CEL_ROOT/bin/cel" store switch widget >/dev/null || { rm -rf "$F"; return 1; }
+  _store_core switch widget >/dev/null || { rm -rf "$F"; return 1; }
   out="$("$CEL_ROOT/bin/cel" inbox workspaces)" || { rm -rf "$F"; return 1; }
   assert_eq "$out" "$(printf 'alpha\nwidget')" || { rm -rf "$F"; return 1; }
   out="$("$CEL_ROOT/bin/cel" inbox export --all-workspaces --seq)" || { rm -rf "$F"; return 1; }
