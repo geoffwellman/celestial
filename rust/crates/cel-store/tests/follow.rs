@@ -74,6 +74,62 @@ fn send(mb: &dyn Mailboxes, id: &str) {
     mb.hold(WS).unwrap().append(&msg(id)).unwrap();
 }
 
+/// A message that arrived in the past of the watch is told once; what is there
+/// with an id that is no moment, or one still to come, is old: every install
+/// starts every watch again.
+#[test]
+fn a_watch_that_begins_does_not_tell_mail_with_an_id_that_is_no_moment_or_still_to_come() {
+    let d = folder("begin-at-odd");
+    seed(&d, WS);
+    let mb = mixed::open(&d);
+    for id in ["1700000000000000100", "9100000000000000000", "legacy-7"] {
+        send(&*mb, id);
+    }
+    let mut f = mb.follow(WS);
+    f.begin_at("1700000000000000050");
+    assert_eq!(look(&mut *f), [msg("1700000000000000100")]);
+    send(&*mb, "1700000000000000200");
+    assert_eq!(look(&mut *f), [msg("1700000000000000200")]);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Asking a refused workspace opens its store and closes it, which wakes the
+/// watch that asked. A look with nothing changed is therefore no look: the
+/// workspace is asked again when its time has come, and at once when it changes.
+#[test]
+fn a_refused_workspace_is_asked_again_in_its_time_and_at_once_when_it_changes() {
+    let d = folder("follow-refused");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let mb = mixed::open(&d);
+    let mut f = mb.follow(WS);
+    assert!(look(&mut *f).is_empty());
+    assert_eq!(f.again_in(), None, "read: nothing to ask again");
+    let db = d.join(format!("{WS}.db"));
+    let kept = std::fs::read(&db).unwrap();
+    for end in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(d.join(format!("{WS}.db{end}")));
+    }
+    std::fs::remove_file(&db).unwrap();
+    std::fs::write(&db, "not a database at all, whatever its name says").unwrap();
+    let first = std::time::Duration::from_millis(500);
+    for _ in 0..5 {
+        assert!(look(&mut *f).is_empty());
+        let wait = f.again_in().expect("refused: asked again");
+        assert!(
+            wait <= first,
+            "a wake with nothing changed is no look: {wait:?}"
+        );
+    }
+    std::thread::sleep(first);
+    assert!(look(&mut *f).is_empty());
+    assert!(f.again_in().unwrap() > first, "then after twice as long");
+    std::fs::write(&db, kept).unwrap();
+    assert!(look(&mut *f).is_empty(), "no old mail");
+    assert_eq!(f.again_in(), None, "read again at once, not in its time");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// What a look announces, as text.
 fn look(f: &mut dyn Follow) -> Vec<String> {
     f.new_lines()

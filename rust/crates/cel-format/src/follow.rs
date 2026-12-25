@@ -32,6 +32,20 @@ pub fn id_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// Whether an id is a moment, as every writer of today mints one: 19 digits, the
+/// nanoseconds since 1970. Two of them compare as text.
+fn is_moment(id: &str) -> bool {
+    id.len() == 19 && id.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// The id a message sent now would have.
+fn id_now() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{:019}", now.as_nanos())
+}
+
 /// A complete line: the position the mail continues at after it, and its bytes
 /// without the newline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +141,9 @@ pub struct Track {
     pub base: String,
     /// Every id announced since the follow began.
     pub seen: HashSet<String>,
+    /// Set until the first look (see [`Track::begin_at`]): what was sent from
+    /// then to now is new as well, though the follow found it there.
+    pub since: Option<String>,
 }
 
 /// What a look takes, and where the follow continues once it has been announced.
@@ -152,16 +169,24 @@ impl Track {
         };
         self.place = Some(end_of(mail));
         self.seen.clear();
+        self.since = None;
     }
 
     /// The lines of `lines` that are new: sent since the follow began, and not
     /// announced already. A line with no id is never new. In id order.
     pub fn fresh(&self, lines: Vec<Line>) -> Vec<Line> {
+        let window = self.since.as_ref().map(|from| (from.clone(), id_now()));
+        let sent_since = |id: &str| {
+            window.as_ref().is_some_and(|(from, now)| {
+                is_moment(id) && from.as_str() < id && id <= now.as_str()
+            })
+        };
         let kept = lines
             .into_iter()
             .filter(|l| {
                 id_of(&l.raw).is_some_and(|id| {
-                    id_cmp(&id, &self.base) == Ordering::Greater && !self.seen.contains(&id)
+                    (id_cmp(&id, &self.base) == Ordering::Greater || sent_since(&id))
+                        && !self.seen.contains(&id)
                 })
             })
             .collect();
@@ -201,12 +226,13 @@ impl Track {
         })
     }
 
-    /// Begins as of `id`: the mail with ids above it is new. The place is dropped,
-    /// so the next look reads the whole mail to find those lines.
+    /// Begins as of the moment `id`, before the follow first read the mail: what
+    /// was sent from then on is new, though the follow found it there. The place is
+    /// dropped, so the first look reads the whole mail to find those lines. An id
+    /// that is no moment, or one still to come, stays as old as `base` says: a
+    /// watch begins at every install, and must not tell old mail each time.
     pub fn begin_at(&mut self, id: &str) {
-        if id_cmp(id, &self.base) == Ordering::Less {
-            self.base = id.to_string();
-        }
+        self.since = Some(id.to_string());
         self.place = None;
     }
 
@@ -226,8 +252,9 @@ impl Track {
         }
     }
 
-    /// Records that `lines` were announced.
+    /// Records that `lines` were announced: a look is done.
     pub fn note(&mut self, lines: &[Line]) {
+        self.since = None;
         for l in lines {
             if let Some(id) = id_of(&l.raw) {
                 self.seen.insert(id);

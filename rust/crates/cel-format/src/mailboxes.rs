@@ -161,15 +161,15 @@ pub trait Follow: Send {
     /// Whether the follow has announced, or taken as new, a line with this id since
     /// it began.
     fn knows(&self, raw: &[u8]) -> bool;
-    /// Whether the last look settled: it read the mail, or found there was nothing
-    /// to read. A look that gave up is asked again without waiting for a change,
-    /// since the change that made it give up may be the last one there is.
-    fn settled(&self) -> bool {
-        true
+    /// How long until the follow wants another look though nothing changed; None
+    /// when its last look read the mail, or found there was none. A look that gave
+    /// up is asked again: the change that made it give up may be the last there is.
+    fn again_in(&self) -> Option<std::time::Duration> {
+        None
     }
-    /// Begins as of the id `id`: a line with a higher id is new, though the follow
-    /// read it before this call. Only the mixed follow (what every program opens)
-    /// takes it; the others keep the end of the mail as their start.
+    /// Begins as of the moment `id`, before the follow was made: what was sent from
+    /// then on is new, though it was there. Only the mixed follow (what every program
+    /// opens) takes it; the others keep the end of the mail as their start.
     fn begin_at(&mut self, _id: &str) {}
 }
 

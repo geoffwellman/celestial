@@ -17,6 +17,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 /// How many times a writer asks again when the answer moves while it opens.
 const HOLD_TRIES: usize = 16;
@@ -74,6 +75,38 @@ impl Marks {
     }
 }
 
+/// A look that gave up is asked again after half a second, and then after twice
+/// as long each time, up to half a minute: a store that is busy answers the next
+/// time, and one that is damaged costs a look now and then.
+#[derive(Clone, Copy)]
+struct Again {
+    at: Instant,
+    wait: Duration,
+}
+
+impl Again {
+    const FIRST: Duration = Duration::from_millis(500);
+    const MOST: Duration = Duration::from_secs(30);
+
+    fn after(last: Option<Again>) -> Again {
+        let wait = last.map_or(Again::FIRST, |a| (a.wait * 2).min(Again::MOST));
+        Again {
+            at: Instant::now() + wait,
+            wait,
+        }
+    }
+}
+
+/// What a look came to.
+enum Look {
+    /// The lines to announce, from mail that was read, or is not there.
+    Read(Vec<Vec<u8>>),
+    /// The workspace cannot be read as it is.
+    Refused,
+    /// The mail changed while it was read.
+    Moved,
+}
+
 /// A follow of one workspace, kept wherever its mail is kept (see
 /// [`cel_format::follow`]). A look asks the holder, and reads what it keeps,
 /// only when [`Marks`] changed since the last look. A change of holder carries
@@ -87,9 +120,11 @@ struct MixedFollow {
     /// look that can begins again from the end of the mail, and reports `lost`.
     unknown: bool,
     lost_flag: bool,
-    /// The holder the last look found (None: the workspace cannot be read), and
-    /// the marks it found it at.
-    seen: Option<(Option<Holder>, Marks)>,
+    /// The marks of the last look, refused ones too: while they stay the same there
+    /// is nothing to look at. None when the mail changed under the look.
+    seen: Option<Marks>,
+    /// Set by a look that gave up: when it is asked again though nothing changed.
+    again: Option<Again>,
     /// The holder the mail was last read from, and the archive's mark then.
     last_who: Option<Holder>,
     arch: Option<String>,
@@ -108,6 +143,7 @@ impl MixedFollow {
             unknown: false,
             lost_flag: false,
             seen: None,
+            again: None,
             last_who: None,
             arch: None,
             keep: None,
@@ -156,17 +192,16 @@ impl MixedFollow {
         Ok(())
     }
 
-    fn look(&mut self, now: Marks) -> io::Result<Vec<Vec<u8>>> {
+    fn look(&mut self, now: Marks) -> io::Result<Look> {
         let Ok(who) = holder(&self.dir, &self.ws) else {
-            self.seen = None;
-            return Ok(Vec::new());
+            return Ok(Look::Refused);
         };
         if self.unknown {
             self.init(who)?;
             self.unknown = false;
             self.lost_flag = true;
-            self.seen = Some((Some(who), now));
-            return Ok(Vec::new());
+            self.seen = Some(now);
+            return Ok(Look::Read(Vec::new()));
         }
         // A change of holder: the place names the other holder's mail, so it is
         // found again by id, as a prune or a resync finds it.
@@ -179,10 +214,7 @@ impl MixedFollow {
                 if self.keep.is_none() {
                     match Store::at(&self.dir).open_read(&self.ws)? {
                         Some(c) => self.keep = Some(c),
-                        None => {
-                            self.seen = None;
-                            return Ok(Vec::new());
-                        }
+                        None => return Ok(Look::Refused),
                     }
                 }
             }
@@ -209,8 +241,8 @@ impl MixedFollow {
                     (t.lines, t.place, t.resynced)
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.seen = Some((Some(who), now));
-                    return Ok(Vec::new());
+                    self.seen = Some(now);
+                    return Ok(Look::Read(Vec::new()));
                 }
                 Err(e) => return Err(e),
             },
@@ -232,16 +264,15 @@ impl MixedFollow {
         // Taken only if the mail did not change while it was read: a bring-back
         // sizes a file before it writes it. Otherwise the next look asks again.
         if Marks::of(&self.dir, &self.ws) != base {
-            self.seen = None;
-            return Ok(Vec::new());
+            return Ok(Look::Moved);
         }
         let merged = merge(archived, lines);
         self.track.place = Some(place);
         self.track.note(&merged);
         self.last_who = Some(who);
         self.arch = arch_now;
-        self.seen = Some((Some(who), base));
-        Ok(merged.into_iter().map(|l| l.raw).collect())
+        self.seen = Some(base);
+        Ok(Look::Read(merged.into_iter().map(|l| l.raw).collect()))
     }
 }
 
@@ -250,8 +281,9 @@ impl Follow for MixedFollow {
         self.track.begin_at(id);
     }
 
-    fn settled(&self) -> bool {
-        self.seen.is_some()
+    fn again_in(&self) -> Option<Duration> {
+        self.again
+            .map(|a| a.at.saturating_duration_since(Instant::now()))
     }
 
     fn announced(&mut self, raws: &[Vec<u8>]) {
@@ -264,25 +296,31 @@ impl Follow for MixedFollow {
 
     fn new_lines(&mut self) -> Vec<Vec<u8>> {
         let now = Marks::of(&self.dir, &self.ws);
-        if self.seen.is_some_and(|(_, m)| m == now) {
+        let due = self.again.is_some_and(|a| a.at <= Instant::now());
+        if self.seen == Some(now) && !due {
             return Vec::new();
         }
         // A database replaced under the watch (another inode) is read again through
         // a new connection, not through the one kept for the old file.
         if self
             .seen
-            .is_none_or(|(_, m)| m.0[1].map(|d| d.0) != now.0[1].map(|d| d.0))
+            .is_none_or(|m| m.0[1].map(|d| d.0) != now.0[1].map(|d| d.0))
         {
             self.keep = None;
         }
-        // Asked again on the next look, whatever changed or not.
-        match self.look(now) {
-            Ok(lines) => lines,
-            Err(_) => {
-                self.seen = None;
-                Vec::new()
+        self.seen = match self.look(now) {
+            Ok(Look::Read(lines)) => {
+                self.again = None;
+                return lines;
             }
-        }
+            Ok(Look::Moved) => None,
+            // Marked after the look, and kept: asking a workspace that is refused
+            // opens its store and closes it, which wakes every watch of the folder,
+            // this one too. Its own wake must find nothing new.
+            Ok(Look::Refused) | Err(_) => Some(Marks::of(&self.dir, &self.ws)),
+        };
+        self.again = Some(Again::after(self.again));
+        Vec::new()
     }
 
     fn lost(&mut self) -> bool {
