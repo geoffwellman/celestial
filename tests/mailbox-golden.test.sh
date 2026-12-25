@@ -25,6 +25,7 @@ _GOLD="$CEL_ROOT/tests/fixtures/mailbox-golden"
 _golden_pin() {
   case "$1" in
     1) printf '%s' '4dc4cf3df246714e2f31ba45ae60f5c5aadc5e8b812d4355bb839f16a28c176f' ;;
+    2) printf '%s' 'aa13969b4e12a81e31160718a6a2d17cbe78f65787ddc07eb698428c5d1f482b' ;;
     *) return 1 ;;
   esac
 }
@@ -38,8 +39,17 @@ _golden_files_table() { awk '/^## Files$/ {on = 1; next} on && /^## / {exit} on 
 
 # Writes the fixed script into a fresh inbox dir and prints it, normalised,
 # as the golden's layout: one file per mailbox file, plus files-table.md.
+# Protocol 1 keeps mail in the files. Protocol 2 keeps it in the store: the
+# workspace is switched after its first two sends, the rest goes to the store,
+# and the golden holds what the store gives back as cel reads it - its export,
+# its cursors and its schema (the database file itself is binary, not the format).
+_golden_normalise() { # <in> <out>
+  sed -E -e 's/[0-9]{19}/<ID>/g' -e ':t' -e 's/("ts":"[^"]*)[0-8]/\19/' -e 'tt' \
+    -e "s#\"cwd\":\"[^\"]*\"#\"cwd\":\"<CWD>\"#g" "$1" >"$2"
+}
 _golden_write() { # <out dir>
-  local d out="$1" f
+  local d out="$1" f p
+  p="$(_golden_protocol)"
   d="$(mktemp -d)"
   ( cd "$d" || exit 1
     export CEL_INBOX_DIR="$d/inbox" CEL_INBOX_ME=widget-orch TZ=UTC
@@ -47,21 +57,36 @@ _golden_write() { # <out dir>
     local cel="$CEL_ROOT/bin/cel" id
     "$cel" inbox send widget-orch "first status" --from widget-pr-7-review --workspace demo --kind status >/dev/null
     "$cel" inbox send widget-orch "a blocker" --from widget-pr-7-review --workspace demo --kind escalation --fp golden-key >/dev/null
+    if [ "$p" -ge 2 ]; then "$cel" store switch demo >/dev/null || exit 1; fi
     "$cel" inbox send widget-orch "the same blocker again" --from widget-pr-7-review --workspace demo --kind escalation --fp golden-key >/dev/null
     "$cel" inbox send root "for root" --from widget-orch --workspace demo >/dev/null
     "$cel" inbox read --for widget-orch --workspace demo >/dev/null
     id="$(sed -n 2p "$CEL_INBOX_DIR/demo.jsonl" | jq -r .id)"
     "$cel" inbox resolve "$id" --by widget-orch --workspace demo >/dev/null
     CEL_INBOX_ME=console "$cel" inbox read --for root --workspace demo >/dev/null
+    if [ "$p" -ge 2 ]; then
+      "$cel" inbox export --workspace demo >"$d/export.jsonl" || exit 1
+      "$cel" inbox cursors --workspace demo --json >"$d/cursors.jsonl" || exit 1
+      python3 -c 'import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+for (sql,) in c.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name"):
+    print(sql + ";")' "$CEL_INBOX_DIR/demo.db" >"$d/schema.sql" || exit 1
+    _golden_normalise "$d/export.jsonl" "$d/export.jsonl.n"
+    _golden_normalise "$d/cursors.jsonl" "$d/cursors.jsonl.n"
+    mkdir -p "$out"
+    mv "$d/export.jsonl.n" "$out/demo.export.jsonl"
+    mv "$d/cursors.jsonl.n" "$out/demo.cursors.jsonl"
+    cp "$d/schema.sql" "$out/store-schema.sql"
+    fi
   ) || { rm -rf "$d"; return 1; }
-  mkdir -p "$out"
-  for f in "$d/inbox"/*; do
-    [ -f "$f" ] || continue
-    case "${f##*/}" in *.index*|*.lock) continue ;; esac   # the unread index is a cache, not the format
-    # ids are 19 digits; a time keeps its shape with every digit a 9
-    sed -E -e 's/[0-9]{19}/<ID>/g' -e ':t' -e 's/("ts":"[^"]*)[0-8]/\19/' -e 'tt' \
-      -e "s#\"cwd\":\"[^\"]*\"#\"cwd\":\"<CWD>\"#g" "$f" >"$out/${f##*/}"
-  done
+  if [ "$p" -lt 2 ]; then
+    mkdir -p "$out"
+    for f in "$d/inbox"/*; do
+      [ -f "$f" ] || continue
+      case "${f##*/}" in *.index*|*.lock) continue ;; esac   # the unread index is a cache, not the format
+      _golden_normalise "$f" "$out/${f##*/}"
+    done
+  fi
   _golden_files_table >"$out/files-table.md"
   rm -rf "$d"
 }

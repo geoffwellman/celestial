@@ -1,0 +1,5 @@
+{"id":"<ID>","ts":"9999-99-99T99:99:99+99:99","to":"widget-orch","from":"widget-pr-7-review","kind":"status","message":"first status","cwd":"<CWD>","pane":""}
+{"id":"<ID>","ts":"9999-99-99T99:99:99+99:99","to":"widget-orch","from":"widget-pr-7-review","kind":"escalation","message":"a blocker","cwd":"<CWD>","pane":"","fp":"golden-key"}
+{"id":"<ID>","ts":"9999-99-99T99:99:99+99:99","to":"widget-orch","from":"widget-pr-7-review","kind":"update","ref":"<ID>","message":"the same blocker again"}
+{"id":"<ID>","ts":"9999-99-99T99:99:99+99:99","to":"root","from":"widget-orch","kind":"status","message":"for root","cwd":"<CWD>","pane":""}
+{"id":"<ID>","ts":"9999-99-99T99:99:99+99:99","kind":"resolution","ref":"<ID>","by":"widget-orch","to":"widget-orch","message":"resolved by widget-orch"}
