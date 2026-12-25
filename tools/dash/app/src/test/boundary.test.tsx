@@ -1,10 +1,11 @@
+import type { ReactElement } from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import { Boundary, faultOf, forgetBreaks } from "../boundary"
+import { AllBroken, Boundary, PageBroken, faultOf, forgetBreaks } from "../boundary"
 import { quietCaught } from "./caught"
 
-// The boundary alone: a child that throws on every draw, counted. Identical answers draw it no more than a new answer does, and
-// the same answer never draws it again.
+// The boundary alone: a child that throws on every draw, counted. A draw is a render of the child: React may render it twice
+// on one break, so the counts are read per step of time, never as an exact number of renders.
 let attempts = 0
 function Broken(): never {
   attempts++
@@ -15,61 +16,130 @@ const row = (answer: object, id = "row-1") => (
     <Broken />
   </Boundary>
 )
+const page = (answer: object, view = "/runs") => (
+  <Boundary where="the page" view={view} answer={answer} fallback={(broken) => <PageBroken heading="Runs" page="/runs" broken={broken} />}>
+    <Broken />
+  </Boundary>
+)
+const shell = (answer: object) => (
+  <Boundary where="the dashboard" answer={answer} fallback={(broken) => <AllBroken broken={broken} />}>
+    <Broken />
+  </Boundary>
+)
+// one answer, drawn: a new object each time, as a poll gives
+const tick = (rerender: (ui: ReactElement) => void, ui: (answer: object) => ReactElement, seconds = 4) => {
+  act(() => vi.advanceTimersByTime(seconds * 1000))
+  act(() => rerender(ui({})))
+}
 
 beforeEach(() => {
   attempts = 0
   forgetBreaks()
+  vi.useFakeTimers({ shouldAdvanceTime: true })
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
-test("no loop: identical answers draw the broken child once each, and a re-render with the same answer draws it not at all", async () => {
+test("no loop: the same answer draws nothing again, and a new answer draws the child at once only after the first break", async () => {
   quietCaught()
   const first = {}
   const { rerender } = render(row(first))
   expect(screen.getByText("fallen")).toBeInTheDocument()
   const once = attempts
   expect(once).toBeGreaterThan(0)
-  // the same answer, drawn again and again: no attempt
-  for (let i = 0; i < 3; i++) rerender(row(first))
+  for (let i = 0; i < 3; i++) act(() => rerender(row(first)))
   expect(attempts).toBe(once)
-  // several identical answers, each a new object: each draws the child the same number of times, never more and never fewer
-  const deltas: number[] = []
-  for (let i = 0; i < 4; i++) {
-    const before = attempts
-    rerender(row({}))
-    deltas.push(attempts - before)
-  }
-  expect(new Set(deltas).size).toBe(1)
-  expect(deltas[0]).toBeGreaterThan(0)
-  expect(deltas[0]).toBeLessThanOrEqual(2)
-})
-
-test("Try again is one attempt, and a page that breaks again stays broken", async () => {
-  quietCaught()
-  const answer = {}
-  render(
-    <Boundary where="the page" answer={answer} fallback={(broken) => <button onClick={broken.retry}>Try again</button>}>
-      <Broken />
-    </Boundary>
-  )
-  const before = attempts
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }))
-  expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument()
-  expect(attempts - before).toBeGreaterThan(0)
-  expect(attempts - before).toBeLessThanOrEqual(2)
-})
-
-test("a new answer clears a break, and an answer that breaks again is one attempt", async () => {
-  quietCaught()
-  const { rerender } = render(row({}))
+  // the first new answer draws again; the next one, straight after, does not (it is less than 30 s after that break)
   const before = attempts
   act(() => rerender(row({})))
-  expect(attempts - before).toBeGreaterThan(0)
-  expect(attempts - before).toBeLessThanOrEqual(2)
-  expect(screen.getByText("fallen")).toBeInTheDocument()
+  const second = attempts - before
+  expect(second).toBeGreaterThan(0)
+  const later = attempts
+  act(() => rerender(row({})))
+  expect(attempts).toBe(later)
+})
+
+test("a new answer every 4 s: the child is drawn at the first answer after a break, then not again for 30 s", () => {
+  quietCaught()
+  const { rerender } = render(page({}))
+  const drawn: boolean[] = []
+  for (let t = 4; t <= 60; t += 4) {
+    const before = attempts
+    tick(rerender, (answer) => page(answer))
+    drawn.push(attempts > before)
+  }
+  // answers at 4, 8 ... 60 s: the first (4 s) draws; then none until 30 s after that break, which is the answer at 36 s
+  expect(drawn).toEqual(Array.from({ length: 15 }, (_, i) => i === 0 || i === 8))
+})
+
+test("focus inside a broken page: no attempt while it stays there; Copy keeps focus and its words; a mended answer draws once focus has left", async () => {
+  quietCaught()
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => undefined }, configurable: true })
+  const { rerender } = render(page({}))
+  const copy = screen.getByRole("button", { name: "Copy for the builder" })
+  copy.focus()
+  await act(async () => {
+    fireEvent.click(copy)
+  })
+  expect(screen.getByText("Copied.")).toBeInTheDocument()
+  const held = attempts
+  for (let t = 4; t <= 20; t += 4) tick(rerender, (answer) => page(answer))
+  expect(attempts).toBe(held)
+  expect(document.activeElement).toBe(copy)
+  expect(screen.getByText("Copied.")).toBeInTheDocument()
+  act(() => copy.blur())
+  tick(rerender, (answer) => page(answer))
+  expect(attempts).toBeGreaterThan(held)
+})
+
+test("the first break is announced; an automatic attempt that breaks again is not; a break after Try again is", () => {
+  quietCaught()
+  const { rerender } = render(page({}))
+  expect(screen.getByRole("alert")).toBeInTheDocument()
+  // the automatic attempt, 4 s on, breaks again: the page is drawn, and not announced again
+  const before = attempts
+  tick(rerender, (answer) => page(answer))
+  expect(attempts).toBeGreaterThan(before)
+  expect(screen.getByText("This page could not be drawn. The rest of the dashboard still works.")).toBeInTheDocument()
+  expect(screen.queryByRole("alert")).toBeNull()
+  // Try again is announced when it breaks
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+  expect(screen.getByRole("alert")).toBeInTheDocument()
+})
+
+test("Try again and a move to another page draw at once, whatever the time since the break and wherever the focus is", () => {
+  quietCaught()
+  const { rerender } = render(page({}))
+  screen.getByRole("button", { name: "Copy for the builder" }).focus()
+  act(() => vi.advanceTimersByTime(2000))
+  const retry = screen.getByRole("button", { name: "Try again" })
+  retry.focus()
+  const beforeRetry = attempts
+  fireEvent.click(retry)
+  expect(attempts).toBeGreaterThan(beforeRetry)
+  screen.getByRole("button", { name: "Try again" }).focus()
+  const beforeMove = attempts
+  act(() => rerender(page({}, "/inbox")))
+  expect(attempts).toBeGreaterThan(beforeMove)
+})
+
+test("the shell's own retry comes every 30 s, and waits while the keyboard is in the broken shell", () => {
+  quietCaught()
+  render(shell({}))
+  const start = attempts
+  act(() => vi.advanceTimersByTime(30_000))
+  expect(attempts).toBeGreaterThan(start)
+  const again = screen.getByRole("button", { name: "Try again" })
+  again.focus()
+  const held = attempts
+  act(() => vi.advanceTimersByTime(60_000))
+  expect(attempts).toBe(held)
+  act(() => screen.getByRole("button", { name: "Try again" }).blur())
+  act(() => vi.advanceTimersByTime(30_000))
+  expect(attempts).toBeGreaterThan(held)
 })
 
 test("the words of a break keep the first line of an engine error and cut every other error to its type", () => {

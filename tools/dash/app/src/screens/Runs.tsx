@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ago, clock, plural } from "../format"
-import { Boundary, RowBroken, hold, split } from "../boundary"
+import { Boundary, RowBroken, hold, split, useBreakReports } from "../boundary"
 import { productKey } from "../backlog"
 import { TRIGGER } from "../pipelines"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
@@ -827,7 +827,8 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
   const [shows, setShows] = useState<Chip[]>([])
   const [chosen, setChosen] = useState("any")
   // a run whose workspace, product, status or key cannot be read is drawn as one line by its id; the others as usual
-  const probed = split(data?.runs ?? [], (run) => [run.ws, run.product, run.status, runKey(run)])
+  const probed = split(data?.runs ?? [], (run) => [run.ws, run.product, run.status, runKey(run)], (run) => runKey(run))
+  useBreakReports("a run", probed.faults)
   const scoped = data ? probed.sound.filter((run) => !product || productKey(run) === product) : []
   const productItems = [
     { value: "any", label: "Product: any" },
@@ -838,6 +839,11 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
   const pick = productItems.some((c) => c.value === chosen) ? chosen : "any"
   const byProduct = scoped.filter((run) => pick === "any" || productKey(run) === pick)
   const shown = byProduct.filter((run) => !shows.length || shows.some((c) => CHIP[c].holds(run.status)))
+  // a run that cannot be read is kept to the workspace and product its neighbours are, where those can be read; one whose
+  // workspace or product cannot be read is shown everywhere. Its status cannot be read, so no status filter holds it.
+  const brokenShown = probed.broken.filter((run) =>
+    hold(() => (reads === "all" || run.ws === reads) && (!product || productKey(run) === product) && (pick === "any" || productKey(run) === pick), true)
+  )
   const jobs = (data?.recurring ?? []).filter((j) => (!product || productKey(j) === product) && (pick === "any" || productKey(j) === pick))
   const unread = (data?.products ?? []).filter((p) => p.jobs_read === false && (!product || productKey(p) === product) && (pick === "any" || productKey(p) === pick)).map((p) => p.name)
   const hrefOf = (key: string) =>
@@ -874,7 +880,8 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
     if (!data) return !feed.error && <p className="empty">Reading runs.</p>
     const read = data.products.filter((p) => p.state === "read" && (!product || productKey(p) === product))
     const none = read.filter((p) => p.pipeline === "none")
-    const empty = !scoped.length
+    // a run that cannot be drawn counts as a run here: it is one the list has, and its line says so
+    const empty = !scoped.length && !brokenShown.length
     return (
       <>
         {empty && read.length > 0 && !data.loading.length && (
@@ -905,8 +912,8 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
               {p.name}'s pipeline file does not validate ({plural(p.problems, "problem")}): <code>cel pipeline validate {p.name}</code>
             </p>
           ))}
-        {!empty && !shown.length && <p className="empty">None of the runs matches these filters.</p>}
-        {shown.length > 0 && (
+        {!empty && !shown.length && !brokenShown.length && <p className="empty">None of the runs matches these filters.</p>}
+        {(shown.length > 0 || brokenShown.length > 0) && (
           // the eight columns keep their width in their own scroll box; at a phone's width each run stacks
           <div className="table-scroll">
           <table className="run-table phone-stack" aria-label="Runs">
@@ -944,10 +951,10 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
                   />
                 </Boundary>
               ))}
-              {probed.broken.map((run, n) => (
+              {brokenShown.map((run, n) => (
                 <tr key={`broken${n}`}>
                   <td colSpan={8}>
-                    <RowBroken id={hold(() => run.id, `run ${n + 1}`)} reachable />
+                    <RowBroken id={hold(() => runKey(run), hold(() => run.id, `run ${n + 1}`))} reachable />
                   </td>
                 </tr>
               ))}

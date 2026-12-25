@@ -9,7 +9,7 @@ import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { Input } from "@ui-sdk/react/input"
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
-import { Boundary, DetailBroken, RowBroken, hold, split } from "../boundary"
+import { Boundary, DetailBroken, RowBroken, hold, split, useBreakReports } from "../boundary"
 import { useHome } from "../api"
 import { useListKeys } from "../listDetail"
 import { keysAreTaken } from "../shortcuts"
@@ -20,6 +20,7 @@ import {
   groupAnswer,
   groupOf,
   happenedOf,
+  cardProbe,
   noticeLabel,
   productOf,
   recommendRefusal,
@@ -559,14 +560,18 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const card = useRef<HTMLElement>(null)
   const root = useRef<HTMLDivElement>(null)
 
-  // a card whose id, title, group, age, product or notice cannot be read is drawn as one line by its id; the others as usual
+  // a card whose id, title, group, age, product or notice cannot be read is set aside, drawn as one line by its id, and reported;
+  // the others are drawn as usual
   const namesKey = names.join("\n")
   const probed = useMemo(() => {
-    const probe = (d: Decision) => [d.id, d.title, d.routine, d.todo, d.group_key, d.age_secs, d.notice && noticeLabel(d.notice), productOf(d, names)]
-    return { items: feed.data?.items ? split(feed.data.items, probe) : null, deferred: split(feed.data?.deferred ?? [], probe) }
+    const probe = cardProbe(names)
+    return { items: feed.data?.items ? split(feed.data.items, probe, (d) => d.id) : null, deferred: split(feed.data?.deferred ?? [], probe, (d) => d.id) }
   }, [feed.data, namesKey]) // names are read through namesKey: the same names give the same answer
+  useBreakReports("a card of the Inbox", [...(probed.items?.faults ?? []), ...probed.deferred.faults])
   const items = probed.items?.sound ?? null
-  const brokenCards = [...(probed.items?.broken ?? []), ...probed.deferred.broken]
+  // the cards that cannot be read: waiting on the owner (they may need him), and the put-off ones
+  const brokenLive = probed.items?.broken ?? []
+  const brokenCards = [...brokenLive, ...probed.deferred.broken]
   const live = (items ?? []).filter((d) => !closed[d.id])
   const putOff = probed.deferred.sound.filter((d) => !closed[d.id])
   // `?group=<family>` shows only the cards whose group key is that family's (the rail's Risk count opens the risk checks)
@@ -575,6 +580,8 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const products = [...new Set([...live, ...putOff].map((d) => productOf(d, names)).filter(Boolean))].sort()
   const keep = (d: Decision) =>
     inGroup(d) && (product === ALL || productOf(d, names) === product) && (d.age_secs ?? 0) >= OLDER[older].secs
+  // a card that cannot be read is kept to the same filters where they can be read, and shown everywhere where they cannot
+  const brokenShown = brokenCards.filter((d) => hold(() => keep(d), true))
   // the cards of each tab, before the filters and after (what it lists); a tab counts what it lists - cards
   // one answer settles (a group) count once - before the filters
   const sets: Record<Tab, Decision[]> = {
@@ -588,7 +595,7 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const counts = Object.fromEntries(TABS.map((t) => [t.value, all[t.value].length])) as Record<Tab, number>
   // Match the tab counts before search/age filters. One answer settles a
   // group, but the member waiting longest need not be the displayed lead.
-  const waiting = counts.asks + counts.todos
+  const waiting = counts.asks + counts.todos + brokenLive.length
   // the oldest age among the waiting cards that have one: a card with no age is skipped, never read as 0 or NaN
   const oldest = [...sets.asks, ...sets.todos].reduce<number | undefined>(
     (max, d) => (d.age_secs == null ? max : max === undefined ? d.age_secs : Math.max(max, d.age_secs)),
@@ -902,7 +909,7 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
               ))}
             </section>
           )}
-          {entries.length ? listOf(`${t.value}-h`, entries) : <p className="empty">{counts[t.value] ? "None of them matches these filters." : empty[t.value]}</p>}
+          {entries.length ? listOf(`${t.value}-h`, entries) : brokenLive.length && (t.value === "asks" || t.value === "todos") ? null : <p className="empty">{counts[t.value] ? "None of them matches these filters." : empty[t.value]}</p>}
         </div>
         {current && entries.includes(current) && (
           <Boundary key={current.key} where="the selected card" id={current.lead.id} answer={current.lead} fallback={() => <DetailBroken />}>
@@ -1038,7 +1045,7 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
         ))}
         {said && <p>{said}</p>}
       </div>
-      {brokenCards.map((d, n) => (
+      {brokenShown.map((d, n) => (
         <RowBroken key={n} id={hold(() => d.id, `card ${n + 1}`)} reachable />
       ))}
       {body(TABS.find((t) => t.value === tab)!)}

@@ -4,6 +4,7 @@ import { onTalkLive, refreshMs } from "./liveTalk"
 import { sendControl, type Sent } from "./api"
 import { NO_ANSWER } from "./press"
 import { useLive } from "./live"
+import { split } from "./boundary"
 
 export interface DecisionOption {
   label: string
@@ -176,6 +177,16 @@ export function recommendRefusal(entry: Entry, rec: { label: string }, unsure: D
 export function entriesWaiting(items: Decision[]): number {
   const open = items.filter((d) => !d.routine)
   return entriesOf(open.filter((d) => !d.todo)).length + entriesOf(open.filter((d) => d.todo)).length
+}
+
+// The reads the Inbox's lists and its count make of a card. A card whose reads throw is set aside by the list (see split).
+export const cardProbe = (names: readonly string[]) => (d: Decision) => [d.id, d.title, d.routine, d.todo, d.group_key, d.age_secs, d.notice && noticeLabel(d.notice), productOf(d, names)]
+
+// What the menu counts as waiting on the owner: the cards that can be read, grouped as the Inbox groups them, and each card that
+// cannot be read, since it may be one that needs him.
+export function waitingOn(items: readonly Decision[], names: readonly string[]): number {
+  const { sound, broken } = split([...items], cardProbe(names), (d) => d.id)
+  return entriesWaiting(sound) + broken.length
 }
 
 // The product a card is about: the one its route names, else the longest product name its asker is called after

@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { AllBroken, Boundary, PageBroken, PageContext, ShellBroken, hold, listOf } from "./boundary"
-import { deferProduct, entriesWaiting, useDecisions, type DecisionsFeed } from "./decisions"
+import { deferProduct, useDecisions, waitingOn, type DecisionsFeed } from "./decisions"
 import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
 import { copiedAt } from "./copied"
@@ -109,10 +109,10 @@ function Shell() {
     if (news.data && unseen !== null) rememberUnseen(ws, unseen, news.data.at)
   }, [ws, news.data, unseen])
   const inbox = useDecisions(ws)
-  // what the shell draws answers to: a new answer from any of its feeds, or a move to another page or workspace, draws the page,
-  // the rail and the top bar again, once. Nothing is remounted: a boundary only clears its failure.
+  // what the shell draws answers to: a new answer from any of its feeds draws the page, the rail and the top bar again (see the
+  // boundary's rule). A move to another page or workspace is the `view`, which draws at once.
   const view = `${path}|${ws}|${query.get("product") ?? ""}`
-  const answers = useMemo(() => ({ view }), [view, feed.data, inbox.data, news.data, shell.data])
+  const answers = useMemo(() => ({}), [feed.data, inbox.data, news.data, shell.data])
   const productPage = path === PRODUCT_PATH
   const screen = SCREENS.find((s) => s.path === (path === PR_PATH ? "/pulls" : path)) ?? SCREENS[0]
   const main = useRef<HTMLElement>(null)
@@ -187,7 +187,7 @@ function Shell() {
           Skip to content
         </a>
         <div className="body">
-          <Boundary where="The menu" answer={answers} fallback={() => <ShellBroken what="The menu" />}>
+          <Boundary where="The menu" answer={answers} view={view} fallback={() => <ShellBroken what="The menu" />}>
             <Rail
               ws={ws}
               path={path}
@@ -203,19 +203,19 @@ function Shell() {
               }}
               unseen={unseen ?? lastSeen?.count ?? null}
               unseenAt={unseen === null ? (lastSeen?.at ?? null) : copiedAt(news.data)}
-              inbox={inbox.data?.items ? hold(() => entriesWaiting(inbox.data!.items!), null) : null}
+              inbox={inbox.data?.items ? hold(() => waitingOn(inbox.data!.items!, (feed.data?.products ?? []).map((p) => p.name)), null) : null}
               inboxAt={inbox.data?.items && inbox.data.loading.length ? inbox.data.at : null}
             />
           </Boundary>
           <div className="content">
             <header className="top">
-              <Boundary where="Give work" answer={answers} fallback={() => <ShellBroken what="Give work" />}>
+              <Boundary where="Give work" answer={answers} view={view} fallback={() => <ShellBroken what="Give work" />}>
                 <GiveWork ws={ws} input={give} />
               </Boundary>
               <LiveDot />
               {update && <span className="update">{update}</span>}
             </header>
-            <Boundary where="The talk bar" answer={answers} fallback={() => <ShellBroken what="The talk bar" />}>
+            <Boundary where="The talk bar" answer={answers} view={view} fallback={() => <ShellBroken what="The talk bar" />}>
               <TalkBar ws={ws} onTalk={path === "/talk"} />
             </Boundary>
             {deferred && (
@@ -224,7 +224,7 @@ function Shell() {
               </p>
             )}
             <main id="main" ref={main}>
-              <Boundary where="the page" answer={answers} fallback={(broken) => <PageBroken heading={heading} page={path} broken={broken} />}>
+              <Boundary where="the page" answer={answers} view={view} fallback={(broken) => <PageBroken heading={heading} page={path} broken={broken} />}>
                 {path === "/decisions" ? null : path === "/pipelines" ? (
                   <PipelinesRedirect ws={ws} />
                 ) : path === PR_PATH ? (
@@ -264,7 +264,7 @@ function Shell() {
             </main>
           </div>
         </div>
-        <Boundary where="Land all" answer={answers} fallback={() => <ShellBroken what="Land all" />}>
+        <Boundary where="Land all" answer={answers} view={view} fallback={() => <ShellBroken what="Land all" />}>
           <LandAll open={landing} onOpenChange={setLanding} prs={prs} waits={heldWhile(feed.data, "prs", "approvals")} />
         </Boundary>
       </div>

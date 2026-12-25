@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { PageHelp } from "../pageHelp"
 import { ListDetail, type Row as ListRow } from "../listDetail"
-import { RowBroken, hold, split } from "../boundary"
+import { RowBroken, hold, split, useBreakReports } from "../boundary"
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
 import {
@@ -638,7 +638,10 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   const part = list.data?.product === key && list.data?.filter === filter ? list.data.calls : null
   const rows = held && held.length >= wanted ? held : (part ?? held)
   // a call whose id, product or PR cannot be read is drawn as one line by its id; the others are drawn as usual
-  const { sound: drawn, broken: brokenCalls } = split((rows ?? []).slice(0, limit), (r) => [r.id, r.repo, r.pr])
+  const { sound: drawn, broken: brokenCalls, faults } = split((rows ?? []).slice(0, limit), (r) => [r.id, r.repo, r.pr], (r) => r.id)
+  useBreakReports("a call", faults)
+  // the calls on the page: those drawn and those set aside as one line each; the count, the words and Show more all count both
+  const seen = drawn.length + brokenCalls.length
   const listRows: ListRow[] = drawn.map((r) => ({ value: r.id, label: `${r.repo}#${r.pr}`, record: r, content: <CallRow r={r} /> }))
   // A link to one pull request's call (`?pr=widget#12`, the voice showing it): that product, every call, that call
   const asked = useLocation().query.get("pr")
@@ -761,14 +764,14 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
               ))}
             </>
           )}
-          {rows && total > drawn.length && (
+          {rows && total > seen && (
             <p className="ck-pad ck-more">
               <span className="meta">
-                Showing the newest {drawn.length} of {total}.
-                {drawn.length < wanted && (list.error ? ` Couldn't read more (${list.error}). Trying again.` : " Reading more.")}
+                Showing the newest {seen} of {total}.
+                {seen < wanted && (list.error ? ` Couldn't read more (${list.error}). Trying again.` : " Reading more.")}
               </span>{" "}
-              <Button disabled={drawn.length < wanted} onClick={() => setMore({ at: view, n: limit + PAGE })}>
-                Show {Math.min(PAGE, total - drawn.length)} more
+              <Button disabled={seen < wanted} onClick={() => setMore({ at: view, n: limit + PAGE })}>
+                Show {Math.min(PAGE, total - seen)} more
               </Button>
             </p>
           )}

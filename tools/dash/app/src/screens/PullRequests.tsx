@@ -10,7 +10,7 @@ import { failedWords } from "../press"
 import { productKey } from "../backlog"
 import { copyNote, heldWhile } from "../copied"
 import { Link, PR_PATH, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
-import { Boundary, RowBroken, hold, split } from "../boundary"
+import { Boundary, RowBroken, hold, split, useBreakReports } from "../boundary"
 
 // THE PULL REQUESTS SCREEN. Open (the default): every open PR across the products the filters show, grouped by what each one
 // needs next, with the count inline in each group's heading. Merged and Closed: the PRs that ended within the period chosen,
@@ -46,7 +46,8 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
   const [view, setView] = useState<View>("cards")
   // a PR whose product, state, checks, pictures or group cannot be read is drawn as one line by its id; the others as usual
   // the pictures are read as a list (a PR whose are not is set aside: it fits neither the pictured nor the compact cards)
-  const { sound: prs, broken: brokenPrs } = split(feed.data?.prs ?? [], (p) => [prKey(p), p.ws, p.product, p.draft, p.mergeable, p.review, p.checks, p.visuals.filter(() => true).length, groupOf(p)])
+  const { sound: prs, broken: brokenPrs, faults } = split(feed.data?.prs ?? [], (p) => [prKey(p), p.ws, p.product, p.draft, p.mergeable, p.review, p.checks, p.visuals.filter(() => true).length, groupOf(p)], (p) => prKey(p))
+  useBreakReports("a pull request", faults)
   const products = [...new Set(prs.map((p) => p.product).filter((p): p is string => !!p))].sort()
   const chosen = query.get("product") ?? "all"
   const product = chosen === "all" || products.includes(chosen) ? chosen : "all"
@@ -58,6 +59,17 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
   const inView = show === "approved" ? matching.filter((p) => groupOf(p) === "Ready to land")
     : show === "stuck" ? matching.filter((p) => !p.draft && (p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED")) : matching
   const shown = inView.filter((p) => !withVisuals || p.visuals.length > 0)
+  // a PR that cannot be read is kept to the same scope, view and picture filters where those can be read; one whose reads fail is shown
+  const brokenShown = brokenPrs.filter((p) =>
+    hold(
+      () =>
+        (scope ? p.ws === scope.ws && p.product === scope.name : product === "all" || p.product === product) &&
+        (show !== "approved" || groupOf(p) === "Ready to land") &&
+        (show !== "stuck" || (!p.draft && (p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED"))) &&
+        (!withVisuals || p.visuals.length > 0),
+      true
+    )
+  )
   // no PR in the view has a picture: one line says why, and only a UI PR's card or row keeps its own note
   const bare = inView.length > 0 && inView.every((p) => p.visuals.length === 0 && !p.visuals_copied)
   const items = [{ value: "all", label: "any" }, ...products.map((p) => ({ value: p, label: p }))]
@@ -232,7 +244,7 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
           <Members members={shown} view={view} unknown={countsUnknown} {...handlers} />
         </section>
       )}
-      {brokenPrs.map((p, n) => (
+      {brokenShown.map((p, n) => (
         <RowBroken key={n} id={hold(() => prKey(p), `pull request ${n + 1}`)} reachable />
       ))}
       <LandAll
