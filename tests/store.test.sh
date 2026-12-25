@@ -377,6 +377,53 @@ test_store_import_that_took_only_a_cursor_says_so() {
   rm -rf "$F" "$S"
 }
 
+# A mixed box, asked by the readers: alpha stays on files, demo is switched to the store between its messages.
+# count, read, open, export and a bounded watch each give one answer across both: every message once.
+test_store_mixed_box_readers_give_one_answer_across_files_and_store() {
+  local I out n ids watcher msg
+  I="$(_store_box)"
+  # --all-workspaces reads the registered workspaces: register both, each with its own folder
+  mkdir -p "$I/../ws-alpha" "$I/../ws-demo"
+  printf 'name: alpha\n' > "$I/../ws-alpha/workspace.yaml"
+  printf 'name: demo\n' > "$I/../ws-demo/workspace.yaml"
+  printf 'workspaces:\n  alpha: {path: "%s"}\n  demo: {path: "%s"}\n' "$I/../ws-alpha" "$I/../ws-demo" > "$I/../registry.yaml"
+  export CEL_REGISTRY="$I/../registry.yaml"
+  _store_send() { "$CEL_ROOT/bin/cel" inbox send root "$1" --from tester --workspace "$2" --kind blocked --fp "$3" >/dev/null 2>&1; }
+  _store_send "a one" alpha fp-a1
+  _store_send "d one" demo fp-d1
+  _store_core switch demo >/dev/null || return 1
+  _store_send "a two" alpha fp-a2
+  _store_send "d two" demo fp-d2
+  _store_send "a three" alpha fp-a3
+  _store_send "d three" demo fp-d3
+  assert_eq "$("$CEL_ROOT/bin/cel" inbox count --for root --all-workspaces)" 6 || return 1
+  assert_eq "$("$CEL_ROOT/bin/cel" inbox count --for root --workspace alpha)" 3 || return 1
+  assert_eq "$("$CEL_ROOT/bin/cel" inbox count --for root --workspace demo)" 3 || return 1
+  out="$("$CEL_ROOT/bin/cel" inbox read --for root --all --all-workspaces)" || return 1
+  for msg in "a one" "d one" "a two" "d two" "a three" "d three"; do
+    assert_eq "$(grep -c "$msg" <<<"$out")" 1 || { echo "$out"; return 1; }
+  done
+  out="$("$CEL_ROOT/bin/cel" inbox open --for root --all-workspaces)" || return 1
+  assert_eq "$(wc -l <<<"$out" | tr -d ' ')" 6 || { echo "open: $out"; return 1; }
+  assert_eq "$(grep -c '^\[alpha\]' <<<"$out")" 3 || { echo "open: $out"; return 1; }
+  assert_eq "$(grep -c '^\[demo\]' <<<"$out")" 3 || { echo "open: $out"; return 1; }
+  out="$("$CEL_ROOT/bin/cel" inbox export --all-workspaces --seq)" || return 1
+  ids="$(grep -o '"id":"[0-9]*"' <<<"$out" | sort)"
+  assert_eq "$(wc -l <<<"$ids" | tr -d ' ')" 6 || return 1
+  assert_eq "$(uniq <<<"$ids" | wc -l | tr -d ' ')" 6 || { echo "ids repeat across the two: $ids"; return 1; }
+  # a watch of both: a message to each, sent while it runs, is printed once each
+  /usr/bin/timeout 4 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces >"$I/watch.out" 2>/dev/null &
+  watcher=$!
+  sleep 1.5
+  _store_send "a four" alpha fp-a4
+  _store_send "d four" demo fp-d4
+  sleep 2
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null || true
+  n="$(grep -c 'a four' "$I/watch.out")"; assert_eq "$n" 1 || { cat "$I/watch.out"; return 1; }
+  n="$(grep -c 'd four' "$I/watch.out")"; assert_eq "$n" 1 || { cat "$I/watch.out"; return 1; }
+  rm -rf "$I"
+}
+
 # A mixed box: one workspace on files and one in the store give one list, ids unique and in order across both.
 test_store_mixed_box_lists_both_kinds_with_one_answer() {
   _store_fixture
