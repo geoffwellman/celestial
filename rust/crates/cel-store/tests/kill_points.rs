@@ -497,6 +497,61 @@ fn while_a_back_runs_a_writer_cannot_get_the_lock_it_writes_under() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// Fault 3: while a back runs, the files are writable (0600) and the store is in
+/// charge. A writer that opens them then appends a line is not stopped by a
+/// lock; the back notices its own file changed under it, refuses to put the
+/// files in charge, and leaves the store in charge. The late line is then taken
+/// once by a reconcile, and a bring-back after that writes it once.
+#[test]
+fn a_writer_that_appends_during_a_back_has_its_line_taken_once() {
+    let d = folder("window-append");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let (m, g) = (d.join("mark"), d.join("go"));
+    let paused = child_cmd(
+        &d,
+        "back",
+        &[
+            ("CEL_STORE_PAUSE", Path::new("written")),
+            ("CEL_STORE_MARK", m.as_path()),
+            ("CEL_STORE_GO", g.as_path()),
+        ],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m);
+    let mut fd = OpenOptions::new()
+        .append(true)
+        .open(d.join(format!("{WS}.jsonl")))
+        .expect("the files are writable while the store is in charge");
+    // An old writer does not take the lock: it appends through the 0600 file as it is.
+    std::io::Write::write_all(&mut fd, format!("{LATE}\n").as_bytes()).unwrap();
+    drop(fd);
+    touch(&g);
+    let said = ran(paused.wait_with_output().unwrap()).said;
+    assert!(
+        said.contains("not what the store holds"),
+        "a back that sees its file changed refuses: {said}"
+    );
+    assert_eq!(holder(&d, WS).unwrap(), Holder::Store);
+    let r = reconcile(&d, WS).unwrap().unwrap();
+    assert!(r.contains("took 1 late line"), "{r}");
+    let mb = mixed::open(&d);
+    assert_eq!(
+        ids(mb.as_ref(), WS).iter().filter(|i| i.as_str() == "2000").count(),
+        1,
+        "the late line is in the mail once"
+    );
+    back(&d, WS).unwrap().unwrap();
+    assert_eq!(
+        text(&d, &format!("{WS}.jsonl")).matches(r#""id":"2000""#).count(),
+        1,
+        "and the files hold it once after the bring-back"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn a_follow_of_a_refused_workspace_begins_at_the_end_once_it_can_be_read() {
     let d = folder("follow-refused");
