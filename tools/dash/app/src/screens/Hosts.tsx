@@ -56,6 +56,7 @@ export function Hosts({ ws, home, homeError = null }: { ws: string; home: Home |
           openrouter={openrouter}
           readingBalance={!home && !homeError}
           asOf={asOf}
+          poolsAt={copiedAt(accounts.data, "usage")}
         />
       </div>
       <BoxDetail box={box} reading={waiting} sandboxes={feed?.sandboxes ?? null} pools={pools} openrouter={openrouter} asOf={asOf} />
@@ -353,6 +354,7 @@ function ModelAccounts({
   openrouter,
   readingBalance,
   asOf,
+  poolsAt,
 }: {
   ws: string
   pools: Pools
@@ -360,6 +362,8 @@ function ModelAccounts({
   openrouter: { remaining: number | null } | null
   readingBalance: boolean
   asOf: string
+  // the usage of the pools when it is still from a copy: its time (b272)
+  poolsAt: string | null
 }) {
   let rows: ReactNode
   if (pools) {
@@ -386,6 +390,7 @@ function ModelAccounts({
     <section className="card hosts-accounts" aria-labelledby="hosts-acc-h">
       <h2 id="hosts-acc-h">Model accounts</h2>
       {rows}
+      {poolsAt && <p className="meta">Usage shown from {clock(poolsAt)} until it is read.</p>}
       <dl className="kv">
         <dt>OpenRouter</dt>
         <dd>{openrouter ? (openrouter.remaining == null ? "?" : `${usdText(openrouter.remaining)} left${asOf}`) : readingBalance ? "Reading the balance." : "?"}</dd>

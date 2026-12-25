@@ -89,7 +89,8 @@ export function createShell({ v2, now = () => new Date(), box = boxFacts }) {
     if (!feed) return { n: null, age: null };
     const partial = [...(feed.loading ?? []), ...(feed.unavailable ?? [])].some((u) => !u.startsWith('reviews:'));
     if (!partial) return { n: count(feed), age: null };
-    const at = lastKnownAt(feed);
+    // a copy saved before a restart is the last good answer of its feed, whatever its products say: its own time is the age (b272)
+    const at = feed.saved || feed.from_copy?.length ? (feed.as_of ?? null) : lastKnownAt(feed);
     if (!at) return { n: null, age: null };
     return { n: count(feed), age: Math.max(0, Math.round((nowMs - Date.parse(at)) / 1000)) };
   };

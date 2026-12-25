@@ -535,6 +535,43 @@ test_dash_app_run_stop_through_cel() {
   _da_down
 }
 
+# A RUN THAT ENDED WHILE THE DASHBOARD WAS DOWN (b272): a Runs copy from before the restart may still show it running, but the stop
+# is read live: cel says the run is done already, the dashboard passes that on, and the run's record gains no second stop.
+test_dash_app_run_stop_ends_nothing_once_the_run_ended_while_the_dashboard_was_down() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  local id tok i stop
+  id="$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run start widget --request 'Export the audit log' --json | jq -r .id)" || { _da_down; return 1; }
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || return 1
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  # the run ends while the dashboard is down: its owner stops it through cel itself
+  (cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run stop widget "$id" --json >/dev/null) || { _da_down; return 1; }
+  assert_eq "$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$id" --json | jq -r .status)" done || { _da_down; return 1; }
+  _dash_launch "$T/dash2.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  stop="$(jq -nc --arg id "$id" '{ws: "sample", product: "widget", id: $id}')"
+  local code; code="$(curl -s -m 60 -o "$T/body" -w '%{http_code}' -X POST -H 'content-type: application/json' -H "x-cel-csrf: $tok" \
+    -d "$stop" "http://127.0.0.1:$DASH_PORT/api/v2/run/stop")"
+  assert_eq "$code $(jq -r .said "$T/body")" "200 widget run $id is done already: nothing to end" || { _da_down; return 1; }
+  assert_eq "$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show widget "$id" --json | jq -r '[.status, ([.log[] | select(.event == "stopped") | .via] | length)] | join(" ")')" "done 1" \
+    || { echo "the run's record gained a stop"; _da_down; return 1; }
+  _da_down
+}
+
 test_dash_app_land_all_is_csrf_guarded_owner_only_and_lands_through_cel() {
   source "$CEL_ROOT/tests/lib/rt-fixture.sh"
   source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"

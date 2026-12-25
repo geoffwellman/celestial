@@ -3,7 +3,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { beforeAll, beforeEach, expect, test, vi } from "vitest"
 import type { Home, PullRequest } from "../api"
 import { App } from "../App"
-import { backlogFeed, decisionsFeed, home, pipelinesFeed, shellFeed } from "./fixture"
+import { backlogFeed, decisionsFeed, home, newsFeed, pipelinesFeed, shellFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 
 // The server's one Land all, as tools/dash/actions.mjs keeps it: the POST starts it, a GET reads it.
@@ -78,6 +78,7 @@ beforeEach(() => {
         return Response.json({ results: body.items.map((i) => ({ id: i.id, ok: true, error: "" })) })
       }
       if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
+      if (u.startsWith("/api/v2/news")) return Response.json(newsFeed())
       return Response.json(feed)
     })
   )
@@ -106,6 +107,23 @@ test("the palette finds Land all approved, and the dialog names the PRs approved
   expect(d).toHaveTextContent("widget#7")
   expect(d).not.toHaveTextContent("widget#8")
   await waitFor(() => expect(within(d).getByRole("button", { name: "Land 1 PR" })).toBeEnabled())
+  expect(posts).toHaveLength(0)
+})
+
+test("the dialog lands nothing from a copy saved before a restart, and says so, until the box is read again", async () => {
+  const user = userEvent.setup()
+  feed = { ...home(), saved: true, as_of: "2026-12-05T08:30:00.000Z", loading: ["prs"] } as Home
+  // a finished run is shown once the dialog has read it: from then only the copy holds the button
+  server.run = { started: "2026-12-05T10:00:00.000Z", finished: "2026-12-05T10:01:00.000Z", done: true, prs: [{ ws: "alpha", ref: "widget#3", state: "landed", said: "landed widget#3" }] }
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  const d = await openDialog(user)
+  await within(d).findByRole("list", { name: "The last Land all" })
+  expect(d).toHaveTextContent("Waits until the box is read again.")
+  expect(within(d).getByRole("button", { name: "Land 1 PR" })).toBeDisabled()
+  feed = home()
+  await waitFor(() => expect(within(d).getByRole("button", { name: "Land 1 PR" })).toBeEnabled(), { timeout: 8000 })
+  expect(d).not.toHaveTextContent("Waits until the box is read again.")
   expect(posts).toHaveLength(0)
 })
 

@@ -1988,6 +1988,23 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     return { provider: p.name, label: p.label, configured: readyOf(p, c), line: readyOf(p, c) ? null : missingOf(p, c), budget: budget(c), check: lastCheck(p.name), voices };
   };
 
+  // the status the Talk screen polls: the voices, the month's spend and each product's recent talks (of one workspace or all).
+  // It settles expired talks first (a live read only: the dashboard's copy of it never does, v2.mjs)
+  const status = async (url) => {
+    await sweep();
+    const c = await config();
+    const want = url.searchParams.get('ws') || 'all';
+    const list = [];
+    // every workspace's products at once: each is a read of its own file
+    const found = await Promise.all(workspaces().filter((w) => want === 'all' || w.name === want)
+      .map(async (w) => ({ w, ps: await products(w) })));
+    for (const { w, ps } of found) {
+      for (const p of ps) {
+        list.push({ ws: w.name, name: p.name, lead: p.lead, to: openTo(p), talks: await Promise.all(talksOf(w.name, p.name).slice(0, 5).map(view)) });
+      }
+    }
+    return { at: new Date(now()).toISOString(), ...(await statusOf(c)), products: list };
+  };
   const handle = async (req, res, readBody) => {
     const url = new URL(req.url || '/', 'http://localhost');
     if (!url.pathname.startsWith('/api/talk/')) return false;
@@ -2027,22 +2044,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const visible = (s, ws) => s && focus === (s.source === 'focus_flow') &&
       (focus || (typeof ws === 'string' && ws !== 'all' && s.ws === ws && !!wsOf(ws)));
     const body = async (max) => { try { return (await readBody(req, max)) || {}; } catch { return null; } };
-    if (req.method === 'GET' && name === 'status') {
-      await sweep();
-      const c = await config();
-      const want = url.searchParams.get('ws') || 'all';
-      const list = [];
-      // every workspace's products at once: each is a read of its own file
-      const found = await Promise.all(workspaces().filter((w) => want === 'all' || w.name === want)
-        .map(async (w) => ({ w, ps: await products(w) })));
-      for (const { w, ps } of found) {
-        for (const p of ps) {
-          list.push({ ws: w.name, name: p.name, lead: p.lead, to: openTo(p), talks: await Promise.all(talksOf(w.name, p.name).slice(0, 5).map(view)) });
-        }
-      }
-      json(res, 200, { at: new Date(now()).toISOString(), ...(await statusOf(c)), products: list });
-      return true;
-    }
+    if (req.method === 'GET' && name === 'status') { json(res, 200, await status(url)); return true; }
     if (req.method === 'GET' && name === 'session') {
       const scopes = url.searchParams.getAll('ws');
       // Status can list all workspaces. Reading one talk (including drafts,
@@ -2259,5 +2261,5 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     socket.destroy();
     return true;
   };
-  return { handle, upgrade, tool, config, sweep };
+  return { handle, upgrade, tool, config, sweep, status };
 };

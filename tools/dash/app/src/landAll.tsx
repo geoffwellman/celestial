@@ -101,7 +101,9 @@ export function LandDoubt({ ws, pr, closed }: { ws: string; pr: string; closed: 
 // each, in turn, on the server. An approved PR whose checks are not green is named, with why, and not sent. While
 // a Land all runs the dialog shows each PR's result as it comes, and offers no second one; reopened later it shows
 // what the last one landed and what it did not.
-export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }: { open: boolean; onOpenChange: (open: boolean) => void; prs: PullRequest[]; title?: string }) {
+// `waits`: why nothing lands yet, while the page's list is a copy (copied.ts). Every page says it, so a dialog left open
+// across a restart waits too.
+export function LandAll({ open, onOpenChange, prs, title = "Land all approved", waits }: { open: boolean; onOpenChange: (open: boolean) => void; prs: PullRequest[]; title?: string; waits: string | null }) {
   const approved = prs.filter((p) => p.review === "APPROVED")
   const offered = approved.filter((p) => p.checks === "green")
   const held = approved.filter((p): p is PullRequest & { checks: NotGreen } => p.checks !== "green")
@@ -230,6 +232,7 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
             The dashboard did not answer ({unread}). Trying again.
           </p>
         )}
+        {asking && waits && <p role="status">{waits}</p>}
         {pressing && <p role="status">{pressing}</p>}
         {unknown && <p role="status">{NOT_SURE_LANDED}</p>}
         {failed && <p role="alert">Nothing was landed: {failed}</p>}
@@ -239,7 +242,7 @@ export function LandAll({ open, onOpenChange, prs, title = "Land all approved" }
               <Button onClick={() => change(false)}>Cancel</Button>
               <Button
                 className="primary"
-                disabled={!offered.length || run === undefined}
+                disabled={!offered.length || run === undefined || waits !== null}
                 aria-disabled={pressing !== null || undefined}
                 data-agent-confirm={`Lands ${plural(offered.length, "PR")} with cel pr land`}
                 onClick={() => void land()}

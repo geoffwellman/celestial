@@ -6,7 +6,7 @@ import { useEffect, useState } from "react"
 import { Attach, type Open } from "../attach"
 import { sendControl, type Agent, type Home, type Sent } from "../api"
 import { NO_ANSWER, failedWords, usePress } from "../press"
-import { copiedLine } from "../copied"
+import { copiedLine, heldWhile } from "../copied"
 import { ago, resetAt } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { Link, hrefFor, navigate, useLocation } from "../router"
@@ -165,7 +165,9 @@ function useRecent(name: string): Recent | null {
   return recent
 }
 
-function Detail({ a }: { a: Agent }) {
+// `held`: why a Restart and a Stop wait, while the roster is a copy: the agent may have ended since. A message goes to a
+// mailbox by name, and waits there.
+function Detail({ a, held }: { a: Agent; held: string | null }) {
   const state = stateOf(a)
   const { pressing, press } = usePress()
   const [note, setNote] = useState<string | null>(null)
@@ -272,6 +274,7 @@ function Detail({ a }: { a: Agent }) {
         </Button>
         {restart && (
           <Button
+            disabled={held !== null}
             aria-disabled={pressing !== null || undefined}
             data-agent-confirm={`Restarts ${a.name} in its saved session`}
             onClick={() =>
@@ -285,6 +288,7 @@ function Detail({ a }: { a: Agent }) {
         )}
         {stop && (
           <Button
+            disabled={held !== null}
             aria-disabled={pressing !== null || undefined}
             data-agent-confirm={`Stops ${a.name}, a PR's reviewer`}
             onClick={() => setAsk({ title: `Stop ${a.name}?`, text: "Stops this PR's reviewer with cel agent stop reviewer.", confirm: "Stop reviewer", body: stopBody, doing: "Stopping its reviewer.", done: "Stopped its reviewer." })}
@@ -292,6 +296,7 @@ function Detail({ a }: { a: Agent }) {
             Stop
           </Button>
         )}
+        {(restart || stop) && held && <span className="meta">{held}</span>}
       </div>
       {messaging && (
         <form
@@ -320,6 +325,7 @@ function Detail({ a }: { a: Agent }) {
             <AlertDialogClose>Cancel</AlertDialogClose>
             <AlertDialogClose
               data-variant="solid"
+              disabled={held !== null}
               onClick={() => {
                 const pending = ask
                 setAsk(null)
@@ -354,6 +360,7 @@ function Detail({ a }: { a: Agent }) {
 // `asked` is the agent a link named (its key): it is the one shown until he picks another, which onPick is told.
 export function AgentsPanel({
   agents,
+  held,
   reading,
   unavailable,
   scope,
@@ -361,6 +368,7 @@ export function AgentsPanel({
   onPick,
 }: {
   agents: Agent[]
+  held: string | null
   reading: boolean
   unavailable: boolean
   scope: string
@@ -402,7 +410,7 @@ export function AgentsPanel({
         onPick?.()
       }}
       detailLabel={`${chosen.name}, detail`}
-      detail={<Detail key={keyOf(chosen)} a={chosen} />}
+      detail={<Detail key={keyOf(chosen)} a={chosen} held={held} />}
     />
   )
 }
@@ -454,6 +462,7 @@ export function Agents({ ws, home }: { ws: string; home: Home | null }) {
       </ToggleGroup>
       <AgentsPanel
         agents={shown}
+        held={heldWhile(home, "agents")}
         // a list from before is shown while it is read again
         reading={home.loading.includes("agents") && !home.agents.length}
         unavailable={home.unavailable.includes("agents")}

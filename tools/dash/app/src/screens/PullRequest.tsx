@@ -3,6 +3,7 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { useState } from "react"
 import { LandAll, LandDoubt } from "../landAll"
+import { copyNote, heldWhile } from "../copied"
 import { NOT_SURE_SENT, failedWords, usePress } from "../press"
 import { CI, REVIEW, callShown, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
@@ -59,7 +60,8 @@ export function PullRequest({ ws }: { ws: string }) {
   const open = card.state === "open"
   const shown = callShown(card)
   const to = orchestratorOf(card.product)
-  const held = landHeld(card)
+  // a card from the copy is not acted on: Land and the notes to the orchestrator wait for the live answer, and say so (copied.ts)
+  const held = landHeld(card) ?? heldWhile(feed.data)
   // the words say at once what is being sent; cel's own answer, or that it gave none, comes after
   const send = async (prefix: string, ask: boolean, words: string) => {
     const product = card.product
@@ -89,9 +91,10 @@ export function PullRequest({ ws }: { ws: string }) {
         {card.repo}#{card.number} · {card.title}
       </h1>
       <p className="pr-summary">{card.summary ?? "cel has not written a summary for this head yet."}</p>
+      {copyNote(feed.data) && <p className="meta" role="status">{copyNote(feed.data)}</p>}
       <div className="pr-cols">
         <div className="pr-main">
-          <Visuals card={card} canAsk={open && to !== null} busy={pressing !== null} onAsk={askVisuals} />
+          <Visuals card={card} canAsk={open && to !== null && held === null} busy={pressing !== null} onAsk={askVisuals} />
           <Criteria card={card} ws={ws} />
         </div>
         <div className="pr-side">
@@ -118,10 +121,10 @@ export function PullRequest({ ws }: { ws: string }) {
                 <Textarea rows={3} autoResize value={text} onValueChange={(value) => setText(value)} />
               </Field>
               <div className="actions">
-                <Button disabled={!to || !text.trim()} aria-disabled={pressing !== null || undefined} onClick={() => void send(`Changes requested on ${card.repo}#${card.number}: `, false, `Sending the changes request to ${to}.`)}>
+                <Button disabled={!to || !text.trim() || held !== null} aria-disabled={pressing !== null || undefined} onClick={() => void send(`Changes requested on ${card.repo}#${card.number}: `, false, `Sending the changes request to ${to}.`)}>
                   Request changes
                 </Button>
-                <Button disabled={!to || !text.trim()} aria-disabled={pressing !== null || undefined} onClick={() => void send(`About ${card.repo}#${card.number}: `, true, `Sending your question to ${to}.`)}>
+                <Button disabled={!to || !text.trim() || held !== null} aria-disabled={pressing !== null || undefined} onClick={() => void send(`About ${card.repo}#${card.number}: `, true, `Sending your question to ${to}.`)}>
                   Ask a question
                 </Button>
               </div>
@@ -156,7 +159,7 @@ export function PullRequest({ ws }: { ws: string }) {
           </section>
         </div>
       </div>
-      {open && <LandAll open={landing} onOpenChange={(next) => { setLanding(next); if (!next) setLandingsClosed((n) => n + 1) }} prs={[card]} title={`Land ${card.repo}#${card.number}`} />}
+      {open && <LandAll open={landing} onOpenChange={(next) => { setLanding(next); if (!next) setLandingsClosed((n) => n + 1) }} prs={[card]} title={`Land ${card.repo}#${card.number}`} waits={heldWhile(feed.data)} />}
     </div>
   )
 }
@@ -164,6 +167,15 @@ export function PullRequest({ ws }: { ws: string }) {
 // the PR's pictures and video: the video inline with its own controls, the before and after pair side by side, any other
 // screenshot below them; or what it lacks, with the ask for visuals when it changes what users see and is open
 function Visuals({ card, canAsk, busy, onAsk }: { card: PullCard; canAsk: boolean; busy: boolean; onAsk: () => void }) {
+  // a copy keeps no pictures (b272): the live list has them, so the page says they are being read and asks for none
+  if (!card.visuals.length && card.visuals_copied) {
+    return (
+      <section className="card" aria-labelledby="pr-visuals-h">
+        <h2 id="pr-visuals-h">What it looks like</h2>
+        <p className="meta">The pictures are still being read.</p>
+      </section>
+    )
+  }
   if (!card.visuals.length) {
     return (
       <section className="card" aria-labelledby="pr-visuals-h">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl } from "./api"
 import { failedWords } from "./press"
+import { useLive } from "./live"
 
 export interface Draft {
   title: string
@@ -178,6 +179,12 @@ export interface Check {
 
 export interface TalkStatus {
   at: string
+  // what a copy is still read for, named while the copy stands (the live answer has none)
+  loading?: string[]
+  saved?: boolean
+  as_of?: string | null
+  from_copy?: string[]
+  last_good_as_of?: string | null
   provider: string
   label: string
   configured: boolean
@@ -226,6 +233,8 @@ export interface Line {
 }
 
 const REFRESH_MS = 8000
+// a copy still being read is asked for at this pace until the live answer is in (the copy names what is still read)
+const LOADING_REFRESH_MS = 2000
 
 export interface TalkState {
   data: TalkStatus | null
@@ -236,6 +245,10 @@ export interface TalkState {
 // The products, the month's spend and each product's recent talks with the
 // lead's reply, polled like every other feed.
 export function useTalkStatus(ws: string): TalkState {
+  const url = `/api/talk/status?ws=${encodeURIComponent(ws)}`
+  // the live answer behind a copy is told to the open page as soon as it is in (useLive), and a copy still being read is asked for often
+  // the live feed names this status /api/v2/talk (the same answer as /api/talk/status): only /api/v2 names are pushed
+  const pushed = useLive(`/api/v2/talk?ws=${encodeURIComponent(ws)}`)
   const [state, setState] = useState<{ data: TalkStatus | null; error: string | null; ws: string }>({ data: null, error: null, ws })
   const [ask, setAsk] = useState(0)
   useEffect(() => {
@@ -243,19 +256,21 @@ export function useTalkStatus(ws: string): TalkState {
     let timer: ReturnType<typeof setTimeout> | undefined
     const controller = new AbortController()
     const tick = async () => {
+      let next = REFRESH_MS
       try {
-        const response = await fetch(`/api/talk/status?ws=${encodeURIComponent(ws)}`, {
+        const response = await fetch(url, {
           signal: controller.signal,
           headers: { accept: "application/json" },
         })
         if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
         const data = (await response.json()) as TalkStatus
+        if (data.loading?.length) next = LOADING_REFRESH_MS
         if (alive) setState({ data, error: null, ws })
       } catch (error) {
         if (!alive || controller.signal.aborted) return
         setState((s) => ({ data: s.ws === ws ? s.data : null, ws, error: error instanceof Error ? error.message : String(error) }))
       }
-      if (alive) timer = setTimeout(tick, REFRESH_MS)
+      if (alive) timer = setTimeout(tick, next)
     }
     void tick()
     return () => {
@@ -263,7 +278,7 @@ export function useTalkStatus(ws: string): TalkState {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [ws, ask])
+  }, [url, ask, pushed])
   const refresh = useCallback(() => setAsk((n) => n + 1), [])
   return state.ws === ws ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
 }

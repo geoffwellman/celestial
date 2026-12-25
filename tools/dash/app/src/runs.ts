@@ -45,6 +45,11 @@ export interface RunsProduct {
 
 export interface RunsFeed {
   at: string
+  // a copy from before a restart (b272): `saved` with its `as_of` time while the box is read again; `from_copy` the parts still from it
+  saved?: boolean
+  as_of?: string | null
+  from_copy?: string[]
+  last_good_as_of?: string | null
   workspaces: string[]
   latest: number
   products: RunsProduct[]
@@ -238,6 +243,10 @@ export interface SharedAgent {
 // `error`: why `cel shared list` gave no agents (its own words), else null
 export interface SharedFeed {
   at: string
+  saved?: boolean
+  as_of?: string | null
+  from_copy?: string[]
+  last_good_as_of?: string | null
   file: string | null
   agents: SharedAgent[]
   error: string | null

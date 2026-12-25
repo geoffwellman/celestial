@@ -39,6 +39,7 @@ import {
   type SharedAgent,
   type Step,
 } from "../runs"
+import { copyNote, heldWhile } from "../copied"
 import { useListKeys } from "../listDetail"
 import { NO_ANSWER, NOT_SURE_SENT, usePress } from "../press"
 import { WIDE, useMedia } from "../media"
@@ -795,6 +796,7 @@ function SharedAgents({ ws }: { ws: string }) {
   const data = feed.data
   let line = ""
   if (feed.error) line = `Could not read the shared agents: the dashboard server did not answer (${feed.error}).`
+  else if (copyNote(data)) line = copyNote(data) ?? ""
   else if (!data || data.loading.length) line = "Reading the shared agents."
   else if (data.error) line = `Could not read the shared agents: ${data.error}`
   else if (!data.agents.length) line = "No shared agents are declared on this box."
@@ -849,7 +851,10 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
   })
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
-  if (data?.loading.length) lines.push("Still reading runs.")
+  // a copy says the box is read again, with its time, in the words copied.ts gives every page; else what is still read is named
+  const copied = copyNote(data, "runs")
+  if (copied) lines.push(copied)
+  else if (data?.loading.length) lines.push("Still reading runs.")
   if (data?.refusal) lines.push(`${data.refusal} The runs are unknown until it is.`)
   else for (const u of data?.unavailable ?? []) lines.push(`Couldn't read ${u.slice("runs:".length) || "a workspace"}'s runs, so they are unknown.`)
 
@@ -926,6 +931,7 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
                   key={runKey(run)}
                   ws={ws}
                   run={run}
+                  held={heldWhile(data, `runs:${run.ws}`) !== null}
                   href={hrefOf(runKey(run))}
                   onNote={setNote}
                   onOpen={() => {
@@ -1085,8 +1091,9 @@ function RecurringJobs({ jobs, ws, loading, unread }: { jobs: RecurringJob[]; ws
 }
 
 // One run's row: its ask opens its page, and its own Stop and Start fresh sit in the row, so the owner acts on a run
-// without opening it. The state and the said line are cel's words.
-function RunTableRow({ ws, run, href, onNote, onOpen }: { ws: string; run: RunRow; href: string; onNote: (text: string) => void; onOpen: () => void }) {
+// without opening it. The state and the said line are cel's words. `held`: the row is from a copy, so both wait until its
+// workspace's runs are read.
+function RunTableRow({ ws, run, held, href, onNote, onOpen }: { ws: string; run: RunRow; held: boolean; href: string; onNote: (text: string) => void; onOpen: () => void }) {
   const ask = askOf(run.input)
   const said = run.said && run.said !== STATUS_WORD[run.status] ? run.said : ""
   return (
@@ -1113,7 +1120,7 @@ function RunTableRow({ ws, run, href, onNote, onOpen }: { ws: string; run: RunRo
       <td data-label="Cost" className="num">{`${usd(run.cost_usd)} / ${usd(run.budget_usd)}`}</td>
       <td data-label="Time" className="num">{span(run.active_secs)}</td>
       <td>
-        <RunActions r={{ ws: run.ws, product: run.product, id: run.id }} status={run.status} ask={ask} compact onNote={onNote} />
+        <RunActions r={{ ws: run.ws, product: run.product, id: run.id }} status={run.status} ask={ask} held={held} compact onNote={onNote} />
       </td>
     </tr>
   )
@@ -1125,12 +1132,14 @@ function RunActions({
   r,
   status,
   ask,
+  held = false,
   compact = false,
   onNote,
 }: {
   r: RunRef
   status: string
   ask: string
+  held?: boolean
   compact?: boolean
   onNote: (text: string) => void
 }) {
@@ -1151,10 +1160,10 @@ function RunActions({
   }
   return (
     <span className="run-actions" data-compact={compact || undefined}>
-      <Button disabled={!LIVE(status)} aria-disabled={busy !== null || undefined} aria-label={`Stop run ${r.id}`} data-agent-confirm={`Stops run ${r.id}: nothing more of it runs, and its open card is closed`} onClick={() => act("stop")}>
+      <Button disabled={held || !LIVE(status)} aria-disabled={busy !== null || undefined} aria-label={`Stop run ${r.id}`} data-agent-confirm={`Stops run ${r.id}: nothing more of it runs, and its open card is closed`} onClick={() => act("stop")}>
         {busy === "stop" ? "Stopping…" : "Stop"}
       </Button>{" "}
-      <Button disabled={!ask} aria-disabled={busy !== null || undefined} aria-label={`Start fresh: run ${r.id}'s ask again`} data-agent-confirm={`Starts run ${r.id}'s ask again as a new run`} onClick={() => act("fresh")}>
+      <Button disabled={held || !ask} aria-disabled={busy !== null || undefined} aria-label={`Start fresh: run ${r.id}'s ask again`} data-agent-confirm={`Starts run ${r.id}'s ask again as a new run`} onClick={() => act("fresh")}>
         {busy === "fresh" ? "Starting…" : "Start fresh"}
       </Button>
     </span>

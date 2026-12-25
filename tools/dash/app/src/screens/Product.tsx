@@ -4,8 +4,9 @@ import { useEffect, useState } from "react"
 import type { AgentError, Home, PullRequest, Product as ProductRow } from "../api"
 import { productKey, useBacklog, type Item } from "../backlog"
 import { type Decision, type DecisionsState } from "../decisions"
-import { copiedLine } from "../copied"
+import { copiedLine, copiedOnce, heldWhile } from "../copied"
 import { plural, resetAt } from "../format"
+import { parsePipelineKey } from "../pipelines"
 import { LandAll } from "../landAll"
 import { landHeld, usePulls } from "../prs"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
@@ -20,6 +21,9 @@ import { Settings } from "./Settings"
 
 // how many Needs you rows the Overview shows before its link to the rest
 const NEEDS_YOU_ROWS = 3
+
+// a tab's words for what it draws from Home's copy
+const COPY_LINE = "Reading the box again; this is the list from"
 
 const TABS = [
   { value: "overview", label: "Overview" },
@@ -68,7 +72,12 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
   const standing = [leadName, `${row.name}-orch`].map((name) => ({ name, agent: home.agents.find((a) => a.ws === row.ws && a.name === name) ?? null }))
   // THIS WEEK's landed count: the merged read may still be loading, have failed, or have counted the PRs landed in the week
   const landedText = merged.data ? `${landed?.length ?? 0} landed` : merged.error ? "landed unknown" : "landed: reading"
+  // what this overview shows from a copy (b272), said once: the box's own list, the runs' spend and the talk status
+  const copy = copiedOnce(COPY_LINE, [home, "agents", "fleet", "prs"], [runs.data], [talk.data])
+  const landWaits = heldWhile(home, "prs", "approvals")
   return (
+    <>
+    {copy && <p className="meta" role="status">{copy}</p>}
     <div className="grid prod-overview">
       <section className="card" aria-labelledby="product-needs-h">
         <h2 id="product-needs-h">Needs you</h2>
@@ -123,7 +132,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
         {landable.length ? (
           <ul className="ov-rows">
             {landable.map((p) => {
-              const held = landHeld(p)
+              const held = landHeld(p) ?? landWaits
               const text = `${p.repo}#${p.number} ${p.title}`
               return (
                 <li key={p.url} className="ov-row">
@@ -191,8 +200,10 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
         }}
         prs={landing ? [landing] : []}
         title={landing ? `Land ${landing.repo}#${landing.number}` : "Land"}
+        waits={landWaits}
       />
     </div>
+    </>
   )
 }
 
@@ -230,9 +241,13 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
   useEffect(() => {
     if (only) navigate(productHref(new URLSearchParams(search), only), true)
   }, [only, search])
-  if (!home) return <div className="screen product"><p className="empty">Reading the product.</p></div>
-  const row = home.products.find((p) => productKey(p) === key) ?? null
-  if (!row) {
+  const reading = <p className="empty">Reading the product.</p>
+  const row = home?.products.find((p) => productKey(p) === key) ?? null
+  // the address names the workspace and the product, so a tab that needs no more than that does not wait for Home's answer (b272);
+  // once it is in, a product this box has not got is said below
+  const at = row ?? (home ? null : parsePipelineKey(key))
+  if (!home && !at) return <div className="screen product">{reading}</div>
+  if (!at) {
     return (
       <div className="screen product">
         <h1 tabIndex={-1}>Product</h1>
@@ -261,12 +276,13 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
       </div>
     )
   }
-  const copied = copiedLine(home, "Reading the box again; this is the list from", "agents", "fleet", "prs")
+  // each tab says the time of its own copy; the agents are Home's
+  const copied = tab === "agents" ? copiedLine(home, COPY_LINE, "agents", "fleet") : null
   return (
     <div className="screen product">
       <header className="screen-head">
-        <p className="product-crumb muted">Product · {row.ws} workspace</p>
-        <h1 tabIndex={-1}>{row.name}</h1>
+        <p className="product-crumb muted">Product · {at.ws} workspace</p>
+        <h1 tabIndex={-1}>{at.name}</h1>
         {copied && <p className="meta" role="status">{copied}</p>}
       </header>
       <Tabs
@@ -283,16 +299,16 @@ export function Product({ ws, home, inbox }: { ws: string; home: Home | null; in
             </TabsTab>
           ))}
         </TabsList>
-        <TabsPanel value="overview">{tab === "overview" && <Overview row={row} home={home} inbox={inbox} />}</TabsPanel>
-        <TabsPanel value="backlog">{tab === "backlog" && <Backlog ws={row.ws} product={key} />}</TabsPanel>
-        <TabsPanel value="runs">{tab === "runs" && <Runs ws={ws} reads={row.ws} product={key} />}</TabsPanel>
-        <TabsPanel value="pulls">{tab === "pulls" && <PullRequests ws={ws} scope={row} />}</TabsPanel>
-        <TabsPanel value="agents">{tab === "agents" && <AgentsPanel agents={home.agents.filter((a) => a.ws === row.ws && a.product === row.name)} reading={home.loading.includes("agents") && !home.agents.length} unavailable={home.unavailable.includes("agents")} scope={`for ${row.name}`} />}</TabsPanel>
-        <TabsPanel value="pipeline">{tab === "pipeline" && <PipelinePanel ws={row.ws} product={row.name} />}</TabsPanel>
+        <TabsPanel value="overview">{tab === "overview" && (row && home ? <Overview row={row} home={home} inbox={inbox} /> : reading)}</TabsPanel>
+        <TabsPanel value="backlog">{tab === "backlog" && <Backlog ws={at.ws} product={key} />}</TabsPanel>
+        <TabsPanel value="runs">{tab === "runs" && <Runs ws={ws} reads={at.ws} product={key} />}</TabsPanel>
+        <TabsPanel value="pulls">{tab === "pulls" && (row ? <PullRequests ws={ws} scope={row} /> : reading)}</TabsPanel>
+        <TabsPanel value="agents">{tab === "agents" && (home ? <AgentsPanel held={heldWhile(home, "agents")} agents={home.agents.filter((a) => a.ws === at.ws && a.product === at.name)} reading={home.loading.includes("agents") && !home.agents.length} unavailable={home.unavailable.includes("agents")} scope={`for ${at.name}`} /> : reading)}</TabsPanel>
+        <TabsPanel value="pipeline">{tab === "pipeline" && <PipelinePanel ws={at.ws} product={at.name} />}</TabsPanel>
         <TabsPanel value="settings">
           {tab === "settings" && <>
-            {row.lanes.filter((l) => l.error).map((l) => <p className="notice" key={l.name}>{l.name} ({stateOf(l)})</p>)}
-            <Settings ws={row.ws} product={key} />
+            {row?.lanes.filter((l) => l.error).map((l) => <p className="notice" key={l.name}>{l.name} ({stateOf(l)})</p>)}
+            <Settings ws={at.ws} product={key} />
           </>}
         </TabsPanel>
       </Tabs>

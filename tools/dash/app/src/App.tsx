@@ -17,6 +17,7 @@ import { Home } from "./screens/Home"
 import { Product } from "./screens/Product"
 import { PipelinesRedirect } from "./screens/Pipelines"
 import { GiveWork } from "./giveWork"
+import { heldWhile } from "./copied"
 import { LandAll } from "./landAll"
 import { productKey } from "./backlog"
 import { Risk } from "./screens/Risk"
@@ -242,7 +243,7 @@ function Shell() {
           </main>
         </div>
       </div>
-      <LandAll open={landing} onOpenChange={setLanding} prs={feed.data?.prs ?? []} />
+      <LandAll open={landing} onOpenChange={setLanding} prs={feed.data?.prs ?? []} waits={heldWhile(feed.data, "prs", "approvals")} />
     </div>
   )
 }

@@ -6,6 +6,7 @@ import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-s
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { useEffect, useRef, useState } from "react"
 import { dayOnly, dayTime, plural } from "../format"
+import { copyNote, heldWhile } from "../copied"
 import { WITH, agentRows, namedRows, post, usd, useTalkStatus, type Check, readTranscript, type Draft, type Line, type News, type Recipient, type TalkProduct, type TalkRecord } from "../talk"
 import { Markdown } from "../markdown"
 import { useTalkSession } from "../talkSession"
@@ -292,6 +293,9 @@ export function Talk({ ws }: { ws: string }) {
 
   const notices: string[] = []
   if (status.error) notices.push(`The dashboard server did not answer (${status.error}). Trying again.`)
+  // a copy says the box is read again, with its time (copied.ts); a voice's sign-in and whether it can be used are the copy's until then
+  const copied = copyNote(data)
+  if (copied) notices.push(copied)
   if (voiceNow ? !voiceNow.configured && (voiceNow.line || data?.line) : data?.line) notices.push((voiceNow?.line || data?.line) as string)
   if (!secure) notices.push(INSECURE)
   if (said) notices.push(said)
@@ -360,7 +364,7 @@ export function Talk({ ws }: { ws: string }) {
               <ul className="tk-agents">
                 {list.map((row) => {
                   const isLive = !!live && live.ws === row.ws && live.product === row.product && live.to === row.to
-                  const off = busy || !voiceReady || !secure
+                  const off = busy || !voiceReady || !secure || heldWhile(data) !== null
                   return (
                     <li
                       key={row.key}
@@ -468,7 +472,7 @@ export function Talk({ ws }: { ws: string }) {
                 <p className="meta">
                   Voice: {voiceNow?.label ?? data?.label}.{shownCheck ? ` ${checkLine(shownCheck)}` : " The connection has not been checked yet."}
                 </p>
-                <Button disabled={!(voiceNow ? voiceNow.configured : data?.configured) || busy || !!checking?.startsWith("Opening")} onClick={check}>
+                <Button disabled={!(voiceNow ? voiceNow.configured : data?.configured) || busy || !!checking?.startsWith("Opening") || heldWhile(data) !== null} onClick={check}>
                   Check the connection
                 </Button>
                 <p className="meta">Opens a short real session and waits for a reply; counted as two minutes.</p>
