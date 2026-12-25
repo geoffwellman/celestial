@@ -589,7 +589,7 @@ enum Refusal {
 fn admit(id: &str, model: &str, reserve: u64) -> Result<(String, String), Refusal> {
     let now = util::now();
     let mut verdict = None;
-    let mut warnings = Vec::new();
+    let mut warn = false;
     let res =
         receipt::update(id, |x| {
             let mut say = |r: Refusal| {
@@ -625,12 +625,14 @@ fn admit(id: &str, model: &str, reserve: u64) -> Result<(String, String), Refusa
             x.usage.requests += 1;
             x.usage.reserved += reserve;
             x.last_active_at = now;
-            warnings = x.cap_warnings(now);
+            warn = !x.cap_warnings(now).is_empty();
             Ok(())
         });
     match res {
         Ok(x) => {
-            spend::warn_cap(&x, warnings);
+            if warn {
+                spend::warn_cap(id);
+            }
             Ok((x.owner, x.provider))
         }
         Err(e) => Err(verdict.unwrap_or(Refusal::Failed(e.0))),
@@ -639,17 +641,17 @@ fn admit(id: &str, model: &str, reserve: u64) -> Result<(String, String), Refusa
 
 /// Releases a request's reservation and books what it used.
 fn settle(id: &str, owner: &str, provider: &str, reserved: u64, used: u64) {
-    let mut warnings = Vec::new();
+    let mut warn = false;
     let now = util::now();
     let res = receipt::update(id, |x| {
         x.usage.reserved = x.usage.reserved.saturating_sub(reserved);
         x.roll_window(now);
         x.usage.tokens = x.usage.tokens.saturating_add(used);
-        warnings = x.cap_warnings(now);
+        warn = !x.cap_warnings(now).is_empty();
         Ok(())
     });
-    if let Ok(x) = res {
-        spend::warn_cap(&x, warnings);
+    if res.is_ok() && warn {
+        spend::warn_cap(id);
     }
     let mut e = ledger::Entry::new(id, owner, provider, "model", 0.0);
     e.tokens = used;

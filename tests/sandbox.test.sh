@@ -461,6 +461,50 @@ test_sandbox_a_cap_warning_that_hangs_never_holds_up_the_request() {
   rm -rf "$T"
 }
 
+# A CAP WARNING THAT COULD NOT BE SENT IS SENT LATER, to the reader who missed it alone, and is never lost without a word:
+# a mailbox that cannot be written (a folder in its place) fails the first send, and the reaper's pass sends it once it can.
+test_sandbox_a_cap_warning_that_failed_is_sent_by_the_reaper_to_that_reader_alone() {
+  _sbx || return 1
+  local tok id gport pport out code i down up
+  _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
+  gport="$(cat "$T/gport")"
+  port_reserve pport || return 1
+  _proxy_at "" || return 1
+  _notes() { [ -f "$T/inbox/$1.jsonl" ] || { echo 0; return; }; jq -r --arg to "$2" --arg m "$3" 'select(.to == $to and (.message | contains($m))) | .id' "$T/inbox/$1.jsonl" | wc -l | tr -d ' '; }
+  mkdir -p "$T/inbox"
+  for down in "demo w1" "default root"; do
+    up="default root"; [ "$down" = "demo w1" ] || up="demo w1"
+    out="$(_cel sandbox create --provider fake --owner w1 --purpose agent --workspace demo --agent w1 \
+      --models m1 --max-requests 100 --max-tokens 12 --per-day)" || return 1
+    tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
+    [ ! -f "$T/inbox/${down% *}.jsonl" ] || mv "$T/inbox/${down% *}.jsonl" "$T/kept"
+    mkdir "$T/inbox/${down% *}.jsonl"
+    code="$(curl -s -m 10 -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
+      -d '{"model":"m1","max_tokens":1}' "http://127.0.0.1:$pport/v1/chat/completions")"
+    assert_eq "$code" 200 || { cat "$T/body"; return 1; }
+    # shellcheck disable=SC2086 # "<mailbox> <reader>" is two words
+    for i in $(seq 1 100); do [ "$(_notes $up "$id")" = 1 ] && grep -q "$id: the cap warning to ${down#* } was not sent" "$T/proxy.log" && break; sleep 0.1; done
+    assert_eq "$(_notes $up "$id")" 1 || { echo "$up did not get it while $down could not"; cat "$T/proxy.log"; return 1; }
+    assert_contains "$(cat "$T/proxy.log")" "$id: the cap warning to ${down#* } was not sent, and is tried again: cel inbox send ${down#* }: " || return 1
+    rmdir "$T/inbox/${down% *}.jsonl"; [ ! -f "$T/kept" ] || mv "$T/kept" "$T/inbox/${down% *}.jsonl"
+    for i in 1 2; do _cel sandbox reap --once >/dev/null || return 1; done
+    assert_eq "$(_notes $down "$id") $(_notes $up "$id")" "1 1" || { echo "after two passes ($down could not be written at first)"; cat "$T"/inbox/*.jsonl; return 1; }
+  done
+  # one that never could be sent: when its sandbox ends, root is told once, by name
+  out="$(_cel sandbox create --provider fake --owner w1 --purpose agent --workspace demo --agent w1 \
+    --models m1 --max-requests 100 --max-tokens 12 --per-day)" || return 1
+  tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
+  mv "$T/inbox/demo.jsonl" "$T/kept"; mkdir "$T/inbox/demo.jsonl"
+  curl -s -m 10 -o "$T/body" -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
+    -d '{"model":"m1","max_tokens":1}' "http://127.0.0.1:$pport/v1/chat/completions" || return 1
+  for i in $(seq 1 100); do grep -q "$id: the cap warning to w1 was not sent" "$T/proxy.log" && break; sleep 0.1; done
+  _cel sandbox destroy "$id" >/dev/null 2>&1
+  for i in 1 2; do _cel sandbox reap --once >/dev/null || return 1; done
+  assert_eq "$(_notes default root "$id ended before these warnings could be sent - to w1: ")" 1 || { cat "$T/inbox/default.jsonl"; return 1; }
+  kill "$PROXY_PID" 2>/dev/null; unset PROXY_PID
+  rm -rf "$T"
+}
+
 test_sandbox_proxy_listens_on_loopback_only() {
   _sbx || return 1
   local rc=0 out

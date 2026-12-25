@@ -22,6 +22,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::provider::Any;
 use crate::{bail, boxconfig, ledger, paths, receipt, util, Error, Result};
@@ -211,46 +213,127 @@ fn notice(title: &str, msg: &str, group: &str) -> Result<()> {
     Ok(())
 }
 
-/// A cap warning (receipt::cap_warnings) to the agent in the sandbox, whose
-/// mail the relay carries in, and to root.
+/// Sends the cap warnings receipt `id` has just come to owe
+/// (receipt::cap_warnings).
 ///
-/// Detached: the sends run on a thread of their own, which waits for each
-/// `cel inbox send` (so none is left a zombie), and the caller - a model
-/// request in the proxy - never waits for them, however slow they are.
-pub fn warn_cap(r: &receipt::Receipt, msgs: Vec<String>) {
-    if msgs.is_empty() {
-        return;
-    }
-    let (id, agent, ws) = (r.id.clone(), r.agent.clone(), r.workspace.clone());
+/// Detached: the sends run on a thread of their own, and the caller - a model
+/// request in the proxy - never waits for them, however slow they are. What
+/// this does not send (a send that failed, this process stopped) the receipt
+/// still owes, and the reaper's next pass sends.
+pub fn warn_cap(id: &str) {
+    let id = id.to_string();
     let _ = std::thread::Builder::new()
         .name("cap-warning".into())
         .spawn(move || {
-            for msg in msgs {
-                let fp = format!("sandbox-cap:{id}:{msg}");
-                if let Some(a) = &agent {
-                    let _ = send_to(a, &ws, &msg, &fp);
-                }
-                let _ = send(&msg, &fp);
+            for e in send_owed(&id, true) {
+                eprintln!("cel sandbox: {e}");
             }
         });
 }
 
+/// Sends the mail receipt `id` owes (`usage.owed`): a cap warning to the agent
+/// in the sandbox, whose mail the relay carries in, and to root. Each is tried
+/// on its own and leaves the receipt once it is sent; what failed is returned
+/// with its reason and tried again by the next call. A sandbox that has ended
+/// owes root one word naming what was never sent (Receipt::owe_ended).
+///
+/// One sender at a time for a sandbox: with `wait` this one waits its turn,
+/// else it leaves the mail to the one at it.
+pub fn send_owed(id: &str, wait: bool) -> Vec<String> {
+    send_owed_with(id, wait, |o, ws, fp| send_to(&o.to, ws, &o.msg, fp))
+}
+
+fn send_owed_with(
+    id: &str,
+    wait: bool,
+    mut send: impl FnMut(&receipt::Owed, &str, &str) -> Result<()>,
+) -> Vec<String> {
+    let owing = || -> Result<Option<(receipt::Lock, receipt::Receipt)>> {
+        let Some(turn) = receipt::owed_lock(id, wait)? else {
+            return Ok(None);
+        };
+        let r = receipt::load(id)?;
+        if r.state.live() || r.usage.owed.is_empty() {
+            return Ok(Some((turn, r)));
+        }
+        let r = receipt::update(id, |x| {
+            x.owe_ended();
+            Ok(())
+        })?;
+        Ok(Some((turn, r)))
+    };
+    let (_turn, r) = match owing() {
+        Ok(Some(x)) => x,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![format!("{id}: its cap warnings were not sent: {e}")],
+    };
+    let mut errs = Vec::new();
+    for o in &r.usage.owed {
+        let ws = if o.to == "root" {
+            owner_ws()
+        } else {
+            r.workspace.clone()
+        };
+        if let Err(e) = send(o, &ws, &format!("sandbox-cap:{id}:{}", o.msg)) {
+            errs.push(format!(
+                "{id}: the cap warning to {} was not sent, and is tried again: {e}",
+                o.to
+            ));
+            continue;
+        }
+        let sent = receipt::update(id, |x| {
+            x.usage.owed.retain(|y| y != o);
+            Ok(())
+        });
+        if let Err(e) = sent {
+            errs.push(format!(
+                "{id}: the cap warning to {} was sent, but its receipt could not be written: {e}",
+                o.to
+            ));
+        }
+    }
+    errs
+}
+
+/// How long one `cel inbox send` may take. A mailbox can be held or stuck, and
+/// neither the next reader's mail nor the reaper's pass may wait on it for
+/// ever. A send stopped here is tried again; had it got as far as its item,
+/// the second folds into that one (`--fp`).
+const SEND_LIMIT: Duration = Duration::from_secs(20);
+
+/// Runs `c` to its end, or stops it after `limit`.
+fn bounded(c: &mut Command, limit: Duration) -> Result<Output> {
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let end = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("no answer within {limit:?}: stopped");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(child.wait_with_output()?)
+}
+
 fn send_to(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
-    let me = std::env::current_exe()?;
-    let o = std::process::Command::new(me)
-        .args([
-            "inbox",
-            "send",
-            to,
-            msg,
-            "--from",
-            "cel-sandbox",
-            "--kind",
-            "escalation",
-        ])
-        .args(["--workspace", ws, "--fp", fp])
-        .stdin(std::process::Stdio::null())
-        .output()?;
+    let mut c = Command::new(std::env::current_exe()?);
+    c.args([
+        "inbox",
+        "send",
+        to,
+        msg,
+        "--from",
+        "cel-sandbox",
+        "--kind",
+        "escalation",
+    ])
+    .args(["--workspace", ws, "--fp", fp]);
+    let o = bounded(&mut c, SEND_LIMIT).map_err(|e| Error(format!("cel inbox send {to}: {e}")))?;
     if !o.status.success() {
         bail!(
             "cel inbox send {to}: {}",
@@ -269,7 +352,8 @@ fn send_to(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::receipt::tests::{tmp_home, ENV};
+    use crate::receipt::tests::{sample, tmp_home, ENV};
+    use crate::receipt::{Caps, State};
 
     #[test]
     fn ceiling_defaults_reads_and_fails_closed() {
@@ -287,6 +371,118 @@ mod tests {
         fs::create_dir(&f).unwrap(); // a folder where the file should be: unreadable
         assert!(ceiling().is_err());
         fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Records `sbx-o`, running, which has just come to owe its agent `w1` and
+    /// root the same warning.
+    fn owing() {
+        std::env::remove_var("CEL_REGISTRY");
+        let mut r = sample("sbx-o");
+        r.state = State::Running;
+        r.agent = Some("w1".into());
+        r.token_sha256 = Some("x".into());
+        r.caps = Caps {
+            max_tokens: 100,
+            max_requests: 10,
+            token_expires_at: u64::MAX,
+            ..Caps::default()
+        };
+        r.usage.tokens = 80;
+        assert_eq!(r.cap_warnings(5).len(), 1);
+        receipt::create(&r).unwrap();
+    }
+
+    #[test]
+    fn a_warning_that_fails_is_tried_again_for_that_reader_alone() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        for (down, up) in [("w1", "root"), ("root", "w1")] {
+            let d = tmp_home();
+            owing();
+            let mut sent = Vec::new();
+            let errs = send_owed_with("sbx-o", false, |o, _, _| {
+                if o.to == down {
+                    bail!("disk full");
+                }
+                sent.push(o.to.clone());
+                Ok(())
+            });
+            assert_eq!(errs.len(), 1, "{errs:?}");
+            assert!(
+                errs[0].contains(&format!("to {down} ")) && errs[0].contains("disk full"),
+                "{errs:?}"
+            );
+            for _ in 0..2 {
+                let errs = send_owed_with("sbx-o", false, |o, _, _| {
+                    sent.push(o.to.clone());
+                    Ok(())
+                });
+                assert!(errs.is_empty(), "{errs:?}");
+            }
+            assert_eq!(sent, [up, down], "each once, however many calls");
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_warning_never_sent_before_the_end_is_named_to_root_once() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        owing();
+        receipt::update("sbx-o", |x| {
+            x.state = State::Destroyed;
+            Ok(())
+        })
+        .unwrap();
+        let mut tried = Vec::new();
+        for ok in [false, true, true] {
+            send_owed_with("sbx-o", false, |o, _, _| {
+                tried.push((o.to.clone(), o.msg.clone()));
+                if !ok {
+                    bail!("disk full");
+                }
+                Ok(())
+            });
+        }
+        assert_eq!(tried.len(), 2, "one that failed, one sent: {tried:?}");
+        assert_eq!(tried[0], tried[1]);
+        let (to, msg) = &tried[1];
+        assert_eq!(to, "root");
+        for part in ["sbx-o ended before", "to w1: ", "to root: ", "--max-tokens"] {
+            assert!(msg.contains(part), "{part:?} is not in {msg}");
+        }
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn senders_at_the_same_time_send_each_warning_once() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        owing();
+        let sent = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for wait in [true, true, false, false] {
+                let sent = &sent;
+                s.spawn(move || {
+                    send_owed_with("sbx-o", wait, |o, _, _| {
+                        std::thread::sleep(Duration::from_millis(50));
+                        sent.lock().unwrap().push(o.to.clone());
+                        Ok(())
+                    })
+                });
+            }
+        });
+        assert_eq!(*sent.lock().unwrap(), ["w1", "root"]);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_stuck_send_is_stopped_at_its_limit() {
+        let began = Instant::now();
+        let e = bounded(Command::new("sleep").arg("30"), Duration::from_millis(100)).unwrap_err();
+        assert!(e.0.contains("no answer within 100ms"), "{e}");
+        assert!(began.elapsed() < Duration::from_secs(10));
+        let o = bounded(Command::new("echo").arg("hi"), Duration::from_secs(10)).unwrap();
+        assert_eq!(o.stdout, b"hi\n");
     }
 
     #[test]
