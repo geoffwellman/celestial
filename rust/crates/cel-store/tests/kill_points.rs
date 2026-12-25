@@ -539,13 +539,18 @@ fn a_writer_that_appends_during_a_back_has_its_line_taken_once() {
     assert!(r.contains("took 1 late line"), "{r}");
     let mb = mixed::open(&d);
     assert_eq!(
-        ids(mb.as_ref(), WS).iter().filter(|i| i.as_str() == "2000").count(),
+        ids(mb.as_ref(), WS)
+            .iter()
+            .filter(|i| i.as_str() == "2000")
+            .count(),
         1,
         "the late line is in the mail once"
     );
     back(&d, WS).unwrap().unwrap();
     assert_eq!(
-        text(&d, &format!("{WS}.jsonl")).matches(r#""id":"2000""#).count(),
+        text(&d, &format!("{WS}.jsonl"))
+            .matches(r#""id":"2000""#)
+            .count(),
         1,
         "and the files hold it once after the bring-back"
     );
