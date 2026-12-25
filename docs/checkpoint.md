@@ -550,7 +550,9 @@ calls a record holds:
 
 - `products`: one object per product, with the figures of **`cel checkpoint
   gate --json`'s object for it**, field for field and number for number: the
-  calls of the last 90 days, labelled and unlabelled, the gate's numbers
+  calls of the last 90 days, labelled and unlabelled (`unlabelled` is every
+  call not counted yet: `no_label` with no label, and `outcome_misses` whose
+  outcome is not a match and waits for your answer), the gate's numbers
   since the last reset (`gate`) and what it needs (`needs`), what the labels
   came to in 90 days (`window`), the 3x3 table of calls against your labels
   (`table[call][label]`) and the last reset (`reset`). The page adds the
@@ -568,7 +570,8 @@ The rest is read when the page needs it:
 
 - `/api/v2/checkpoint/calls?ws&product=<ws>/<product>&filter&n`: the newest
   `n` rows of a product under a filter (`all`, `misses`, `careful` for ask
-  and block, `unlabelled`), and how many it has. Every row of the last 90
+  and block, `unlabelled`, `likely` for an outcome that is not a match), and
+  how many it has. Every row of the last 90
   days is there; older calls count for nothing and are not sent (`cel
   checkpoint show` and `list` still read them).
 - `/api/v2/checkpoint/call?ws&product&id`, or `?ws&pr=<repo>#<n>` for a pull

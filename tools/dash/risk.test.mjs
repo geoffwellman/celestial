@@ -6,7 +6,7 @@ import { PAGE, callOfCard, riskCall, riskCalls, riskCards, riskFirst, riskRecord
 const call = (n, over = {}) => ({
   ws: 'alpha', product: 'widget', kind: 'call', id: `widget#${n}@${String(n).padStart(40, '0')}`, repo: 'widget', pr: n, head: String(n).padStart(40, '0'),
   at: new Date(Date.UTC(2026, 11, 1) + n * 60000).toISOString(), call: ['land', 'ask', 'block'][n % 3], score: 10, floors: ['ship-infra'], label: n % 4 ? 'land' : null,
-  result: n % 4 ? (n % 3 ? 'cautious' : 'match') : null, note: 'as it was', happened: 'landed unchanged', made: { via: 'land' },
+  result: n % 4 ? (n % 3 ? 'cautious' : 'match') : null, source: n % 4 ? (n % 5 ? 'owner' : 'outcome') : null, note: 'as it was', happened: 'landed unchanged', made: { via: 'land' },
   evidence: { floors: [{ case: 'ship-infra', evidence: [{ file: 'ci.yml', what: 'a CI workflow' }] }], points: [{ signal: 'coverage', points: 10 }], reasons: ['long '.repeat(40)], signals: { files: 3 } },
   ...over,
 });
@@ -42,13 +42,16 @@ test("each filter's count is of every call, and is what that filter lists", () =
   const feed = feedOf(2000);
   const { counts } = riskFirst(feed).products[0];
   assert.equal(counts.all, 2000);
-  for (const filter of ['all', 'misses', 'careful', 'unlabelled']) {
+  for (const filter of ['all', 'misses', 'careful', 'unlabelled', 'likely']) {
     const some = riskCalls(feed, { product: 'alpha/widget', filter, n: PAGE });
     assert.equal(some.total, counts[filter], filter);
     assert.equal(some.calls.length, PAGE, filter);
     assert.equal(riskCalls(feed, { product: 'alpha/widget', filter, n: 9999 }).calls.length, counts[filter], filter);
   }
-  assert.ok(counts.misses > PAGE && counts.careful > PAGE && counts.unlabelled > PAGE);
+  assert.ok(counts.misses > PAGE && counts.careful > PAGE && counts.unlabelled > PAGE && counts.likely > PAGE);
+  // a miss by its outcome alone is marked as one, and no other row is
+  const marked = riskCalls(feed, { product: 'alpha/widget', n: 9999 }).calls.filter((c) => c.likely).map((c) => c.id);
+  assert.deepEqual(marked, riskCalls(feed, { product: 'alpha/widget', filter: 'likely', n: 9999 }).calls.map((c) => c.id));
 });
 
 test('the first product is the one called most recently, and its rows are its own', () => {
@@ -66,7 +69,7 @@ test('a timeout row keeps its budget, and counts under All alone', () => {
   const feed = feedOf(0);
   feed.calls = [{ ws: 'alpha', product: 'widget', kind: 'timeout', id: 'widget#1@a', repo: 'widget', pr: 1, head: 'a', at: '2026-12-01T00:00:00Z', via: 'land', budget_seconds: 60 }];
   const first = riskFirst(feed);
-  assert.deepEqual(first.products[0].counts, { all: 1, misses: 0, careful: 0, unlabelled: 0 });
+  assert.deepEqual(first.products[0].counts, { all: 1, misses: 0, careful: 0, unlabelled: 0, likely: 0 });
   assert.deepEqual(first.calls, feed.calls);
 });
 

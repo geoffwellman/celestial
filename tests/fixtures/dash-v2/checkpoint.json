@@ -15,6 +15,8 @@
       "calls": 0,
       "labelled": 0,
       "unlabelled": 0,
+      "no_label": 0,
+      "outcome_misses": 0,
       "window": {
         "matches": 0,
         "matches_outcome": 0,
@@ -93,6 +95,8 @@
       "calls": 13,
       "labelled": 11,
       "unlabelled": 2,
+      "no_label": 2,
+      "outcome_misses": 0,
       "window": {
         "matches": 9,
         "matches_outcome": 0,

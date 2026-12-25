@@ -268,6 +268,9 @@ def _gate(records, now, rules):
         "calls": len(recent),
         "labelled": len(done),
         "unlabelled": len(recent) - len(done),
+        # its two parts: calls with no label at all, and calls whose outcome is not a match, which wait for the owner's answer
+        "no_label": sum(not r["label"] for r in recent),
+        "outcome_misses": sum(bool(r["label"]) for r in recent) - len(done),
         "window": tally(done),
         "reset": last[1] if last else None,
         "resets": [x[1] for x in resets],

@@ -15,6 +15,8 @@ export const FILTERS = {
   misses: (r) => r.kind === 'call' && !!r.result && r.result !== 'match',
   careful: (r) => r.kind === 'call' && r.call !== 'land',
   unlabelled: (r) => r.kind === 'call' && !r.label,
+  // its outcome is not a match, and an outcome alone counts no miss: gate.py leaves it out of every count until the owner answers
+  likely: (r) => r.kind === 'call' && r.source === 'outcome' && r.result !== 'match',
 };
 
 const keyOf = (x) => `${x.ws}/${x.product}`;
@@ -22,13 +24,13 @@ const keyOf = (x) => `${x.ws}/${x.product}`;
 // a row as the list draws it: no evidence, no note, no reasons
 const rowOf = (r) => ({
   ws: r.ws, product: r.product, kind: r.kind, id: r.id, repo: r.repo, pr: r.pr, head: r.head, at: r.at,
-  ...(r.kind === 'call' ? { call: r.call, score: r.score ?? null, result: r.result ?? null } : { via: r.via ?? null, budget_seconds: r.budget_seconds ?? null }),
+  ...(r.kind === 'call' ? { call: r.call, score: r.score ?? null, result: r.result ?? null, ...(FILTERS.likely(r) ? { likely: true } : {}) } : { via: r.via ?? null, budget_seconds: r.budget_seconds ?? null }),
 });
 
 const resetOf = (r) => (Array.isArray(r?.unsafe) && r.unsafe.length > NAMED ? { ...r, unsafe: r.unsafe.slice(0, NAMED), unsafe_more: r.unsafe.length - NAMED } : r);
 
 export function riskFirst(feed) {
-  const counts = new Map(feed.products.map((p) => [keyOf(p), { all: 0, misses: 0, careful: 0, unlabelled: 0 }]));
+  const counts = new Map(feed.products.map((p) => [keyOf(p), Object.fromEntries(Object.keys(FILTERS).map((f) => [f, 0]))]));
   for (const r of feed.calls) {
     const mine = counts.get(keyOf(r));
     for (const f of Object.keys(FILTERS)) if (FILTERS[f](r)) mine[f] += 1;

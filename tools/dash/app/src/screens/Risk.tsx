@@ -65,6 +65,7 @@ function Tag({ call }: { call: Call }) {
 
 function Outcome({ r }: { r: ListedRow }) {
   if (r.kind === "timeout") return <span className="ck-result">no call</span>
+  if (r.likely) return <span className="ck-result" data-result="likely">likely miss</span>
   if (r.result) return <span className="ck-result" data-result={r.result}>{RESULT[r.result]}</span>
   return <span className="ck-result" data-result="unlabelled">unlabelled</span>
 }
@@ -78,6 +79,8 @@ function didText(r: CallRecord) {
 }
 
 function resultText(r: CallRecord) {
+  // an outcome alone counts no miss and resets nothing (gate.py)
+  if (r.source === "outcome" && r.result !== "match") return "Likely miss, by its outcome: not counted until you answer"
   const why = r.counted ? "counted" : !r.window ? "older than 90 days, not counted" : "made before the last reset, not counted"
   switch (r.result) {
     case "match":
@@ -305,9 +308,10 @@ function Ring({ label, value, need, note }: { label: string; value: number; need
 
 // The card at the top: the three rings, small, toward the point where the checkpoint may land low-risk PRs itself, and one
 // line of totals. The numbers behind them are in the fold below the calls (GateNumbers).
-function Gate({ p }: { p: Figures }) {
+function Gate({ p, onLikely }: { p: Figures; onLikely: () => void }) {
   const g = p.gate
   const need = p.needs
+  const one = p.outcome_misses === 1
   return (
     <section className="panel ck-gate" aria-label="Gate progress">
       <h2>Before it may land low-risk PRs itself</h2>
@@ -323,7 +327,17 @@ function Gate({ p }: { p: Figures }) {
       </div>
       <p className="meta ck-totals">
         Gate {g.met ? "met" : "not met"} · {plural(g.matches_owner, "match", "matches")} from your answers, {g.matches_outcome} from outcomes ·{" "}
-        {p.unlabelled} unlabelled · {p.window.unsafe_misses} unsafe {p.window.unsafe_misses === 1 ? "miss" : "misses"} in {p.window_days} days · rules {p.rules}
+        {p.unlabelled} not counted yet
+        {p.unlabelled > 0 && `: ${p.no_label} with no label`}
+        {p.outcome_misses > 0 && (
+          <>
+            ,{" "}
+            <button type="button" className="ck-link" onClick={onLikely}>
+              {p.outcome_misses} that {one ? "looks" : "look"} like a miss and {one ? "waits" : "wait"} for your answer
+            </button>
+          </>
+        )}{" "}
+        · {p.window.unsafe_misses} unsafe {p.window.unsafe_misses === 1 ? "miss" : "misses"} in {p.window_days} days · rules {p.rules}
       </p>
     </section>
   )
@@ -390,8 +404,16 @@ function GateNumbers({ p }: { p: Figures }) {
               <dd>{g.overlay ? "declared" : <>none <span className="meta">(it cannot leave record-only)</span></>}</dd>
             </div>
             <div>
-              <dt>Unlabelled</dt>
-              <dd>{p.unlabelled}</dd>
+              <dt>With no label</dt>
+              <dd>
+                {p.no_label} <span className="meta">(not counted)</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Likely misses, by their outcome</dt>
+              <dd>
+                {p.outcome_misses} <span className="meta">(not counted until you answer)</span>
+              </dd>
             </div>
             <div>
               <dt>Gate</dt>
@@ -577,6 +599,7 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   const [filter, setFilter] = useState<Filter>("all")
   const [more, setMore] = useState({ at: "", n: PAGE })
   const [call, setCall] = useState<string | null>(null)
+  const callsHead = useRef<HTMLHeadingElement>(null)
 
   const data = feed.data
   const version = data?.at ?? ""
@@ -689,11 +712,19 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
       )
     return (
       <>
-        <Gate p={product} />
+        <Gate
+          p={product}
+          onLikely={() => {
+            setFilter("likely")
+            callsHead.current?.focus()
+          }}
+        />
         {needs}
         <section className="panel" aria-labelledby="ck-calls-h">
           <header>
-            <h2 id="ck-calls-h">Calls</h2>
+            <h2 id="ck-calls-h" ref={callsHead} tabIndex={-1}>
+              Calls
+            </h2>
             <p>
               {plural(total, "call")} in the last {product.window_days} days
               {older && <span className="meta">{older}</span>}
@@ -704,6 +735,7 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
               <SegmentedControlItem value="misses">Misses</SegmentedControlItem>
               <SegmentedControlItem value="careful">Ask and block</SegmentedControlItem>
               <SegmentedControlItem value="unlabelled">Unlabelled</SegmentedControlItem>
+              <SegmentedControlItem value="likely">Likely misses</SegmentedControlItem>
             </SegmentedControl>
           </header>
           {!total ? (

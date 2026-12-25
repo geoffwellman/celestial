@@ -318,7 +318,9 @@ export function buildBox(root, { repo = REPO_ROOT, seed = 20251223, now = Date.n
         head: sha, base: 'main', call: 'block', title: `Settings page ${k}`, summary: '', score: 65, floors: [], points: [], process: [],
         signals: { files: 2, changed_lines: 40, code_files: 1, ui_files: k % 3, t2_cases: [], case_evidence: {} }, mode: 'record', rules: 'r5', overlay: true };
     });
-    writeLines(join(root, w.name, '.cel', 'checkpoint', 'calls.jsonl'), calls);
+    // half of them landed all the same, 14 days on: a miss by its outcome, which waits for the owner's answer
+    const outcomes = calls.filter((_, k) => k % 2 === 1).map((c) => ({ kind: 'label', id: c.id, label: 'land', by: null, via: 'outcome', source: 'outcome', at: c.at }));
+    writeLines(join(root, w.name, '.cel', 'checkpoint', 'calls.jsonl'), [...calls, ...outcomes]);
   }
 
   // accounts and quota: the gateway's pools and the subscriptions' windows

@@ -536,11 +536,11 @@ main {
   color: var(--ui-muted-foreground);
 }
 
-h1:focus {
+:is(h1, #ck-calls-h):focus {
   outline: none;
 }
 
-h1:focus-visible {
+:is(h1, #ck-calls-h):focus-visible {
   outline: 2px solid var(--ui-ring-border);
 }
 
@@ -1591,6 +1591,13 @@ td.meta {
 .ck-result[data-result="unlabelled"] {
   border-style: dashed;
   color: var(--ui-muted-foreground);
+}
+
+/* a miss by its outcome alone: not counted, so not drawn as a miss that was */
+.ck-result[data-result="likely"] {
+  border-style: dashed;
+  border-color: currentColor;
+  color: var(--ck-ask);
 }
 
 .ck-gate {
@@ -5055,6 +5062,7 @@ main .home-card a,
   outline-offset: -2px;
 }
 .st-link:focus-visible,
+.ck-link:focus-visible,
 .st-input:focus-visible {
   outline: 2px solid var(--ui-ring);
   outline-offset: 2px;
@@ -5156,7 +5164,8 @@ main .home-card a,
   color: var(--bad);
   font-size: 0.75rem;
 }
-.st-link {
+.st-link,
+.ck-link {
   background: none;
   border: 0;
   padding: 0;
@@ -5332,6 +5341,7 @@ main .home-card a,
   .run-table.phone-stack .run-ask .ro { white-space: normal; overflow-wrap: anywhere; }
   .run-table.phone-stack td[data-label]::before { display: inline; margin-inline-end: 0.5rem; }
   .sk-kinds,
+  .risk .panel > header [data-slot="segmented-control"],
   .talk .toolbar [data-slot="segmented-control"] { flex-wrap: wrap; max-width: 100%; height: auto; }
   /* what was said may hold a long link: it wraps, never widening the page */
   .talk > * { min-width: 0; overflow-wrap: anywhere; }
