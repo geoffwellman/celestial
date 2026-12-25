@@ -513,17 +513,21 @@ const parseLines = (out) => out.split('\n').filter(Boolean).flatMap((l) => { try
 // When each card was answered, dropped or put off here: a read that began before that still lists it, so it is left out of
 // that read, and the card he has just answered does not come back until the next one. A read that begins later is believed.
 const goneAt = new Map();
+// `cel decide list` exits 1 when a mailbox could not be read, with the other workspaces' cards on its output: those are
+// shown. A run that failed with no card on it is a failed read, and the last list stands.
+const listCards = (...more) => new Promise((resolve) =>
+  execFile(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json', ...more], { timeout: 30000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+    const cards = parseLines(out || '');
+    resolve(!err || (err.code === 1 && cards.length) ? cards : null);
+  }));
 const readDecisions = async () => {
   const began = Date.now();
   for (const [id, at] of goneAt) if (began - at > 120000) goneAt.delete(id); // longer than any read runs
   const still = (d) => !(goneAt.get(String(d?.id)) >= began);
-  const [out, later] = await Promise.all([
-    run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json'], 30000),
-    run(join(CEL_ROOT, 'bin/cel'), ['decide', 'list', '--json', '--deferred'], 30000),
-  ]);
-  if (out === null) return undefined;
-  const list = parseLines(out).filter(still);
-  if (later !== null) deferredServed = parseLines(later).filter(still);
+  const [open, later] = await Promise.all([listCards(), listCards('--deferred')]);
+  if (open === null) return undefined;
+  const list = open.filter(still);
+  if (later !== null) deferredServed = later.filter(still);
   decisionAt.clear();
   for (const d of [...list, ...deferredServed]) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;

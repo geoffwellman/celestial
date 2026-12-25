@@ -99,6 +99,22 @@ test_dash_an_answered_card_stays_gone_when_an_older_read_ends() {
   _dd_down; rm -rf "$W"
 }
 
+# One workspace's mailbox that cannot be read keeps no other workspace's new card off the page.
+test_dash_an_unreadable_mailbox_keeps_no_other_card_off_the_page() {
+  _dd_boot
+  local i got="" url="http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha"
+  for i in {1..40}; do curl -sf -m 20 "$url" | jq -e '.loading == [] and (.items | length) == 1' >/dev/null && break; sleep 0.2; done
+  printf '{}\n' > "$T/inbox/bundle.jsonl"; chmod 000 "$T/inbox/bundle.jsonl"
+  CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$DD_CTX" --title "how many?" --option "2::two" --option "1::one" >/dev/null 2>&1
+  for i in {1..60}; do
+    got="$(curl -sf -m 20 "$url" | jq -c '[.items[].title] | sort')"
+    [[ "$got" != *"how many?"* ]] || break
+    sleep 0.5
+  done
+  assert_eq "$got" '["how many?","pick a style"]'
+  _dd_down
+}
+
 test_dash_drop_needs_a_reason_and_tells_the_asker() {
   _dd_boot
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"drop\",\"value\":\"\"}" -H "x-cel-csrf: $TOKEN")" "400"

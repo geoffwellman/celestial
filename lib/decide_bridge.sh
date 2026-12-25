@@ -240,20 +240,24 @@ _db_answers() {
 }
 
 # Where a decide id lives, open or not: {ws, open, answer_id, via, answer,
-# reasked}; nothing when no mailbox has it.
+# reasked}; nothing when no mailbox has it. Not found while a mailbox could
+# not be read is a failure, not an absence: the answer must not be taken for
+# a question this box does not hold.
 _db_lookup() { # <id>
-  local ws f r
-  for ws in $(_decide_all_ws); do
-    f="$(cmd_inbox path --workspace "$ws")" && [ -f "$f" ] || continue
-    r="$(jq -cs --arg id "$1" --arg ws "$ws" '
+  local ws r all rc=0
+  all="$(_decide_all_records)" || rc=1
+  # only the workspaces with a line that names the id
+  for ws in $({ grep -F "\"$1\"" <<< "$all" || true; } | _decide_records_ws); do
+    r="$(_decide_records_of "$ws" <<< "$all" | { jq -cs --arg id "$1" --arg ws "$ws" '
       (map(select(.kind == "decision" and .to == "owner" and .id == $id)) | first) as $d
       | if $d == null then empty else
           (map(select(.kind == "resolution" and .ref == $id)) | first) as $r
           | {ws: $ws, open: ($r == null), answer_id: ($r.answer_id // ""), via: ($r.via // ""),
              answer: ($r.answer // ""), by: ($r.by // ""),
-             reasked: any(.[]; .kind == "decision" and .reasked_from == $id)} end' "$f" 2>/dev/null || true)"
+             reasked: any(.[]; .kind == "decision" and .reasked_from == $id)} end' 2>/dev/null || true; })"
     [ -z "$r" ] || { printf '%s\n' "$r"; return 0; }
   done
+  return "$rc"
 }
 
 # One of the owner's answers. 1 only when it could not be applied and must be
@@ -263,7 +267,7 @@ _db_apply() { # <answer json>
   ref="$(jq -r '.ref // "" | tostring' <<< "$a")"; ans="$(jq -r '.answer // ""' <<< "$a")"
   [ -n "$ref" ] || return 0
   aid="$(jq -r 'if (.id // "" | tostring) != "" then (.id | tostring) else "\(._batch):\(.ref):\(.answered_at // "")" end' <<< "$a")"
-  info="$(_db_lookup "$ref")"
+  info="$(_db_lookup "$ref")" || { _db_fail apply "could not read the mailbox to find $ref - left unapplied"; return 1; }
   case "$ans" in
     undone) _db_undone "$ref" "$info"; return ;;
     option|text) kind=decision ;;
@@ -280,7 +284,7 @@ _db_apply() { # <answer json>
     printf 'cel decide bridge: dropped a late Focus Flow answer to %s - it was closed here first\n' "$ref" >&2
     _db_mark_withdraw "$ref"; return 0
   fi
-  rec="$(_decide_find "$ref")"
+  rec="$(_decide_find "$ref")" || { _db_fail apply "could not read the mailbox to find $ref - left unapplied"; return 1; }
   if [ "$(_decide_annotate "$rec" | jq -r .mine)" != true ]; then
     printf 'cel decide bridge: dropped a Focus Flow answer to %s - it is routed to someone other than the owner\n' "$ref" >&2
     _db_mark_withdraw "$ref"; return 0
@@ -332,7 +336,7 @@ _db_apply() { # <answer json>
     return 0
   fi
   # answered here in the meantime: the first answer wins
-  info="$(_db_lookup "$ref")"
+  info="$(_db_lookup "$ref")" || info=""
   if [ -n "$info" ] && [ "$(jq -r .open <<< "$info")" != true ]; then
     printf 'cel decide bridge: dropped a late Focus Flow answer to %s - it was closed here first\n' "$ref" >&2
     _db_mark_withdraw "$ref"; return 0
@@ -357,12 +361,12 @@ _db_undone() { # <id> <lookup json>
 }
 
 _db_refile() { # <ws> <id> <the answer taken back> <who gave it> - under the decide lock
-  local f new rec title asker msg
-  f="$(cmd_inbox path --workspace "$1")" || return 1
+  local mail new rec title asker msg
+  mail="$(cmd_inbox export --workspace "$1" --kind "$_DECIDE_READ_KINDS")" || return 1
   # filed again already (a pass that did not save its cursor)
-  ! jq -se --arg id "$2" 'any(.[]; .kind == "decision" and .reasked_from == $id)' "$f" >/dev/null 2>&1 || return 0
-  rec="$(jq -cs --arg id "$2" "$_DECIDE_LATEST_JQ"' . as $all
-    | [.[] | select(.kind == "decision" and .to == "owner" and .id == $id)] | first | if . then _latest($all) else empty end' "$f")"
+  ! printf '%s\n' "$mail" | jq -se --arg id "$2" 'any(.[]; .kind == "decision" and .reasked_from == $id)' >/dev/null 2>&1 || return 0
+  rec="$(printf '%s\n' "$mail" | jq -cs --arg id "$2" "$_DECIDE_LATEST_JQ"' . as $all
+    | [.[] | select(.kind == "decision" and .to == "owner" and .id == $id)] | first | if . then _latest($all) else empty end')"
   [ -n "$rec" ] || return 1
   new="$(date +%s%N)"
   _decide_append "$1" "$(jq -c --arg id "$new" --arg ts "$(date -Is)" --arg ref "$2" '
@@ -389,7 +393,7 @@ _db_refile() { # <ws> <id> <the answer taken back> <who gave it> - under the dec
 
 _db_mirror() {
   local open m="$_DB_TMP/mirror.json" h="$_DB_TMP/hashes.json"
-  open="$(decide_all_json)"
+  open="$(decide_all_json)" || { _db_fail mirror "a mailbox cannot be read - the Focus Flow cards are not mirrored this pass"; return 1; }
   [ -z "$open" ] || open="$(_decide_annotate "$open")"
   # The owner's own: unrouted, or routed to this login's person - and a
   # question or a to-do, never a routine notice. A decision

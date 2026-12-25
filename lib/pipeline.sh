@@ -922,7 +922,7 @@ pipeline_job_runtime() { # <ws> <product> <lane>
 # counts as its findings: the PR's review alias unless named (a shared QA
 # job's is its QA alias).
 pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since> [<alias>]
-  local ws="$1" repo="$2" n="$3" head="$4" base="$5" since="$6" alias="${7:-}" repodir rec at mb box sent=""
+  local ws="$1" repo="$2" n="$3" head="$4" base="$5" since="$6" alias="${7:-}" repodir rec at mb sent=""
   # shellcheck source=lib/solo.sh
   . "${BASH_SOURCE[0]%/*}/solo.sh"
   repodir="$ws/repos/$repo"
@@ -934,12 +934,10 @@ pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since> [<alias>]
   rec="$(solo_review_get "$ws" "$repo" "$n")"
   at="$(jq -r '.at // ""' <<<"${rec:-null}" 2>/dev/null)"
   if [ -z "$rec" ] || [ -z "$at" ] || [ "$(date -d "$at" +%s 2>/dev/null || echo 0)" -lt "$since" ]; then rec=null; fi
-  box="$(cmd_inbox path --workspace "$(ws_name "$ws")")" || { echo "the mailbox of $ws cannot be found (cel inbox path)"; return 1; }
-  if [ -e "$box" ]; then
-    sent="$(jq -Rr --arg f "${alias:-$(cel_alias_norm "$repo/pr-$n-review")}" --arg s "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S)" \
-      'fromjson? | select(type == "object" and .from == $f and ((.ts // "") >= $s)) | .message // empty | strings' "$box" 2>/dev/null)" \
-      || { echo "the mail its review alias sent cannot be read from $box"; return 1; }
-  fi
+  sent="$(set -o pipefail; cmd_inbox export --workspace "$(ws_name "$ws")" --if-exists 2>/dev/null \
+    | jq -Rr --arg f "${alias:-$(cel_alias_norm "$repo/pr-$n-review")}" --arg s "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S)" \
+      'fromjson? | select(type == "object" and .from == $f and ((.ts // "") >= $s)) | .message // empty | strings' 2>/dev/null)" \
+    || { echo "the mail its review alias sent cannot be read from the mailbox of $ws"; return 1; }
   { git -C "$repodir" diff --no-color --no-ext-diff -U0 "$mb" "$head" 2>/dev/null \
       | sed -n '/^\(+++\|---\) \(a\/\|b\/\|\/dev\/null\)/d; s/^[-+]//p'
     [ -z "$sent" ] || printf '%s\n' "$sent"; } \

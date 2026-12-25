@@ -21,6 +21,7 @@ cmd_inbox() { # the mailbox is $T/inbox/<ws>.jsonl
   case "$sub" in
     path) if [ "$dir" = 1 ]; then printf '%s' "$T/inbox"; elif [ -n "$ws" ]; then printf '%s/inbox/%s.jsonl' "$T" "$ws"; else printf '{"workspace":"alpha","known":true}'; fi ;;
     append) cat >> "$T/inbox/$ws.jsonl" ;;
+    export) if [ -f "$T/inbox/$ws.jsonl" ]; then cat "$T/inbox/$ws.jsonl"; fi ;;
     whoami) printf 'tester' ;;
     *) return 0 ;;
   esac
@@ -45,7 +46,7 @@ _card_fixture() {
 _audit() { cmd_skills audit "$@" 2>&1; }
 _card() { jq -r '.card' <<< "$(_audit --json)"; }
 _answer() { # <id> <label>: what cel decide answer records on the card
-  printf '%s\n' "$(jq -nc --arg id "$1" --arg a "$2" '{id: "r1", ts: "2027-03-02T00:00:00+00:00", kind: "resolution", ref: $id, by: "owner", to: "owner", answer: $a}')" >> "$T/inbox/alpha.jsonl"
+  printf '%s\n' "$(jq -nc --arg id "$1" --arg a "$2" '{id: "r1", ts: "2027-03-02T00:00:00+00:00", kind: "resolution", ref: $id, by: "owner", to: "owner", answer: $a}')" | cmd_inbox append --workspace alpha
 }
 _open_cards() { _DECIDE_DEFERRED=with decide_open_json alpha | jq -s '[.[] | select(.title == "Learned skills not read in 60 days")]'; }
 

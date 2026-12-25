@@ -258,7 +258,7 @@ _rt_settle() {
 # through `cel inbox`, so they are served with it; `cel pr land` and `cel
 # agent start` refuse the window outright (rt_require_current): in it no reviewer is
 # launched and nothing is landed.
-RT_SKEW_INBOX=" send append notice read count wait watch open resolve path mail "
+RT_SKEW_INBOX=" send append notice read count wait watch open resolve path mail export cursors workspaces "
 
 rt_skew_serves() { # <args...>
   [ "${1:-}" = inbox ] || return 1

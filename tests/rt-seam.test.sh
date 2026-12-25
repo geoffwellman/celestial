@@ -214,6 +214,34 @@ test_rt_seam_update_window_serves_mail_from_the_installed_runtime() {
   # the library path every bash command mails by (decide, status, steward)
   out="$(source "$CEL_ROOT/lib/rt.sh"; cmd_inbox count --for widget-orch --workspace demo 2>/dev/null)" || return 1
   assert_eq "$out" 0 || return 1
+  # and the reads the bash commands take their records from, so cel decide goes on too
+  local c
+  for c in "export --workspace demo" "export --all-workspaces --kind status" "cursors --workspace demo" workspaces; do
+    # shellcheck disable=SC2086 # the verb and its arguments
+    "$CEL_ROOT/bin/cel" inbox $c >/dev/null 2>"$CEL_INBOX_DIR/err" || { echo "cel inbox $c was refused in the window: $(cat "$CEL_INBOX_DIR/err")"; return 1; }
+  done
+  printf '%s\n' '{"id":"500","ts":"2026-12-20T00:00:00+00:00","to":"owner","from":"demo-orch","kind":"decision","title":"Pick one","fp":"decide:pick","asker":"demo-orch","options":[{"label":"a","tradeoff":"y"}]}' >> "$CEL_INBOX_DIR/demo.jsonl"
+  assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .id)" 500 || return 1
+  rm -rf "$CEL_INBOX_DIR"
+}
+
+# A runtime older than a flag the bash commands use refuses it (the same mailbox protocol, so it is served): cel decide
+# then fails and says so, and never answers that there is no decision.
+test_rt_seam_update_window_a_flag_the_runtime_lacks_is_a_failure_not_an_empty_answer() {
+  _seam_window || return 1
+  local cel="$XDG_DATA_HOME/cel/bin/$_SEAM_OTHER/cel" out rc=0
+  rm -f "$cel"
+  cat > "$cel" <<EOS
+#!/usr/bin/env bash
+case " \$* " in *" export "*" --kind "*|*" export "*" --if-exists "*) echo "cel inbox export: unknown argument '--kind'"; exit 1 ;; esac
+exec "$CEL_SUITE_RT_BIN" "\$@"
+EOS
+  chmod +x "$cel"
+  printf '%s\n' '{"id":"500","ts":"2026-12-20T00:00:00+00:00","to":"owner","from":"demo-orch","kind":"decision","title":"Pick one","fp":"decide:pick","asker":"demo-orch","options":[{"label":"a","tradeoff":"y"}]}' >> "$CEL_INBOX_DIR/demo.jsonl"
+  out="$("$CEL_ROOT/bin/cel" decide list 2>"$CEL_INBOX_DIR/err")" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  case "$out" in *"no open owner decisions"*) echo "a refused read was no decisions: $out"; return 1 ;; esac
+  assert_contains "$(cat "$CEL_INBOX_DIR/err")" "a mailbox could not be read" || return 1
   rm -rf "$CEL_INBOX_DIR"
 }
 
