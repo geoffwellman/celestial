@@ -5,7 +5,10 @@ import { onTalkLive, refreshMs } from "./liveTalk"
 // The Risk checkpoint record page, GET /api/v2/checkpoint: its shape is
 // docs/checkpoint-feed.schema.json. Every number and every row is
 // tools/checkpoint/gate.py's, exactly as `cel checkpoint gate --json` gives
-// them; nothing here or on the screen counts.
+// them; nothing here or on the screen counts. The first answer is the
+// figures, how many calls each filter has and one product's newest rows
+// (tools/dash/risk.mjs), the same size however long the record grows; the
+// rest is a part asked for when the page needs it (usePart).
 
 export type Call = "land" | "ask" | "block"
 export type Result = "match" | "cautious" | "unsafe" | "other"
@@ -78,6 +81,12 @@ export interface TimeoutRecord {
 
 export type Row = CallRecord | TimeoutRecord
 
+// a row as the list draws it: its evidence is the call's own part
+export type CallRow = Pick<CallRecord, "ws" | "product" | "kind" | "id" | "repo" | "pr" | "head" | "at" | "call" | "score" | "result">
+export type ListedRow = CallRow | TimeoutRecord
+
+export type Filter = "all" | "misses" | "careful" | "unlabelled"
+
 export interface Tally {
   matches: number
   matches_outcome: number
@@ -91,10 +100,11 @@ export interface Tally {
 }
 
 // A reset (tools/checkpoint/gate.py): an unsafe miss, or a replay under new
-// rules that found one.
+// rules that found one. The first answer names a few of the calls a replay
+// missed and counts the rest (`unsafe_more`); the record names them all.
 export type Reset =
   | { why: "unsafe miss"; id: string; repo: string; pr: number; call: Call; label: Call; at: string }
-  | { why: "rules change"; rules: string; unsafe: string[]; at: string }
+  | { why: "rules change"; rules: string; unsafe: string[]; unsafe_more?: number; at: string }
 
 export interface Replay {
   id: string | null
@@ -148,6 +158,12 @@ export interface ProductRecord {
   mode: string | null
 }
 
+// a product in the first answer: its figures, with its logs counted and not listed
+export interface Figures extends Omit<ProductRecord, "resets" | "replays" | "replay_due" | "floors"> {
+  counts: Record<Filter, number>
+  log: { resets: number; replays: number; replay_due: number }
+}
+
 // a record that could not be read, or counted: its progress is unknown
 export interface UnavailableProduct {
   ws: string
@@ -156,7 +172,7 @@ export interface UnavailableProduct {
   last_call?: undefined
 }
 
-export type Product = ProductRecord | UnavailableProduct
+export type Product = Figures | UnavailableProduct
 
 export interface CheckpointFeed {
   at: string
@@ -166,9 +182,40 @@ export interface CheckpointFeed {
   last_good_as_of?: string | null
   workspaces: string[]
   products: Product[]
-  calls: Row[]
+  // the product called most recently, whose newest rows `calls` holds
+  first: string | null
+  calls: ListedRow[]
   loading: string[]
   unavailable: string[]
+}
+
+export interface CallsPart {
+  at: string
+  product: string
+  filter: Filter
+  total: number
+  calls: ListedRow[]
+}
+export interface CallPart {
+  at: string
+  call: Row | null
+  // its place among its product's calls, newest first
+  place: number | null
+}
+export interface CardCall {
+  id: string
+  call: Call
+  evidence: Pick<Evidence, "floors" | "points">
+}
+export interface CardsPart {
+  at: string
+  // by the card's id: null for a call that is not in the record
+  cards: Record<string, CardCall | null>
+}
+export interface RecordPart {
+  at: string
+  product: string
+  record: ProductRecord
 }
 
 const REFRESH_MS = 8000
@@ -220,17 +267,39 @@ export function useCheckpoint(ws: string): CheckpointState {
 
 export const productKey = (p: { ws: string; product: string }) => `${p.ws}/${p.product}`
 
-export type Filter = "all" | "misses" | "careful" | "unlabelled"
+export const partPath = (part: "calls" | "call" | "cards" | "record", query: Record<string, string>) =>
+  `/api/v2/checkpoint/${part}?${new URLSearchParams(query)}`
 
-export function filterRows(rows: Row[], filter: Filter) {
-  switch (filter) {
-    case "misses":
-      return rows.filter((r) => r.kind === "call" && r.result !== null && r.result !== "match")
-    case "careful":
-      return rows.filter((r) => r.kind === "call" && r.call !== "land")
-    case "unlabelled":
-      return rows.filter((r) => r.kind === "call" && !r.label)
-    default:
-      return rows
-  }
+// A part of the record, read when its path is first given and again when `version` moves (the first answer's time: it moves
+// when the record does). `data` is the last part read and `path` the one it was read for, so a caller can keep drawing it
+// while the next is read; `error` is about the path asked for now, which is tried again.
+export function usePart<T>(path: string | null, version: string): { data: T | null; path: string | null; error: string | null } {
+  const [read, setRead] = useState<{ data: T; path: string } | null>(null)
+  const [failed, setFailed] = useState<{ path: string; error: string } | null>(null)
+  const [tries, setTries] = useState(0)
+  useEffect(() => {
+    if (!path) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const ask = async () => {
+      try {
+        const response = await fetch(path, { signal: controller.signal, headers: { accept: "application/json" } })
+        if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
+        const data = (await response.json()) as T
+        if (controller.signal.aborted) return
+        setRead({ data, path })
+        setFailed(null)
+      } catch (error) {
+        if (controller.signal.aborted) return
+        setFailed({ path, error: error instanceof Error ? error.message : String(error) })
+        timer = setTimeout(() => setTries((n) => n + 1), refreshMs(REFRESH_MS))
+      }
+    }
+    void ask()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [path, version, tries])
+  return { data: read?.data ?? null, path: read?.path ?? null, error: failed && failed.path === path ? failed.error : null }
 }

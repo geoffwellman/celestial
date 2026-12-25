@@ -1,15 +1,15 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { CallRecord, CheckpointFeed, Reset } from "../checkpoint"
+import type { CallRecord, Reset } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
-import { checkpointCalls, checkpointFeed, checkpointProduct, decisionsFeed, home, shellFeed } from "./fixture"
+import { checkpointAnswer, checkpointCalls, checkpointProduct, checkpointWhole, decisionsFeed, home, shellFeed, type CheckpointWhole } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
 
-let feed: CheckpointFeed | Error | "hang" = checkpointFeed()
+let feed: CheckpointWhole | Error | "hang" = checkpointWhole()
 const asked: string[] = []
 const posts: Record<string, unknown>[] = []
 // `recorded`: cel recorded the answer before it failed to say so, so the feed the page reads again no longer holds the card
@@ -41,10 +41,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
 })
 
 beforeEach(() => {
-  feed = checkpointFeed()
+  feed = checkpointWhole()
   asked.length = 0
   posts.length = 0
   reply = { status: 200, text: "ok" }
@@ -64,7 +65,7 @@ beforeEach(() => {
       if (url.startsWith("/api/v2/checkpoint")) {
         if (feed === "hang") return new Promise<Response>(() => {})
         if (feed instanceof Error) throw feed
-        return Response.json(feed)
+        return checkpointAnswer(url, feed, cards.items ?? [])
       }
       return Response.json(home())
     })
@@ -74,8 +75,11 @@ beforeEach(() => {
 const open = async (path = "/risk") => {
   history.replaceState(null, "", path)
   render(<App />)
-  return screen.findByRole("listbox", { name: "Calls" })
+  await screen.findByRole("listbox", { name: "Calls" })
+  await settled()
 }
+// every part the page asked for after its first answer has been read
+const settled = () => waitFor(() => expect(document.body).not.toHaveTextContent(/reading (its|them|these|more)/i))
 const calls = () => screen.getByRole("listbox", { name: "Calls" })
 // the fold below the calls keeps its text in the page while closed
 const numbers = () => screen.getByRole("region", { name: "Gate numbers", hidden: true })
@@ -138,14 +142,14 @@ test("the rules version shown is the one the feed gives, and none where no recor
   expect(intro()).toHaveTextContent("Rules r1 are starting values")
   first.unmount()
 
-  feed = checkpointFeed({ products: [checkpointProduct({ rules: "r2", latest_rules: "r2" })] })
+  feed = checkpointWhole({ products: [checkpointProduct({ rules: "r2", latest_rules: "r2" })] })
   const second = render(<App />)
   expect(await screen.findByRole("region", { name: "Hard floors and bands, rules r2" })).toBeInTheDocument()
   expect(screen.queryByRole("region", { name: "Hard floors and bands, rules r1" })).toBeNull()
   expect(intro()).toHaveTextContent("Rules r2 are starting values")
   second.unmount()
 
-  feed = checkpointFeed({ products: [], calls: [] })
+  feed = checkpointWhole({ products: [], calls: [] })
   render(<App />)
   expect(await screen.findByText("No product here has a checkpoint record yet.")).toBeInTheDocument()
   expect(intro()).toHaveTextContent("The rules are starting values")
@@ -154,7 +158,7 @@ test("the rules version shown is the one the feed gives, and none where no recor
 
 test("a reset by a rules change names the call the replay missed", async () => {
   const reset: Reset = { why: "rules change", rules: "r2", unsafe: ["widget#30@0123abcd"], at: "2026-12-04T09:00:00.000Z" }
-  feed = checkpointFeed({ products: [checkpointProduct({ reset, resets: [reset] })] })
+  feed = checkpointWhole({ products: [checkpointProduct({ reset, resets: [reset] })] })
   await open()
   expect(numbers()).toHaveTextContent(
     "rules r2 were replayed on your labelled calls and missed widget#30 (an unsafe miss)"
@@ -162,10 +166,10 @@ test("a reset by a rules change names the call the replay missed", async () => {
 })
 
 test("the resets log, newest first, and each rules change's replay with the calls it called differently", async () => {
-  const [widget] = checkpointFeed().products
+  const [widget] = checkpointWhole().products
   if (widget.unavailable) throw new Error("the fixture's widget is readable")
   const rules: Reset = { why: "rules change", rules: "r2", unsafe: ["widget#31@cc"], at: "2026-12-04T09:00:00.000Z" }
-  feed = checkpointFeed({
+  feed = checkpointWhole({
     products: [
       checkpointProduct({
         rules: "r2",
@@ -200,7 +204,7 @@ test("the resets log, newest first, and each rules change's replay with the call
 })
 
 test("calls older than 90 days are not drawn; the calls header says how many there are", async () => {
-  feed = checkpointFeed({ products: [checkpointProduct({ older_calls: 1 })] })
+  feed = checkpointWhole({ products: [checkpointProduct({ older_calls: 1 })] })
   await open()
   expect(screen.getByRole("heading", { name: "Calls" }).closest("header")).toHaveTextContent(
     "6 calls in the last 90 days Not shown: 1 older call, made more than 90 days ago, which count for nothing."
@@ -208,7 +212,7 @@ test("calls older than 90 days are not drawn; the calls header says how many the
 })
 
 test("a product with only calls older than 90 days says so, never that it has none", async () => {
-  feed = checkpointFeed({ products: [checkpointProduct({ older_calls: 40 })], calls: [] })
+  feed = checkpointWhole({ products: [checkpointProduct({ older_calls: 40 })], calls: [] })
   history.replaceState(null, "", "/risk")
   render(<App />)
   expect(
@@ -217,7 +221,7 @@ test("a product with only calls older than 90 days says so, never that it has no
 })
 
 test("no reset and no replay say so", async () => {
-  feed = checkpointFeed({ products: [checkpointProduct({ reset: null, resets: [] })] })
+  feed = checkpointWhole({ products: [checkpointProduct({ reset: null, resets: [] })] })
   await open()
   expect(screen.getByRole("region", { name: "Resets" })).toHaveTextContent("No reset in the last 90 days: every labelled call of those days counts.")
   expect(screen.getByRole("region", { name: "Rules changes replayed" })).toHaveTextContent("No rules change replayed yet.")
@@ -232,12 +236,13 @@ test("a record of a thousand calls draws the newest hundred, and a hundred more 
     pr: 1000 - i,
     at: new Date(Date.UTC(2026, 11, 5) - i * 60000).toISOString(),
   }))
-  feed = checkpointFeed({ products: [checkpointProduct({ calls: 1000 })], calls })
+  feed = checkpointWhole({ products: [checkpointProduct({ calls: 1000 })], calls })
   await open()
   expect(prs()).toHaveLength(100)
   expect(prs()[0]).toBe("widget#1000")
   expect(screen.getByText(/Showing the newest 100 of 1000\./)).toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "Show 100 more" }))
+  await settled()
   expect(prs()).toHaveLength(200)
   expect(prs()[199]).toBe("widget#801")
 })
@@ -246,19 +251,23 @@ test("filters: misses, ask and block, unlabelled", async () => {
   const user = userEvent.setup()
   await open()
   await user.click(screen.getByRole("radio", { name: "Misses" }))
+  await settled()
   expect(prs()).toEqual(["widget#31", "widget#29"])
   await user.click(screen.getByRole("radio", { name: "Ask and block" }))
+  await settled()
   expect(prs()).toEqual(["widget#33", "widget#32", "widget#31"])
   await user.click(screen.getByRole("radio", { name: "Unlabelled" }))
+  await settled()
   expect(prs()).toEqual(["widget#33"])
   expect(screen.getByRole("heading", { name: "Calls" }).closest("header")).toHaveTextContent("1 call")
 })
 
 test("a filter nothing matches says so", async () => {
   const user = userEvent.setup()
-  feed = checkpointFeed({ calls: checkpointFeed().calls.filter((c) => c.kind === "call" && c.result === "match") })
+  feed = checkpointWhole({ calls: checkpointWhole().calls.filter((c) => c.kind === "call" && c.result === "match") })
   await open()
   await user.click(screen.getByRole("radio", { name: "Misses" }))
+  await settled()
   expect(screen.getByText("None of widget's calls matches this filter.")).toBeInTheDocument()
 })
 
@@ -266,6 +275,7 @@ test("the selected call's floors, evidence, signals and outcome show beside the 
   const user = userEvent.setup()
   await open()
   await user.click(rowOf("widget#32"))
+  await settled()
   expect(detail()).toHaveTextContent("widget#32 · called block (15)")
   expect(detail()).toHaveTextContent(/Head ddddddd · rules r1 · recorded .* · record-only · via land by widget-orch/)
   const floors = within(detail()).getByRole("region", { name: "Hard floors" })
@@ -284,12 +294,14 @@ test("the selected call's floors, evidence, signals and outcome show beside the 
   }
 
   await user.click(rowOf("widget#33"))
+  await settled()
   expect(detail()).toHaveTextContent("widget#33 · called ask (25)")
   expect(within(detail()).getByRole("region", { name: "Hard floors" })).toHaveTextContent("No floor fired")
   expect(within(detail()).getByRole("region", { name: "Points" })).toHaveTextContent("t2-cases" + "access-deps" + "+15")
   expect(detail()).toHaveTextContent("You didlanded unchanged (not labelled)ResultUnlabelled: not counted")
 
   await user.click(rowOf("widget#34"))
+  await settled()
   expect(detail()).toHaveTextContent("widget#34 · no call")
   expect(detail()).toHaveTextContent("The land step ran out of its 60s budget, so no call was made on this head.")
 })
@@ -298,6 +310,7 @@ test("J and K move the selection, and the detail follows the selected call", asy
   const user = userEvent.setup()
   await open()
   await user.click(rowOf("widget#30"))
+  await settled()
   expect(detail()).toHaveTextContent("widget#30 · called land (8)")
   await user.keyboard("j")
   expect(detail()).toHaveTextContent("widget#29 · called land (17)")
@@ -319,20 +332,20 @@ test("reading, not answering and unreadable each say so, never an empty record",
   expect(screen.getByRole("status")).toHaveTextContent("The dashboard server did not answer (connection refused). Trying again.")
   second.unmount()
 
-  feed = checkpointFeed({ products: [], calls: [], unavailable: ["checkpoint:alpha"] })
+  feed = checkpointWhole({ products: [], calls: [], unavailable: ["checkpoint:alpha"] })
   const fourth = render(<App />)
   expect(await screen.findByText("Couldn't read the checkpoint's calls, so its progress is unknown.")).toBeInTheDocument()
   fourth.unmount()
 
-  feed = checkpointFeed({ products: [], calls: [] })
+  feed = checkpointWhole({ products: [], calls: [] })
   render(<App />)
   expect(await screen.findByText("No product here has a checkpoint record yet.")).toBeInTheDocument()
 })
 
 test("a product whose record couldn't be read stays in the picker, marked, and says so when chosen", async () => {
   const user = userEvent.setup()
-  const [, gadget] = checkpointFeed().products
-  feed = checkpointFeed({
+  const [, gadget] = checkpointWhole().products
+  feed = checkpointWhole({
     products: [gadget, { ws: "alpha", product: "widget", unavailable: true }],
     calls: [],
     unavailable: ["checkpoint:alpha/widget"],
@@ -357,7 +370,7 @@ test("a product with no calls yet says so; the top bar's workspace narrows the f
   expect(await screen.findByText(/No calls recorded for gadget yet/)).toBeInTheDocument()
   expect(screen.queryByRole("region", { name: "Gate progress" })).toBeNull()
 
-  feed = checkpointFeed({ workspaces: ["beta"], products: [checkpointProduct({ ws: "beta", product: "gadget", calls: 0, last_call: null })], calls: [] })
+  feed = checkpointWhole({ workspaces: ["beta"], products: [checkpointProduct({ ws: "beta", product: "gadget", calls: 0, last_call: null })], calls: [] })
   await user.click(screen.getByRole("combobox", { name: "Workspace" }))
   await user.click(await screen.findByRole("option", { name: "beta" }))
   await waitFor(() => expect(asked).toContain("/api/v2/checkpoint?ws=beta"))
@@ -386,10 +399,12 @@ test("an agent finds every control by name, filters and opens a call; nothing it
   for (const pr of prs()) expect(list.items!.some((i) => i.label.includes(pr)), `${pr} is not offered`).toBe(true)
   let result = await agent.act({ steps: [{ ref: "Show calls", action: "setValue", args: ["misses"] }] })
   expect(result.ok, result.error?.message).toBe(true)
+  await settled()
   expect(prs()).toEqual(["widget#31", "widget#29"])
   const pick = list.items!.find((i) => i.label.includes("widget#29"))!
   result = await agent.act({ steps: [{ ref: list.ref, action: "setValue", args: [pick.value] }] })
   expect(result.ok, result.error?.message).toBe(true)
+  await settled()
   expect(detail()).toHaveTextContent("widget#29 · called land (17)")
   expect(detail()).toHaveTextContent("You didasked: missing tests")
   result = await agent.act({ steps: [{ ref: "I'd land", action: "press" }] })
@@ -398,7 +413,7 @@ test("an agent finds every control by name, filters and opens a call; nothing it
 
 test("outcome labels and your answers are counted and shown apart", async () => {
   const base = checkpointProduct()
-  feed = checkpointFeed({
+  feed = checkpointWhole({
     products: [checkpointProduct({
       window: { ...base.window, matches: 51, matches_outcome: 50, matches_owner: 1 },
       gate: { ...base.gate, matches: 51, matches_outcome: 50, matches_owner: 1 },
@@ -412,10 +427,12 @@ test("outcome labels and your answers are counted and shown apart", async () => 
   expect(gate).toHaveTextContent("From outcomes50 (they count toward matches only, from 14 days after a PR lands)")
   expect(gate).toHaveTextContent("Risky catches and correct blocks come from your answers only")
   await userEvent.click(rowOf("widget#30"))
+  await settled()
   expect(detail()).toHaveTextContent("widget#30 · called land (8)")
   expect(detail()).toHaveTextContent("What happenedlanded")
   expect(detail()).toHaveTextContent("Label fromits outcome, not your answer: it counts toward matches only")
   await userEvent.click(rowOf("widget#32"))
+  await settled()
   expect(detail()).toHaveTextContent("widget#32 · called block (15)")
   expect(detail()).toHaveTextContent("Label fromyour answer")
 })
@@ -429,6 +446,7 @@ test("each call's row and detail keep the values the table and drawer asserted",
   const meta = (pr: string) => [...rowOf(pr).querySelectorAll(".meta")].map((m) => m.textContent)
 
   await user.click(rowOf("widget#32"))
+  await settled()
   expect(meta("widget#32")[0]).toMatch(/^4 Dec 05:00 · block$/)
   expect(meta("widget#32")[1]).toBe("match")
   expect(heading()).toBe("widget#32 · called block (15)")
@@ -437,6 +455,7 @@ test("each call's row and detail keep the values the table and drawer asserted",
   expect(detail()).toHaveTextContent("You didblockedResultMatch: counted")
 
   await user.click(rowOf("widget#33"))
+  await settled()
   expect(meta("widget#33")[0]).toMatch(/ · ask$/)
   expect(meta("widget#33")[1]).toBe("unlabelled")
   expect(heading()).toBe("widget#33 · called ask (25)")
@@ -446,13 +465,16 @@ test("each call's row and detail keep the values the table and drawer asserted",
   expect(detail()).toHaveTextContent("You didlanded unchanged (not labelled)ResultUnlabelled: not counted")
 
   await user.click(rowOf("widget#29"))
+  await settled()
   expect(heading()).toBe("widget#29 · called land (17)")
   expect(meta("widget#29")[1]).toBe("unsafe miss · reset")
 
   await user.click(rowOf("widget#31"))
+  await settled()
   expect(meta("widget#31")[1]).toBe("cautious miss")
 
   await user.click(rowOf("widget#34"))
+  await settled()
   expect(meta("widget#34")[0]).toMatch(/ · timed out$/)
   expect(meta("widget#34")[1]).toBe("no call")
   expect(heading()).toBe("widget#34 · no call")
@@ -545,10 +567,10 @@ test("a call no floor named a file for lists what the score found behind More; a
 })
 
 test("a card is about the call at the head its title names, not a newer call on the same PR", async () => {
-  const base = checkpointFeed()
+  const base = checkpointWhole()
   // a newer call on widget#32 (land, another head) came after the card asking about the block at dddddddddddd
   const newer = { ...(base.calls.find((r) => r.kind === "call" && r.pr === 32) as CallRecord), head: "f".repeat(40), id: "widget#32@f", call: "land" as const, at: "2026-12-05T09:00:00.000Z" }
-  feed = checkpointFeed({ calls: [newer, ...base.calls] })
+  feed = checkpointWhole({ calls: [newer, ...base.calls] })
   cards = decisionsFeed({ items: [riskCard("9001", "widget#32", { title: `Risk check: widget#32 at ${"d".repeat(12)}` })] })
   await open()
   await screen.findByRole("region", { name: "Calls that need you" })
@@ -695,7 +717,7 @@ test("a call card shows one line of what changed and one of what set it off; eve
       ],
     },
   }
-  feed = checkpointFeed({ calls: [touched, ...rows.filter((r) => r !== base)] })
+  feed = checkpointWhole({ calls: [touched, ...rows.filter((r) => r !== base)] })
   cards = decisionsFeed({ items: [riskCard("9001", "widget#32")] })
   const user = userEvent.setup()
   await open()
@@ -728,8 +750,207 @@ test("the voice showing a call past the first hundred highlights that call, not 
     pr: 1000 - i,
     at: new Date(Date.UTC(2026, 11, 5) - i * 60000).toISOString(),
   }))
-  feed = checkpointFeed({ products: [checkpointProduct({ calls: 300 })], calls })
+  feed = checkpointWhole({ products: [checkpointProduct({ calls: 300 })], calls })
   await open("/risk?ws=alpha&pr=widget%23850&shown=1")
   await waitFor(() => expect(detail()).toHaveTextContent("widget#850"))
   expect(rowOf("widget#850")).toHaveAttribute("aria-selected", "true")
 })
+
+// --- the first answer, and what is asked for after it (b273) -------------------------------------------------------------
+
+// <n> calls of one product, newest first, one a minute: every tenth asked and not labelled, every seventh a miss
+const many = (n: number, over: Partial<CallRecord> = {}): CallRecord[] => {
+  const [ask, , , , one] = checkpointCalls() as CallRecord[]
+  return Array.from({ length: n }, (_, i) => ({
+    ...(i % 10 === 0 ? ask : one),
+    result: i % 10 === 0 ? null : i % 7 === 0 ? "unsafe" : "match",
+    ...over,
+    id: `widget#${n - i}@${String(i).padStart(40, "0")}`,
+    pr: n - i,
+    at: new Date(Date.UTC(2026, 11, 5) - i * 60000).toISOString(),
+  }))
+}
+const parts = (part: string) => asked.filter((u) => u.startsWith(`/api/v2/checkpoint/${part}?`))
+
+test("the first answer draws the gate, the counts and the newest rows; only the call shown is asked for with its evidence", async () => {
+  feed = checkpointWhole({ products: [checkpointProduct({ calls: 600, resets: [], reset: null })], calls: many(600) })
+  await open()
+  expect(prs()).toHaveLength(100)
+  expect(screen.getByRole("heading", { name: "Calls" }).closest("header")).toHaveTextContent("600 calls in the last 90 days")
+  expect(parts("calls")).toEqual([])
+  expect(parts("cards")).toEqual([])
+  expect(parts("record")).toEqual([])
+  expect(new Set(parts("call")).size).toBe(1)
+  expect(new URL(parts("call")[0], "http://x").searchParams.get("id")).toBe(many(600)[0].id)
+  expect(detail()).toHaveTextContent("No floor fired")
+})
+
+test("each filter counts and lists every call of the record, not the rows the page had", async () => {
+  const user = userEvent.setup()
+  const rows = many(600)
+  feed = checkpointWhole({ products: [checkpointProduct({ calls: 600 })], calls: rows })
+  await open()
+  const count = () => screen.getByRole("heading", { name: "Calls" }).closest("header")
+  for (const [name, mine] of [
+    ["Misses", rows.filter((r) => r.result === "unsafe")],
+    ["Ask and block", rows.filter((r) => r.call === "ask")],
+    ["Unlabelled", rows.filter((r) => !r.label)],
+  ] as const) {
+    await user.click(screen.getByRole("radio", { name }))
+    expect(count(), name).toHaveTextContent(`${mine.length} calls`)
+    await settled()
+    expect(prs(), name).toEqual(mine.slice(0, 100).map((r) => `widget#${r.pr}`))
+  }
+  await user.click(screen.getByRole("radio", { name: "All" }))
+  expect(count()).toHaveTextContent("600 calls")
+  expect(prs()).toHaveLength(100)
+})
+
+test("a link to one old call opens it, with its evidence and its place in the list", async () => {
+  const rows = many(600)
+  rows[342] = { ...rows[342], evidence: { ...rows[342].evidence, points: [{ signal: "overlay-path", points: 25, detail: "src/auth/old.ts" }] } }
+  feed = checkpointWhole({ products: [checkpointProduct({ calls: 600 })], calls: rows })
+  const old = `widget#${rows[342].pr}`
+  await open(`/risk?pr=${encodeURIComponent(old)}`)
+  await waitFor(() => expect(rowOf(old)).toHaveAttribute("aria-selected", "true"))
+  await settled()
+  expect(detail()).toHaveTextContent(`${old} · called`)
+  expect(detail()).toHaveTextContent("src/auth/old.ts")
+  expect(prs()).toHaveLength(400)
+})
+
+test("a link to a pull request with no call leaves the page as it was", async () => {
+  await open("/risk?pr=widget%2399999")
+  await waitFor(() => expect(parts("call").some((u) => u.includes("pr=widget%2399999"))).toBe(true))
+  await settled()
+  expect(rowOf("widget#33")).toHaveAttribute("aria-selected", "true")
+})
+
+test("another product's calls and figures are its own, read when it is picked", async () => {
+  const user = userEvent.setup()
+  const theirs = (checkpointCalls().slice(0, 2) as CallRecord[]).map((r, i) => ({ ...r, ws: "beta", product: "gadget", repo: "gadget", pr: 7 - i, id: `gadget#${7 - i}@${r.head}` }))
+  feed = checkpointWhole({
+    products: [checkpointProduct(), checkpointProduct({ ws: "beta", product: "gadget", calls: 2, last_call: "2026-12-01T10:00:00.000Z" })],
+    calls: [...checkpointCalls(), ...theirs],
+  })
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Product" }))
+  await user.click(await screen.findByRole("option", { name: "gadget (beta)" }))
+  await waitFor(() => expect(prs()).toEqual(["gadget#7", "gadget#6"]))
+  await settled()
+  expect(detail()).toHaveTextContent("gadget#7 · called ask (25)")
+  expect(detail()).toHaveTextContent("access-deps")
+})
+
+// the server answers the first page and holds, or fails, one part
+const partFails = (part: string, how: "hang" | "fail") => {
+  const real = fetch
+  const state = { how: how as "hang" | "fail" | "answer" }
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (String(url).startsWith(`/api/v2/checkpoint/${part}?`) && state.how !== "answer") return state.how === "hang" ? new Promise<Response>(() => {}) : new Response("the record moved", { status: 500 })
+    return real(url, init)
+  }))
+  return state
+}
+const page = async () => {
+  history.replaceState(null, "", "/risk")
+  render(<App />)
+  await screen.findByRole("region", { name: "Gate progress" })
+}
+
+test("a call's evidence still being read, or not readable, says so under the call's own heading, never as no evidence", async () => {
+  partFails("call", "hang")
+  await page()
+  expect(detail()).toHaveTextContent("widget#33 · called ask (25)")
+  expect(detail()).toHaveTextContent("Reading its evidence.")
+  expect(detail()).not.toHaveTextContent("No floor fired")
+  cleanup()
+  partFails("call", "fail")
+  await page()
+  await waitFor(() => expect(detail()).toHaveTextContent("Couldn't read this call's evidence (500 the record moved). Trying again."))
+  expect(detail()).toHaveTextContent("widget#33 · called ask (25)")
+  expect(detail()).not.toHaveTextContent("No floor fired")
+})
+
+test("a filter's calls still being read, or not readable, say so with their count, never as none", async () => {
+  const user = userEvent.setup()
+  partFails("calls", "hang")
+  await page()
+  await user.click(screen.getByRole("radio", { name: "Misses" }))
+  expect(screen.getByRole("heading", { name: "Calls" }).closest("header")).toHaveTextContent("2 calls")
+  expect(screen.getByText("Reading these calls.")).toBeInTheDocument()
+  expect(screen.queryByText(/matches this filter/)).toBeNull()
+  cleanup()
+  partFails("calls", "fail")
+  await page()
+  await user.click(screen.getByRole("radio", { name: "Misses" }))
+  expect(await screen.findByText("Couldn't read these calls (500 the record moved). Trying again.")).toBeInTheDocument()
+})
+
+test("a hundred more, still being read, keeps the rows shown and holds the button", async () => {
+  const user = userEvent.setup()
+  feed = checkpointWhole({ products: [checkpointProduct({ calls: 600 })], calls: many(600) })
+  partFails("calls", "hang")
+  await page()
+  await user.click(screen.getByRole("button", { name: "Show 100 more" }))
+  expect(prs()).toHaveLength(100)
+  expect(screen.getByText(/Showing the newest 100 of 600\. Reading more\./)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Show 100 more" })).toBeDisabled()
+})
+
+test("a card's answers wait for the call they judge, all but Skip; a call that cannot be read holds nothing back but the one that needs it", async () => {
+  cards = decisionsFeed({ items: [riskCard("9001", "widget#32")] })
+  partFails("cards", "hang")
+  await page()
+  const button = (name: string) => within(need("widget#32")).getByRole("button", { name })
+  await screen.findByRole("listitem", { name: "widget#32" })
+  expect(need("widget#32")).toHaveTextContent("reading its call")
+  expect(need("widget#32")).not.toHaveTextContent("not in the record")
+  for (const name of ["The call was right", "Too cautious", "Should have stopped it"]) expect(button(name), name).toBeDisabled()
+  expect(button("Skip this PR")).toBeEnabled()
+  cleanup()
+  partFails("cards", "fail")
+  await page()
+  await waitFor(() => expect(need("widget#32")).toHaveTextContent("its call could not be read"))
+  expect(button("The call was right")).toBeDisabled()
+  for (const name of ["Too cautious", "Should have stopped it", "Skip this PR"]) expect(button(name), name).toBeEnabled()
+})
+
+test("the resets and replays are counted at once and read only when the page is scrolled to them", async () => {
+  let reach: (entries: { isIntersecting: boolean }[]) => void = () => {}
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(hit: typeof reach) {
+      reach = hit
+    }
+    observe() {}
+    disconnect() {}
+  })
+  await page()
+  const resets = () => screen.getByRole("region", { name: "Resets" })
+  expect(resets()).toHaveTextContent("1 reset in the last 90 days")
+  expect(parts("record")).toEqual([])
+  act(() => reach([{ isIntersecting: false }]))
+  expect(parts("record")).toEqual([])
+  act(() => reach([{ isIntersecting: true }]))
+  await waitFor(() => expect(resets()).toHaveTextContent("it called land on widget#29, you said ask (an unsafe miss)"))
+  expect(new Set(parts("record")).size).toBe(1)
+})
+
+test("a reset that names many missed calls names a few of them and counts the rest", async () => {
+  const reset: Reset = { why: "rules change", rules: "r2", unsafe: Array.from({ length: 12 }, (_, i) => `widget#${i + 1}@cc`), at: "2026-12-04T09:00:00.000Z" }
+  feed = checkpointWhole({ products: [checkpointProduct({ reset, resets: [reset] })] })
+  await open()
+  expect(numbers()).toHaveTextContent("missed widget#1, widget#2, widget#3, widget#4, widget#5 and 7 more (an unsafe miss)")
+  expect(screen.getByRole("region", { name: "Resets" })).toHaveTextContent("widget#11, widget#12 (an unsafe miss)")
+})
+
+test("a record that moves is read again: the call shown takes its new label", async () => {
+  await open()
+  expect(detail()).toHaveTextContent("Label fromno label yet")
+  feed = checkpointWhole({
+    at: "2026-12-05T10:05:00.000Z",
+    calls: checkpointCalls().map((r) => (r.kind === "call" && r.pr === 33 ? { ...r, label: "ask", source: "owner", result: "match", counted: true } : r)),
+  })
+  await waitFor(() => expect(rowOf("widget#33")).toHaveTextContent("match"), { timeout: 12000 })
+  await waitFor(() => expect(detail()).toHaveTextContent("Label fromyour answer"))
+}, 20000)

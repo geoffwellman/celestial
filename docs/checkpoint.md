@@ -542,38 +542,53 @@ Nothing in either merges, lands or changes a PR.
 
 ## The record page
 
-The dashboard's **Risk checkpoint** screen reads one feed,
+The dashboard's **Risk checkpoint** screen reads
 `/api/v2/checkpoint?ws=<workspace or all>`, read only. Its shape is
 [`checkpoint-feed.schema.json`](checkpoint-feed.schema.json), a JSON Schema
-with every field described:
+with every field described. This first answer is the same size however many
+calls a record holds:
 
-- `products`: one object per product, which is **`cel checkpoint gate
-  --json`'s object for it**, field for field and number for number, without
-  its rows: the calls of the last 90 days, labelled and unlabelled, the
-  gate's numbers since the last reset (`gate`) and what it needs (`needs`),
-  what the labels came to in 90 days (`window`), the 3x3 table of calls
-  against your labels (`table[call][label]`), the last reset (`reset`) and
-  the resets log (`resets`), the floors, every replay with each call it
-  remade (`replays`) and a replay due (`replay_due`). The page adds the
+- `products`: one object per product, with the figures of **`cel checkpoint
+  gate --json`'s object for it**, field for field and number for number: the
+  calls of the last 90 days, labelled and unlabelled, the gate's numbers
+  since the last reset (`gate`) and what it needs (`needs`), what the labels
+  came to in 90 days (`window`), the 3x3 table of calls against your labels
+  (`table[call][label]`) and the last reset (`reset`). The page adds the
   workspace (`ws`), the latest call's time (`last_call`) and its mode
-  (`mode`), and how many calls are older than 90 days (`older_calls`). A
-  record that cannot be read, or counted, is `{ws, product, unavailable:
-  true}` and named in `unavailable`: its progress is unknown, never zero.
-- `calls`: every product's rows of the last 90 days, newest first; older
-  calls count for nothing and are not sent, so the page stays the size of
-  its window however long the record grows (`cel checkpoint show` and
-  `list` still read them). A row of kind `call` is the command's row for
-  that call (its result, class and whether the gate counts it, your label
-  and note, what happened), with who made the call (`made`) and its
-  evidence (`evidence`: the floors with what each saw, the points, the
-  process signals, the reasons, the gates and every raw signal, as
-  recorded). A row of kind `timeout` is a land step of the last 90 days
-  that ran out of time on a head never called.
+  (`mode`), how many calls are older than 90 days (`older_calls`), how many
+  rows each filter of the list has (`counts`) and how many resets, replays
+  and calls due a replay there are (`log`). A record that cannot be read, or
+  counted, is `{ws, product, unavailable: true}` and named in `unavailable`:
+  its progress is unknown, never zero.
+- `calls`: the newest 100 rows of the product called most recently
+  (`first`), as the list draws them: the PR, its head, the call, its score
+  and its result.
 
-The feed is `gate.py page`, run once per answer for every record and kept
-for a minute while no record changes; the dashboard counts nothing and parses
-no record itself. A record of 1,000 calls loads in well under a second, and
-the screen draws the newest 100 calls with the rest a click away.
+The rest is read when the page needs it:
+
+- `/api/v2/checkpoint/calls?ws&product=<ws>/<product>&filter&n`: the newest
+  `n` rows of a product under a filter (`all`, `misses`, `careful` for ask
+  and block, `unlabelled`), and how many it has. Every row of the last 90
+  days is there; older calls count for nothing and are not sent (`cel
+  checkpoint show` and `list` still read them).
+- `/api/v2/checkpoint/call?ws&product&id`, or `?ws&pr=<repo>#<n>` for a pull
+  request's newest call: one call whole, with its place in the list. It is
+  the command's row for that call (its result, class and whether the gate
+  counts it, your label and note, what happened), with who made the call
+  (`made`) and its evidence (`evidence`: the floors with what each saw, the
+  points, the process signals, the reasons, the gates and every raw signal,
+  as recorded). A row of kind `timeout` is a land step of the last 90 days
+  that ran out of time on a head never called.
+- `/api/v2/checkpoint/cards?ws`: for each open risk card, what it draws of
+  the call it asks about.
+- `/api/v2/checkpoint/record?ws&product`: the product's whole object, with
+  the resets log (`resets`), the floors, every replay with the calls it
+  called differently (`replays`) and the calls due one (`replay_due`). The
+  page reads it when it is scrolled to the resets.
+
+All of them are cut (`tools/dash/risk.mjs`) from one `gate.py page`, run once
+for every record and kept for a minute while no record changes; the dashboard
+counts no label and parses no record itself.
 
 ## What is judged
 

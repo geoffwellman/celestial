@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible"
 import { useState } from "react"
-import type { Call, CallRecord, Row } from "./checkpoint"
+import { partPath, usePart, type Call, type CardCall, type CardsPart } from "./checkpoint"
 import { send, type Decision, type DecisionsState } from "./decisions"
 import { age } from "./format"
 import { NO_ANSWER } from "./press"
@@ -50,8 +50,6 @@ function answersFor(call: Call | null): Answer[] {
 
 const GROUP = "checkpoint-labels:"
 const isRisk = (d: Decision) => d.asker === "checkpoint" && (d.group_key ?? "").startsWith(GROUP)
-// the head the card judged: its title says it ("Risk check: widget#12 at 0123456789ab")
-const headOf = (d: Decision) => / at ([0-9a-f]{7,40})$/.exec(d.title)?.[1] ?? null
 
 interface Item {
   key: string
@@ -62,7 +60,8 @@ interface Item {
   visuals: Visual[] | null
   ui: boolean | null
   reading: boolean
-  row: CallRecord | null
+  // the call it asks about: null when the record has none, undefined until it is read
+  row: CardCall | null | undefined
 }
 
 // The option of that decision that gives <label> to this PR: its own ("widget#12: Land - it was fine"), or the same words
@@ -74,7 +73,7 @@ const optionFor = (d: Decision, ref: string, label: Call | "skip") => {
 
 // What set the call off: the first hard floor that names a file - its rule's name, the file and what was in it - and the
 // names of the other floors that fired; with no floor, the score's top point (its detail says what it found).
-function setOff(row: CallRecord | null) {
+function setOff(row: CardCall | null | undefined) {
   if (!row) return null
   const floors = row.evidence.floors
   const named = floors.find((f) => f.evidence?.length)
@@ -93,31 +92,28 @@ export function whatChanged(text: string): { label: boolean; line: string } {
   return { label: true, line: /^.*?[.!?](?=\s|$)/s.exec(body)?.[0] ?? body }
 }
 
-export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: DecisionsState }) {
+// `version`: the first answer's time, which moves when the record does. The calls the cards ask about are a part of their own
+// (tools/dash/risk.mjs riskCards matches each card to its call).
+export function NeedsYou({ ws, version, feed }: { ws: string; version: string; feed: DecisionsState }) {
   const [closed, setClosed] = useState<Record<string, true>>({})
   const [said, setSaid] = useState("")
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const calls = rows.filter((r): r is CallRecord => r.kind === "call")
-  const items: Item[] = (feed.data?.items ?? [])
-    .filter((d) => isRisk(d) && !closed[d.id])
+  const asked = (feed.data?.items ?? []).filter(isRisk)
+  const part = usePart<CardsPart>(asked.length ? partPath("cards", { ws }) : null, `${version}|${asked.map((d) => d.id).join()}`)
+  const items: Item[] = asked
+    .filter((d) => !closed[d.id])
     .flatMap((d) =>
-      (d.prs ?? []).slice(0, 1).map((p) => {
-        const product = (d.group_key ?? "").slice(GROUP.length)
-        const mine = calls.filter((r) => r.ws === d.workspace && r.product === product && `${r.repo}#${r.pr}` === p.ref)
-        const head = headOf(d)
-        return {
-          key: `${d.id}|${p.ref}`,
-          d,
-          product,
-          ref: p.ref,
-          url: p.url,
-          visuals: p.visuals ?? null,
-          ui: p.ui ?? null,
-          reading: p.reading === true,
-          // the call it asks about: the one at the head its card names, else that PR's latest call
-          row: (head ? mine.find((r) => r.head.startsWith(head)) : mine[0]) ?? null,
-        }
-      }),
+      (d.prs ?? []).slice(0, 1).map((p) => ({
+        key: `${d.id}|${p.ref}`,
+        d,
+        product: (d.group_key ?? "").slice(GROUP.length),
+        ref: p.ref,
+        url: p.url,
+        visuals: p.visuals ?? null,
+        ui: p.ui ?? null,
+        reading: p.reading === true,
+        row: part.data?.cards[d.id],
+      })),
     )
   const several = new Set(items.map((it) => `${it.d.workspace}/${it.product}`)).size > 1
   const read = feed.data?.items
@@ -163,6 +159,8 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
             const set = setOff(it.row)
             const answers = answersFor(it.row?.call ?? null)
             const locked = it.d.answerable === false
+            // which answers make sense depends on the call, so they wait for it; one that cannot be read holds nothing back
+            const unread = it.row === undefined && !part.error
             // every touch of the call's floors, and the line each one-line summary shows in full
             const touches = (it.row?.evidence.floors ?? []).flatMap((f) => (f.evidence ?? []).map((e) => ({ floor: f.title || f.case, file: e.file, what: e.what })))
             // no floor named a file: what the score found, each point
@@ -183,7 +181,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                   )}
                   <span className="meta">
                     {" "}
-                    {it.row ? `called ${it.row.call}` : "call not in the record"} · {several ? `${it.product}${ws === "all" ? ` (${it.d.workspace})` : ""} · ` : ""}asked {age(it.d.age_secs)}
+                    {it.row ? `called ${it.row.call}` : it.row === null ? "call not in the record" : unread ? "reading its call" : "its call could not be read"} · {several ? `${it.product}${ws === "all" ? ` (${it.d.workspace})` : ""} · ` : ""}asked {age(it.d.age_secs)}
                   </span>
                 </h3>
                 <VisualStrip label={it.ref} visuals={it.visuals} ui={it.ui} reading={it.reading} />
@@ -213,7 +211,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                     const o = optionFor(it.d, it.ref, a.label)
                     // "too cautious" of a landed call, or "should have stopped it" of a blocked one, says nothing
                     const sensible = !(it.row && ((i === 1 && it.row.call === "land") || (i === 2 && it.row.call === "block")))
-                    const usable = !!o && sensible && !locked && (i > 0 || !!it.row)
+                    const usable = !!o && sensible && !locked && (i > 0 || !!it.row) && (!unread || a.label === "skip")
                     const id = `${it.key}-${i}`
                     return (
                       <div key={a.name} className="ck-answer">
@@ -226,7 +224,7 @@ export function NeedsYou({ ws, rows, feed }: { ws: string; rows: Row[]; feed: De
                           {a.name}
                         </Button>
                         <p id={id} className="meta">
-                          {a.teaches || "Its call is not in the record, so this cannot say what it was."}
+                          {a.teaches || (it.row === null ? "Its call is not in the record, so this cannot say what it was." : unread ? "Reading its call." : "Its call could not be read, so this cannot say what it was.")}
                         </p>
                       </div>
                     )

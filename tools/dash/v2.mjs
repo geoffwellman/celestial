@@ -25,6 +25,7 @@ import { keepBody } from './compress.mjs';
 import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 import { reviewOf } from './review.mjs';
+import { callOfCard, cardProduct, isRiskCard, riskFirst, riskPart } from './risk.mjs';
 import { liveTtl } from './livetalk.mjs';
 import { botsDir, stateDir } from '../bots/dirs.mjs';
 import { dayOf, readStore } from '../bots/store.mjs';
@@ -1376,10 +1377,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // A risk card's PR, with its head's visuals and whether the PR changes a UI (pulls.mjs). The call is the one at the head
   // the card's title names, else that PR's latest call; a card whose call is not in the record, or whose pictures cannot be read, has
   // visuals null: unknown, never none.
-  const RISK_GROUP = 'checkpoint-labels:';
-  const riskCardOf = (d) => !!d && d.asker === 'checkpoint' && typeof d.group_key === 'string' && d.group_key.startsWith(RISK_GROUP);
   const attachRisk = async (items) => {
-    const risk = items.filter(riskCardOf);
+    const risk = items.filter(isRiskCard);
     if (!risk.length) return items;
     const names = new Set(risk.map((d) => d.workspace));
     const wss = (await workspaces()).filter((w) => names.has(w.name));
@@ -1395,27 +1394,25 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     const unread = (d, repo) => !listed || !!listed.behind || late.some((r) => r.ws === d.workspace && r.repo === repo);
     const targets = [];
     for (const d of risk) {
-      const product = d.group_key.slice(RISK_GROUP.length);
-      const head = /\bat ([0-9a-f]{7,40})$/.exec(d.title || '')?.[1] ?? null;
+      const product = cardProduct(d);
       for (const p of d.prs ?? []) {
         const m = /^(.+)#([0-9]+)$/.exec(p.ref || '');
         if (!m) continue;
         const repo = m[1]; const number = Number(m[2]);
-        const calls = ckArr(ck?.calls).filter((c) => c?.kind === 'call' && c.ws === d.workspace && c.product === product && c.repo === repo && c.pr === number);
-        const call = (head && calls.find((c) => typeof c.head === 'string' && c.head.startsWith(head))) || calls[0] || null;
+        const call = callOfCard(ckArr(ck?.calls), d, p.ref);
         const pr = prs.find((x) => x.ws === d.workspace && x.repo === repo && x.number === number);
         targets.push({ p, ui: call ? uiOf(call.evidence) : null, reading: unread(d, repo), item: { ws: d.workspace, product, repo, number, branch: realBranch(call?.branch, pr?.headRefName), head: call?.head ?? null, currentHead: pr?.headRefOid } });
       }
     }
     const visuals = await pullCards.visualsAt(targets.map((t) => t.item));
     const found = new Map(targets.map((t, i) => [t.p, { visuals: visuals[i], ui: t.ui, reading: t.reading }]));
-    return items.map((d) => (riskCardOf(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, ...(found.get(p) ?? { visuals: null, ui: null }) })) } : d));
+    return items.map((d) => (isRiskCard(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, ...(found.get(p) ?? { visuals: null, ui: null }) })) } : d));
   };
   // an answer with a risk card whose PR is still being read is not kept (sharedOf): the pages are told when the list is in, and
   // the kept answer would then hide it from them for as long as it stands (b264)
   const riskRead = (v) => !(v?.items ?? []).some((d) => (d.prs ?? []).some((p) => p?.reading === true));
   // a failed visuals read says so on each risk card (visuals null: the strip says the pictures are unavailable, never none)
-  const withRiskVisuals = (items) => attachRisk(items).catch(() => items.map((d) => (riskCardOf(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, visuals: null, ui: null })) } : d)));
+  const withRiskVisuals = (items) => attachRisk(items).catch(() => items.map((d) => (isRiskCard(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, visuals: null, ui: null })) } : d)));
 
   // The reader answers its `empty` [] when no read has ever succeeded: that is
   // no answer, never "nothing waiting", so it is unavailable here.
@@ -1461,7 +1458,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // evidence. NOTHING IS PARSED OR COUNTED HERE: this names each product's
   // workspace and puts every product's rows in one list, newest first. Asked
   // once per answer for every record, and kept for a minute while no record
-  // changes. Read only; nothing here writes a record.
+  // changes. Read only; nothing here writes a record. The Risk page is sent
+  // none of it whole: risk.mjs cuts its answers from it.
   const GATE_PY = join(CEL_ROOT, 'tools', 'checkpoint', 'gate.py');
   const ckArr = (v) => (Array.isArray(v) ? v : []);
   const pageMemo = new Map();
@@ -3257,7 +3255,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       case 'decisions': return { v: await sharedOf(`decisions-${filterOf(raw) === 'all'}`, wss, 10000, decisionFiles, () => decisionsFeed(wss, filterOf(raw) === 'all'), { fresh: () => decisionsFresh() && !ckBehind.size, kept: DECISIONS_KEPT(), whole: riskRead }), at: Date.now() };
       // the files themselves, read each ask (store.mjs keeps them parsed); the
       // gate is gate.py's, kept while no record changes
-      case 'checkpoint': return { v: await sharedOf('checkpoint', wss, 15000, (w) => filesUnder(w, 'checkpoint', /\.jsonl$/), () => checkpointFeed(wss), { kept: 60000, fresh: checkpointFresh }), at: Date.now() };
+      case 'checkpoint': return { v: riskFirst(await checkpointWhole(wss)), at: Date.now() };
       // each workspace's `cel backlog list`: kept while its files are unchanged on the file backend (15 s on any other)
       case 'backlog': return { v: await sharedOf('backlog', wss, 15000, productBacklogFiles, () => backlogFeed(wss), { env: 'CEL_DASH_BACKLOG_TTL_MS', fresh: backlogFresh, keyed: (wss) => wss.every(fileBacked) }), at: Date.now() };
       // the Hosts & spend screen: the sandboxes and the week per host (one cached feed); the box's figures as they are now
@@ -3920,6 +3918,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       return v;
     });
   };
+  const checkpointWhole = (wss) => sharedOf('checkpoint', wss, 15000, (w) => filesUnder(w, 'checkpoint', /\.jsonl$/), () => checkpointFeed(wss), { kept: 60000, fresh: checkpointFresh });
   // Recompose the review badges on a review write without starting a
   // backlog list. News and the live stream use the same sources.
   const productBacklogFiles = (wss) => wss.flatMap((ws) => ws.path ? [...productFilesOf(ws), join(ws.path, '.cel', 'solo-reviews.json')] : []);
@@ -4159,7 +4158,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // answered per request, and the live reads (cache, flights, feeds) are never written from them.
   const SAVED_BUILD = 'b272.1';
   const SAVED_SHAPE = { home: 'home/1', decisions: 'decisions/1', news: 'news/1', pipelines: 'pipelines/1', pipeline: 'pipeline/1',
-    pulls: 'pulls/1', runs: 'runs/1', shared: 'shared/1', checkpoint: 'checkpoint/1', accounts: 'accounts/1', talk: 'talk/1' };
+    pulls: 'pulls/1', runs: 'runs/1', shared: 'shared/1', checkpoint: 'checkpoint/2', accounts: 'accounts/1', talk: 'talk/1' };
   const SAVED_ROUTES = new Set(['home', 'decisions', 'news', 'pipelines', 'pulls', 'runs', 'shared', 'checkpoint', 'accounts', 'talk']);
   const BOUNDED = new Set(['home', 'decisions', 'pipelines', 'pulls', 'runs', 'shared', 'accounts']);
   // the copies of the whole box (shared agents, the gateway's accounts) are one per box; a talk's status is of the filter it asks for
@@ -4276,7 +4275,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     if (name === 'pipelines') return { at, workspaces: [], products: [], loading: ['pipelines'], unavailable: [] };
     if (name === 'pulls') return { at, workspaces: [], state: 'open', prs: [], loading: ['pulls'], unavailable: [], reasons: {} };
     if (name === 'runs') return { at, workspaces: [], latest: null, products: [], runs: [], recurring: [], refusal: null, loading: ['runs'], unavailable: [] };
-    if (name === 'checkpoint') return { at, workspaces: [], products: [], calls: [], loading: ['checkpoint'], unavailable: [] };
+    if (name === 'checkpoint') return { at, workspaces: [], products: [], first: null, calls: [], loading: ['checkpoint'], unavailable: [] };
     if (name === 'shared') return { at, file: null, agents: [], error: null, loading: ['shared'] };
     if (name === 'talk') return { at, provider: null, label: null, configured: null, line: null, budget: null, check: null, voices: [], products: [], loading: ['talk'] };
     if (name === 'accounts') return { at, set: null, ok: null, applied: null, apply_waits: false, faults: [], warnings: [], default_pool: null, default_overflow: null,
@@ -4720,6 +4719,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     if (savedFor(name, url)) { sendSaved(res, await savedRoute(name, req, url)); return true; }
     const wss = await scope(url);
     if (!wss) { res.writeHead(400).end('unknown workspace'); return true; }
+    // what the Risk page asks for after its first answer
+    if (name.startsWith('checkpoint/')) {
+      const part = name.slice('checkpoint/'.length);
+      const cards = part === 'cards' ? ckArr(await visibleCards(await decisions())) : [];
+      const v = riskPart(part, await checkpointWhole(wss), url.searchParams, cards);
+      if (!v) { res.writeHead(404).end('not in the checkpoint record'); return true; }
+      json(res, 200, v); return true;
+    }
     if (name === 'backlog/search') {
       const words = (url.searchParams.get('q') || '').slice(0, 200).split(/\s+/).filter(Boolean);
       if (!words.length || words.some((w) => w.startsWith('-'))) { res.writeHead(400).end('a search is words, none starting with -'); return true; }

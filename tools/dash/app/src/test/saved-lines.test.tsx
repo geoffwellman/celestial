@@ -5,7 +5,7 @@ import type { Home } from "../api"
 import { App } from "../App"
 import { clock } from "../format"
 import type { PipelineFile, PipelinesFeed } from "../pipelines"
-import { accountsFeed, checkpointFeed, decisionsFeed, home, newsFeed, pipeline, pipelineFile, pipelinesFeed, runRow, runsFeed, shellFeed, sharedFeed } from "./fixture"
+import { accountsFeed, checkpointAnswer, checkpointFeed, decisionsFeed, home, newsFeed, pipeline, pipelineFile, pipelinesFeed, runRow, runsFeed, shellFeed, sharedFeed } from "./fixture"
 import type { TalkStatus } from "../talk"
 import { card, pulls } from "./pulls-fixture"
 
@@ -79,6 +79,7 @@ beforeEach(() => {
       if (u.startsWith("/api/v2/runs")) return json(served.runs)
       if (u.startsWith("/api/v2/shared")) return json(served.shared)
       if (u.startsWith("/api/v2/pulls")) return json(served.pulls)
+      if (u.startsWith("/api/v2/checkpoint/")) return checkpointAnswer(u)
       if (u.startsWith("/api/v2/checkpoint")) return json(served.checkpoint)
       if (u.startsWith("/api/talk/status")) return json(served.talk)
       if (u.startsWith("/api/v2/backlog")) return json({ at: "2026-12-05T10:00:00.000Z", workspaces: [], products: [], items: [], loading: [], unavailable: [], counted: {} })

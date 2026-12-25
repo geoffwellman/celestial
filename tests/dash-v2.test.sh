@@ -809,22 +809,27 @@ EOF
   _v2_wait_for 12 _v2_runs_now || { echo "with one workspace slow: $got"; _v2_down; return 1; }
   _v2_down
 }
-# b272 (finish): a copy of the risk checkpoint names no call on a withheld repo's PR: not in its file, and not in the answer.
+# b272 (finish): a copy of the risk checkpoint names no withheld repo's PR: not in its file, and not in the answer. Its rows hold no
+# reasons (b273), so a call whose reason names one is listed, and only its own part, read live, says why.
 test_v2_saved_checkpoint_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
   _v2_boot
-  # widget is withheld. Its own call (9) is in no answer; a call of gadget's with a reason that names widget's PR (4) is the
-  # live page's to show and never a copy's; gadget's plain call (5) is in both, so an empty copy does not pass
+  # widget is withheld. Its own call (9) is in no answer; a call of gadget's with a reason that names widget's PR (4) is listed,
+  # its reason with its evidence alone
   mkdir -p "$T/alpha/.cel/checkpoint"
   local gadget='s/"id":"widget/"id":"gadget/;s/"repo":"widget"/"repo":"gadget"/'
   { _v2_call_ui 9 2; _v2_call_ui 4 2 | sed "$gadget"';s/"process":\[\]/"process":[],"reasons":["follows widget#9"]/'; _v2_call_ui 5 2 | sed "$gadget"; } > "$T/alpha/.cel/checkpoint/widget.jsonl"
   printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n  - name: gadget\n    url: git@github.com:alpha/gadget.git\n' > "$T/alpha/workspace.yaml"
   _v2_get "$(_v2_url 'checkpoint?ws=alpha')" > "$T/live.json" || { _v2_down; return 1; }
-  assert_eq "$(jq -c '[([.calls[].pr] | sort), ([.calls[] | select(.pr == 4)][0].evidence.reasons)]' "$T/live.json")" '[[4,5],["follows widget#9"]]' || { echo "the live answer's calls"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[.calls[].pr] | sort' "$T/live.json")" '[4,5]' || { echo "the live answer's calls"; _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'checkpoint/call?ws=alpha&pr=gadget%234')" | jq -c .call.evidence.reasons)" '["follows widget#9"]' || { echo "the live call's reasons"; _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'checkpoint/call?ws=alpha&pr=widget%239')" | jq -c .call)" 'null' || { echo "the withheld call was served"; _v2_down; return 1; }
   _v2_saved_ready checkpoint alpha || { echo "no saved checkpoint copy"; _v2_down; return 1; }
-  assert_eq "$(jq -c '[.v.calls[].pr] | sort' "$(_v2_saved_file checkpoint alpha)")" '[5]' || { echo "the copy's calls"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[.v.calls[].pr] | sort' "$(_v2_saved_file checkpoint alpha)")" '[4,5]' || { echo "the copy's calls"; _v2_down; return 1; }
+  ! grep -q 'widget#9' "$(_v2_saved_file checkpoint alpha)" || { echo "the copy names the withheld repo's PR"; _v2_down; return 1; }
   _v2_relaunch || { _v2_down; return 1; }
   _v2_get "$(_v2_url 'checkpoint?ws=alpha')" > "$T/last.json" || { _v2_down; return 1; }
-  assert_eq "$(jq -c '[.saved, ([.calls[].pr] | sort)]' "$T/last.json")" '[true,[5]]' || { echo "the served copy's calls"; _v2_down; return 1; }
+  ! grep -q 'widget#9' "$T/last.json" || { echo "the served copy names the withheld repo's PR"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, ([.calls[].pr] | sort)]' "$T/last.json")" '[true,[4,5]]' || { echo "the served copy's calls"; _v2_down; return 1; }
   _v2_down
 }
 # b272 (finish): a copy of the shared agents leaves out an agent whose words name a withheld repo's PR, in its file and its answer.

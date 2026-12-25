@@ -10,6 +10,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { findChrome, launchChrome } from './dash-browser.mjs';
+import { riskAnswer } from './dash-risk-answer.mjs';
 
 const [base, fixDir, shotDir] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -44,7 +45,7 @@ const main = async () => {
           return;
         }
         let body = null;
-        try { body = readFileSync(join(fixDir, name + '.json'), 'utf8'); } catch { /* 404 */ }
+        try { body = riskAnswer(name, request.url, (n) => readFileSync(join(fixDir, n + '.json'), 'utf8')); } catch { /* 404 */ }
         await send('Fetch.fulfillRequest', { requestId, responseCode: body === null ? 404 : 200,
           responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(body ?? '{}').toString('base64') });
       }

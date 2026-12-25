@@ -473,13 +473,21 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   # the last 90 days only: call 8 and the timeout on #9 are older
   assert_eq "$(j -c '[.calls[] | "\(.pr):\(.kind):\(.call // "-"):\(.result // "-")"]')" \
     '["6:call:land:-","7:timeout:-:-","5:call:ask:cautious","4:call:block:match","3:call:ask:match","2:call:land:match","1:call:land:unsafe"]'
-  assert_eq "$(j '.calls[] | select(.pr == 6) | .happened')" "landed unchanged"
+  local key=alpha/widget one
+  one="$(_da_ck call ws=alpha "product=$key" "id=widget#6@$(h 6)")" || { _da_down; return 1; }
+  assert_eq "$(jq -r .call.happened <<<"$one")" "landed unchanged"
   assert_eq "$(j -c '.products[] | select(.product == "widget") | [.gate.matches, .gate.score_decided_caught, .gate.floor_caught, .gate.correct_blocks, .window.unsafe_misses, .gate.cautious_misses_last_50, .labelled, .unlabelled]')" \
     '[3,1,1,1,1,1,5,1]'
   assert_eq "$(j -c '.products[] | select(.product == "widget") | .table')" '{"land":{"land":1,"ask":1,"block":0},"ask":{"land":1,"ask":1,"block":0},"block":{"land":0,"ask":0,"block":1}}'
-  assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.pr, .reset.label, (.resets | length), .gate.met, .rules, .gate.overlay]')" '[1,"ask",1,false,"r6",true]'
-  # each call's evidence and who made it, as it was recorded
-  assert_eq "$(j -c '.calls[] | select(.pr == 4) | [.decided, .floors, .evidence.floors[0].evidence[0].file, .made.via, .made.by, .note, .counted]')" \
+  assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.pr, .reset.label, .log.resets, .gate.met, .rules, .gate.overlay]')" '[1,"ask",1,false,"r6",true]'
+  # what each filter lists is what the first answer counted for it
+  assert_eq "$(j -c '[.first, (.products[] | select(.product == "widget") | .counts)]')" '["alpha/widget",{"all":7,"misses":2,"careful":3,"unlabelled":1}]'
+  assert_eq "$(for i in misses careful unlabelled; do _da_ck calls ws=alpha "product=$key" "filter=$i" | jq -c '[.total, [.calls[].pr]]'; done | tr '\n' ' ')" '[2,[5,1]] [3,[5,4,3]] [1,[6]] '
+  # each call's evidence and who made it, as it was recorded: asked for by its id, or as its pull request's newest call
+  one="$(_da_ck call ws=all pr=widget#4)" || { _da_down; return 1; }
+  assert_eq "$(jq -c .call <<<"$one")" "$(_da_ck call ws=alpha "product=$key" "id=widget#4@$(h 4)" | jq -c .call)"
+  assert_eq "$(jq -c '[.place, .call.pr]' <<<"$one")" '[3,4]'
+  assert_eq "$(jq -c '.call | [.decided, .floors, .evidence.floors[0].evidence[0].file, .made.via, .made.by, .note, .counted]' <<<"$one")" \
     '["floor",["ship-infra"],".github/workflows/ci.yml","land","widget-orch","as it was",true]'
   _da_same_as_gate "$out" widget || { _da_down; return 1; }
   # A replay under new rules that found an unsafe miss resets every count: the
@@ -491,17 +499,23 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
       calls: [{id: "widget#3@\($h)", was: "ask", now: "land", score: 10, label: "ask", result: "unsafe", new: true}]}' >> "$f"
   out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha")"
   _da_schema <<<"$out" || { _da_down; return 1; }
-  assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.why, .reset.rules, .gate.matches, .gate.correct_blocks, .labelled, [.resets[].why]]')" \
-    '["rules change","r5",0,0,5,["unsafe miss","rules change"]]'
-  assert_eq "$(j -c '.products[] | select(.product == "widget") | .replays[0] | [.rules, .result, .calls[0].now]')" '["r5","reset","land"]'
+  assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.why, .reset.rules, .gate.matches, .gate.correct_blocks, .labelled, .log]')" \
+    '["rules change","r5",0,0,5,{"resets":2,"replays":1,"replay_due":0}]'
+  one="$(_da_ck record ws=alpha "product=$key")" || { _da_down; return 1; }
+  assert_eq "$(jq -c '.record | [[.resets[].why], (.replays[0] | [.rules, .result, .calls[0].now])]' <<<"$one")" '[["unsafe miss","rules change"],["r5","reset","land"]]'
   _da_same_as_gate "$out" widget || { _da_down; return 1; }
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=nope")" "400"
+  # a workspace, a part, a product or a filter there is none of, and a record that cannot be read, are refused: never an empty list
+  local q
+  for q in '400 calls?ws=nope&product=alpha/widget' '404 none?ws=alpha' '404 calls?ws=alpha&product=alpha/none' '404 calls?ws=alpha&product=alpha/widget&filter=none' '404 record?ws=alpha&product=alpha/gadget'; do
+    assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint/${q#* }") ${q#* }" "$q"
+  done
   _da_down
 }
 
-# The browser walk's checkpoint fixture is in the documented shape too.
+# The browser walk's checkpoint fixture is in the documented shape too (the whole feed: tests/lib/dash-risk-answer.mjs cuts the page's answers from it).
 test_dash_app_checkpoint_fixture_is_the_documented_shape() {
-  _da_schema "$CEL_ROOT/tests/fixtures/dash-v2/checkpoint.json"
+  _da_schema_of wholeFeed "$CEL_ROOT/tests/fixtures/dash-v2/checkpoint.json"
 }
 
 # A RECORD OF 1,000 CALLS LOADS IN UNDER A SECOND: a generated record of 1,000
@@ -511,44 +525,13 @@ test_dash_app_checkpoint_fixture_is_the_documented_shape() {
 # write) takes under a second of CPU, the best of three - CPU time, not the
 # clock, so a box busy with other suites does not decide it; and the
 # dashboard serves it cold (no cached page) within the feed's own deadline.
-# Only the 1,000 are sent, the 200 counted as older; its numbers are still
-# the command's.
+# Only the 1,000 are counted and can be asked for, the 200 counted as older;
+# its numbers are still the command's.
 test_dash_app_checkpoint_feed_loads_a_thousand_calls_in_under_a_second() {
   _da_boot
   local f="$T/alpha/.cel/checkpoint/widget.jsonl" out i t base best=9
   mkdir -p "${f%/*}"
-  python3 - "$f" <<'PY' || { _da_down; return 1; }
-import json, sys
-from datetime import datetime, timedelta, timezone
-now = datetime.now(timezone.utc).replace(microsecond=0)
-calls = ["land", "ask", "block"]
-with open(sys.argv[1], "w") as fh:
-    for i in range(1200):
-        j = i - 200  # the 200 before the window, then the 1,000 in it
-        h = "%040x" % (i + 1)
-        cid = "widget#%d@%s" % (i + 1, h)
-        c = calls[j % 3]
-        at = now - timedelta(days=100, minutes=-j) if j < 0 else now - timedelta(minutes=120 * (1000 - j))
-        floors = [{"case": "ship-infra", "group": "Shipping", "title": "CI, deploy, infrastructure", "tier": "T1", "floor": "ask",
-                   "decide_first": False, "evidence": [{"file": ".github/workflows/ci-%d.yml" % k, "what": "a CI workflow"} for k in range(3)]}] if i % 5 == 0 else []
-        fh.write(json.dumps({
-            "kind": "call", "id": cid, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "workspace": "alpha", "product": "widget", "repo": "widget", "pr": i + 1, "head": h, "base": "main", "base_sha": "b" * 40,
-            "merge_base": "b" * 40, "author": "widget-bot", "mode": "record", "via": "land", "by": "widget-orch", "role": "solo", "rules": "r1",
-            "call": c, "score": [8, 25, 64][j % 3], "band": c, "floors": floors,
-            "points": [{"signal": "changed-lines", "points": 8, "detail": "over 150 changed lines (212)"},
-                       {"signal": "coverage", "points": 10, "detail": "unknown on code files (no coverage report is read yet)"}],
-            "process": [{"signal": "untested-area", "detail": "src/area-%d.ts is named by no test file" % i}] if c == "ask" else [],
-            "t0": {"mode": "ask", "cases": []}, "overlay": True, "gates": {"checks": "green", "approval": "approved", "qa": "none"},
-            "signals": {"files": 12, "changed_lines": 212, "code_files": 7, "ui_files": 1, "t2_cases": [], "suppressions_added": [],
-                        "author_kind": "own", "review_rounds": 1, "changes_rounds": 0, "gate_failures": 0,
-                        "reverted_files": [], "coverage": None, "owned_files": None, "scope_drift": None,
-                        "files_list": ["src/area-%d/file-%d.ts" % (i, k) for k in range(12)]},
-            "reasons": ["+8 changed-lines (over 150 changed lines (212))", "+10 coverage (unknown on code files)"]}) + "\n")
-        if j % 3:
-            fh.write(json.dumps({"kind": "label", "id": cid, "label": calls[(j * 7) % 3], "by": "geoff", "via": "dashboard",
-                                 "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "note": "confirmed"}) + "\n")
-PY
+  _da_many_calls "$f" 1000 200 || { _da_down; return 1; }
   local cpu wall
   cpu="$(python3 -c '
 import resource, subprocess, sys
@@ -569,11 +552,33 @@ print("%.3f" % best)' python3 "$CEL_ROOT/tools/checkpoint/gate.py" page "$f")" |
   echo "1,000-call record (and 200 older): $(wc -c < "$f") bytes on disk, $(wc -c < "$T/feed") bytes served; gate.py page ${cpu}s CPU; best cold read ${wall}s at load $(cut -d' ' -f1 /proc/loadavg)" >&2
   out="$(cat "$T/feed")"
   assert_eq "$(jq -c '[(.calls | length), (.products[0].calls), (.products[0].older_calls), (.products[0].labelled)]' <<<"$out")" \
-    '[1000,1000,200,666]' || { _da_down; return 1; }
+    '[100,1000,200,666]' || { _da_down; return 1; }
   python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 1.0 else 1)' "$cpu" || { echo "the 1,000-call page took ${cpu}s of CPU"; _da_down; return 1; }
   python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 5.0 else 1)' "$wall" || { echo "the 1,000-call feed took ${wall}s to serve"; _da_down; return 1; }
   _da_schema <<<"$out" || { _da_down; return 1; }
   _da_same_as_gate "$out" widget || { _da_down; return 1; }
+  _da_down
+}
+
+# THE RISK PAGE'S FIRST ANSWER DOES NOT GROW WITH THE CALLS (b273): with 600 calls and with 2,000, as the dashboard serves it,
+# it is the same size but for the digits of the counts and of the pull requests' numbers; an old call is still one ask away.
+test_dash_app_risk_first_answer_is_the_same_size_for_600_calls_as_for_2000() {
+  export CEL_DASH_REREAD_FLOOR_MS=1
+  _da_boot
+  local f="$T/alpha/.cel/checkpoint/widget.jsonl" n size=() old
+  mkdir -p "${f%/*}"
+  for n in 600 2000; do
+    _da_many_calls "$f" "$n" 0 || { _da_down; return 1; }
+    curl -sf -m 20 -o "$T/first.$n" "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha" || { _da_down; return 1; }
+    _da_schema "$T/first.$n" || { _da_down; return 1; }
+    assert_eq "$(jq -c '[.products[0].counts.all, (.calls | length), .products[0].log.replays]' "$T/first.$n")" "[$n,100,1]" || { _da_down; return 1; }
+    size+=("$(wc -c < "$T/first.$n")")
+    old="$(_da_ck call ws=all pr=widget#3)" || { _da_down; return 1; }
+    assert_eq "$(jq -c '[.call.pr, .place, (.call.evidence.signals.files_list | length)]' <<<"$old")" "[3,$((n - 3)),12]" || { _da_down; return 1; }
+  done
+  echo "the first answer: ${size[0]} bytes for 600 calls, ${size[1]} for 2,000 ($(wc -c < "$f") bytes on disk)" >&2
+  # 100 rows, each naming its pull request twice, and a digit more in a few counts
+  [ $((size[1] - size[0])) -le 250 ] || { echo "the first answer grew by $((size[1] - size[0])) bytes"; _da_down; return 1; }
   _da_down
 }
 
