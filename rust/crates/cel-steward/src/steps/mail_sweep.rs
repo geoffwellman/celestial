@@ -81,9 +81,10 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<b
         return Ok(false);
     }
     let Some(msgs) = read_mailbox(&*t.inbox.mail, ws) else {
-        warn(&format!(
-            "{ws}: mailbox {} is corrupt - its unread mail is unknown",
-            f.display()
+        warn(&unreadable(
+            &*t.inbox.mail,
+            ws,
+            &format!("mailbox {}", f.display()),
         ));
         return Ok(true);
     };
@@ -148,6 +149,16 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<b
         }
     }
     Ok(false)
+}
+
+/// The line for a mailbox that could not be read: the refusal's own words (a
+/// sealed mailbox whose store is gone), which name the file and what to do; or
+/// that it is corrupt, `what` naming the file.
+pub(super) fn unreadable(mail: &dyn Mailboxes, ws: &str, what: &str) -> String {
+    match mail.usable(ws) {
+        Err(why) => format!("{ws}: {why}"),
+        Ok(()) => format!("{ws}: {what} is corrupt - its unread mail is unknown"),
+    }
 }
 
 /// Every record of the mailbox, as jq streams it; None when it does not

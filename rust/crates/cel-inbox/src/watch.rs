@@ -11,7 +11,7 @@ use cel_format::lock;
 use cel_format::mailboxes::Follow;
 use std::fs::File;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -333,6 +333,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         return 0;
     }
     let mut notices = Notices(Vec::new());
+    dirs.iter().for_each(|d| make_wake_dir(d));
     let Ok(ino) = sys::inotify(&dirs.iter().map(PathBuf::as_path).collect::<Vec<_>>()) else {
         return 1;
     };
@@ -356,6 +357,14 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             Woke::Mail | Woke::Timeout => {}
         }
     }
+}
+
+/// Makes the folder a watch wakes on when it is not there yet, and no mailbox
+/// in it: a fresh sandbox has no inbox folder until its first mail, and without
+/// one there is nothing to wait on. A folder that cannot be made fails the
+/// inotify that follows.
+fn make_wake_dir(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
 }
 
 /// The agent that started this process: the nearest ancestor whose name is
@@ -517,7 +526,9 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         sys::err(format!("cel inbox wait: {e}\n").as_bytes());
         return 1;
     }
-    let Ok(ino) = sys::inotify(&[ctx.mail.wake_dir(&ws).as_path()]) else {
+    let wake = ctx.mail.wake_dir(&ws);
+    make_wake_dir(&wake);
+    let Ok(ino) = sys::inotify(&[wake.as_path()]) else {
         return 1;
     };
     let backstop = Duration::from_secs_f64(secs_env("CEL_INBOX_WAIT_POLL", 30.0).max(0.1));

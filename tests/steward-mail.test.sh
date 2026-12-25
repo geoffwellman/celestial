@@ -121,6 +121,24 @@ test_mail_reports_a_corrupt_mailbox_as_unknown_not_empty() {
   sp_teardown
 }
 
+# A read-only mailbox with no store beside it is a sealed one whose store is
+# gone. The sweep says so in the refusal's own words, never calls it corrupt, and
+# reminds nobody of mail it cannot vouch for.
+test_mail_names_a_sealed_mailbox_whose_store_is_gone() {
+  _mail_box || { sp_teardown; return 1; }
+  local out
+  _roster '{"name":"bundle-orch","pane_id":"w:p2","cwd":"/x"}'
+  _item 1 2020-01-01T00:00:00Z w bundle-orch decision "merge or wait?" > "$F"
+  _item 9 2020-01-01T00:00:00Z w beta-orch blocked "beta is fine" > "$CEL_INBOX_DIR/beta.jsonl"
+  chmod 444 "$F"
+  out="$(CEL_STEWARD_WINDOW=0 _mail 2>&1)"
+  assert_contains "$out" "$F: it is sealed read-only, but" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "its mail is unknown, not empty" || { echo "$out"; sp_teardown; return 1; }
+  [[ "$out" != *"is corrupt"* && "$out" != *bundle-orch* ]] || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "beta/beta-orch: 1 unread" || { echo "the next workspace was skipped"; echo "$out"; sp_teardown; return 1; }
+  sp_teardown
+}
+
 # The unread rule is the inbox's (docs/mailbox-contract.md "Cursors"), from ONE
 # read of the mailbox for every recipient: each one's cursor and its holes,
 # mail to "all" counted for every recipient, and only
@@ -422,9 +440,10 @@ test_mail_sweep_rust_matches_the_bash() {
   sp_restore; _mail_fixture; printf '{"id":"1","ts":\n' >> "$F"
   _item 1700000000000000099 "$(_ago 3630)" w beta-orch blocked "beta waits" > "$CEL_INBOX_DIR/beta.jsonl"
   sp_save; sp_case corrupt mail_sweep
-  # unsent: the mailbox refuses writes - the summary is said all the same,
-  # the stale ask says it will retry and records nothing
-  sp_restore; rm -f "$CEL_INBOX_DIR"/*; : > "$CEL_STEWARD_STATE"; _mail_decisions > "$F"; chmod 444 "$F"
+  # unsent: the mailbox refuses writes (a migration that cannot be finished) -
+  # the summary is said all the same, the stale ask says it will retry and
+  # records nothing. A read-only mailbox is another case: that is a sealed one
+  sp_restore; rm -f "$CEL_INBOX_DIR"/*; : > "$CEL_STEWARD_STATE"; _mail_decisions > "$F"; mkdir "$CEL_INBOX_DIR/alpha.migrate.pending"
   sp_save; sp_case unsent mail_sweep
   local c
   for c in first window quiet corrupt unsent; do sp_same "$c" || { sp_teardown; return 1; }; done
