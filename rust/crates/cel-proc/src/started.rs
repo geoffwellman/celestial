@@ -8,13 +8,18 @@
 //! the agent. The exception is omp's worker daemon (`omp __omp_worker_daemon`),
 //! which one agent started and which then outlives it: it stays in that agent's
 //! old scope, and every service any agent starts through it starts there too.
-//! A process in a scope that holds the daemon is judged by its own tree and
-//! working directory instead ([`Owners::describe`]): a service's shell is
-//! started in the working directory of the agent that started it, so that
-//! agent is the owner when exactly one live agent works there. When that cannot
-//! be told, it is omp's shared services, never the scope's agent.
+//! A process in a scope that holds the daemon is judged by what is above it in
+//! that scope instead ([`Owners::describe`]). Below a runtime alone, it is the
+//! scope's agent's own. Below the shell omp starts for each service, it is that
+//! service's: omp files a service under a hash of the project folder of the
+//! agent that started it, so the starter is the one agent whose omp works in
+//! the folder with that hash. The folder the service itself runs in proves
+//! nothing: a command may begin with `cd`. When the starter cannot be told, it
+//! is omp's shared services, never the scope's agent.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::wyhash::wyhash;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -122,16 +127,27 @@ fn shared() -> Owner {
 }
 
 /// The owners of the processes in one look, read once per look: which scopes
-/// hold omp's daemon now, and - read on first need - which agents work in which
-/// directories. A process outside every daemon scope costs nothing beyond its
+/// hold omp's daemon now, and - read on first need - which agent's omp works in
+/// which folder. A process outside every daemon scope costs nothing beyond its
 /// cgroup; only one in such a scope is read further.
 pub struct Owners {
     root: PathBuf,
     /// The cgroup path of each scope that holds omp's daemon now.
     daemon_scopes: HashSet<String>,
-    /// Each directory -> the agents whose live runtime works in it, from the
-    /// runtimes outside every daemon scope.
-    runtime_dirs: Option<HashMap<PathBuf, BTreeSet<String>>>,
+    /// The hash of each folder an omp runtime works in -> the agent there, or
+    /// None when it is nobody's (an omp started by hand) or more than one's.
+    projects: Option<HashMap<u64, Option<String>>>,
+}
+
+/// What is above a process within its scope.
+enum Above {
+    /// omp's shell for a service: the hash its starter's folder has, and the
+    /// service's name.
+    Service(u64, String),
+    /// An agent's runtime, and neither a service's shell nor the daemon.
+    Runtime,
+    /// The daemon itself, or nothing that says whose it is.
+    Nobody,
 }
 
 impl Owners {
@@ -144,7 +160,7 @@ impl Owners {
         Owners {
             root: root.to_path_buf(),
             daemon_scopes,
-            runtime_dirs: None,
+            projects: None,
         }
     }
 
@@ -153,94 +169,99 @@ impl Owners {
         self.describe(pid, cgroup).0
     }
 
-    /// The owner, the name of the service a shell started it as (when one
-    /// did), and whether the process sits in a scope that holds omp's daemon.
+    /// The owner, the name of the service it belongs to (when it is one of
+    /// omp's), and whether the process sits in a scope that holds omp's daemon.
     pub fn describe(&mut self, pid: u32, cgroup: &str) -> (Owner, Option<String>, bool) {
-        if !scope_of(cgroup).is_some_and(|s| self.daemon_scopes.contains(s)) {
+        let Some(scope) = scope_of(cgroup).filter(|s| self.daemon_scopes.contains(*s)) else {
             return (owner(cgroup), None, false);
-        }
-        let argv = argv_in(&self.root, pid);
-        // The daemon is omp's own, and a runtime in a daemon's scope is not one
-        // that scope names: it is shared rather than the scope's agent.
-        if is_daemon(&argv) || is_runtime(&argv) {
-            return (shared(), None, true);
-        }
-        match self.starter(pid) {
-            Some((name, service)) => (
-                Owner {
+        };
+        match self.above(pid, scope) {
+            Above::Service(project, service) => {
+                let of = self.agent_of(project).map_or_else(shared, |name| Owner {
                     name,
                     kind: Kind::Agent,
-                },
-                Some(service),
-                true,
-            ),
-            None => (shared(), None, true),
+                });
+                (of, Some(service), true)
+            }
+            Above::Runtime => (owner(cgroup), None, true),
+            Above::Nobody => (shared(), None, true),
         }
     }
 
-    /// The agent and service of the nearest shell above a process, or none.
-    /// The service's name is its folder's name in the `--source` path; the
-    /// agent is the one working in the shell's own directory, when exactly one
-    /// is. Reaching the daemon or the top of the chain first is no starter.
-    fn starter(&mut self, pid: u32) -> Option<(String, String)> {
+    /// What is above a process, itself included, up to the edge of its scope.
+    fn above(&self, pid: u32, scope: &str) -> Above {
+        let mut found = Above::Nobody;
         let mut p = pid;
         for _ in 0..32 {
             let argv = argv_in(&self.root, p);
             if is_daemon(&argv) {
-                return None;
+                return Above::Nobody;
             }
             if is_shell(&argv) {
-                let src = argv
-                    .iter()
-                    .position(|a| a == "--source")
-                    .and_then(|i| argv.get(i + 1))?;
-                let service = Path::new(src).parent()?.file_name()?.to_str()?.to_string();
-                let dir = std::fs::read_link(self.root.join(p.to_string()).join("cwd")).ok()?;
-                return Some((self.agent_in(&dir)?, service));
+                return service_of(&argv).unwrap_or(Above::Nobody);
             }
-            p = ppid_in(&self.root, p)?;
-            if p <= 1 {
-                return None;
+            if is_runtime(&argv) {
+                found = Above::Runtime;
+            }
+            match ppid_in(&self.root, p) {
+                Some(up) if scope_in(&self.root, up).as_deref() == Some(scope) => p = up,
+                _ => break,
             }
         }
-        None
+        found
     }
 
-    /// The one agent whose live runtime works in `dir`, or none when no agent
-    /// or more than one does.
-    fn agent_in(&mut self, dir: &Path) -> Option<String> {
-        if self.runtime_dirs.is_none() {
-            let mut m: HashMap<PathBuf, BTreeSet<String>> = HashMap::new();
+    /// The one agent whose omp works in the folder with this hash. None when no
+    /// omp does, more than one agent's does, or one does that is no agent's.
+    fn agent_of(&mut self, project: u64) -> Option<String> {
+        if self.projects.is_none() {
+            let mut m: HashMap<u64, Option<String>> = HashMap::new();
             for pid in pids_in(&self.root) {
                 let argv = argv_in(&self.root, pid);
-                if !is_runtime(&argv) {
+                if !is_omp(&argv) || !is_runtime(&argv) {
                     continue;
                 }
-                let Some(cg) = cgroup_text_in(&self.root, pid) else {
+                let at = self.root.join(pid.to_string());
+                let Ok(cwd) = std::fs::read_link(at.join("cwd")) else {
                     continue;
                 };
-                if scope_of(&cg).is_some_and(|s| self.daemon_scopes.contains(s)) {
-                    continue;
-                }
-                let of = owner(&cg);
-                if of.kind != Kind::Agent {
-                    continue;
-                }
-                let Ok(cwd) = std::fs::read_link(self.root.join(pid.to_string()).join("cwd"))
-                else {
-                    continue;
-                };
-                m.entry(cwd).or_default().insert(of.name);
+                let name = self.agent_running(pid);
+                m.entry(wyhash(cwd.as_os_str().as_bytes()))
+                    .and_modify(|n| {
+                        if *n != name {
+                            *n = None;
+                        }
+                    })
+                    .or_insert(name);
             }
-            self.runtime_dirs = Some(m);
+            self.projects = Some(m);
         }
-        let names = self.runtime_dirs.as_ref()?.get(dir)?;
-        if names.len() == 1 {
-            names.iter().next().cloned()
-        } else {
-            None
-        }
+        self.projects.as_ref()?.get(&project)?.clone()
     }
+
+    /// The agent a runtime is, or None when it is no agent's: started by hand,
+    /// or itself a service of omp's.
+    fn agent_running(&self, pid: u32) -> Option<String> {
+        let cg = cgroup_text_in(&self.root, pid)?;
+        let scope = scope_of(&cg)?;
+        if self.daemon_scopes.contains(scope) && !matches!(self.above(pid, scope), Above::Runtime) {
+            return None;
+        }
+        let of = owner(&cg);
+        (of.kind == Kind::Agent).then_some(of.name)
+    }
+}
+
+/// The service a shell of omp's runs, from its `--source <...>/<hash of the
+/// starter's folder>/<service>/shell.sh`.
+fn service_of(argv: &[String]) -> Option<Above> {
+    let at = argv.iter().position(|a| a == "--source")?;
+    let folder = Path::new(argv.get(at + 1)?).parent()?;
+    let project = folder.parent()?.file_name()?.to_str()?;
+    Some(Above::Service(
+        u64::from_str_radix(project, 16).ok()?,
+        folder.file_name()?.to_str()?.to_string(),
+    ))
 }
 
 fn pids_in(root: &Path) -> impl Iterator<Item = u32> {
@@ -638,50 +659,94 @@ mod tests {
 
     use std::path::PathBuf;
 
-    // omp's worker daemon, as the box has it: the daemon sits in an agent's old
-    // scope (widget-orch's), and every service any agent starts through it starts
-    // there too - its shell, and the shell's children. The fixture is a fake
-    // /proc, as `watch` reads the real one. No service record is written: the
-    // starter is told from the process tree and the working directories alone.
+    // omp's worker daemon, as the box has it: the daemon sits in an agent's
+    // scope (widget-orch's), and every service any agent starts through it
+    // starts there too - its shell, and the shell's children. The fixture is a
+    // fake /proc, as `watch` reads the real one.
     const OMP: &str = "/home/u/.local/bin/omp";
-    const OMP_SCOPE: &str = "/user.slice/user-1000.slice/user@1000.service/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796905532-55684.scope";
-    const ORCH_SCOPE: &str = "/user.slice/user-1000.slice/user@1000.service/cel.slice/cel-agents.slice/cel-agent-alpha-orch-1797904772-203953.scope";
-    const WIDGET_SCOPE: &str = "/user.slice/user-1000.slice/user@1000.service/cel.slice/cel-agents.slice/cel-agent-gadget-orch-1797904772-203953.scope";
+    const WIDGET: &str = "cel-agent-widget-orch-1796905532-55684.scope";
+    const ALPHA: &str = "cel-agent-alpha-orch-1797904772-203953.scope";
+    const GADGET: &str = "cel-agent-gadget-orch-1797904772-203954.scope";
 
-    struct Fixture {
-        root: PathBuf,
-        repo: PathBuf,
-        elsewhere: PathBuf,
-        services: PathBuf,
+    fn cg(unit: &str) -> String {
+        format!(
+            "0::/user.slice/user-1000.slice/user@1000.service/cel.slice/cel-agents.slice/{unit}\n"
+        )
     }
 
+    struct Fixture {
+        base: PathBuf,
+        root: PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    /// The daemon, pid 3001, in widget-orch's scope.
     fn fixture(tag: &str) -> Fixture {
         let base =
             std::env::temp_dir().join(format!("cel-proc-daemon-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let f = Fixture {
             root: base.join("proc"),
-            repo: base.join("repos/celestial"),
-            elsewhere: base.join("elsewhere"),
-            services: base.join("daemon/services/9853ac51d099be9f"),
+            base,
         };
         std::fs::create_dir_all(&f.root).unwrap();
-        std::fs::create_dir_all(&f.repo).unwrap();
-        std::fs::create_dir_all(&f.elsewhere).unwrap();
         std::fs::write(f.root.join("stat"), "btime 1796000000\nprocesses 100\n").unwrap();
+        f.put(3001, 1, WIDGET, &[OMP, DAEMON], None);
         f
     }
 
-    /// The path omp gives a service's shell: its folder's name is the service's.
-    fn service_path(f: &Fixture, name: &str) -> String {
-        f.services.join(name).join("shell.sh").display().to_string()
+    impl Fixture {
+        /// One fake process: its parent, scope, argv (NUL-joined, as /proc has
+        /// it) and working directory.
+        fn put(&self, pid: u32, ppid: u32, unit: &str, argv: &[&str], cwd: Option<&str>) {
+            put(&self.root, pid, ppid, unit, argv, cwd);
+        }
+
+        /// An agent's omp at work in `cwd`.
+        fn runtime(&self, pid: u32, unit: &str, cwd: &str) {
+            self.put(pid, 1, unit, &[OMP, "--auto-approve"], Some(cwd));
+        }
+
+        /// The shell omp starts for a service of whoever works in `project`,
+        /// itself running in `cwd`; its child is pid + 1.
+        fn service(&self, pid: u32, project: &str, cwd: &str) {
+            let src = source(project, "probe");
+            self.put(
+                pid,
+                3001,
+                WIDGET,
+                &[OMP, SHELL, "--source", &src, "--", "x"],
+                Some(cwd),
+            );
+            self.put(pid + 1, pid, WIDGET, &["/bin/sleep", "9"], Some(cwd));
+        }
+
+        /// Whose a process in the daemon's scope is, and its service.
+        fn whose(&self, pid: u32) -> (String, String) {
+            let (of, service, daemon) = Owners::new(&self.root).describe(pid, &cg(WIDGET));
+            assert!(daemon);
+            assert_eq!(of.kind == Kind::Host, of.name == SHARED);
+            (of.name, service.unwrap_or_default())
+        }
+    }
+
+    fn source(project: &str, service: &str) -> String {
+        format!(
+            "/run/daemon/services/{:016x}/{service}/shell.sh",
+            wyhash(project.as_bytes())
+        )
     }
 
     /// A fake process's files are written under a staging name and renamed into
     /// its pid's folder at once, with its working directory as a link: a look
     /// that finds the folder finds all of it (the real /proc has every file the
     /// moment its pid is listed).
-    fn stage(root: &Path, pid: u32, files: &[(&str, Vec<u8>)], cwd: Option<&Path>) {
+    fn stage(root: &Path, pid: u32, files: &[(&str, Vec<u8>)], cwd: Option<&str>) {
         let tmp = root.join(format!(".stage-{pid}"));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -694,214 +759,123 @@ mod tests {
         std::fs::rename(&tmp, root.join(pid.to_string())).unwrap();
     }
 
-    /// One fake process: its argv (NUL-joined, as /proc has it), its cgroup, its
-    /// parent and its working directory.
-    fn put(root: &Path, pid: u32, ppid: u32, cgroup: &str, argv: &[&str], cwd: Option<&Path>) {
+    fn put(root: &Path, pid: u32, ppid: u32, unit: &str, argv: &[&str], cwd: Option<&str>) {
         let cmd: Vec<u8> = argv.iter().flat_map(|a| a.bytes().chain([0])).collect();
+        let stat = format!("{pid} (p) S {ppid} {ppid} {ppid} 0\n").into_bytes();
         stage(
             root,
             pid,
             &[
                 ("cmdline", cmd),
-                ("cgroup", format!("0::{cgroup}\n").into_bytes()),
-                (
-                    "stat",
-                    format!("{pid} (p) S {ppid} {ppid} {ppid} 0\n").into_bytes(),
-                ),
+                ("cgroup", cg(unit).into_bytes()),
+                ("stat", stat),
             ],
             cwd,
         );
     }
 
-    fn named(look: &Look) -> Vec<(String, Kind, u64)> {
-        look.by
-            .iter()
-            .map(|s| (s.name.clone(), s.kind, s.n))
-            .collect()
+    fn is(name: &str, service: &str) -> (String, String) {
+        (name.into(), service.into())
     }
 
-    /// A service another agent started through the daemon is that agent's, not
-    /// the scope's: the agent working in the service's directory is named.
+    /// The look counts what a service starts for the agent that started it.
     #[test]
-    fn a_service_of_another_agent_under_the_daemon_is_named_for_its_starter() {
-        let f = fixture("starter");
-        let src = service_path(&f, "probe-service");
-        put(
-            &f.root,
-            3001,
-            1,
-            OMP_SCOPE,
-            &[OMP, "__omp_worker_daemon"],
-            None,
-        );
-        put(
-            &f.root,
-            3004,
-            1,
-            ORCH_SCOPE,
-            &[OMP, "--auto-approve"],
-            Some(f.repo.as_path()),
-        );
+    fn a_look_counts_a_service_for_its_starter_not_for_the_scopes_agent() {
+        let f = fixture("look");
+        f.runtime(3004, ALPHA, "/ws/alpha");
         let root = f.root.clone();
-        let repo = f.repo.clone();
         let t = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
-            let shell = [
-                OMP,
-                "__omp_worker_shell_process",
-                "--source",
-                src.as_str(),
-                "--",
-                "sleep loop",
-            ];
-            put(&root, 3002, 3001, OMP_SCOPE, &shell, Some(repo.as_path()));
-            for pid in 3010..3015 {
-                put(&root, pid, 3002, OMP_SCOPE, &["/bin/sleep", "0.3"], None);
-            }
-            std::fs::write(root.join("stat"), "btime 1796000000\nprocesses 120\n").unwrap();
-        });
-        let look = watch(&f.root, 1).unwrap();
-        t.join().unwrap();
-        let by = named(&look);
-        assert!(
-            by.iter()
-                .any(|(n, k, c)| n == "alpha-orch" && *k == Kind::Agent && *c >= 6),
-            "{by:?}"
-        );
-        assert!(!by.iter().any(|(n, ..)| n == "widget-orch"), "{by:?}");
-    }
-
-    /// Two live agents working in the service's directory: neither is named
-    /// for it, and the scope's agent is not either.
-    #[test]
-    fn two_agents_in_the_services_directory_make_it_omp_s_shared_services() {
-        let f = fixture("two");
-        let src = service_path(&f, "probe-service");
-        put(
-            &f.root,
-            3001,
-            1,
-            OMP_SCOPE,
-            &[OMP, "__omp_worker_daemon"],
-            None,
-        );
-        put(
-            &f.root,
-            3004,
-            1,
-            ORCH_SCOPE,
-            &[OMP, "--auto-approve"],
-            Some(f.repo.as_path()),
-        );
-        put(
-            &f.root,
-            3005,
-            1,
-            WIDGET_SCOPE,
-            &[OMP, "--auto-approve"],
-            Some(f.repo.as_path()),
-        );
-        let root = f.root.clone();
-        let repo = f.repo.clone();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            let shell = [
-                OMP,
-                "__omp_worker_shell_process",
-                "--source",
-                src.as_str(),
-                "--",
-                "sleep loop",
-            ];
-            put(&root, 3002, 3001, OMP_SCOPE, &shell, Some(repo.as_path()));
-            for pid in 3010..3015 {
-                put(&root, pid, 3002, OMP_SCOPE, &["/bin/sleep", "0.3"], None);
-            }
-            std::fs::write(root.join("stat"), "btime 1796000000\nprocesses 120\n").unwrap();
-        });
-        let look = watch(&f.root, 1).unwrap();
-        t.join().unwrap();
-        let by = named(&look);
-        assert!(
-            by.iter()
-                .any(|(n, k, c)| n == "omp's shared services" && *k == Kind::Host && *c >= 6),
-            "{by:?}"
-        );
-        assert!(
-            !by.iter()
-                .any(|(n, ..)| n == "widget-orch" || n == "alpha-orch" || n == "gadget-orch"),
-            "{by:?}"
-        );
-    }
-
-    /// A service started from a directory no live agent works in, and a child
-    /// of the daemon that no shell started, are omp's shared services: never the
-    /// agent whose old scope the daemon sits in.
-    #[test]
-    fn a_service_from_no_agents_directory_is_omp_s_shared_services() {
-        let f = fixture("shared");
-        let src = service_path(&f, "other-service");
-        put(
-            &f.root,
-            3001,
-            1,
-            OMP_SCOPE,
-            &[OMP, "__omp_worker_daemon"],
-            None,
-        );
-        put(
-            &f.root,
-            3004,
-            1,
-            ORCH_SCOPE,
-            &[OMP, "--auto-approve"],
-            Some(f.repo.as_path()),
-        );
-        let root = f.root.clone();
-        let elsewhere = f.elsewhere.clone();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            let shell = [
-                OMP,
-                "__omp_worker_shell_process",
-                "--source",
-                src.as_str(),
-                "--",
-                "sleep loop",
-            ];
+            let src = source("/ws/alpha", "probe");
             put(
                 &root,
                 3002,
                 3001,
-                OMP_SCOPE,
-                &shell,
-                Some(elsewhere.as_path()),
-            );
-            for pid in 3010..3015 {
-                put(&root, pid, 3002, OMP_SCOPE, &["/bin/sleep", "0.3"], None);
-            }
-            put(
-                &root,
-                3020,
-                3001,
-                OMP_SCOPE,
-                &["node", "mcp-server.js"],
+                WIDGET,
+                &[OMP, SHELL, "--source", &src, "--", "x"],
                 None,
             );
-            std::fs::write(root.join("stat"), "btime 1796000000\nprocesses 130\n").unwrap();
+            for pid in 3010..3015 {
+                put(&root, pid, 3002, WIDGET, &["/bin/sleep", "0.3"], None);
+            }
+            std::fs::write(root.join("stat"), "btime 1796000000\nprocesses 120\n").unwrap();
         });
         let look = watch(&f.root, 1).unwrap();
         t.join().unwrap();
-        let by = named(&look);
+        let by: Vec<(&str, Kind, u64)> = look
+            .by
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind, s.n))
+            .collect();
         assert!(
             by.iter()
-                .any(|(n, k, c)| n == "omp's shared services" && *k == Kind::Host && *c >= 7),
+                .any(|b| b.0 == "alpha-orch" && b.1 == Kind::Agent && b.2 >= 6),
             "{by:?}"
         );
-        assert!(
-            !by.iter()
-                .any(|(n, ..)| n == "widget-orch" || n == "alpha-orch"),
-            "{by:?}"
+        assert!(!by.iter().any(|b| b.0 == "widget-orch"), "{by:?}");
+    }
+
+    /// `cd <another agent's folder> && serve` is still its starter's.
+    #[test]
+    fn a_service_is_its_starters_wherever_it_runs() {
+        let f = fixture("cd");
+        f.runtime(3004, ALPHA, "/ws/alpha");
+        f.runtime(3005, GADGET, "/ws/gadget");
+        f.service(3010, "/ws/alpha", "/ws/gadget");
+        assert_eq!(f.whose(3010), is("alpha-orch", "probe"));
+        assert_eq!(f.whose(3011), is("alpha-orch", "probe"));
+    }
+
+    /// Nobody is named when the folder does not say one agent: two work there,
+    /// an omp somebody started by hand does too, or none does now.
+    #[test]
+    fn a_service_whose_starter_cannot_be_told_is_omps_shared_services() {
+        let two = fixture("two");
+        two.runtime(3004, ALPHA, "/ws/alpha");
+        two.runtime(3005, GADGET, "/ws/alpha");
+        two.service(3010, "/ws/alpha", "/ws/alpha");
+        assert_eq!(two.whose(3011), is(SHARED, "probe"));
+
+        let hand = fixture("hand");
+        hand.runtime(3004, ALPHA, "/ws/alpha");
+        hand.runtime(3005, "session-7.scope", "/ws/alpha");
+        hand.service(3010, "/ws/alpha", "/ws/alpha");
+        assert_eq!(hand.whose(3011), is(SHARED, "probe"));
+
+        let gone = fixture("gone");
+        gone.runtime(3004, ALPHA, "/ws/alpha");
+        gone.service(3010, "/ws/elsewhere", "/ws/alpha");
+        assert_eq!(gone.whose(3011), is(SHARED, "probe"));
+    }
+
+    /// The daemon in the scope of an agent that is still at work: what that
+    /// agent's runtime runs is its own, what the daemon runs is not, and its
+    /// omp counts among those at work in a folder.
+    #[test]
+    fn in_a_live_agents_scope_its_own_work_is_its_own_and_the_daemons_is_not() {
+        let f = fixture("live");
+        f.runtime(2000, WIDGET, "/ws/widget");
+        f.put(
+            2001,
+            2000,
+            WIDGET,
+            &["/bin/bash", "-c", "make"],
+            Some("/ws/widget"),
         );
+        f.put(2002, 2001, WIDGET, &["cc", "x.c"], Some("/ws/widget"));
+        f.put(3020, 3001, WIDGET, &["node", "mcp-server.js"], None);
+        // its parent has gone: nothing says whose it was
+        f.put(3021, 1, WIDGET, &["node", "left.js"], None);
+        assert_eq!(f.whose(2000), is("widget-orch", ""));
+        assert_eq!(f.whose(2002), is("widget-orch", ""));
+        assert_eq!(f.whose(3001), is(SHARED, ""));
+        assert_eq!(f.whose(3020), is(SHARED, ""));
+        assert_eq!(f.whose(3021), is(SHARED, ""));
+
+        f.service(3010, "/ws/widget", "/ws/widget");
+        assert_eq!(f.whose(3011), is("widget-orch", "probe"));
+        // a second agent in its folder: neither is named
+        f.runtime(3005, GADGET, "/ws/widget");
+        assert_eq!(f.whose(3011), is(SHARED, "probe"));
     }
 }

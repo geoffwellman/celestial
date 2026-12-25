@@ -860,9 +860,9 @@ test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
   rm -rf "$T"
 }
 
-# A process in a scope that holds omp's worker daemon is no person's shell, and
-# it is not named for the scope's agent: a service of the daemon is refused as
-# omp's shared services, whichever agent's old scope the daemon sits in.
+# A process in a scope that holds omp's worker daemon is no person's shell. It
+# is an agent's own or a service another agent started, so the refusal says that
+# and names no agent.
 test_a_daemon_child_is_refused_as_omp_s_shared_services_not_its_scopes_agent() {
   rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture

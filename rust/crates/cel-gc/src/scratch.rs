@@ -98,6 +98,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-offload-{}-{name}",
     "cel-orch-dir-{}",
     "cel-proc-{}-{}",
+    "cel-proc-daemon-{tag}-{}",
     "cel-proc-hosts-{}",
     "cel-proc-look-{}",
     "cel-proxy-ka-{}",

@@ -2462,11 +2462,12 @@ _cel_omp_daemon_cgroups() { # <proc root>
 # may not read the kernel's log gets none, so then the user manager's own word
 # on that scope ("The kernel OOM killer killed some processes in this unit").
 # No journal, no access, nothing found: nothing, and no failure.
-# A SCOPE OMP'S DAEMON SITS IN IS LEFT OUT: a kill there may be a service's that
-# another agent started. Only that one scope; a kill in any other scope of the
-# agent is still its own, and the launch's own pid names its death anywhere.
+# A SCOPE OMP'S DAEMON SITS IN also runs services other agents started, so a
+# kill there may be one of theirs. The record says so, and is not dropped: it
+# may as well be this agent's own child. The launch's own pid needs no such
+# word, and a kill of it is the record whatever else was killed after it.
 rex_oom_line() { # <name> <pid> <since: epoch seconds>
-  local name="$1" pid="$2" since="$3" unit scope line="" proc=/proc cg held="" skip
+  local name="$1" pid="$2" since="$3" unit scope line="" proc=/proc cg held="" which
   [[ "$since" =~ ^[0-9]+$ ]] || return 0
   cel_under_suite && proc="${CEL_PROC_DIR:-/proc}"
   # this agent's scope, cel-agent-<name>-<epoch>-<pid>.scope - never the scope
@@ -2474,18 +2475,24 @@ rex_oom_line() { # <name> <pid> <since: epoch seconds>
   unit="cel-agent-${name//[^A-Za-z0-9_.-]/_}-"
   scope="${unit//./[.]}[0-9]+-[0-9]+[.]scope"
   while IFS= read -r cg; do [[ "$cg" =~ /${scope}$ ]] && held+="${cg##*/} "; done < <(_cel_omp_daemon_cgroups "$proc")
-  skip='function skip(  i) { for (i = 1; i <= n; i++) if (index($0, d[i])) return 1; return 0 } BEGIN { n = split(held, d, " ") }'
-  line="$(_rex_journalctl -k --no-pager -o short-iso --since "@$since" | awk -v pid="$pid" -v scope="/$scope" -v held="$held" "$skip"'
-    /oom-kill:/ { scoped = ($0 ~ scope && !skip()); next }
-    /Killed process/ { if (scoped || index($0, "Killed process " pid " (") > 0) hit = $0; scoped = 0 }
-    END { if (hit != "") print hit }')" || line=""
+  # each awk prints "shared" or "own", then the line
+  which='function shared(  i) { for (i = 1; i <= n; i++) if (index($0, d[i])) return 1; return 0 }
+    BEGIN { n = split(held, d, " ") } END { if (hit != "") print (theirs ? "shared " : "own ") hit }'
+  line="$(_rex_journalctl -k --no-pager -o short-iso --since "@$since" | awk -v pid="$pid" -v scope="/$scope" -v held="$held" "$which"'
+    /oom-kill:/ { scoped = ($0 ~ scope); both = shared(); next }
+    /Killed process/ {
+      if (index($0, "Killed process " pid " (") > 0) { hit = $0; theirs = 0; mine = 1 }
+      else if (scoped && !(both && mine)) { hit = $0; theirs = both }
+      scoped = 0
+    }')" || line=""
   if [ -z "$line" ]; then
     line="$(_rex_journalctl --user --no-pager -o short-iso --since "@$since" -u "${unit}*.scope" \
-      | awk -v said="$scope: .*OOM killer" -v held="$held" "$skip"' $0 ~ said && !skip() { hit = $0 } END { if (hit != "") print hit }')" || line=""
+      | awk -v said="$scope: .*OOM killer" -v held="$held" "$which"' $0 ~ said { hit = $0; theirs = shared() }')" || line=""
   fi
   [ -n "$line" ] || return 0
   # "<time> <host> <source>: <message>" without the host
-  printf '%s' "$line" | sed -E 's/^([^ ]+) [^ ]+ /\1 /' | _rex_one_line
+  printf '%s' "${line#* }" | sed -E 's/^([^ ]+) [^ ]+ /\1 /' | _rex_one_line
+  [ "${line%% *}" = own ] || printf ' (omp'"'"'s shared services run in that scope too: it may have been a server another agent started)'
 }
 
 # THE SHELLS A REX RESTART LEFT IN DEAD AGENTS' OWN TERMINALS. A restarted

@@ -222,7 +222,7 @@ _decide_human_chain() {
     case "$cg" in
       */cel-agents.slice/*|*/cel-agent-*)
         if _decide_daemon_scope "$proc" "$cg"; then
-          _DECIDE_CHAIN_WHY="process $pid runs under omp's shared services (omp's worker daemon's scope), not a person's session"
+          _DECIDE_CHAIN_WHY="process $pid runs in a scope omp's shared services run in too: an agent's own process or a service's, not a person's session"
         else
           _DECIDE_CHAIN_WHY="process $pid runs in an agent's cgroup ($cg)"
         fi
@@ -244,8 +244,9 @@ _decide_human_chain() {
   _DECIDE_CHAIN_WHY="no session a person opened within 64 parents"
   return 1
 }
-# omp's worker daemon's own scope: its services are no person's, and they are
-# named as omp's shared services, never for the agent whose old scope it is.
+# omp's worker daemon stays in the scope of the agent that started it, and runs
+# every agent's services there: a process in it is an agent's or a service's,
+# and the refusal does not say which agent.
 _decide_daemon_scope() { # <proc root> <cgroup> -> 0 when omp's worker daemon sits in it
   local dcg
   while IFS= read -r dcg; do [ "$dcg" = "$2" ] && return 0; done < <(_cel_omp_daemon_cgroups "$1")

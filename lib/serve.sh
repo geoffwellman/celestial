@@ -958,10 +958,10 @@ serve_adopt_json() {
 # daemon is unledgered, as a server started by hand is, and `cel serve list`
 # shows it beside the ledgered ones: NAME is the service's name, OWNER the
 # agent that started it (omp's shared services when that cannot be told), and
-# TTL says unledgered. The owner is `cel process-owner`'s answer, read from the
-# service's working directory and its own tree, never from the scope the daemon
-# sits in. The rows are
-# the adopt scan's; adopting one is still `cel serve adopt`'s to do.
+# TTL says unledgered. The owner is `cel process-owner`'s answer, never the
+# scope the daemon sits in; what the agent of that scope runs itself is no
+# service, and not listed. The rows are the adopt scan's; adopting one is still
+# `cel serve adopt`'s to do.
 _serve_owner_bin() { printf '%s' "${CEL_PROCESS_OWNER_BIN:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin/current/cel}"; }
 serve_omp_rows() {
   local cel row pid line owner kind svc daemon port mem age cmd name
@@ -972,7 +972,7 @@ serve_omp_rows() {
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
     line="$(CEL_PROC="${CEL_SERVE_PROC_ROOT:-/proc}" "$cel" process-owner "$pid" 2>/dev/null)" || continue
     IFS=$'\t' read -r owner kind svc daemon <<<"$line"
-    [ "$daemon" = daemon ] || continue
+    [ "$daemon" = daemon ] && [ "$kind/$svc" != agent/- ] || continue
     IFS=$'\x1f' read -r port mem age cmd < <(jq -r '[((.port // 0) | tostring), (((.memory_mb // 0) | tostring) + "M"), (((.age_seconds // 0) | tostring) + "s"), (.command // "")] | join("\u001f")' <<<"$row")
     name="$svc"; [ -n "$name" ] && [ "$name" != - ] || name="pid:$pid"
     printf '%-24s %-18s %-12s %-7s %-10s %-14s %-10s %s\n' "$name" "$owner" - "$port" "$mem" "$age" unledgered -

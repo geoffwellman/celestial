@@ -741,17 +741,18 @@ test_serve_list_shows_an_omp_service_under_the_agent_that_started_it() {
   local t; t="$(mktemp -d)"
   export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_SERVE_PROC_ROOT="$t/proc" CEL_PROC="$t/proc"
   export CEL_CONFIG_FILE="$t/config.yaml" CEL_PROCESS_OWNER_BIN="$t/cel-owner" CEL_SERVE_PROC_DATA=''
-  export CEL_SERVE_ADOPT_DATA='[{"pid":4321,"port":8123,"memory_mb":40,"age_seconds":900,"worktree":"/w/celestial","command":"node dash/server.mjs","managed":false}]'
-  mkdir -p "$CEL_SERVE_STATE" "$t/proc/4321"
+  export CEL_SERVE_ADOPT_DATA='[{"pid":4321,"port":8123,"memory_mb":40,"age_seconds":900,"worktree":"/w/celestial","command":"node dash/server.mjs","managed":false},{"pid":4322,"port":8124,"memory_mb":40,"age_seconds":900,"worktree":"/w/widget","command":"node own.mjs","managed":false}]'
+  mkdir -p "$CEL_SERVE_STATE" "$t/proc/4321" "$t/proc/4322"
   cat > "$t/cel-owner" <<'SH'
 #!/bin/bash
 # stands in for `cel process-owner <pid>`
 [ "$1" = process-owner ] || exit 2
-case "$2" in 4321) printf 'alpha-orch\tagent\tprobe-service\tdaemon\n' ;; *) exit 1 ;; esac
+case "$2" in 4321) printf 'alpha-orch\tagent\tprobe-service\tdaemon\n' ;; 4322) printf 'widget-orch\tagent\t-\tdaemon\n' ;; *) exit 1 ;; esac
 SH
   chmod +x "$t/cel-owner"
   serve_fixture_alive 4321
-  printf '0::/user.slice/user-1000.slice/user@1000.service/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796905532-55684.scope\n' > "$t/proc/4321/cgroup"
+  serve_fixture_alive 4322
+  printf '0::/user.slice/user-1000.slice/user@1000.service/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796905532-55684.scope\n' | tee "$t/proc/4321/cgroup" > "$t/proc/4322/cgroup"
   local out rc=0; out="$(cmd_serve list)" || rc=$?
   unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_PROC_ROOT CEL_PROC CEL_CONFIG_FILE CEL_PROCESS_OWNER_BIN CEL_SERVE_PROC_DATA CEL_SERVE_ADOPT_DATA
   rm -rf "$t"
