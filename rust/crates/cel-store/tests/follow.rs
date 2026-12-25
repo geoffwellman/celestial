@@ -141,3 +141,31 @@ fn a_follow_that_looks_at_every_kill_point_of_a_back_sees_no_line_twice_or_none_
         }
     }
 }
+
+/// A watch that begins while its store is refused cannot tell where it was. It
+/// announces nothing while the store is refused; once it can be read, it says it
+/// lost its place (once), and announces only the mail sent from then on.
+#[test]
+fn a_follow_that_began_while_its_store_was_refused_reports_that_it_lost_its_place() {
+    let d = folder("follow-lost");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let db = d.join(format!("{WS}.db"));
+    let kept = d.join("kept.db");
+    std::fs::copy(&db, &kept).unwrap();
+    std::fs::remove_file(&db).unwrap();
+    let mb = mixed::open(&d);
+    let mut f = mb.follow(WS);
+    assert!(look(&mut *f).is_empty(), "refused: nothing is announced");
+    assert!(!f.lost(), "it has not begun again yet");
+    std::fs::copy(&kept, &db).unwrap();
+    assert!(
+        look(&mut *f).is_empty(),
+        "no mail is announced by beginning again"
+    );
+    assert!(f.lost(), "it says it lost its place");
+    assert!(!f.lost(), "it says so once");
+    send(&*mb, "2001");
+    assert_eq!(look(&mut *f), [msg("2001")]);
+    std::fs::remove_dir_all(d).unwrap();
+}

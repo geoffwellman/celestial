@@ -11,6 +11,7 @@
 //! file. A file that cannot be opened, or whose schema or name is wrong, fails
 //! with an error that names it; no other workspace's file is touched.
 
+use cel_format::follow::{Line, Place};
 use cel_format::json::Value;
 use cel_format::mailbox::{parse_line, Entry, Scan};
 use cel_format::mailboxes::Stamp;
@@ -534,37 +535,6 @@ pub(crate) fn end_of(conn: &Connection) -> io::Result<u64> {
     .map(|v| v.unwrap_or(0) as u64)
 }
 
-/// The last row's sequence number, 0 for none: where a follow that begins now
-/// stands.
-pub(crate) fn last_seq(conn: &Connection) -> io::Result<i64> {
-    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM mail", [], |r| r.get(0))
-        .io()
-}
-
-/// The last row that starts before `pos` (a mailbox offset), 0 for none: the
-/// rows before a follow's place, all of them seen.
-pub(crate) fn seq_before(conn: &Connection, pos: u64) -> io::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM mail WHERE off < ?1",
-        [pos as i64],
-        |r| r.get(0),
-    )
-    .io()
-}
-
-/// Where the last row at or before `seq` ends in the mailbox file, its newline
-/// included: where the line after it starts. 0 for none.
-pub(crate) fn end_through(conn: &Connection, seq: i64) -> io::Result<u64> {
-    conn.query_row(
-        "SELECT off + length(CAST(raw AS BLOB)) + nl FROM mail WHERE seq <= ?1 ORDER BY seq DESC LIMIT 1",
-        [seq],
-        |r| r.get::<_, i64>(0),
-    )
-    .optional()
-    .io()
-    .map(|v| v.unwrap_or(0) as u64)
-}
-
 /// The rows after `seq`, in order: each row's sequence number, its text, and
 /// whether a newline ends it.
 pub(crate) fn rows_after(conn: &Connection, seq: i64) -> io::Result<Vec<(i64, String, bool)>> {
@@ -672,6 +642,78 @@ pub(crate) fn changed_at(conn: &Connection) -> io::Result<Option<SystemTime>> {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     Ok(Some(UNIX_EPOCH + Duration::from_nanos(nanos)))
+}
+
+/// The raw text of the mailbox row `seq`, when there is one.
+pub(crate) fn row_raw_at(conn: &Connection, seq: i64) -> io::Result<Option<String>> {
+    conn.query_row("SELECT raw FROM mail WHERE seq = ?1", [seq], |r| r.get(0))
+        .optional()
+        .io()
+}
+
+/// The mailbox's whole lines of `rows` (the rows a follow reads), in order: a
+/// line stops at the first row without its newline, which only the last can lack.
+pub(crate) fn store_lines(rows: Vec<(i64, String, bool)>) -> Vec<Line> {
+    rows.into_iter()
+        .take_while(|r| r.2)
+        .map(|(seq, raw, _)| Line {
+            next: seq as u64,
+            raw: raw.into_bytes(),
+        })
+        .collect()
+}
+
+/// Every whole line of the mailbox, for a follow that begins or resyncs.
+pub(crate) fn store_all(conn: &Connection) -> io::Result<Vec<Line>> {
+    Ok(store_lines(rows_after(conn, 0)?))
+}
+
+/// The mailbox's whole lines after `p`, when the row `p` names (the line before
+/// the place) is still there with the same text. None when it is not.
+pub(crate) fn store_after(conn: &Connection, p: &Place) -> io::Result<Option<Vec<Line>>> {
+    let seq = p.at as i64;
+    if !(seq == 0 && p.last.is_empty()) {
+        match row_raw_at(conn, seq)? {
+            Some(raw) if raw.as_bytes() == p.last.as_slice() => {}
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(store_lines(rows_after(conn, seq)?)))
+}
+
+/// The archive's whole lines, in order.
+pub(crate) fn store_archive(conn: &Connection) -> io::Result<Vec<Line>> {
+    let mut st = conn
+        .prepare_cached("SELECT raw, nl FROM mail_archive ORDER BY seq")
+        .io()?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? == 1))
+        })
+        .io()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .io()?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| r.1)
+        .map(|(raw, _)| Line {
+            next: 0,
+            raw: raw.into_bytes(),
+        })
+        .collect())
+}
+
+/// The archive's mark: its first and last sequence numbers. A follow takes two
+/// equal marks for the same archive; an import that replaces it moves them.
+pub(crate) fn archive_mark(conn: &Connection) -> io::Result<String> {
+    let (lo, hi): (i64, i64) = conn
+        .query_row(
+            "SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM mail_archive",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .io()?;
+    Ok(format!("{lo}:{hi}"))
 }
 
 /// A record's JSON value, for the rows of a [`Row`] that are records.

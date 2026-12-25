@@ -339,7 +339,13 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     };
     loop {
         for f in followed.iter_mut() {
-            for raw in f.follow.new_lines() {
+            let mut raws = f.follow.new_lines();
+            // It could not tell where it was: what is still unread for its
+            // reader is announced, rather than nothing.
+            if f.follow.lost() {
+                raws.extend(unread_raws(ctx, &f.ws, &who));
+            }
+            for raw in raws {
                 if let Some((line, [kind, from, ws, msg, route])) =
                     render(&raw, &who, &f.ws, single)
                 {
@@ -357,6 +363,14 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             Woke::Mail | Woke::Timeout => {}
         }
     }
+}
+
+/// What is unread for `who` in `ws`, as the raw lines a look renders.
+fn unread_raws(ctx: &Ctx, ws: &str, who: &str) -> Vec<Vec<u8>> {
+    let muted = StderrMute::new();
+    let items = mail::unread_json(ctx, ws, who).unwrap_or_default();
+    drop(muted);
+    items.iter().map(|v| v.compact().into_bytes()).collect()
 }
 
 /// Makes the folder a watch wakes on when it is not there yet, and no mailbox
@@ -526,28 +540,46 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         sys::err(format!("cel inbox wait: {e}\n").as_bytes());
         return 1;
     }
+    // The store stays open while this waits (see `Mailboxes::keep_open`): its
+    // own checks would otherwise wake it on every look.
+    let _keep = ctx.mail.keep_open(&ws);
     let wake = ctx.mail.wake_dir(&ws);
     make_wake_dir(&wake);
     let Ok(ino) = sys::inotify(&[wake.as_path()]) else {
         return 1;
     };
     let backstop = Duration::from_secs_f64(secs_env("CEL_INBOX_WAIT_POLL", 30.0).max(0.1));
+    // An idle waiter reads nothing: a count of none cannot change until the
+    // mailbox does, so it is kept with the mailbox's mark and not taken again
+    // while the mark stays the same. The mark is read by stat before the count,
+    // so a write during the count is counted on the next look; and reading it
+    // opens nothing, so it wakes no watcher.
+    let mut none_at: Option<String> = None;
     let n = loop {
-        // a mailbox that does not parse is something to read, not nothing
-        let counted = {
-            let devnull = StderrMute::new();
-            let r = mail::count_one(ctx, &ws, &who);
-            drop(devnull);
-            r
-        };
-        let (n, _, corrupt) = match counted {
-            Ok(c) => c,
-            Err(e) => {
-                sys::err(format!("cel inbox wait: {e}\n").as_bytes());
-                return 1;
+        let mark = ctx.mail.mark(&ws);
+        let n = if mark.is_some() && none_at == mark {
+            0
+        } else {
+            // a mailbox that does not parse is something to read, not nothing
+            let counted = {
+                let devnull = StderrMute::new();
+                let r = mail::count_one(ctx, &ws, &who);
+                drop(devnull);
+                r
+            };
+            let (n, _, corrupt) = match counted {
+                Ok(c) => c,
+                Err(e) => {
+                    sys::err(format!("cel inbox wait: {e}\n").as_bytes());
+                    return 1;
+                }
+            };
+            let n = if corrupt { n.max(1) } else { n };
+            if n == 0 {
+                none_at = mark;
             }
+            n
         };
-        let n = if corrupt { n.max(1) } else { n };
         if n > 0 {
             break n;
         }
