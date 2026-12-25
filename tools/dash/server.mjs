@@ -530,7 +530,7 @@ const readDecisions = async () => {
   for (const d of [...list, ...deferredServed]) if (d && d.id !== undefined) decisionAt.set(String(d.id), { ws: d.workspace || null, me: d.me || null, todo: d.todo === true });
   return list;
 };
-// `cel decide list` reads each workspace's inbox file (lib/decide.sh) and nothing else, and writes nothing: those
+// `cel decide list` reads each workspace's mail (lib/decide.sh) and nothing else, and writes nothing: those
 // files' stamp (path, mtime, size) says when the answer may have changed, so it is read again then, and otherwise
 // every five minutes (a net for a change no file shows), not every REFRESH_MS. While a talk is live it is read
 // within seconds, as every feed is.
