@@ -764,6 +764,18 @@ const readBody = async (req, max = 20000) => {
   return JSON.parse(body || '{}');
 };
 
+// THE CLIENT LOG LINE: the only fields a page may send that reach the log, each cut to its length with control characters
+// removed (a page cannot split or forge a line). Any other field is dropped unread.
+const CLIENT_FIELDS = { event: 40, detail: 300, page: 40, id: 80, type: 40, place: 60 };
+function clientLine(body) {
+  const fields = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const line = Object.entries(CLIENT_FIELDS)
+    .filter(([name]) => fields[name] != null)
+    .map(([name, max]) => `${name}=${String(fields[name]).replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, max)}`)
+    .join(' ');
+  return line || 'empty';
+}
+
 // One line per request on stderr (so it lands in the dash log). Without it,
 // "I refreshed and nothing changed" is unanswerable: you cannot tell a stale
 // browser from a request that never arrived.
@@ -1035,11 +1047,10 @@ const server = createServer(async (req, res) => {
       compressing(req, res).writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-cel-computed-at': new Date(r.at).toISOString() })
         .end(JSON.stringify(v));
     } else if (req.method === 'POST' && req.url === '/api/client-log') {
-      // The effect boot happens in a browser I cannot see. Rather than guess
-      // why nothing renders, the page reports which branch it took and that
-      // lands in the dash log next to the request that fetched it.
-      const { event, detail } = await readBody(req, 4000);
-      console.error(`${new Date().toISOString()} CLIENT ${String(event || '?').slice(0, 40)} ${String(detail || '').slice(0, 300)}`);
+      // What a page could not draw (boundary.tsx), and the effect boot's branch, which I cannot see from here: both land in
+      // the dash log next to the request that fetched them. Only the allowed fields are written, see clientLine.
+      const body = await readBody(req, 4000);
+      console.error(`${new Date().toISOString()} CLIENT ${clientLine(body)}`);
       res.writeHead(204).end();
     } else if (req.method === 'POST' && req.url === '/api/focus') {
       // right-click -> "focus pane": the dashboard says where to look, herdr

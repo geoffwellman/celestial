@@ -252,6 +252,22 @@ function archiveSaid(search: SearchState, matches: number): string {
   return `${matches} ${matches === 1 ? "match" : "matches"} in the backlog and its archive.`
 }
 
+// one item's row, drawn on its own so a row that cannot be drawn is one line in the list
+function RowCells({ item: i }: { item: Item }) {
+  return (
+    <>
+      <span className="meta">
+        {i.product} ({i.ws}) · rank {i.rank ?? "-"}
+      </span>
+      <b>{i.title}</b>
+      <span className="meta">
+        {i.id} · <Status status={i.status} /> · {i.verdict ? `${i.verdict.result} by ${i.verdict.by ?? "?"}` : "no verdict yet"}
+        {i.archived ? " · archived" : ""}
+      </span>
+    </>
+  )
+}
+
 // The backlog as one list of items, each product's in rank order, with the
 // selected item's details on the right. `?item=` opens one item.
 export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: string }) {
@@ -383,18 +399,8 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const rows: Row[] = list.map((i) => ({
     value: itemKey(i),
     label: `${i.id} ${i.title}`,
-    content: (
-      <>
-        <span className="meta">
-          {i.product} ({i.ws}) · rank {i.rank ?? "-"}
-        </span>
-        <b>{i.title}</b>
-        <span className="meta">
-          {i.id} · <Status status={i.status} /> · {i.verdict ? `${i.verdict.result} by ${i.verdict.by ?? "?"}` : "no verdict yet"}
-          {i.archived ? " · archived" : ""}
-        </span>
-      </>
-    ),
+    record: i,
+    content: <RowCells item={i} />,
   }))
 
   const filtered = products.filter((p) => product === "all" || productKey(p) === product)
@@ -441,6 +447,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
               setSaid("")
             }}
             detailLabel="Selected item"
+            detailRecord={current}
             detail={<Details key={current ? itemKey(current) : ""} item={current ?? undefined} unknown={!!current && reviewsUnknown(current.ws)} doing={{ act, error, pressing }} rankMax={current ? rankMax(current) : 0} />}
           />
         )}

@@ -10,7 +10,7 @@ export interface Open {
 }
 
 // The command as it stands, on the clipboard in one click: never retyped.
-export function CopyCommand({ command }: { command: string }) {
+export function CopyCommand({ command, label = "Copy command" }: { command: string; label?: string }) {
   const [said, setSaid] = useState("")
   return (
     <p>
@@ -24,7 +24,7 @@ export function CopyCommand({ command }: { command: string }) {
           }
         }}
       >
-        Copy command
+        {label}
       </Button>{" "}
       <span role="status" className="meta">
         {said}

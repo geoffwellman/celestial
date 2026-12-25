@@ -171,7 +171,8 @@ export const DRIVEN = BUTTONS.filter((b) => !b.reason);
 // was last written.
 export const UNTIMED = {
   Close: 'closes a dialog or panel: no content to load', Cancel: 'closes a dialog without a change', Dismiss: 'hides a notice: no content to load',
-  Done: 'closes an editor: no content to load', 'Clear selection': 'clears a local selection', 'Copy command': 'copies a command to the clipboard',
+  Done: 'closes an editor: no content to load', 'Clear selection': 'clears a local selection',
+  'Try again': 'draws a page again after it could not be drawn: a break, not a screen',
   'Previous picture': 'pages a picture already on the screen', 'Next picture': 'pages a picture already on the screen',
   'Show more': 'shows rows already on the screen', 'Show more ( not shown)': 'shows rows already on the screen',
   'Select shown': 'selects rows already on the screen', Edit: 'opens an editor for a value already shown', 'Move to...': 'opens a menu of choices',
@@ -203,7 +204,7 @@ export const UNTIMED = {
   'Answer them one by one': 'opens each decision of a group: a view', "I'd": 'a text fragment of a decision option', 'When lands': 'a choice of a deferral',
  'Has visuals': 'a filter chip on the Pull requests page (a view)', 'Show notices here': 'a toggle',
   'Add a skill': 'opens the skill form (see skills.add)',
-  '': 'an icon button whose label comes from the data it stands beside (the picture, the row); no fixed text',
+  '': 'a copy button whose label the page passes in (Attach copies a command; a broken page copies its words): it copies text, nothing loads; an icon button whose label comes from the data it stands beside (the picture, the row); no fixed text',
 };
 // Labels the coverage scan finds with no fixed text: the list above keys them by ''.
 

@@ -1,6 +1,7 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react"
 import { keysAreTaken } from "./shortcuts"
+import { Boundary, DetailBroken, RowBroken } from "./boundary"
 
 // The keys of every list on the screens: J and K move the selection to the
 // next or previous row, and the list keeps focus where it was. Typing and an
@@ -55,6 +56,8 @@ export interface Row {
   value: string
   label: string
   content: ReactNode
+  // the record the row draws: a new answer for it draws the row again, once
+  record?: unknown
 }
 
 // THE LIST-AND-DETAIL PATTERN: the list on the left and the selected thing on
@@ -67,6 +70,7 @@ export function ListDetail({
   onValueChange,
   detailLabel,
   detail,
+  detailRecord,
 }: {
   label: string
   rows: Row[]
@@ -74,6 +78,7 @@ export function ListDetail({
   onValueChange: (value: string) => void
   detailLabel: string
   detail: ReactNode
+  detailRecord?: unknown
 }) {
   const root = useRef<HTMLDivElement>(null)
   const into = useRef<HTMLElement>(null)
@@ -96,7 +101,9 @@ export function ListDetail({
       >
         {rows.map((row) => (
           <ListboxItem key={row.value} value={row.value} label={row.label} className="ld-row">
-            {row.content}
+            <Boundary where="a row of this list" id={row.value} answer={row.record ?? row.value} fallback={() => <RowBroken id={row.value} />}>
+              {row.content}
+            </Boundary>
           </ListboxItem>
         ))}
       </Listbox>
@@ -114,7 +121,9 @@ export function ListDetail({
           row.focus()
         }}
       >
-        {detail}
+        <Boundary key={value ?? ""} where="the detail pane" id={value ?? ""} answer={detailRecord} fallback={() => <DetailBroken />}>
+          {detail}
+        </Boundary>
       </section>
     </div>
   )

@@ -8,6 +8,7 @@ import { NO_ANSWER, usePress } from "../press"
 import { productKey } from "../backlog"
 import { ago, clock, plural } from "../format"
 import { Link, navigate, useLocation } from "../router"
+import { Boundary, RowBroken, hold, split, useBreakReports } from "../boundary"
 
 const when = (ts: string) => {
   const a = ago(ts)
@@ -67,7 +68,12 @@ export function Activity({ feed, ws, home }: { feed: { data: NewsFeed | null; er
   const { items, seen, fresh } = newsOf(feed.data, mark)
   const products = (home?.products ?? []).map((p) => ({ value: productKey(p), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}` }))
   const productChoices = [{ value: "all", label: "All products" }, ...products]
-  const shown = items.filter((i) => (kind === "all" || i.kind === kind) && (product === "all" || productOf(i, home?.products ?? []) === product))
+  // a row whose kind, time or product cannot be read is drawn as one line by its id, and the others are filtered as usual
+  const { sound, broken, faults } = split(items, (i) => [i.kind, i.ts, productOf(i, home?.products ?? [])], (i) => `${i.kind} ${i.ts}`)
+  useBreakReports("a row of Activity", faults)
+  const shown = sound.filter((i) => (kind === "all" || i.kind === kind) && (product === "all" || productOf(i, home?.products ?? []) === product))
+  // a row that cannot be read is kept to the kind and product filters where those can be read, and shown where they cannot
+  const brokenShown = broken.filter((i) => hold(() => (kind === "all" || i.kind === kind) && (product === "all" || productOf(i, home?.products ?? []) === product), true))
   const newShown = shown.filter((i) => seen && i.ts > seen)
   const older = shown.filter((i) => !seen || i.ts <= seen)
   const d = feed.data
@@ -137,13 +143,22 @@ export function Activity({ feed, ws, home }: { feed: { data: NewsFeed | null; er
                 : "Nothing new since you last looked"}
             </li>
             {newShown.map((r, n) => (
-              <Row key={`n${r.ts}/${n}`} row={r} ws={ws} home={home} />
+              <Boundary key={`n${r.ts}/${n}`} where="a row of Activity" id={`${r.kind} ${r.ts}`} answer={r} fallback={() => <li className="act-row"><RowBroken id={`${r.kind} ${r.ts}`} reachable /></li>}>
+                <Row row={r} ws={ws} home={home} />
+              </Boundary>
             ))}
             {newShown.length > 0 && older.length > 0 && <li className="act-marker">Earlier</li>}
             {older.map((r, n) => (
-              <Row key={`o${r.ts}/${n}`} row={r} ws={ws} home={home} />
+              <Boundary key={`o${r.ts}/${n}`} where="a row of Activity" id={`${r.kind} ${r.ts}`} answer={r} fallback={() => <li className="act-row"><RowBroken id={`${r.kind} ${r.ts}`} reachable /></li>}>
+                <Row row={r} ws={ws} home={home} />
+              </Boundary>
             ))}
-            {!shown.length && <li className="empty">Nothing matches these filters.</li>}
+            {brokenShown.map((r, n) => (
+              <li key={`b${n}`} className="act-row">
+                <RowBroken id={hold(() => `${r.kind} ${r.ts}`, `row ${n + 1}`)} reachable />
+              </li>
+            ))}
+            {!shown.length && !brokenShown.length && <li className="empty">Nothing matches these filters.</li>}
           </ul>
         ) : (
           !d.loading.length && !d.unavailable.length && <p className="empty">Nothing has happened yet.</p>

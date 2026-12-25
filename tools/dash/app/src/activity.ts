@@ -4,6 +4,7 @@ import { failedWords } from "./press"
 import { productKey } from "./backlog"
 import { hrefFor, PRODUCT_PATH } from "./router"
 import { usePoll } from "./runs"
+import { hold } from "./boundary"
 
 // GET /api/v2/news?ws= (tools/dash/v2.mjs `news`): what happened, newest first. A row says what it is
 // about: a PR (`repo`, `number`, `url`), a backlog item (`product`, `item`), a run (`product`, `run`) or a
@@ -80,7 +81,8 @@ export function seenOf(sent: Sent): { ok: boolean; text: string } {
 export function newsOf(data: NewsFeed | null, mark: string | null) {
   const items = Array.isArray(data?.items) ? data.items : []
   const seen = data ? (mark && mark > data.seen ? mark : data.seen) : null
-  const fresh = seen ? items.filter((i) => i.ts > seen) : []
+  // a row whose time cannot be read is not fresh: the rail's count and the Activity page both hold for it
+  const fresh = seen ? items.filter((i) => hold(() => i.ts > seen, false)) : []
   return { items, seen, fresh }
 }
 
