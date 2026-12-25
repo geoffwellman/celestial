@@ -1,6 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { PageHelp } from "../pageHelp"
 import { ListDetail, type Row as ListRow } from "../listDetail"
+import { RowBroken, hold, split } from "../boundary"
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
 import {
@@ -68,6 +69,23 @@ function Outcome({ r }: { r: ListedRow }) {
   if (r.likely) return <span className="ck-result" data-result="likely">likely miss</span>
   if (r.result) return <span className="ck-result" data-result={r.result}>{RESULT[r.result]}</span>
   return <span className="ck-result" data-result="unlabelled">unlabelled</span>
+}
+
+// one call's row in the list: drawn on its own, so a row that cannot be drawn is one line in the list
+function CallRow({ r }: { r: ListedRow }) {
+  return (
+    <>
+      <b>
+        {r.repo}#{r.pr}
+      </b>
+      <span className="meta">
+        {when(r.at)} · {r.kind === "call" ? <Tag call={r.call} /> : "timed out"}
+      </span>
+      <span className="meta">
+        <Outcome r={r} />
+      </span>
+    </>
+  )
 }
 
 // An outcome label stands for what happened to the PR, not for an answer of yours.
@@ -619,24 +637,9 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   )
   const part = list.data?.product === key && list.data?.filter === filter ? list.data.calls : null
   const rows = held && held.length >= wanted ? held : (part ?? held)
-  const drawn = (rows ?? []).slice(0, limit)
-  const listRows: ListRow[] = drawn.map((r) => ({
-    value: r.id,
-    label: `${r.repo}#${r.pr}`,
-    content: (
-      <>
-        <b>
-          {r.repo}#{r.pr}
-        </b>
-        <span className="meta">
-          {when(r.at)} · {r.kind === "call" ? <Tag call={r.call} /> : "timed out"}
-        </span>
-        <span className="meta">
-          <Outcome r={r} />
-        </span>
-      </>
-    ),
-  }))
+  // a call whose id, product or PR cannot be read is drawn as one line by its id; the others are drawn as usual
+  const { sound: drawn, broken: brokenCalls } = split((rows ?? []).slice(0, limit), (r) => [r.id, r.repo, r.pr])
+  const listRows: ListRow[] = drawn.map((r) => ({ value: r.id, label: `${r.repo}#${r.pr}`, record: r, content: <CallRow r={r} /> }))
   // A link to one pull request's call (`?pr=widget#12`, the voice showing it): that product, every call, that call
   const asked = useLocation().query.get("pr")
   const linkPath = asked && data ? partPath("call", { ws, pr: asked }) : null
@@ -743,14 +746,20 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
           ) : !rows ? (
             <p className="empty">{list.error ? `Couldn't read these calls (${list.error}). Trying again.` : "Reading these calls."}</p>
           ) : (
-            <ListDetail
-              label="Calls"
-              rows={listRows}
-              value={chosen ? chosen.id : null}
-              onValueChange={setCall}
-              detailLabel="Selected call"
-              detail={<Details ws={ws} row={chosen} version={version} />}
-            />
+            <>
+              <ListDetail
+                label="Calls"
+                rows={listRows}
+                value={chosen ? chosen.id : null}
+                onValueChange={setCall}
+                detailLabel="Selected call"
+                detail={<Details ws={ws} row={chosen} version={version} />}
+                detailRecord={chosen}
+              />
+              {brokenCalls.map((r, n) => (
+                <RowBroken key={n} id={hold(() => r.id, `call ${n + 1}`)} reachable />
+              ))}
+            </>
           )}
           {rows && total > drawn.length && (
             <p className="ck-pad ck-more">

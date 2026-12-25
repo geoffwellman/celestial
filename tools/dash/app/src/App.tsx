@@ -1,5 +1,6 @@
 import { Button } from "@ui-sdk/react/button"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Boundary, PageBroken, PageContext, ShellBroken, hold } from "./boundary"
 import { deferProduct, entriesWaiting, useDecisions, type DecisionsFeed } from "./decisions"
 import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
@@ -106,6 +107,10 @@ function Shell() {
     if (news.data && unseen !== null) rememberUnseen(ws, unseen, news.data.at)
   }, [ws, news.data, unseen])
   const inbox = useDecisions(ws)
+  // what the shell draws answers to: a new answer from any of its feeds, or a move to another page or workspace, draws the page,
+  // the rail and the top bar again, once. Nothing is remounted: a boundary only clears its failure.
+  const view = `${path}|${ws}|${query.get("product") ?? ""}`
+  const answers = useMemo(() => ({ view }), [view, feed.data, inbox.data, news.data, shell.data])
   const productPage = path === PRODUCT_PATH
   const screen = SCREENS.find((s) => s.path === (path === PR_PATH ? "/pulls" : path)) ?? SCREENS[0]
   const main = useRef<HTMLElement>(null)
@@ -143,10 +148,15 @@ function Shell() {
   useEffect(() => {
     if (path === "/decisions") navigate(`/inbox${search ? `?${search}` : ""}`, true)
   }, [path, search])
-  const openProduct = feed.data?.products.find((p) => productKey(p) === query.get("product")) ?? null
+  // the home feed's own lists are read here, by the shell: a list that cannot be read is held, never a blank page
+  const products = hold(() => feed.data?.products ?? [], [])
+  const prs = hold(() => feed.data?.prs ?? [], [])
+  const openProduct = products.find((p) => hold(() => productKey(p), "") === query.get("product")) ?? null
 
   const productParam = query.get("product")
   const title = path === "/" ? "Celestial" : `${productPage ? (openProduct?.name ?? "Product") : screen.label} - Celestial`
+  // a page's heading, kept when the page cannot be drawn
+  const heading = productPage ? (openProduct?.name ?? "Product") : path === PR_PATH ? "Pull request" : screen.label
   useEffect(() => {
     document.title = title
   }, [title])
@@ -159,7 +169,7 @@ function Shell() {
     main.current?.querySelector<HTMLElement>("h1")?.focus()
   }, [path, productParam])
 
-  const registry = feed.data?.registry ?? (ws === "all" ? [] : [ws])
+  const registry = hold(() => feed.data?.registry ?? (ws === "all" ? [] : [ws]), [])
   const workspaces = [{ value: "all", label: "All workspaces" }, ...registry.map((n) => ({ value: n, label: n }))]
   const update = meta("cel-update")
   // the palette's actions: Give work focuses its box, Land all approved asks first
@@ -169,81 +179,93 @@ function Shell() {
   }
 
   return (
-    <div className="app">
-      <a className="skip" href="#main">
-        Skip to content
-      </a>
-      <div className="body">
-        <Rail
-          ws={ws}
-          path={path}
-          home={feed.data}
-          shell={shell.data}
-          onAction={action}
-          onDefer={(productWs, product) => void deferAll(productWs, product)}
-          workspaces={workspaces}
-          onWorkspace={(value) => {
-            // on a product's page the filter keeps that page (its key names the product's own workspace)
-            const tab = query.get("tab")
-            navigate(productPage && productParam ? hrefFor(PRODUCT_PATH, value, { product: productParam, ...(tab ? { tab } : {}) }) : hrefFor(screen.path, value))
-          }}
-          unseen={unseen ?? lastSeen?.count ?? null}
-          unseenAt={unseen === null ? (lastSeen?.at ?? null) : copiedAt(news.data)}
-          inbox={inbox.data?.items ? entriesWaiting(inbox.data.items) : null}
-          inboxAt={inbox.data?.items && inbox.data.loading.length ? inbox.data.at : null}
-        />
-        <div className="content">
-          <header className="top">
-            <GiveWork ws={ws} input={give} />
-            <LiveDot />
-            {update && <span className="update">{update}</span>}
-          </header>
-          <TalkBar ws={ws} onTalk={path === "/talk"} />
-          {deferred && (
-            <p className="meta" role="status">
-              {deferred}
-            </p>
-          )}
-          <main id="main" ref={main}>
-            {path === "/decisions" ? null : path === "/pipelines" ? (
-              <PipelinesRedirect ws={ws} />
-            ) : path === PR_PATH ? (
-              <PullRequest ws={ws} />
-            ) : productPage ? (
-              <Product ws={ws} home={feed.data} inbox={inbox} />
-            ) : screen.path === "/" ? (
-              <Home feed={feed} ws={ws} shell={shell.data} news={news} inbox={inbox} />
-            ) : screen.path === "/activity" ? (
-              <Activity feed={news} ws={ws} home={feed.data} />
-            ) : screen.path === "/backlog" ? (
-              <Backlog ws={ws} />
-            ) : screen.path === "/inbox" ? (
-              <Decisions ws={ws} feed={inbox} />
-            ) : screen.path === "/risk" ? (
-              <Risk ws={ws} inbox={inbox} />
-            ) : screen.path === "/runs" ? (
-              <Runs ws={ws} onStart={() => give.current?.focus()} />
-            ) : screen.path === "/accounts" ? (
-              <Accounts usage={feed.data?.usage} usageAt={copiedAt(feed.data, "usage")} />
-            ) : screen.path === "/hosts" ? (
-              <Hosts ws={ws} home={feed.data} homeError={feed.error} />
-            ) : screen.path === "/skills" ? (
-              <Skills />
-            ) : screen.path === "/pulls" ? (
-              <PullRequests ws={ws} />
-            ) : screen.path === "/settings" ? (
-              <Settings ws={ws} />
-            ) : screen.path === "/subagents" ? (
-              <Subagents ws={ws} />
-            ) : screen.path === "/agents" ? (
-              <Agents ws={ws} home={feed.data} />
-            ) : screen.path === "/talk" ? (
-              <Talk ws={ws} />
-            ) : null}
-          </main>
+    <PageContext.Provider value={path}>
+      <div className="app">
+        <a className="skip" href="#main">
+          Skip to content
+        </a>
+        <div className="body">
+          <Boundary where="The rail" answer={answers} fallback={() => <ShellBroken what="The rail" />}>
+            <Rail
+              ws={ws}
+              path={path}
+              home={feed.data}
+              shell={shell.data}
+              onAction={action}
+              onDefer={(productWs, product) => void deferAll(productWs, product)}
+              workspaces={workspaces}
+              onWorkspace={(value) => {
+                // on a product's page the filter keeps that page (its key names the product's own workspace)
+                const tab = query.get("tab")
+                navigate(productPage && productParam ? hrefFor(PRODUCT_PATH, value, { product: productParam, ...(tab ? { tab } : {}) }) : hrefFor(screen.path, value))
+              }}
+              unseen={unseen ?? lastSeen?.count ?? null}
+              unseenAt={unseen === null ? (lastSeen?.at ?? null) : copiedAt(news.data)}
+              inbox={inbox.data?.items ? hold(() => entriesWaiting(inbox.data!.items!), null) : null}
+              inboxAt={inbox.data?.items && inbox.data.loading.length ? inbox.data.at : null}
+            />
+          </Boundary>
+          <div className="content">
+            <header className="top">
+              <Boundary where="Give work" answer={answers} fallback={() => <ShellBroken what="Give work" />}>
+                <GiveWork ws={ws} input={give} />
+              </Boundary>
+              <LiveDot />
+              {update && <span className="update">{update}</span>}
+            </header>
+            <Boundary where="The talk bar" answer={answers} fallback={() => <ShellBroken what="The talk bar" />}>
+              <TalkBar ws={ws} onTalk={path === "/talk"} />
+            </Boundary>
+            {deferred && (
+              <p className="meta" role="status">
+                {deferred}
+              </p>
+            )}
+            <main id="main" ref={main}>
+              <Boundary where="the page" answer={answers} fallback={(broken) => <PageBroken heading={heading} page={path} broken={broken} />}>
+                {path === "/decisions" ? null : path === "/pipelines" ? (
+                  <PipelinesRedirect ws={ws} />
+                ) : path === PR_PATH ? (
+                  <PullRequest ws={ws} />
+                ) : productPage ? (
+                  <Product ws={ws} home={feed.data} inbox={inbox} />
+                ) : screen.path === "/" ? (
+                  <Home feed={feed} ws={ws} shell={shell.data} news={news} inbox={inbox} />
+                ) : screen.path === "/activity" ? (
+                  <Activity feed={news} ws={ws} home={feed.data} />
+                ) : screen.path === "/backlog" ? (
+                  <Backlog ws={ws} />
+                ) : screen.path === "/inbox" ? (
+                  <Decisions ws={ws} feed={inbox} />
+                ) : screen.path === "/risk" ? (
+                  <Risk ws={ws} inbox={inbox} />
+                ) : screen.path === "/runs" ? (
+                  <Runs ws={ws} onStart={() => give.current?.focus()} />
+                ) : screen.path === "/accounts" ? (
+                  <Accounts usage={feed.data?.usage} usageAt={copiedAt(feed.data, "usage")} />
+                ) : screen.path === "/hosts" ? (
+                  <Hosts ws={ws} home={feed.data} homeError={feed.error} />
+                ) : screen.path === "/skills" ? (
+                  <Skills />
+                ) : screen.path === "/pulls" ? (
+                  <PullRequests ws={ws} />
+                ) : screen.path === "/settings" ? (
+                  <Settings ws={ws} />
+                ) : screen.path === "/subagents" ? (
+                  <Subagents ws={ws} />
+                ) : screen.path === "/agents" ? (
+                  <Agents ws={ws} home={feed.data} />
+                ) : screen.path === "/talk" ? (
+                  <Talk ws={ws} />
+                ) : null}
+              </Boundary>
+            </main>
+          </div>
         </div>
+        <Boundary where="Land all" answer={answers} fallback={() => <ShellBroken what="Land all" />}>
+          <LandAll open={landing} onOpenChange={setLanding} prs={prs} waits={heldWhile(feed.data, "prs", "approvals")} />
+        </Boundary>
       </div>
-      <LandAll open={landing} onOpenChange={setLanding} prs={feed.data?.prs ?? []} waits={heldWhile(feed.data, "prs", "approvals")} />
-    </div>
+    </PageContext.Provider>
   )
 }

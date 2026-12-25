@@ -304,6 +304,27 @@ test('dashboard: all control mutations accept the current browser token', { time
   assert.equal((await post(s, '/api/prompt', token, { target: 'w1:p1', message: 'x' }, headers)).status, 404);
 });
 
+test('dashboard: the client log writes only the allowed fields, each cut, with no control characters', { timeout: 20000 }, async (t) => {
+  const s = await boot(t, 'dash');
+  const token = await session(s);
+  const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
+  // a page's report: its id has control characters and runs past the cap; a field that is not allowed carries a marker
+  const id = `widget#7${'x'.repeat(200)}\u0007\nforged`;
+  const res = await post(s, '/api/client-log', token, { event: 'break', page: '/risk', id, type: 'TypeError', place: 'a row', text: 'marker-server-7731', detail: 'd'.repeat(400) }, headers);
+  assert.equal(res.status, 204);
+  // an old caller's shape still answers 204, and is logged as its event
+  assert.equal((await post(s, '/api/client-log', token, { event: 'fixture' }, headers)).status, 204);
+  const lines = s.logs().split('\n').filter((l) => l.includes(' CLIENT '));
+  const report = lines.find((l) => l.includes('event=break'));
+  assert.ok(report, 'the break is logged');
+  assert.ok(report.includes(' page=/risk ') && report.endsWith(' type=TypeError place=a row'), report);
+  assert.equal(report.match(/ id=(\S*)/)[1], `widget#7${'x'.repeat(72)}`, 'the id is cut to 80 characters and has no control characters');
+  assert.equal(report.match(/ detail=(\S*)/)[1].length, 300, 'a detail is cut to 300');
+  assert.ok(!s.logs().includes('marker-server-7731'), 'a field the log does not name is never written');
+  assert.ok(!s.logs().includes('forged'), 'control characters never split a line');
+  assert.ok(lines.some((l) => l.endsWith('CLIENT event=fixture')), 'an old caller is logged as before');
+});
+
 test('dashboard: a burst of proxy asks shares one `cel services` read, and a failed read keeps the last good ports', { timeout: 30000 }, async (t) => {
   const s = await boot(t, 'dash');
   const token = await session(s);

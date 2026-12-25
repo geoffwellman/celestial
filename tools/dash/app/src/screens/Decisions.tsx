@@ -8,7 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { Textarea } from "@ui-sdk/react/textarea"
 import { Input } from "@ui-sdk/react/input"
-import { Fragment, useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
+import { Boundary, DetailBroken, RowBroken, hold, split } from "../boundary"
 import { useHome } from "../api"
 import { useListKeys } from "../listDetail"
 import { keysAreTaken } from "../shortcuts"
@@ -558,9 +559,16 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
   const card = useRef<HTMLElement>(null)
   const root = useRef<HTMLDivElement>(null)
 
-  const items = feed.data?.items ?? null
+  // a card whose id, title, group, age, product or notice cannot be read is drawn as one line by its id; the others as usual
+  const namesKey = names.join("\n")
+  const probed = useMemo(() => {
+    const probe = (d: Decision) => [d.id, d.title, d.routine, d.todo, d.group_key, d.age_secs, d.notice && noticeLabel(d.notice), productOf(d, names)]
+    return { items: feed.data?.items ? split(feed.data.items, probe) : null, deferred: split(feed.data?.deferred ?? [], probe) }
+  }, [feed.data, namesKey]) // names are read through namesKey: the same names give the same answer
+  const items = probed.items?.sound ?? null
+  const brokenCards = [...(probed.items?.broken ?? []), ...probed.deferred.broken]
   const live = (items ?? []).filter((d) => !closed[d.id])
-  const putOff = (feed.data?.deferred ?? []).filter((d) => !closed[d.id])
+  const putOff = probed.deferred.sound.filter((d) => !closed[d.id])
   // `?group=<family>` shows only the cards whose group key is that family's (the rail's Risk count opens the risk checks)
   const group = where.query.get("group")
   const inGroup = (d: Decision) => !group || (d.group_key ?? "").startsWith(`${group}:`)
@@ -816,7 +824,9 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
               <CheckboxIndicator>✓</CheckboxIndicator>
             </Checkbox>
           )}
-          <EntryLine e={e} ws={ws} back={tab === "deferred"} />
+          <Boundary where="a card of the Inbox" id={e.lead.id} answer={e.lead} fallback={() => <RowBroken id={e.lead.id} />}>
+            <EntryLine e={e} ws={ws} back={tab === "deferred"} />
+          </Boundary>
           {marked.has(e.key) && <span className="vh">, selected</span>}
         </ListboxItem>
       ))}
@@ -895,30 +905,32 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
           {entries.length ? listOf(`${t.value}-h`, entries) : <p className="empty">{counts[t.value] ? "None of them matches these filters." : empty[t.value]}</p>}
         </div>
         {current && entries.includes(current) && (
-          <Card
-            key={current.key}
-            entry={current}
-            ws={ws}
-            draft={drafts[current.key] ?? {}}
-            gone={false}
-            position={`${index + 1} of ${entries.length}`}
-            edit={edit(current.key)}
-            next={() => move(1, true)}
-            dismiss={() => undefined}
-            apart={() => {
-              const key = groupOf(current.lead)
-              if (!key) return
-              setApart((s) => new Set(s).add(key))
-              // what was started on the group goes on with its first member:
-              // words typed in its own-words box are not lost by the split
-              setDrafts(({ [current.key]: started, ...rest }) =>
-                started ? { ...rest, [current.lead.id]: { ...started, error: undefined } } : rest,
-              )
-              setSelected(current.lead.id)
-            }}
-            answer={answer}
-            cardRef={card}
-          />
+          <Boundary key={current.key} where="the selected card" id={current.lead.id} answer={current.lead} fallback={() => <DetailBroken />}>
+            <Card
+              key={current.key}
+              entry={current}
+              ws={ws}
+              draft={drafts[current.key] ?? {}}
+              gone={false}
+              position={`${index + 1} of ${entries.length}`}
+              edit={edit(current.key)}
+              next={() => move(1, true)}
+              dismiss={() => undefined}
+              apart={() => {
+                const key = groupOf(current.lead)
+                if (!key) return
+                setApart((s) => new Set(s).add(key))
+                // what was started on the group goes on with its first member:
+                // words typed in its own-words box are not lost by the split
+                setDrafts(({ [current.key]: started, ...rest }) =>
+                  started ? { ...rest, [current.lead.id]: { ...started, error: undefined } } : rest,
+                )
+                setSelected(current.lead.id)
+              }}
+              answer={answer}
+              cardRef={card}
+            />
+          </Boundary>
         )}
         {gone && tab !== "deferred" && (
           <Card
@@ -1026,6 +1038,9 @@ export function Decisions({ ws, feed }: { ws: string; feed: DecisionsState }) {
         ))}
         {said && <p>{said}</p>}
       </div>
+      {brokenCards.map((d, n) => (
+        <RowBroken key={n} id={hold(() => d.id, `card ${n + 1}`)} reachable />
+      ))}
       {body(TABS.find((t) => t.value === tab)!)}
     </div>
   )

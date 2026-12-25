@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ago, clock, plural } from "../format"
+import { Boundary, RowBroken, hold, split } from "../boundary"
 import { productKey } from "../backlog"
 import { TRIGGER } from "../pipelines"
 import { Link, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
@@ -825,7 +826,9 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
   const [note, setNote] = useState("")
   const [shows, setShows] = useState<Chip[]>([])
   const [chosen, setChosen] = useState("any")
-  const scoped = data ? data.runs.filter((run) => !product || productKey(run) === product) : []
+  // a run whose workspace, product, status or key cannot be read is drawn as one line by its id; the others as usual
+  const probed = split(data?.runs ?? [], (run) => [run.ws, run.product, run.status, runKey(run)])
+  const scoped = data ? probed.sound.filter((run) => !product || productKey(run) === product) : []
   const productItems = [
     { value: "any", label: "Product: any" },
     ...(data?.products ?? [])
@@ -927,17 +930,26 @@ function RunList({ ws, reads, r, product, onStart }: { ws: string; reads: string
             </thead>
             <tbody>
               {shown.map((run) => (
-                <RunTableRow
-                  key={runKey(run)}
-                  ws={ws}
-                  run={run}
-                  held={heldWhile(data, `runs:${run.ws}`) !== null}
-                  href={hrefOf(runKey(run))}
-                  onNote={setNote}
-                  onOpen={() => {
-                    picked.current = true
-                  }}
-                />
+                <Boundary key={runKey(run)} where="a run" id={runKey(run)} answer={run} fallback={() => <tr><td colSpan={8}><RowBroken id={runKey(run)} reachable /></td></tr>}>
+                  <RunTableRow
+                    key={runKey(run)}
+                    ws={ws}
+                    run={run}
+                    held={heldWhile(data, `runs:${run.ws}`) !== null}
+                    href={hrefOf(runKey(run))}
+                    onNote={setNote}
+                    onOpen={() => {
+                      picked.current = true
+                    }}
+                  />
+                </Boundary>
+              ))}
+              {probed.broken.map((run, n) => (
+                <tr key={`broken${n}`}>
+                  <td colSpan={8}>
+                    <RowBroken id={hold(() => run.id, `run ${n + 1}`)} reachable />
+                  </td>
+                </tr>
               ))}
             </tbody>
           </table>
