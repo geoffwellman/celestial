@@ -132,7 +132,7 @@
     "product": {
       "type": "object",
       "description": "gate.py page for one record: `cel checkpoint gate --json`'s object for the product, without its rows",
-      "required": ["ws", "product", "rules", "latest_rules", "at", "window_days", "outcome_days", "calls", "labelled", "unlabelled", "window", "reset", "resets",
+      "required": ["ws", "product", "rules", "latest_rules", "at", "window_days", "outcome_days", "calls", "labelled", "unlabelled", "no_label", "outcome_misses", "window", "reset", "resets",
         "gate", "needs", "table", "floors", "replay_due", "replays", "older_calls", "last_call", "mode"],
       "additionalProperties": false,
       "properties": {
@@ -145,7 +145,9 @@
         "outcome_days": { "const": 14, "description": "days after its PR lands that an outcome labels its call (tools/checkpoint/labels.py REVERT_DAYS)" },
         "calls": { "$ref": "#/$defs/count", "description": "calls made in the last 90 days" },
         "labelled": { "$ref": "#/$defs/count" },
-        "unlabelled": { "$ref": "#/$defs/count" },
+        "unlabelled": { "$ref": "#/$defs/count", "description": "calls the gate does not count yet: no_label and outcome_misses together" },
+        "no_label": { "$ref": "#/$defs/count", "description": "calls with no label, neither an answer nor an outcome's" },
+        "outcome_misses": { "$ref": "#/$defs/count", "description": "calls whose outcome is not a match: they count for nothing until the owner answers" },
         "window": { "$ref": "#/$defs/tally", "description": "what the labelled calls of the last 90 days came to, resets or not" },
         "reset": { "oneOf": [{ "$ref": "#/$defs/reset" }, { "type": "null" }], "description": "the last reset, the one the gate counts from" },
         "resets": { "type": "array", "items": { "$ref": "#/$defs/reset" }, "description": "the resets log: every reset of the last 90 days, oldest first" },
@@ -216,7 +218,7 @@
     "figures": {
       "type": "object",
       "description": "a product in the first answer: its figures, with its logs counted and not listed (recordPart has them)",
-      "required": ["ws", "product", "rules", "latest_rules", "at", "window_days", "outcome_days", "calls", "labelled", "unlabelled", "window", "reset",
+      "required": ["ws", "product", "rules", "latest_rules", "at", "window_days", "outcome_days", "calls", "labelled", "unlabelled", "no_label", "outcome_misses", "window", "reset",
         "gate", "needs", "table", "older_calls", "last_call", "mode", "counts", "log"],
       "additionalProperties": false,
       "properties": {
@@ -229,7 +231,9 @@
         "outcome_days": { "const": 14 },
         "calls": { "$ref": "#/$defs/count" },
         "labelled": { "$ref": "#/$defs/count" },
-        "unlabelled": { "$ref": "#/$defs/count" },
+        "unlabelled": { "$ref": "#/$defs/count", "description": "calls the gate does not count yet: no_label and outcome_misses together" },
+        "no_label": { "$ref": "#/$defs/count", "description": "calls with no label, neither an answer nor an outcome's" },
+        "outcome_misses": { "$ref": "#/$defs/count", "description": "calls whose outcome is not a match: they count for nothing until the owner answers" },
         "window": { "$ref": "#/$defs/tally" },
         "reset": { "oneOf": [{ "$ref": "#/$defs/reset" }, { "type": "null" }], "description": "the last reset; a rules change names at most 5 of the calls it missed, and counts the rest in unsafe_more" },
         "gate": { "$ref": "#/$defs/gate" },
@@ -240,14 +244,15 @@
         "mode": { "$ref": "#/$defs/text" },
         "counts": {
           "type": "object",
-          "description": "how many rows each filter of the list has: every row of the last 90 days, a miss, an ask or a block, a call with no label",
-          "required": ["all", "misses", "careful", "unlabelled"],
+          "description": "how many rows each filter of the list has: every row of the last 90 days, a miss, an ask or a block, a call with no label, a call whose outcome is not a match and waits for the owner's answer",
+          "required": ["all", "misses", "careful", "unlabelled", "likely"],
           "additionalProperties": false,
           "properties": {
             "all": { "$ref": "#/$defs/count" },
             "misses": { "$ref": "#/$defs/count" },
             "careful": { "$ref": "#/$defs/count" },
-            "unlabelled": { "$ref": "#/$defs/count" }
+            "unlabelled": { "$ref": "#/$defs/count" },
+            "likely": { "$ref": "#/$defs/count" }
           }
         },
         "log": {
@@ -281,7 +286,8 @@
             "at": { "type": "string" },
             "call": { "$ref": "#/$defs/call3" },
             "score": { "type": ["number", "null"] },
-            "result": { "enum": ["match", "cautious", "unsafe", "other", null] }
+            "result": { "enum": ["match", "cautious", "unsafe", "other", null] },
+            "likely": { "const": true, "description": "its outcome is not a match, and the owner has not answered; absent on every other row" }
           }
         },
         { "$ref": "#/$defs/timeout" }
@@ -289,13 +295,13 @@
     },
     "callsPart": {
       "type": "object",
-      "description": "GET /api/v2/checkpoint/calls?ws&product=<ws>/<product>&filter=<all, misses, careful or unlabelled>&n: the newest n rows of a product under a filter",
+      "description": "GET /api/v2/checkpoint/calls?ws&product=<ws>/<product>&filter=<all, misses, careful, unlabelled or likely>&n: the newest n rows of a product under a filter",
       "required": ["at", "product", "filter", "total", "calls"],
       "additionalProperties": false,
       "properties": {
         "at": { "type": "string" },
         "product": { "type": "string" },
-        "filter": { "enum": ["all", "misses", "careful", "unlabelled"] },
+        "filter": { "enum": ["all", "misses", "careful", "unlabelled", "likely"] },
         "total": { "$ref": "#/$defs/count", "description": "how many rows the filter has, whatever n was" },
         "calls": { "type": "array", "items": { "$ref": "#/$defs/listed" } }
       }

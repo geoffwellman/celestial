@@ -4157,8 +4157,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // age (`as_of` for a whole feed, `last_good_as_of` for a part). NOTHING SAVED IS PUT IN A CACHE an action reads: copies are
   // answered per request, and the live reads (cache, flights, feeds) are never written from them.
   const SAVED_BUILD = 'b272.1';
+  // the Risk page's names its schema's digest, and tests/dash-app.test.sh holds it to that: an answer with other fields is another shape
   const SAVED_SHAPE = { home: 'home/1', decisions: 'decisions/1', news: 'news/1', pipelines: 'pipelines/1', pipeline: 'pipeline/1',
-    pulls: 'pulls/1', runs: 'runs/1', shared: 'shared/1', checkpoint: 'checkpoint/2', accounts: 'accounts/1', talk: 'talk/1' };
+    pulls: 'pulls/1', runs: 'runs/1', shared: 'shared/1', checkpoint: 'checkpoint/92ec4854', accounts: 'accounts/1', talk: 'talk/1' };
   const SAVED_ROUTES = new Set(['home', 'decisions', 'news', 'pipelines', 'pulls', 'runs', 'shared', 'checkpoint', 'accounts', 'talk']);
   const BOUNDED = new Set(['home', 'decisions', 'pipelines', 'pulls', 'runs', 'shared', 'accounts']);
   // the copies of the whole box (shared agents, the gateway's accounts) are one per box; a talk's status is of the filter it asks for

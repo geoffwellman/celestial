@@ -481,7 +481,7 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   assert_eq "$(j -c '.products[] | select(.product == "widget") | .table')" '{"land":{"land":1,"ask":1,"block":0},"ask":{"land":1,"ask":1,"block":0},"block":{"land":0,"ask":0,"block":1}}'
   assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.pr, .reset.label, .log.resets, .gate.met, .rules, .gate.overlay]')" '[1,"ask",1,false,"r6",true]'
   # what each filter lists is what the first answer counted for it
-  assert_eq "$(j -c '[.first, (.products[] | select(.product == "widget") | .counts)]')" '["alpha/widget",{"all":7,"misses":2,"careful":3,"unlabelled":1}]'
+  assert_eq "$(j -c '[.first, (.products[] | select(.product == "widget") | .counts)]')" '["alpha/widget",{"all":7,"misses":2,"careful":3,"unlabelled":1,"likely":0}]'
   assert_eq "$(for i in misses careful unlabelled; do _da_ck calls ws=alpha "product=$key" "filter=$i" | jq -c '[.total, [.calls[].pr]]'; done | tr '\n' ' ')" '[2,[5,1]] [3,[5,4,3]] [1,[6]] '
   # each call's evidence and who made it, as it was recorded: asked for by its id, or as its pull request's newest call
   one="$(_da_ck call ws=all pr=widget#4)" || { _da_down; return 1; }
@@ -517,6 +517,15 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
 # The browser walk's checkpoint fixture is in the documented shape too (the whole feed: tests/lib/dash-risk-answer.mjs cuts the page's answers from it).
 test_dash_app_checkpoint_fixture_is_the_documented_shape() {
   _da_schema_of wholeFeed "$CEL_ROOT/tests/fixtures/dash-v2/checkpoint.json"
+}
+
+# A COPY SAVED BEFORE THE ANSWER'S FIELDS CHANGED IS NEVER SHOWN: the page would draw the new fields as "undefined". A copy
+# is ignored when its shape is not the server's, and the Risk page's shape is the digest of the schema its live answer is
+# checked against above, so a field added there without a new shape fails here, with the value to set.
+test_dash_app_checkpoint_copy_is_of_this_schema() {
+  local want
+  want="$(jq -cS 'del(.. | .description?)' "$CEL_ROOT/docs/checkpoint-feed.schema.json" | sha256sum | cut -c1-8)"
+  assert_eq "$(grep -oE "checkpoint: 'checkpoint/[^']*'" "$CEL_ROOT/tools/dash/v2.mjs")" "checkpoint: 'checkpoint/$want'" "SAVED_SHAPE in tools/dash/v2.mjs"
 }
 
 # A RECORD OF 1,000 CALLS LOADS IN UNDER A SECOND: a generated record of 1,000

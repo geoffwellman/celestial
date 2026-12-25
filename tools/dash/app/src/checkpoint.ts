@@ -82,10 +82,10 @@ export interface TimeoutRecord {
 export type Row = CallRecord | TimeoutRecord
 
 // a row as the list draws it: its evidence is the call's own part
-export type CallRow = Pick<CallRecord, "ws" | "product" | "kind" | "id" | "repo" | "pr" | "head" | "at" | "call" | "score" | "result">
+export type CallRow = Pick<CallRecord, "ws" | "product" | "kind" | "id" | "repo" | "pr" | "head" | "at" | "call" | "score" | "result"> & { likely?: true }
 export type ListedRow = CallRow | TimeoutRecord
 
-export type Filter = "all" | "misses" | "careful" | "unlabelled"
+export type Filter = "all" | "misses" | "careful" | "unlabelled" | "likely"
 
 export interface Tally {
   matches: number
@@ -135,7 +135,10 @@ export interface ProductRecord {
   outcome_days: number
   calls: number
   labelled: number
+  // not counted: no_label + outcome_misses
   unlabelled: number
+  no_label: number
+  outcome_misses: number
   window: Tally
   reset: Reset | null
   resets: Reset[]

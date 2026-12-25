@@ -115,7 +115,9 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
   expect(gate).toHaveTextContent("it called land on widget#29, you said ask (an unsafe miss)")
   expect(gate).toHaveTextContent("Floor-caught risky PRs: 1 (reported, not counted")
   expect(gate).toHaveTextContent("Cautious misses in the last 501 (limit 5)")
-  expect(gate).toHaveTextContent("Unlabelled1")
+  expect(gate).toHaveTextContent("With no label1 (not counted)")
+  expect(card).toHaveTextContent("1 not counted yet: 1 with no label · 1 unsafe miss in 90 days")
+  expect(within(card).queryByRole("button")).toBeNull()
   expect(gate).toHaveTextContent("Gatenot met")
 
   expect(prs()).toEqual(["widget#33", "widget#32", "widget#31", "widget#30", "widget#29", "widget#34"])
@@ -435,6 +437,31 @@ test("outcome labels and your answers are counted and shown apart", async () => 
   await settled()
   expect(detail()).toHaveTextContent("widget#32 · called block (15)")
   expect(detail()).toHaveTextContent("Label fromyour answer")
+})
+
+test("calls not counted yet are given in their parts, and the likely misses' number lists those calls", async () => {
+  const user = userEvent.setup()
+  // widget#31 asked and #29 landed: each one's outcome says a miss, and no answer has been given
+  const byOutcome = [31, 29]
+  feed = checkpointWhole({
+    products: [checkpointProduct({ labelled: 2, unlabelled: 3, no_label: 1, outcome_misses: 2, reset: null, resets: [] })],
+    calls: checkpointCalls().map((r) => (r.kind === "call" && byOutcome.includes(r.pr) ? { ...r, source: "outcome", by: null, via: "outcome", note: null, counted: false } : r)),
+  })
+  await open()
+  const card = screen.getByRole("region", { name: "Gate progress" })
+  expect(card).toHaveTextContent("3 not counted yet: 1 with no label, 2 that look like a miss and wait for your answer ·")
+  expect(numbers()).toHaveTextContent("Likely misses, by their outcome2 (not counted until you answer)")
+  // an outcome resets nothing, so neither the row nor the call says it did
+  expect(rowOf("widget#29")).toHaveTextContent("likely miss")
+  expect(rowOf("widget#29")).not.toHaveTextContent("reset")
+  await user.click(within(card).getByRole("button", { name: "2 that look like a miss and wait for your answer" }))
+  await settled()
+  expect(screen.getByRole("radio", { name: "Likely misses" })).toBeChecked()
+  expect(screen.getByRole("heading", { name: "Calls" })).toHaveFocus()
+  expect(prs()).toEqual(byOutcome.map((n) => `widget#${n}`))
+  await user.click(rowOf("widget#29"))
+  await settled()
+  expect(detail()).toHaveTextContent("ResultLikely miss, by its outcome: not counted until you answer")
 })
 
 test("each call's row and detail keep the values the table and drawer asserted", async () => {

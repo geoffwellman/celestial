@@ -368,11 +368,14 @@ test_risk_outcome_labels_that_miss_count_for_nothing() {
     jq -nc '{kind: "call", id: "r#2@h", repo: "r", pr: 2, head: "h", at: "2026-11-01T02:00:00Z", call: "land", floors: []}'
     jq -nc '{kind: "label", id: "r#2@h", label: "ask", source: "outcome", via: "outcome", by: null}'
     jq -nc '{kind: "call", id: "r#3@h", repo: "r", pr: 3, head: "h", at: "2026-11-01T03:00:00Z", call: "ask", floors: []}'
-    jq -nc '{kind: "label", id: "r#3@h", label: "land", source: "owner", by: "geoff", via: "dashboard"}'; } > "$f"
+    jq -nc '{kind: "label", id: "r#3@h", label: "land", source: "owner", by: "geoff", via: "dashboard"}'
+    jq -nc '{kind: "call", id: "r#4@h", repo: "r", pr: 4, head: "h", at: "2026-11-01T04:00:00Z", call: "land", floors: []}'; } > "$f"
   out="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate --now 2026-11-02T00:00:00Z "$f" | jq -c '.[0]')" || { rm -f "$f"; return 1; }
   rm -f "$f"
   assert_eq "$(jq -r '"\(.gate.matches) \(.gate.matches_outcome) \(.gate.matches_owner) \(.gate.cautious_misses) \(.gate.cautious_misses_last_50) \(.gate.labelled) \(.reset)"' <<<"$out")" \
     "0 0 0 1 1 1 null" || return 1
+  # the uncounted in their parts: no label, and an outcome that waits for the owner
+  assert_eq "$(jq -r '"\(.calls) \(.labelled) \(.unlabelled) \(.no_label) \(.outcome_misses)"' <<<"$out")" "4 1 3 1 2" || return 1
 }
 
 # THE EVIDENCE NAMES WHERE EACH SIGNAL TRIPPED: a line signal carries its file,

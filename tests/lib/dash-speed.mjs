@@ -131,6 +131,9 @@ export const BUTTONS = [
   { id: 'runs.step', route: 'run', kind: 'load', selector: '[role=tab]:not([aria-selected=true])', request: { method: 'GET', url: '/api/v2/run-pane?' } },
   { id: 'run.stop', route: 'run', kind: 'write', owner: true, selector: 'button[aria-label^="Stop run"]', request: { method: 'POST', url: '/api/v2/run/stop' } },
   { id: 'risk.more', route: 'risk', kind: 'view', text: 'More', expect: "document.querySelector('.ck-more')?.getAttribute('aria-expanded') === 'true'" },
+  // the gate card's number of likely misses: its press asks the server for those calls
+  { id: 'risk.likely', route: 'risk', kind: 'load', textRe: 'that (looks? )?like a miss and (waits? )?for your answer$', request: { method: 'GET', url: '/api/v2/checkpoint/calls?' },
+    expect: "document.querySelector('[aria-label=Calls] [role=option] .ck-result')?.dataset.result === 'likely'" },
   { id: 'accounts.apply', route: 'accounts', kind: 'write', text: 'Apply', confirm: true, request: { method: 'POST', url: '/api/v2/accounts/apply' },
     reason: 'Apply is disabled until the pools are saved; the driver that saves a pool is not written yet' },
   { id: 'skills.open', route: 'skills', kind: 'load', selector: '.sk-open', request: { method: 'GET', url: '/api/v2/skill?' }, expect: "!!document.querySelector('section.sk-pane')" },
