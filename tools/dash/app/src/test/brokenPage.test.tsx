@@ -223,3 +223,21 @@ test("a break in the shell mends by itself, half a minute later", async () => {
     vi.useRealTimers()
   }
 })
+
+test("a page whose own data stays broken is opened again at most twice in a minute, not at every answer", async () => {
+  quietCaught()
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    // a new object for each answer, as the server sends it; the Backlog page reads its feed again each time it is drawn anew
+    broken = { url: "/api/v2/backlog", heading: "Backlog", field: null, body: () => ({ ...fromFixture(backlogFeed()), products: 5 }) }
+    history.replaceState(null, "", "/backlog")
+    render(<App />)
+    await screen.findByRole("alert")
+    const first = breaks
+    for (let s = 0; s < 60; s++) await vi.advanceTimersByTimeAsync(1000)
+    expect(breaks).toBeGreaterThan(first)
+    expect(breaks - first).toBeLessThanOrEqual(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})

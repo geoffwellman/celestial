@@ -12,7 +12,8 @@ import { dayTime } from "./format"
 // - a move to another page or workspace draws the child at once, always;
 // - Try again draws it at once, always (one attempt);
 // - a new answer (the data it draws) draws it again: at once after the first break, and after a second break no sooner than
-//   30 seconds after the last one;
+//   30 seconds after the last one. A page draws its waiting words before its own data breaks it, so one good draw does not
+//   make the next break a first one: 30 seconds since the last break or attempt do;
 // - no new answer draws it while the keyboard is in something broken (a fallback), so the focus and what was copied stay put.
 
 // The error's words can carry a record's own text (a JSON parse error quotes its input), so only the engine's own errors
@@ -73,8 +74,9 @@ interface State {
   view: string | undefined
   failed: { error: unknown; at: number } | null
   attempt: Attempt
-  // breaks since the child last drew: 1 after the first break, more after each one that followed a retry
+  // breaks in a row, each less than AGAIN_MS after the break or the attempt before it
   breaks: number
+  // the last break or attempt
   lastAt: number
   // a new answer came while broken: it is decided after this update, by the rule above
   pending: boolean
@@ -90,36 +92,33 @@ export class Boundary extends Component<Props, State> {
     if (props.view !== state.view) return { view: props.view, answer: props.answer, failed: null, attempt: "manual", breaks: 0, pending: false }
     if (Object.is(props.answer, state.answer)) return null
     // a new answer drawn at once when nothing is broken; while broken, it is decided after the update
-    return state.failed ? { answer: props.answer, pending: true } : { answer: props.answer, attempt: "first" }
+    return state.failed ? { answer: props.answer, pending: true } : { answer: props.answer }
   }
   static getDerivedStateFromError(error: unknown): Partial<State> {
     return { failed: { error, at: Date.now() } }
   }
   componentDidCatch(error: unknown) {
     report(this.context, this.props.where, this.props.id ?? "", faultOf(error))
-    this.setState((s) => ({ breaks: s.breaks + 1, lastAt: Date.now() }))
+    const now = Date.now()
+    this.setState((s) => (now - s.lastAt >= AGAIN_MS ? { breaks: 1, attempt: "first", lastAt: now } : { breaks: s.breaks + 1, attempt: s.attempt, lastAt: now }))
   }
   componentDidUpdate() {
     const { failed, pending, breaks, lastAt } = this.state
-    if (!failed) {
-      if (breaks) this.setState({ breaks: 0 })
-      return
-    }
-    if (!pending) return
+    if (!failed || !pending) return
     const again = !focusBroken() && (breaks <= 1 || Date.now() - lastAt >= AGAIN_MS)
-    if (again) this.setState({ pending: false, failed: null, attempt: "auto" })
+    if (again) this.again()
     else this.setState({ pending: false })
   }
-  retry = () => this.setState({ failed: null, attempt: "manual", pending: false })
-  again = () => this.setState({ failed: null, attempt: "auto", pending: false })
+  retry = () => this.setState({ failed: null, attempt: "manual", lastAt: Date.now(), pending: false })
+  again = () => this.setState({ failed: null, attempt: "auto", lastAt: Date.now(), pending: false })
   render() {
-    const { failed, attempt } = this.state
+    const { failed, attempt, lastAt } = this.state
     if (!failed) return this.props.children
     return this.props.fallback({
       fault: faultOf(failed.error),
       where: this.props.where,
       at: failed.at,
-      announce: attempt !== "auto",
+      announce: attempt !== "auto" || failed.at - lastAt >= AGAIN_MS,
       retry: this.retry,
       again: this.again,
     })

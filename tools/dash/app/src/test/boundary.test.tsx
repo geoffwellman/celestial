@@ -1,4 +1,4 @@
-import type { ReactElement } from "react"
+import { useEffect, useState, type ReactElement } from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { AllBroken, Boundary, PageBroken, faultOf, forgetBreaks } from "../boundary"
@@ -73,6 +73,66 @@ test("a new answer every 4 s: the child is drawn at the first answer after a bre
   }
   // answers at 4, 8 ... 60 s: the first (4 s) draws; then none until 30 s after that break, which is the answer at 36 s
   expect(drawn).toEqual(Array.from({ length: 15 }, (_, i) => i === 0 || i === 8))
+})
+
+// a page as pages are: it draws its waiting words first, and its own data breaks it half a second later
+let mounts = 0
+function BreaksLater() {
+  const [data, setData] = useState(false)
+  useEffect(() => {
+    mounts++
+    const timer = setTimeout(() => setData(true), 500)
+    return () => clearTimeout(timer)
+  }, [])
+  if (data) throw new Error("the data cannot be drawn")
+  return <p>Reading.</p>
+}
+
+test("a page that draws its waiting words first and then breaks keeps to the same pace, and is announced once", () => {
+  quietCaught()
+  mounts = 0
+  const late = (answer: object) => (
+    <Boundary where="the page" view="/runs" answer={answer} fallback={(broken) => <PageBroken heading="Runs" page="/runs" broken={broken} />}>
+      <BreaksLater />
+    </Boundary>
+  )
+  const { rerender } = render(late({}))
+  act(() => vi.advanceTimersByTime(500))
+  expect(screen.getByRole("alert")).toBeInTheDocument()
+  // an answer every 4 s, and the half second in which the page's own data breaks it
+  const drawn: number[] = []
+  for (let n = 1; n <= 15; n++) {
+    const before = mounts
+    tick(rerender, late, 3.5)
+    if (mounts > before) drawn.push(n)
+    act(() => vi.advanceTimersByTime(500))
+    if (n > 1) expect(screen.queryByRole("alert")).toBeNull()
+  }
+  // the first answer after the break (4 s), then the first one 30 s or more after the second break (36 s)
+  expect(drawn).toEqual([1, 9])
+})
+
+test("a page that has drawn well for 30 s and breaks anew is a first break: announced, and drawn at the next answer", () => {
+  quietCaught()
+  const Fine = ({ bad }: { bad: boolean }) => {
+    if (bad) throw new Error("the row cannot be drawn")
+    return <p>fine</p>
+  }
+  const ui = (bad: boolean) => (answer: object) => (
+    <Boundary where="the page" view="/runs" answer={answer} fallback={(broken) => <PageBroken heading="Runs" page="/runs" broken={broken} />}>
+      <Fine bad={bad} />
+    </Boundary>
+  )
+  const { rerender } = render(ui(true)({}))
+  tick(rerender, ui(true))
+  expect(screen.queryByRole("alert")).toBeNull()
+  // mended: drawn at the first answer allowed, and then for more than 30 s
+  for (let t = 0; t < 72; t += 4) tick(rerender, ui(false))
+  expect(screen.getByText("fine")).toBeInTheDocument()
+  tick(rerender, ui(true))
+  expect(screen.getByRole("alert")).toBeInTheDocument()
+  tick(rerender, ui(false))
+  expect(screen.getByText("fine")).toBeInTheDocument()
 })
 
 test("focus inside a broken page: no attempt while it stays there; Copy keeps focus and its words; a mended answer draws once focus has left", async () => {
