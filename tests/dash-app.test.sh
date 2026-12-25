@@ -500,7 +500,8 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha")"
   _da_schema <<<"$out" || { _da_down; return 1; }
   assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.why, .reset.rules, .gate.matches, .gate.correct_blocks, .labelled, .log]')" \
-    '["rules change","r5",0,0,5,{"resets":2,"replays":1,"replay_due":0}]'
+    '["rules change","r5",0,0,5,{"resets":2,"replays":1,"replay_due":5}]'
+  # the replay was of r5 and r6 is installed, so the five labelled calls are still due one
   one="$(_da_ck record ws=alpha "product=$key")" || { _da_down; return 1; }
   assert_eq "$(jq -c '.record | [[.resets[].why], (.replays[0] | [.rules, .result, .calls[0].now])]' <<<"$one")" '[["unsafe miss","rules change"],["r5","reset","land"]]'
   _da_same_as_gate "$out" widget || { _da_down; return 1; }

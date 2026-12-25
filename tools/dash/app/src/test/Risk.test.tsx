@@ -854,14 +854,18 @@ test("the same head in two workspaces: one's evidence is never drawn under the o
   feed = checkpointWhole({ products: [checkpointProduct(), checkpointProduct({ ws: "beta", last_call: "2026-12-01T10:00:00.000Z" })], calls: [first, theirs] })
   const call = partFails("call", "hang")
   call.how = "answer"
+  const pick = async (name: string) => {
+    await user.click(screen.getByRole("combobox", { name: "Product" }))
+    await user.click(await screen.findByRole("option", { name }))
+  }
   await page()
-  await settled()
-  expect(detail()).toHaveTextContent("access-deps")
+  await pick("widget (beta)")
+  await waitFor(() => expect(detail()).toHaveTextContent("src/beta.ts"))
+  // back to the first product: its rows are already here, so the detail is redrawn in place
   call.how = "hang"
-  await user.click(screen.getByRole("combobox", { name: "Product" }))
-  await user.click(await screen.findByRole("option", { name: "widget (beta)" }))
+  await pick("widget (alpha)")
   await waitFor(() => expect(detail()).toHaveTextContent("Reading its evidence."))
-  expect(detail()).not.toHaveTextContent("access-deps")
+  expect(detail()).not.toHaveTextContent("src/beta.ts")
 })
 
 test("another product's calls and figures are its own, read when it is picked", async () => {
