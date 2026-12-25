@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { Grant, TalkStatus } from "../talk"
 import { AUDIO, PROVIDERS, type LiveEvents } from "../voice"
-import { backlogFeed, backlogItems, checkpointFeed, decisionsFeed, home, runsFeed, shellFeed, sharedFeed } from "./fixture"
+import { backlogFeed, backlogItems, checkpointAnswer, decisionsFeed, home, runsFeed, shellFeed, sharedFeed } from "./fixture"
 
 // b71: the voice opens a screen and highlights the thing it is talking about.
 // The server only answers what to show (tools/dash/talk.mjs show_screen); the
@@ -78,7 +78,7 @@ beforeEach(() => {
         decisionAsks.push(Date.now())
         return Response.json(decisionsFeed())
       }
-      if (url.startsWith("/api/v2/checkpoint")) return Response.json(checkpointFeed())
+      if (url.startsWith("/api/v2/checkpoint")) return checkpointAnswer(url)
       if (url.startsWith("/api/v2/runs")) return Response.json(runsFeed())
       if (url === "/api/v2/shared") return Response.json(sharedFeed())
       return Response.json(home())

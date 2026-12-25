@@ -18,6 +18,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findChrome, launchChrome } from './dash-browser.mjs';
 import { keyboardMode, measure } from './dash-contrast.mjs';
+import { riskAnswer } from './dash-risk-answer.mjs';
 
 const [base, fixDir, shotDir] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -253,7 +254,7 @@ const main = async () => {
         const name = new URL(request.url).pathname.replace(/^\/api\/(v2\/)?/, '');
         let body = null;
         const st = new URL(request.url).searchParams.get('state');
-        try { body = readFileSync(join(fixDir, (name === 'pulls' && st && st !== 'open' ? `pulls-${st}` : name) + '.json'), 'utf8'); } catch { /* 404 */ }
+        try { body = riskAnswer(name === 'pulls' && st && st !== 'open' ? `pulls-${st}` : name, request.url, (n) => readFileSync(join(fixDir, n + '.json'), 'utf8')); } catch { /* 404 */ }
         await send('Fetch.fulfillRequest', { requestId, responseCode: body === null ? 404 : 200,
           responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(body ?? '{}').toString('base64') });
       }

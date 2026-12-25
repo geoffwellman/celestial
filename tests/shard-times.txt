@@ -219,6 +219,7 @@
 1	common.test.sh
 1	dash-hosts.test.sh
 1	dash-risk-media.test.sh
+1	dash-risk.test.sh
 1	inbox-only.test.sh
 1	install.test.sh
 1	latest-checks.test.sh

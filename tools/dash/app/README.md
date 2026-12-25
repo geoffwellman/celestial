@@ -12,8 +12,8 @@ to-dos, `todo: true`, shown as their own kind), Activity `/api/v2/news` (the act
 rows with backlog items added or built, finished runs and routine notices, newest first, each
 row naming its PR, item, run or card; `seen` is when this browser last looked, set by
 `POST /api/v2/seen`), Risk
-checkpoint `/api/v2/checkpoint` (each workspace's `.cel/checkpoint/*.jsonl` as
-`tools/checkpoint/gate.py page` gives it, read only: the shape
+checkpoint `/api/v2/checkpoint` and its parts (each workspace's `.cel/checkpoint/*.jsonl` as
+`tools/checkpoint/gate.py page` gives it, read only, cut to what the page shows by `tools/dash/risk.mjs`: the shape
 `docs/checkpoint-feed.schema.json`, every number the same as `cel checkpoint
 gate`'s), Backlog `/api/v2/backlog`
 (each workspace's `cel backlog list --all --json` with each linked PR's

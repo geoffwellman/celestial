@@ -117,7 +117,7 @@ for (const kind of ['pages', 'dash']) {
       assert.equal((await post(s, path, token, {}, { 'sec-fetch-site': 'cross-site' })).status, 403, path);
       assert.equal((await post(s, path, token, {}, { 'content-type': 'text/plain' })).status, 403, path);
     }
-    const reads = ['/', '/api/session', ...(kind === 'dash' ? ['/api/state', '/decisions', '/risk', '/backlog', '/api/v2/decisions?ws=all', '/api/v2/checkpoint?ws=all', '/api/v2/backlog?ws=all'] : ['/api/doc?name=t.html']), '/t.html?raw=1'];
+    const reads = ['/', '/api/session', ...(kind === 'dash' ? ['/api/state', '/decisions', '/risk', '/backlog', '/api/v2/decisions?ws=all', '/api/v2/checkpoint?ws=all', '/api/v2/checkpoint/call?ws=all&pr=widget%237', '/api/v2/backlog?ws=all'] : ['/api/doc?name=t.html']), '/t.html?raw=1'];
     for (const path of reads) {
       assert.equal((await s.call(path, { headers: { host: `attacker.example:${s.port}`, 'x-forwarded-host': `127.0.0.1:${s.port}` } })).status, 403, path);
     }

@@ -67,17 +67,85 @@ _da_contrast_pass() { # <out> [VAR=value ...] - the extra variables go to both r
 # evidence - in the shape docs/checkpoint-feed.schema.json documents. A record
 # that cannot be read is named, never drawn as no calls.
 _da_schema() { python3 "$CEL_ROOT/tests/lib/json_schema.py" "$CEL_ROOT/docs/checkpoint-feed.schema.json" "$@"; }
+_da_schema_of() { # <one of its $defs> [file]
+  python3 "$CEL_ROOT/tests/lib/json_schema.py" <(jq --arg d "$1" '{"$defs": ."$defs", "$ref": "#/$defs/\($d)"}' "$CEL_ROOT/docs/checkpoint-feed.schema.json") "${@:2}"
+}
+# what the Risk page asks for after its first answer, in its documented shape
+_da_ck() { # <calls|call|cards|record> <key=value>...
+  local part="$1" out kv q=(); shift
+  for kv in "$@"; do q+=(--data-urlencode "$kv"); done
+  out="$(curl -sf -m 20 -G "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint/$part" "${q[@]}")" || { echo "no $part for $*" >&2; return 1; }
+  _da_schema_of "${part}Part" <<<"$out" >&2 || return 1
+  printf '%s\n' "$out"
+}
+_da_same() { # <what> <got json> <want json>
+  [ "$2" = "$3" ] || { echo "$1 is not cel checkpoint gate's:"; diff <(jq -S . <<<"$3") <(jq -S . <<<"$2") | head -40; return 1; }
+}
 # THE SAME NUMBERS AS `cel checkpoint gate --json` on the same record: every
-# field the product shares with the command's object, and every row of the
-# last 90 days (the only ones the page sends), equal.
-_da_same_as_gate() { # <feed> <product>
-  local want got
-  want="$("$CEL_ROOT/bin/cel" checkpoint gate --workspace alpha --product "$2" --json)" || { echo "cel checkpoint gate failed"; return 1; }
-  want="$(jq -cS '.[0] | del(.file, .at)' <<<"$want")"
-  got="$(jq -cS --arg p "$2" '([.calls[] | select(.product == $p and .kind == "call") | del(.ws, .product, .kind, .made, .evidence)]
-      | sort_by(.at, .id)) as $rows | .products[] | select(.product == $p) | del(.ws, .at, .last_call, .mode, .older_calls) + {rows: $rows}' <<<"$1")"
-  want="$(jq -cS '.rows |= (map(select(.window)) | sort_by(.at, .id))' <<<"$want")"
-  [ "$got" = "$want" ] || { diff <(jq -S . <<<"$want") <(jq -S . <<<"$got") | head -40; return 1; }
+# field the product shares with the command's object, in the first answer and
+# in its record; every row of the last 90 days (the only ones a page can ask
+# for) as the list draws it, and the newest ten whole.
+_da_same_as_gate() { # <first answer> <product>
+  local gate rec list id key="alpha/$2"
+  gate="$("$CEL_ROOT/bin/cel" checkpoint gate --workspace alpha --product "$2" --json)" || { echo "cel checkpoint gate failed"; return 1; }
+  gate="$(jq -cS '.[0] | del(.file, .at) | .rows |= map(select(.window))' <<<"$gate")"
+  rec="$(_da_ck record ws=alpha "product=$key")" || return 1
+  _da_same "$2's record" "$(jq -cS '.record | del(.ws, .at, .last_call, .mode, .older_calls)' <<<"$rec")" \
+    "$(jq -cS 'del(.rows) | .replays |= map(.calls |= (if . then map(select(.was != .now)) else . end))' <<<"$gate")" || return 1
+  _da_same "$2 in the first answer" "$(jq -cS --arg p "$2" '.products[] | select(.product == $p) | del(.counts, .log, .at)' <<<"$1")" \
+    "$(jq -cS '.record | del(.resets, .replays, .replay_due, .floors, .at)' <<<"$rec")" || return 1
+  list="$(_da_ck calls ws=alpha "product=$key" n=100000)" || return 1
+  _da_same "$2's list" "$(jq -cS '[.calls[] | select(.kind == "call") | del(.ws, .product, .kind)] | sort_by(.at, .id)' <<<"$list")" \
+    "$(jq -cS '[.rows[] | {id, repo, pr, head, at, call, score, result}] | sort_by(.at, .id)' <<<"$gate")" || return 1
+  for id in $(jq -r '[.calls[] | select(.kind == "call")][:10][].id' <<<"$list"); do
+    _da_same "$id" "$(_da_ck call ws=alpha "product=$key" "id=$id" | jq -cS '.call | del(.ws, .product, .kind, .made, .evidence)')" \
+      "$(jq -cS --arg id "$id" '.rows[] | select(.id == $id)' <<<"$gate")" || return 1
+  done
+}
+# a record of <in window> calls in the last 90 days and <older> before them, every call carrying floors with evidence, points,
+# signals and gates as a real one does, two in three labelled, and one replay that remade every call
+_da_many_calls() { # <file> <in window> <older>
+  python3 - "$@" <<'PY'
+import json, sys
+from datetime import datetime, timedelta, timezone
+now = datetime.now(timezone.utc).replace(microsecond=0)
+calls = ["land", "ask", "block"]
+n, older = int(sys.argv[2]), int(sys.argv[3])
+made = []
+with open(sys.argv[1], "w") as fh:
+    for i in range(older + n):
+        j = i - older  # the older ones first, then those in the window
+        h = "%040x" % (i + 1)
+        cid = "widget#%d@%s" % (i + 1, h)
+        c = calls[j % 3]
+        at = now - timedelta(days=100, minutes=-j) if j < 0 else now - timedelta(minutes=120000 // n * (n - j))
+        floors = [{"case": "ship-infra", "group": "Shipping", "title": "CI, deploy, infrastructure", "tier": "T1", "floor": "ask",
+                   "decide_first": False, "evidence": [{"file": ".github/workflows/ci-%d.yml" % k, "what": "a CI workflow"} for k in range(3)]}] if i % 5 == 0 else []
+        fh.write(json.dumps({
+            "kind": "call", "id": cid, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "workspace": "alpha", "product": "widget", "repo": "widget", "pr": i + 1, "head": h, "base": "main", "base_sha": "b" * 40,
+            "merge_base": "b" * 40, "author": "widget-bot", "mode": "record", "via": "land", "by": "widget-orch", "role": "solo", "rules": "r1",
+            "call": c, "score": [8, 25, 64][j % 3], "band": c, "floors": floors,
+            "points": [{"signal": "changed-lines", "points": 8, "detail": "over 150 changed lines (212)"},
+                       {"signal": "coverage", "points": 10, "detail": "unknown on code files (no coverage report is read yet)"}],
+            "process": [{"signal": "untested-area", "detail": "src/area-%d.ts is named by no test file" % i}] if c == "ask" else [],
+            "t0": {"mode": "ask", "cases": []}, "overlay": True, "gates": {"checks": "green", "approval": "approved", "qa": "none"},
+            "signals": {"files": 12, "changed_lines": 212, "code_files": 7, "ui_files": 1, "t2_cases": [], "suppressions_added": [],
+                        "author_kind": "own", "review_rounds": 1, "changes_rounds": 0, "gate_failures": 0,
+                        "reverted_files": [], "coverage": None, "owned_files": None, "scope_drift": None,
+                        "files_list": ["src/area-%d/file-%d.ts" % (i, k) for k in range(12)]},
+            "reasons": ["+8 changed-lines (over 150 changed lines (212))", "+10 coverage (unknown on code files)"]}) + "\n")
+        if j % 3:
+            label = calls[(j * 7) % 3]
+            fh.write(json.dumps({"kind": "label", "id": cid, "label": label, "by": "geoff", "via": "dashboard",
+                                 "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "note": "confirmed"}) + "\n")
+            if j >= 0:
+                made.append({"id": cid, "was": c, "now": c if j % 6 == 1 else "ask", "score": 25, "label": label, "result": "match", "new": False})
+    at = (now - timedelta(days=89)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fh.write(json.dumps({"kind": "replay", "id": "replay:r1@" + at, "at": at, "rules": "r1", "from": ["r0"], "replayed": len(made),
+                         "changed": sum(m["was"] != m["now"] for m in made), "unsafe": [], "new_unsafe": [],
+                         "unreplayable": [m["id"] for m in made[:len(made) // 4]], "reset": False, "result": "carry over", "calls": made}) + "\n")
+PY
 }
 
 

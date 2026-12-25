@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { Home, PullRequest, UsageWindow } from "../api"
 import { App } from "../App"
 import { resetAt } from "../format"
-import { accountsFeed, checkpointFeed, decisionList, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
+import { accountsFeed, checkpointAnswer, decisionList, decisionsFeed, home, runsFeed, shellFeed, newsFeed } from "./fixture"
 import { openFromPalette } from "./palette-open"
 import { card as prCard, pulls } from "./pulls-fixture"
 
@@ -42,11 +42,12 @@ beforeEach(() => {
       if (String(url).startsWith("/api/v2/accounts")) return Response.json(accounts)
       if (String(url).startsWith("/api/v2/news")) return newsHeld ? new Promise<Response>(() => {}) : Response.json(news)
       if (String(url).startsWith("/api/v2/runs")) return Response.json(runs)
+      if (String(url).startsWith("/api/v2/checkpoint")) return checkpointAnswer(String(url))
       if (String(url).startsWith("/api/v2/pulls")) return Response.json(pulls([prCard({ ws: "alpha", repo: "widget", number: 7, title: "Add the widget" })]))
       if (String(url).startsWith("/api/v2/skills")) return new Response("not in this test", { status: 503 })
       asked.push(String(url))
       if (feed instanceof Error) throw feed
-      const body = String(url).startsWith("/api/v2/decisions") ? decisions : String(url).startsWith("/api/v2/checkpoint") ? checkpointFeed() : feed
+      const body = String(url).startsWith("/api/v2/decisions") ? decisions : feed
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
     })
   )

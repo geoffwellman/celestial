@@ -1,13 +1,15 @@
 import type { AccountsFeed } from "../accounts"
 import type { Home } from "../api"
 import type { BacklogFeed, Item } from "../backlog"
-import type { CallRecord, CheckpointFeed, Evidence, ProductRecord, Row } from "../checkpoint"
+import type { CallRecord, CheckpointFeed, Evidence, ProductRecord, Row, UnavailableProduct } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
 import type { Checked, Pipeline, PipelineFile, PipelineStep, PipelinesFeed } from "../pipelines"
 import type { Pane, Run, RunRow, RunsFeed, SharedAgent, SharedFeed, Step } from "../runs"
 import type { ShellData } from "../shell"
 import type { NewsFeed } from "../activity"
 import docs from "../../../../../docs/pipelines.md?raw"
+// @ts-expect-error the server's own module, plain JavaScript
+import { riskFirst, riskPart } from "../../../risk.mjs"
 
 export const home = (over: Partial<Home> = {}): Home => ({
   at: "2026-12-05T10:00:00.000Z",
@@ -320,7 +322,13 @@ export const checkpointProduct = (over: Partial<ProductRecord> = {}): ProductRec
   ...over,
 })
 
-export const checkpointFeed = (over: Partial<CheckpointFeed> = {}): CheckpointFeed => ({
+// The checkpoint's whole feed as the server holds it (tools/dash/v2.mjs checkpointFeed). A page is never sent it: it is sent
+// what tools/dash/risk.mjs cuts from it, and the tests' server answers with those same functions.
+export interface CheckpointWhole extends Omit<CheckpointFeed, "products" | "calls" | "first"> {
+  products: (ProductRecord | UnavailableProduct)[]
+  calls: Row[]
+}
+export const checkpointWhole = (over: Partial<CheckpointWhole> = {}): CheckpointWhole => ({
   at: "2026-12-05T10:00:00.000Z",
   workspaces: ["alpha", "beta"],
   products: [
@@ -347,6 +355,16 @@ export const checkpointFeed = (over: Partial<CheckpointFeed> = {}): CheckpointFe
   unavailable: [],
   ...over,
 })
+
+export const checkpointFeed = (whole: CheckpointWhole = checkpointWhole()): CheckpointFeed => riskFirst(whole)
+
+// GET /api/v2/checkpoint and its parts; `cards` are the open decision cards
+export const checkpointAnswer = (url: string, whole: CheckpointWhole = checkpointWhole(), cards: Decision[] = []): Response => {
+  const { pathname, searchParams } = new URL(url, "http://localhost")
+  const part = pathname.split("/")[4]
+  const answer = part ? riskPart(part, whole, searchParams, cards) : riskFirst(whole)
+  return answer ? Response.json(answer) : new Response("not in the checkpoint record", { status: 404 })
+}
 
 const item = (over: Partial<Item> & Pick<Item, "id" | "title" | "rank" | "status">): Item => ({
   ws: "alpha",

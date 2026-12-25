@@ -9,18 +9,23 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
-import { useEffect, useId, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState, type RefObject } from "react"
 import {
-  filterRows,
+  partPath,
   productKey,
   useCheckpoint,
+  usePart,
   type Call,
+  type CallPart,
   type CallRecord,
+  type CallsPart,
+  type Figures,
   type Filter,
+  type ListedRow,
   type ProductRecord,
+  type RecordPart,
   type Reset,
   type Result,
-  type Row,
 } from "../checkpoint"
 import { useLocation } from "../router"
 import { clock, dayOnly, dayTime, plural } from "../format"
@@ -37,7 +42,7 @@ const DID: Record<Call, string> = { land: "landed", ask: "asked", block: "blocke
 const RESULT: Record<Result, string> = { match: "match", cautious: "cautious miss", unsafe: "unsafe miss · reset", other: "other miss" }
 const LABEL_NOTE = "The calls that need you are answered in the list above the calls. A label for any other call is not given from here."
 const T0 = "backups, secrets, personal data, legal"
-// rows drawn at once: a record of a thousand calls draws its newest first
+// rows drawn at once (tools/dash/risk.mjs PAGE, what the first answer holds): a record of a thousand calls draws its newest first
 const PAGE = 100
 
 const short = (head: string) => head.slice(0, 7)
@@ -47,7 +52,7 @@ const refs = (ids: string[]) => ids.map((id) => id.split("@")[0]).join(", ")
 
 const resetText = (r: Reset) =>
   r.why === "rules change"
-    ? `rules ${r.rules} were replayed on your labelled calls and missed ${refs(r.unsafe)} (an unsafe miss)`
+    ? `rules ${r.rules} were replayed on your labelled calls and missed ${refs(r.unsafe)}${r.unsafe_more ? ` and ${r.unsafe_more} more` : ""} (an unsafe miss)`
     : `it called ${r.call} on ${r.repo}#${r.pr}, you said ${r.label} (an unsafe miss)`
 
 function Tag({ call }: { call: Call }) {
@@ -58,7 +63,7 @@ function Tag({ call }: { call: Call }) {
   )
 }
 
-function Outcome({ r }: { r: Row }) {
+function Outcome({ r }: { r: ListedRow }) {
   if (r.kind === "timeout") return <span className="ck-result">no call</span>
   if (r.result) return <span className="ck-result" data-result={r.result}>{RESULT[r.result]}</span>
   return <span className="ck-result" data-result="unlabelled">unlabelled</span>
@@ -110,7 +115,10 @@ const SIGNALS: [string, string][] = [
   ["scope_drift", "Scope drift"],
 ]
 
-function Details({ row }: { row: Row | undefined }) {
+// The selected call: what its row says at once, and the call whole (its evidence, your label) as it is read.
+function Details({ ws, row, version }: { ws: string; row: ListedRow | undefined; version: string }) {
+  const path = row?.kind === "call" ? partPath("call", { ws, product: productKey(row), id: row.id }) : null
+  const part = usePart<CallPart>(path, version)
   if (!row) return <p className="empty">Pick a call in the list to see its floors, signals and evidence.</p>
   if (row.kind === "timeout")
     return (
@@ -126,15 +134,30 @@ function Details({ row }: { row: Row | undefined }) {
         </p>
       </>
     )
-  const r = row
+  const heading = (
+    <h2 className="ck-detail-h">
+      {row.repo}#{row.pr} · called {row.call} ({row.score ?? "?"})
+    </h2>
+  )
+  // another call's answer, or the same head's in another workspace, is not this one's
+  const read = part.path === path ? part.data : null
+  const r = read?.call
+  if (r?.kind !== "call")
+    return (
+      <>
+        {heading}
+        <p className="meta">
+          Head <code>{short(row.head)}</code> · recorded {when(row.at)}
+        </p>
+        <p className="empty">{read ? "This call is no longer in the record." : part.error ? `Couldn't read this call's evidence (${part.error}). Trying again.` : "Reading its evidence."}</p>
+      </>
+    )
   const ev = r.evidence
   const sig = ev.signals ?? {}
   const mode = r.made.mode ?? "record"
   return (
     <>
-      <h2 className="ck-detail-h">
-        {r.repo}#{r.pr} · called {r.call} ({r.score ?? "?"})
-      </h2>
+      {heading}
       <p className="meta">
         Head <code>{short(r.head)}</code> · rules {r.rules ?? "?"} · recorded {when(r.at)} · {mode === "record" ? "record-only" : mode} · via {r.made.via ?? "?"}
         {r.made.by ? ` by ${r.made.by}` : ""}
@@ -282,7 +305,7 @@ function Ring({ label, value, need, note }: { label: string; value: number; need
 
 // The card at the top: the three rings, small, toward the point where the checkpoint may land low-risk PRs itself, and one
 // line of totals. The numbers behind them are in the fold below the calls (GateNumbers).
-function Gate({ p }: { p: ProductRecord }) {
+function Gate({ p }: { p: Figures }) {
   const g = p.gate
   const need = p.needs
   return (
@@ -308,7 +331,7 @@ function Gate({ p }: { p: ProductRecord }) {
 
 // The numbers behind the rings, in a fold below the calls: where the matches came from, the last reset, what the floors caught,
 // the misses and the other facts the gate reads.
-function GateNumbers({ p }: { p: ProductRecord }) {
+function GateNumbers({ p }: { p: Figures }) {
   const g = p.gate
   const need = p.needs
   return (
@@ -381,7 +404,7 @@ function GateNumbers({ p }: { p: ProductRecord }) {
   )
 }
 
-function Against({ p }: { p: ProductRecord }) {
+function Against({ p }: { p: Figures }) {
   return (
     <section className="panel" aria-labelledby="ck-against-h">
       <header>
@@ -418,14 +441,43 @@ function Against({ p }: { p: ProductRecord }) {
   )
 }
 
+// true once the element is near the screen: what is read only when the page is scrolled to it
+function useReached(ref: RefObject<HTMLElement | null>) {
+  const [reached, setReached] = useState(typeof IntersectionObserver === "undefined")
+  useEffect(() => {
+    if (reached || !ref.current) return
+    const seen = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setReached(true), { rootMargin: "400px" })
+    seen.observe(ref.current)
+    return () => seen.disconnect()
+  }, [reached, ref])
+  return reached
+}
+
+// The resets log and the replays, last on the page: counted in the first answer, listed once the page is scrolled to them.
+function Logs({ ws, p, version }: { ws: string; p: Figures; version: string }) {
+  const box = useRef<HTMLDivElement>(null)
+  const reached = useReached(box)
+  const key = productKey(p)
+  const any = p.log.resets + p.log.replays + p.log.replay_due > 0
+  const part = usePart<RecordPart>(reached && any ? partPath("record", { ws, product: key }) : null, version)
+  const record = part.data?.product === key ? part.data.record : null
+  const wait = part.error ? `Couldn't read them (${part.error}). Trying again.` : "Reading them."
+  return (
+    <div className="ck-columns" ref={box}>
+      <Resets p={p} record={record} wait={wait} />
+      <Replays p={p} record={record} wait={wait} />
+    </div>
+  )
+}
+
 // every reset of the last 90 days, newest first; the gate counts from the newest
-function Resets({ p }: { p: ProductRecord }) {
-  const log = [...p.resets].reverse()
+function Resets({ p, record, wait }: { p: Figures; record: ProductRecord | null; wait: string }) {
+  const log = [...(record?.resets ?? [])].reverse()
   return (
     <section className="panel" aria-labelledby="ck-resets-h">
       <header>
         <h2 id="ck-resets-h">Resets</h2>
-        <p>{plural(log.length, "reset")} in the last {p.window_days} days</p>
+        <p>{plural(p.log.resets, "reset")} in the last {p.window_days} days</p>
       </header>
       {log.length ? (
         <ol className="ck-pad ck-log" aria-labelledby="ck-resets-h">
@@ -437,15 +489,15 @@ function Resets({ p }: { p: ProductRecord }) {
           ))}
         </ol>
       ) : (
-        <p className="meta ck-pad">No reset in the last {p.window_days} days: every labelled call of those days counts.</p>
+        <p className="meta ck-pad">{p.log.resets ? wait : `No reset in the last ${p.window_days} days: every labelled call of those days counts.`}</p>
       )}
     </section>
   )
 }
 
 // each rules version's replay on the labelled calls: carried over or reset
-function Replays({ p }: { p: ProductRecord }) {
-  const log = [...p.replays].reverse()
+function Replays({ p, record, wait }: { p: Figures; record: ProductRecord | null; wait: string }) {
+  const log = [...(record?.replays ?? [])].reverse()
   return (
     <section className="panel" aria-labelledby="ck-replays-h">
       <header>
@@ -455,9 +507,9 @@ function Replays({ p }: { p: ProductRecord }) {
           {p.latest_rules && p.latest_rules !== p.rules ? `; the latest call was made under ${p.latest_rules}` : ""}
         </p>
       </header>
-      {p.replay_due.length > 0 && (
+      {p.log.replay_due > 0 && (
         <p className="ck-pad">
-          A replay is due: {plural(p.replay_due.length, "labelled call")} made under other rules. The steward's next labelling step replays them, or <code>cel checkpoint replay</code>.
+          A replay is due: {plural(p.log.replay_due, "labelled call")} made under other rules. The steward's next labelling step replays them, or <code>cel checkpoint replay</code>.
         </p>
       )}
       {log.length ? (
@@ -486,7 +538,7 @@ function Replays({ p }: { p: ProductRecord }) {
           })}
         </ol>
       ) : (
-        <p className="meta ck-pad">No rules change replayed yet.</p>
+        <p className="meta ck-pad">{p.log.replays ? wait : "No rules change replayed yet."}</p>
       )}
     </section>
   )
@@ -527,15 +579,24 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   const [call, setCall] = useState<string | null>(null)
 
   const data = feed.data
+  const version = data?.at ?? ""
   const products = data?.products ?? []
-  const byRecent = [...products].sort((a, b) => (b.last_call ?? "").localeCompare(a.last_call ?? ""))
-  const product = products.find((p) => productKey(p) === pick) ?? byRecent[0] ?? null
+  const product = products.find((p) => productKey(p) === pick) ?? products.find((p) => productKey(p) === data?.first) ?? null
   const key = product ? productKey(product) : null
-  const rows = data && key ? data.calls.filter((r) => productKey(r) === key) : []
-  const shown = filterRows(rows, filter)
+  // how many calls the filter has, from the first answer: every call is counted there, whatever rows are here
+  const total = product && !product.unavailable ? product.counts[filter] : 0
   const view = `${key}|${filter}`
   const limit = more.at === view ? more.n : PAGE
-  const drawn = shown.slice(0, limit)
+  const wanted = Math.min(limit, total)
+  // the first answer's rows are one product's newest; more of them, another product or a filter is a part of its own
+  const held = data && key === data.first && filter === "all" ? data.calls : null
+  const list = usePart<CallsPart>(
+    key && wanted > (held?.length ?? 0) ? partPath("calls", { ws, product: key, filter, n: String(limit) }) : null,
+    version,
+  )
+  const part = list.data?.product === key && list.data?.filter === filter ? list.data.calls : null
+  const rows = held && held.length >= wanted ? held : (part ?? held)
+  const drawn = (rows ?? []).slice(0, limit)
   const listRows: ListRow[] = drawn.map((r) => ({
     value: r.id,
     label: `${r.repo}#${r.pr}`,
@@ -553,10 +614,15 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
       </>
     ),
   }))
-  const chosen = drawn.find((r) => r.id === call) ?? drawn[0]
   // A link to one pull request's call (`?pr=widget#12`, the voice showing it): that product, every call, that call
   const asked = useLocation().query.get("pr")
-  const linked = asked && data ? data.calls.find((r) => `${r.repo}#${r.pr}` === asked) : undefined
+  const linkPath = asked && data ? partPath("call", { ws, pr: asked }) : null
+  const link = usePart<CallPart>(linkPath, version)
+  // undefined until it is read, null when the record has no call on that pull request
+  const linked = link.path === linkPath ? link.data?.call : undefined
+  const place = link.data?.place ?? 0
+  // a linked call past the rows here is shown while they are read
+  const chosen = drawn.find((r) => r.id === call) ?? (linked && linked.id === call && productKey(linked) === key ? linked : drawn[0])
   const opened = useRef<string | null>(null)
   const showing = `${asked}#${useLocation().query.get("shown") ?? ""}`
   useEffect(() => {
@@ -566,10 +632,8 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
     setFilter("all")
     setCall(linked.id)
     // the call may be past the first page of its product's rows: draw as many pages as reach it
-    const key = productKey(linked)
-    const index = data ? data.calls.filter((r) => productKey(r) === key).findIndex((r) => r.id === linked.id) : 0
-    setMore({ at: `${key}|all`, n: Math.max(1, Math.ceil((index + 1) / PAGE)) * PAGE })
-  }, [asked, linked, showing, data])
+    setMore({ at: `${productKey(linked)}|all`, n: Math.ceil((place + 1) / PAGE) * PAGE })
+  }, [asked, linked, place, showing])
   const choices = products.map((p) => ({
     value: productKey(p),
     label: `${p.product}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,
@@ -580,12 +644,15 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   // a copy says the box is read again, with its time: the words copied.ts gives every page. An answer on a card goes to the server, which decides
   const copied = copyNote(data)
   if (copied) lines.push(copied)
+  if (linkPath && !linked) {
+    lines.push(linked === null ? `${asked} has no call in the last 90 days.` : link.error ? `Couldn't read ${asked}'s call (${link.error}). Trying again.` : `Reading ${asked}'s call.`)
+  }
   for (const u of data?.unavailable ?? []) lines.push(`Couldn't read ${u.slice("checkpoint:".length)}'s checkpoint record.`)
 
   const body = () => {
     if (!data) return <p className="empty">{feed.error ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "Reading the checkpoint's calls."}</p>
     // the calls that need you are every product's in the filter, whichever product is picked
-    const needs = <NeedsYou ws={ws} rows={data.calls} feed={inbox} />
+    const needs = <NeedsYou ws={ws} version={version} feed={inbox} />
     if (!product)
       return (
         <>
@@ -605,7 +672,7 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
     const older = product.older_calls
       ? ` Not shown: ${plural(product.older_calls, "older call")}, made more than ${product.window_days} days ago, which count for nothing.`
       : ""
-    if (!rows.length)
+    if (!product.counts.all)
       return (
         <>
           <p className="empty">
@@ -628,7 +695,7 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
           <header>
             <h2 id="ck-calls-h">Calls</h2>
             <p>
-              {plural(shown.length, "call")} in the last {product.window_days} days
+              {plural(total, "call")} in the last {product.window_days} days
               {older && <span className="meta">{older}</span>}
             </p>
             <SegmentedControl aria-label="Show calls" value={filter} onValueChange={(v) => setFilter((v as Filter) ?? "all")}>
@@ -639,24 +706,29 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
               <SegmentedControlItem value="unlabelled">Unlabelled</SegmentedControlItem>
             </SegmentedControl>
           </header>
-          {shown.length ? (
+          {!total ? (
+            <p className="empty">None of {product.product}'s calls matches this filter.</p>
+          ) : !rows ? (
+            <p className="empty">{list.error ? `Couldn't read these calls (${list.error}). Trying again.` : "Reading these calls."}</p>
+          ) : (
             <ListDetail
               label="Calls"
               rows={listRows}
               value={chosen ? chosen.id : null}
               onValueChange={setCall}
               detailLabel="Selected call"
-              detail={<Details row={chosen} />}
+              detail={<Details ws={ws} row={chosen} version={version} />}
             />
-          ) : (
-            <p className="empty">None of {product.product}'s calls matches this filter.</p>
           )}
-          {shown.length > drawn.length && (
+          {rows && total > drawn.length && (
             <p className="ck-pad ck-more">
               <span className="meta">
-                Showing the newest {drawn.length} of {shown.length}.
+                Showing the newest {drawn.length} of {total}.
+                {drawn.length < wanted && (list.error ? ` Couldn't read more (${list.error}). Trying again.` : " Reading more.")}
               </span>{" "}
-              <Button onClick={() => setMore({ at: view, n: limit + PAGE })}>Show {Math.min(PAGE, shown.length - drawn.length)} more</Button>
+              <Button disabled={drawn.length < wanted} onClick={() => setMore({ at: view, n: limit + PAGE })}>
+                Show {Math.min(PAGE, total - drawn.length)} more
+              </Button>
             </p>
           )}
         </section>
@@ -665,10 +737,7 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
           <Against p={product} />
           <Bands rules={product.rules} />
         </div>
-        <div className="ck-columns">
-          <Resets p={product} />
-          <Replays p={product} />
-        </div>
+        <Logs key={key} ws={ws} p={product} version={version} />
       </>
     )
   }
