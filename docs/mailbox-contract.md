@@ -297,8 +297,9 @@ cannot be read.
 asks nothing of it. A store-kept workspace's connection is held open for as
 long as its watcher, and `cel inbox wait`, run: otherwise the store's log file
 is removed and made again by each open, which changes what the watcher looks at
-and wakes it again. `cel inbox wait` takes no count of unread mail while the
-mailbox's stamp is the same as the last count of none.
+and wakes it again. `cel inbox wait` looks at a mark of its mail first: a read
+of file metadata only, which opens nothing. It takes no count of unread mail
+while the mark is the same as the last count of none.
 
 **One watcher per parent and reader.** With `--parent N` it takes an
 exclusive `flock` on

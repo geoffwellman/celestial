@@ -737,3 +737,194 @@ fn walk_73_a_late_archive_line_below_the_mark_is_announced_once() {
         ],
     );
 }
+
+// The shortest walk of each fault class the base shows at 300 walks. Each is
+// written out as its steps. Red on the base; green on the fix.
+
+/// A switch killed in charge, on an archive with no final newline: the child
+/// refuses to switch because the store and the files disagree about the archive.
+#[test]
+fn walk_202_a_killed_switch_is_not_refused_by_an_unterminated_archive() {
+    exec(
+        "named-walk-202",
+        Start::ArchiveNoNewline,
+        &[
+            Op::Send(4),
+            Op::LateArchive(90),
+            Op::Look(1),
+            Op::Switch,
+            Op::Prune { at: 800, count: 1 },
+            Op::Look(2),
+            Op::Switch,
+            Op::Prune { at: 521, count: 1 },
+            Op::Back,
+            Op::Look(2),
+            Op::Prune { at: 566, count: 1 },
+            Op::Look(1),
+            Op::LateLine(51),
+            Op::Prune { at: 840, count: 1 },
+            Op::LateArchive(10),
+            Op::Prune { at: 772, count: 1 },
+            Op::KillSwitch("in-charge"),
+            Op::Look(2),
+            Op::KillSwitch("imported"),
+            Op::Look(1),
+            Op::Send(64),
+            Op::Look(1),
+        ],
+    );
+}
+
+/// A back, a late archive line and a prune of the archive: the archive ends up
+/// with one line twice, or one line missing.
+#[test]
+fn walk_181_an_archive_line_is_kept_once_after_a_killed_back() {
+    exec(
+        "named-walk-181",
+        Start::ArchiveNoNewline,
+        &[
+            Op::KillBack("written"),
+            Op::Look(2),
+            Op::Switch,
+            Op::Send(82),
+            Op::Prune { at: 16, count: 2 },
+            Op::Look(2),
+            Op::Switch,
+            Op::Send(54),
+            Op::KillSwitch("sealed"),
+            Op::Send(5),
+            Op::Look(1),
+        ],
+    );
+}
+
+/// A late line and two prunes, then sends: the watch announces only the last
+/// message, and the three before it are never announced.
+#[test]
+fn walk_51_the_watch_announces_every_message_after_a_prune() {
+    exec(
+        "named-walk-51",
+        Start::Seeded,
+        &[
+            Op::LateArchive(10),
+            Op::Send(30),
+            Op::Prune { at: 693, count: 2 },
+            Op::Look(2),
+            Op::Send(74),
+            Op::LateLine(11),
+            Op::Prune { at: 832, count: 1 },
+            Op::Prune { at: 51, count: 2 },
+            Op::Look(2),
+            Op::Send(41),
+            Op::Look(1),
+        ],
+    );
+}
+
+/// A kill during a bring-back, then a late line, a reconcile and a prune: the
+/// watch reads a line with no id, the tail of a message, and calls it a message.
+#[test]
+fn walk_131_a_half_line_never_reaches_the_watch_after_a_kill() {
+    exec(
+        "named-walk-131",
+        Start::Seeded,
+        &[
+            Op::LateLine(48),
+            Op::Look(1),
+            Op::Prune { at: 261, count: 1 },
+            Op::Prune { at: 974, count: 1 },
+            Op::Reconcile,
+            Op::KillBack("flipped"),
+            Op::Look(2),
+            Op::Prune { at: 505, count: 1 },
+            Op::Look(1),
+            Op::Prune { at: 90, count: 1 },
+            Op::Send(84),
+            Op::Send(73),
+            Op::Prune { at: 652, count: 1 },
+            Op::Look(1),
+        ],
+    );
+}
+
+/// A switch refused because the archive and the store disagree by one byte
+/// (the archive has no final newline): the files should stay in charge, and
+/// the switch should not be refused at all.
+#[test]
+fn walk_298_a_switch_is_not_refused_by_an_archive_without_a_newline() {
+    exec(
+        "named-walk-298",
+        Start::ArchiveNoNewline,
+        &[
+            Op::KillSwitch("in-charge"),
+            Op::Look(2),
+            Op::Send(58),
+            Op::Prune { at: 317, count: 1 },
+            Op::Prune { at: 221, count: 1 },
+            Op::Look(2),
+            Op::Switch,
+            Op::Prune { at: 691, count: 1 },
+            Op::Prune { at: 165, count: 1 },
+            Op::Look(2),
+            Op::Prune { at: 615, count: 2 },
+            Op::Prune { at: 101, count: 1 },
+            Op::KillBack("begun"),
+            Op::Look(1),
+            Op::Back,
+            Op::Look(2),
+            Op::KillSwitch("sealed"),
+            Op::Send(50),
+            Op::Look(2),
+            Op::Prune { at: 526, count: 1 },
+            Op::Look(1),
+            Op::Prune { at: 221, count: 1 },
+            Op::Look(2),
+            Op::Switch,
+            Op::Prune { at: 35, count: 1 },
+            Op::Look(2),
+            Op::KillBack("sized"),
+            Op::Send(15),
+            Op::Look(2),
+            Op::Prune { at: 57, count: 1 },
+            Op::Look(2),
+            Op::Prune { at: 893, count: 1 },
+            Op::Look(2),
+            Op::Switch,
+            Op::Prune { at: 76, count: 2 },
+            Op::Look(2),
+            Op::Look(1),
+        ],
+    );
+}
+
+/// No archive at all, a switch, a back and a reconcile: the watch announces
+/// old mail (from before it began) again.
+#[test]
+fn walk_22_old_mail_is_not_announced_again_after_a_switch_and_back() {
+    exec(
+        "named-walk-22",
+        Start::NoArchive,
+        &[
+            Op::Prune { at: 474, count: 1 },
+            Op::Switch,
+            Op::Look(1),
+            Op::Send(23),
+            Op::Prune { at: 945, count: 1 },
+            Op::Send(54),
+            Op::Look(2),
+            Op::Prune { at: 139, count: 1 },
+            Op::Back,
+            Op::Prune { at: 516, count: 1 },
+            Op::KillSwitch("sealed"),
+            Op::Prune { at: 289, count: 1 },
+            Op::KillBack("sized"),
+            Op::Switch,
+            Op::Look(2),
+            Op::Reconcile,
+            Op::Look(1),
+            Op::Back,
+            Op::Send(24),
+            Op::Look(1),
+        ],
+    );
+}

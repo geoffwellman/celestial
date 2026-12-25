@@ -329,4 +329,29 @@ mod tests {
         assert_eq!(taken.lines.len(), 1);
         assert_eq!(id_of(&taken.lines[0].raw).as_deref(), Some("3"));
     }
+
+    #[test]
+    fn a_lost_place_announces_each_unread_message_once_and_never_half_one() {
+        let old = lines_of("{\"id\":\"1\"}\n{\"id\":\"2\"}\n");
+        let mut t = Track::default();
+        t.begin(&old, &[]);
+        t.place = Some(Place {
+            at: 999,
+            last: b"gone".to_vec(),
+        });
+        // Two unread messages, and a third still half written.
+        let now = lines_of("{\"id\":\"2\"}\n{\"id\":\"3\"}\n{\"id\":\"4\"}\n{\"id\":\"5\"");
+        let first = t.take(|_| Ok(None), || Ok(now.clone())).unwrap();
+        let ids: Vec<String> = first.lines.iter().filter_map(|l| id_of(&l.raw)).collect();
+        assert_eq!(ids, ["3", "4"], "the unread messages, not the half one");
+        t.note(&first.lines);
+        // The third message is complete now; only it is new.
+        let later = lines_of("{\"id\":\"2\"}\n{\"id\":\"3\"}\n{\"id\":\"4\"}\n{\"id\":\"5\"}\n");
+        let second = t.take(|_| Ok(None), || Ok(later.clone())).unwrap();
+        let ids: Vec<String> = second.lines.iter().filter_map(|l| id_of(&l.raw)).collect();
+        assert_eq!(ids, ["5"], "only the message not yet announced");
+        t.note(&second.lines);
+        let third = t.take(|_| Ok(None), || Ok(later.clone())).unwrap();
+        assert!(third.lines.is_empty(), "nothing is announced twice");
+    }
 }
