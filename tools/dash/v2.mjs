@@ -46,7 +46,7 @@ const STUCK = {
   merge_conflict: 'has merge conflicts - rebase it',
 };
 
-export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents: agentsCold, STATE_DIR, saved, decisions = async () => null, decisionsFresh = () => false, deferredDecisions = () => [] }) => {
+export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTRY, agents: agentsCold, STATE_DIR, saved, decisions = async () => null, decisionsFresh = () => false, deferredDecisions = () => [] }) => {
   const SAMPLES = () => process.env.CEL_SAMPLES_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/samples.jsonl');
   const ACTIVITY = () => join(STATE_DIR, 'dash-activity.jsonl');
   const SEEN = () => join(STATE_DIR, 'dash-seen.json');
@@ -177,8 +177,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // the same, from the workspaces already read, without waiting: undefined
   // when they have not been read yet
   const scopeNow = (url) => (flights.v2ws && flights.v2ws.v !== undefined ? pick(flights.v2ws.v, filterOf(url)) : undefined);
-
-  const inboxOf = (ws) => readJsonl(join(INBOX_DIR, `${ws.name}.jsonl`));
 
   // ---- WHAT EACH READ IS KEYED ON (b167, b221; docs/architecture.md) ------
   // A read whose source is files is made again when a stamp of them moves, and
@@ -642,20 +640,27 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     for (const p of await merged(wss)) {
       items.push({ ts: iso(p.mergedAt), ws: p.ws, kind: 'merge', text: `${p.repo}#${p.number} merged: ${p.title}`, url: p.url });
     }
-    for (const ws of wss) items.push(...wsActivity(ws));
+    for (const list of await Promise.all(wss.map(wsActivity))) items.push(...list);
     for (const a of readJsonl(ACTIVITY())) if (names.has(a.ws) && iso(a.ts)) items.push({ ...a, ts: iso(a.ts) });
     // a line that names a PR of a repo withheld from its workspace is not shown: an inbox message or card title names it as text
     const shown = items.filter((i) => { const ws = wss.find((w) => w.name === i.ws); return !ws || !namesWithheld(i.text, ws); });
     shown.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
     return shown;
   };
-  // one workspace's inbox items, rebuilt only when the store hands back a new
-  // parse (a grown inbox) rather than re-dated on every request. The items
-  // are shared: never mutate them.
+  // one workspace's inbox items, rebuilt only when cel hands back new mail (mail.mjs keeps the same rows while none is new)
+  // rather than re-dated on every request. The items are shared: never mutate them.
   const actMemo = new Map();
-  const wsActivity = (ws) => {
-    const mail = inboxOf(ws);
+  const wsActivity = async (ws) => {
     const m0 = actMemo.get(ws.name);
+    if (m0 && Date.now() < m0.until) return m0.items;
+    // a read cel could not give keeps what this workspace had, or none: its failure is cel's to report, not the feed's. The
+    // feed is put together every few seconds while a page is open, so the read is tried again only every half minute
+    const mail = await inboxMail.rows(ws.name).catch(() => null);
+    if (mail === null) {
+      const items = m0 ? m0.items : [];
+      actMemo.set(ws.name, { mail: m0?.mail, items, until: Date.now() + Math.min(KEYED_TTL(), 30000) });
+      return items;
+    }
     if (m0 && m0.mail === mail) return m0.items;
     const items = [];
     const decisions = new Map(mail.filter((m) => m.kind === 'decision' || m.kind === 'blocked').map((m) => [m.id, m]));
@@ -670,7 +675,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
           text: `closed: ${String(d.message || '').slice(0, 160)}` });
       } else if (m.kind === 'blocked' || m.kind === 'escalation') items.push({ ts, ws: ws.name, kind: 'incident', sub: 'new', text: msg });
     }
-    actMemo.set(ws.name, { mail, items });
+    actMemo.set(ws.name, { mail, items, until: 0 });
     return items;
   };
   // a ring, newest CEL_DASH_ACTIVITY_KEEP lines: the feed
@@ -3854,7 +3859,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // missing subdirectory in a sparse workspace.
   const productFilesOf = (ws) => (ws.path ? [join(ws.path, 'workspace.yaml'),
     ...listOf(join(ws.path, '.cel', 'products'), /^/).flatMap((d) => ['backlog.yaml', 'backlog.archive.yaml'].map((n) => join(d, n)))] : []);
-  const inboxFiles = (wss) => wss.map((ws) => join(INBOX_DIR, `${ws.name}.jsonl`));
+  const inboxFiles = (wss) => wss.flatMap((ws) => inboxMail.mailFiles(ws.name));
   const filesUnder = (wss, sub, re) => wss.flatMap((ws) => ws.path ? listOf(join(ws.path, '.cel', sub), re) : []);
   // the decisions feed's key: the inbox and each workspace's checkpoint records, which attachRisk composes
   // every risk card's PR and call evidence from (a record that adds a call's UI evidence shows on the next ask)

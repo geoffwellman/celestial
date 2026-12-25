@@ -11,7 +11,9 @@
 // or reach something (an agent, a run, a pipeline save, a forge, a terminal)
 // is refused in words the page shows.
 import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const [tool, world, ...args] = process.argv.slice(2);
 appendFileSync(join(world, 'calls.log'), `${tool} ${JSON.stringify(args)}\n`);
@@ -37,6 +39,7 @@ const mail = (ws, to, text, from, kind) => {
   return id;
 };
 const PREVIEW = 'this is a dashboard preview on fixture data';
+const REAL_CEL = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'bin', 'cel');
 
 const cel = () => {
   const [a, b] = args;
@@ -102,6 +105,15 @@ const cel = () => {
     out(mail(ws, args[2], args[3], opt('--from') || 'owner', opt('--kind') || 'status'));
   }
   if (a === 'inbox' && b === 'receipt') out(A.receipt);
+  // the mailbox as the box's own cel keeps it: that command reads this world's inbox, and this file is not read here
+  if (a === 'inbox' && (b === 'export' || b === 'cursors')) {
+    const env = { ...process.env, CEL_INBOX_DIR: join(world, 'inbox') };
+    delete env.CEL_ROOT;
+    const r = spawnSync(REAL_CEL, args, { env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    process.stdout.write(r.stdout ?? '');
+    process.stderr.write(r.stderr ?? '');
+    process.exit(r.status ?? 1);
+  }
   if (a === 'sandbox' && b === 'list') out(A.sandboxList);
   if (a === 'serve' && b === 'preview' && args[2] === '--list') out([]);
   if (a === 'services' || (a === 'serve' && (b === 'list' || b === 'adopt'))) out([]);

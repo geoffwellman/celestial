@@ -10,6 +10,8 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
 source "$CEL_ROOT/tests/lib/ports.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install # `cel inbox export|cursors` are the Rust runtime (lib/rt.sh), which the box stand-in passes those verbs to
 
 # the stand-in dev server: <dir> served on a port of its own; sets UP, UP_PID
 _dash_upstream() { # <dir>
@@ -181,12 +183,14 @@ _dash_box_boot() { # <this-workspace>
   local me="$1"
   T="$(mktemp -d)"
   mkdir -p "$T/bin" "$T/alpha" "$T/beta" "$T/inbox"
+  export DASH_REAL_CEL="$CEL_ROOT/bin/cel"
   cat >"$T/bin/cel" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   services) printf '%s\n' '[{"name":"builder","port":5173,"state":"up","kind":"declared","workspace":"alpha"},{"name":"cel-auth-broker","port":47311,"state":"healthy","kind":"box","workspace":"box"},{"name":"cel-gateway","port":47312,"state":"healthy","kind":"host","workspace":"host"}]' ;;
   quota) printf '%s\n' '{"subscriptions":[{"provider":"claude","account":"acct-A","label":"acct-A","source":"cliproxy","windows":[{"name":"5h","scope":null,"used_pct":12,"resets_at":"2026-09-18T09:00:00Z"},{"name":"7d","scope":"Fable","used_pct":59,"resets_at":"2026-09-19T19:00:00Z"}],"extra":{"state":"enabled","reason":""}},{"provider":"codex","account":"acct-B","label":"acct-B","source":"omp","windows":[{"name":"7d","scope":null,"used_pct":3,"resets_at":null}],"extra":{"state":"enabled","reason":""}}],"balances":[]}' ;;
   gateway) [ "$2" = panel ] && printf '%s\n' '{"url":"http://127.0.0.1:47411/management.html","ssh":"ssh -L 47411:127.0.0.1:47411 box"}' ;;
+  inbox) case "$2" in export|cursors) exec "$DASH_REAL_CEL" "$@" ;; *) printf '{}\n' ;; esac ;;
   *) printf '{}\n' ;;
 esac
 EOF

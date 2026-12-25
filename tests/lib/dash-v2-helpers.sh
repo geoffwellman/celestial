@@ -35,6 +35,7 @@ printf '%s\n' "\$*" >> "$T/cel.log"
 [ -f "$T/hold" ] && sleep "\$(cat "$T/hold")"
 # a launch, a restart or a stop is only recorded, argument by argument: a test never starts or stops a pane
 case "\$1 \$2" in "agent start"|"agent restart"|"agent stop") printf '%q ' "\$@" >> "$T/run.log"; printf '\n' >> "$T/run.log"; [ -x "$T/on-run" ] && "$T/on-run"; exit 0;; esac
+if [ "\$1 \$2" = "inbox export" ] && [ -x "$T/export" ]; then "$T/export" "\$@"; exit \$?; fi
 if [ "\$1" = serve ]; then
   case "\$2 \$3" in
     "stop shop-server") exit 0;;

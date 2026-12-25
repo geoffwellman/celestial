@@ -73,7 +73,8 @@ newer caller's flag reaches the older runtime as an unknown argument, which
 it refuses rather than ignores. The command that needed it then fails and says
 so; it never takes the refusal for no mail. `cel decide` asks for
 `export --kind` and `--if-exists`, so with a runtime older than those flags it
-lists, files and closes nothing until `cel update` has finished.
+lists and closes nothing, and files no question or to-do, until `cel update`
+has finished. (A notice is still filed: the runtime writes it itself.)
 
 Refused in the window:
 
