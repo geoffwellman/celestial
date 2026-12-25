@@ -144,9 +144,11 @@ impl Receipt {
     /// The caps this use has just passed 80% of, each said once per cap per
     /// window (and the token's life once per expiry): what to tell the agent
     /// and the owner, with the command that raises it. The receipt owes each
-    /// of the two that mail from here on (`usage.owed`).
+    /// of the two that mail from here on (`usage.owed`). None once the sandbox
+    /// has ended: a request in flight is still settled then, and nobody can
+    /// act on a warning.
     pub fn cap_warnings(&mut self, now: u64) -> Vec<String> {
-        if self.token_sha256.is_none() {
+        if self.token_sha256.is_none() || !self.state.live() {
             return Vec::new();
         }
         let per = if self.caps.window_secs == 0 {

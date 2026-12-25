@@ -435,6 +435,14 @@ mod tests {
         .unwrap();
         let mut tried = Vec::new();
         for ok in [false, true, true] {
+            // a request that was in flight at the end settles after it, past
+            // another cap: it neither replaces the note nor makes a second
+            receipt::update("sbx-o", |x| {
+                x.usage.requests = 10;
+                assert!(x.cap_warnings(6).is_empty());
+                Ok(())
+            })
+            .unwrap();
             send_owed_with("sbx-o", false, |o, _, _| {
                 tried.push((o.to.clone(), o.msg.clone()));
                 if !ok {
