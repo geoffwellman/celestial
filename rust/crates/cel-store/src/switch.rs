@@ -6,38 +6,58 @@
 //! A switch or a bring-back holds the workspace's four locks for its whole run,
 //! in the writers' order: its import lock, `<ws>.decide.lock`, the mailbox
 //! file's own flock, and `<ws>.mail.lock`, the store's. A writer of either kind
-//! holds one of the last two, so none writes while one runs, and one cannot
-//! begin while a writer holds a lock. Each step below is committed before the
-//! next, so a kill leaves the answer of [`crate::holder`] whole:
+//! holds one of the last two, so none writes while one runs. Each step is
+//! committed before the next, so a kill leaves [`crate::holder`]'s answer whole:
 //!   switch: import, verify, record each cursor's mode, seal the files
 //!   read-only as they are, then set the store in charge (the last step);
-//!   back: take late lines, write the files from the store in place, then set
-//!   the files in charge (the last step) and restore their modes.
+//!   back: take late lines; record, per file, what it is and what it must
+//!   become (`back:mail`, `back:archive`); size each file to its final length
+//!   (`back:wb` once that is done); write it; then set the files in charge
+//!   (the last step) and restore their modes.
 //! A switch whose verify fails leaves the files in charge and unsealed.
+//!
+//! Why a bring-back records its sizes first: while the store is in charge a
+//! late writer may append to a file (one that opened it before the seal). Its
+//! line lands at the file's length at that moment. Sizing the file to its final
+//! length before any byte is written makes that length known, so a second run
+//! after a kill can tell the late line from what the bring-back wrote
+//! ([`late_start`]). The table of kill points is in the tests.
 
 use crate::db::{self, IoExt, Store};
 use crate::holder::{holder, Holder};
-use crate::import::{self, cursor_files, FileLine};
+use crate::import::{self, cursor_files};
 use crate::mailboxes::cursor_body;
 use crate::verify;
 use cel_format::cursor::Cursor;
+use cel_format::json;
 use cel_format::lock;
 use cel_format::mailboxes::Mailboxes;
 use rusqlite::Connection;
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// The step a test exits at, as a kill would leave things: only under
-/// `CEL_TESTING`, as the migration journal's own test seam is.
+/// Whether a test asked for the step (`CEL_TESTING` and the seam's variable).
+/// The seams are the migration journal's own kind: only a test build sets them.
+fn seam(var: &str, step: &str) -> bool {
+    std::env::var("CEL_TESTING").is_ok_and(|v| !v.is_empty())
+        && std::env::var(var).is_ok_and(|v| v == step)
+}
+
+/// The step a test kills the process at, as a kill would leave things: no
+/// destructor runs, no file is closed, and the locks are the kernel's to drop.
 fn kill_at(step: &str) {
-    if std::env::var("CEL_TESTING").is_ok_and(|v| !v.is_empty())
-        && std::env::var("CEL_STORE_KILL").is_ok_and(|v| v == step)
-    {
+    if seam("CEL_STORE_KILL", step) {
         std::process::exit(99);
     }
+}
+
+/// Whether a test asks this step's commit to report an I/O error after it took
+/// effect (the commit happened; the caller is told it failed).
+fn fail_after_commit(step: &str) -> bool {
+    seam("CEL_STORE_FAIL", step)
 }
 
 /// The four locks of one workspace, in the writers' order, held until dropped.
@@ -63,8 +83,19 @@ impl Locks {
     }
 }
 
+/// A flock on a file, through a read descriptor: a flock needs no write, and a
+/// sealed file (0444) cannot be opened for append, which is why a switch or a
+/// bring-back failed on the very file it had to lock.
 fn hold_file(p: &Path) -> io::Result<File> {
-    let f = lock::open_append(p)?;
+    let f = match File::open(p) {
+        Ok(f) => f,
+        // A missing file is made the way a writer makes it, then opened to hold.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            lock::open_append(p)?;
+            File::open(p)?
+        }
+        Err(e) => return Err(e),
+    };
     lock::lock(&f)?;
     Ok(f)
 }
@@ -93,14 +124,31 @@ fn mode_key(ws: &str, name: &str) -> String {
     }
 }
 
-/// The mode a sealed file had before its seal. A file with no record has 0644,
-/// the mode cel gives a file it makes.
+/// The mode a file had before its seal, as the store recorded it. A file with
+/// no record has 0644, the mode cel gives a file it makes.
 pub(crate) fn recorded_mode(dir: &Path, ws: &str, file: &Path) -> io::Result<u32> {
     let Some(conn) = Store::at(dir).open_read(ws)? else {
         return Ok(0o644);
     };
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    Ok(import::recorded_mode(&conn, &mode_key(ws, name))?.unwrap_or(0o644))
+    Ok(mode_record(&conn, &mode_key(ws, name))?.unwrap_or(0o644))
+}
+
+/// The mode a record keeps. A mailbox's or archive's record is the import's
+/// provenance, a cursor's is `{"mode":N}`; both carry `mode`, so one reader
+/// serves both. None when there is no record.
+fn mode_record(conn: &Connection, key: &str) -> io::Result<Option<u32>> {
+    let Some(text) = db::meta_get(conn, key)? else {
+        return Ok(None);
+    };
+    Ok(json::parse(&text)
+        .ok()
+        .and_then(|v| v.get("mode").and_then(|m| m.interp().parse::<u32>().ok())))
+}
+
+/// The answer a switch of a workspace already in the store's charge gives.
+fn already_switched(ws: &str) -> String {
+    format!("{ws}: already switched - the store is in charge of its mail; left alone")
 }
 
 /// `cel store switch <ws>`: the store takes the workspace's mail in charge.
@@ -109,9 +157,7 @@ pub(crate) fn recorded_mode(dir: &Path, ws: &str, file: &Path) -> io::Result<u32
 pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     let store = Store::at(dir);
     if holder(dir, ws)? == Holder::Store {
-        return Ok(Ok(format!(
-            "{ws}: already switched - the store is in charge of its mail; left alone"
-        )));
+        return Ok(Ok(already_switched(ws)));
     }
     // Asked before any lock: a lock makes its file, and a name nobody holds
     // must not come into being by being switched.
@@ -124,6 +170,11 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         )));
     }
     let _locks = Locks::take(&store, dir, ws)?;
+    // Asked again under the locks: a switch or a bring-back that held them
+    // before this one may have moved the answer while this one waited.
+    if holder(dir, ws)? == Holder::Store {
+        return Ok(Ok(already_switched(ws)));
+    }
     let started = Instant::now();
     let imported = match import::import_locked(&store, dir, ws, false)? {
         Ok(line) => line,
@@ -142,6 +193,14 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     let undo = seal(dir, &store, ws)?;
     kill_at("sealed");
     if let Err(e) = set_store_in_charge(&store, ws) {
+        // The commit may have taken effect although it reported an error. The
+        // holder is asked before anything is undone: the store's own answer
+        // decides whether the files are unsealed.
+        if holder(dir, ws)? == Holder::Store {
+            return Err(io::Error::other(format!(
+                "{ws}: the commit that sets the store in charge reported ({e}), but the store IS in charge (checked); its files stay sealed - cel store back {ws} brings them back"
+            )));
+        }
         undo_seal(&undo);
         return Err(e);
     }
@@ -153,13 +212,18 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
 }
 
 /// Records each cursor file's mode, then seals the workspace's files read-only
-/// as they are. Returns each file's mode before, for an undo.
+/// as they are. Returns each file's mode before, for an undo. A file a switch
+/// sealed before (one that stopped after its seal) keeps the mode its seal
+/// recorded: its own mode now is 0444, which is not what it had.
 fn seal(dir: &Path, store: &Store, ws: &str) -> io::Result<Vec<(PathBuf, u32)>> {
     let mut modes = Vec::new();
     for p in sealable_files(dir, ws)? {
-        // A file already sealed has no mode of its own to keep: 0644, as above.
         let m = fs::metadata(&p)?.permissions().mode() & 0o7777;
-        let m = if m & 0o200 == 0 { 0o644 } else { m };
+        let m = if m & 0o200 == 0 {
+            recorded_mode(dir, ws, &p)?
+        } else {
+            m
+        };
         modes.push((p, m));
     }
     record_cursor_modes(store, ws, &modes)?;
@@ -188,7 +252,7 @@ fn record_cursor_modes(store: &Store, ws: &str, modes: &[(PathBuf, u32)]) -> io:
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let key = mode_key(ws, name);
             if key.starts_with("mode:") {
-                db::meta_put(&conn, &key, &m.to_string())?;
+                db::meta_put(&conn, &key, &format!("{{\"mode\":{m}}}"))?;
             }
         }
         Ok(())
@@ -205,7 +269,11 @@ fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
             .io()?;
         Ok(())
     })();
-    commit_or_roll_back(&conn, done)
+    commit_or_roll_back(&conn, done)?;
+    if fail_after_commit("in-charge") {
+        return Err(io::Error::other("the commit reported an I/O error"));
+    }
+    Ok(())
 }
 
 fn commit_or_roll_back(conn: &Connection, done: io::Result<()>) -> io::Result<()> {
@@ -218,6 +286,117 @@ fn commit_or_roll_back(conn: &Connection, done: io::Result<()>) -> io::Result<()
     }
 }
 
+/// One file's state in a bring-back: what it held when the bring-back began
+/// (`b` bytes, sha256 `sha_b`), the part it shares with what it must become
+/// (`pre` bytes, sha256 `pre_sha`: `min(b, e)`), and the length it must reach
+/// (`e`). Stored as JSON under `back:mail` or `back:archive`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Begun {
+    pub b: u64,
+    pub sha_b: String,
+    pub pre: u64,
+    pub pre_sha: String,
+    pub e: u64,
+}
+
+impl Begun {
+    /// What `bytes` must become with length `e`: the state at the start.
+    fn of(bytes: &[u8], e: u64) -> Begun {
+        let b = bytes.len() as u64;
+        let pre = b.min(e);
+        Begun {
+            b,
+            sha_b: import::sha_hex(bytes),
+            pre,
+            pre_sha: import::sha_hex(&bytes[..pre as usize]),
+            e,
+        }
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "{{\"b\":{},\"sha_b\":\"{}\",\"pre\":{},\"pre_sha\":\"{}\",\"e\":{}}}",
+            self.b, self.sha_b, self.pre, self.pre_sha, self.e
+        )
+    }
+
+    fn read(t: &str) -> Option<Begun> {
+        let v = json::parse(t).ok()?;
+        Some(Begun {
+            b: v.get("b")?.interp().parse().ok()?,
+            sha_b: v.get_str("sha_b")?.to_string(),
+            pre: v.get("pre")?.interp().parse().ok()?,
+            pre_sha: v.get_str("pre_sha")?.to_string(),
+            e: v.get("e")?.interp().parse().ok()?,
+        })
+    }
+}
+
+/// The record of a bring-back that began and has not finished: each file's
+/// state, and whether the sizing is done (`back:wb`, set once every file has
+/// its final length and before any byte is written).
+pub(crate) struct Open {
+    pub mail: Option<Begun>,
+    pub archive: Option<Begun>,
+    pub wb: bool,
+}
+
+pub(crate) fn open_back(conn: &Connection) -> io::Result<Option<Open>> {
+    let mail = db::meta_get(conn, "back:mail")?.and_then(|t| Begun::read(&t));
+    let archive = db::meta_get(conn, "back:archive")?.and_then(|t| Begun::read(&t));
+    let wb = db::meta_get(conn, "back:wb")?.is_some();
+    if mail.is_none() && archive.is_none() && !wb {
+        return Ok(None);
+    }
+    Ok(Some(Open { mail, archive, wb }))
+}
+
+/// Where a file's late bytes start, given the bring-back's record of it: the
+/// bytes from there on are what a late writer appended, and the bytes before
+/// are the bring-back's own, or the sealed content.
+///
+/// - `wb` (sizing done): the file was sized to `e` before any byte was written,
+///   so a late writer's line lands at `e` or after it.
+/// - not `wb`: the sizing may or may not have happened. Unchanged: the first
+///   `b` bytes still hash to `sha_b`, and the late bytes (if any) follow them,
+///   at `b` - unless the first byte after `b` is a zero: that is the size change
+///   (a file grown with zeros), and the late bytes follow `e`. A file shrunk
+///   below `b` keeps its first `pre` bytes, and the late bytes follow them.
+/// Every other state is damage. A start that falls mid-line is refused too: a
+/// late writer's line would be joined to the line before it.
+pub(crate) fn late_start(x: &[u8], g: &Begun, wb: bool) -> Result<usize, &'static str> {
+    let p = x.len() as u64;
+    if wb {
+        // Being written: the bytes before `e` are the bring-back's own, and the
+        // store judges its last line, so they are not read here.
+        return if p >= g.e {
+            Ok(g.e as usize)
+        } else {
+            Err("it is shorter than the bring-back sized it")
+        };
+    }
+    // `(k, at)`: where the late bytes start, and where the bring-back's own
+    // content ends (the late bytes must follow a newline there).
+    let (k, at) = if p >= g.b && import::sha_hex(&x[..g.b as usize]) == g.sha_b {
+        if p == g.b || x[g.b as usize] != 0 {
+            (g.b, g.b)
+        } else if g.e <= g.b || p < g.e {
+            return Err("its size changed in a way no bring-back makes");
+        } else {
+            // Zeros after `b` are the size change, and no late writer makes them.
+            (g.e, g.b)
+        }
+    } else if g.e < g.b && p >= g.pre && import::sha_hex(&x[..g.pre as usize]) == g.pre_sha {
+        (g.pre, g.pre)
+    } else {
+        return Err("it changed in the part a bring-back does not change");
+    };
+    if at > 0 && x[at as usize - 1] != b'\n' {
+        return Err("it ends mid-line where the bring-back left it");
+    }
+    Ok(k as usize)
+}
+
 /// `cel store back <ws>`: the files take the workspace's mail back from the
 /// store, byte for byte, and are unsealed as they were.
 pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
@@ -228,9 +407,15 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         )));
     }
     let _locks = Locks::take(&store, dir, ws)?;
+    // Asked again under the locks, as the switch asks.
+    if holder(dir, ws)? == Holder::Files {
+        return Ok(Ok(format!(
+            "{ws}: not switched - the files are in charge of its mail; left alone"
+        )));
+    }
     let started = Instant::now();
-    // A line an old writer put in the sealed mailbox after the seal reaches the
-    // store first: the files are written from the store, and would lose it.
+    // A line an old writer put in a sealed file reaches the store first: the
+    // files are written from the store, and would lose it.
     let late = match reconcile_held(dir, &store, ws)? {
         Ok(line) => line,
         Err(why) => return Ok(Err(why)),
@@ -244,6 +429,7 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
+    let has_mail = db::mailbox_exists(&conn)?;
     let archive = store.archive_bytes(ws)?;
     let mut cursors = Vec::new();
     for name in store.cursors(ws)? {
@@ -253,9 +439,28 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     let mail_path = dir.join(format!("{ws}.jsonl"));
     let arc_path = dir.join(format!("{ws}.archive.jsonl"));
     let arc_present = !archive.is_empty() || arc_path.exists();
-    write_in_place(dir, ws, &mail_path, &mail)?;
+
+    // Each file's state is recorded before any file changes: a kill at any
+    // later step leaves the next run what it needs (see `late_start`).
+    let mail_now = read_or_empty(&mail_path)?;
+    let arc_now = read_or_empty(&arc_path)?;
+    let mail_rec = has_mail.then(|| Begun::of(&mail_now, mail.len() as u64));
+    let arc_rec = arc_present.then(|| Begun::of(&arc_now, archive.len() as u64));
+    record_open(&store, ws, mail_rec.as_ref(), arc_rec.as_ref(), false)?;
+    kill_at("begun");
+    if has_mail {
+        size_to(dir, ws, &mail_path, mail.len() as u64)?;
+    }
     if arc_present {
-        write_in_place(dir, ws, &arc_path, &archive)?;
+        size_to(dir, ws, &arc_path, archive.len() as u64)?;
+    }
+    record_open(&store, ws, mail_rec.as_ref(), arc_rec.as_ref(), true)?;
+    kill_at("sized");
+    if has_mail {
+        write_bytes(dir, ws, &mail_path, &mail)?;
+    }
+    if arc_present {
+        write_bytes(dir, ws, &arc_path, &archive)?;
     }
     for (name, body) in &cursors {
         let p = dir.join(format!("{ws}.{name}.cursor"));
@@ -268,23 +473,31 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         }
     }
     kill_at("written");
-    if fs::read(&mail_path)? != mail {
+    if has_mail && fs::read(&mail_path)? != mail {
         return Err(io::Error::other(format!(
             "{}: what was written is not what the store holds - the store stays in charge",
             mail_path.display()
         )));
     }
-    let mail_mode = import::recorded_mode(&conn, "import:mail")?.unwrap_or(0o644);
-    let arc_mode = import::recorded_mode(&conn, "import:archive")?.unwrap_or(0o644);
-    set_files_in_charge(&store, ws, &mail, &archive, arc_present, mail_mode, arc_mode)?;
+    let mail_mode = mode_record(&conn, "import:mail")?.unwrap_or(0o644);
+    let arc_mode = mode_record(&conn, "import:archive")?.unwrap_or(0o644);
+    set_files_in_charge(
+        &store,
+        ws,
+        has_mail.then_some((&mail[..], mail_mode)),
+        arc_present.then_some((&archive[..], arc_mode)),
+    )?;
     kill_at("flipped");
     let restore: Vec<(PathBuf, u32)> = {
-        let mut v = vec![(mail_path, mail_mode)];
+        let mut v = Vec::new();
+        if has_mail {
+            v.push((mail_path, mail_mode));
+        }
         if arc_present {
             v.push((arc_path, arc_mode));
         }
         for (name, _) in &cursors {
-            let m = import::recorded_mode(&conn, &format!("mode:{ws}.{name}.cursor"))?;
+            let m = mode_record(&conn, &format!("mode:{ws}.{name}.cursor"))?;
             v.push((dir.join(format!("{ws}.{name}.cursor")), m.unwrap_or(0o644)));
         }
         v
@@ -293,8 +506,13 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         fs::set_permissions(p, Permissions::from_mode(*m))?;
     }
     let records = mail.split(|&b| b == b'\n').filter(|l| !l.is_empty()).count();
+    let late = if late.is_empty() {
+        String::new()
+    } else {
+        format!("{late}\n")
+    };
     Ok(Ok(format!(
-        "{late}\n{ws}: brought back in {:.2}s - {records} lines, {} archive bytes, {} cursors, byte for byte as the store held them; the files are in charge, writable as they were",
+        "{late}{ws}: brought back in {:.2}s - {records} lines, {} archive bytes, {} cursors, byte for byte as the store held them; the files are in charge, writable as they were",
         started.elapsed().as_secs_f64(),
         archive.len(),
         cursors.len()
@@ -308,54 +526,106 @@ fn make_writable(p: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `bytes` over `path` in place, so the inode stays (every writer of a
-/// mailbox holds its inode), and moves the generation as every rewrite does.
-fn write_in_place(dir: &Path, ws: &str, path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Records the bring-back's state of each file, in one commit: at the start
+/// (`sized` false, the files as they are), and after every file is sized
+/// (`sized` true, `back:wb` set). A file with no record is not written.
+fn record_open(
+    store: &Store,
+    ws: &str,
+    mail: Option<&Begun>,
+    arc: Option<&Begun>,
+    sized: bool,
+) -> io::Result<()> {
+    let conn = store.open_write(ws)?;
+    conn.execute_batch("BEGIN IMMEDIATE").io()?;
+    let done = (|| -> io::Result<()> {
+        if !sized {
+            put_or_clear(&conn, "back:mail", mail)?;
+            put_or_clear(&conn, "back:archive", arc)?;
+            conn.execute("DELETE FROM meta WHERE key = 'back:wb'", []).io()?;
+        } else {
+            db::meta_put(&conn, "back:wb", "1")?;
+        }
+        Ok(())
+    })();
+    commit_or_roll_back(&conn, done)
+}
+
+fn put_or_clear(conn: &Connection, key: &str, rec: Option<&Begun>) -> io::Result<()> {
+    match rec {
+        Some(b) => db::meta_put(conn, key, &b.text()),
+        None => conn.execute("DELETE FROM meta WHERE key = ?1", [key]).io().map(drop),
+    }
+}
+
+/// Sets a file to exactly `len` bytes: zeros when it grows, a cut when it
+/// shrinks. Under the rewrite's generation move, like every rewrite.
+fn size_to(dir: &Path, ws: &str, path: &Path, len: u64) -> io::Result<()> {
     make_writable(path)?;
     cel_format::mailbox::rewrite_in_place(dir, ws, || {
-        let f = fs::OpenOptions::new()
+        let f = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
             .open(path)?;
-        f.write_all_at(bytes, 0)?;
+        f.set_len(len)
+    })
+}
+
+/// Writes `bytes` over the start of a file already sized to their length, in
+/// place (so the inode stays: every writer of a mailbox holds its inode). A
+/// kill between the two halves is the test of a rewrite cut short.
+fn write_bytes(dir: &Path, ws: &str, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    make_writable(path)?;
+    let half = bytes.len() / 2;
+    cel_format::mailbox::rewrite_in_place(dir, ws, || {
+        let f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all_at(&bytes[..half], 0)?;
+        kill_at("rewriting");
+        f.write_all_at(&bytes[half..], half as u64)?;
         f.set_len(bytes.len() as u64)
     })
 }
 
-/// Makes the files the answer: removes the store's authority, and records the
-/// files' bytes as the sealed copy a later switch compares against.
+/// Makes the files the answer: removes the store's authority and the record of
+/// the bring-back, and records the files' bytes as the sealed copy a later
+/// switch compares against. `None` for a file the store has no mailbox or
+/// archive for.
 fn set_files_in_charge(
     store: &Store,
     ws: &str,
-    mail: &[u8],
-    archive: &[u8],
-    arc_present: bool,
-    mail_mode: u32,
-    arc_mode: u32,
+    mail: Option<(&[u8], u32)>,
+    archive: Option<(&[u8], u32)>,
 ) -> io::Result<()> {
     let conn = store.open_write(ws)?;
     conn.execute_batch("BEGIN IMMEDIATE").io()?;
     let done = (|| -> io::Result<()> {
-        conn.execute("DELETE FROM meta WHERE key = 'authority'", [])
-            .io()?;
-        conn.execute("DELETE FROM meta WHERE key = 'written'", [])
-            .io()?;
-        db::meta_put(
-            &conn,
-            "import:mail",
-            &import::provenance_text(&import::provenance_of(mail, mail_mode)),
-        )?;
-        if arc_present {
-            db::meta_put(
-                &conn,
-                "import:archive",
-                &import::provenance_text(&import::provenance_of(archive, arc_mode)),
-            )?;
-        } else {
-            conn.execute("DELETE FROM meta WHERE key = 'import:archive'", [])
-                .io()?;
+        for key in [
+            "authority",
+            "written",
+            "back:mail",
+            "back:archive",
+            "back:wb",
+        ] {
+            conn.execute("DELETE FROM meta WHERE key = ?1", [key]).io()?;
+        }
+        for (key, file) in [("import:mail", mail), ("import:archive", archive)] {
+            match file {
+                Some((bytes, mode)) => db::meta_put(
+                    &conn,
+                    key,
+                    &import::provenance_text(&import::provenance_of(bytes, mode)),
+                )?,
+                None => {
+                    conn.execute("DELETE FROM meta WHERE key = ?1", [key]).io()?;
+                }
+            }
         }
         Ok(())
     })();
@@ -371,18 +641,30 @@ pub fn reconcile(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         )));
     }
     let _locks = Locks::take(&store, dir, ws)?;
+    if holder(dir, ws)? == Holder::Files {
+        return Ok(Ok(format!(
+            "{ws}: not switched - the files are in charge of its mail; nothing to reconcile"
+        )));
+    }
     reconcile_held(dir, &store, ws)
 }
 
-/// Where a file's gained bytes start, when it gained any since its seal: None
-/// when it gained nothing. Err is the refusal: a file that shrank, changed in
-/// what the seal recorded, or ends mid-line at the seal.
-fn gained(
+/// Where a file's late bytes start: by the bring-back's record when one is
+/// open, else by the seal's record (`key`). Err is the refusal: a file that
+/// shrank, changed in what the record covers, or ends mid-line at the seal.
+fn late_from(
     conn: &Connection,
     key: &str,
+    open: Option<&Begun>,
+    wb: bool,
     bytes: &[u8],
     what: &str,
-) -> io::Result<Result<Option<usize>, String>> {
+) -> io::Result<Result<usize, String>> {
+    if let Some(g) = open {
+        return Ok(late_start(bytes, g, wb).map_err(|why| {
+            format!("{what}: {why} - refused; which lines to keep is a person's decision")
+        }));
+    }
     let sealed = db::meta_get(conn, key)?.and_then(|t| import::provenance_read(&t));
     let at = sealed.as_ref().map_or(0, |p| p.size as usize);
     if bytes.len() < at {
@@ -403,14 +685,7 @@ fn gained(
             "{what} ended mid-line when it was sealed - refused; which lines to keep is a person's decision"
         )));
     }
-    Ok(Ok((bytes.len() > at).then_some(at)))
-}
-
-/// The late lines of a file, judged as import judges a file's lines.
-fn late_lines(bytes: &[u8], at: usize, what: &str) -> Result<Vec<FileLine>, String> {
-    import::classify(&bytes[at..]).map_err(|why| {
-        format!("{what}: {why} - refused; which lines to keep is a person's decision")
-    })
+    Ok(Ok(at))
 }
 
 fn read_or_empty(p: &Path) -> io::Result<Vec<u8>> {
@@ -421,43 +696,49 @@ fn read_or_empty(p: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-/// What a late writer put in the sealed files, taken into the store. One
-/// transaction takes it and moves each recorded length to the file's new one,
-/// so a line is taken once, whatever its id, and it is reported once.
+/// What a late writer put in the files, taken into the store. One transaction
+/// takes it, moves each file's record to its new length and closes any open
+/// bring-back, so a line is taken once, whatever its id, and it is reported once.
 fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<String, String>> {
     let conn = store.open_write(ws)?;
     let mail_path = dir.join(format!("{ws}.jsonl"));
     let arc_path = dir.join(format!("{ws}.archive.jsonl"));
     let mail = read_or_empty(&mail_path)?;
     let arc = read_or_empty(&arc_path)?;
+    let open = open_back(&conn)?;
+    let (open_mail, open_arc, wb) = match &open {
+        Some(o) => (o.mail.as_ref(), o.archive.as_ref(), o.wb),
+        None => (None, None, false),
+    };
     // Everything is judged before anything is written: a refusal writes nothing.
-    let mail_key = "import:mail";
-    let mail_late = match gained(&conn, mail_key, &mail, &format!("{ws}.jsonl"))? {
-        Ok(None) => None,
-        Ok(Some(at)) => match late_lines(&mail, at, &format!("{ws}.jsonl")) {
-            Ok(lines) => Some((at, lines)),
-            Err(why) => return Ok(Err(why)),
-        },
+    let mail_at = match late_from(&conn, "import:mail", open_mail, wb, &mail, &format!("{ws}.jsonl"))? {
+        Ok(at) => at,
         Err(why) => return Ok(Err(why)),
     };
-    let arc_key = "import:archive";
-    let arc_late = match gained(&conn, arc_key, &arc, &format!("{ws}.archive.jsonl"))? {
-        Ok(None) => None,
-        Ok(Some(at)) => match import::archive_lines(&arc[at..]) {
-            Ok(lines) => Some(lines),
-            Err(why) => {
-                return Ok(Err(format!(
-                    "{ws}.archive.jsonl: {why} - refused; which lines to keep is a person's decision"
-                )))
-            }
-        },
+    let mail_late = match import::classify(&mail[mail_at..]) {
+        Ok(lines) => lines,
+        Err(why) => {
+            return Ok(Err(format!(
+                "{ws}.jsonl: {why} - refused; which lines to keep is a person's decision"
+            )))
+        }
+    };
+    let arc_at = match late_from(&conn, "import:archive", open_arc, wb, &arc, &format!("{ws}.archive.jsonl"))? {
+        Ok(at) => at,
         Err(why) => return Ok(Err(why)),
+    };
+    let arc_late = match import::archive_lines(&arc[arc_at..]) {
+        Ok(lines) => lines,
+        Err(why) => {
+            return Ok(Err(format!(
+                "{ws}.archive.jsonl: {why} - refused; which lines to keep is a person's decision"
+            )))
+        }
     };
     let mut cursors_late = Vec::new();
     for (name, path) in cursor_files(dir, ws)? {
-        let body = String::from_utf8(fs::read(&path)?).map_err(|_| {
-            io::Error::other(format!("{}: not UTF-8", path.display()))
-        })?;
+        let body = String::from_utf8(fs::read(&path)?)
+            .map_err(|_| io::Error::other(format!("{}: not UTF-8", path.display())))?;
         let stored = cursor_body(&conn, &name)?;
         if stored.as_deref() == Some(body.as_str()) {
             continue;
@@ -470,35 +751,35 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
             cursors_late.push((name, body));
         }
     }
-    let late_n = mail_late.as_ref().map_or(0, |(_, l)| l.len());
-    if mail_late.is_none() && arc_late.is_none() && cursors_late.is_empty() {
-        return Ok(Ok(format!(
-            "{ws}: no late lines - nothing taken"
-        )));
+    if open.is_none() && mail_late.is_empty() && arc_late.is_empty() && cursors_late.is_empty() {
+        return Ok(Ok(format!("{ws}: no late lines - nothing taken")));
     }
+    let mail_mode = mode_record(&conn, "import:mail")?.unwrap_or(0o644);
+    let arc_mode = mode_record(&conn, "import:archive")?.unwrap_or(0o644);
+    let mail_exists = mail_path.exists();
+    let arc_exists = arc_path.exists();
     conn.execute_batch("BEGIN IMMEDIATE").io()?;
     let done = (|| -> io::Result<()> {
-        if let Some((_, lines)) = &mail_late {
-            import::insert_lines(&conn, lines)?;
-            db::meta_put(
-                &conn,
-                mail_key,
-                &import::provenance_text(&import::provenance_of(
-                    &mail,
-                    import::recorded_mode(&conn, mail_key)?.unwrap_or(0o644),
-                )),
-            )?;
+        if !mail_late.is_empty() {
+            import::insert_lines(&conn, &mail_late)?;
+            db::mailbox_create(&conn)?;
             db::mark_changed(&conn, db::end_of(&conn)?)?;
         }
-        if let Some(lines) = &arc_late {
-            import::insert_archive(&conn, lines)?;
+        if mail_exists {
             db::meta_put(
                 &conn,
-                arc_key,
-                &import::provenance_text(&import::provenance_of(
-                    &arc,
-                    import::recorded_mode(&conn, arc_key)?.unwrap_or(0o644),
-                )),
+                "import:mail",
+                &import::provenance_text(&import::provenance_of(&mail, mail_mode)),
+            )?;
+        }
+        if !arc_late.is_empty() {
+            import::insert_archive(&conn, &arc_late)?;
+        }
+        if arc_exists {
+            db::meta_put(
+                &conn,
+                "import:archive",
+                &import::provenance_text(&import::provenance_of(&arc, arc_mode)),
             )?;
         }
         for (name, body) in &cursors_late {
@@ -509,27 +790,36 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
             )
             .io()?;
         }
+        for key in ["back:mail", "back:archive", "back:wb"] {
+            conn.execute("DELETE FROM meta WHERE key = ?1", [key]).io()?;
+        }
         Ok(())
     })();
     commit_or_roll_back(&conn, done)?;
     let mut said = Vec::new();
-    if late_n > 0 {
-        let at = mail_late.as_ref().map_or(0, |(a, _)| *a);
+    if open.is_some() {
+        said.push("finished the bring-back that stopped".to_string());
+    }
+    if !mail_late.is_empty() {
         said.push(format!(
-            "took {late_n} late line{} the files gained after the seal (from {at} to {} bytes) - taken once",
-            if late_n == 1 { "" } else { "s" },
+            "took {} late line{} the files gained after the seal (from {mail_at} to {} bytes) - taken once",
+            mail_late.len(),
+            if mail_late.len() == 1 { "" } else { "s" },
             mail.len()
         ));
     }
-    if let Some(lines) = &arc_late {
+    if !arc_late.is_empty() {
         said.push(format!(
             "took {} late archive line{}",
-            lines.len(),
-            if lines.len() == 1 { "" } else { "s" }
+            arc_late.len(),
+            if arc_late.len() == 1 { "" } else { "s" }
         ));
     }
     if !cursors_late.is_empty() {
         said.push(format!("took {} late cursor(s)", cursors_late.len()));
+    }
+    if said.is_empty() {
+        said.push("no late lines - nothing taken".to_string());
     }
     Ok(Ok(format!("{ws}: {}", said.join(", "))))
 }
@@ -543,5 +833,65 @@ mod tests {
         assert_eq!(mode_key("w", "w.jsonl"), "import:mail");
         assert_eq!(mode_key("w", "w.archive.jsonl"), "import:archive");
         assert_eq!(mode_key("w", "w.ana.cursor"), "mode:w.ana.cursor");
+    }
+
+    /// The state a bring-back of `old` (the file as sealed) into `new` records.
+    fn rec(old: &[u8], new_len: usize) -> Begun {
+        Begun::of(old, new_len as u64)
+    }
+
+    #[test]
+    fn nothing_changed_and_no_late_line_is_the_start_of_nothing() {
+        let old = b"a\nb\n";
+        let g = rec(old, 4);
+        assert_eq!(late_start(old, &g, false), Ok(4));
+    }
+
+    #[test]
+    fn a_late_line_after_an_unsized_file_starts_at_its_old_end() {
+        let old = b"a\nb\n";
+        let g = rec(old, 6);
+        assert_eq!(late_start(b"a\nb\nLATE\n", &g, false), Ok(4));
+    }
+
+    #[test]
+    fn a_file_grown_with_zeros_and_no_bytes_written_is_taken_from_its_new_end() {
+        let old = b"a\n";
+        let g = rec(old, 8);
+        let mut x = b"a\n".to_vec();
+        x.resize(8, 0);
+        assert_eq!(late_start(&x, &g, false), Ok(8));
+        x.extend_from_slice(b"LATE\n");
+        assert_eq!(late_start(&x, &g, false), Ok(8));
+    }
+
+    #[test]
+    fn a_sized_file_takes_its_late_line_from_its_final_length() {
+        // Sized to 2 before any byte was written; a late line then lands at 2.
+        let g = rec(b"a\nbb\n", 2);
+        assert_eq!(late_start(b"a\nLATE\n", &g, true), Ok(2), "wb: the length is known");
+    }
+
+    #[test]
+    fn a_file_shrunk_below_its_old_length_keeps_the_part_both_share() {
+        let old = b"a\nbb\nccc\n";
+        let g = rec(old, 2);
+        assert_eq!(late_start(b"a\n", &g, false), Ok(2));
+        assert_eq!(late_start(b"a\nLATE\n", &g, false), Ok(2));
+    }
+
+    #[test]
+    fn a_file_that_changed_where_no_bring_back_changes_it_is_damage() {
+        let old = b"a\nb\n";
+        let g = rec(old, 4);
+        assert!(late_start(b"X\nb\n", &g, false).is_err());
+        assert!(late_start(b"a\n", &g, true).is_err(), "wb says sized to 4");
+    }
+
+    #[test]
+    fn content_that_ends_mid_line_refuses_a_late_line_joined_to_it() {
+        let g = rec(b"a\nb", 3);
+        assert!(late_start(b"a\nb", &g, false).is_err());
+        assert!(late_start(b"a\nbX", &g, false).is_err());
     }
 }

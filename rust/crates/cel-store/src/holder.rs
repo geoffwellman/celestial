@@ -1,6 +1,20 @@
 //! Who holds a workspace's mail: the one question every program asks on each
-//! open. The answer comes from `<ws>.db` alone, which says whether the store
-//! is in charge; the files are never asked. [`crate::mixed`] acts on it.
+//! open. The answer comes from `<ws>.db` and the mailbox file's mode; the
+//! archive and cursor files are never asked. [`crate::mixed`] acts on it.
+//!
+//! A mailbox is sealed when `<ws>.jsonl` has no owner write bit (0444), which
+//! is how a switch seals it. The states, and their answer:
+//!   1. no `<ws>.db`, not sealed: the files.
+//!   2. no `<ws>.db`, sealed: REFUSED - its mail is not known, and is not empty.
+//!   3. `<ws>.db` a link to nothing, or unreadable or of another workspace:
+//!      REFUSED, naming the file (`open_read` says which).
+//!   4. `<ws>.db` with no schema (an empty file), sealed: REFUSED, as 2.
+//!   5. `<ws>.db` with no schema, not sealed: the files (no switch got that far).
+//!   6. `<ws>.db` says the store is in charge: the store, sealed or not.
+//!   7. `<ws>.db` not in charge, sealed, with no `import:mail` record: REFUSED.
+//!   8. `<ws>.db` not in charge, sealed, with its record: the files (a switch
+//!      that stopped after its seal; the next switch starts again).
+//!   9. `<ws>.db` not in charge, not sealed: the files.
 
 use crate::db::Store;
 use std::io;
@@ -16,22 +30,29 @@ pub enum Holder {
     Store,
 }
 
-/// Who holds `ws`'s mail in the inbox folder `dir`:
-/// - no `<ws>.db`, and `<ws>.jsonl` not sealed: the files;
-/// - `<ws>.db` that says the store is in charge: the store;
-/// - `<ws>.db` that does not (a switch that did not finish, or one that failed
-///   its check): the files;
-/// - a `<ws>.db` that is damaged, unreadable, a link to nothing, or a copy of
-///   another workspace's, and a sealed `<ws>.jsonl` with no `<ws>.db`: REFUSED,
-///   in words that name the file. Nothing is read or written then, and the
-///   sealed files' old mail is never the answer.
+/// Whether `<dir>/<ws>.jsonl` exists and is sealed (has no owner write bit).
+pub(crate) fn sealed(dir: &Path, ws: &str) -> io::Result<bool> {
+    let mail = dir.join(format!("{ws}.jsonl"));
+    match std::fs::metadata(&mail) {
+        Ok(m) => Ok(m.is_file() && m.permissions().mode() & 0o200 == 0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", mail.display()))),
+    }
+}
+
+/// Who holds `ws`'s mail in the inbox folder `dir` (the states in the module
+/// comment). Nothing is read or written beyond the store's header.
 pub fn holder(dir: &Path, ws: &str) -> io::Result<Holder> {
     let store = Store::at(dir);
+    let sealed = sealed(dir, ws)?;
     match std::fs::symlink_metadata(store.file(ws)) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            refuse_sealed_without_store(dir, ws)?;
-            return Ok(Holder::Files);
+            return if sealed {
+                Err(refused_no_store(dir, ws))
+            } else {
+                Ok(Holder::Files)
+            };
         }
         Err(e) => {
             return Err(io::Error::new(
@@ -40,29 +61,49 @@ pub fn holder(dir: &Path, ws: &str) -> io::Result<Holder> {
             ))
         }
     }
-    match store.open_read(ws)? {
-        // An empty file: no switch got as far as its schema, so nothing is in charge.
-        None => Ok(Holder::Files),
-        Some(c) if crate::db::in_charge(&c)? => Ok(Holder::Store),
-        Some(_) => Ok(Holder::Files),
+    let Some(conn) = store.open_read(ws)? else {
+        return if sealed {
+            Err(refused_empty_store(dir, ws))
+        } else {
+            Ok(Holder::Files)
+        };
+    };
+    if crate::db::in_charge(&conn)? {
+        return Ok(Holder::Store);
     }
+    if sealed && crate::db::meta_get(&conn, "import:mail")?.is_none() {
+        return Err(refused_unrecorded(dir, ws));
+    }
+    Ok(Holder::Files)
 }
 
-/// A sealed mailbox with no store to say what it holds is refused: the files
-/// are not the answer for it, and nothing in them is shown.
-fn refuse_sealed_without_store(dir: &Path, ws: &str) -> io::Result<()> {
+fn refused_no_store(dir: &Path, ws: &str) -> io::Error {
     let mail = dir.join(format!("{ws}.jsonl"));
-    match std::fs::metadata(&mail) {
-        Ok(m) if m.is_file() && m.permissions().mode() & 0o200 == 0 => {
-            Err(io::Error::other(format!(
-                "{}: it is sealed read-only, but {} is gone - its mail is unknown, not empty; refused. Put {} back, or make the file writable as it was",
-                mail.display(),
-                dir.join(format!("{ws}.db")).display(),
-                dir.join(format!("{ws}.db")).display()
-            )))
-        }
-        _ => Ok(()),
-    }
+    let db = dir.join(format!("{ws}.db"));
+    io::Error::other(format!(
+        "{}: it is sealed read-only, but {} is gone - its mail is unknown, not empty; refused. Put {} back, or make the file writable as it was",
+        mail.display(),
+        db.display(),
+        db.display()
+    ))
+}
+
+fn refused_empty_store(dir: &Path, ws: &str) -> io::Error {
+    let db = dir.join(format!("{ws}.db"));
+    io::Error::other(format!(
+        "{}: it is empty (no schema), but {} is sealed read-only - a switch seals only after it writes the schema, so this is damage; refused, and nothing was read from the files",
+        db.display(),
+        dir.join(format!("{ws}.jsonl")).display()
+    ))
+}
+
+fn refused_unrecorded(dir: &Path, ws: &str) -> io::Error {
+    let db = dir.join(format!("{ws}.db"));
+    io::Error::other(format!(
+        "{}: it holds no record of the import of {} that is sealed read-only - the store and the files do not match; refused, and nothing was read from the files",
+        db.display(),
+        dir.join(format!("{ws}.jsonl")).display()
+    ))
 }
 
 #[cfg(test)]
@@ -74,6 +115,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    fn seal(p: &Path) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o444)).unwrap();
     }
 
     #[test]
@@ -89,11 +134,7 @@ mod tests {
     fn a_sealed_mailbox_with_no_store_is_refused_naming_the_file() {
         let d = tmp("sealed");
         std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
-        std::fs::set_permissions(
-            d.join("w.jsonl"),
-            std::fs::Permissions::from_mode(0o444),
-        )
-        .unwrap();
+        seal(&d.join("w.jsonl"));
         let e = holder(&d, "w").unwrap_err().to_string();
         assert!(e.contains("w.jsonl") && e.contains("unknown, not empty"), "{e}");
         assert!(!d.join("w.db").exists(), "a refusal makes nothing");
@@ -109,6 +150,38 @@ mod tests {
         assert!(!d.join("nowhere.db").exists());
         assert!(Store::at(&d).open_write("w").is_err(), "a write refuses it too");
         assert!(!d.join("nowhere.db").exists(), "and makes no target");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_empty_store_beside_sealed_files_is_refused() {
+        let d = tmp("empty-db");
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
+        seal(&d.join("w.jsonl"));
+        std::fs::write(d.join("w.db"), "").unwrap();
+        let e = holder(&d, "w").unwrap_err().to_string();
+        assert!(e.contains("w.db") && e.contains("damage"), "{e}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_empty_store_beside_unsealed_files_is_the_files() {
+        let d = tmp("empty-db-unsealed");
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
+        std::fs::write(d.join("w.db"), "").unwrap();
+        assert_eq!(holder(&d, "w").unwrap(), Holder::Files);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_store_with_no_import_record_beside_sealed_files_is_refused() {
+        let d = tmp("no-import");
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
+        seal(&d.join("w.jsonl"));
+        let s = Store::at(&d);
+        drop(s.open_write("w").unwrap());
+        let e = holder(&d, "w").unwrap_err().to_string();
+        assert!(e.contains("w.jsonl") && e.contains("no record"), "{e}");
         std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -161,11 +161,16 @@ pub(crate) fn provenance_read(text: &str) -> Option<Provenance> {
     })
 }
 
-/// The mode a source is recorded with. A file sealed read-only by a switch has
-/// no mode of its own to keep (cel makes its files 0644), so it records 0644.
-fn mode_of(p: &Path) -> io::Result<u32> {
+/// The mode a source is recorded with: its own, unless it is sealed (no owner
+/// write bit). A seal keeps the mode the record already has, so a sealed file
+/// records that mode again; a file with no record is 0644, the mode cel gives
+/// a file it makes.
+fn mode_now(p: &Path, recorded: Option<u32>) -> io::Result<u32> {
     let m = std::fs::metadata(p)?.permissions().mode() & 0o7777;
-    Ok(if m & 0o200 == 0 { 0o644 } else { m })
+    if m & 0o200 != 0 {
+        return Ok(m);
+    }
+    Ok(recorded.unwrap_or(0o644))
 }
 
 /// The lines of a mailbox file, each checked: a line that does not parse as
@@ -458,7 +463,7 @@ fn write_one(
     if let (Some(bytes), Some(lines)) = (mail, mail_lines) {
         let key = "import:mail";
         let prev = last(key)?;
-        let mode = mode_of(mail_path)?;
+        let mode = mode_now(mail_path, prev.as_ref().map(|p| p.mode))?;
         records = lines.iter().filter(|l| l.1).count();
         match plan(bytes, prev.as_ref()) {
             Plan::Same => {}
@@ -498,7 +503,7 @@ fn write_one(
     if let (Some(bytes), Some(lines)) = (arc, arc_lines) {
         let key = "import:archive";
         let prev = last(key)?;
-        let mode = mode_of(arc_path)?;
+        let mode = mode_now(arc_path, prev.as_ref().map(|p| p.mode))?;
         archived = lines.len();
         match plan(bytes, prev.as_ref()) {
             Plan::Same => {}
