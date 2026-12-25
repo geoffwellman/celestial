@@ -111,7 +111,8 @@ const firstOf = (id) => ROUTES.find((r) => r.id === id).first;
 //   load   fetches what the screen shows (a page-level read on press)
 //   view   changes only what the page shows (a tab, a toggle, a dialog, paging)
 // `text` is the button's own text (or `textRe`, or `selector`); `request` is the page's request for it; `expect` is what
-// only the press's result puts on screen (needed when there is no request, whose answer is otherwise the result);
+// only the press's result puts on screen (needed when there is no request, whose answer is otherwise the result; one that is
+// there before the press is no result, and the press is not made);
 // `prepClick` is clicked before the press (to pick what it acts on: a selector, or the first of a selector's elements
 // whose text matches `textRe`); `until`
 // steps the screen until the button is there; `owner` marks an owner-only write (see the header). A button that cannot
@@ -134,7 +135,7 @@ export const BUTTONS = [
     reason: 'Apply is disabled until the pools are saved; the driver that saves a pool is not written yet' },
   { id: 'skills.open', route: 'skills', kind: 'load', selector: '.sk-open', request: { method: 'GET', url: '/api/v2/skill?' }, expect: "!!document.querySelector('section.sk-pane')" },
   { id: 'skills.switch', route: 'skills', kind: 'write', selector: '.sk-sets [role=switch]', request: { method: 'POST', url: '/api/v2/skills/set-' } },
-  { id: 'skills.add', route: 'skills', kind: 'view', text: 'Add a skill', expect: "!!document.querySelector('[role=dialog]')" },
+  { id: 'skills.add', route: 'skills', kind: 'view', text: 'Add a skill', expect: "!!document.querySelector('.sk-dialog:not([hidden])')" },
   { id: 'agents.focus', route: 'agents', kind: 'write', text: 'Restart', request: { method: 'POST', url: '/api/v2/act' },
     reason: 'Restart starts a real agent; the fixture box does not start one' },
   { id: 'subagents.save', route: 'subagents', kind: 'write', text: 'Save', request: { method: 'POST', url: '/api/v2/subagents/save' },
@@ -146,7 +147,7 @@ export const BUTTONS = [
     reason: 'Land shows only for a PR approved at its head; the fixture box has none approved at its head' },
   { id: 'talk.start', route: 'talk', kind: 'write', selector: 'button[aria-label^="Talk to"]', expect: "!!document.querySelector('section[aria-label=\"Talk session\"]')",
     reason: 'a talk needs a voice provider and a microphone; the fixture box has neither, so the start ends in its own error line' },
-  { id: 'home.land-all', route: 'home', kind: 'view', textRe: '^Land all \\d+$', expect: "!!document.querySelector('[role=dialog]')" },
+  { id: 'home.land-all', route: 'home', kind: 'view', textRe: '^Land all \\d+$', expect: "!!document.querySelector('.action-dialog:not([hidden])')" },
   { id: 'home.afk', route: 'home', kind: 'write', text: 'AFK', request: { method: 'POST', url: '/api/v2/act' }, reason: "the AFK switch is the owner's and is not driven on the fixture box" },
   { id: 'activity.mark-seen', route: 'activity', kind: 'write', text: 'Mark as seen', request: { method: 'POST', url: '/api/v2/seen' } },
   { id: 'hosts.services-stop', route: 'hosts', kind: 'write', text: 'Stop', confirm: true, request: { method: 'POST', url: '/api/v2/act' }, reason: 'the fixture box runs no server to stop' },
@@ -292,15 +293,13 @@ function pressInPage(spec) {
     const mut0 = window.__muts.length;
     const net0 = window.__net.log.length;
     window.__shown = null; window.__confirm = null;
+    const there = () => { try { return !!eval(spec.expect); } catch (e) { return false; } };
+    if (spec.expect && there()) return { early: true };
     const t0 = performance.now();
     el.click();
     const deadline = t0 + 25000;
     const poll = () => {
-      if (window.__shown === null) {
-        let ok = false;
-        try { ok = !spec.expect || eval(spec.expect); } catch (e) { ok = false; }
-        if (ok) window.__shown = performance.now();
-      }
+      if (window.__shown === null && (!spec.expect || there())) window.__shown = performance.now();
       if (spec.confirm && window.__confirm === null) {
         const btn = document.querySelector('[role=alertdialog] [data-variant=solid]');
         if (btn) { window.__confirm = performance.now(); btn.click(); }
@@ -502,6 +501,7 @@ export async function pressButton(page, base, action, route) {
   }
   const started = await page.evaluate(`(${pressInPage.toString()})(${JSON.stringify({ text: action.text ?? null, textRe: action.textRe ?? null, selector: action.selector ?? null, scope: action.scope ?? null, expect: action.expect ?? null, confirm: !!action.confirm })})`);
   if (!started) return { pressed: false, reason: 'no enabled control matches' };
+  if (started.early) return { pressed: false, reason: 'what its press should show is on the page before it' };
   const fromAt = started.t0;
   const deadline = Date.now() + 28000;
   let res = null;
