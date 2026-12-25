@@ -446,8 +446,10 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
         mail::corrupt_report(&f, c);
         return 1;
     }
-    // One append for all of them: closed together, or (a failed write) none.
+    // One append for all of them: one commit. A line the mailbox refuses is
+    // left out and said with its item, and the good lines are kept.
     let mut lines: Vec<String> = Vec::new();
+    let mut item_ids: Vec<String> = Vec::new();
     for v in open_items(&scan, &who) {
         if !from.is_empty() && v.get_str("from") != Some(from) {
             continue;
@@ -467,13 +469,22 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
             Some(Value::Null) | None => String::new(),
             Some(t) => t.interp(),
         };
+        item_ids.push(field(&v, "id"));
         lines.push(resolution_line(&field(&v, "id"), &to, &by));
     }
-    let n = lines.len();
-    if n > 0 && mb.append(&lines.join("\n")).is_err() {
-        return 1;
+    let refused = match cel_format::mailboxes::append_batch(&*mb, &lines) {
+        Ok(refused) => refused,
+        Err(_) => return 1,
+    };
+    for (i, why) in &refused {
+        sys::err(format!("{}: the resolution of {} is not kept: {why}\n", f.display(), item_ids[*i]).as_bytes());
     }
     drop(mb);
+    let n = lines.len() - refused.len();
     sys::out(ok_line(&format!("resolved {n} (by {by})")).as_bytes());
-    0
+    if refused.is_empty() {
+        0
+    } else {
+        1
+    }
 }

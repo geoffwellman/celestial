@@ -48,7 +48,7 @@ fn seam(var: &str, step: &str) -> bool {
 
 /// The step a test kills the process at, as a kill would leave things: no
 /// destructor runs, no file is closed, and the locks are the kernel's to drop.
-fn kill_at(step: &str) {
+pub(crate) fn kill_at(step: &str) {
     if seam("CEL_STORE_KILL", step) {
         std::process::exit(99);
     }

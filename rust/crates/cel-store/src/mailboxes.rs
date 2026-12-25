@@ -371,6 +371,8 @@ impl Held for StoreHeld {
                 .map(|(line, rec)| (line, rec == 1, true))
                 .collect();
             db::append_lines(c, &items)?;
+            // A kill here is a kill before the commit: the batch is not kept at all.
+            crate::switch::kill_at("append-mid");
             db::mark_changed(c, db::end_of(c)?)
         })
     }
