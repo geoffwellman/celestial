@@ -45,6 +45,32 @@ fn a_follow_begun_on_the_files_announces_a_message_sent_across_a_switch_once() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// The store file is lost, and a person does what the refusal says: makes the
+/// mailbox writable again. A watch that was running does not go through the old
+/// mail again, and announces what comes next.
+#[test]
+fn a_follow_whose_store_is_gone_goes_on_from_the_end_of_the_file() {
+    let d = folder("follow-store-gone");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let mb = mixed::open(&d);
+    let mut f = mb.follow(WS);
+    send(&*mb, "2001");
+    assert_eq!(look(&mut *f), [msg("2001")]);
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(d.join(format!("{WS}.db{end}")));
+    }
+    assert!(look(&mut *f).is_empty(), "refused: nothing is announced");
+    let p = d.join(format!("{WS}.jsonl"));
+    let text = std::fs::read_to_string(&p).unwrap();
+    std::fs::remove_file(&p).unwrap();
+    put(&p, &text, 0o644);
+    assert!(look(&mut *f).is_empty(), "none of the old mail");
+    send(&*mb, "2002");
+    assert_eq!(look(&mut *f), [msg("2002")]);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn a_follow_begun_in_the_store_announces_a_message_sent_across_a_back_once() {
     let d = folder("follow-back");

@@ -149,14 +149,18 @@ impl MixedFollow {
                 self.at = At::Store { seq };
             }
             (At::Store { seq }, Holder::Files) => {
+                let file = std::fs::metadata(self.dir.join(format!("{}.jsonl", self.ws))).ok();
                 let pos = match Store::at(&self.dir).open_read(&self.ws)? {
                     Some(c) => db::end_through(&c, seq)?,
-                    None => 0,
+                    // The store is gone and the file was made writable by hand, as
+                    // the refusal says: nothing tells the place any more, so the
+                    // follow goes on from the end, never through the old mail again.
+                    None => file.as_ref().map_or(0, |m| m.len()),
                 };
-                let ino = std::fs::metadata(self.dir.join(format!("{}.jsonl", self.ws)))
-                    .ok()
-                    .map(|m| m.ino());
-                self.at = At::Files { pos, ino };
+                self.at = At::Files {
+                    pos,
+                    ino: file.map(|m| m.ino()),
+                };
             }
             _ => {}
         }
