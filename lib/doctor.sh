@@ -877,7 +877,10 @@ doctor_exec_load_line() { # -> two lines (the watchers, then the bash ones left)
 # THE DAY (b268): the same rate at each sample of the last day, whose median is
 # "usual here" and whose highest is "highest in a day"; and each service whose
 # look, kept in the samples, started over $1 a second in each of the last three
-# samples of the last twenty minutes. The last 300 lines: a day at the steward's
+# samples of the last twenty minutes. Those three are of this boot, dated no later
+# than now (two seconds' grace), and span at least eight minutes from the first to
+# the last: three runs one after another are not three passes. A sample dated in
+# the future, or from before a boot, is no evidence either way. The last 300 lines: a day at the steward's
 # five-minute tick is 288, and the 30 minutes behind its oldest sample six more.
 # A sample's partner is looked for among the 40 samples before it: 200 minutes at
 # the five-minute tick, so the 10-to-30-minute window is always inside it.
@@ -896,7 +899,8 @@ _doctor_started_since() { # [service bound, a second]
     [inputs | fromjson? | select(type == "object")] as $all
     | [$all[] | select((.boot | type) == "number" and (.boot | near) and (.started | type) == "number"
           and .started <= $n and (.ts | type) == "string")
-        | {s: .started, at: ((.ts | fromdateiso8601?) // empty)}] | sort_by(.at) as $S
+        | {s: .started, at: ((.ts | fromdateiso8601?) // empty)}
+        | select(($t - .at) >= -2)] | sort_by(.at) as $S
     | (([$S[] | {s, age: ($t - .at)} | select(.age >= 600 and .age <= 1800)] | max_by(.age) // empty) as $now
         | "R \((($n - $now.s) / $now.age) | floor) \(($now.age / 60) | round)"),
       ([range(0; $S | length) as $i | $S[$i] as $x
@@ -909,16 +913,20 @@ _doctor_started_since() { # [service bound, a second]
         | if ($P | length) == 0 then "U - - 0"
           else "U \($P | map(.r) | median | floor) \($P | map(.r) | max | floor) \(((($t - ($P | map(.at) | min)) / 60) | floor))" end),
       ([$all[] | select((.watch | type) == "object" and (.watch.services | type) == "object"
-          and (.watch.secs | type) == "number" and .watch.secs > 0 and (.ts | type) == "string")
+          and (.watch.secs | type) == "number" and .watch.secs > 0 and (.ts | type) == "string"
+          and (.boot | type) == "number" and (.boot | near))
         | {at: ((.ts | fromdateiso8601?) // empty), secs: .watch.secs, svc: .watch.services}
-        | select($t - .at <= 1200)] | sort_by(.at) as $W
+        | select(($t - .at) >= -2 and ($t - .at) <= 1200)] | sort_by(.at) as $W
         | if ($W | length) < 3 then empty
           else $W[-3:] as $L
-            | [$L[2].svc | keys[] as $name
-                | [$L[] | ((.svc[$name] // 0) / .secs)] as $r
-                | select(all($r[]; . > $svc))
-                | {name: $name, now: ($r[2] | floor), mins: ((($t - $L[0].at) / 60) | round)}]
-            | sort_by(-.now) | .[] | "S \(.name) \(.now) \(.mins)"
+            | if ($L[2].at - $L[0].at) < 480 then empty
+              else
+                [$L[2].svc | keys[] as $name
+                  | [$L[] | ((.svc[$name] // 0) / .secs)] as $r
+                  | select(all($r[]; . > $svc))
+                  | {name: $name, now: ($r[2] | floor), mins: ((($t - $L[0].at) / 60) | round)}]
+                | sort_by(-.now) | .[] | "S \(.name) \(.now) \(.mins)"
+              end
           end)' 2>/dev/null || true
 }
 # WHO STARTS THE MOST, by service or agent: ten seconds of watching, asked only

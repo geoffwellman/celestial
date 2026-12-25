@@ -290,6 +290,10 @@ pub const STEPS: &[Step] = {
             &[Config, Roster, Agents, Forge, Worktrees],
             &[Shell, State, Mail],
         ),
+        // Two limits of the look (steps/small.rs take_look). A pass that dies in the
+        // sweeps above writes no sample, so no look either. And a box whose pass
+        // reaches this step within ten seconds of the tick's top never has the look
+        // done: its sample has no watch, and the service rule never fires there.
         // The samples ring reads the roster alone, and the sweeps above leave the
         // roster as it is, so the ring is written after them: the ten-second look
         // begun at the tick's top has its time by then (the sweeps end 15 seconds

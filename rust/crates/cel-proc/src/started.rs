@@ -18,16 +18,27 @@ pub fn counted(stat: &str) -> Option<(u64, u64)> {
     Some((field("processes ")?, field("btime ")?))
 }
 
+/// The services that host other people's work, by name: terminals (herdr) and
+/// agents (rex, orca-serve, hermes-gateway). What belongs here is a service
+/// whose processes are the work of the agents and people it hosts, not its own:
+/// its starts are theirs, so it is never judged as a service. Matched by the
+/// whole unit name, as a `.service` or a `.scope`.
+const HOSTS: &[&str] = &["herdr", "rex", "orca-serve", "hermes-gateway"];
+
 /// Whose a process is, by its cgroup. An agent's scope is named for the agent,
 /// and an agent is never judged as a service: its work is what it does. The
 /// steward's own units (`cel-steward`, `cel-steward-*`) start processes by
-/// design, so they are never judged either. Any other unit is a service; a
-/// process with no unit is nobody's.
+/// design, so they are never judged either, and neither is a host in
+/// [`HOSTS`]. Only a `.service` unit is a service; a `.scope` holds whatever
+/// someone runs in it, so it is a scope and not judged; a process with no unit
+/// is nobody's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Agent,
     Steward,
+    Host,
     Service,
+    Scope,
     Other,
 }
 
@@ -44,10 +55,11 @@ pub fn owner(cgroup: &str) -> Owner {
     let unit = cgroup.lines().find_map(|l| {
         l.rsplit('/').find_map(|c| {
             c.strip_suffix(".service")
-                .or_else(|| c.strip_suffix(".scope"))
+                .map(|u| (u, true))
+                .or_else(|| c.strip_suffix(".scope").map(|u| (u, false)))
         })
     });
-    let Some(unit) = unit else {
+    let Some((unit, service)) = unit else {
         return Owner {
             name: "other".into(),
             kind: Kind::Other,
@@ -71,8 +83,12 @@ pub fn owner(cgroup: &str) -> Owner {
     }
     let kind = if unit == "cel-steward" || unit.starts_with("cel-steward-") {
         Kind::Steward
-    } else {
+    } else if HOSTS.contains(&unit) {
+        Kind::Host
+    } else if service {
         Kind::Service
+    } else {
+        Kind::Scope
     };
     Owner {
         name: unit.to_string(),
@@ -214,6 +230,55 @@ mod tests {
         assert_eq!(owner("0::/\n").kind, Kind::Other);
     }
 
+    /// One case for each kind of unit: a `.service` is a service; a `.scope`
+    /// holds whatever someone runs and is never a service; an agent's scope is
+    /// an agent; the steward's units are the steward's; no unit is nobody's.
+    #[test]
+    fn each_kind_of_unit_has_its_kind() {
+        let of = |c: &str| owner(&format!("0::{c}\n"));
+        assert_eq!(of("/app.slice/cel-dash.service").kind, Kind::Service);
+        assert_eq!(of("/app.slice/cel-dash.service").name, "cel-dash");
+        assert_eq!(of("/app.slice/box.service/child").kind, Kind::Service);
+        assert_eq!(of("/user.slice/session-3.scope").kind, Kind::Scope);
+        assert_eq!(of("/user.slice/session-3.scope").name, "session-3");
+        assert_eq!(of("/app.slice/docker-4b8f.scope").kind, Kind::Scope);
+        assert_eq!(of("/app.slice/docker-4b8f.scope").name, "docker-4b8f");
+        assert_eq!(of("/app.slice/orca-daemon-9.scope").kind, Kind::Scope);
+        assert_eq!(
+            of("/app.slice/cel-agent-widget-orch-1797904772-203953.scope").kind,
+            Kind::Agent
+        );
+        assert_eq!(of("/app.slice/cel-steward.service").kind, Kind::Steward);
+        assert_eq!(of("/app.slice/cel-steward-gc.service").kind, Kind::Steward);
+        assert_eq!(owner("0::/\n").kind, Kind::Other);
+    }
+
+    /// Each host, as its service and as its scope, is a host and not judged.
+    #[test]
+    fn each_name_in_the_host_list_is_a_host() {
+        assert!(!HOSTS.is_empty());
+        for name in HOSTS {
+            let service = owner(&format!("0::/app.slice/{name}.service\n"));
+            assert_eq!(
+                (service.name.as_str(), service.kind),
+                (*name, Kind::Host),
+                "{name}.service"
+            );
+            let scope = owner(&format!("0::/app.slice/{name}.scope\n"));
+            assert_eq!(scope.kind, Kind::Host, "{name}.scope");
+        }
+    }
+
+    /// The host list is by whole name: a unit that only starts with one is a service.
+    #[test]
+    fn a_name_that_only_starts_like_a_host_is_a_service() {
+        assert_eq!(owner("0::/app.slice/rex-cli.service\n").kind, Kind::Service);
+        assert_eq!(
+            owner("0::/app.slice/herdr-tools.service\n").kind,
+            Kind::Service
+        );
+    }
+
     #[test]
     fn a_watch_sees_what_starts_while_it_looks() {
         let t = std::thread::spawn(|| {
@@ -285,5 +350,37 @@ mod tests {
             .map(|s| (s.name.as_str(), s.n))
             .collect();
         assert_eq!(agents, vec![("widget-orch", 1)]);
+    }
+
+    /// A host and a scope start processes in the look too: neither is named as
+    /// a service, and each keeps its own kind.
+    #[test]
+    fn a_look_leaves_out_the_hosts_and_the_scopes() {
+        let root = std::env::temp_dir().join(format!("cel-proc-hosts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("stat"), "btime 1796000000\nprocesses 100\n").unwrap();
+        let r = root.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            for (pid, cgroup) in [
+                (2001, "0::/app.slice/herdr.service"),
+                (2002, "0::/user.slice/session-9.scope"),
+                (2003, "0::/app.slice/cel-dash.service"),
+            ] {
+                let d = r.join(pid.to_string());
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::write(d.join("cgroup"), cgroup).unwrap();
+            }
+            std::fs::write(r.join("stat"), "btime 1796000000\nprocesses 103\n").unwrap();
+        });
+        let look = watch(&root, 1).unwrap();
+        t.join().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let services: Vec<_> = look.services().collect();
+        assert_eq!(services, vec![("cel-dash", 1)]);
+        let kind = |name: &str| look.by.iter().find(|s| s.name == name).map(|s| s.kind);
+        assert_eq!(kind("herdr"), Some(Kind::Host));
+        assert_eq!(kind("session-9"), Some(Kind::Scope));
     }
 }

@@ -70,6 +70,12 @@ pub(crate) fn begin_look() -> LookHandle {
 }
 /// The look, if it is done by now. The sample never waits for it: a look not
 /// done, or one that failed, leaves the sample as it was.
+/// Two limits, said here because this is where they are decided. A pass that
+/// dies in the sweeps before the sample writes no sample at all (a failed step
+/// ends the tick), so it writes no look either. And on a box whose pass reaches
+/// the sample within ten seconds of the tick's top, the look is never done: the
+/// sample is written without it, the service rule never fires there, and only
+/// the total is judged.
 fn take_look(h: Option<LookHandle>) -> Option<Look> {
     let h = h?;
     if !h.is_finished() {
