@@ -3,7 +3,7 @@
 //
 //   node tests/lib/dash-speed.mjs --box <root> [--reps 5] [--views laptop,phone]
 //        [--temps cold,first,warm] [--only screens,buttons] [--json FILE] [--md FILE]
-//        [--budget tests/lib/dash-speed-budget.json] [--port N]
+//        [--budget tests/lib/dash-speed-budget.json] [--port N] [--buttons id,id (a run of some driven buttons)]
 //   node tests/lib/dash-speed.mjs --report FILE.json [FILE.json ...]   (the table only)
 //
 // The box's root is written by tests/dash-speed.test.sh, which also installs the runtime into the box's XDG
@@ -136,21 +136,30 @@ export const BUTTONS = [
   { id: 'skills.open', route: 'skills', kind: 'load', selector: '.sk-open', request: { method: 'GET', url: '/api/v2/skill?' }, expect: "!!document.querySelector('section.sk-pane')" },
   { id: 'skills.switch', route: 'skills', kind: 'write', selector: '.sk-sets [role=switch]', request: { method: 'POST', url: '/api/v2/skills/set-' } },
   { id: 'skills.add', route: 'skills', kind: 'view', text: 'Add a skill', expect: "!!document.querySelector('.sk-dialog:not([hidden])')" },
-  { id: 'agents.focus', route: 'agents', kind: 'write', text: 'Restart', request: { method: 'POST', url: '/api/v2/act' },
-    reason: 'Restart starts a real agent; the fixture box does not start one' },
-  { id: 'subagents.save', route: 'subagents', kind: 'write', text: 'Save', request: { method: 'POST', url: '/api/v2/subagents/save' },
-    reason: 'the Save button is only on once a model is changed; the fixture driver for that change is not written yet' },
+  // the first agent the page shows (a product's orchestrator): cel's restart, a stand-in on the fixture box, answers its note
+  { id: 'agents.focus', route: 'agents', kind: 'write', owner: true, text: 'Restart', request: { method: 'POST', url: '/api/v2/act' },
+    expect: "/Restarted in its saved session\\./.test(document.querySelector('#main')?.innerText ?? '')" },
+  // a model typed into the planning class's box default shows the Save bar; its Save is cel's set, a stand-in on the fixture box
+  { id: 'subagents.save', route: 'subagents', kind: 'write', owner: true, prepFill: { selector: 'input[aria-label="Planning, box default"]', value: 'claude-opus-5-5' },
+    scope: '[aria-label="Save changes"]', text: 'Save', request: { method: 'POST', url: '/api/v2/subagents/save' },
+    expect: "/Saved through cel: 1 model/.test(document.querySelector('[aria-label=\"Save changes\"]')?.innerText ?? '')" },
   { id: 'settings.set', route: 'settings', kind: 'write', owner: true, prepClick: '[role=switch]', text: 'Save', request: { method: 'POST', url: '/api/v2/settings/save' } },
   { id: 'settings.view', route: 'settings', kind: 'view', text: 'Shortcuts', expect: "!!document.querySelector('table[aria-label=\"Shortcuts\"]')" },
   { id: 'product.validate', route: 'product-pipeline', kind: 'write', text: 'Validate', request: { method: 'POST', url: '/api/v2/pipeline/' } },
-  { id: 'product.land', route: 'product', kind: 'view', textRe: '^Land all',
-    reason: 'Land shows only for a PR approved at its head; the fixture box has none approved at its head' },
+  // a PR the product page shows as ready to land ("Land <repo>#<n>") opens the Land dialog; the dialog's own Land ("Land 1 PR",
+  // inside the dialog) is the press: POST land-all runs cel pr land, a stand-in on the fixture box, and the dialog's results list
+  // shows its words. One textRe names both labels, so the coverage scan finds the page's button too.
+  { id: 'product.land', route: 'product', kind: 'write', owner: true, prepClick: { selector: 'button', textRe: '^Land \\S*#\\d*$' }, scope: '.action-dialog',
+    textRe: '^Land (\\S*#\\d*|\\d+ PRs?)$', request: { method: 'POST', url: '/api/actions/land-all' },
+    expect: "/landed \\S+#\\d+ on alpha\\/widget/.test(document.querySelector('[aria-label=\"Results\"]')?.innerText ?? '')" },
   { id: 'talk.start', route: 'talk', kind: 'write', selector: 'button[aria-label^="Talk to"]', expect: "!!document.querySelector('section[aria-label=\"Talk session\"]')",
     reason: 'a talk needs a voice provider and a microphone; the fixture box has neither, so the start ends in its own error line' },
   { id: 'home.land-all', route: 'home', kind: 'view', textRe: '^Land all \\d+$', expect: "!!document.querySelector('.action-dialog:not([hidden])')" },
   { id: 'home.afk', route: 'home', kind: 'write', text: 'AFK', request: { method: 'POST', url: '/api/v2/act' }, reason: "the AFK switch is the owner's and is not driven on the fixture box" },
   { id: 'activity.mark-seen', route: 'activity', kind: 'write', text: 'Mark as seen', request: { method: 'POST', url: '/api/v2/seen' } },
-  { id: 'hosts.services-stop', route: 'hosts', kind: 'write', text: 'Stop', confirm: true, request: { method: 'POST', url: '/api/v2/act' }, reason: 'the fixture box runs no server to stop' },
+  // the fixture box's one registered server (widget-demo): cel's stop, a stand-in on the fixture box, leaves its button Stopped
+  { id: 'hosts.services-stop', route: 'hosts', kind: 'write', owner: true, text: 'Stop', request: { method: 'POST', url: '/api/v2/act' },
+    expect: "[...document.querySelectorAll('section[aria-labelledby=\"services-heading\"] button')].some((b) => b.textContent.trim() === 'Stopped')" },
   { id: 'hosts.accounts', route: 'hosts', kind: 'view', text: 'Open Accounts', expect: firstOf('accounts') },
 ];
 export const DRIVEN = BUTTONS.filter((b) => !b.reason);
@@ -180,8 +189,8 @@ export const UNTIMED = {
   Open: 'opens a PR page: a link', 'Open its decision card': 'opens a link to a decision', 'Open Talk': 'opens a link', 'Open Accounts': 'opens a link',
   'All runs': 'opens a link', 'Classic dashboard': 'opens the classic page', 'Talk': 'opens the talk screen', 'End talk': 'ends a talk: no talk runs here',
   'Mark as seen': 'marks activity seen (see activity.mark-seen)', Apply: 'applies pools (see accounts.apply)',
-  Restart: 'restarts an agent (see agents.focus)', Validate: 'validates a pipeline (see product.validate)', Land: 'lands one PR through the Land all dialog (see home.land-all)',
-  'Land #': 'lands one PR through the Land dialog', 'Land all': 'opens the Land all dialog (see home.land-all)', 'Choose this': 'answers a decision (see inbox.choose)',
+  Validate: 'validates a pipeline (see product.validate)', Land: 'lands one PR through the Land all dialog (see home.land-all and product.land)',
+  'Land all': 'opens the Land all dialog (see home.land-all)', 'Choose this': 'answers a decision (see inbox.choose)',
   'Next': 'steps to the next decision (see inbox.next)', 'Next week, Monday 09:00': 'defers a decision: a write the fixture box does not answer',
   'Tomorrow, 09:00': 'defers a decision: a write the fixture box does not answer', 'In 3 hours': 'defers a decision: a write the fixture box does not answer',
   'Put off until tomorrow': 'defers a decision: a write the fixture box does not answer', 'Put off until then': 'defers a decision: a write the fixture box does not answer',
@@ -499,6 +508,15 @@ export async function pressButton(page, base, action, route) {
     await page.evaluate(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => new RegExp(${JSON.stringify(textRe)}).test(e.textContent)); if (el) el.click(); })()`);
     await sleep(400);
   }
+  if (action.prepFill) {
+    // typed into a field, as the page's own draft sees it (the value set natively, then its input event)
+    const { selector, value } = action.prepFill;
+    const typed = await page.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    if (!typed) return { pressed: false, reason: `no field ${selector} to type into` };
+    await sleep(400);
+  }
   const started = await page.evaluate(`(${pressInPage.toString()})(${JSON.stringify({ text: action.text ?? null, textRe: action.textRe ?? null, selector: action.selector ?? null, scope: action.scope ?? null, expect: action.expect ?? null, confirm: !!action.confirm })})`);
   if (!started) return { pressed: false, reason: 'no enabled control matches' };
   if (started.early) return { pressed: false, reason: 'what its press should show is on the page before it' };
@@ -530,17 +548,25 @@ export async function pressButton(page, base, action, route) {
   };
 }
 
-// The rows a run is asked for: every screen and every driven button, in each view and temperature.
-export const rowsAsked = ({ views, temps, only }) => views.flatMap((view) => temps.flatMap((temp) => [
+// The driven buttons a run is asked for: all of them, or the ones named (`--buttons a,b`, for a red proof of some); an id that is
+// not a driven button is an error, so a run never quietly measures less than it was asked.
+export const pickedButtons = (ids) => {
+  if (!ids) return DRIVEN;
+  const unknown = ids.filter((id) => !DRIVEN.some((b) => b.id === id));
+  if (unknown.length) throw new Error(`--buttons names no driven button: ${unknown.join(', ')}`);
+  return DRIVEN.filter((b) => ids.includes(b.id));
+};
+// The rows a run is asked for: every screen and every driven button (pickedButtons), in each view and temperature.
+export const rowsAsked = ({ views, temps, only, buttons = null }) => views.flatMap((view) => temps.flatMap((temp) => [
   ...(only.includes('screens') ? SCREEN_ROUTES : []).map((r) => ({ kind: 'screen', id: r.id, temp, view })),
-  ...(only.includes('buttons') ? DRIVEN : []).map((b) => ({ kind: 'button', id: b.id, temp, view })),
+  ...(only.includes('buttons') ? pickedButtons(buttons) : []).map((b) => ({ kind: 'button', id: b.id, temp, view })),
 ]));
 
 // The measurement: every row of the table, by temperature and view. `onSample` gets each sample as it is taken.
-export async function measure({ box, views, temps, reps, onlyScreens, onlyButtons, port = 0, sharedProfile = false, onSample = () => {} }) {
+export async function measure({ box, views, temps, reps, onlyScreens, onlyButtons, buttonIds = null, port = 0, sharedProfile = false, onSample = () => {} }) {
   const out = [];
   const screens = onlyScreens ? SCREEN_ROUTES : [];
-  const buttons = onlyButtons ? DRIVEN : [];
+  const buttons = onlyButtons ? pickedButtons(buttonIds) : [];
   const buttonRoute = (a) => ROUTES.find((r) => r.id === a.route);
   for (const view of views) for (const temp of temps) {
     const { width, link } = VIEWS[view];
@@ -793,12 +819,15 @@ const main = async () => {
   const only = opt('only', 'screens,buttons').split(',');
   // outside the suite a port must be named: port 0 (the kernel's own) is honoured only under the suite's grant
   const port = Number(opt('port', 0));
+  const buttonsOpt = opt('buttons', null);
+  const buttonIds = buttonsOpt ? buttonsOpt.split(',') : null;
+  pickedButtons(buttonIds); // an unknown id fails before any server starts
   if (port === LIVE_PORT || (!port && !process.env.CEL_SUITE_GRANT)) throw new Error(`--port <a free port, not ${LIVE_PORT}> is required outside the suite`);
   const started = Date.now();
-  const meta = { reps, views, temps, only, box: box.counts, suite: !!process.env.CEL_SUITE_GRANT, role: process.env.CEL_ROLE ? 'set' : 'unset', at: new Date().toISOString() };
+  const meta = { reps, views, temps, only, buttons: buttonIds, box: box.counts, suite: !!process.env.CEL_SUITE_GRANT, role: process.env.CEL_ROLE ? 'set' : 'unset', at: new Date().toISOString() };
   const file = opt('json', null);
   const save = (samples) => { if (file) writeFileSync(file, JSON.stringify({ meta: { ...meta, wall_s: Math.round((Date.now() - started) / 1000) }, samples }, null, 1)); };
-  const samples = await measure({ box, views, temps, reps, onlyScreens: only.includes('screens'), onlyButtons: only.includes('buttons'), port,
+  const samples = await measure({ box, views, temps, reps, onlyScreens: only.includes('screens'), onlyButtons: only.includes('buttons'), buttonIds, port,
     sharedProfile: args.includes('--shared-profile'),
     onSample: (so_far) => save(so_far) });
   save(samples);

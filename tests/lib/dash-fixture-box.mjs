@@ -37,6 +37,8 @@ export const WORKSPACES = [
 ];
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+// the stand-in for the four verbs the timed buttons send (see SCRIPT.cel)
+const STANDIN = join(dirname(fileURLToPath(import.meta.url)), 'dash-speed-standin.mjs');
 
 // mulberry32: a small seeded generator, so every box is the same box
 const rng = (seed) => () => {
@@ -99,9 +101,14 @@ case "$1 $2" in
   "gateway pools") cat "$FX/pools.json"; exit 0 ;;
   "pr approvals") cat "$FX/approvals.json"; exit 0 ;;
   "subagents list") cat "$FX/subagents.json"; exit 0 ;;
-  "serve list") printf '[]'; exit 0 ;;
+  "serve list") cat "$FX/serve.json"; exit 0 ;;
   "shared list") printf '[]'; exit 0 ;;
   "services "*) printf '[]'; exit 0 ;;
+  # the verbs the four timed dashboard buttons send (restart, land, stop a server, save a subagent model) go to the stand-in,
+  # which answers their one shape of call as cel does and refuses any other, so nothing real runs. The agent restart of core
+  # is routed too, and refused: no timed button restarts core.
+  "pr land"|"agent start"|"agent restart"|"serve stop"|"subagents set") exec "$CEL_NODE" "$CEL_STANDIN" "$@" ;;
+  "serve preview") case " $* " in *" --stop "*) exec "$CEL_NODE" "$CEL_STANDIN" "$@" ;; esac ;;
 esac
 case "$1" in
   quota) cat "$FX/quota.json"; exit 0 ;;
@@ -207,6 +214,15 @@ export function buildBox(root, { repo = REPO_ROOT, seed = 20251223, now = Date.n
       const finishedHere = Math.floor(size.finishedBacklog / 10) + (counts.products <= size.finishedBacklog % 10 ? 1 : 0);
       // this repo's PRs first, so a backlog item links to a PR that is in the fixture
       const prs = prRows(r, now, `${w.name}/${repoName}`, size.openPrsPerRepo, size.mergedPrsPerRepo, prNumber);
+      // the first product's first PR that can land (not #100, which the pull request page opens; not a draft; no conflict) is
+      // approved at its head with its checks green: the product page offers its Land button, and cel's approval answers it
+      if (counts.products === 1) {
+        const ready = prs.open.find((x) => x.number !== 100 && !x.isDraft && x.mergeable === 'MERGEABLE');
+        if (ready) {
+          ready.reviewDecision = 'APPROVED';
+          ready.statusCheckRollup = [{ name: 'suite', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+        }
+      }
       prNumber += size.openPrsPerRepo + size.mergedPrsPerRepo + 1;
       const prsHere = [...prs.open, ...prs.merged].slice(0, 12).map((x) => ({ repo: repoName, number: x.number, url: x.url }));
       const b = backlogItems(r, now, p, ids, openHere, finishedHere, prsHere);
@@ -322,7 +338,18 @@ export function buildBox(root, { repo = REPO_ROOT, seed = 20251223, now = Date.n
     orchestrators: w.products.map((p) => ({ name: `${p}-orch`, ws: w.name, product: p, model: 'gw/claude-opus', since: Math.floor(now / 1000) - 7200, unread: 1 })) })),
     box: { total_mb: 8192, used_pct: 40, agents_rss_mb: 1024 } });
   writeJson(join(fx, 'approvals.json'), allOpenPrs.map((x) => ({ ref: `${x.repo}#${x.number}`, state: x.reviewDecision === 'APPROVED' ? 'approved' : 'pending', head: x.headRefOid })));
-  writeJson(join(fx, 'subagents.json'), { ok: true, classes: [{ name: 'scout', model: 'claude-haiku-5-5' }, { name: 'worker', model: 'claude-sonnet-5-5' }] });
+  // cel's own answers to `cel subagents list --json` (lib/subagents.sh _sub_list): the task classes, the box's default models,
+  // and each workspace's pool and models; and to `cel serve list --json` (lib/serve.sh serve_list_json): one ledgered server
+  const subDefault = { scout: 'claude-haiku-5-5', routine: 'claude-sonnet-5-5', plan: 'claude-sonnet-5-5', review: 'claude-opus-5-5', quick: 'claude-haiku-5-5', vision: 'claude-sonnet-5-5' };
+  const subClasses = [['scout', 'Scouting and search', 'Searching and reading code', 'smol'], ['routine', 'Routine tasks', 'Routine edits and everyday subagent work', 'task'],
+    ['plan', 'Planning', 'Planning a change before it is made', 'plan'], ['review', 'Review or second opinion', 'A second opinion on work', 'advisor'],
+    ['quick', 'Tiny jobs', 'Commit messages and other tiny jobs', 'tiny'], ['vision', 'Vision', 'Reading screenshots and images', 'vision']]
+    .map(([id, label, help, omp_role]) => ({ id, label, help, omp_role }));
+  writeJson(join(fx, 'subagents.json'), { classes: subClasses, default: subDefault,
+    workspaces: WORKSPACES.map((w) => ({ name: w.name, pool: `pool-${w.products[0]}`, pool_set: `pool-${w.products[0]}`, models: subDefault, overrides: {} })) });
+  writeJson(join(fx, 'serve.json'), [{ name: 'widget-demo', unit: 'cel-serve-widget-demo', owner: 'widget-orch', workspace: 'alpha', worktree: join(root, 'alpha', 'widget'),
+    command: 'python3 -m http.server 4100', port: 4100, started_at: Math.floor(now / 1000) - 600, ttl_seconds: 28800, permanent: false,
+    last_request_at: Math.floor(now / 1000) - 60, memory_mb: 48, age_seconds: 600, managed: true }]);
 
   // skills: the box's folder (cel reads its index and each SKILL.md)
   writeSkills(join(home, '.omp', 'agent', 'managed-skills'), size.skills, r);
@@ -342,7 +369,7 @@ export function buildBox(root, { repo = REPO_ROOT, seed = 20251223, now = Date.n
     CEL_CONFIG_FILE: join(cel, 'config.yaml'), CEL_REX_STATE: join(root, 'rex'), CEL_REVIEW_DIR: reviews,
     CEL_AFK_STATE: join(root, 'afk'), CEL_SAMPLES_FILE: join(root, 'state', 'samples.jsonl'),
     CEL_DASH_STATE_DIR: state, CEL_DASH_CEL: join(bin, 'cel'), CEL_REAL: join(repo, 'bin', 'cel'), FX: fx,
-    CEL_ROOT: repo, PATH: path,
+    CEL_ROOT: repo, PATH: path, CEL_NODE: process.execPath, CEL_STANDIN: STANDIN,
   };
   return { root, env, path, bin, counts, workspaces: WORKSPACES };
 }
