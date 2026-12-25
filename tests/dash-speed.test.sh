@@ -73,11 +73,13 @@ test_speed_screens_hold_their_budgets() {
     --budget "${DASH_SPEED_BUDGET:-$BUDGET_FILE}" --json "${DASH_SPEED_JSON:-$T/screens.json}" > "$T/screens.md"
 }
 
-# The table for the brief (see the header).
+# The table for the brief (see the header). DASH_SPEED_BUTTONS names some buttons only (a comma list, as in dash-speed-buttons.test.sh).
 test_speed_writes_the_table() {
   [ -n "${DASH_SPEED_TABLE:-}" ] || return 0
   _speed_box || return 1
+  local only=()
+  [ -z "${DASH_SPEED_BUTTONS:-}" ] || only=(--buttons "$DASH_SPEED_BUTTONS")
   node "$CEL_ROOT/tests/lib/dash-speed.mjs" --box "$T/box" --port 0 --reps "${DASH_SPEED_REPS:-5}" \
     --views "${DASH_SPEED_VIEWS:-laptop,phone}" --temps "${DASH_SPEED_TEMPS:-cold,first,warm}" --only "${DASH_SPEED_ONLY:-screens,buttons}" \
-    --json "${DASH_SPEED_JSON:-$T/speed.json}" --md "$DASH_SPEED_TABLE" > /dev/null
+    --json "${DASH_SPEED_JSON:-$T/speed.json}" --md "$DASH_SPEED_TABLE" "${only[@]}" > /dev/null
 }

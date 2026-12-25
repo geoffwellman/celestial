@@ -16,10 +16,43 @@ _speed_box() {
   rt_fixture_install || return 1
 }
 
-# DASH_SPEED_REPS (default 1), DASH_SPEED_BUDGET (default the file) and DASH_SPEED_JSON let a red proof name another
-# budget or keep the samples.
+# DASH_SPEED_REPS (default 1), DASH_SPEED_BUDGET (default the file), DASH_SPEED_BUTTONS_JSON (the samples) and DASH_SPEED_BUTTONS
+# (a comma list of button ids: a run of some, for a red proof) let a red proof name another budget, keep the samples or pick buttons.
+# DASH_SPEED_STANDIN_DELAY_MS makes each stand-in's answer wait that long (see dash-speed-standin.mjs).
 test_speed_buttons_hold_their_ceilings() {
   _speed_box || return 1
+  local only=() rc=0 want
+  [ -z "${DASH_SPEED_BUTTONS:-}" ] || only=(--buttons "$DASH_SPEED_BUTTONS")
   node "$CEL_ROOT/tests/lib/dash-speed.mjs" --box "$T/box" --port 0 --reps "${DASH_SPEED_REPS:-1}" --views laptop --temps first --only buttons --shared-profile \
-    --budget "${DASH_SPEED_BUDGET:-$BUDGET_FILE}" --json "${DASH_SPEED_BUTTONS_JSON:-$T/buttons.json}" > "$T/buttons.md"
+    --budget "${DASH_SPEED_BUDGET:-$BUDGET_FILE}" --json "${DASH_SPEED_BUTTONS_JSON:-$T/buttons.json}" "${only[@]}" > "$T/buttons.md" || rc=$?
+  # the stand-ins answer only the calls the timed buttons make: a call they refuse is written down, and fails the test
+  if [ -s "$T/box/fixtures/standin-refused.log" ]; then
+    echo "the cel stand-ins were sent calls they refuse:"; cat "$T/box/fixtures/standin-refused.log"; return 1
+  fi
+  # and each of the four restart, land, stop and save made its call when every button is run
+  if [ -z "${DASH_SPEED_BUTTONS:-}" ]; then
+    for want in "agent start orchestrator" "pr land " "serve stop widget-demo" "subagents set plan claude-opus-5-5"; do
+      grep -q "^$want" "$T/box/fixtures/standin-calls.log" || { echo "no call of the stand-ins begins: $want"; rc=1; }
+    done
+  fi
+  return $rc
+}
+
+# The stand-ins answer the four calls the buttons make, with cel's words and status, and refuse any other argument of those verbs.
+# The fixture box's cel wrapper sends the verbs to them (and no other verb of them reaches the box's real cel).
+test_speed_stand_ins_refuse_any_other_call() {
+  _speed_box || return 1
+  local fx="$T/box/fixtures" cel="$T/box/bin/cel" ref out rc
+  local stand=(env FX="$fx" CEL_NODE="$(command -v node)" CEL_STANDIN="$CEL_ROOT/tests/lib/dash-speed-standin.mjs")
+  rc=0; out="$("${stand[@]}" "$cel" serve preview alpha#1 --stop 2>&1)" || rc=$?
+  assert_eq "$rc" 2; assert_contains "$(cat "$fx/standin-refused.log")" "serve preview alpha#1 --stop"
+  rc=0; out="$("${stand[@]}" "$cel" subagents set plan claude-opus-5-5 --check --json 2>&1)" || rc=$?
+  assert_eq "$rc" 2; assert_contains "$out" "refused"
+  rc=0; out="$("${stand[@]}" "$cel" pr land widget#999 --workspace alpha 2>&1)" || rc=$?
+  assert_eq "$rc" 2; assert_contains "$(cat "$fx/standin-refused.log")" "pr land widget#999"
+  # an approved PR lands with cel's words, and the call is written down; nothing else is
+  ref="$(jq -r '[.[] | select(.state == "approved")][0].ref' "$fx/approvals.json")"
+  out="$("${stand[@]}" "$cel" pr land "$ref" --workspace alpha 2>&1)"; rc=$?
+  assert_eq "$rc" 0; assert_contains "$out" "landed $ref on alpha/"
+  assert_contains "$(cat "$fx/standin-calls.log")" "pr land $ref --workspace alpha"
 }
