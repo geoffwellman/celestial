@@ -189,26 +189,31 @@ impl Owners {
     }
 
     /// What is above a process, itself included, up to the edge of its scope.
+    /// A shell of omp's is a service's only below the daemon: an agent's own
+    /// terminal commands run in one too, below its runtime.
     fn above(&self, pid: u32, scope: &str) -> Above {
-        let mut found = Above::Nobody;
+        let mut service = None;
+        let mut runtime = false;
         let mut p = pid;
         for _ in 0..32 {
             let argv = argv_in(&self.root, p);
             if is_daemon(&argv) {
-                return Above::Nobody;
+                return service.unwrap_or(Above::Nobody);
             }
             if is_shell(&argv) {
-                return service_of(&argv).unwrap_or(Above::Nobody);
+                service = service_of(&argv);
             }
-            if is_runtime(&argv) {
-                found = Above::Runtime;
-            }
+            runtime |= is_runtime(&argv);
             match ppid_in(&self.root, p) {
                 Some(up) if scope_in(&self.root, up).as_deref() == Some(scope) => p = up,
                 _ => break,
             }
         }
-        found
+        if runtime {
+            Above::Runtime
+        } else {
+            Above::Nobody
+        }
     }
 
     /// The one agent whose omp works in the folder with this hash. None when no
@@ -863,11 +868,22 @@ mod tests {
             Some("/ws/widget"),
         );
         f.put(2002, 2001, WIDGET, &["cc", "x.c"], Some("/ws/widget"));
+        // a command in a terminal of its own: omp's shell too, below the runtime
+        let seed = "/tmp/omp-shell-seed-1.sh";
+        f.put(
+            2003,
+            2000,
+            WIDGET,
+            &[OMP, SHELL, "--source", seed, "--", "top"],
+            None,
+        );
+        f.put(2004, 2003, WIDGET, &["top"], None);
         f.put(3020, 3001, WIDGET, &["node", "mcp-server.js"], None);
         // its parent has gone: nothing says whose it was
         f.put(3021, 1, WIDGET, &["node", "left.js"], None);
         assert_eq!(f.whose(2000), is("widget-orch", ""));
         assert_eq!(f.whose(2002), is("widget-orch", ""));
+        assert_eq!(f.whose(2004), is("widget-orch", ""));
         assert_eq!(f.whose(3001), is(SHARED, ""));
         assert_eq!(f.whose(3020), is(SHARED, ""));
         assert_eq!(f.whose(3021), is(SHARED, ""));
