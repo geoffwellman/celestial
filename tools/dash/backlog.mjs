@@ -28,6 +28,8 @@ export function backlogFirst(feed) {
     items: feed.items.filter(isOpen).map(rowOf),
     loading: feed.loading,
     unavailable: feed.unavailable,
+    // the rail's count (tools/dash/shell.mjs reads this same answer): the last good read's unfinished items, with its time
+    counted: feed.counted,
   };
 }
 
