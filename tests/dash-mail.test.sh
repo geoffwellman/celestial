@@ -61,6 +61,36 @@ test_mail_a_failed_export_keeps_the_last_answer_and_reads_no_mail() {
   _v2_down
 }
 
+test_mail_a_mailbox_cel_cannot_read_is_not_asked_for_with_every_feed() {
+  _v2_boot
+  _v2_get "$(_v2_url 'activity?limit=50')" >/dev/null || { _v2_down; return 1; }
+  printf '#!/usr/bin/env bash\necho asked >> "%s/export.asked"\necho "inbox: alpha.jsonl is corrupt" >&2\nexit 1\n' "$T" > "$T/export"
+  chmod +x "$T/export"
+  _mail_record 1000000000000000005 blocked root "gizmo wedged" >> "$T/inbox/alpha.jsonl"
+  # an open Activity page for 20 seconds: the feed is put together again every few of them
+  local i; for i in $(seq 1 20); do _v2_get "$(_v2_url 'activity?limit=50')" >/dev/null; sleep 1; done
+  local n; n="$(grep -c asked "$T/export.asked" 2>/dev/null || true)"
+  assert_eq "$n" "1" || { echo "a mailbox cel cannot read was asked for $n times in 20 s"; _v2_down; return 1; }
+  _v2_down
+}
+
+test_mail_landing_during_a_read_is_in_the_next_answer() {
+  _v2_boot
+  _mail_ids >/dev/null || { echo "no first answer"; _v2_down; return 1; }
+  # an export that takes three seconds to hand over what it read at its start
+  printf '#!/usr/bin/env bash\nout="$("%s/bin/cel" "$@")" || exit 1\ntouch "%s/export.read"\nsleep 3\n[ -z "$out" ] || printf "%%s\\n" "$out"\n' "$CEL_ROOT" "$T" > "$T/export"
+  chmod +x "$T/export"
+  _mail_record 1000000000000000005 blocked root "gizmo wedged" >> "$T/inbox/alpha.jsonl"
+  _mail_ids >/dev/null &
+  local first=$!
+  _v2_wait_for 10 test -e "$T/export.read" || { echo "the first change started no read"; _v2_down; return 1; }
+  _mail_record 1000000000000000006 blocked root "queue stuck" >> "$T/inbox/alpha.jsonl"
+  local ids; ids="$(_mail_ids)"
+  wait "$first"
+  case "$ids" in *1000000000000000006*) ;; *) echo "mail that landed during a read is missing from the next answer: $ids"; _v2_down; return 1 ;; esac
+  _v2_down
+}
+
 test_mail_an_unchanged_mailbox_starts_no_cel_inbox() {
   export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs"
   _v2_boot

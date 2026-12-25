@@ -28,6 +28,9 @@ case "$1 $2" in
   'workspace list') printf '{"result":{"workspaces":[]}}';;
   'pane list') printf '{"result":{"panes":[]}}';;
   'agent prompt'|'pane focus') printf '%s %s\\n' "$1" "$2" >> "$CALLS"; printf ok;;
+  # No mail. A mailbox that is a directory is one cel cannot read, and it says so (--workspace is $4).
+  'inbox export') [ ! -d "$CEL_INBOX_DIR/$4.jsonl" ] || { echo "inbox: $4.jsonl cannot be read - its mail is unknown, not empty" >&2; exit 1; };;
+  'inbox cursors') ;;
   # The combined workspace yq read needs an explicit, known read-only list.
   *'readOnly:'*) printf '{"repos":[],"products":[],"readOnly":[]}';;
   *read_only*) printf '[]';;

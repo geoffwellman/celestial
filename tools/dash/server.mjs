@@ -865,11 +865,15 @@ const warmState = (w, warmer = false) => {
   // the files moved since the last read began (warm, or still cold behind a
   // cold start's first answer): the caches that would hide the change go
   // first, and a warm ask waits for an answer read after the change. The
-  // inbox is due at once rather than dropped: its own stamp says it changed,
-  // and a read cel fails keeps the last good answer, which a drop would not.
+  // inbox keeps its last good answer, for a read cel fails, in an entry that
+  // is due at once and has no read running: one begun before the change
+  // must not answer for it.
   if (f.psig !== undefined && f.psig !== sig) {
     delete cache.decisions;
-    for (const x of WORKSPACES) if (cache[`inbox:${x.name}`]) cache[`inbox:${x.name}`].t = 0;
+    for (const x of WORKSPACES) {
+      const k = `inbox:${x.name}`;
+      if (cache[k]) cache[k] = { ...cache[k], t: 0, p: null };
+    }
   }
   if (f.v !== undefined && f.sig !== sig) return refresh();
   if (f.v === undefined && !warmer && !coldServed.has(w.name)) {

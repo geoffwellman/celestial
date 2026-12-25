@@ -652,9 +652,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   const actMemo = new Map();
   const wsActivity = async (ws) => {
     const m0 = actMemo.get(ws.name);
-    // a read cel could not give keeps what this workspace had, or none: its failure is cel's to report, not the feed's
+    if (m0 && Date.now() < m0.until) return m0.items;
+    // a read cel could not give keeps what this workspace had, or none: its failure is cel's to report, not the feed's. The
+    // feed is put together every few seconds while a page is open, so the read is tried again only every half minute
     const mail = await inboxMail.rows(ws.name).catch(() => null);
-    if (mail === null) return m0 ? m0.items : [];
+    if (mail === null) {
+      const items = m0 ? m0.items : [];
+      actMemo.set(ws.name, { mail: m0?.mail, items, until: Date.now() + Math.min(KEYED_TTL(), 30000) });
+      return items;
+    }
     if (m0 && m0.mail === mail) return m0.items;
     const items = [];
     const decisions = new Map(mail.filter((m) => m.kind === 'decision' || m.kind === 'blocked').map((m) => [m.id, m]));
@@ -669,7 +675,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
           text: `closed: ${String(d.message || '').slice(0, 160)}` });
       } else if (m.kind === 'blocked' || m.kind === 'escalation') items.push({ ts, ws: ws.name, kind: 'incident', sub: 'new', text: msg });
     }
-    actMemo.set(ws.name, { mail, items });
+    actMemo.set(ws.name, { mail, items, until: 0 });
     return items;
   };
   // a ring, newest CEL_DASH_ACTIVITY_KEEP lines: the feed
