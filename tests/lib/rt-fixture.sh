@@ -28,13 +28,13 @@ rt_fixture_install() {
   done
   _rt_fixture_link "$head" "$XDG_DATA_HOME/cel/bin/current"
 }
-# THE MAIL SUITES' SWITCH SEAM: the one variable. CEL_SUITE_SWITCH_WS names workspaces (space-separated).
+# THE MAIL SUITES' SWITCH SEAM: the one variable. CEL_TEST_SWITCH_WS names workspaces (space-separated).
 # rt_mail_switch <inbox dir> makes each of them an empty mailbox in that folder, then takes it in charge
 # with `cel store switch` run as core, before the test's first command. Unset, it does nothing. A test
 # that writes a mailbox file itself cannot pass switched; its suite says so where it skips it.
 rt_mail_switch() { # <inbox dir>
   local ws
-  for ws in ${CEL_SUITE_SWITCH_WS:-}; do
+  for ws in ${CEL_TEST_SWITCH_WS:-}; do
     : > "$1/$ws.jsonl" || return 1
     CEL_ROLE=core CEL_INBOX_DIR="$1" "$CEL_ROOT/bin/cel" store switch "$ws" >/dev/null || {
       echo "rt_mail_switch: cannot switch $ws in $1" >&2
