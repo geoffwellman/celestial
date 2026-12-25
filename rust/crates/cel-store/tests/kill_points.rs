@@ -302,6 +302,118 @@ fn a_rerun_back_killed_at_reconciled_takes_the_late_line_once_and_the_next_back_
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// The store is in charge after a killed back, and agents go on using it. The
+/// next late line starts at the end of the FILE, however far a send or a prune
+/// has moved the store's own length since.
+#[test]
+fn mail_sent_or_pruned_after_a_killed_back_does_not_move_where_the_next_late_line_starts() {
+    type Use = fn(&dyn Mailboxes, &str);
+    let send: Use = |mb, ws| {
+        let raw = line("1500", "status", "ana", "root", "sent after the kill");
+        mb.hold(ws).unwrap().append(&raw).unwrap();
+    };
+    let second = LATE.replace("2000", "2001");
+    for (what, using) in [("send", send), ("prune", prune_two as Use)] {
+        for step in ["sizing", "sized", "written"] {
+            let d = folder(&format!("moved-{what}-{step}"));
+            seed(&d, WS);
+            let mut fd = writer(&d);
+            switch_it(&d, WS);
+            let mb = mixed::open(&d);
+            killed_at(&d, "back", step);
+            using(&*mb, WS);
+            late(&mut fd, LATE);
+            let r = run(&d, "reconcile");
+            assert!(
+                r.said.contains("took 1 late line"),
+                "{what} {step}: {}",
+                r.said
+            );
+            late(&mut fd, &second);
+            let r = run(&d, "reconcile");
+            assert!(
+                r.said.contains("took 1 late line"),
+                "{what} {step}: {}",
+                r.said
+            );
+            let mut want = String::from_utf8(mb.bytes(WS).unwrap()).unwrap();
+            assert!(
+                want.ends_with(&format!("{LATE}\n{second}\n")),
+                "{what} {step}"
+            );
+            want.push_str(&line("1600", "status", "ana", "root", "last"));
+            want.push('\n');
+            mb.hold(WS)
+                .unwrap()
+                .append(&line("1600", "status", "ana", "root", "last"))
+                .unwrap();
+            back_it(&d, WS);
+            assert_eq!(text(&d, "w.jsonl"), want, "{what} {step}");
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+}
+
+/// Two backs killed one after the other: the second records a file the first
+/// left grown with zeros (the store holds more) or cut mid-line (it holds less).
+/// Neither is a torn line of the mail, and the next back finishes.
+#[test]
+fn a_back_killed_twice_is_finished_by_the_third_with_and_without_a_late_line() {
+    type Use = fn(&dyn Mailboxes, &str);
+    let uses: [(&str, Use); 2] = [("grows", use_it), ("shrinks", prune_two)];
+    for (shape, using) in uses {
+        for (first, late_too) in [("sizing", false), ("sizing", true), ("sized", true)] {
+            let d = folder(&format!("twice-{shape}-{first}-{late_too}"));
+            seed(&d, WS);
+            let mut fd = writer(&d);
+            switch_it(&d, WS);
+            let mb = mixed::open(&d);
+            using(&*mb, WS);
+            let mut want = mb.bytes(WS).unwrap();
+            killed_at(&d, "back", first);
+            killed_at(&d, "back", "begun");
+            if late_too {
+                late(&mut fd, LATE);
+                want.extend_from_slice(format!("{LATE}\n").as_bytes());
+            }
+            back_it(&d, WS);
+            assert_eq!(
+                std::fs::read(d.join("w.jsonl")).unwrap(),
+                want,
+                "{shape} {first}"
+            );
+            assert_modes_as_seeded(&d);
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+}
+
+/// An archive whose last line has no newline is switched, so it must have a way
+/// back: byte for byte, or with a late line after it, each line whole.
+#[test]
+fn an_archive_that_ends_without_a_newline_can_be_brought_back() {
+    for late_too in [false, true] {
+        let d = folder(&format!("archive-no-newline-{late_too}"));
+        seed(&d, WS);
+        let p = d.join("w.archive.jsonl");
+        let mut want = std::fs::read(&p).unwrap();
+        assert_eq!(want.pop(), Some(b'\n'));
+        std::fs::write(&p, &want).unwrap();
+        let mut fd = OpenOptions::new().append(true).open(&p).unwrap();
+        switch_it(&d, WS);
+        if late_too {
+            late(&mut fd, LATE);
+            want.extend_from_slice(format!("\n{LATE}\n").as_bytes());
+        }
+        back_it(&d, WS);
+        assert_eq!(
+            String::from_utf8(std::fs::read(&p).unwrap()).unwrap(),
+            String::from_utf8(want).unwrap()
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
 /// A switch killed after its seal leaves the workspace sealed, its store not in
 /// charge. A reader's cursor write unseals it, and that unseal is killed after
 /// its first file. The next cursor write must still land: the mailbox is

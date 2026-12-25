@@ -19,9 +19,10 @@ use std::process::{Command, Output, Stdio};
 pub const KILLED: i32 = 99;
 
 /// The steps of a back, in order, each a kill seam.
-pub const BACK_STEPS: [&str; 7] = [
+pub const BACK_STEPS: [&str; 8] = [
     "reconciled",
     "begun",
+    "sizing",
     "sized",
     "rewriting",
     "written",

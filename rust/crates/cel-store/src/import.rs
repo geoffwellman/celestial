@@ -586,7 +586,13 @@ pub(crate) fn insert_lines(conn: &Connection, lines: &[FileLine]) -> io::Result<
     db::append_lines(conn, &items)
 }
 
+/// Adds `lines` after the archive's last line, which gets its newline first when
+/// it lacks one, as [`db::append_lines`] does for the mail.
 pub(crate) fn insert_archive(conn: &Connection, lines: &[(String, bool)]) -> io::Result<()> {
+    if !lines.is_empty() {
+        conn.execute("UPDATE mail_archive SET nl = 1 WHERE nl = 0", [])
+            .io()?;
+    }
     let mut st = conn
         .prepare_cached("INSERT INTO mail_archive (raw, nl) VALUES (?1, ?2)")
         .io()?;

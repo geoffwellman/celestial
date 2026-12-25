@@ -387,8 +387,10 @@ pub(crate) fn open_back(conn: &Connection) -> io::Result<Option<Open>> {
 ///   (a file grown with zeros), and the late bytes follow `e`. A file shrunk
 ///   below `b` keeps its first `pre` bytes, and the late bytes follow them.
 ///
-/// Every other state is damage. A start that falls mid-line is refused too: a
-/// late writer's line would be joined to the line before it.
+/// Every other state is damage. The byte before the start need not be a newline:
+/// a killed bring-back can leave a file cut in the middle of a line, or grown
+/// with zeros. The start is exact, so the late line is taken whole, and the store
+/// gives its own last line a newline first where it lacks one.
 pub(crate) fn late_start(x: &[u8], g: &Begun, wb: bool) -> Result<usize, &'static str> {
     let p = x.len() as u64;
     if wb {
@@ -400,26 +402,20 @@ pub(crate) fn late_start(x: &[u8], g: &Begun, wb: bool) -> Result<usize, &'stati
             Err("it is shorter than the bring-back sized it")
         };
     }
-    // `(k, at)`: where the late bytes start, and where the bring-back's own
-    // content ends (the late bytes must follow a newline there).
-    let (k, at) = if p >= g.b && import::sha_hex(&x[..g.b as usize]) == g.sha_b {
+    if p >= g.b && import::sha_hex(&x[..g.b as usize]) == g.sha_b {
         if p == g.b || x[g.b as usize] != 0 {
-            (g.b, g.b)
+            Ok(g.b as usize)
         } else if g.e <= g.b || p < g.e {
-            return Err("its size changed in a way no bring-back makes");
+            Err("its size changed in a way no bring-back makes")
         } else {
             // Zeros after `b` are the size change, and no late writer makes them.
-            (g.e, g.b)
+            Ok(g.e as usize)
         }
     } else if g.e < g.b && p >= g.pre && import::sha_hex(&x[..g.pre as usize]) == g.pre_sha {
-        (g.pre, g.pre)
+        Ok(g.pre as usize)
     } else {
-        return Err("it changed in the part a bring-back does not change");
-    };
-    if at > 0 && x[at as usize - 1] != b'\n' {
-        return Err("it ends mid-line where the bring-back left it");
+        Err("it changed in the part a bring-back does not change")
     }
-    Ok(k as usize)
 }
 
 /// `cel store back <ws>`: the files take the workspace's mail back from the
@@ -477,6 +473,7 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     if has_mail {
         size_to(dir, ws, &mail_path, mail.len() as u64)?;
     }
+    kill_at("sizing");
     if arc_present {
         size_to(dir, ws, &arc_path, archive.len() as u64)?;
     }
@@ -690,7 +687,7 @@ pub fn reconcile(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
 
 /// Where a file's late bytes start: by the bring-back's record when one is
 /// open, else by the seal's record (`key`). Err is the refusal: a file that
-/// shrank, changed in what the record covers, or ends mid-line at the seal.
+/// shrank, or changed in what the record covers.
 fn late_from(
     conn: &Connection,
     key: &str,
@@ -718,11 +715,6 @@ fn late_from(
                 "{what} changed in the first {at} bytes since it was sealed - refused; which lines to keep is a person's decision"
             )));
         }
-    }
-    if at > 0 && bytes[at - 1] != b'\n' {
-        return Ok(Err(format!(
-            "{what} ended mid-line when it was sealed - refused; which lines to keep is a person's decision"
-        )));
     }
     Ok(Ok(at))
 }
@@ -847,16 +839,18 @@ fn reconcile_held(
             import::insert_archive(&conn, &arc_late)?;
         }
         // An open record moves to what the files hold now. The late lines are in
-        // the store, so their bytes are the bring-back's own, and its target is
-        // the store's new length: a later reconcile does not take them again.
+        // the store, so every byte in the file is accounted for, and the next
+        // late line starts where the file ends: at the FILE's length. Never the
+        // store's: it has been in charge since the kill, so sends and prunes
+        // have moved its length away from the file's.
         if let Some(o) = &open {
             if o.mail.is_some() && !mail_late.is_empty() {
-                let len = db::end_of(&conn)?;
-                db::meta_put(&conn, "back:mail", &Begun::of(&mail, len).text())?;
+                let rec = Begun::of(&mail, mail.len() as u64);
+                db::meta_put(&conn, "back:mail", &rec.text())?;
             }
             if o.archive.is_some() && !arc_late.is_empty() {
-                let len = db::archive_len(&conn)?;
-                db::meta_put(&conn, "back:archive", &Begun::of(&arc, len).text())?;
+                let rec = Begun::of(&arc, arc.len() as u64);
+                db::meta_put(&conn, "back:archive", &rec.text())?;
             }
         }
         if arc_exists && open.is_none() {
@@ -982,9 +976,16 @@ mod tests {
     }
 
     #[test]
-    fn content_that_ends_mid_line_refuses_a_late_line_joined_to_it() {
+    fn a_late_line_after_the_middle_of_a_line_is_taken_from_its_own_start() {
         let g = rec(b"a\nb", 3);
-        assert!(late_start(b"a\nb", &g, false).is_err());
-        assert!(late_start(b"a\nbX", &g, false).is_err());
+        assert_eq!(late_start(b"a\nb", &g, false), Ok(3), "no late line");
+        assert_eq!(late_start(b"a\nbLATE\n", &g, false), Ok(3));
+        // cut to 3 bytes by the size change, in the middle of `bb`
+        let g = rec(b"a\nbb\n", 3);
+        assert_eq!(late_start(b"a\nb", &g, false), Ok(3), "cut, no late line");
+        assert_eq!(late_start(b"a\nbLATE\n", &g, false), Ok(3), "cut");
+        // the zeros of an earlier attempt, recorded by the next
+        let g = rec(b"a\n\0\0", 9);
+        assert_eq!(late_start(b"a\n\0\0LATE\n", &g, false), Ok(4), "zeros");
     }
 }

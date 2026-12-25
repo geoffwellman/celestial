@@ -565,17 +565,6 @@ pub(crate) fn end_through(conn: &Connection, seq: i64) -> io::Result<u64> {
     .map(|v| v.unwrap_or(0) as u64)
 }
 
-/// The length of the archive file the rows make, each newline included.
-pub(crate) fn archive_len(conn: &Connection) -> io::Result<u64> {
-    conn.query_row(
-        "SELECT COALESCE(SUM(length(CAST(raw AS BLOB)) + nl), 0) FROM mail_archive",
-        [],
-        |r| r.get::<_, i64>(0),
-    )
-    .io()
-    .map(|v| v as u64)
-}
-
 /// The rows after `seq`, in order: each row's sequence number, its text, and
 /// whether a newline ends it.
 pub(crate) fn rows_after(conn: &Connection, seq: i64) -> io::Result<Vec<(i64, String, bool)>> {
