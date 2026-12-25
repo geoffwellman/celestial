@@ -7,6 +7,11 @@
 //! a power cut or a reset of the machine a commit that came first would speak of
 //! a file that is still zeros, half written, or short of its last lines.
 //!
+//! The import's own commit is the one exception: it records what it read while the
+//! files are still in charge, and the next switch reads them again, so a file that
+//! came back shorter is imported as it is. The sync comes before the store is in
+//! charge.
+//!
 //! A kill cannot show this (the kernel still holds the pages), so the order is
 //! recorded instead: with a test's `CEL_STORE_TRACE=<file>` each change of a file,
 //! each sync and each commit writes one line there. tests/durable.rs holds every
