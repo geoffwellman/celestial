@@ -286,7 +286,9 @@ before its newline is written, so no message is announced in half.
 The limit: one writer takes a message's id before it takes the mailbox lock,
 `lib/decide.sh` (its `date +%s%N` runs before `cel inbox append`). A message from
 it can carry an id below the highest id a watch began with and still be written
-after that watch began; the watch does not announce it. The Rust writer
+after that watch began. The watch announces it from its place as any other, and
+misses it only when a prune, a switch or a bring-back moved the place before the
+watch looked. The Rust writer
 (`cel inbox send`) takes its id under the lock, so it has no such gap.
 
 A watch started with `--parent` begins at the start of its own process, not at
