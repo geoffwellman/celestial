@@ -483,7 +483,7 @@ function Logs({ ws, p, version }: { ws: string; p: Figures; version: string }) {
   const any = p.log.resets + p.log.replays + p.log.replay_due > 0
   const part = usePart<RecordPart>(reached && any ? partPath("record", { ws, product: key }) : null, version)
   const record = part.data?.product === key ? part.data.record : null
-  const wait = part.error ? `Couldn't read them (${part.error}). Trying again.` : "Reading them."
+  const wait = part.error ? `Couldn't read them (${part.error}). Trying again.` : reached ? "Reading them." : "They are read when you scroll to them."
   return (
     <div className="ck-columns" ref={box}>
       <Resets p={p} record={record} wait={wait} />

@@ -1,0 +1,298 @@
+{
+ "_how": "The owner's box in numbers, as its dashboard draws it: counts and how heavy each thing is. Written by tests/lib/dash-box-size.mjs from the dashboard's GET feeds (--from). Numbers only: no name, title, path, address or text from the box. The fixture box (tests/lib/dash-fixture-box.mjs) is built to these sizes; tests/dash-box-size.test.sh holds it to them (but for NOT_MATCHED in the script), and holds this file to its shape. Risk calls: the Risk page draws the window rows (the 90 days), so in_window is what it draws and older is counted only; evidence and row bytes are JSON, uncompressed, of the window rows.",
+ "taken": "2026-12-25",
+ "counts": {
+  "workspaces": 4,
+  "products": 10,
+  "repos": 15,
+  "repos_per_product": [
+   4,
+   3,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1
+  ],
+  "agents": 18,
+  "open_prs": {
+   "total": 192,
+   "per_repo": [
+    127,
+    27,
+    17,
+    5,
+    4,
+    4,
+    3,
+    2,
+    2,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "pictures": {
+    "with_pictures": 0,
+    "total": 0,
+    "median_per_pr": 0,
+    "max_per_pr": 0,
+    "images": 0,
+    "videos": 0,
+    "bytes": {
+     "median": 0,
+     "max": 0,
+     "total": 0
+    }
+   }
+  },
+  "merged_prs": {
+   "30_days": 1048,
+   "90_days": 3011,
+   "365_days": 7205
+  },
+  "merged_prs_30_days_pictures": {
+   "with_pictures": 94,
+   "total": 780,
+   "median_per_pr": 0,
+   "max_per_pr": 24,
+   "images": 681,
+   "videos": 99,
+   "bytes": {
+    "median": 149180.5,
+    "max": 1284430,
+    "total": 130844266
+   }
+  },
+  "closed_prs": {
+   "30_days": 141,
+   "90_days": 297,
+   "365_days": 573
+  },
+  "decision_cards": {
+   "total": 118,
+   "distinct_ids": 118,
+   "by_kind": {
+    "decision": 118,
+    "other": 0
+   },
+   "risk": 24,
+   "with_options": 29
+  },
+  "risk_calls": {
+   "total": 613,
+   "in_window": 613,
+   "older": 0,
+   "per_product": [
+    493,
+    51,
+    32,
+    21,
+    12,
+    3,
+    1,
+    0,
+    0,
+    0
+   ],
+   "older_per_product": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "by_call": {
+    "land": 170,
+    "ask": 344,
+    "block": 99
+   },
+   "by_band": {
+    "land": 288,
+    "ask": 293,
+    "block": 32
+   },
+   "labels": {
+    "none": 484,
+    "outcome_misses": 80,
+    "counted": 49
+   },
+   "floors_per_call": {
+    "median": 0,
+    "max": 7,
+    "total": 492
+   },
+   "reasons_per_call": {
+    "median": 3,
+    "max": 11,
+    "total": 1947
+   },
+   "points_per_call": {
+    "median": 2,
+    "max": 5,
+    "total": 1227
+   },
+   "process_per_call": {
+    "median": 0,
+    "max": 2,
+    "total": 228
+   },
+   "evidence_bytes_per_call": {
+    "median": 1093,
+    "max": 10283,
+    "total": 826163
+   },
+   "row_bytes_per_call": {
+    "median": 1721,
+    "max": 10977,
+    "total": 1214235
+   },
+   "row_bytes_total": 1214235
+  },
+  "replays": {
+   "total": 58,
+   "calls_per_replay": [
+    104,
+    97,
+    91,
+    88,
+    83,
+    77,
+    73,
+    69,
+    65,
+    57,
+    56,
+    55,
+    43,
+    42,
+    41,
+    40,
+    38,
+    35,
+    33,
+    31,
+    30,
+    29,
+    28,
+    26,
+    24,
+    23,
+    20,
+    16,
+    14,
+    13,
+    12,
+    10,
+    9,
+    7,
+    6,
+    6,
+    6,
+    5,
+    5,
+    4,
+    4,
+    4,
+    4,
+    4,
+    3,
+    3,
+    2,
+    2,
+    2,
+    2,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "runs": {
+   "total": 1,
+   "steps_per_run": [
+    6
+   ]
+  },
+  "backlog": {
+   "items": 315,
+   "by_status": {
+    "proposed": 23,
+    "ready": 9,
+    "building": 9,
+    "built": 11,
+    "accepted": 256,
+    "rejected": 1,
+    "landed": 0,
+    "dropped": 6
+   },
+   "title_chars": {
+    "median": 76,
+    "max": 176,
+    "total": 24364
+   },
+   "why_chars": {
+    "median": 627,
+    "max": 2313,
+    "total": 212373
+   },
+   "criteria_per_item": {
+    "median": 3,
+    "max": 12,
+    "total": 1115
+   },
+   "criterion_chars": {
+    "median": 136,
+    "max": 1079,
+    "total": 175275
+   }
+  },
+  "skills": {
+   "total": 1683,
+   "learned": 1639,
+   "description_chars": {
+    "median": 195,
+    "max": 2710,
+    "total": 515832
+   }
+  },
+  "accounts": {
+   "total": 6,
+   "pools": 2
+  },
+  "shared_agents": 2,
+  "news_lines": {
+   "drawn": 200,
+   "at_cap": true
+  },
+  "talks": {
+   "total": 10,
+   "per_product": [
+    5,
+    4,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  }
+ }
+}

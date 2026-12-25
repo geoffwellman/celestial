@@ -237,3 +237,4 @@
 1	dash-talk-cancel.test.sh
 230	dash-speed-buttons.test.sh
 115	dash-speed.test.sh
+100	dash-box-size.test.sh
