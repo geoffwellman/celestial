@@ -286,3 +286,91 @@ test_store_file_copied_by_hand_is_refused_naming_both() {
   assert_contains "$out" "this file is workspace 'widget', not 'gamma'" || { rm -rf "$F" "$S"; return 1; }
   rm -rf "$F" "$S"
 }
+
+# The box's own folder, for the commands that switch: each test has its own XDG_DATA_HOME.
+_store_box() { mkdir -p "$XDG_DATA_HOME/cel/inbox" && printf '%s' "$XDG_DATA_HOME/cel/inbox"; }
+
+# watch and wait of a name nobody holds make nothing, in the files or the store.
+test_store_watch_and_wait_create_nothing_for_an_unknown_name() {
+  local I rc=0; I="$(_store_box)"
+  /usr/bin/timeout 1 "$CEL_ROOT/bin/cel" inbox watch --for ana --workspace nope >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 124 || return 1
+  rc=0; CEL_INBOX_WAIT_MAX=0.3 "$CEL_ROOT/bin/cel" inbox wait --for ana --workspace nope >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 3 || return 1
+  assert_eq "$(ls -A "$I")" "" || return 1
+}
+
+# A sealed mailbox with no store is refused: watch says so once, waits, prints none of the old mail, and makes no store.
+test_store_watch_of_a_refused_workspace_says_it_waits_and_prints_no_old_mail() {
+  local I err errf; I="$(_store_box)"; errf="$(mktemp)"
+  printf '%s\n' '{"id":"1700000000000000001","ts":"2026-12-01T10:00:00+11:00","to":"ana","from":"steward","kind":"blocked","message":"old mail"}' >"$I/nope.jsonl"
+  chmod 0444 "$I/nope.jsonl"
+  /usr/bin/timeout 1 "$CEL_ROOT/bin/cel" inbox watch --for ana --workspace nope >/dev/null 2>"$errf" || true
+  err="$(cat "$errf")"; rm -f "$errf"
+  assert_contains "$err" "waiting until it can be read" || return 1
+  assert_eq "$(grep -c 'waiting until it can be read' <<<"$err")" 1 || return 1
+  assert_eq "$(ls -A "$I")" "nope.jsonl" || return 1
+}
+
+# The switch prints what it read, its verify lines and its time, and the switched mailbox is kept only in the store.
+test_store_switch_prints_its_verify_lines_and_time_and_then_cel_reads_the_store() {
+  _store_fixture
+  local I out; I="$(_store_box)"
+  cp "$F/widget.jsonl" "$I/widget.jsonl"
+  out="$("$CEL_ROOT/bin/cel" store switch widget)" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "widget: 6 records" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "identical" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "switched in " || { rm -rf "$F"; return 1; }
+  local sealed; sealed="$(sha256sum "$I/widget.jsonl")"
+  "$CEL_ROOT/bin/cel" inbox send ana "only in the store" --from steward --workspace widget >/dev/null || { rm -rf "$F"; return 1; }
+  out="$("$CEL_ROOT/bin/cel" inbox read --for ana --workspace widget --all)" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "only in the store" || { rm -rf "$F"; return 1; }
+  assert_eq "$(sha256sum "$I/widget.jsonl")" "$sealed" || { rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# A late writer's line, appended through a descriptor it opened before the seal, is taken once; the next reconcile says none.
+test_store_a_late_line_is_taken_once_and_said_once() {
+  _store_fixture
+  local I out; I="$(_store_box)"
+  cp "$F/widget.jsonl" "$I/widget.jsonl"
+  exec 7>>"$I/widget.jsonl"
+  "$CEL_ROOT/bin/cel" store switch widget >/dev/null || { exec 7>&-; rm -rf "$F"; return 1; }
+  printf '%s\n' '{"id":"1700000000000000042","ts":"2026-12-02T10:00:00+11:00","to":"ana","from":"late","kind":"status","message":"a late writer"}' >&7
+  exec 7>&-
+  out="$("$CEL_ROOT/bin/cel" store reconcile widget)" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "took 1 late line" || { rm -rf "$F"; return 1; }
+  out="$("$CEL_ROOT/bin/cel" store reconcile widget)" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "no late lines - nothing taken" || { rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# An import that took only a cursor says so; "unchanged" is said only when nothing was taken.
+test_store_import_that_took_only_a_cursor_says_so() {
+  _store_fixture
+  local S out; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S"; return 1; }
+  printf '1700000000000000009' >"$F/widget.ana.cursor"
+  out="$(_store import --from "$F" --to "$S")" || { rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "widget: 6 records, 1 archive, 2 cursors - took 1 cursor change" || { rm -rf "$F" "$S"; return 1; }
+  case "$(grep '^widget:' <<<"$out")" in *unchanged*) echo "a cursor change was said unchanged: $out"; rm -rf "$F" "$S"; return 1 ;; esac
+  rm -rf "$F" "$S"
+}
+
+# A mixed box: one workspace on files and one in the store give one list, ids unique and in order across both.
+test_store_mixed_box_lists_both_kinds_with_one_answer() {
+  _store_fixture
+  local I out; I="$(_store_box)"
+  printf '%s\n' '{"id":"1700000000000000001","ts":"2026-12-01T10:00:00+11:00","to":"ana","from":"steward","kind":"status","message":"files one"}' >"$I/alpha.jsonl"
+  cp "$F/widget.jsonl" "$I/widget.jsonl"
+  "$CEL_ROOT/bin/cel" store switch widget >/dev/null || { rm -rf "$F"; return 1; }
+  out="$("$CEL_ROOT/bin/cel" inbox workspaces)" || { rm -rf "$F"; return 1; }
+  assert_eq "$out" "$(printf 'alpha\nwidget')" || { rm -rf "$F"; return 1; }
+  out="$("$CEL_ROOT/bin/cel" inbox export --all-workspaces --seq)" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "[alpha]" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "[widget]" || { rm -rf "$F"; return 1; }
+  # alpha's one record is listed once, before widget's: ids are unique across the two workspaces
+  assert_eq "$(grep -c '"id":"1700000000000000001"' <<<"$out")" 1 || { echo "alpha's id not once: $out"; rm -rf "$F"; return 1; }
+  assert_eq "$(grep -o '^\[[a-z]*\]' <<<"$out" | uniq | tr '\n' ' ')" "[alpha] [widget] " || { echo "order: $out"; rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
