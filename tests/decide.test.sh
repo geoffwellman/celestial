@@ -1186,6 +1186,23 @@ _aged() { # <id> <days> - the card was first asked <days> ago
   local f="$CEL_INBOX_DIR/alpha.jsonl" ts; ts="$(date -d "-$2 days" -Is)"
   jq -c --arg id "$1" --arg ts "$ts" 'if .id == $id and .kind == "decision" then .ts = $ts else . end' "$f" > "$f.new" && mv "$f.new" "$f"
 }
+# A mixed box: bundle's first card is filed while it is on files, bundle is then switched to the store, and
+# alpha stays on files. `cel decide list` shows every open card once, and in the order they were asked.
+test_decide_list_on_a_mixed_box_shows_each_card_once_and_in_order() {
+  _decide_fixture
+  local a b c ids
+  a="$(_ask_as alpha-orch alpha --title "alpha on files" --option "x::1")"
+  b="$(_ask_as bundle-orch bundle --title "bundle before the switch" --option "b::y")"
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch bundle >/dev/null || { rm -rf "$T"; return 1; }
+  c="$(_ask_as bundle-orch bundle --title "bundle after the switch" --option "b::y")"
+  ids="$(cmd_decide list --json 2>/dev/null | jq -r '.id')"
+  for id in "$a" "$b" "$c"; do
+    assert_eq "$(grep -c "^$id\$" <<<"$ids")" 1 || { echo "card $id: $ids"; rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(wc -l <<<"$ids" | tr -d ' ')" 3 || { echo "$ids"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r '.ts' | sort -c && echo ordered)" "ordered" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 _listed() { cmd_decide list --json "$@" 2>/dev/null | jq -r '.id' | tr '\n' ' '; }
 
 test_defer_takes_a_card_out_of_the_queue_and_the_tick_brings_it_back_and_the_asker_is_told() {
