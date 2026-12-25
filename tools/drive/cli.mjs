@@ -129,18 +129,15 @@ async function tail(args) {
 async function receipt(args) {
   const id = args.find((a) => !a.startsWith("--"));
   if (!id || !/^\d+$/.test(id)) die("usage: cel inbox receipt <id> [--json]");
-  // Every mailbox, one line each prefixed [ws]: the first workspace holding the id wins, and within it the last line.
+  // The id's own lines in every mailbox, each prefixed [ws]: the first workspace holding it wins, and within it the last line.
   // Mail that prune moved to an archive is in no mailbox: its cursor says nothing about it, so it has no state here.
   let mail;
-  try { mail = await inboxRead(["export", "--all-workspaces"]); }
+  try { mail = await inboxRead(["export", "--all-workspaces", "--id", id]); }
   catch (e) { die(`the mailboxes cannot be read - unknown, not missing: ${e.message}`, 3); }
-  // The mailboxes are tens of megabytes and one line of them is wanted, so the id is looked for, not each line taken apart.
   let item = null, ws = null;
-  for (let at = mail.indexOf(`"${id}"`); at >= 0; at = mail.indexOf(`"${id}"`, at + 1)) {
-    const end = mail.indexOf("\n", at);
-    const m = /^\[([^\]]*)\] (.*)$/.exec(mail.slice(mail.lastIndexOf("\n", at) + 1, end < 0 ? undefined : end));
-    if (!m) continue;
-    try { const o = JSON.parse(m[2]); if (o.id === id && (ws === null || ws === m[1])) { item = o; ws = m[1]; } } catch {}
+  for (const l of mail.split("\n")) {
+    const m = /^\[([^\]]*)\] (.*)$/.exec(l);
+    if (m && (ws === null || ws === m[1])) { item = JSON.parse(m[2]); ws = m[1]; }
   }
   if (!item) die(`no message ${id} in any mailbox`, 2);
   // The recipient's cursors: its own, and any kept for a reader of it (<to>.<reader>).

@@ -14,14 +14,15 @@ use cel_format::json::Value;
 /// `--if-exists`, a workspace with no mailbox exports nothing and succeeds.
 /// With `--kind k[,k...]`, only the complete lines whose record's `kind` is
 /// one of those, so a reader of a few kinds reads a small answer and one
-/// call covers every workspace (`--all-workspaces`). There, a mailbox that
+/// call covers every workspace (`--all-workspaces`); `--id <id>` likewise
+/// for the record with that id. With `--all-workspaces`, a mailbox that
 /// cannot be read is named on stderr and makes the status 1, and the others
 /// are given all the same.
 pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     let mut a = Args::new("export", args);
     let (mut ws, mut all, mut after, mut seq, mut if_exists) =
         ("", false, None::<u64>, false, false);
-    let mut kinds: Option<Vec<String>> = None;
+    let mut only: Vec<(&str, Vec<String>)> = Vec::new();
     loop {
         match a.next() {
             Arg::End => break,
@@ -42,7 +43,11 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             Arg::Flag("--seq") => seq = true,
             Arg::Flag("--if-exists") => if_exists = true,
             Arg::Flag("--kind") => match a.value("--kind") {
-                Ok(v) => kinds = Some(v.split(',').map(str::to_string).collect()),
+                Ok(v) => only.push(("kind", v.split(',').map(str::to_string).collect())),
+                Err(rc) => return rc,
+            },
+            Arg::Flag("--id") => match a.value("--id") {
+                Ok(v) => only.push(("id", vec![v.to_string()])),
                 Err(rc) => return rc,
             },
             Arg::Flag(x) => return a.unknown(x),
@@ -60,7 +65,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             Vec::new()
         });
         for n in names {
-            match read(ctx, &n, after, seq, &format!("[{n}] "), kinds.as_deref()) {
+            match read(ctx, &n, after, seq, &format!("[{n}] "), &only) {
                 Ok(text) => sys::out(&text),
                 Err(e) => unread(format!("{n}: {e}")),
             }
@@ -73,7 +78,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
         );
     };
     let missing = |e: &std::io::Error| if_exists && e.kind() == std::io::ErrorKind::NotFound;
-    if after.is_none() && !seq && kinds.is_none() {
+    if after.is_none() && !seq && only.is_empty() {
         return match ctx.mail.bytes(&name) {
             Ok(b) => {
                 sys::out(&b);
@@ -87,7 +92,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
         };
     }
     let seq = seq || after.is_some();
-    match read(ctx, &name, after, seq, "", kinds.as_deref()) {
+    match read(ctx, &name, after, seq, "", &only) {
         Ok(text) => {
             sys::out(&text);
             0
@@ -97,21 +102,21 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     }
 }
 
-/// A mailbox's complete lines after `after`, those of `kinds` alone when it is
-/// given, as they are printed: `tag`, the seq and a tab with `seq`, and the
-/// line as it is kept. In one piece, since a mailbox has tens of thousands of
-/// lines and each write is a system call.
+/// A mailbox's complete lines after `after` that pass every filter in `only`
+/// (a field, and the values wanted of it), as they are printed: `tag`, the seq
+/// and a tab with `seq`, and the line as it is kept. In one piece, since a
+/// mailbox has tens of thousands of lines and each write is a system call.
 fn read(
     ctx: &Ctx,
     ws: &str,
     after: Option<u64>,
     seq: bool,
     tag: &str,
-    kinds: Option<&[String]>,
+    only: &[(&str, Vec<String>)],
 ) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut put = |at: Option<u64>, raw: &[u8]| {
-        if kinds.is_some_and(|k| !kind_wanted(raw, k)) {
+        if !only.iter().all(|(key, values)| wanted(raw, key, values)) {
             return;
         }
         out.extend_from_slice(tag.as_bytes());
@@ -136,25 +141,25 @@ fn read(
     Ok(out)
 }
 
-/// Whether a line is a record of one of `kinds` (`--kind`): a JSON object
-/// whose `kind` is named. A line that does not parse is no record.
-fn kind_wanted(raw: &[u8], kinds: &[String]) -> bool {
+/// Whether a line is a record whose own `key` is one of `values` (`--kind`,
+/// `--id`). A line that does not parse is no record.
+fn wanted(raw: &[u8], key: &str, values: &[String]) -> bool {
     let Ok(text) = std::str::from_utf8(raw) else {
         return false;
     };
-    // The parse is only for a line that gives some `kind` one of the names:
-    // most mail is of other kinds.
-    let named = text.match_indices("\"kind\"").any(|(at, key)| {
+    // The parse is only for a line that gives some `key` one of the values:
+    // most mail does not.
+    let named = text.match_indices(key).any(|(at, _)| {
         text[at + key.len()..]
-            .trim_start()
-            .strip_prefix(':')
+            .strip_prefix('"')
+            .and_then(|v| v.trim_start().strip_prefix(':'))
             .and_then(|v| v.trim_start().strip_prefix('"'))
             .and_then(|v| v.split_once('"'))
-            .is_some_and(|(v, _)| kinds.iter().any(|k| k == v))
+            .is_some_and(|(v, _)| values.iter().any(|w| w == v))
     });
     named
         && cel_format::json::parse_object(text).is_some_and(
-            |v| matches!(v.get("kind"), Some(Value::Str(k)) if kinds.iter().any(|w| w == k)),
+            |v| matches!(v.get(key), Some(Value::Str(k)) if values.iter().any(|w| w == k)),
         )
 }
 
@@ -259,12 +264,12 @@ pub fn workspaces(ctx: &Ctx, args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::kind_wanted;
+    use super::wanted;
 
     #[test]
     fn a_line_is_kept_by_its_kind_only() {
         let kinds = vec!["decision".to_string(), "resolution".to_string()];
-        let wanted = |raw: &[u8]| kind_wanted(raw, &kinds);
+        let wanted = |raw: &[u8]| wanted(raw, "kind", &kinds);
         assert!(wanted(br#"{"id":"1","kind":"decision","title":"q"}"#));
         assert!(wanted(br#"{"id":"2","kind":"resolution","ref":"1"}"#));
         assert!(wanted(br#"{"id": "2", "kind" : "resolution"}"#));
@@ -281,5 +286,18 @@ mod tests {
         assert!(!wanted(br#"{"id":"5","kind":"decision","ti"#));
         assert!(!wanted(b"null"));
         assert!(!wanted(&[0xff, 0xfe]));
+    }
+
+    #[test]
+    fn a_line_is_found_by_its_own_id_only() {
+        let wanted = |raw: &[u8]| wanted(raw, "id", &["17".to_string()]);
+        assert!(wanted(br#"{"id":"17","kind":"status"}"#));
+        assert!(wanted(br#"{"ref":"9","id": "17"}"#));
+        assert!(!wanted(br#"{"id":"170"}"#));
+        // another record that names it: an answer's ref, a nested id, its text
+        assert!(!wanted(br#"{"id":"18","ref":"17"}"#));
+        assert!(!wanted(br#"{"id":"18","route":{"id":"17"}}"#));
+        assert!(!wanted(br#"{"id":"18","message":"\"id\":\"17\""}"#));
+        assert!(!wanted(br#"{"id":"17","mess"#));
     }
 }

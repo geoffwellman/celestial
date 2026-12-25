@@ -161,7 +161,7 @@ command in a child.
   makes a workspace with no mailbox an empty answer instead of an error (use
   it where no mail is a normal answer); `--kind decision,resolution` keeps only
   the complete lines of those kinds, so a reader of a few kinds reads a small
-  answer. A mailbox that cannot be read fails the export, and a script must
+  answer, and `--id <id>` only the record with that id. A mailbox that cannot be read fails the export, and a script must
   report that failure rather than read it as no mail. With
   `--all-workspaces` the other mailboxes are still given: the unreadable one
   is named on stderr and the status is 1.
