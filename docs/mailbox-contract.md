@@ -29,6 +29,14 @@ next run finishes it. A `<ws>.db` that is damaged, or a sealed mailbox whose
 store is missing or unrecorded, is refused by name: nothing is read from the
 files in its place.
 
+A writer that opened the mailbox before its seal can still append a line to
+it, and the store does not hold that line until a reconcile takes it. Nothing
+checks for such a line on its own. Run `cel store reconcile <ws>` once no
+writer of that workspace that opened it before the switch is still running;
+a back runs it first, so a reconcile is needed only to take the line sooner.
+A reconcile during a back takes the line and leaves the back open: the store
+stays in charge until `cel store back <ws>` finishes it.
+
 Protocol 2 exists because a protocol-1 reader would read a switched workspace's
 sealed files and show their old mail. The runtime's own window (lib/rt.sh)
 refuses a runtime whose protocol differs from the checkout's, and says to run

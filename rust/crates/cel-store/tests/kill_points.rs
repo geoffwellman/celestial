@@ -327,6 +327,22 @@ fn a_cursor_write_whose_unseal_is_killed_part_way_is_finished_by_the_next_one() 
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// The switch says what to run for a late line: a writer that opened the
+/// mailbox before the switch can still append to the sealed file, and nothing
+/// reads that line until `cel store reconcile` takes it.
+#[test]
+fn a_switch_names_the_reconcile_that_takes_a_late_line() {
+    let d = folder("switch-names-reconcile");
+    seed(&d, WS);
+    let said = switch_it(&d, WS);
+    assert!(
+        said.contains(&format!("cel store reconcile {WS}")),
+        "{said}"
+    );
+    assert!(said.contains("late"), "{said}");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn a_switch_killed_at_sealed_can_be_switched_again_and_keeps_the_modes_it_sealed() {
     let d = folder("sealed-again");

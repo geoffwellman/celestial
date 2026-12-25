@@ -227,7 +227,7 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     }
     kill_at("in-charge");
     Ok(Ok(format!(
-        "{imported}\n{verified}\n{ws}: switched in {:.2}s - the store is in charge of its mail; its files are sealed read-only (cel store back {ws} brings them back)",
+        "{imported}\n{verified}\n{ws}: switched in {:.2}s - the store is in charge of its mail; its files are sealed read-only (cel store back {ws} brings them back)\n{ws}: a writer that opened the mailbox before the switch can still append a late line to the sealed file, and the store does not have it until it is taken: once no such writer runs, run `cel store reconcile {ws}` (a back takes it too)",
         started.elapsed().as_secs_f64()
     )))
 }
