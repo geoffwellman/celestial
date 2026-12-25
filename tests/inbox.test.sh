@@ -59,6 +59,7 @@ test_inbox_count_is_zero_for_an_empty_mailbox() {
 # A count is the RECIPIENT's backlog: the same number from any caller, and
 # root's mail drained by root's own reader counts as read for every caller.
 test_inbox_count_is_the_recipients_backlog() {
+  rt_mail_cannot_switch "writes a read position into the cursor file, and reads the mailbox file with jq" && return 0
   _inbox_sandbox
   _cel_inbox send root "one" --workspace demo >/dev/null 2>&1
   _cel_inbox send root "two" --workspace demo >/dev/null 2>&1
@@ -218,6 +219,7 @@ _inbox_corrupt_fixture() {
   printf '{"id":"9' >> "$CEL_INBOX_DIR/demo.jsonl"
 }
 test_inbox_read_of_a_corrupt_mailbox_fails_and_keeps_the_cursor() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _inbox_corrupt_fixture
   local f="$CEL_INBOX_DIR/demo.jsonl" c="$CEL_INBOX_DIR/demo.root.cursor" before out err rc=0
   before="$(cat "$c")"
@@ -240,6 +242,7 @@ test_inbox_read_of_a_corrupt_mailbox_fails_and_keeps_the_cursor() {
   rm -rf "$CEL_INBOX_DIR"
 }
 test_inbox_unread_open_and_resolve_of_a_corrupt_mailbox_fail_naming_it() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _inbox_corrupt_fixture
   local f="$CEL_INBOX_DIR/demo.jsonl" out sum rc=0
   sum="$(cksum < "$f")"
@@ -264,6 +267,7 @@ test_inbox_unread_open_and_resolve_of_a_corrupt_mailbox_fail_naming_it() {
 # One corrupt mailbox in a sweep neither hides the others' mail nor turns the
 # sweep into a failure the hooks would drop that delivered mail for.
 test_inbox_read_all_workspaces_delivers_past_a_corrupt_mailbox() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _inbox_registry_fixture
   ( CEL_INBOX_ME=t _cel_inbox send root "from beta" --workspace beta ) >/dev/null 2>&1
   ( CEL_INBOX_ME=t _cel_inbox send root "from alpha" --workspace alpha ) >/dev/null 2>&1
@@ -289,6 +293,7 @@ test_inbox_read_all_workspaces_delivers_past_a_corrupt_mailbox() {
 # the first bad line, a floor - while the status is 1 and stderr names the
 # file, whether the bad line is the first one or a later one.
 test_inbox_count_of_a_corrupt_mailbox_fails_with_a_floor() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _inbox_sandbox; export CEL_INBOX_ME=root
   local f="$CEL_INBOX_DIR/demo.jsonl" out rc=0
   printf 'not json\n' > "$f"
@@ -311,6 +316,7 @@ test_inbox_count_of_a_corrupt_mailbox_fails_with_a_floor() {
 }
 # A hook asks for ONE number across every mailbox: the others still count.
 test_inbox_count_all_workspaces_sums_past_a_corrupt_mailbox() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _inbox_registry_fixture
   ( CEL_INBOX_ME=t _cel_inbox send root "one" --workspace alpha ) >/dev/null 2>&1
   printf 'not json\n' >> "$CEL_INBOX_DIR/alpha.jsonl"
@@ -328,6 +334,7 @@ test_inbox_count_all_workspaces_sums_past_a_corrupt_mailbox() {
 # lookup fails - while a send that carries a key still lands, as a new item,
 # instead of being lost.
 test_inbox_mail_and_open_fp_of_a_corrupt_mailbox_are_unknown() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _inbox_corrupt_fixture; _INBOX_ROSTER_OK=0; export _INBOX_ROSTER_OK   # no live herdr: the reader is not the question
   local f="$CEL_INBOX_DIR/demo.jsonl" out rc=0
   out="$(_cel_inbox mail --for root --workspace demo 2>"$CEL_INBOX_DIR/err")" || rc=$?
@@ -398,6 +405,7 @@ test_resolve_refuses_an_unknown_or_non_decision_id() {
 # Resolving is checked against the mailbox as it stands: an item already
 # closed is refused, naming who closed it, and no second record is written.
 test_resolve_refuses_an_item_already_resolved() {
+  rt_mail_cannot_switch "reads the mailbox file with jq to count resolutions" && return 0
   _inbox_sandbox
   local a err rc=0
   a="$(_cel_inbox send root "q1" --kind decision --workspace demo 2>/dev/null)"
@@ -453,6 +461,7 @@ test_stop_hook_fails_open_without_cel() {
 # lowercased, cut to 32 characters - so send normalises whatever string the
 # sender had to hand into that same name.
 test_the_recipient_is_normalised_at_send_time() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   cel_inbox_send() { ( CEL_INBOX_ME=tester _cel_inbox send "$@" --workspace w ); }
   cel_inbox_send 'widget-WG-20-Faithful-Integrity' 'upper and long' >/dev/null
@@ -466,6 +475,7 @@ test_the_recipient_is_normalised_at_send_time() {
 # ...and a recipient addressed in full still reaches a pane that answers to the
 # truncated form, which is every worker with a long branch name.
 test_an_overlong_recipient_reaches_the_pane_that_truncates() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   ( CEL_INBOX_ME=tester _cel_inbox send 'product-platform-wg-46-terminal-transcript-durability' 'hi' --workspace w ) >/dev/null
   local to; to="$(jq -r '.to' "$T/w.jsonl")"
@@ -475,6 +485,7 @@ test_an_overlong_recipient_reaches_the_pane_that_truncates() {
 }
 # The broadcast address is not a pane name and must survive untouched.
 test_the_broadcast_address_is_left_alone() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   ( CEL_INBOX_ME=tester _cel_inbox send all 'everyone' --workspace w ) >/dev/null
   assert_eq "$(jq -r '.to' "$T/w.jsonl")" "all"
@@ -495,6 +506,7 @@ EOS
   chmod +x "$STUB"; export PATH="$T:$PATH"
 }
 test_prune_archives_mail_for_workers_that_no_longer_exist() {
+  rt_mail_cannot_switch "reads the mailbox file and its archive with grep and cat" && return 0
   _prune_fixture
   _cel_inbox prune --workspace w >/dev/null
   local left; left="$(jq -r '.to' "$T/w.jsonl" | sort -u | tr '\n' ' ')"
@@ -509,6 +521,7 @@ test_prune_archives_mail_for_workers_that_no_longer_exist() {
 # change, a crash - and mail sent while one was down is what it most needs on
 # the way back up.
 test_prune_never_touches_root_or_an_orchestrator() {
+  rt_mail_cannot_switch "reads the mailbox file with grep" && return 0
   _prune_fixture
   _cel_inbox prune --workspace w >/dev/null
   assert_contains "$(cat "$T/w.jsonl")" "to root"
@@ -517,6 +530,7 @@ test_prune_never_touches_root_or_an_orchestrator() {
 }
 # herdr being unreachable is not evidence that everyone died.
 test_prune_refuses_when_the_roster_is_unreadable() {
+  rt_mail_cannot_switch "reads the mailbox file with grep" && return 0
   _prune_fixture
   printf '#!/usr/bin/env bash\necho "{}"\n' > "$T/herdr"; chmod +x "$T/herdr"
   _cel_inbox prune --workspace w >/dev/null 2>&1
@@ -548,6 +562,7 @@ _inbox_rex_reader() { # <name> -> a live Rex receipt for it in $T/rex (CEL_REX_S
       pane_id: "rex/session:fixture/block:fixture"}' > "$CEL_REX_STATE/$name.json"
 }
 test_inbox_discovers_both_backends_and_prune_keeps_rex_mail() {
+  rt_mail_cannot_switch "reads the mailbox file and its archive with cat" && return 0
   _prune_fixture
   _inbox_rex_reader rex-reader
   ( CEL_INBOX_ME=t _cel_inbox send rex-reader 'for Rex' --workspace w ) >/dev/null
@@ -561,6 +576,7 @@ test_inbox_discovers_both_backends_and_prune_keeps_rex_mail() {
 }
 
 test_inbox_prune_keeps_every_message_when_merged_discovery_fails() {
+  rt_mail_cannot_switch "reads the mailbox file with cat" && return 0
   _prune_fixture
   # herdr answers; a Rex receipt that does not read makes the whole roster unknown
   export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
@@ -580,6 +596,7 @@ test_inbox_prune_keeps_every_message_when_merged_discovery_fails() {
 # archive is a FIFO here, so prune stops between its read and its rewrite -
 # holding the lock - until the test reads it, and the send is made then.
 test_prune_keeps_mail_sent_while_it_runs() {
+  rt_mail_cannot_switch "holds the mailbox file's own lock and blocks its archive with a FIFO" && return 0
   _prune_fixture
   mkfifo "$T/w.archive.jsonl"
   _cel_inbox prune --workspace w >/dev/null 2>&1 & local pruner=$!
@@ -644,6 +661,7 @@ test_inbox_me_is_root_for_core() {
   rm -rf "$C"
 }
 test_mail_to_core_lands_in_roots_mailbox() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   ( CEL_INBOX_ME=t _cel_inbox send core "for the coordinator" --workspace demo ) >/dev/null 2>&1
   assert_eq "$(jq -r .to "$CEL_INBOX_DIR/demo.jsonl")" root
@@ -656,6 +674,7 @@ test_mail_to_core_lands_in_roots_mailbox() {
 # standing reader (core) and a monitor read it. One cursor between them means
 # whichever looked first consumed the other's mail.
 test_inbox_cursors_are_per_reader() {
+  rt_mail_cannot_switch "checks the cursor files by name on disk" && return 0
   _inbox_sandbox
   ( CEL_INBOX_ME=root _cel_inbox send root "a question" --from games-orch --workspace demo ) >/dev/null 2>&1
   assert_contains "$(CEL_INBOX_ME=root _cel_inbox read --for root --workspace demo)" "a question"
@@ -746,10 +765,13 @@ EOS
   chmod +x "$NB/herdr"
 }
 _inbox_watch_then_send() { # <kind> <notify>
-  ( CEL_INBOX_ME=root CEL_INBOX_NOTIFY="$2" timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --workspace demo >/dev/null 2>&1 & )
+  CEL_INBOX_ME=root CEL_INBOX_NOTIFY="$2" timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --workspace demo >/dev/null 2>&1 &
+  local watcher=$!
   sleep 1.5
   ( CEL_INBOX_ME=t _cel_inbox send root "needs you" --kind "$1" --workspace demo ) >/dev/null 2>&1
   sleep 2
+  # the watch ends before the test leaves: a store read may still create its files in this folder
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null || true
 }
 test_watch_raises_a_notification_for_a_decision_only() {
   _inbox_notify_fixture
@@ -800,6 +822,7 @@ EOS
 # is on the route is notified; one whose me: is not stays quiet; an unrouted
 # decision, or a login that names no person, is notified as before.
 test_watch_notifies_a_routed_decision_only_to_its_people() {
+  rt_mail_cannot_switch "writes records straight into the mailbox file" && return 0
   _inbox_notify_fixture
   local W; W="$(mktemp -d)"
   export CEL_REGISTRY="$W/registry.yaml"
@@ -864,6 +887,7 @@ _inbox_raw() { # <ws> <id> <ts> <from> <kind> <message>
 }
 
 test_a_fingerprint_rolls_a_repeat_into_the_open_item() {
+  rt_mail_cannot_switch "reads the mailbox file with jq and checks its last update line" && return 0
   _inbox_sandbox
   local a b
   a="$(_cel_inbox send root "deepseek credit is -0.24 (floor 1)" --from steward --kind blocked --fp quota-dry-deepseek --workspace demo 2>/dev/null)"
@@ -905,6 +929,7 @@ _inbox_update() { # <id> <ts> <message>: a repeat of item 100
     '{id:$id, ts:$ts, to:"root", from:"steward", kind:"update", ref:"100", message:$m}' >> "$CEL_INBOX_DIR/demo.jsonl"
 }
 test_a_repeat_counts_what_is_new_and_dates_its_total() {
+  rt_mail_cannot_switch "writes update lines straight into the mailbox file" && return 0
   _inbox_sandbox
   local i out
   _inbox_raw demo 100 2026-11-15T09:00:00+11:00 steward blocked "a server"
@@ -930,6 +955,7 @@ _resolve_all_fixture() {
   _inbox_raw demo 300 "$(date -Is)"                    bundle-orch decision "ship v2 or wait?"
 }
 test_resolve_all_narrows_by_sender() {
+  rt_mail_cannot_switch "writes records straight into the mailbox file" && return 0
   _resolve_all_fixture
   local out; out="$(_cel_inbox resolve --all --from steward --for root --by human --workspace demo 2>&1)"
   assert_contains "$out" "resolved 2"
@@ -939,6 +965,7 @@ test_resolve_all_narrows_by_sender() {
   rm -rf "$CEL_INBOX_DIR"
 }
 test_resolve_all_narrows_by_matching_kind_and_age() {
+  rt_mail_cannot_switch "writes records and their ages straight into the mailbox file" && return 0
   _resolve_all_fixture
   assert_contains "$(_cel_inbox resolve --all --matching "stalled" --for root --by human --workspace demo 2>&1)" "resolved 1"
   assert_contains "$(_cel_inbox open --for root --workspace demo)" "quota is dry"
@@ -953,6 +980,7 @@ test_resolve_all_narrows_by_matching_kind_and_age() {
 # No filter is allowed and means everything open for the reader - the count is
 # printed, so the operator sees what one line just did.
 test_resolve_all_with_no_filter_clears_the_reader() {
+  rt_mail_cannot_switch "writes records straight into the mailbox file" && return 0
   _resolve_all_fixture
   assert_contains "$(_cel_inbox resolve --all --for root --by human --workspace demo 2>&1)" "resolved 3"
   assert_eq "$(_cel_inbox open --for root --workspace demo)" ""
@@ -998,6 +1026,7 @@ _resolve_race() { # <cel inbox resolve args...>
   wait "${pids[@]}"
 }
 test_concurrent_bulk_resolves_close_each_item_exactly_once() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _resolve_all_fixture
   _resolve_race --all --for root --by human --workspace demo
   assert_eq "$(jq -r 'select(.kind == "resolution") | .ref' "$CEL_INBOX_DIR/demo.jsonl" | sort | tr '\n' ' ')" "100 200 300 "
@@ -1009,6 +1038,7 @@ test_concurrent_bulk_resolves_close_each_item_exactly_once() {
   rm -rf "$CEL_INBOX_DIR"
 }
 test_concurrent_resolves_of_one_item_close_it_once() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   local a; a="$(_cel_inbox send root "q" --kind decision --workspace demo 2>/dev/null)"
   _resolve_race "$a" --by human --workspace demo
@@ -1041,6 +1071,7 @@ _inbox_lines() { wc -l < "$CEL_INBOX_DIR/${1:-demo}.jsonl" 2>/dev/null | tr -d '
 # Status to root warns rather than refusing: a role file may still send it,
 # so the message is delivered and the sender is told.
 test_status_to_root_warns_and_still_delivers() {
+  rt_mail_cannot_switch "counts the lines of the mailbox file" && return 0
   _inbox_sandbox
   local err
   err="$( ( _cel_inbox send root "widget: ABC-9 landed" --from widget-orch --workspace demo >/dev/null ) 2>&1 )"
@@ -1223,6 +1254,7 @@ test_open_ranked_shows_the_top_three_and_then_how_many_more() {
 # --ranked` fails naming the file and asks the model nothing - the same
 # answer `open` gives for it.
 test_triage_of_a_corrupt_mailbox_fails_naming_it_instead_of_ranking_nothing() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _triage_fixture
   _triage_send blocked "LEVEL3 the gate cannot run"
   local f="$CEL_INBOX_DIR/demo.jsonl" out rc=0 sum
@@ -1242,6 +1274,7 @@ test_triage_of_a_corrupt_mailbox_fails_naming_it_instead_of_ranking_nothing() {
 # In an --all-workspaces ranking a corrupt mailbox does not hide the others'
 # mail, and the status says one could not be answered.
 test_open_ranked_all_workspaces_ranks_past_a_corrupt_mailbox() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _inbox_registry_fixture
   export CEL_TRIAGE_POST=/bin/false CEL_TRIAGE_CACHE="$CEL_INBOX_DIR/triage-cache"
   ( CEL_INBOX_ME=t _cel_inbox send root "from beta" --workspace beta --kind blocked ) >/dev/null 2>&1
@@ -1396,6 +1429,7 @@ test_inbox_a_workspace_that_does_not_exist_exits_non_zero_either_way() {
 
 # A fingerprint rolls up whatever the kind, `status` included.
 test_a_fingerprint_rolls_up_a_status_item_too() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   local a b
   a="$(_cel_inbox send root "afk expired" --from steward --kind status --fp afk-expired --workspace demo 2>/dev/null)"
@@ -1409,6 +1443,7 @@ test_a_fingerprint_rolls_up_a_status_item_too() {
 # item and the append that follows it hold one mailbox lock, so senders of the
 # same fingerprint released at the same moment roll up into one item.
 test_concurrent_sends_of_one_fingerprint_open_one_item() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox; export CEL_INBOX_DIR
   local i gate="$CEL_INBOX_DIR/gate" g
   exec {g}>"$gate"; flock -x "$g"
@@ -1570,6 +1605,7 @@ test_inbox_refuses_a_leftover_inbox_dir_outside_the_suite() {
 # there, under the mailbox lock every writer takes; a line that is not a JSON
 # object, no line, or no workspace is refused and nothing is written.
 test_inbox_append_files_records_exactly_as_given_under_the_lock() {
+  rt_mail_cannot_switch "appends a record to the mailbox file itself and reads it back" && return 0
   _inbox_sandbox
   local f="$CEL_INBOX_DIR/demo.jsonl" q r out rc
   _cel_inbox send root "first" --workspace demo >/dev/null 2>&1
@@ -1604,6 +1640,7 @@ test_inbox_append_files_records_exactly_as_given_under_the_lock() {
 # knows the workspace (registered, or already holding mail). Standing nowhere
 # names nothing: status 2, said.
 test_inbox_path_says_where_a_mailbox_is_and_whether_it_is_known() {
+  rt_mail_cannot_switch "pins the mailbox file's own path, which a switched workspace does not have" && return 0
   _inbox_registry_fixture
   local IT out rc; IT="$(mktemp -d)"; cp "$CEL_ROOT/tests/fixtures/ws-alpha/workspace.yaml" "$IT/"; mkdir -p "$IT/repos/lone"
   assert_eq "$(_cel_inbox path --workspace beta)" "$CEL_INBOX_DIR/beta.jsonl" || return 1
@@ -1628,6 +1665,7 @@ test_inbox_path_says_where_a_mailbox_is_and_whether_it_is_known() {
 # oldest unread has waited, and who is alive to read it. Counts, never a
 # message; no cursor moves; root when nobody is named.
 test_inbox_mail_gives_each_recipients_counts_and_never_a_message() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   export _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=core
   _inbox_raw demo 1000000000000000001 "$(date -Is -d '2 hours ago')" w1 escalation "the old escalation"
@@ -1655,6 +1693,7 @@ test_inbox_mail_gives_each_recipients_counts_and_never_a_message() {
 # --for it is any reader's. Ids, never a message: an agent may ask, though
 # `open` itself still reads only its own mailbox.
 test_inbox_open_fp_lists_every_open_item_of_one_condition() {
+  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   local f="$CEL_INBOX_DIR/demo.jsonl"
   {

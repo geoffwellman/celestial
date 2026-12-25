@@ -42,6 +42,13 @@ rt_mail_switch() { # <inbox dir>
     }
   done
 }
+# A test that writes or reads a mailbox file itself cannot pass on a switched workspace: its file is sealed,
+# and the store holds its mail. Under the seam it prints why and passes; unset, it does nothing and returns 1.
+rt_mail_cannot_switch() { # <reason>
+  [ -n "${CEL_TEST_SWITCH_WS:-}" ] || return 1
+  echo "  skipped on a switched workspace: $1"
+  return 0
+}
 _rt_fixture_link() { # <target> <link>
   local tmp rc=0
   tmp="$(mktemp -d "${2%/*}/.${2##*/}.XXXXXX")" || return 1
