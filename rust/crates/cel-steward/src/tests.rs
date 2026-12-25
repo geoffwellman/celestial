@@ -239,6 +239,7 @@ fn steps_beside_another_run_at_the_same_time_and_are_said_in_order() {
 /// way.
 #[test]
 fn the_serial_switch_runs_a_step_beside_another_after_it() {
+    cel_format::mailboxes::keep_files_for_tests();
     let root = std::env::temp_dir().join(format!("cel-steward-serial-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lib")).unwrap();
@@ -293,6 +294,7 @@ fn the_serial_switch_runs_a_step_beside_another_after_it() {
 /// earlier in the group's order is the status whatever the later one did.
 #[test]
 fn a_failing_step_beside_another_ends_the_tick_after_its_group() {
+    cel_format::mailboxes::keep_files_for_tests();
     let root = std::env::temp_dir().join(format!("cel-steward-beside-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lib")).unwrap();
@@ -357,6 +359,7 @@ fn mem_available_reads_kib() {
 /// nothing after it (as the bash tick's `set -e` did).
 #[test]
 fn a_failing_step_ends_the_tick_unstamped() {
+    cel_format::mailboxes::keep_files_for_tests();
     let root = std::env::temp_dir().join(format!("cel-steward-runner-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lib")).unwrap();
@@ -397,6 +400,7 @@ fn a_failing_step_ends_the_tick_unstamped() {
 /// keep the tick, or its claim, alive.
 #[test]
 fn a_background_child_lets_the_tick_end_and_release_its_claim() {
+    cel_format::mailboxes::keep_files_for_tests();
     let root = std::env::temp_dir().join(format!("cel-steward-bg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lib")).unwrap();

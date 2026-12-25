@@ -331,6 +331,7 @@ mod tests {
     /// a rewrite, and with a last line that has no newline yet.
     #[test]
     fn keyed_items_answer_as_the_whole_mailbox_does() {
+        cel_format::mailboxes::keep_files_for_tests();
         let d = std::env::temp_dir().join(format!("cel-say-keyed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -406,6 +407,7 @@ mod tests {
     /// resolutions written before the new reminder.
     #[test]
     fn remind_supersedes_under_the_mailbox_lock() {
+        cel_format::mailboxes::keep_files_for_tests();
         let d = std::env::temp_dir().join(format!("cel-say-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
