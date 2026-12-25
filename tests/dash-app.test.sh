@@ -592,6 +592,61 @@ test_dash_app_risk_first_answer_is_the_same_size_for_600_calls_as_for_2000() {
   _da_down
 }
 
+# THE BACKLOG'S FIRST ANSWER DOES NOT GROW WITH THE FINISHED ITEMS (b275): with 300 finished items and with 2,000, as the dashboard
+# serves it, it is the same size but for the digits of the counts; it holds no item's why, criteria or PRs, and each product
+# counts its finished items. The finished items are read when their filter opens (list), and one item whole when it opens (item).
+# Only the open items are rows of it; the search reads every item the server holds, rows of the same shape.
+test_dash_app_backlog_first_answer_is_the_same_size_with_300_finished_as_with_2000() {
+  export CEL_DASH_REREAD_FLOOR_MS=1 CEL_DASH_SNAPSHOT_FAST_MS=20000
+  _da_boot
+  printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
+  mkdir -p "$T/alpha/.cel/products/widget"
+  # the fake cel: the working list (open and finished) and the archive, as cel's own lists are, from files written per run
+  cat > "$T/bin/cel" <<'SH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "backlog list" ]; then
+  case " $* " in *" --archived "*) cat "${0%/*}/archive.json" ;; *) cat "${0%/*}/working.json" ;; esac
+  exit 0
+fi
+printf '[]'
+SH
+  local n size=() out i
+  for n in 300 2000; do
+    python3 - "$T/bin/working.json" "$T/bin/archive.json" "$n" <<'PY' || { _da_down; return 1; }
+import json, sys
+work, arch, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+why = "Why the finished item was filed, with enough words to make it a real size for the page. " * 8
+crit = [{"id": "a1", "text": "A criterion a finished item met, with its evidence named.", "evidence": "test"}]
+items = [{"id": "b1", "product": "widget", "title": "Open item", "rank": 1, "status": "building", "why": "open why", "acceptance": crit, "prs": []},
+         {"id": "b2", "product": "widget", "title": "Open two", "rank": 2, "status": "proposed", "why": "two", "acceptance": [], "prs": []}]
+for i in range(n):
+    items.append({"id": "b%d" % (100 + i), "product": "widget", "title": "Finished item %d" % i, "rank": 2, "status": "accepted", "why": why,
+                  "acceptance": crit, "prs": [], "verdict": {"result": "accepted", "by": "widget-lead", "at": "2026-12-01T10:00:00Z", "note": "all met"}})
+open(work, "w").write(json.dumps(items))
+open(arch, "w").write("[]")
+PY
+    printf 'finished %s\n' "$n" > "$T/alpha/.cel/products/widget/backlog.yaml"
+    for i in $(seq 1 60); do
+      out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")" || { _da_down; return 1; }
+      [ "$(jq -r '.products[0].done' <<<"$out")" = "$n" ] && break
+      sleep 0.25
+    done
+    assert_eq "$(jq -c '[.products[0].done, (.items | length), .products[0].top_rank]' <<<"$out")" "[$n,2,2]" || { _da_down; return 1; }
+    assert_eq "$(grep -c '"why"\|"acceptance"\|"prs"' <<<"$out")" "0" || { echo "the first answer holds an item's why or criteria"; _da_down; return 1; }
+    size+=("$(printf '%s' "$out" | wc -c)")
+  done
+  echo "the first answer: ${size[0]} bytes with 300 finished items, ${size[1]} with 2,000" >&2
+  [ $((size[1] - size[0])) -le 250 ] || { echo "the first answer grew by $((size[1] - size[0])) bytes"; _da_down; return 1; }
+  # every finished item is one ask away: the list of finished items, one item whole, and the search over every item
+  local done_n
+  done_n="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog/list?ws=alpha&part=done" | jq '.items | length')"
+  assert_eq "$done_n" 2000 || { _da_down; return 1; }
+  assert_eq "$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog/item?ws=alpha&product=widget&id=b105" | jq -c '[.item.status, (.item.why | length > 0), (.item.acceptance | length)]')" '["accepted",true,1]' || { _da_down; return 1; }
+  # "1999" is one finished item's title (b2099) and another's id (b1999): cel's rule searches the id too, so both match, in id order
+  assert_eq "$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog/search?ws=alpha&q=Finished%20item%201999" | jq -c '[(.items | length), .items[0].id, (.items[0] | has("why"))]')" '[2,"b1999",false]' || { _da_down; return 1; }
+  _da_down
+}
+
 # The first list is good. Its refresh has already committed to failing when
 # we replace a watched file. That next ask must wait for a *new* read.
 test_dash_app_backlog_moved_during_a_failing_refresh() {
@@ -663,7 +718,9 @@ SH
   rm "$T/bin/backlog-fails"; sleep 0.4
   ask
   assert_eq "$(j -c '[.items[] | "\(.product)/\(.id)/\(.rank)"]')" '["widget/b1/1","widget/b2/2","gadget/b9/1"]'
-  assert_eq "$(j -c '[.items[0].prs[] | [.number, (.review.verdict // null), [.slots[] | "\(.slot):\(.verdict)"]]]')" '[[7,"changes",["review-security:approved"]],[8,null,[]]]'
+  # the open items are the first answer's rows; an item's PRs and their reviews are its whole, read when it is opened (b275)
+  item_b1() { curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog/item?ws=alpha&product=widget&id=b1"; }
+  assert_eq "$(item_b1 | jq -c '[.item.prs[] | [.number, (.review.verdict // null), [.slots[] | "\(.slot):\(.verdict)"]]]')" '[[7,"changes",["review-security:approved"]],[8,null,[]]]'
   assert_eq "$(j -c '[.products[] | "\(.name):\(.state):\(.as_of)"]')" '["widget:read:null","gadget:read:null"]'
   assert_eq "$(j -c '[.loading, .unavailable]')" '[[],[]]'
   good="$(date +%s)"
@@ -685,7 +742,7 @@ SH
   printf '{"widget#7":' > "$T/alpha/.cel/solo-reviews.json"
   ask
   assert_eq "$(j -c .unavailable)" '["reviews:alpha"]'
-  assert_eq "$(j -c '[.items[0].prs[] | [.review, .slots]]')" '[[null,[]],[null,[]]]'
+  assert_eq "$(item_b1 | jq -c '[.item.prs[] | [.review, .slots]]')" '[[null,[]],[null,[]]]'
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=nope")" "400"
   _da_down
 }

@@ -108,8 +108,9 @@ _dp_check_feeds() { # <world>
   assert_eq "$(jq -c '[.status, .at, [.steps[].id]]' <<<"$out")" "$(jq -c '[.status, .at, [.steps[].id]]' "$_DP_FX/run.json")" || return 1
   out="$(_dp_feed '/api/v2/decisions?ws=all')"
   assert_eq "$(jq -c '[.items[].id] | sort' <<<"$out")" "$(jq -c '[.items[].id] | sort' "$_DP_FX/decisions.json")" || return 1
+  # the first answer holds the open items (the finished ones are a part of their own, b275)
   out="$(_dp_feed '/api/v2/backlog?ws=all')"
-  assert_eq "$(jq -c '[.items[] | "\(.product)/\(.id)"] | sort' <<<"$out")" "$(jq -c '[.items[] | "\(.product)/\(.id)"] | sort' "$_DP_FX/backlog.json")" || return 1
+  assert_eq "$(jq -c '[.items[] | "\(.product)/\(.id)"] | sort' <<<"$out")" "$(jq -c '[.items[] | select(.archived != true and (.status as $s | ["accepted", "landed", "dropped"] | index($s) | not)) | "\(.product)/\(.id)"] | sort' "$_DP_FX/backlog.json")" || return 1
   out="$(_dp_feed '/api/v2/checkpoint?ws=alpha')"
   assert_eq "$(jq -c '[.calls[].id]' <<<"$out")" "$(jq -c '[.calls[].id]' "$_DP_FX/checkpoint.json")" || return 1
   out="$(_dp_feed '/api/talk/status?ws=all')"

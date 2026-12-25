@@ -1,0 +1,86 @@
+// THE BACKLOG SCREEN'S ANSWERS (b275). Each is cut from the backlog's whole feed (v2.mjs backlogFeed: every product's items as
+// `cel backlog list` gives them, each linked PR's reviews). The whole feed carries every item's why, criteria, notes and history,
+// and it grows with every finished item, so the page is never sent it. Its first answer holds the open items as the list draws
+// them, and each product's counts; the finished items, the archive, one item whole and the search are asked for when they are
+// wanted (v2.mjs routes). Pure functions of the feed: nothing here reads a file, runs cel or counts a label.
+
+// statuses that are finished: not in the open list (lib/backlog.sh BACKLOG_STATUSES; the page's DONE_STATUSES)
+export const DONE_STATUS = new Set(['accepted', 'landed', 'dropped']);
+const WEEK_MS = 7 * 86400000;
+
+// the fields a list row draws, and every filter, sort and count reads: nothing of an item's why, criteria or notes
+export const rowOf = (it) => ({
+  ws: it.ws, product: it.product, id: it.id, title: it.title, status: it.status, rank: it.rank,
+  verdict: it.verdict ? { result: it.verdict.result, by: it.verdict.by } : null,
+  ...(it.archived === true ? { archived: true } : {}),
+});
+
+const isOpen = (it) => it.archived !== true && !DONE_STATUS.has(it.status);
+// The first answer: the open items' rows in the feed's order, and each product with its counts (done, archived) and its top
+// rank, which is the most a rank can move to (cel ranks the finished items too). Nothing else.
+export function backlogFirst(feed) {
+  const top = new Map();
+  for (const it of feed.items) if (it.archived !== true && it.rank !== null) top.set(`${it.ws}/${it.product}`, Math.max(top.get(`${it.ws}/${it.product}`) ?? 0, it.rank));
+  return {
+    at: feed.at,
+    workspaces: feed.workspaces,
+    products: feed.products.map((p) => ({ ...p, top_rank: top.get(`${p.ws}/${p.name}`) ?? 0 })),
+    items: feed.items.filter(isOpen).map(rowOf),
+    loading: feed.loading,
+    unavailable: feed.unavailable,
+    // the count the rail reads over this address (tools/dash/shell.mjs): a count, not an item
+    counted: feed.counted,
+  };
+}
+
+// THE LIST PARTS. done: the finished items still in the working files; archived: the archive; all: every item (the palette);
+// week: the verdicts set in the seven days before the read, which the Product page counts as This week (the same window it
+// always used: the verdict is no later than the read and no earlier than seven days before it).
+export const PARTS = ['done', 'archived', 'all', 'week'];
+export function backlogList(feed, part) {
+  if (part === 'week') {
+    const end = Date.parse(feed.at);
+    const items = feed.items
+      .filter((it) => it.verdict?.at && Number.isFinite(end) && end - Date.parse(it.verdict.at) <= WEEK_MS && Date.parse(it.verdict.at) <= end)
+      .map((it) => ({ ws: it.ws, product: it.product, id: it.id, status: it.status, verdict: { result: it.verdict.result, at: it.verdict.at } }));
+    return { at: feed.at, part, items };
+  }
+  const keep = part === 'done' ? (it) => it.archived !== true && DONE_STATUS.has(it.status)
+    : part === 'archived' ? (it) => it.archived === true
+    : () => true;
+  return { at: feed.at, part, items: feed.items.filter(keep).map(rowOf) };
+}
+
+// One item whole, as the feed holds it (its why, criteria, linked PRs with their reviews, verdict and history fields), wherever it
+// is: working, done or archived. null: the backlog has no such item.
+export function backlogItem(feed, { ws, product, id }) {
+  const it = feed.items.find((x) => x.ws === ws && x.product === product && x.id === id);
+  return it ? { at: feed.at, item: it } : null;
+}
+
+// THE SEARCH RULE (cel's `backlog search`, lib/backlog.sh _backlog_do_search; mirrored in tools/dash/app/src/backlog.ts, searchHit
+// and searchSort): each word must hold, ignoring ASCII case, in an item's id, title, why, criteria text and evidence, and its
+// verdict's note; one word that is a backlog id (b<n>) names that item. The order: working items before the archive, each group by
+// workspace, product, then rank (unranked last) or id.
+const asciiLower = (s) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+export function searchHit(it, words) {
+  const w = words.map(asciiLower);
+  if (w.length === 1 && /^b[1-9][0-9]*$/.test(w[0])) return it.id === w[0];
+  const text = asciiLower([it.id, it.title, it.why ?? '', ...(it.acceptance || []).flatMap((a) => [a.text, a.evidence ?? '']), it.verdict?.note ?? ''].join('\n'));
+  return w.every((x) => text.includes(x));
+}
+export function searchSort(items, order) {
+  const num = (i) => Number(i.id.slice(1));
+  return [...items].sort((a, b) =>
+    Number(a.archived === true) - Number(b.archived === true) ||
+    order.workspaces.indexOf(a.ws) - order.workspaces.indexOf(b.ws) ||
+    order.products.findIndex((p) => p.ws === a.ws && p.name === a.product) - order.products.findIndex((p) => p.ws === b.ws && p.name === b.product) ||
+    (a.archived === true ? 0 : Number(a.rank === null) - Number(b.rank === null) || (a.rank ?? 0) - (b.rank ?? 0)) ||
+    num(a) - num(b));
+}
+
+// The search's matches over every item the feed holds (open, finished and archived), as rows, in the search's order.
+export function backlogSearch(feed, words) {
+  const hits = feed.items.filter((it) => searchHit(it, words));
+  return searchSort(hits, { workspaces: feed.workspaces, products: feed.products }).map(rowOf);
+}

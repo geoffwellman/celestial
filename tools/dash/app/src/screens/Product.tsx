@@ -2,7 +2,8 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { Button } from "@ui-sdk/react/button"
 import { useEffect, useState } from "react"
 import type { AgentError, Home, PullRequest, Product as ProductRow } from "../api"
-import { productKey, useBacklog, type Item } from "../backlog"
+import { backlogPath, productKey, useBacklog, type Row, type WeekPart } from "../backlog"
+import { usePart } from "../checkpoint"
 import { type Decision, type DecisionsState } from "../decisions"
 import { copiedLine, copiedOnce, heldWhile } from "../copied"
 import { plural, resetAt } from "../format"
@@ -50,11 +51,16 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
   const entry = backlog.data?.products.find((p) => p.ws === row.ws && p.name === row.name)
   const read = backlog.data && entry && (entry.state === "read" || entry.state === "stale") ? backlog.data : null
   const reading = backlog.data ? entry?.state === "loading" || (!entry && backlog.data.loading.includes(`backlog:${row.ws}`)) : !backlog.error
-  const building = read?.items.filter((i: Item) => productKey(i) === key && i.status === "building")
+  const building = read?.items.filter((i: Row) => productKey(i) === key && i.status === "building")
   const landable = home.prs.filter((p) => p.ws === row.ws && p.product === row.name && p.review === "APPROVED")
-  // THIS WEEK: the items whose current verdict the lead set in the seven days before the backlog was read, counted by that verdict
+  // THIS WEEK: the items whose current verdict the lead set in the seven days before the backlog was read, counted by that verdict.
+  // The verdicts come as their own part (the feed's week list), read when this overview is open: the finished items are not in the first answer.
+  const weekPath = read ? backlogPath("list", { ws: row.ws, part: "week" }) : null
+  const weekPart = usePart<WeekPart>(weekPath, backlog.data?.at ?? "")
+  const weekRows = weekPath && weekPart.path === weekPath ? (weekPart.data?.items ?? null) : null
   const weekEnd = read ? Date.parse(read.at) : NaN
-  const week = read?.items.filter((i: Item) => productKey(i) === key && i.verdict?.at && Number.isFinite(weekEnd) && weekEnd - Date.parse(i.verdict.at) <= 7 * 86400000 && Date.parse(i.verdict.at) <= weekEnd)
+  const week = read && weekRows ? weekRows.filter((i) => productKey(i) === key && i.verdict?.at && Number.isFinite(weekEnd) && weekEnd - Date.parse(i.verdict.at) <= 7 * 86400000 && Date.parse(i.verdict.at) <= weekEnd) : undefined
+  const weekReading = reading || (!!read && !weekRows && !weekPart.error)
   const accepted = week?.filter((i) => i.verdict?.result === "accepted").length
   const stillRejected = week?.filter((i) => i.verdict?.result === "rejected").length
   // landed: this product's merged PRs ended in the seven days before the merged read was taken
@@ -158,7 +164,7 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
             {landedText} · {accepted} accepted · {stillRejected} rejected
           </p>
         ) : (
-          <p className="meta">{reading ? "Reading the backlog." : "The backlog could not be read, so this week is unknown."}</p>
+          <p className="meta">{weekReading ? "Reading the backlog." : "The backlog could not be read, so this week is unknown."}</p>
         )}
         {runs.data ? (
           <>

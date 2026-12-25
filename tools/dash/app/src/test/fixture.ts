@@ -418,7 +418,10 @@ export const backlogItems = (): Item[] => [
   item({ ws: "beta", product: "gadget", id: "b1", title: "Offline queue for uploads", rank: 1, status: "ready" }),
 ]
 
-export const backlogFeed = (over: Partial<BacklogFeed> = {}): BacklogFeed => ({
+// the whole feed the server holds (its items with their why, criteria and history): the tests serve its parts from it
+export type WholeBacklogFeed = Omit<BacklogFeed, "items"> & { items: Item[] }
+
+export const backlogFeed = (over: Partial<WholeBacklogFeed> = {}): WholeBacklogFeed => ({
   at: "2026-12-05T10:00:00.000Z",
   workspaces: ["alpha", "beta"],
   products: [

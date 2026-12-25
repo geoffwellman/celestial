@@ -5,10 +5,33 @@ import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Textarea } from "@ui-sdk/react/textarea"
-import { useEffect, useRef, useState } from "react"
-import { DONE_STATUSES, STATUSES, historyOf, itemKey, keepOrder, productKey, searchHit, searchSort, searchWords, useBacklog, useBacklogSearch, type BacklogAct, type Item, type LinkedPr, type SearchState } from "../backlog"
+import { useEffect, useState } from "react"
+import {
+  DONE_STATUSES,
+  STATUSES,
+  backlogPath,
+  historyOf,
+  itemKey,
+  keepOrder,
+  productKey,
+  rowOfItem,
+  searchHit,
+  searchSort,
+  searchWords,
+  useBacklog,
+  useBacklogSearch,
+  type BacklogAct,
+  type BacklogProduct,
+  type Item,
+  type LinkedPr,
+  type ItemPart,
+  type ListPart,
+  type Row,
+  type SearchState,
+} from "../backlog"
+import { usePart } from "../checkpoint"
 import { clock, plural } from "../format"
-import { ListDetail, type Row } from "../listDetail"
+import { ListDetail, type Row as ListRow } from "../listDetail"
 import { useLocation } from "../router"
 import { sendControl } from "../api"
 import { NO_ANSWER, failedWords, usePress } from "../press"
@@ -63,7 +86,7 @@ const WORKING = ["proposed", "ready", "building", "built", "accepted", "rejected
 const ago = (at: string | null) => (at ? day(at) : "")
 
 // The words a change shows while cel works on it, and the words it shows once cel has said it went through.
-function saying(item: Item, change: BacklogAct): { doing: string; did: string } {
+function saying(item: Row, change: BacklogAct): { doing: string; did: string } {
   if (change.action === "ready") return { doing: `Signing off ${item.id}.`, did: `Signed off ${item.id}` }
   if (change.action === "drop") return { doing: `Dropping ${item.id}.`, did: `Dropped ${item.id}` }
   const dir = change.rank < (item.rank ?? 0) ? "up" : "down"
@@ -72,115 +95,151 @@ function saying(item: Item, change: BacklogAct): { doing: string; did: string } 
 
 interface Doing {
   // sends one change; true when cel said it went through
-  act: (item: Item, change: BacklogAct) => Promise<boolean>
+  act: (item: Row, change: BacklogAct) => Promise<boolean>
   error: string
   // the words of the change on its way, until cel answers
   pressing: string | null
 }
 
-function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; unknown: boolean; doing: Doing; rankMax: number }) {
+// the item's whole part: read when it is opened. Its row (the list's, or the item's own) is what the header and the controls
+// use, so the page never waits on the Details to act on a row it has.
+function Details({
+  row,
+  item,
+  state,
+  unknown,
+  doing,
+  rankMax,
+}: {
+  row: Row | null
+  item: Item | null
+  state: "reading" | "failed" | "read"
+  unknown: boolean
+  doing: Doing
+  rankMax: number
+}) {
   const [dropping, setDropping] = useState(false)
   const [why, setWhy] = useState("")
-  if (!item) return <p className="empty">Pick an item in the list to see its why, criteria and verdict.</p>
-  const v = item.verdict
+  if (!row) return <p className="empty">Pick an item in the list to see its why, criteria and verdict.</p>
   // the criteria are met when the lead accepted the item (or it landed): no criterion has a result of its own
-  const met = item.verdict?.result === "accepted" || item.status === "landed"
-  const live = WORKING.includes(item.status) && !item.archived
-  const ranked = live && item.rank !== null
+  const met = row.verdict?.result === "accepted" || row.status === "landed"
+  const live = WORKING.includes(row.status) && !row.archived
+  const ranked = live && row.rank !== null
   const reason = why.trim()
+  // what a part of the item says while it is read, and when it could not be
+  const unread = state === "reading" ? "Reading its why, criteria and history." : "Couldn't read its why, criteria and history, so they are unknown."
   return (
     <>
       <h2 className="bl-title-h">
-        {item.id} · {item.title}
+        {row.id} · {row.title}
       </h2>
       <p className="meta">
-        {item.product} ({item.ws}) · {item.status} · rank {item.rank ?? "unranked"} · builder {item.builder ?? "none"}
+        {row.product} ({row.ws}) · {row.status} · rank {row.rank ?? "unranked"}
+        {item ? ` · builder ${item.builder ?? "none"}` : ""}
       </p>
       <div className="ck-scroll">
         <section aria-labelledby="bl-why-h">
           <h3 id="bl-why-h">Why</h3>
-          {item.why ? <p className="bl-why">{item.why}</p> : <p className="meta">No why written.</p>}
+          {item ? (item.why ? <p className="bl-why">{item.why}</p> : <p className="meta">No why written.</p>) : <p className="meta">{unread}</p>}
         </section>
         <section aria-labelledby="bl-criteria-h">
           <h3 id="bl-criteria-h">Criteria</h3>
-          {item.acceptance.length ? (
-            <ol className="bl-criteria">
-              {item.acceptance.map((a, i) => (
-                <li key={a.id ?? i} data-met={met || undefined}>
-                  <label data-slot="label">
-                    <Checkbox checked={met} readOnly aria-label={`${a.id ?? `Criterion ${i + 1}`}: ${met ? "met" : "not judged yet"}`}>
-                      <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
-                    </Checkbox>
-                    <span>{a.text}</span>
-                  </label>
-                  <span className="meta"> Evidence: {a.evidence ?? "not named"}</span>
-                </li>
-              ))}
-            </ol>
+          {item ? (
+            <>
+              {item.acceptance.length ? (
+                <ol className="bl-criteria">
+                  {item.acceptance.map((a, i) => (
+                    <li key={a.id ?? i} data-met={met || undefined}>
+                      <label data-slot="label">
+                        <Checkbox checked={met} readOnly aria-label={`${a.id ?? `Criterion ${i + 1}`}: ${met ? "met" : "not judged yet"}`}>
+                          <CheckboxIndicator aria-hidden="true">✓</CheckboxIndicator>
+                        </Checkbox>
+                        <span>{a.text}</span>
+                      </label>
+                      <span className="meta"> Evidence: {a.evidence ?? "not named"}</span>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="meta">No acceptance criteria yet.</p>
+              )}
+              <p className="meta">
+                {met ? "Ticked: the lead accepted it. " : "Ticked when the lead accepts it. "}
+                {item.ready ? `Signed off by ${item.ready.by ?? "?"} on ${day(item.ready.at)}.` : "Not signed off yet."}
+              </p>
+            </>
           ) : (
-            <p className="meta">No acceptance criteria yet.</p>
+            <p className="meta">{unread}</p>
           )}
-          <p className="meta">
-            {met ? "Ticked: the lead accepted it. " : "Ticked when the lead accepts it. "}
-            {item.ready ? `Signed off by ${item.ready.by ?? "?"} on ${day(item.ready.at)}.` : "Not signed off yet."}
-          </p>
         </section>
         <section aria-labelledby="bl-prs-h">
           <h3 id="bl-prs-h">Linked PRs</h3>
-          {item.prs.length ? (
-            <ul className="bl-prs">
-              {item.prs.map((pr) => (
-                <li key={`${pr.repo}#${pr.number}`}>
-                  <PrRef pr={pr} /> <ReviewNote pr={pr} unknown={unknown} />
-                  {pr.review && !unknown && (
-                    <span className="meta">
-                      {" "}
-                      by {pr.review.by ?? "?"} on {day(pr.review.at)}
-                      {pr.review.note ? `: ${pr.review.note}` : ""}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
+          {item ? (
+            item.prs.length ? (
+              <ul className="bl-prs">
+                {item.prs.map((pr) => (
+                  <li key={`${pr.repo}#${pr.number}`}>
+                    <PrRef pr={pr} /> <ReviewNote pr={pr} unknown={unknown} />
+                    {pr.review && !unknown && (
+                      <span className="meta">
+                        {" "}
+                        by {pr.review.by ?? "?"} on {day(pr.review.at)}
+                        {pr.review.note ? `: ${pr.review.note}` : ""}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="meta">No PR linked yet.</p>
+            )
           ) : (
-            <p className="meta">No PR linked yet.</p>
+            <p className="meta">{unread}</p>
           )}
         </section>
         <section aria-labelledby="bl-verdict-h">
           <h3 id="bl-verdict-h">Verdict</h3>
-          {v ? (
-            <>
-              <p>
-                <Status status={v.result} /> by {v.by ?? "?"} on {day(v.at)}
-                {v.note ? `: ${v.note}` : ""}
-              </p>
-              <ul className="ck-evidence">
-                {Object.entries(v.heads).map(([pr, head]) => (
-                  <li key={pr}>
-                    {pr} at <code>{short(head)}</code>
-                  </li>
-                ))}
-                {v.evidence.map((e) => (
-                  <li key={e.path}>
-                    evidence <code>{e.path}</code>
-                  </li>
-                ))}
-              </ul>
-            </>
+          {item ? (
+            item.verdict ? (
+              <>
+                <p>
+                  <Status status={item.verdict.result} /> by {item.verdict.by ?? "?"} on {day(item.verdict.at)}
+                  {item.verdict.note ? `: ${item.verdict.note}` : ""}
+                </p>
+                <ul className="ck-evidence">
+                  {Object.entries(item.verdict.heads).map(([pr, head]) => (
+                    <li key={pr}>
+                      {pr} at <code>{short(head)}</code>
+                    </li>
+                  ))}
+                  {item.verdict.evidence.map((e) => (
+                    <li key={e.path}>
+                      evidence <code>{e.path}</code>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="meta">The lead has not judged it yet.</p>
+            )
           ) : (
-            <p className="meta">The lead has not judged it yet.</p>
+            <p className="meta">{unread}</p>
           )}
         </section>
         <section aria-labelledby="bl-history-h">
           <h3 id="bl-history-h">History</h3>
-          <ol className="bl-history">
-            {historyOf(item).map((h, i) => (
-              <li key={i}>
-                {h.text}
-                {h.at && <span className="meta"> · {ago(h.at)}</span>}
-              </li>
-            ))}
-          </ol>
+          {item ? (
+            <ol className="bl-history">
+              {historyOf(item).map((h, i) => (
+                <li key={i}>
+                  {h.text}
+                  {h.at && <span className="meta"> · {ago(h.at)}</span>}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="meta">{unread}</p>
+          )}
         </section>
       </div>
       <section className="bl-act" aria-label="Change this item">
@@ -191,17 +250,17 @@ function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; un
         )}
         <div className="actions">
           <Button
-            disabled={item.status !== "proposed" || item.acceptance.length === 0}
+            disabled={!item || row.status !== "proposed" || item.acceptance.length === 0}
             aria-disabled={doing.pressing !== null || undefined}
-            data-agent-confirm={`Signs off ${item.id}'s criteria, as you`}
-            onClick={() => void doing.act(item, { action: "ready" })}
+            data-agent-confirm={`Signs off ${row.id}'s criteria, as you`}
+            onClick={() => void doing.act(row, { action: "ready" })}
           >
             Sign off
           </Button>
-          <Button disabled={!ranked || (item.rank ?? 0) <= 1} aria-disabled={doing.pressing !== null || undefined} aria-keyshortcuts="Alt+ArrowUp" onClick={() => void doing.act(item, { action: "rank", rank: (item.rank ?? 2) - 1 })}>
+          <Button disabled={!ranked || (row.rank ?? 0) <= 1} aria-disabled={doing.pressing !== null || undefined} aria-keyshortcuts="Alt+ArrowUp" onClick={() => void doing.act(row, { action: "rank", rank: (row.rank ?? 2) - 1 })}>
             Move up
           </Button>
-          <Button disabled={!ranked || (item.rank ?? 0) >= rankMax} aria-disabled={doing.pressing !== null || undefined} aria-keyshortcuts="Alt+ArrowDown" onClick={() => void doing.act(item, { action: "rank", rank: (item.rank ?? 0) + 1 })}>
+          <Button disabled={!ranked || (row.rank ?? 0) >= rankMax} aria-disabled={doing.pressing !== null || undefined} aria-keyshortcuts="Alt+ArrowDown" onClick={() => void doing.act(row, { action: "rank", rank: (row.rank ?? 0) + 1 })}>
             Move down
           </Button>
           <Button disabled={!live} aria-expanded={dropping} onClick={() => setDropping(!dropping)}>
@@ -218,9 +277,9 @@ function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; un
               <Button
                 disabled={!reason || reason.includes("\n")}
                 aria-disabled={doing.pressing !== null || undefined}
-                data-agent-confirm={`Drops ${item.id}: ${reason}`}
+                data-agent-confirm={`Drops ${row.id}: ${reason}`}
                 onClick={async () => {
-                  if (await doing.act(item, { action: "drop", why: reason })) {
+                  if (await doing.act(row, { action: "drop", why: reason })) {
                     setDropping(false)
                     setWhy("")
                   }
@@ -234,7 +293,7 @@ function Details({ item, unknown, doing, rankMax }: { item: Item | undefined; un
         )}
       </section>
       <p className="meta bl-readonly">
-        Ranking, signing off and dropping are the lead seat's: you, or whoever holds product-lead for {item.product}. <code>cel backlog</code> refuses anyone else.
+        Ranking, signing off and dropping are the lead seat's: you, or whoever holds product-lead for {row.product}. <code>cel backlog</code> refuses anyone else.
       </p>
     </>
   )
@@ -252,27 +311,23 @@ function archiveSaid(search: SearchState, matches: number): string {
   return `${matches} ${matches === 1 ? "match" : "matches"} in the backlog and its archive.`
 }
 
-// one item's row, drawn on its own so a row that cannot be drawn is one line in the list
-function RowCells({ item: i }: { item: Item }) {
-  return (
-    <>
-      <span className="meta">
-        {i.product} ({i.ws}) · rank {i.rank ?? "-"}
-      </span>
-      <b>{i.title}</b>
-      <span className="meta">
-        {i.id} · <Status status={i.status} /> · {i.verdict ? `${i.verdict.result} by ${i.verdict.by ?? "?"}` : "no verdict yet"}
-        {i.archived ? " · archived" : ""}
-      </span>
-    </>
-  )
+// the same row, as the page's search matches it: the same words and the same fields
+const sameVersion = (a: Row, b: Row) => a.title === b.title && a.status === b.status && (a.archived === true) === (b.archived === true)
+
+// the item's part address from its key (ws/product/id)
+const itemPathOf = (key: string) => {
+  const [ws, product, id] = key.split("/")
+  return backlogPath("item", { ws, product, id })
 }
 
-// The backlog as one list of items, each product's in rank order, with the
-// selected item's details on the right. `?item=` opens one item.
+// The backlog as one list of items, each product's in rank order, with the selected item's details on the right. The first answer
+// holds the open items; the finished items and the archive are read when their filter is opened, and an item's why, criteria and
+// history when it is opened. `?item=` opens one item, wherever it is.
 export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: string }) {
   const feed = useBacklog(ws)
-  const asked = useLocation().query.get("item")
+  const location = useLocation()
+  const asked = location.query.get("item")
+  const shownMark = location.query.get("shown") ?? ""
   const [chosen, setChosen] = useState("all")
   const product = onlyProduct ?? chosen
   const [status, setStatus] = useState("open")
@@ -280,24 +335,34 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const [query, setQuery] = useState("")
   const [error, setError] = useState("")
   const [said, setSaid] = useState("")
+  // the link (?item=, with its shown mark) the page has opened: a link opens once, and a later link of the same item opens again
+  const [opened, setOpened] = useState<string | null>(null)
   const { pressing, press } = usePress()
-  // the page's feed, as a stamp: a change of any item's status, title or archive place asks the server again, quietly
-  const pageStamp = (feed.data?.items ?? []).map((i) => `${itemKey(i)}\u0001${i.status}\u0001${i.archived === true ? 1 : 0}\u0001${i.title}`).join("\u0002")
-  const search = useBacklogSearch(ws, query, pageStamp)
-
   const data = feed.data
+  // every part is read again when the first answer moves: a change to the backlog moves it
+  const version = data?.at ?? ""
   const products = data?.products ?? []
+  const inProduct = (x: { ws: string; product?: string; name?: string }) => product === "all" || productKey(x) === product
+
+  // the finished items (for the Done chip and the done stages) and the archive, each read when its filter is opened
+  const finished = status === "done" || DONE_STATUSES.includes(status)
+  const doneWant = data && finished ? backlogPath("list", { ws, part: "done" }) : null
+  const doneList = usePart<ListPart>(doneWant, version)
+  const archiveWant = data && status === "archived" ? backlogPath("list", { ws, part: "archived" }) : null
+  const archiveList = usePart<ListPart>(archiveWant, version)
+  const doneRows = doneWant && doneList.path === doneWant ? (doneList.data?.items ?? null) : null
+  const archiveRows = archiveWant && archiveList.path === archiveWant ? (archiveList.data?.items ?? null) : null
+
   const productChoices = [
     { value: "all", label: "All products" },
     ...products.map((p) => ({ value: productKey(p), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}` })),
   ]
-  const doneCount = products.filter((p) => product === "all" || productKey(p) === product).reduce((n, p) => n + p.done, 0)
-  const archivedCount = products.filter((p) => product === "all" || productKey(p) === product).reduce((n, p) => n + (p.archived ?? 0), 0)
+  // the counts come from the first answer, which counts every item; the chips' counts are not read from the lists
+  const doneCount = products.filter(inProduct).reduce((n, p) => n + p.done, 0)
+  const archivedCount = products.filter(inProduct).reduce((n, p) => n + (p.archived ?? 0), 0)
   // an archive that could not be read is named by the feed: its count is unknown, not zero
-  const archiveUnread = products.some((p) => (product === "all" || productKey(p) === product) && (data?.unavailable.includes(`archive:${p.ws}`) ?? false))
-  const openCount = (data?.items ?? []).filter(
-    (i) => i.archived !== true && !DONE_STATUSES.includes(i.status) && (product === "all" || productKey(i) === product),
-  ).length
+  const archiveUnread = products.some((p) => inProduct(p) && (data?.unavailable.includes(`archive:${p.ws}`) ?? false))
+  const openCount = (data?.items ?? []).filter(inProduct).length
   // the chips above the list: Open, Done and Archived, with their counts; the single statuses are one chip's menu
   const statusChips = [
     { value: "open", label: data ? `Open ${openCount}` : "Open" },
@@ -305,25 +370,36 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     { value: "archived", label: `Archived ${archiveUnread ? "unknown" : archivedCount}` },
   ]
   const singleStatus = STATUSES.map((s) => ({ value: s, label: s }))
-  // the archive is apart from the working list: Open and Done show what is in it, Archived what moved out
-  const statusOk = (i: Item) =>
-    status === "archived"
-      ? i.archived === true
-      : i.archived !== true &&
-        (status === "open" ? !DONE_STATUSES.includes(i.status) : status === "done" ? DONE_STATUSES.includes(i.status) : i.status === status)
-  const inStatus = (i: Item) => statusOk(i) && (product === "all" || productKey(i) === product)
+  // what a status draws, from the rows it is read from: the open ones, the finished ones, or the archive. The archive is apart from
+  // the working list: Open and Done show what is in it, Archived what moved out
+  const statusOk = (i: Row) => (status === "archived" ? i.archived === true : status === "open" ? true : status === "done" ? DONE_STATUSES.includes(i.status) : i.status === status)
+  const sourceRows: Row[] | null = status === "archived" ? archiveRows : finished ? doneRows : (data?.items ?? null)
+  const statusRows = sourceRows && sourceRows.filter((i) => statusOk(i) && inProduct(i))
+  const listError = status === "archived" ? archiveList.error : finished ? doneList.error : null
+  const readingWhat = status === "archived" ? "the archive" : "the done items"
+
   const parts = searchWords(query)
   const words = parts.join(" ")
   const searching = parts.length > 0
   const complete = !!data && data.loading.length === 0
-  // THE SEARCH'S ROWS: the page's own matches show at once and the archive's answer is added when it comes; rows keep their order
-  // as an answer lands (keepOrder), so none moves. THE PAGE DECIDES ITS OWN ITEMS, both ways: a page item is shown when the page's own feed matches it, and only then, whatever the
-  // server's answer says. The server adds only the items the page does not hold (the archive it has not read); an item the page holds
-  // is shown once, with the page's version.
-  const candidates = new Map<string, Item>()
-  for (const i of searching && data ? data.items.filter((x) => searchHit(x, parts)) : []) candidates.set(itemKey(i), i)
-  const pageHeld = new Set((data?.items ?? []).map(itemKey))
-  for (const i of search.items) if (!pageHeld.has(itemKey(i)) && !candidates.has(itemKey(i))) candidates.set(itemKey(i), i)
+  // THE SEARCH'S ROWS: the page's own rows show at once, and the server's answer (every item it holds) is added when it comes;
+  // rows keep their order as an answer lands (keepOrder), so none moves. A row the page holds is matched by its id and title, as
+  // it is shown; one the server matched on why, criteria or notes is shown while it is as the server saw it. A row the page does not
+  // hold is the server's.
+  const held: Row[] = [...(data?.items ?? []), ...(doneRows ?? []), ...(archiveRows ?? [])]
+  const heldBy = new Map(held.map((r) => [itemKey(r), r]))
+  const pageStamp = held.map((i) => `${itemKey(i)}\u0001${i.status}\u0001${i.archived === true ? 1 : 0}\u0001${i.title}`).join("\u0002")
+  const search = useBacklogSearch(ws, query, pageStamp)
+  const candidates = new Map<string, Row>()
+  if (searching) {
+    for (const i of held) if (searchHit(i, parts)) candidates.set(itemKey(i), i)
+    for (const i of search.items) {
+      const k = itemKey(i)
+      const h = heldBy.get(k)
+      if (!h) candidates.set(k, i)
+      else if (sameVersion(h, i) && !candidates.has(k)) candidates.set(k, h)
+    }
+  }
   // The order the rows were last shown in is state, written by an effect once a render has been committed: a render that React
   // throws away changes nothing, and what is drawn is always what the effect stores (the same keepOrder over the same state).
   const [shown, setShown] = useState<{ key: string; order: string[] }>({ key: "", order: [] })
@@ -334,27 +410,44 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     setShown((prev) => (prev.key === searchKey && prev.order.join("\n") === shownJoined ? prev : { key: searchKey, order: shownJoined === "" ? [] : shownJoined.split("\n") }))
   }, [searchKey, shownJoined])
   const searchRows = shownKeys.map((k) => candidates.get(k)!)
-  const list = searching ? searchRows : (data?.items ?? []).filter(inStatus)
-  const current = list.find((i) => itemKey(i) === (picked ?? asked)) ?? list[0] ?? null
+  const list: Row[] = searching ? searchRows : (statusRows ?? [])
 
-  // A link to one item (the voice showing it, a run's banner) opens that item, whichever filters were
-  // on and whatever he had picked: it picks the item, and moves the filters to where the item is. On a
-  // product's own tab an item of another product is not on that page, so it opens and moves nothing.
-  const linked = asked ? (data?.items ?? []).find((i) => itemKey(i) === asked && (!onlyProduct || productKey(i) === onlyProduct)) : undefined
-  const opened = useRef<string | null>(null)
-  const showing = `${asked}#${useLocation().query.get("shown") ?? ""}`
+  // A link to one item (the voice showing it, a run's banner) opens that item, whichever filters were on and whatever he had picked:
+  // it moves the filters to where the item is. On a product's own tab an item of another product is not on that page, so it opens
+  // and moves nothing. An item the first answer does not hold is read whole first, which says where it is.
+  const askedOnPage = !!asked && (ws === "all" || asked.startsWith(`${ws}/`)) && (!onlyProduct || asked.startsWith(`${onlyProduct}/`))
+  const showing = `${asked}#${shownMark}`
+  const linkPending = askedOnPage && opened !== showing
+  const wantKey = picked ?? (askedOnPage ? asked : null)
+  const inList = wantKey ? list.find((i) => itemKey(i) === wantKey) : undefined
+  // while a link is still to open, no other item of the list is shown in its place
+  const current = inList ?? (linkPending ? null : (list[0] ?? null))
+  const detailKey = current ? itemKey(current) : linkPending && asked ? asked : null
+  const detailPath = detailKey ? itemPathOf(detailKey) : null
+  const detail = usePart<ItemPart>(detailPath, version)
+  const detailItem = detailPath && detail.path === detailPath ? (detail.data?.item ?? null) : null
+  const detailState: "reading" | "failed" | "read" = detailItem ? "read" : detail.error ? "failed" : "reading"
+  const detailRow: Row | null = current ?? (linkPending && detailItem ? rowOfItem(detailItem) : null)
   useEffect(() => {
-    if (!asked || !linked || opened.current === showing) return
-    opened.current = showing
+    if (!linkPending || !asked) return
+    const row = data?.items.find((i) => itemKey(i) === asked)
+    const it = detailItem && itemKey(detailItem) === asked ? detailItem : null
+    if (!row && !it) {
+      // not in this backlog: nothing to open, and the page says so in its own list
+      if (detail.error && detailPath === itemPathOf(asked)) setOpened(showing)
+      return
+    }
+    const x = row ?? rowOfItem(it!)
     setPicked(null)
     setQuery("")
-    if (!onlyProduct) setChosen(productKey(linked))
-    setStatus(linked.archived === true ? "archived" : DONE_STATUSES.includes(linked.status) ? "done" : "open")
-  }, [asked, linked, onlyProduct, showing])
+    if (!onlyProduct) setChosen(productKey(x))
+    setStatus(x.archived ? "archived" : DONE_STATUSES.includes(x.status) ? "done" : "open")
+    setOpened(showing)
+  }, [linkPending, asked, showing, data, detailItem, detail.error, detailPath, onlyProduct])
 
   // One change at a time, sent as cel backlog would: the page says it is doing it at once, then what came of it. cel's refusal
   // comes in its own words; when cel gives no answer at all the page says it does not know, and reads the backlog again.
-  const act = async (item: Item, change: BacklogAct): Promise<boolean> => {
+  const act = async (item: Row, change: BacklogAct): Promise<boolean> => {
     const words = saying(item, change)
     setError("")
     setSaid("")
@@ -368,9 +461,8 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     feed.refresh()
     return pressed.kind === "answered" && pressed.sent.ok
   }
-  // the item's rank can move as far as its product's last ranked item
-  const rankMax = (i: Item) =>
-    Math.max(0, ...(data?.items ?? []).filter((x) => x.ws === i.ws && x.product === i.product && !x.archived && x.rank !== null).map((x) => x.rank ?? 0))
+  // the item's rank can move as far as its product's highest rank (cel ranks the finished items too): the first answer counts it
+  const rankMax = (i: Row) => products.find((p) => p.ws === i.ws && p.name === i.product)?.top_rank ?? 0
   // Alt and the arrows rank the selected item up or down, from the list
   const rankKey = (event: React.KeyboardEvent) => {
     if (!event.altKey || event.ctrlKey || event.metaKey || !current || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return
@@ -396,21 +488,37 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     }
   const reviewsUnknown = (w: string) => data?.unavailable.includes(`reviews:${w}`) ?? false
 
-  const rows: Row[] = list.map((i) => ({
+  const rows: ListRow[] = list.map((i) => ({
     value: itemKey(i),
     label: `${i.id} ${i.title}`,
-    record: i,
-    content: <RowCells item={i} />,
+    content: (
+      <>
+        <span className="meta">
+          {i.product} ({i.ws}) · rank {i.rank ?? "-"}
+        </span>
+        <b>{i.title}</b>
+        <span className="meta">
+          {i.id} · <Status status={i.status} /> · {i.verdict ? `${i.verdict.result} by ${i.verdict.by ?? "?"}` : "no verdict yet"}
+          {i.archived ? " · archived" : ""}
+        </span>
+      </>
+    ),
   }))
 
-  const filtered = products.filter((p) => product === "all" || productKey(p) === product)
-  const noteFor = (p: (typeof products)[number]) =>
+  const filtered = products.filter(inProduct)
+  const noteFor = (p: BacklogProduct) =>
     p.state === "loading"
       ? `Reading ${p.name}'s backlog.`
       : p.state === "unavailable"
         ? `Couldn't read ${p.name}'s backlog, so what's in it is unknown.`
         : `${p.name}'s backlog has no ${status === "open" ? "open" : status === "done" ? "done" : status} items.`
-  const hasRows = (p: (typeof products)[number]) => (data?.items ?? []).some((i) => productKey(i) === productKey(p) && statusOk(i))
+  // whether a product holds items under this status: null when the list it is read from is not in yet
+  const holds = (p: BacklogProduct): boolean | null => {
+    if (status === "done") return p.done > 0
+    if (status === "archived") return (p.archived ?? 0) > 0
+    if (!sourceRows) return null
+    return sourceRows.some((i) => statusOk(i) && productKey(i) === productKey(p))
+  }
 
   const body = () => {
     if (!data && !searching) return <p className="empty">{feed.error ? "Couldn't read the backlog, so what's in it is unknown." : "Reading the backlog."}</p>
@@ -422,21 +530,26 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
       if (search.archive === "failed") return <p className="empty">{`No item in the backlog matches ${words}, and the archive could not be searched, so a match there is unknown.`}</p>
       return <p className="empty">{`Nothing in a backlog or its archive matches ${words}.`}</p>
     }
+    // the finished items and the archive, while their list is read: said in place, never as an empty filter
+    const listSaid = !searching && statusRows === null ? (listError ? `Couldn't read ${readingWhat}, so what is in ${status === "archived" ? "it" : "them"} is unknown.` : `Reading ${readingWhat}.`) : null
     // All products: the readable ones with nothing under this status are named in one line after the list, so the first
     // screen shows the products that hold items. A product whose backlog could not be read keeps its own line; a loading
     // or unavailable product shows here only while nothing is listed.
-    const unread = (p: (typeof products)[number]) => p.state === "loading" || p.state === "unavailable"
+    const unread = (p: BacklogProduct) => p.state === "loading" || p.state === "unavailable"
     const all = !searching && product === "all"
-    const notes = searching ? [] : filtered.filter((p) => (all ? unread(p) && list.length === 0 : list.length === 0 || (!unread(p) && !hasRows(p))))
-    const empty = all ? filtered.filter((p) => !unread(p) && !hasRows(p)) : []
+    // while a finished list is unread, only the products that cannot be read are named: an empty list is not yet a product with none
+    const known = listSaid === null
+    const notes = searching ? [] : filtered.filter((p) => (all ? unread(p) && list.length === 0 : (known || unread(p)) && (list.length === 0 || (!unread(p) && holds(p) === false))))
+    const empty = all ? filtered.filter((p) => !unread(p) && holds(p) === false) : []
     return (
       <>
+        {listSaid && <p className="empty">{listSaid}</p>}
         {notes.map((p) => (
           <p key={productKey(p)} className="empty">
             {noteFor(p)}
           </p>
         ))}
-        {list.length > 0 && (
+        {(list.length > 0 || detailRow) && (
           <ListDetail
             label={searching ? `Search: ${words}` : "Backlog items"}
             rows={rows}
@@ -447,10 +560,20 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
               setSaid("")
             }}
             detailLabel="Selected item"
-            detailRecord={current}
-            detail={<Details key={current ? itemKey(current) : ""} item={current ?? undefined} unknown={!!current && reviewsUnknown(current.ws)} doing={{ act, error, pressing }} rankMax={current ? rankMax(current) : 0} />}
+            detail={
+              <Details
+                key={detailRow ? itemKey(detailRow) : ""}
+                row={detailRow}
+                item={detailItem}
+                state={detailState}
+                unknown={!!detailRow && reviewsUnknown(detailRow.ws)}
+                doing={{ act, error, pressing }}
+                rankMax={detailRow ? rankMax(detailRow) : 0}
+              />
+            }
           />
         )}
+        {linkPending && !detailItem && detailState === "reading" && list.length === 0 && <p className="empty">Reading the item.</p>}
         {empty.length > 0 && (
           <p className="empty">{`${plural(empty.length, "product")} with no ${status} items: ${empty.map((p) => `${p.name}${ws === "all" ? ` (${p.ws})` : ""}`).join(", ")}.`}</p>
         )}

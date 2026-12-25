@@ -266,10 +266,17 @@ test('dashboard: the backlog feed reads one known workspace, open and done items
   assert.equal(res.status, 200);
   assert.equal(res.headers['cache-control'], 'no-store');
   const feed = JSON.parse(res.text);
-  assert.deepEqual(feed.items.map((i) => [i.ws, i.product, i.id, i.rank]), [['test', 'widget', 'b1', 1], ['test', 'widget', 'b2', 2], ['test', 'widget', 'b3', 3]]);
-  assert.deepEqual(feed.products.filter((p) => p.name === 'widget').map((p) => [p.name, p.state, p.done]), [['widget', 'read', 1]]);
-  assert.deepEqual(feed.items[0].prs, [{ repo: 'widget', number: 7, url: null, review: { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: '2026-12-01T00:00:00.000Z', note: null }, slots: [] }]);
-  assert.deepEqual(feed.items[0].acceptance, [{ id: 'a1', text: 'works', evidence: 'test' }]);
+  // the first answer holds the open items as rows, and no why, criteria or PRs of any
+  assert.deepEqual(feed.items.map((i) => [i.ws, i.product, i.id, i.rank, i.status]), [['test', 'widget', 'b1', 1, 'building'], ['test', 'widget', 'b2', 2, 'proposed']]);
+  assert.equal(feed.items.some((i) => 'prs' in i || 'acceptance' in i || 'why' in i), false);
+  assert.deepEqual(feed.products.filter((p) => p.name === 'widget').map((p) => [p.name, p.state, p.done, p.top_rank]), [['widget', 'read', 1, 3]]);
+  // the finished item is a list part; the open item whole is one item of its own (its PRs, criteria and reviews)
+  const done = JSON.parse((await s.call('/api/v2/backlog/list?ws=test&part=done')).text);
+  assert.deepEqual(done.items.map((i) => [i.id, i.status]), [['b3', 'accepted']]);
+  const item = JSON.parse((await s.call('/api/v2/backlog/item?ws=test&product=widget&id=b1')).text).item;
+  assert.deepEqual(item.prs, [{ repo: 'widget', number: 7, url: null, review: { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: '2026-12-01T00:00:00.000Z', note: null }, slots: [] }]);
+  assert.deepEqual(item.acceptance, [{ id: 'a1', text: 'works', evidence: 'test' }]);
+  assert.equal((await s.call('/api/v2/backlog/item?ws=test&product=widget&id=b9')).status, 404);
   assert.deepEqual([feed.loading, feed.unavailable], [[], []]);
   assert.equal((await s.call('/api/v2/backlog?ws=nope')).status, 400);
   const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
