@@ -130,7 +130,7 @@ impl MixedFollow {
                 let arc = self.dir.join(format!("{}.archive.jsonl", self.ws));
                 Ok((
                     read_lines(&self.dir.join(format!("{}.jsonl", self.ws)))?,
-                    read_lines(&arc)?,
+                    cel_format::follow::read_archive(&arc)?,
                     file_mark(&arc),
                 ))
             }
@@ -140,7 +140,7 @@ impl MixedFollow {
                     .ok_or_else(|| io::Error::other(format!("{}: no store", self.ws)))?;
                 Ok((
                     db::store_all(&c)?,
-                    db::store_archive(&c)?,
+                    db::store_archive_all(&c)?,
                     Some(db::archive_mark(&c)?),
                 ))
             }
@@ -158,7 +158,7 @@ impl MixedFollow {
 
     fn look(&mut self, now: Marks) -> io::Result<Vec<Vec<u8>>> {
         let Ok(who) = holder(&self.dir, &self.ws) else {
-            self.seen = Some((None, now));
+            self.seen = None;
             return Ok(Vec::new());
         };
         if self.unknown {
@@ -180,7 +180,7 @@ impl MixedFollow {
                     match Store::at(&self.dir).open_read(&self.ws)? {
                         Some(c) => self.keep = Some(c),
                         None => {
-                            self.seen = Some((None, now));
+                            self.seen = None;
                             return Ok(Vec::new());
                         }
                     }
@@ -246,10 +246,30 @@ impl MixedFollow {
 }
 
 impl Follow for MixedFollow {
+    fn settled(&self) -> bool {
+        self.seen.is_some()
+    }
+
+    fn announced(&mut self, raws: &[Vec<u8>]) {
+        self.track.announce(raws);
+    }
+
+    fn knows(&self, raw: &[u8]) -> bool {
+        self.track.knows(raw)
+    }
+
     fn new_lines(&mut self) -> Vec<Vec<u8>> {
         let now = Marks::of(&self.dir, &self.ws);
         if self.seen.is_some_and(|(_, m)| m == now) {
             return Vec::new();
+        }
+        // A database replaced under the watch (another inode) is read again through
+        // a new connection, not through the one kept for the old file.
+        if self
+            .seen
+            .is_none_or(|(_, m)| m.0[1].map(|d| d.0) != now.0[1].map(|d| d.0))
+        {
+            self.keep = None;
         }
         // Asked again on the next look, whatever changed or not.
         match self.look(now) {

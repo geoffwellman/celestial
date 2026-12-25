@@ -7,9 +7,11 @@
 //! came after it. A look that does not (the lines before the place were cut, or
 //! the mail was replaced) takes every line that is new: its id is above the
 //! `base` the follow began with, and it has not been announced already. Ids are
-//! fixed width and written in time order, so the mail that was there when the
-//! follow began has ids at or below `base`, and every message sent since has an
-//! id above it. A line a prune moved to the archive is taken from the archive
+//! fixed width, so text order and value order agree. The mail that was there when
+//! the follow began has ids at or below `base`, and every message sent since has an
+//! id above it, if its writer took the id after the follow began. One writer takes
+//! its id before it takes the mailbox lock (`lib/decide.sh`); the contract states
+//! that limit. A line a prune moved to the archive is taken from the archive
 //! the same way, so a message is announced whether or not a look saw it before
 //! it was pruned.
 
@@ -137,7 +139,10 @@ pub struct Taken {
 
 impl Track {
     /// Begins at the end of the mail as it is now. Every id in `mail` and in
-    /// `archive` is old.
+    /// `archive` is old. `archive` comes with its unfinished last line (see
+    /// [`lines_with_last`]): a prune wrote that line whole, so it is old mail even
+    /// before its newline. `mail` comes whole only: a line with no newline is not a
+    /// sent message, so its id is not old; once its newline comes, it is new.
     pub fn begin(&mut self, mail: &[Line], archive: &[Line]) {
         let (m, a) = (high(mail), high(archive));
         self.base = if id_cmp(&a, &m) == Ordering::Greater {
@@ -196,6 +201,22 @@ impl Track {
         })
     }
 
+    /// Whether a line with this line's id was announced, or taken as new, since
+    /// the follow began.
+    pub fn knows(&self, raw: &[u8]) -> bool {
+        id_of(raw).is_some_and(|id| self.seen.contains(&id))
+    }
+
+    /// Records lines the watch announced from outside the follow: what was unread
+    /// when the follow lost its place.
+    pub fn announce(&mut self, raws: &[Vec<u8>]) {
+        for raw in raws {
+            if let Some(id) = id_of(raw) {
+                self.seen.insert(id);
+            }
+        }
+    }
+
     /// Records that `lines` were announced.
     pub fn note(&mut self, lines: &[Line]) {
         for l in lines {
@@ -227,6 +248,30 @@ pub fn file_after(f: &std::fs::File, len: u64, p: &Place) -> io::Result<Option<V
     let mut buf = vec![0u8; (len - p.at) as usize];
     f.read_exact_at(&mut buf, p.at)?;
     Ok(Some(complete(&buf, p.at)))
+}
+
+/// The lines of `buf`, which starts at position `base`: its complete lines, and
+/// its last line too when that has no newline yet.
+pub fn lines_with_last(buf: &[u8], base: u64) -> Vec<Line> {
+    let mut out = complete(buf, base);
+    let done = out.last().map_or(0, |l| (l.next - base) as usize);
+    if done < buf.len() {
+        out.push(Line {
+            next: base + buf.len() as u64,
+            raw: buf[done..].to_vec(),
+        });
+    }
+    out
+}
+
+/// The lines of the archive at `p`, its unfinished last line included (see
+/// [`lines_with_last`]); none when it is absent.
+pub fn read_archive(p: &std::path::Path) -> io::Result<Vec<Line>> {
+    match std::fs::read(p) {
+        Ok(buf) => Ok(lines_with_last(&buf, 0)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Every complete line of a file of length `len`.

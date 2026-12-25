@@ -6,6 +6,7 @@
 mod common;
 
 use cel_format::mailboxes::{Files, Mailboxes};
+use cel_store::mixed;
 use cel_store::switch::reconcile;
 use cel_store::Store;
 use common::*;
@@ -74,6 +75,76 @@ fn a_file_archive_line_written_after_one_without_a_newline_starts_its_own_line()
     assert_eq!(
         std::fs::read(d.join(format!("{WS}.archive.jsonl"))).unwrap(),
         b"first\nsecond\n"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// On files: an archive whose last line has no newline when a follow begins holds
+/// the newest id. That line is old mail, so when a prune finishes it, the follow
+/// must not announce it.
+#[test]
+fn an_archive_line_unfinished_at_the_begin_is_old_mail_on_files() {
+    let d = folder("archive-unfinished-files");
+    seed(&d, WS);
+    std::fs::write(
+        d.join(format!("{WS}.archive.jsonl")),
+        line("2000", "status", "ana", "root", "archived"),
+    )
+    .unwrap();
+    let mut f = mixed::open(&d).follow(WS);
+    let files = Files::open(&d);
+    let held = files.hold(WS).unwrap();
+    held.archive(
+        format!(
+            "{}\n",
+            line("1150", "status", "ana", "root", "archived early")
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    drop(held);
+    let lines = f.new_lines();
+    assert!(
+        lines.is_empty(),
+        "old mail announced: {:?}",
+        lines
+            .iter()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .collect::<Vec<_>>()
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// In the store: the same, whatever a later archive write does to its newline.
+#[test]
+fn an_archive_line_unfinished_at_the_begin_is_old_mail_in_the_store() {
+    let d = folder("archive-unfinished-store");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let s = Store::at(&d);
+    let held = s.hold(WS).unwrap();
+    held.archive(line("2000", "status", "ana", "root", "archived").as_bytes())
+        .unwrap();
+    drop(held);
+    let mut f = mixed::open(&d).follow(WS);
+    let held = s.hold(WS).unwrap();
+    held.archive(
+        format!(
+            "{}\n",
+            line("1150", "status", "ana", "root", "archived early")
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    drop(held);
+    let lines = f.new_lines();
+    assert!(
+        lines.is_empty(),
+        "old mail announced: {:?}",
+        lines
+            .iter()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .collect::<Vec<_>>()
     );
     std::fs::remove_dir_all(d).unwrap();
 }

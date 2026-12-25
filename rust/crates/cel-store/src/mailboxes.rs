@@ -531,7 +531,7 @@ impl StoreFollow {
             return Ok(());
         };
         self.track
-            .begin(&db::store_all(&c)?, &db::store_archive(&c)?);
+            .begin(&db::store_all(&c)?, &db::store_archive_all(&c)?);
         self.arch = Some(db::archive_mark(&c)?);
         Ok(())
     }
@@ -564,6 +564,14 @@ impl StoreFollow {
 }
 
 impl Follow for StoreFollow {
+    fn announced(&mut self, raws: &[Vec<u8>]) {
+        self.track.announce(raws);
+    }
+
+    fn knows(&self, raw: &[u8]) -> bool {
+        self.track.knows(raw)
+    }
+
     fn new_lines(&mut self) -> Vec<Vec<u8>> {
         // A read that fails is asked again on the next look.
         self.look().unwrap_or_default()

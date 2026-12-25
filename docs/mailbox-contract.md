@@ -120,7 +120,7 @@ in `said`, which the wake text prints, and the running total in `count`.
 
 An id is the decimal Unix time in seconds followed by the nanoseconds as
 exactly nine digits: `date +%s%N`, 19 digits until the year 2286. Because
-every id has the same width, **string order is time order**: a reader
+every id has the same width, **string order is the order of the ids**: a reader
 compares ids as strings, never as numbers. A writer never produces an id of
 another width.
 
@@ -282,6 +282,12 @@ the highest id the mail held then) and not announced yet. A line a prune moved
 to `<ws>.archive.jsonl` (or the store's archive) is taken the same way, so a
 message pruned before a look is still announced. A line is never announced
 before its newline is written, so no message is announced in half.
+
+The limit: one writer takes a message's id before it takes the mailbox lock,
+`lib/decide.sh` (its `date +%s%N` runs before `cel inbox append`). A message from
+it can carry an id below the highest id a watch began with and still be written
+after that watch began; the watch does not announce it. The Rust writer
+(`cel inbox send`) takes its id under the lock, so it has no such gap.
 
 A line a writer delivered through a file descriptor that a seal had left open
 reaches the watcher when it arrives, and is announced once then, even if later

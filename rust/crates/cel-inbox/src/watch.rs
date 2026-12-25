@@ -206,6 +206,9 @@ enum Woke {
     Timeout,
 }
 
+/// How soon a look that did not settle is asked again.
+const RETRY: Duration = Duration::from_millis(500);
+
 /// Sleeps until a mailbox write (when `ino` watches one), the parent's
 /// exit, INT/TERM or `timeout`.
 fn sleep_for(ino: Option<&Fd>, sig: &Fd, parent: &Option<Parent>, timeout: Duration) -> Woke {
@@ -343,7 +346,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             // It could not tell where it was: what is still unread for its
             // reader is announced, rather than nothing.
             if f.follow.lost() {
-                raws.extend(unread_raws(ctx, &f.ws, &who));
+                unread_added(f.follow.as_mut(), &mut raws, unread_raws(ctx, &f.ws, &who));
             }
             for raw in raws {
                 if let Some((line, [kind, from, ws, msg, route])) =
@@ -357,12 +360,30 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             }
         }
         notices.tend();
-        match sleep_for(Some(&ino), &sig, &parent, notices.next()) {
+        // A follow whose look did not settle is asked again soon, not on the next
+        // change (see `Follow::settled`).
+        let retry = followed.iter().any(|f| !f.follow.settled());
+        let wait = if retry {
+            notices.next().min(RETRY)
+        } else {
+            notices.next()
+        };
+        match sleep_for(Some(&ino), &sig, &parent, wait) {
             Woke::Signal => return 130,
             Woke::Parent => return 0,
             Woke::Mail | Woke::Timeout => {}
         }
     }
+}
+
+/// Adds to a look's lines what is unread for the reader, when the follow lost its
+/// place. What the follow has announced before, or in this look, is left out. A
+/// message appended while the unread list was read is in both, and comes once.
+/// What is added is recorded with the follow, so a later look does not take it again.
+fn unread_added(follow: &mut dyn Follow, raws: &mut Vec<Vec<u8>>, unread: Vec<Vec<u8>>) {
+    let added: Vec<Vec<u8>> = unread.into_iter().filter(|r| !follow.knows(r)).collect();
+    follow.announced(&added);
+    raws.extend(added);
 }
 
 /// What is unread for `who` in `ws`, as the raw lines a look renders.
@@ -679,6 +700,73 @@ impl Drop for StderrMute {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_deleted_file_in_the_watched_folder_wakes_the_watch() {
+        let d = std::env::temp_dir().join(format!("cel-inotify-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("x.db-wal");
+        std::fs::write(&f, b"x").unwrap();
+        let ino = sys::inotify(&[d.as_path()]).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        let woke = sys::wait_readable(&[ino.0], 0)[0];
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(woke, "an unlink in the watched folder must wake the watch");
+    }
+
+    struct Fake {
+        next: Vec<Vec<u8>>,
+        seen: std::collections::HashSet<String>,
+    }
+
+    impl Follow for Fake {
+        fn new_lines(&mut self) -> Vec<Vec<u8>> {
+            let raws = std::mem::take(&mut self.next);
+            self.announced(&raws);
+            raws
+        }
+
+        fn announced(&mut self, raws: &[Vec<u8>]) {
+            for r in raws {
+                if let Some(id) = cel_format::follow::id_of(r) {
+                    self.seen.insert(id);
+                }
+            }
+        }
+
+        fn knows(&self, raw: &[u8]) -> bool {
+            cel_format::follow::id_of(raw).is_some_and(|id| self.seen.contains(&id))
+        }
+    }
+
+    fn msg(id: &str) -> Vec<u8> {
+        format!("{{\"id\":\"{id}\"}}").into_bytes()
+    }
+
+    fn ids(raws: &[Vec<u8>]) -> Vec<String> {
+        raws.iter()
+            .filter_map(|r| cel_format::follow::id_of(r))
+            .collect()
+    }
+
+    #[test]
+    fn a_message_in_the_unread_list_and_in_the_look_comes_once() {
+        let mut f = Fake {
+            next: vec![msg("3"), msg("4")],
+            seen: std::collections::HashSet::new(),
+        };
+        let mut raws = f.new_lines();
+        // The unread list was read after message 5 came, so it has 5 as well.
+        unread_added(&mut f, &mut raws, vec![msg("3"), msg("4"), msg("5")]);
+        assert_eq!(ids(&raws), ["3", "4", "5"]);
+        let mut again = f.new_lines();
+        unread_added(&mut f, &mut again, vec![msg("3"), msg("4"), msg("5")]);
+        assert!(
+            again.is_empty(),
+            "announced before, so not again: {:?}",
+            ids(&again)
+        );
+    }
+
     use super::*;
 
     #[test]

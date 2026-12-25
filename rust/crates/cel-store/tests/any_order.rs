@@ -173,7 +173,11 @@ fn shape(dir: &Path, start: Start) {
         Start::Seeded => {}
         Start::NoArchive => std::fs::remove_file(&arc).unwrap(),
         Start::ArchiveNoNewline => {
-            let text = std::fs::read_to_string(&arc).unwrap();
+            // The unfinished last line holds the newest id: it is old mail, and
+            // must be counted as old before its newline comes.
+            let text = std::fs::read_to_string(&arc)
+                .unwrap()
+                .replace("\"id\":\"500\"", "\"id\":\"2000\"");
             std::fs::write(&arc, text.trim_end_matches('\n')).unwrap();
         }
     }

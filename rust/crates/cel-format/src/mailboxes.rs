@@ -155,6 +155,18 @@ pub trait Follow: Send {
     fn lost(&mut self) -> bool {
         false
     }
+    /// Records lines the watch announced from outside the follow (what was unread
+    /// when the follow lost its place), so no later look announces them again.
+    fn announced(&mut self, raws: &[Vec<u8>]);
+    /// Whether the follow has announced, or taken as new, a line with this id since
+    /// it began.
+    fn knows(&self, raw: &[u8]) -> bool;
+    /// Whether the last look settled: it read the mail, or found there was nothing
+    /// to read. A look that gave up is asked again without waiting for a change,
+    /// since the change that made it give up may be the last one there is.
+    fn settled(&self) -> bool {
+        true
+    }
 }
 
 /// See [`Mailboxes::stamp`]: the file, its length, and when it last changed.
@@ -478,7 +490,7 @@ impl Followed {
     fn init(&mut self) -> io::Result<()> {
         let now = self.marks();
         let mail = read_lines(&self.path)?;
-        let archive = read_lines(&self.archive)?;
+        let archive = crate::follow::read_archive(&self.archive)?;
         self.track.begin(&mail, &archive);
         self.seen = Some(now);
         Ok(())
@@ -526,6 +538,14 @@ impl Followed {
 }
 
 impl Follow for Followed {
+    fn announced(&mut self, raws: &[Vec<u8>]) {
+        self.track.announce(raws);
+    }
+
+    fn knows(&self, raw: &[u8]) -> bool {
+        self.track.knows(raw)
+    }
+
     fn new_lines(&mut self) -> Vec<Vec<u8>> {
         let now = self.marks();
         if self.seen.as_ref() == Some(&now) {

@@ -48,6 +48,11 @@ pub const IN_ATTRIB: u32 = 0x4;
 pub const IN_CLOSE_WRITE: u32 = 0x8;
 pub const IN_MOVED_TO: u32 = 0x80;
 pub const IN_CREATE: u32 = 0x100;
+/// A file in the folder was unlinked. A store's last connection unlinks its
+/// log when it closes, and a watch that missed that woke on nothing.
+pub const IN_DELETE: u32 = 0x200;
+/// A file in the folder was renamed away.
+pub const IN_MOVED_FROM: u32 = 0x40;
 
 /// An owned file descriptor, closed on drop.
 pub struct Fd(pub c_int);
@@ -78,7 +83,13 @@ pub fn inotify(dirs: &[&Path]) -> io::Result<Fd> {
     let fd = Fd(fd);
     for d in dirs {
         let c = CString::new(d.as_os_str().as_bytes()).map_err(io::Error::other)?;
-        let mask = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE;
+        let mask = IN_MODIFY
+            | IN_ATTRIB
+            | IN_CLOSE_WRITE
+            | IN_MOVED_FROM
+            | IN_MOVED_TO
+            | IN_CREATE
+            | IN_DELETE;
         if unsafe { inotify_add_watch(fd.0, c.as_ptr(), mask) } < 0 {
             return Err(io::Error::last_os_error());
         }

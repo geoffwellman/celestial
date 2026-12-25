@@ -703,6 +703,27 @@ pub(crate) fn store_archive(conn: &Connection) -> io::Result<Vec<Line>> {
         .collect())
 }
 
+/// The archive's lines in order, the last one included when it has no newline yet
+/// (see `follow::lines_with_last`). For a follow's base only: announcing takes
+/// `store_archive`, which leaves an unfinished line out.
+pub(crate) fn store_archive_all(conn: &Connection) -> io::Result<Vec<Line>> {
+    let mut st = conn
+        .prepare_cached("SELECT raw FROM mail_archive ORDER BY seq")
+        .io()?;
+    let rows = st
+        .query_map([], |r| r.get::<_, String>(0))
+        .io()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .io()?;
+    Ok(rows
+        .into_iter()
+        .map(|raw| Line {
+            next: 0,
+            raw: raw.into_bytes(),
+        })
+        .collect())
+}
+
 /// The archive's mark: its first and last sequence numbers. A follow takes two
 /// equal marks for the same archive; an import that replaces it moves them.
 pub(crate) fn archive_mark(conn: &Connection) -> io::Result<String> {
