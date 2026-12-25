@@ -27,6 +27,13 @@ let searchGates: Record<string, Promise<void>> = {}
 let searchStatus = 200
 // a part that answers with this status instead of its rows: "list:done", "list:archived", "item"
 let partStatus: Record<string, number> = {}
+// the item part's answers in order (200 for the item), then the usual ones; a part held until its promise resolves; a part whose
+// rows are given instead of the feed's (a list from before an item finished)
+let itemSeq: number[] = []
+let partGate: Record<string, Promise<void>> = {}
+let partOverride: Record<string, Item[]> = {}
+// every first answer is a new composition, as the server makes one per read; its stamp is a hash of the whole feed's items
+let composed = 0
 // the first answer's time moves when the feed changes, as the server's does: a part is read again then
 let lastFeed: WholeBacklogFeed | null = null
 let revision = 0
@@ -50,6 +57,10 @@ beforeEach(() => {
   searchGates = {}
   searchStatus = 200
   partStatus = {}
+  itemSeq = []
+  partGate = {}
+  partOverride = {}
+  composed = 0
   searched = { at: "2026-12-05T10:00:00.000Z", words: [], items: [], unavailable: [] }
   acts.length = 0
   reply = { status: 200, text: "ok" }
@@ -87,16 +98,20 @@ beforeEach(() => {
         const at = stampOf(feed)
         if (u.pathname === "/api/v2/backlog/list") {
           const part = u.searchParams.get("part") ?? ""
+          await partGate[`list:${part}`]
           if (partStatus[`list:${part}`]) return new Response("the list could not be read", { status: partStatus[`list:${part}`] })
+          if (partOverride[part]) return Response.json({ at, part, items: partOverride[part].map(rowOf) })
           return Response.json(partOf(feed, part, at))
         }
         if (u.pathname === "/api/v2/backlog/item") {
+          const seq = itemSeq.shift()
+          if (seq !== undefined && seq !== 200) return new Response("the item could not be read", { status: seq })
           if (partStatus.item) return new Response("the item could not be read", { status: partStatus.item })
           const it = feed.items.find((i) => i.ws === u.searchParams.get("ws") && i.product === u.searchParams.get("product") && i.id === u.searchParams.get("id"))
           if (!it) return new Response("no such item in this backlog", { status: 404 })
           return Response.json({ at, item: it })
         }
-        return Response.json(firstAnswer(feed, at))
+        return Response.json(firstAnswer(feed, `${at}#${++composed}`))
       }
       return Response.json(home())
     }),
@@ -122,9 +137,16 @@ const stampOf = (f: WholeBacklogFeed) => {
   }
   return `${f.at}#${revision}`
 }
+// the server's stamp: a short hash of the whole feed's items (the page only compares it)
+const stampOfItems = (f: WholeBacklogFeed) => {
+  let h = 0x811c9dc5
+  for (const c of JSON.stringify(f.items)) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193)
+  return (h >>> 0).toString(16).padStart(8, "0")
+}
 const firstAnswer = (f: WholeBacklogFeed, at: string): BacklogFeed => ({
   ...f,
   at,
+  stamp: stampOfItems(f),
   products: f.products.map((p) => ({
     ...p,
     top_rank: Math.max(0, ...f.items.filter((i) => i.ws === p.ws && i.product === p.name && !i.archived && i.rank !== null).map((i) => i.rank ?? 0)),
@@ -720,6 +742,102 @@ test("an archive that cannot be read says so on the Archived filter, and is neve
   await user.click(screen.getByRole("radio", { name: /^Archived/ }))
   expect(await screen.findByText("Couldn't read the archive, so what is in it is unknown.")).toBeInTheDocument()
   expect(screen.queryByText(/has no archived items/)).toBeNull()
+})
+
+// --- links, the stamp and the parts (b275, decided on #900) ----------------------------------------------------------
+// the feed with one archived item, b9, which the first answer does not hold: a link to it is read through the item part
+const archivedFeed = (over: Partial<Item> = {}) => {
+  const items = backlogFeed().items
+  const archived: Item = { ...items[2], id: "b9", title: "Old idea that was dropped", rank: null, status: "dropped", archived: true, why: "Why it was archived", acceptance: [{ id: "a1", text: "Archived criterion text", evidence: null }], verdict: null, prs: [], ...over }
+  return backlogFeed({
+    items: [...items, archived],
+    products: [
+      { ws: "alpha", name: "widget", state: "read", as_of: null, done: 1, archived: 1 },
+      { ws: "beta", name: "gadget", state: "read", as_of: null, done: 0, archived: 0 },
+    ],
+  })
+}
+const archivedAsks = () => asked.filter((u) => u.startsWith("/api/v2/backlog/list") && u.includes("part=archived")).length
+
+test("a link whose item answers an error is asked again, and opens once the item answers", async () => {
+  keepClock()
+  feed = archivedFeed()
+  itemSeq = [500, 200]
+  await open("/backlog?item=alpha%2Fwidget%2Fb9")
+  await settle()
+  await waitFor(() => expect(detail()).toHaveTextContent("b9 · Old idea that was dropped"))
+})
+
+test("a link to an item whose workspace is still being read (503) waits: no other item is selected in its place", async () => {
+  keepClock()
+  feed = archivedFeed()
+  itemSeq = [503, 200]
+  await open("/backlog?item=alpha%2Fwidget%2Fb9")
+  // nothing is selected in its place: the Selected item panel does not show the first item
+  expect(document.querySelector('section[aria-label="Selected item"]')?.textContent ?? "").not.toContain("Sign-in remembers the last workspace")
+  await settle()
+  await waitFor(() => expect(detail()).toHaveTextContent("b9 · Old idea that was dropped"))
+})
+
+test("a link the server says is not in this backlog (404) is given up, and the first item is selected", async () => {
+  keepClock()
+  feed = backlogFeed()
+  itemSeq = [404]
+  await open("/backlog?item=alpha%2Fwidget%2Fb99")
+  await waitFor(() => expect(detail()).toHaveTextContent("b1 · Sign-in remembers the last workspace"))
+})
+
+test("a linked item stays selected while its archived list is still being read, and no other item takes its place", async () => {
+  feed = archivedFeed()
+  const gate = Promise.withResolvers<void>()
+  partGate = { "list:archived": gate.promise }
+  await open("/backlog?item=alpha%2Fwidget%2Fb9")
+  await waitFor(() => expect(detail()).toHaveTextContent("b9 · Old idea that was dropped"))
+  expect(screen.queryByText("Sign-in remembers the last workspace")).toBeNull()
+  gate.resolve()
+})
+
+test("a linked item stays selected when its archived list cannot be read, and the words say so beside it", async () => {
+  feed = archivedFeed()
+  partStatus = { "list:archived": 500 }
+  await open("/backlog?item=alpha%2Fwidget%2Fb9")
+  await waitFor(() => expect(detail()).toHaveTextContent("b9 · Old idea that was dropped"))
+  expect(await screen.findByText("Couldn't read the archive, so what is in it is unknown.")).toBeInTheDocument()
+})
+
+test("a linked item is not swapped for the first row of a list read before the item was archived", async () => {
+  feed = archivedFeed()
+  const decoy: Item = { ...backlogFeed().items[2], id: "b8", title: "Decoy archived item", status: "dropped", archived: true, rank: null, verdict: null, prs: [], acceptance: [] }
+  partOverride = { archived: [decoy] }
+  await open("/backlog?item=alpha%2Fwidget%2Fb9")
+  await waitFor(() => expect(detail()).toHaveTextContent("b9 · Old idea that was dropped"))
+  expect(screen.getByRole("option", { name: /Decoy archived item/ })).toBeInTheDocument()
+})
+
+test("ten first answers with the same items ask an open archive once; a changed why asks it again", async () => {
+  keepClock()
+  feed = archivedFeed()
+  await open()
+  await userEvent.setup().click(screen.getByRole("radio", { name: /^Archived/ }))
+  await waitFor(() => expect(archivedAsks()).toBe(1))
+  for (let i = 0; i < 10; i++) await settle()
+  expect(archivedAsks()).toBe(1)
+  feed = archivedFeed({ why: "A changed why" })
+  await settle()
+  await waitFor(() => expect(archivedAsks()).toBe(2))
+  await waitFor(() => expect(within(detail()).getByRole("region", { name: "Why" })).toHaveTextContent("A changed why"))
+})
+
+test("an open search is asked again when an archived item the page does not hold is retitled", async () => {
+  keepClock()
+  const user = userEvent.setup()
+  feed = archivedFeed()
+  await open()
+  await user.type(searchBox(), "dropped")
+  await waitFor(() => expect(asked.filter((u) => u.includes("/api/v2/backlog/search") && u.includes("q=dropped")).length).toBe(1))
+  feed = archivedFeed({ title: "Retitled idea" })
+  await settle()
+  await waitFor(() => expect(asked.filter((u) => u.includes("/api/v2/backlog/search") && u.includes("q=dropped")).length).toBeGreaterThan(1))
 })
 
 test("a change while an item is open refreshes it, without a click", async () => {

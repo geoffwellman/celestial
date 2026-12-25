@@ -277,9 +277,14 @@ export const partPath = (part: "calls" | "call" | "cards" | "record", query: Rec
 // when the record does). `data` is the last part read and `path` the one it was read for, so a caller can keep drawing it
 // while the next is read; `error` is about the path asked for now, which is tried again. `lacks` says what an answer that
 // came is short of ("" for nothing): what it holds is drawn, and it too is an error, tried again.
-export function usePart<T>(path: string | null, version: string, lacks?: (data: T) => string): { data: T | null; path: string | null; error: string | null } {
-  const [read, setRead] = useState<{ data: T; path: string } | null>(null)
-  const [failed, setFailed] = useState<{ path: string; error: string } | null>(null)
+// the HTTP status a failed read carried (usePart's own throw sets it), or null
+const statusOf = (error: unknown): number | null =>
+  error instanceof Error && "status" in error && typeof error.status === "number" ? error.status : null
+// `status` is the HTTP status of the failure about this path (null for no answer), and `at` the time of the last good read of
+// `path`, which a caller shows when a later read fails (the data stays drawn).
+export function usePart<T>(path: string | null, version: string, lacks?: (data: T) => string): { data: T | null; path: string | null; error: string | null; status: number | null; at: number | null } {
+  const [read, setRead] = useState<{ data: T; path: string; at: number } | null>(null)
+  const [failed, setFailed] = useState<{ path: string; error: string; status: number | null } | null>(null)
   const [tries, setTries] = useState(0)
   useEffect(() => {
     if (!path) return
@@ -288,16 +293,16 @@ export function usePart<T>(path: string | null, version: string, lacks?: (data: 
     const ask = async () => {
       try {
         const response = await fetch(path, { signal: controller.signal, headers: { accept: "application/json" } })
-        if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
+        if (!response.ok) throw Object.assign(new Error(`${response.status} ${(await response.text()).slice(0, 120)}`), { status: response.status })
         const data = (await response.json()) as T
         if (controller.signal.aborted) return
-        setRead({ data, path })
+        setRead({ data, path, at: Date.now() })
         const short = lacks?.(data)
         if (short) throw new Error(short)
         setFailed(null)
       } catch (error) {
         if (controller.signal.aborted) return
-        setFailed({ path, error: error instanceof Error ? error.message : String(error) })
+        setFailed({ path, error: error instanceof Error ? error.message : String(error), status: statusOf(error) })
         timer = setTimeout(() => setTries((n) => n + 1), refreshMs(REFRESH_MS))
       }
     }
@@ -307,5 +312,11 @@ export function usePart<T>(path: string | null, version: string, lacks?: (data: 
       clearTimeout(timer)
     }
   }, [path, version, tries])
-  return { data: read?.data ?? null, path: read?.path ?? null, error: failed && failed.path === path ? failed.error : null }
+  return {
+    data: read?.data ?? null,
+    path: read?.path ?? null,
+    error: failed && failed.path === path ? failed.error : null,
+    status: failed && failed.path === path ? failed.status : null,
+    at: read?.at ?? null,
+  }
 }

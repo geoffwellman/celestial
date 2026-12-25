@@ -136,13 +136,17 @@ test_read_only_repo_is_in_no_risk_call_decision_or_rail_count() {
   _ro_down
 }
 
+# the item's own part (b275: the first answer and the lists hold no PRs) shows its linked PRs, verdict heads and evidence without
+# the read-only repo; and no list or search part names that repo at all, as a row or in words
 test_read_only_repo_is_in_no_backlog_link() {
   _ro_boot
-  local b
-  b="$(_ro_feed 'backlog?ws=alpha')"
-  assert_eq "$(printf '%s' "$b" | jq -c '[.items[].prs[].repo] | unique')" '["widget"]' || { _ro_down; return 1; }
-  assert_eq "$(printf '%s' "$b" | jq -c '[.items[].verdict.heads | keys[]]')" '["widget#12"]' || { _ro_down; return 1; }
-  assert_eq "$(printf '%s' "$b" | jq -c '[.items[].verdict.evidence[].path]')" '["notes/widget.md"]' || { _ro_down; return 1; }
+  local item parts
+  item="$(_ro_feed 'backlog/item?ws=alpha&product=widget&id=b1')"
+  assert_eq "$(printf '%s' "$item" | jq -c '[.item.prs[].repo] | unique')" '["widget"]' || { _ro_down; return 1; }
+  assert_eq "$(printf '%s' "$item" | jq -c '[.item.verdict.heads | keys[]]')" '["widget#12"]' || { _ro_down; return 1; }
+  assert_eq "$(printf '%s' "$item" | jq -c '[.item.verdict.evidence[].path]')" '["notes/widget.md"]' || { _ro_down; return 1; }
+  parts="$(_ro_feed 'backlog?ws=alpha')$(_ro_feed 'backlog/list?ws=alpha&part=all')$(_ro_feed 'backlog/list?ws=alpha&part=done')$(_ro_feed 'backlog/list?ws=alpha&part=archived')$(_ro_feed 'backlog/list?ws=alpha&part=week')$(_ro_feed 'backlog/search?ws=alpha&q=widget')"
+  case "$parts" in *client-infra*) printf 'a list or search part names the read-only repo: %s\n' "$parts" | cut -c1-400; _ro_down; return 1 ;; esac
   _ro_down
 }
 

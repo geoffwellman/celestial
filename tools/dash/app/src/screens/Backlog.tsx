@@ -337,10 +337,12 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const [said, setSaid] = useState("")
   // the link (?item=, with its shown mark) the page has opened: a link opens once, and a later link of the same item opens again
   const [opened, setOpened] = useState<string | null>(null)
+  // the view (status, product and search) the link opened in: the linked item stands while the view is still that one
+  const [openedView, setOpenedView] = useState("")
   const { pressing, press } = usePress()
   const data = feed.data
   // every part is read again when the first answer moves: a change to the backlog moves it
-  const version = data?.at ?? ""
+  const version = data?.stamp ?? ""
   const products = data?.products ?? []
   const inProduct = (x: { ws: string; product?: string; name?: string }) => product === "all" || productKey(x) === product
 
@@ -352,6 +354,8 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const archiveList = usePart<ListPart>(archiveWant, version)
   const doneRows = doneWant && doneList.path === doneWant ? (doneList.data?.items ?? null) : null
   const archiveRows = archiveWant && archiveList.path === archiveWant ? (archiveList.data?.items ?? null) : null
+  // a list that failed after a good read keeps its rows; the words say when they were read
+  const listAt = status === "archived" ? archiveList.at : finished ? doneList.at : null
 
   const productChoices = [
     { value: "all", label: "All products" },
@@ -388,8 +392,8 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   // hold is the server's.
   const held: Row[] = [...(data?.items ?? []), ...(doneRows ?? []), ...(archiveRows ?? [])]
   const heldBy = new Map(held.map((r) => [itemKey(r), r]))
-  const pageStamp = held.map((i) => `${itemKey(i)}\u0001${i.status}\u0001${i.archived === true ? 1 : 0}\u0001${i.title}`).join("\u0002")
-  const search = useBacklogSearch(ws, query, pageStamp)
+  // the server's search is asked again when the stamp moves (any item's fields, the archive's included)
+  const search = useBacklogSearch(ws, query, data?.stamp ?? "")
   const candidates = new Map<string, Row>()
   if (searching) {
     for (const i of held) if (searchHit(i, parts)) candidates.set(itemKey(i), i)
@@ -418,14 +422,21 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const askedOnPage = !!asked && (ws === "all" || asked.startsWith(`${ws}/`)) && (!onlyProduct || asked.startsWith(`${onlyProduct}/`))
   const showing = `${asked}#${shownMark}`
   const linkPending = askedOnPage && opened !== showing
+  // A LINK THAT HAS OPENED STANDS (b275, #900): the linked item stays selected, drawn from what was read of it, until the list
+  // holds it or he picks another item, changes the filters or searches. Nothing else is drawn in its place meanwhile.
+  const view = `${status}|${product}|${query}`
+  const pinned = askedOnPage && !linkPending && openedView === view && !picked
+  const linkedKey = (linkPending || pinned) && asked ? asked : null
   const wantKey = picked ?? (askedOnPage ? asked : null)
   const inList = wantKey ? list.find((i) => itemKey(i) === wantKey) : undefined
-  // while a link is still to open, no other item of the list is shown in its place
-  const current = inList ?? (linkPending ? null : (list[0] ?? null))
-  const detailKey = current ? itemKey(current) : linkPending && asked ? asked : null
+  // while the link is still to open, or stands without the list holding it, no other item of the list is shown in its place
+  const current0 = inList ?? (linkPending || pinned ? null : (list[0] ?? null))
+  const detailKey = current0 ? itemKey(current0) : linkedKey
   const detailPath = detailKey ? itemPathOf(detailKey) : null
   const detail = usePart<ItemPart>(detailPath, version)
   const detailItem = detailPath && detail.path === detailPath ? (detail.data?.item ?? null) : null
+  const linkedRow: Row | null = linkedKey && detailItem && itemKey(detailItem) === linkedKey ? rowOfItem(detailItem) : null
+  const current = inList ?? (linkPending ? null : pinned ? linkedRow : (list[0] ?? null))
   const detailState: "reading" | "failed" | "read" = detailItem ? "read" : detail.error ? "failed" : "reading"
   const detailRow: Row | null = current ?? (linkPending && detailItem ? rowOfItem(detailItem) : null)
   useEffect(() => {
@@ -433,17 +444,20 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     const row = data?.items.find((i) => itemKey(i) === asked)
     const it = detailItem && itemKey(detailItem) === asked ? detailItem : null
     if (!row && !it) {
-      // not in this backlog: nothing to open, and the page says so in its own list
-      if (detail.error && detailPath === itemPathOf(asked)) setOpened(showing)
+      // THE SERVER SAYS (404): not in this backlog, and its workspace and archive are read. Only that gives the link up, and only
+      // with the first answer in; any other answer (503 while the workspace is read, an error) keeps it pending, tried again
+      if (data && detail.status === 404 && detailPath === itemPathOf(asked)) setOpened(showing)
       return
     }
     const x = row ?? rowOfItem(it!)
+    const nextStatus = x.archived ? "archived" : DONE_STATUSES.includes(x.status) ? "done" : "open"
     setPicked(null)
     setQuery("")
     if (!onlyProduct) setChosen(productKey(x))
-    setStatus(x.archived ? "archived" : DONE_STATUSES.includes(x.status) ? "done" : "open")
+    setStatus(nextStatus)
+    setOpenedView(`${nextStatus}|${onlyProduct ?? productKey(x)}|`)
     setOpened(showing)
-  }, [linkPending, asked, showing, data, detailItem, detail.error, detailPath, onlyProduct])
+  }, [linkPending, asked, showing, data, detailItem, detail.status, detailPath, onlyProduct])
 
   // One change at a time, sent as cel backlog would: the page says it is doing it at once, then what came of it. cel's refusal
   // comes in its own words; when cel gives no answer at all the page says it does not know, and reads the backlog again.
@@ -532,6 +546,10 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     }
     // the finished items and the archive, while their list is read: said in place, never as an empty filter
     const listSaid = !searching && statusRows === null ? (listError ? `Couldn't read ${readingWhat}, so what is in ${status === "archived" ? "it" : "them"} is unknown.` : `Reading ${readingWhat}.`) : null
+    // a list that failed after a good read: its rows stay, and the words say when they were read
+    const listStale = !searching && statusRows !== null && listError && listAt !== null ? `Couldn't read ${readingWhat} again, so what is in ${status === "archived" ? "it" : "them"} is as of ${hhmm(listAt)}.` : null
+    // an item that failed after a good read: the same, for its why, criteria and history
+    const itemStale = detailItem && detail.error && detail.at !== null ? `Couldn't read this item again, so it is shown as of ${hhmm(detail.at)}.` : null
     // All products: the readable ones with nothing under this status are named in one line after the list, so the first
     // screen shows the products that hold items. A product whose backlog could not be read keeps its own line; a loading
     // or unavailable product shows here only while nothing is listed.
@@ -544,11 +562,14 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     return (
       <>
         {listSaid && <p className="empty">{listSaid}</p>}
+        {listStale && <p className="empty">{listStale}</p>}
         {notes.map((p) => (
           <p key={productKey(p)} className="empty">
             {noteFor(p)}
           </p>
         ))}
+        {pinned && !detailRow && <p className="empty">{detail.error ? "Couldn't read the item, so what is in it is unknown." : "Reading the item."}</p>}
+        {itemStale && <p className="empty">{itemStale}</p>}
         {(list.length > 0 || detailRow) && (
           <ListDetail
             label={searching ? `Search: ${words}` : "Backlog items"}

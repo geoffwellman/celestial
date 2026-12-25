@@ -246,6 +246,64 @@ test('dashboard: a checkpoint record gate.py cannot count is unavailable, never 
   assert.deepEqual(feed.products.map((p) => [p.product, p.unavailable === true, p.unlabelled]), [['widget', false, 1]]);
 });
 
+// THE BACKLOG'S STAMP AND ITEM ANSWERS (b275, decided on #900): the first answer carries a stamp that holds while the items hold
+// and moves when one changes; one item answers 404 only once its workspace's backlog and archive are read and hold no such item,
+// 503 with words while either is still being read or cannot be read, and 404 for a workspace the first answer does not name.
+const backlogBin = async (t, { items, archived = [], wait = false }) => {
+  const bin = await mkdtemp(join(tmpdir(), 'cel-backlog-stamp-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  // the server runs with PATH set to the fixture bin alone, so the gate waits on builtins only (no sleep)
+  const gate = wait ? `while [ ! -f "${bin}/go" ]; do :; done\n` : '';
+  await writeFile(join(bin, 'cel'), `#!/bin/sh\necho "$*" >> "${bin}/calls"\n[ "$1 $2" = "backlog list" ] || exit 1\n${gate}case " $* " in *" --archived "*) printf '%s' '${JSON.stringify(archived)}' ;; *) printf '%s' '${JSON.stringify(items)}' ;; esac\n`, { mode: 0o700 });
+  return bin;
+};
+const bootBacklog = async (t, opts) => {
+  const bin = await backlogBin(t, opts);
+  const s = await boot(t, 'dash', { CEL_DASH_CEL: join(bin, 'cel') });
+  await session(s);
+  await mkdir(join(s.dir, '.cel'), { recursive: true });
+  return { s, bin };
+};
+const stampItems = [{ id: 'b1', product: 'widget', title: 'first', rank: 1, status: 'building', why: 'a why', acceptance: [], prs: [] }];
+
+test('dashboard: the first answer carries a stamp that holds while the items hold and moves when one changes', { timeout: 20000 }, async (t) => {
+  const first = await bootBacklog(t, { items: stampItems });
+  const a = JSON.parse((await first.s.call('/api/v2/backlog?ws=test')).text);
+  assert.equal(typeof a.stamp, 'string');
+  const again = await bootBacklog(t, { items: stampItems });
+  const b = JSON.parse((await again.s.call('/api/v2/backlog?ws=test')).text);
+  assert.equal(b.stamp, a.stamp);
+  const changed = await bootBacklog(t, { items: [{ ...stampItems[0], why: 'a changed why' }] });
+  const c = JSON.parse((await changed.s.call('/api/v2/backlog?ws=test')).text);
+  assert.notEqual(c.stamp, a.stamp);
+});
+
+test('dashboard: an item answers 503 while its workspace is still being read, 404 once read and absent, and 404 for a workspace not named', { timeout: 30000 }, async (t) => {
+  const { s, bin } = await bootBacklog(t, { items: stampItems, wait: true });
+  // cold start: the cel that reads the backlog is held (the first answer starts the read, as a page does); the item is not
+  // known yet, so 503 with words, never 404
+  await s.call('/api/v2/backlog?ws=test');
+  const cold = await s.call('/api/v2/backlog/item?ws=test&product=widget&id=b9');
+  assert.equal(cold.status, 503);
+  const coldFeed = (await s.call('/api/v2/backlog?ws=test')).text;
+  assert.match(cold.text, /still being read/, `cold answer ${cold.text}; first answer ${coldFeed}; calls ${await readFile(join(bin, 'calls'), 'utf8').catch(() => 'none')}`);
+  // read and absent: the backlog and its archive are read and hold no b9 - a 404
+  await writeFile(join(bin, 'go'), '');
+  let answer = null;
+  for (let i = 0; i < 100 && !answer; i++) {
+    const got = JSON.parse((await s.call('/api/v2/backlog?ws=test')).text);
+    if (!got.loading.length) answer = got;
+    else await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(answer, 'the backlog never finished reading');
+  const absent = await s.call('/api/v2/backlog/item?ws=test&product=widget&id=b9');
+  assert.equal(absent.status, 404, `absent ${absent.text}; answer ${JSON.stringify(answer)}; calls ${await readFile(join(bin, 'calls'), 'utf8').catch(() => 'none')}`);
+  // a workspace the first answer does not name is a 404 too (not the 400 the workspace filter gives)
+  assert.equal((await s.call('/api/v2/backlog/item?ws=nope&product=widget&id=b1')).status, 404);
+  // and an item it holds answers whole
+  assert.equal((await s.call('/api/v2/backlog/item?ws=test&product=widget&id=b1')).status, 200);
+});
+
 test('dashboard: the backlog feed reads one known workspace, open and done items, with its PR reviews, and takes no writes', { timeout: 20000 }, async (t) => {
   const bin = await mkdtemp(join(tmpdir(), 'cel-backlog-'));
   const items = [

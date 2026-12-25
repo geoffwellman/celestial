@@ -586,7 +586,14 @@ EOF
   chmod +x "$T/backlog"
   printf 'name: bundle\nrepos:\n  - {name: tool, url: "git@forge.example.invalid:team/tool.git", forge: forgejo, host: forge.example.invalid}\n' > "$T/bundle/workspace.yaml"
 }
-_v2_links_ready() { _v2_get "$(_v2_url 'backlog?ws=all')" | jq -e '[.items[].prs[0].url] | length == 2 and all(. != null)' >/dev/null; }
+# each open item's first linked PR's address, read from the item's own part (b275: the first answer holds no PRs), as [ws, url]
+_v2_item_urls() {
+  local ws p id
+  _v2_get "$(_v2_url 'backlog?ws=all')" | jq -r '.items[] | [.ws, .product, .id] | @tsv' | while IFS=$'\t' read -r ws p id; do
+    _v2_get "$(_v2_url "backlog/item?ws=$ws&product=$p&id=$id")" | jq -c --arg ws "$ws" '[$ws, .item.prs[0].url]'
+  done | jq -cs 'sort'
+}
+_v2_links_ready() { _v2_item_urls | jq -e 'length == 2 and all(.[1] != null)' >/dev/null; }
 
 # A change that lands while a backlog read is in flight: the read that answers the change starts after the read in flight,
 # which answered the order from before it, so the feed after the change has the change. The first open list is held 3 s.

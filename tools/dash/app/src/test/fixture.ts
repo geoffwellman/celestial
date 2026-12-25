@@ -419,7 +419,7 @@ export const backlogItems = (): Item[] => [
 ]
 
 // the whole feed the server holds (its items with their why, criteria and history): the tests serve its parts from it
-export type WholeBacklogFeed = Omit<BacklogFeed, "items"> & { items: Item[] }
+export type WholeBacklogFeed = Omit<BacklogFeed, "items" | "stamp"> & { items: Item[] }
 
 export const backlogFeed = (over: Partial<WholeBacklogFeed> = {}): WholeBacklogFeed => ({
   at: "2026-12-05T10:00:00.000Z",

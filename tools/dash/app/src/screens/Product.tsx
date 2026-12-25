@@ -56,7 +56,9 @@ function Overview({ row, home, inbox }: { row: ProductRow; home: Home; inbox: De
   // THIS WEEK: the items whose current verdict the lead set in the seven days before the backlog was read, counted by that verdict.
   // The verdicts come as their own part (the feed's week list), read when this overview is open: the finished items are not in the first answer.
   const weekPath = read ? backlogPath("list", { ws: row.ws, part: "week" }) : null
-  const weekPart = usePart<WeekPart>(weekPath, backlog.data?.at ?? "")
+  // the week's verdicts are cut at the read they were asked at; a verdict set since moves the stamp, and the window is applied to
+  // the current read below, so an older verdict drops out of the week without a new read
+  const weekPart = usePart<WeekPart>(weekPath, backlog.data?.stamp ?? "")
   const weekRows = weekPath && weekPart.path === weekPath ? (weekPart.data?.items ?? null) : null
   const weekEnd = read ? Date.parse(read.at) : NaN
   const week = read && weekRows ? weekRows.filter((i) => productKey(i) === key && i.verdict?.at && Number.isFinite(weekEnd) && weekEnd - Date.parse(i.verdict.at) <= 7 * 86400000 && Date.parse(i.verdict.at) <= weekEnd) : undefined

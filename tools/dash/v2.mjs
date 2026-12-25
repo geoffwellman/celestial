@@ -26,7 +26,7 @@ import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 import { reviewOf } from './review.mjs';
 import { callOfCard, cardProduct, isRiskCard, riskFirst, riskPart } from './risk.mjs';
-import { DONE_STATUS, PARTS, backlogFirst, backlogItem, backlogList, backlogSearch as searchRows } from './backlog.mjs';
+import { DONE_STATUS, PARTS, backlogFirst, backlogItemAnswer, backlogList, backlogSearch as searchRows } from './backlog.mjs';
 import { liveTtl } from './livetalk.mjs';
 import { botsDir, stateDir } from '../bots/dirs.mjs';
 import { dayOf, readStore } from '../bots/store.mjs';
@@ -4699,6 +4699,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     // the screen feeds that have a copy from before a restart answer at once from it (SAVED FIRST), before any read of the
     // workspaces: a cold start does not wait on the registry, the workspace files or the reads behind them
     if (savedFor(name, url)) { sendSaved(res, await savedRoute(name, req, url)); return true; }
+    // one item whole (the Backlog screen's link, b275): 200 with it; 404 only once its workspace's backlog and archive are read
+    // and hold no such item, or the first answer does not name the workspace; 503 with words while either is still read
+    if (name === 'backlog/item') {
+      const product = url.searchParams.get('product') || '';
+      const id = url.searchParams.get('id') || '';
+      const ws = url.searchParams.get('ws') || '';
+      if (!WORD.test(product) || !BL_ID.test(id)) { res.writeHead(400).end('an item is named by its workspace, product and id'); return true; }
+      if (!(await workspaces()).some((w) => w.name === ws)) { res.writeHead(404, { 'cache-control': 'no-store' }).end('no such workspace in this backlog'); return true; }
+      const wss = await scope(url);
+      const got = backlogItemAnswer((await answer('backlog', null, url, wss)).v, { ws, product, id });
+      if (got.code === 200) { json(res, 200, got.body); return true; }
+      res.writeHead(got.code, { 'cache-control': 'no-store' }).end(got.words);
+      return true;
+    }
     const wss = await scope(url);
     if (!wss) { res.writeHead(400).end('unknown workspace'); return true; }
     // what the Risk page asks for after its first answer
@@ -4715,14 +4729,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       const part = url.searchParams.get('part') || '';
       if (!PARTS.includes(part)) { res.writeHead(400).end('a backlog list is done, archived, all or week'); return true; }
       json(res, 200, backlogList((await answer('backlog', null, url, wss)).v, part)); return true;
-    }
-    if (name === 'backlog/item') {
-      const product = url.searchParams.get('product') || '';
-      const id = url.searchParams.get('id') || '';
-      if (!WORD.test(product) || !BL_ID.test(id)) { res.writeHead(400).end('an item is named by its workspace, product and id'); return true; }
-      const got = backlogItem((await answer('backlog', null, url, wss)).v, { ws: url.searchParams.get('ws') || '', product, id });
-      if (!got) { res.writeHead(404, { 'cache-control': 'no-store' }).end('no such item in this backlog'); return true; }
-      json(res, 200, got); return true;
     }
     if (name === 'backlog/search') {
       const words = (url.searchParams.get('q') || '').slice(0, 200).split(/\s+/).filter(Boolean);

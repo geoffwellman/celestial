@@ -75,6 +75,8 @@ export interface BacklogProduct {
 
 export interface BacklogFeed {
   at: string
+  // a short hash of the whole feed's items, which every part is cut from: a part is read again when it moves (not for each `at`)
+  stamp: string
   workspaces: string[]
   products: BacklogProduct[]
   items: Row[]

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // THE BACKLOG SCREEN'S ANSWERS (b275). Each is cut from the backlog's whole feed (v2.mjs backlogFeed: every product's items as
 // `cel backlog list` gives them, each linked PR's reviews). The whole feed carries every item's why, criteria, notes and history,
 // and it grows with every finished item, so the page is never sent it. Its first answer holds the open items as the list draws
@@ -16,6 +18,19 @@ export const rowOf = (it) => ({
 });
 
 const isOpen = (it) => it.archived !== true && !DONE_STATUS.has(it.status);
+
+// THE STAMP: a short hash of the whole feed's items, everything the parts are cut from. The page asks a part again only when it
+// moves (or after a failure), so an unchanged backlog is not read again for every new first answer. Computed once per composed
+// feed object (a WeakMap keyed by the feed), not per request.
+const stamps = new WeakMap();
+export function stampOf(feed) {
+  let s = stamps.get(feed);
+  if (s === undefined) {
+    s = createHash('sha256').update(JSON.stringify(feed.items)).digest('hex').slice(0, 16);
+    stamps.set(feed, s);
+  }
+  return s;
+}
 // The first answer: the open items' rows in the feed's order, and each product with its counts (done, archived) and its top
 // rank, which is the most a rank can move to (cel ranks the finished items too). Nothing else.
 export function backlogFirst(feed) {
@@ -23,6 +38,7 @@ export function backlogFirst(feed) {
   for (const it of feed.items) if (it.archived !== true && it.rank !== null) top.set(`${it.ws}/${it.product}`, Math.max(top.get(`${it.ws}/${it.product}`) ?? 0, it.rank));
   return {
     at: feed.at,
+    stamp: stampOf(feed),
     workspaces: feed.workspaces,
     products: feed.products.map((p) => ({ ...p, top_rank: top.get(`${p.ws}/${p.name}`) ?? 0 })),
     items: feed.items.filter(isOpen).map(rowOf),
@@ -56,6 +72,19 @@ export function backlogList(feed, part) {
 export function backlogItem(feed, { ws, product, id }) {
   const it = feed.items.find((x) => x.ws === ws && x.product === product && x.id === id);
   return it ? { at: feed.at, item: it } : null;
+}
+
+// THE ITEM'S ANSWER, which says whether the item is missing or not yet known: 200 with the item; 404 only when the item's workspace
+// is named by the first answer and its backlog and its archive have both been read and hold no such item (or the workspace is not
+// named at all); 503 with words while that workspace's backlog or archive is still being read or could not be read.
+export function backlogItemAnswer(feed, key) {
+  if (!feed.workspaces.includes(key.ws)) return { code: 404, words: 'no such workspace in this backlog' };
+  const got = backlogItem(feed, key);
+  if (got) return { code: 200, body: got };
+  const unread = feed.loading.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`archive:${key.ws}`);
+  if (!unread) return { code: 404, words: 'no such item in this backlog' };
+  const busy = feed.unavailable.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`archive:${key.ws}`) ? 'could not be read' : 'is still being read';
+  return { code: 503, words: `the backlog of ${key.ws} ${busy}, so ${key.id} is not known yet` };
 }
 
 // THE SEARCH RULE (cel's `backlog search`, lib/backlog.sh _backlog_do_search; mirrored in tools/dash/app/src/backlog.ts, searchHit
