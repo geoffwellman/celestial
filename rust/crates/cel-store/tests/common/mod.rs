@@ -6,12 +6,109 @@
 #![allow(dead_code)]
 
 use cel_format::mailboxes::Mailboxes;
-use cel_store::switch::{back, switch};
+use cel_store::switch::{back, reconcile, switch};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+/// The exit status a kill seam leaves (see `CEL_STORE_KILL`).
+pub const KILLED: i32 = 99;
+
+/// The steps of a back, in order, each a kill seam.
+pub const BACK_STEPS: [&str; 7] = [
+    "reconciled",
+    "begun",
+    "sized",
+    "rewriting",
+    "written",
+    "restored",
+    "flipped",
+];
+
+/// The child a kill test's `child` test calls: runs one switch, back or
+/// reconcile in this process when a parent test asks for it. Without the
+/// parent's environment it does nothing.
+pub fn child_main() {
+    let Ok(verb) = std::env::var("KILL_VERB") else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var("KILL_DIR").unwrap());
+    let ws = std::env::var("KILL_WS").unwrap();
+    let r = match verb.as_str() {
+        "switch" => switch(&dir, &ws),
+        "back" => back(&dir, &ws),
+        _ => reconcile(&dir, &ws),
+    };
+    match r {
+        Ok(Ok(said)) => println!("CHILD said {said}"),
+        Ok(Err(why)) => println!("CHILD refused {why}"),
+        Err(e) => println!("CHILD failed {e}"),
+    }
+    std::process::exit(0);
+}
+
+pub fn child_cmd(
+    dir: &Path,
+    verb: &str,
+    seams: &[(&str, &Path)],
+    values: &[(&str, &str)],
+) -> Command {
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", "child", "--nocapture", "--test-threads=1"])
+        .env("CEL_TESTING", "1")
+        .env("KILL_VERB", verb)
+        .env("KILL_DIR", dir)
+        .env("KILL_WS", WS)
+        .env_remove("CEL_STORE_KILL")
+        .env_remove("CEL_STORE_FAIL")
+        .env_remove("CEL_STORE_PAUSE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, p) in seams {
+        c.env(k, p);
+    }
+    for (k, v) in values {
+        c.env(k, v);
+    }
+    c
+}
+
+/// What a child did: its exit status, and the line it printed about its command.
+pub struct Ran {
+    pub code: i32,
+    pub said: String,
+}
+
+pub fn ran(o: Output) -> Ran {
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    // libtest writes "test child ... " before the child's own line, on the same line.
+    let said = text
+        .lines()
+        .find_map(|l| l.find("CHILD ").map(|i| l[i..].to_string()))
+        .unwrap_or_default();
+    Ran {
+        code: o.status.code().unwrap_or(-1),
+        said,
+    }
+}
+
+/// Runs `verb` in a child that exits at `step`, as a kill would leave things.
+pub fn killed_at(dir: &Path, verb: &str, step: &str) -> Ran {
+    let out = child_cmd(dir, verb, &[], &[("CEL_STORE_KILL", step)])
+        .output()
+        .unwrap();
+    let r = ran(out);
+    assert_eq!(r.code, KILLED, "{verb} is killed at {step}: {}", r.said);
+    r
+}
+
+/// Runs `verb` in a child, to its end.
+pub fn run(dir: &Path, verb: &str) -> Ran {
+    ran(child_cmd(dir, verb, &[], &[]).output().unwrap())
+}
 
 pub const WS: &str = "w";
 

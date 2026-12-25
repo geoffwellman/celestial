@@ -534,6 +534,53 @@ pub(crate) fn end_of(conn: &Connection) -> io::Result<u64> {
     .map(|v| v.unwrap_or(0) as u64)
 }
 
+/// The last row's sequence number, 0 for none: where a follow that begins now
+/// stands.
+pub(crate) fn last_seq(conn: &Connection) -> io::Result<i64> {
+    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM mail", [], |r| r.get(0))
+        .io()
+}
+
+/// The last row that starts before `pos` (a mailbox offset), 0 for none: the
+/// rows before a follow's place, all of them seen.
+pub(crate) fn seq_before(conn: &Connection, pos: u64) -> io::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM mail WHERE off < ?1",
+        [pos as i64],
+        |r| r.get(0),
+    )
+    .io()
+}
+
+/// Where the last row at or before `seq` ends in the mailbox file, its newline
+/// included: where the line after it starts. 0 for none.
+pub(crate) fn end_through(conn: &Connection, seq: i64) -> io::Result<u64> {
+    conn.query_row(
+        "SELECT off + length(CAST(raw AS BLOB)) + nl FROM mail WHERE seq <= ?1 ORDER BY seq DESC LIMIT 1",
+        [seq],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .io()
+    .map(|v| v.unwrap_or(0) as u64)
+}
+
+/// The rows after `seq`, in order: each row's sequence number, its text, and
+/// whether a newline ends it.
+pub(crate) fn rows_after(conn: &Connection, seq: i64) -> io::Result<Vec<(i64, String, bool)>> {
+    let mut st = conn
+        .prepare_cached("SELECT seq, raw, nl FROM mail WHERE seq > ?1 ORDER BY seq")
+        .io()?;
+    let rows = st
+        .query_map([seq], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? == 1))
+        })
+        .io()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .io();
+    rows
+}
+
 /// Whether the mailbox holds any line.
 pub(crate) fn has_rows(conn: &Connection) -> io::Result<bool> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM mail)", [], |r| {

@@ -12,88 +12,16 @@ use cel_store::switch::{back, reconcile, switch};
 use cel_store::{mixed, Store};
 use common::*;
 use std::fs::{File, OpenOptions};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-const KILLED: i32 = 99;
 const LATE: &str =
     r#"{"id":"2000","ts":"t","to":"root","from":"late","kind":"status","message":"a late writer"}"#;
 
-/// The child: runs one command in this process when a parent test asks for it.
-/// Without the parent's environment it does nothing.
+/// The child a parent test starts: `common::child_main` does its command.
 #[test]
 fn child() {
-    let Ok(verb) = std::env::var("KILL_VERB") else {
-        return;
-    };
-    let dir = PathBuf::from(std::env::var("KILL_DIR").unwrap());
-    let ws = std::env::var("KILL_WS").unwrap();
-    let r = match verb.as_str() {
-        "switch" => switch(&dir, &ws),
-        "back" => back(&dir, &ws),
-        _ => reconcile(&dir, &ws),
-    };
-    match r {
-        Ok(Ok(said)) => println!("CHILD said {said}"),
-        Ok(Err(why)) => println!("CHILD refused {why}"),
-        Err(e) => println!("CHILD failed {e}"),
-    }
-    std::process::exit(0);
-}
-
-fn child_cmd(dir: &Path, verb: &str, seams: &[(&str, &Path)], values: &[(&str, &str)]) -> Command {
-    let mut c = Command::new(std::env::current_exe().unwrap());
-    c.args(["--exact", "child", "--nocapture", "--test-threads=1"])
-        .env("CEL_TESTING", "1")
-        .env("KILL_VERB", verb)
-        .env("KILL_DIR", dir)
-        .env("KILL_WS", WS)
-        .env_remove("CEL_STORE_KILL")
-        .env_remove("CEL_STORE_FAIL")
-        .env_remove("CEL_STORE_PAUSE")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, p) in seams {
-        c.env(k, p);
-    }
-    for (k, v) in values {
-        c.env(k, v);
-    }
-    c
-}
-
-/// What a child did: its exit status, and the line it printed about its command.
-struct Ran {
-    code: i32,
-    said: String,
-}
-
-fn ran(o: Output) -> Ran {
-    let text = String::from_utf8_lossy(&o.stdout).into_owned();
-    // libtest writes "test child ... " before the child's own line, on the same line.
-    let said = text
-        .lines()
-        .find_map(|l| l.find("CHILD ").map(|i| l[i..].to_string()))
-        .unwrap_or_default();
-    Ran {
-        code: o.status.code().unwrap_or(-1),
-        said,
-    }
-}
-
-/// Runs `verb` in a child that exits at `step`, as a kill would leave things.
-fn killed_at(dir: &Path, verb: &str, step: &str) -> Ran {
-    let out = child_cmd(dir, verb, &[], &[("CEL_STORE_KILL", step)])
-        .output()
-        .unwrap();
-    let r = ran(out);
-    assert_eq!(r.code, KILLED, "{verb} is killed at {step}: {}", r.said);
-    r
-}
-
-fn run(dir: &Path, verb: &str) -> Ran {
-    ran(child_cmd(dir, verb, &[], &[]).output().unwrap())
+    child_main();
 }
 
 /// A late writer: a mailbox opened before the seal, which still writes after it.
@@ -183,16 +111,6 @@ fn prune_two(mb: &dyn Mailboxes, ws: &str) {
     held.rewrite(format!("{}\n", kept.join("\n")).as_bytes())
         .unwrap();
 }
-
-const BACK_STEPS: [&str; 7] = [
-    "reconciled",
-    "begun",
-    "sized",
-    "rewriting",
-    "written",
-    "restored",
-    "flipped",
-];
 
 #[test]
 fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled() {

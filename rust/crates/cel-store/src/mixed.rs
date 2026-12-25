@@ -6,12 +6,14 @@
 //! and a bring-back hold the same locks, so the answer cannot change while the
 //! writer holds one. A writer that finds the answer moved lets go and tries again.
 
-use crate::db::Store;
+use crate::db::{self, Store};
 use crate::holder::{holder, Holder};
 use cel_format::mailboxes::{Files, Follow, Held, Mailboxes, RawLine, Stamp};
+use rusqlite::Connection;
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -35,29 +37,243 @@ pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
     })
 }
 
-/// A follow of a workspace that cannot be read yet. It announces nothing, and
-/// nothing of the mail before the moment it can be read. Once it can be read,
-/// it follows from the end of the mail then, as a follow begun there would:
-/// the old mail is never announced, and the mail after that is.
-struct Deferred {
-    dir: PathBuf,
-    ws: String,
-    follow: Option<Box<dyn Follow>>,
+/// What a look reads the state of: the mailbox file, the store's file and its
+/// log, each as (inode, size, mode, mtime, ctime), or None when absent. A look
+/// asks who holds the mail, and reads, only when one of them changed: a switch
+/// seals the mailbox, a back writes the store's log, a line grows the mailbox.
+type Mark = (u64, u64, u32, i64, i64, i64, i64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Marks([Option<Mark>; 3]);
+
+fn mark(p: &Path) -> Option<Mark> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((
+        m.ino(),
+        m.len(),
+        m.mode() & 0o7777,
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ))
 }
 
-impl Follow for Deferred {
-    fn new_lines(&mut self) -> Vec<Vec<u8>> {
-        if let Some(f) = self.follow.as_mut() {
-            return f.new_lines();
+impl Marks {
+    fn of(dir: &Path, ws: &str) -> Marks {
+        let db = Store::at(dir).file(ws);
+        let wal = PathBuf::from(format!("{}-wal", db.display()));
+        Marks([
+            mark(&dir.join(format!("{ws}.jsonl"))),
+            mark(&db),
+            mark(&wal),
+        ])
+    }
+}
+
+/// Where a follow stands, in the terms of the holder that keeps the mail: a
+/// byte offset in the mailbox file, or the sequence number of the last row it
+/// announced. The store keeps each row's offset, so the two name one place, and
+/// a switch or a back turns one into the other.
+#[derive(Clone, Copy)]
+enum At {
+    /// The mail could not be read when the follow began. It starts where the
+    /// mail ends once it can be read, as a follow begun there would.
+    Unread,
+    /// `pos` is the offset of the first line not yet announced; `ino` is the
+    /// mailbox file it was read from.
+    Files {
+        pos: u64,
+        ino: Option<u64>,
+    },
+    Store {
+        seq: i64,
+    },
+}
+
+/// Where a follow begun now stands, in `who`'s terms: at the end of the mail.
+fn here(dir: &Path, ws: &str, who: Holder) -> io::Result<At> {
+    Ok(match who {
+        Holder::Files => match std::fs::metadata(dir.join(format!("{ws}.jsonl"))) {
+            Ok(m) => At::Files {
+                pos: m.len(),
+                ino: Some(m.ino()),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => At::Files { pos: 0, ino: None },
+            Err(e) => return Err(e),
+        },
+        Holder::Store => match Store::at(dir).open_read(ws)? {
+            Some(c) => At::Store {
+                seq: db::last_seq(&c)?,
+            },
+            None => At::Unread,
+        },
+    })
+}
+
+/// A follow of one workspace, kept wherever its mail is kept. A look asks the
+/// holder, and reads what it keeps, only when [`Marks`] changed since the last
+/// look. A change of holder carries the place over, so a line is announced
+/// once, whichever holder kept it: the switch and the back never re-announce
+/// the mail already seen, and never skip the mail that arrives after them.
+struct MixedFollow {
+    dir: PathBuf,
+    ws: String,
+    at: At,
+    /// The holder the last look found (None: the workspace cannot be read), and
+    /// the marks it found it at.
+    seen: Option<(Option<Holder>, Marks)>,
+}
+
+impl MixedFollow {
+    fn begin(dir: &Path, ws: &str) -> MixedFollow {
+        let at = holder(dir, ws)
+            .and_then(|who| here(dir, ws, who))
+            .unwrap_or(At::Unread);
+        MixedFollow {
+            dir: dir.to_path_buf(),
+            ws: ws.to_string(),
+            at,
+            seen: None,
         }
-        let Ok(who) = holder(&self.dir, &self.ws) else {
-            return Vec::new();
+    }
+
+    /// Carries the place over to `who`'s terms, when the holder changed.
+    fn settle(&mut self, who: Holder) -> io::Result<()> {
+        match (self.at, who) {
+            (At::Files { pos, .. }, Holder::Store) => {
+                let seq = match Store::at(&self.dir).open_read(&self.ws)? {
+                    Some(c) => db::seq_before(&c, pos)?,
+                    None => 0,
+                };
+                self.at = At::Store { seq };
+            }
+            (At::Store { seq }, Holder::Files) => {
+                let pos = match Store::at(&self.dir).open_read(&self.ws)? {
+                    Some(c) => db::end_through(&c, seq)?,
+                    None => 0,
+                };
+                let ino = std::fs::metadata(self.dir.join(format!("{}.jsonl", self.ws)))
+                    .ok()
+                    .map(|m| m.ino());
+                self.at = At::Files { pos, ino };
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The store's rows after the follow's place, up to the first that no
+    /// newline ends (only the last row can lack one).
+    fn read_store(&mut self, c: &Connection) -> io::Result<Vec<Vec<u8>>> {
+        let At::Store { seq } = self.at else {
+            return Ok(Vec::new());
         };
-        self.follow = Some(match who {
-            Holder::Store => Store::at(&self.dir).follow(&self.ws),
-            Holder::Files => Files::open(&self.dir).follow(&self.ws),
-        });
-        Vec::new()
+        let mut out = Vec::new();
+        let mut last = seq;
+        for (s, raw, nl) in db::rows_after(c, seq)? {
+            if !nl {
+                break;
+            }
+            out.push(raw.into_bytes());
+            last = s;
+        }
+        self.at = At::Store { seq: last };
+        Ok(out)
+    }
+
+    /// The whole lines the mailbox file has past the follow's place. Taken only
+    /// if the marks did not change while it was read: a bring-back sizes a file
+    /// before it writes it, and sized bytes are not mail. If they did change,
+    /// nothing is taken and the next look asks again.
+    fn read_files(&mut self, now: Marks) -> io::Result<Vec<Vec<u8>>> {
+        let At::Files { pos, ino } = self.at else {
+            return Ok(Vec::new());
+        };
+        let f = match File::open(self.dir.join(format!("{}.jsonl", self.ws))) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let m = f.metadata()?;
+        // A mailbox made anew under the name is read from its start (tail -F); one
+        // shrunk below the place from its new end.
+        let from = if ino == Some(m.ino()) {
+            pos.min(m.len())
+        } else {
+            0
+        };
+        let mut buf = vec![0u8; (m.len() - from) as usize];
+        f.read_exact_at(&mut buf, from)?;
+        if Marks::of(&self.dir, &self.ws) != now {
+            self.seen = None;
+            return Ok(Vec::new());
+        }
+        let mut lines = Vec::new();
+        let mut start = 0;
+        while let Some(i) = buf[start..].iter().position(|&b| b == b'\n') {
+            lines.push(buf[start..start + i].to_vec());
+            start += i + 1;
+        }
+        self.at = At::Files {
+            pos: from + start as u64,
+            ino: Some(m.ino()),
+        };
+        Ok(lines)
+    }
+}
+
+impl Follow for MixedFollow {
+    fn new_lines(&mut self) -> Vec<Vec<u8>> {
+        let now = Marks::of(&self.dir, &self.ws);
+        if self.seen.is_some_and(|(_, m)| m == now) {
+            return Vec::new();
+        }
+        // A store seen in charge is asked on the connection that reads its rows,
+        // so a change costs one open of the store, not two.
+        let in_store = match (self.seen, self.at) {
+            (Some((Some(Holder::Store), _)), At::Store { .. }) => Store::at(&self.dir)
+                .open_read(&self.ws)
+                .ok()
+                .flatten()
+                .filter(|c| db::in_charge(c).unwrap_or(false)),
+            _ => None,
+        };
+        let lines = match in_store {
+            Some(c) => {
+                self.seen = Some((Some(Holder::Store), now));
+                self.read_store(&c)
+            }
+            None => {
+                let who = holder(&self.dir, &self.ws).ok();
+                self.seen = Some((who, now));
+                match who {
+                    None => Ok(Vec::new()),
+                    Some(who) if matches!(self.at, At::Unread) => {
+                        // Readable now: the follow begins at the end of the mail.
+                        if let Ok(at) = here(&self.dir, &self.ws, who) {
+                            self.at = at;
+                        }
+                        Ok(Vec::new())
+                    }
+                    Some(who) => self.settle(who).and_then(|()| match who {
+                        Holder::Store => match Store::at(&self.dir).open_read(&self.ws)? {
+                            Some(c) => self.read_store(&c),
+                            None => Ok(Vec::new()),
+                        },
+                        Holder::Files => self.read_files(now),
+                    }),
+                }
+            }
+        };
+        match lines {
+            Ok(lines) => lines,
+            // Asked again on the next look, whatever changed or not.
+            Err(_) => {
+                self.seen = None;
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -260,15 +476,7 @@ impl Mailboxes for Mixed {
     }
 
     fn follow(&self, ws: &str) -> Box<dyn Follow> {
-        match holder(&self.dir, ws) {
-            Ok(Holder::Store) => self.store.follow(ws),
-            Ok(Holder::Files) => self.files.follow(ws),
-            Err(_) => Box::new(Deferred {
-                dir: self.dir.clone(),
-                ws: ws.to_string(),
-                follow: None,
-            }),
-        }
+        Box::new(MixedFollow::begin(&self.dir, ws))
     }
 
     fn wake_dir(&self, _ws: &str) -> PathBuf {
