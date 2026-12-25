@@ -14,7 +14,10 @@
 //! reclaimed" has an answer.
 //!
 //! sample: the dashboard's memory of the box - one line a tick (load,
-//! memory, swap, every pane's status) on a ring trimmed to CEL_SAMPLES_KEEP.
+//! memory, swap, every pane's status, and the count of processes started
+//! since boot) on a ring trimmed to CEL_SAMPLES_KEEP. A tick's line also
+//! carries the services' starts of one ten-second look begun at its top,
+//! when that look is done by the time the sample is written.
 //!
 //! update_check: is this box behind its latest release (or, on the main
 //! channel, behind main)? The marker it writes is what the dashboard's build
@@ -37,8 +40,10 @@ use crate::say::{ok, warn};
 use crate::state::num;
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
+use cel_proc::started::Look;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 
 pub(crate) fn yaml_warm(t: &mut Tick) -> End {
     done(warm(t))
@@ -47,10 +52,26 @@ pub(crate) fn box_sweep(t: &mut Tick) -> End {
     done(sweep(t))
 }
 /// Over the tick's roster and its samples file alone, so it can run beside
-/// another step.
-pub(crate) fn sample(roster: &str, f: &Path) -> End {
-    take_sample(roster, f);
+/// another step. The look begun at the tick's top is written in if it is done.
+pub(crate) fn sample(roster: &str, f: &Path, look: Option<LookHandle>) -> End {
+    take_sample(roster, f, take_look(look).as_ref());
     End::Ok
+}
+/// The look at the box's starts, begun at the top of a tick: ten seconds,
+/// which the sample takes once it is done. The tick's own steps run meanwhile.
+pub(crate) const LOOK_SECS: u64 = 10;
+pub(crate) type LookHandle = JoinHandle<Option<Look>>;
+pub(crate) fn begin_look() -> LookHandle {
+    std::thread::spawn(|| cel_proc::started::watch(Path::new("/proc"), LOOK_SECS))
+}
+/// The look, if it is done by now. The sample never waits for it: a look not
+/// done, or one that failed, leaves the sample as it was.
+fn take_look(h: Option<LookHandle>) -> Option<Look> {
+    let h = h?;
+    if !h.is_finished() {
+        return None;
+    }
+    h.join().ok().flatten()
 }
 /// The samples ring: CEL_SAMPLES_FILE, else the data home's.
 pub(crate) fn samples_file() -> PathBuf {
@@ -156,10 +177,12 @@ fn used_pct(meminfo: &str, total: &str, free: &str) -> String {
     }
 }
 
-/// `{ts, load, mem_pct, swap_pct, panes: [{cwd, status}], started, boot}` from
-/// the tick's roster; None where jq failed or had no input. `started` is the
-/// kernel's count of processes since `boot`: `cel doctor` reads the box's rate
-/// from two of them, minutes apart (b262).
+/// `{ts, load, mem_pct, swap_pct, panes: [{cwd, status}], started, boot,
+/// watch}` from the tick's roster; None where jq failed or had no input.
+/// `started` is the kernel's count of processes since `boot`: `cel doctor`
+/// reads the box's rate from two of them, minutes apart (b262). `watch` is
+/// the services' starts of one look, `{secs, services: {name: count}}`, and
+/// no agent's: an agent's work is what it does (b268).
 fn sample_line(
     agents: &str,
     ts: &str,
@@ -167,6 +190,7 @@ fn sample_line(
     mem: &str,
     swap: &str,
     started: Option<(u64, u64)>,
+    watch: Option<&Look>,
 ) -> Option<String> {
     let arg = |s: &str| json::parse(s).ok();
     let (load, mem, swap) = (arg(load)?, arg(mem)?, arg(swap)?);
@@ -209,10 +233,22 @@ fn sample_line(
         line.push(("started", arg(&n.to_string())?));
         line.push(("boot", arg(&boot.to_string())?));
     }
+    if let Some(look) = watch {
+        let services = look
+            .services()
+            .map(|(name, n)| (name, Value::Num(n.to_string())));
+        line.push((
+            "watch",
+            Value::obj([
+                ("secs", Value::Num(look.secs.to_string())),
+                ("services", Value::obj(services)),
+            ]),
+        ));
+    }
     Some(Value::obj(line).compact())
 }
 
-fn take_sample(agents: &str, f: &Path) {
+fn take_sample(agents: &str, f: &Path, look: Option<&Look>) {
     let keep = env("CEL_SAMPLES_KEEP").unwrap_or_else(|| "2000".into());
     let load = match std::fs::read_to_string("/proc/loadavg") {
         Ok(s) => s.split_whitespace().next().unwrap_or("").to_string(),
@@ -247,7 +283,7 @@ fn take_sample(agents: &str, f: &Path) {
         let started = std::fs::read_to_string("/proc/stat")
             .ok()
             .and_then(|s| cel_proc::started::counted(&s));
-        match sample_line(agents, &ts, &load, &mem, &swap, started) {
+        match sample_line(agents, &ts, &load, &mem, &swap, started, look) {
             Some(l) => line = Some(l),
             None => return,
         }
@@ -508,20 +544,98 @@ fn young(f: &Path, secs: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cel_proc::started::{Kind, Seen};
 
     #[test]
     fn a_sample_line_is_what_jq_printed() {
         let a = r#"{"result":{"agents":[{"cwd":"/a","agent_status":"idle"},{"pane_id":"x"}]}}"#;
         assert_eq!(
-            sample_line(a, "T", "0.50", "45.0", "0", None).unwrap(),
+            sample_line(a, "T", "0.50", "45.0", "0", None, None).unwrap(),
             r#"{"ts":"T","load":0.50,"mem_pct":45.0,"swap_pct":0,"panes":[{"cwd":"/a","status":"idle"},{"cwd":null,"status":null}]}"#
         );
         assert_eq!(
-            sample_line("{}", "T", "1", "2", "3", Some((123456, 1796000000))).unwrap(),
+            sample_line("{}", "T", "1", "2", "3", Some((123456, 1796000000)), None).unwrap(),
             r#"{"ts":"T","load":1,"mem_pct":2,"swap_pct":3,"panes":[],"started":123456,"boot":1796000000}"#
         );
-        assert!(sample_line("{", "T", "1", "2", "3", None).is_none());
-        assert!(sample_line(r#"{"result":{"agents":3}}"#, "T", "1", "2", "3", None).is_none());
+        assert!(sample_line("{", "T", "1", "2", "3", None, None).is_none());
+        assert!(
+            sample_line(r#"{"result":{"agents":3}}"#, "T", "1", "2", "3", None, None).is_none()
+        );
+    }
+
+    /// The watch's services and their counts, and no agent, the steward's own
+    /// units, or a process with no unit.
+    #[test]
+    fn a_sample_carries_the_services_counts_and_no_agent() {
+        let look = Look {
+            secs: 10,
+            started: 9,
+            by: vec![
+                Seen {
+                    name: "widget-orch".into(),
+                    kind: Kind::Agent,
+                    n: 330,
+                },
+                Seen {
+                    name: "cel-dash".into(),
+                    kind: Kind::Service,
+                    n: 610,
+                },
+                Seen {
+                    name: "cel-steward".into(),
+                    kind: Kind::Steward,
+                    n: 500,
+                },
+                Seen {
+                    name: "other".into(),
+                    kind: Kind::Other,
+                    n: 3,
+                },
+            ],
+        };
+        assert_eq!(
+            sample_line("{}", "T", "1", "2", "3", Some((9, 1796000000)), Some(&look)).unwrap(),
+            r#"{"ts":"T","load":1,"mem_pct":2,"swap_pct":3,"panes":[],"started":9,"boot":1796000000,"watch":{"secs":10,"services":{"cel-dash":610}}}"#
+        );
+    }
+
+    /// A watch that failed, or is not done when its sample is written, leaves
+    /// the sample as it was; the sample never waits for it.
+    #[test]
+    fn a_watch_that_failed_or_is_not_done_leaves_the_sample_as_it_was() {
+        use std::time::Duration;
+        let old = r#"{"ts":"T","load":1,"mem_pct":2,"swap_pct":3,"panes":[],"started":9,"boot":1796000000}"#;
+        let failed = std::thread::spawn(|| -> Option<Look> { panic!("no /proc") });
+        while !failed.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(take_look(Some(failed)).is_none());
+        let not_done = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(30));
+            None
+        });
+        assert!(take_look(Some(not_done)).is_none());
+        assert!(take_look(None).is_none());
+        assert_eq!(
+            sample_line("{}", "T", "1", "2", "3", Some((9, 1796000000)), None).unwrap(),
+            old
+        );
+    }
+
+    #[test]
+    fn a_finished_watch_is_taken_into_its_sample() {
+        use std::time::Duration;
+        let done = std::thread::spawn(|| {
+            Some(Look {
+                secs: 10,
+                started: 1,
+                by: Vec::new(),
+            })
+        });
+        while !done.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(take_look(Some(done)).map(|l| l.started), Some(1));
     }
 
     #[test]

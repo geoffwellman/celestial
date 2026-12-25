@@ -5,7 +5,9 @@ use super::*;
 /// ci_runners after the ready tickets, mem_restart after the memory sweep and
 /// dead_agents after the roster is read, the image rebuild after the
 /// pipeline runs, and the gateway's catalog and the tailnet binds after the
-/// box's servers.
+/// box's servers. The samples ring comes after the solo sweep, not before the
+/// held PR listing: the look begun at the tick's top needs its ten seconds
+/// before the sample is written (b268).
 #[test]
 fn steps_run_in_the_bash_ticks_order() {
     let names: Vec<&str> = STEPS.iter().map(|s| s.name).collect();
@@ -23,10 +25,10 @@ fn steps_run_in_the_bash_ticks_order() {
             "box",
             "agent_list",
             "dead_agents",
-            "sample",
             "held_prs_load",
             "review_sweep",
             "solo_sweep",
+            "sample",
             "team_sweep",
             "clear_dead_panes",
             "root_unread",

@@ -272,9 +272,6 @@ pub const STEPS: &[Step] = {
         // (steps/dead.rs) - and the roster read again after a restart.
         n("dead_agents", Native::DeadAgents)
             .uses(&[Config, Rex, Procs], &[Shell, State, Roster, Agents, Mail]),
-        // the samples ring reads the roster alone - but the roster dead_agents
-        // may have read again, so not beside it
-        n("sample", Native::Sample).uses(&[Roster], &[Samples]),
         // one listing of our open PRs per repo for the whole tick: the review
         // sweep reads it first, the solo sweep reuses it; and one read of the open
         // owner decisions, whose linked PRs no sweep nudges
@@ -293,6 +290,11 @@ pub const STEPS: &[Step] = {
             &[Config, Roster, Agents, Forge, Worktrees],
             &[Shell, State, Mail],
         ),
+        // The samples ring reads the roster alone, and the sweeps above leave the
+        // roster as it is, so the ring is written after them: the ten-second look
+        // begun at the tick's top has its time by then (the sweeps end 15 seconds
+        // or more into a tick on every tick of the 660 the journal holds for b268).
+        n("sample", Native::Sample).uses(&[Roster], &[Samples]),
         // feature teams: reservations nobody confirmed, verdicts a newer candidate
         // outdated - the lead is told; nothing is retired
         b("team_sweep", "_steward_team_sweep").uses(&[Config, Teams], &[Shell, State, Mail]),
@@ -573,6 +575,9 @@ pub fn main(args: &[String]) -> i32 {
         Err(e) => return die(&format!("cel steward: cannot start bash: {e}")),
     };
     let mut tick = Tick::new(bridge, gc);
+    if only.is_none() {
+        tick.look = Some(steps::small::begin_look());
+    }
     let code = match only {
         Some(s) => tick.one(s),
         None => tick.run(
@@ -598,6 +603,8 @@ pub(crate) struct Tick {
     pub(crate) inbox: say::Inbox,
     /// The dashboard's samples ring.
     samples: PathBuf,
+    /// The look at the box's starts, begun at the tick's top, for the sample.
+    look: Option<steps::small::LookHandle>,
 }
 
 /// How a step ended.
@@ -680,9 +687,9 @@ pub(crate) const fn detachable(k: Kind) -> bool {
 }
 
 /// A [`detachable`] step, over the tick's roster.
-fn side(k: Kind, roster: &str, samples: &Path) -> End {
+fn side(k: Kind, roster: &str, samples: &Path, look: Option<steps::small::LookHandle>) -> End {
     match k {
-        Kind::Native(Native::Sample) => steps::small::sample(roster, samples),
+        Kind::Native(Native::Sample) => steps::small::sample(roster, samples, look),
         Kind::Native(Native::BlockedAgents) => blocked_agents(roster),
         _ => unreachable!(
             "uses::refusal keeps a step that needs the tick's shell off a thread of its own"
@@ -736,6 +743,7 @@ impl Tick {
             state: state::State::new(state_file()),
             inbox: say::Inbox::default(),
             samples: steps::small::samples_file(),
+            look: None,
         }
     }
 
@@ -814,11 +822,22 @@ impl Tick {
             return if runs { self.body(s) } else { 0 };
         }
         let (roster, samples) = (self.agents.clone(), self.samples.clone());
+        // a sample beside this step takes the look begun at the tick's top
+        let mut look = beside
+            .iter()
+            .any(|b| b.kind == Kind::Native(Native::Sample))
+            .then(|| self.look.take())
+            .flatten();
         let sides: Vec<Side> = beside
             .iter()
             .map(|b| -> Side<'_> {
                 let (k, r, f) = (b.kind, roster.as_str(), samples.as_path());
-                (b.name, Box::new(move || side(k, r, f)))
+                let l = if k == Kind::Native(Native::Sample) {
+                    look.take()
+                } else {
+                    None
+                };
+                (b.name, Box::new(move || side(k, r, f, l)))
             })
             .collect();
         let (mut code, held) = together(sides, || if runs { self.body(s) } else { 0 });
@@ -931,9 +950,10 @@ impl Tick {
                     f => f,
                 }
             }
-            Kind::Native(Native::BlockedAgents | Native::Sample) => {
-                side(s.kind, &self.agents, &self.samples)
+            Kind::Native(Native::Sample) => {
+                side(s.kind, &self.agents, &self.samples, self.look.take())
             }
+            Kind::Native(Native::BlockedAgents) => side(s.kind, &self.agents, &self.samples, None),
             Kind::Native(Native::PageFeedback) => self.page_feedback(),
             Kind::Native(Native::ReviewSweep) => steps::review::run(self),
             Kind::Native(Native::MailSweep) => steps::mail_sweep::run(self),

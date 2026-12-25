@@ -1,0 +1,5 @@
+### Changed
+
+- `cel doctor` calls the total process rate red only over 1,000 a second (it was 200), so an ordinary day, with its test suites, backup and installs, stays green. The line now says how usual the rate is: the median and the highest of the same rate over the last day, and says so when the day has less than three hours of samples. It still names the services or agents that start the most when the total is red.
+- `cel doctor` also calls a service red when it has started over 60 a second in each of the last three steward samples of the last twenty minutes, and names it: a service that should start few. Agents are never judged this way. The steward's own units are not judged either, since they start processes on every tick.
+- The steward's sample carries the services' starts of one ten-second look, begun at the top of each tick. A sample written before that look is done, or when the look failed, has no such field, and counts as no evidence either way. The pass does not wait for the look.

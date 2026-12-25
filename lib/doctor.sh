@@ -870,23 +870,56 @@ doctor_exec_load_line() { # -> two lines (the watchers, then the bash ones left)
   printf 'bash watchers still running: %s\n' "$b"
   [ "$w" -le "$wmax" ]
 }
-# THE RATE IS JUDGED OVER 10 TO 30 MINUTES, never over a moment (b262). A
-# steward pass starts some 300 processes a second for a minute or so, one pass
-# every five minutes, and the box about 50 otherwise: two seconds said which of
-# the two they had fallen in. Each tick's sample keeps the kernel's count of
-# processes since boot (cel-steward, steps/small.rs), so the oldest sample of
-# the last half hour, at least ten minutes old, gives the rate without waiting.
-# -> "<per second> <minutes>", or nothing: no such sample since the box booted.
-_doctor_started_since() {
+# THE RATE IS JUDGED OVER 10 TO 30 MINUTES, never over a moment (b262): the
+# kernel's count of processes started since boot, at each of the steward's
+# samples (cel-steward, steps/small.rs), against the oldest sample 10 to 30
+# minutes older. One burst of a steward pass cannot move it.
+# THE DAY (b268): the same rate at each sample of the last day, whose median is
+# "usual here" and whose highest is "highest in a day"; and each service whose
+# look, kept in the samples, started over $1 a second in each of the last three
+# samples of the last twenty minutes. The last 300 lines: a day at the steward's
+# five-minute tick is 288, and the 30 minutes behind its oldest sample six more.
+# A sample's partner is looked for among the 40 samples before it: 200 minutes at
+# the five-minute tick, so the 10-to-30-minute window is always inside it.
+# -> one line each: "R <per second> <minutes>" for the rate now, nothing when no
+# sample is 10 to 30 minutes old; "U <usual> <highest> <span minutes>", with
+# "U - - 0" when no sample has a rate; "S <service> <per second> <minutes>" for
+# each red service, most first. Nothing at all when the box has no count.
+_doctor_started_since() { # [service bound, a second]
   local proc=/proc now boot f="${CEL_SAMPLES_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/samples.jsonl}"
   cel_under_suite && proc="${CEL_PROC_DIR:-/proc}"
   read -r now boot <<<"$(awk '/^processes /{p = $2} /^btime /{b = $2} END{print p, b}' "$proc/stat" 2>/dev/null)"
   [ -n "$boot" ] && [ -r "$f" ] || return 0
-  tail -n 200 "$f" | jq -Rrn --argjson n "$now" --argjson b "$boot" --argjson t "$(date +%s)" '
+  tail -n 300 "$f" | jq -Rrn --argjson n "$now" --argjson b "$boot" --argjson t "$(date +%s)" --argjson svc "${1:-60}" '
     def near: (. - $b) as $d | $d >= -2 and $d <= 2; # a clock step can move the boot time by a second
-    [inputs | fromjson? | select(type == "object" and (.boot | type) == "number" and (.boot | near) and (.started | type) == "number" and .started <= $n)
-      | {started, age: ($t - ((.ts | fromdateiso8601?) // $t))} | select(.age >= 600 and .age <= 1800)]
-    | max_by(.age) // empty | "\((($n - .started) / .age) | floor) \((.age / 60) | round)"' 2>/dev/null || true
+    def median: sort | length as $k | if $k % 2 == 1 then .[($k - 1) / 2 | floor] else (.[$k / 2 - 1 | floor] + .[$k / 2 | floor]) / 2 end;
+    [inputs | fromjson? | select(type == "object")] as $all
+    | [$all[] | select((.boot | type) == "number" and (.boot | near) and (.started | type) == "number"
+          and .started <= $n and (.ts | type) == "string")
+        | {s: .started, at: ((.ts | fromdateiso8601?) // empty)}] | sort_by(.at) as $S
+    | (([$S[] | {s, age: ($t - .at)} | select(.age >= 600 and .age <= 1800)] | max_by(.age) // empty) as $now
+        | "R \((($n - $now.s) / $now.age) | floor) \(($now.age / 60) | round)"),
+      ([range(0; $S | length) as $i | $S[$i] as $x
+          | select($t - $x.at <= 86400)
+          | [$S[([0, $i - 40] | max):$i][] | select(($x.at - .at) >= 600 and ($x.at - .at) <= 1800)] as $c
+          | select($c | length > 0)
+          | ($c | max_by($x.at - .at)) as $p
+          | select($x.s >= $p.s)
+          | {at: $x.at, r: (($x.s - $p.s) / ($x.at - $p.at))}] as $P
+        | if ($P | length) == 0 then "U - - 0"
+          else "U \($P | map(.r) | median | floor) \($P | map(.r) | max | floor) \(((($t - ($P | map(.at) | min)) / 60) | floor))" end),
+      ([$all[] | select((.watch | type) == "object" and (.watch.services | type) == "object"
+          and (.watch.secs | type) == "number" and .watch.secs > 0 and (.ts | type) == "string")
+        | {at: ((.ts | fromdateiso8601?) // empty), secs: .watch.secs, svc: .watch.services}
+        | select($t - .at <= 1200)] | sort_by(.at) as $W
+        | if ($W | length) < 3 then empty
+          else $W[-3:] as $L
+            | [$L[2].svc | keys[] as $name
+                | [$L[] | ((.svc[$name] // 0) / .secs)] as $r
+                | select(all($r[]; . > $svc))
+                | {name: $name, now: ($r[2] | floor), mins: ((($t - $L[0].at) / 60) | round)}]
+            | sort_by(-.now) | .[] | "S \(.name) \(.now) \(.mins)"
+          end)' 2>/dev/null || true
 }
 # WHO STARTS THE MOST, by service or agent: ten seconds of watching, asked only
 # once the rate is over its bound. A process that ends between two looks is in
@@ -900,16 +933,35 @@ _doctor_started_by() {
 }
 # Its first words, `processes started:`, are how cel update tells box load from
 # what an install can break (_update_judge, lib/update.sh).
-doctor_started_line() { # one line; 1 when over the bound
-  local r m who max="${CEL_DOCTOR_FORK_MAX:-200}"
-  read -r r m <<<"$(_doctor_started_since)"
+# 1,000 a second: 29 hours of ordinary work here (24 to 26 December: suites, a backup,
+# an install) had a 10-to-30-minute rate with a median of 339, 99% under 698, highest 764.
+doctor_started_line() { # one line; 1 when the total is over its bound or a service is red
+  local max="${CEL_DOCTOR_FORK_MAX:-1000}" svcmax=60 kind a b c r="" m="" usual="-" hi="-" span=0
+  local red=0 who usual_txt joined="" sep="" p s
+  local -a parts=()
+  while read -r kind a b c; do
+    case "$kind" in
+      R) r=$a m=$b ;;
+      U) usual=$a hi=$b span=$c ;;
+      S) parts+=("$a has started over $svcmax a second for $c min (now $b), a service that should start few"); red=1 ;;
+    esac
+  done <<<"$(_doctor_started_since "$svcmax")"
   if [ -z "$r" ]; then
-    printf 'processes started: not judged yet - the steward has no sample from 10 to 30 minutes ago'; return 0
+    s="processes started: not judged yet - the steward has no sample from 10 to 30 minutes ago"
+  else
+    if [ "$usual" = - ]; then usual_txt="usual here not known yet"
+    elif [ "$span" -lt 180 ]; then usual_txt="usual here $usual over only $span min of samples; highest in them $hi"
+    else usual_txt="usual here $usual, highest in a day $hi"
+    fi
+    if [ "$r" -gt "$max" ]; then
+      red=1; who="$(_doctor_started_by)"
+      [ -z "$who" ] || parts=("$who" ${parts[@]+"${parts[@]}"})
+    fi
+    s="processes started: $r/sec over the last $m min ($usual_txt; red over $max)"
   fi
-  printf 'processes started: %s/sec over the last %s min (bound %s)' "$r" "$m" "$max"
-  [ "$r" -gt "$max" ] || return 0
-  who="$(_doctor_started_by)"; printf '%s' "${who:+ - $who}"
-  return 1
+  for p in ${parts[@]+"${parts[@]}"}; do joined="$joined$sep$p"; sep="; "; done
+  printf '%s%s' "$s" "${joined:+ - $joined}"
+  [ "$red" -eq 0 ]
 }
 
 doctor_suite_lock_line() { # -> one line when the box's suite lock has leaked
