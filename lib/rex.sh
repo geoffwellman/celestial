@@ -2490,9 +2490,10 @@ rex_oom_line() { # <name> <pid> <since: epoch seconds>
       | awk -v said="$scope: .*OOM killer" -v held="$held" "$which"' $0 ~ said { hit = $0; theirs = shared() }')" || line=""
   fi
   [ -n "$line" ] || return 0
+  local note=""
+  [ "${line%% *}" = own ] || note=" (omp's shared services run in that scope too: it may have been a server another agent started)"
   # "<time> <host> <source>: <message>" without the host
-  printf '%s' "${line#* }" | sed -E 's/^([^ ]+) [^ ]+ /\1 /' | _rex_one_line
-  [ "${line%% *}" = own ] || printf ' (omp'"'"'s shared services run in that scope too: it may have been a server another agent started)'
+  printf '%s%s\n' "$(printf '%s' "${line#* }" | sed -E 's/^([^ ]+) [^ ]+ /\1 /' | _rex_one_line)" "$note"
 }
 
 # THE SHELLS A REX RESTART LEFT IN DEAD AGENTS' OWN TERMINALS. A restarted
