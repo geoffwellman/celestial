@@ -94,5 +94,5 @@ test("the log holds one report per break for the life of the page, whatever the 
   const { unmount } = render(row({}, "row-9"))
   unmount()
   render(row({}, "row-9"))
-  expect(posts).toEqual([JSON.stringify({ event: "break", page: "", id: "row-9", type: "Error", place: "a row of this list" })])
+  expect(posts).toEqual([JSON.stringify({ event: "break", page: "/", id: "row-9", type: "Error", place: "a row of this list" })])
 })

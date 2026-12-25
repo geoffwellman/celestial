@@ -1,6 +1,6 @@
 import { Button } from "@ui-sdk/react/button"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Boundary, PageBroken, PageContext, ShellBroken, hold } from "./boundary"
+import { AllBroken, Boundary, PageBroken, PageContext, ShellBroken, hold, listOf } from "./boundary"
 import { deferProduct, entriesWaiting, useDecisions, type DecisionsFeed } from "./decisions"
 import { lastUnseen, newsOf, rememberUnseen, useMarked, useNews } from "./activity"
 import { meta, useHome } from "./api"
@@ -89,7 +89,9 @@ function TalkBar({ ws, onTalk }: { ws: string; onTalk: boolean }) {
 export function App() {
   return (
     <TalkSessionProvider>
-      <Shell />
+      <Boundary where="the dashboard" fallback={(broken) => <AllBroken broken={broken} />}>
+        <Shell />
+      </Boundary>
     </TalkSessionProvider>
   )
 }
@@ -148,9 +150,9 @@ function Shell() {
   useEffect(() => {
     if (path === "/decisions") navigate(`/inbox${search ? `?${search}` : ""}`, true)
   }, [path, search])
-  // the home feed's own lists are read here, by the shell: a list that cannot be read is held, never a blank page
-  const products = hold(() => feed.data?.products ?? [], [])
-  const prs = hold(() => feed.data?.prs ?? [], [])
+  // the home feed's own lists are read here, by the shell: one that cannot be read, or is no list, is an empty one
+  const products = hold(() => listOf(feed.data?.products), [])
+  const prs = hold(() => listOf(feed.data?.prs), [])
   const openProduct = products.find((p) => hold(() => productKey(p), "") === query.get("product")) ?? null
 
   const productParam = query.get("product")
@@ -169,7 +171,7 @@ function Shell() {
     main.current?.querySelector<HTMLElement>("h1")?.focus()
   }, [path, productParam])
 
-  const registry = hold(() => feed.data?.registry ?? (ws === "all" ? [] : [ws]), [])
+  const registry = hold(() => (Array.isArray(feed.data?.registry) ? feed.data.registry : null), null) ?? (ws === "all" ? [] : [ws])
   const workspaces = [{ value: "all", label: "All workspaces" }, ...registry.map((n) => ({ value: n, label: n }))]
   const update = meta("cel-update")
   // the palette's actions: Give work focuses its box, Land all approved asks first
@@ -185,7 +187,7 @@ function Shell() {
           Skip to content
         </a>
         <div className="body">
-          <Boundary where="The rail" answer={answers} fallback={() => <ShellBroken what="The rail" />}>
+          <Boundary where="The menu" answer={answers} fallback={() => <ShellBroken what="The menu" />}>
             <Rail
               ws={ws}
               path={path}

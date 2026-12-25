@@ -1,5 +1,5 @@
 import { Button } from "@ui-sdk/react/button"
-import { Component, createContext, type ReactNode } from "react"
+import { Component, createContext, useEffect, useRef, type ReactNode } from "react"
 import { CopyCommand } from "./attach"
 import { meta, sendControl } from "./api"
 import { dayTime } from "./format"
@@ -31,7 +31,9 @@ const reported = new Set<string>()
 export function forgetBreaks() {
   reported.clear()
 }
-function report(page: string, where: string, id: string, fault: Fault) {
+function report(at: string, where: string, id: string, fault: Fault) {
+  // the shell's own break is above every page, so the address names it
+  const page = at || location.pathname
   const key = [page, id, fault.type, where].join("\u0001")
   if (reported.has(key)) return
   reported.add(key)
@@ -93,6 +95,9 @@ export function hold<T>(read: () => T, fallback: T): T {
   }
 }
 
+// A list as a list: an answer that holds something else in its place holds none.
+export const listOf = <T,>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? value : [])
+
 // The records a list can use: those whose reads in its steps do not throw. The others are drawn as one line each, by id.
 export function split<T>(records: readonly T[], read: (record: T) => unknown): { sound: T[]; broken: T[] } {
   const sound: T[] = []
@@ -130,13 +135,38 @@ export function PageBroken({ heading, page, broken }: { heading: string; page: s
       <header className="screen-head">
         <h1 tabIndex={-1}>{heading}</h1>
       </header>
-      <p role="alert">This page could not be drawn. The rail and the rest of the dashboard still work.</p>
+      <p role="alert">This page could not be drawn. The rest of the dashboard still works.</p>
       <p>
-        <Button onClick={broken.retry}>Try again</Button> or open another page from the rail.
+        <Button onClick={broken.retry}>Try again</Button> or open another page from the menu.
       </p>
       <p className="meta">If it keeps happening, copy this and send it to the builder:</p>
       <CopyCommand command={briefOf(page, heading, broken)} label="Copy for the builder" />
     </section>
+  )
+}
+
+// The shell itself could not be drawn, so there is no rail and no page. Its feeds stopped with it: it is drawn again by itself
+// every half minute, as a new answer would, and at once by Try again.
+const SHELL_AGAIN_MS = 30_000
+export function AllBroken({ broken }: { broken: Broken }) {
+  const retry = useRef(broken.retry)
+  retry.current = broken.retry
+  useEffect(() => {
+    const t = setTimeout(() => retry.current(), SHELL_AGAIN_MS)
+    return () => clearTimeout(t)
+  }, [])
+  return (
+    <main className="screen broken">
+      <header className="screen-head">
+        <h1 tabIndex={-1}>Celestial</h1>
+      </header>
+      <p role="alert">The dashboard could not be drawn. It tries again by itself every 30 seconds.</p>
+      <p>
+        <Button onClick={broken.retry}>Try again</Button>
+      </p>
+      <p className="meta">If it keeps happening, copy this and send it to the builder:</p>
+      <CopyCommand command={briefOf(location.pathname, "Celestial", broken)} label="Copy for the builder" />
+    </main>
   )
 }
 

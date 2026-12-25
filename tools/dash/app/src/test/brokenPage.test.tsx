@@ -105,7 +105,7 @@ test.each(PAGES)("%s: a page that throws says so, keeps its heading, and the rai
   broken = page
   history.replaceState(null, "", ADDRESS[path] ?? path)
   render(<App />)
-  expect(await screen.findByRole("alert")).toHaveTextContent("This page could not be drawn. The rail and the rest of the dashboard still work.")
+  expect(await screen.findByRole("alert")).toHaveTextContent("This page could not be drawn. The rest of the dashboard still works.")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(page.heading)
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Copy for the builder" })).toBeInTheDocument()
@@ -173,5 +173,53 @@ test("a break in the rail leaves the page drawn, with a line in the rail's place
   render(<App />)
   expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Runs")
   expect(screen.queryByRole("alert")).toBeNull()
-  expect(await screen.findByText("The rail could not be drawn.")).toBeInTheDocument()
+  expect(await screen.findByText("The menu could not be drawn.")).toBeInTheDocument()
+})
+
+test("a home answer whose lists are not lists leaves the page drawn", async () => {
+  quietCaught()
+  broken = { url: "/api/v2/home", heading: "", field: null, body: () => ({ ...fromFixture(home()), products: {}, prs: "none", registry: {} }) }
+  history.replaceState(null, "", "/runs")
+  render(<App />)
+  // the rail says it cannot use the answer, so the answer has been drawn
+  expect(await screen.findByText("The menu could not be drawn.")).toBeInTheDocument()
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Runs")
+  expect(screen.queryByRole("alert")).toBeNull()
+})
+
+// the shell itself reads which parts of the home answer come from a saved copy, for Land all
+const SHELL_BREAK: Break = { url: "/api/v2/home", heading: "", field: null, body: () => ({ ...fromFixture(home()), as_of: "2026-12-26T09:00:00Z", from_copy: 5 }) }
+
+test("a break in the shell itself says so, is reported once by its address, and Try again draws the dashboard", async () => {
+  quietCaught()
+  const user = userEvent.setup()
+  broken = SHELL_BREAK
+  history.replaceState(null, "", "/runs")
+  render(<App />)
+  expect(await screen.findByRole("alert")).toHaveTextContent("The dashboard could not be drawn. It tries again by itself every 30 seconds.")
+  expect(screen.getByRole("button", { name: "Copy for the builder" })).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Try again" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("The dashboard could not be drawn.")
+  expect(logged.map((l) => JSON.parse(l.body))).toEqual([{ event: "break", page: "/runs", id: "", type: "TypeError", place: "the dashboard" }])
+  broken = null
+  await user.click(screen.getByRole("button", { name: "Try again" }))
+  expect(await screen.findByRole("heading", { level: 1, name: "Runs" })).toBeInTheDocument()
+  expect(screen.queryByRole("alert")).toBeNull()
+})
+
+test("a break in the shell mends by itself, half a minute later", async () => {
+  quietCaught()
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    broken = SHELL_BREAK
+    history.replaceState(null, "", "/runs")
+    render(<App />)
+    await screen.findByRole("alert")
+    broken = null
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await screen.findByRole("heading", { level: 1, name: "Runs" })).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 })
