@@ -78,8 +78,16 @@ export async function measure(base, now = new Date()) {
     closed[`${days}_days`] = (await feed(base, `pulls?ws=all&state=closed&days=${days}`)).prs.length;
   }
 
-  const backlog = await feed(base, 'backlog?ws=all');
-  const items = backlog.items;
+  // the backlog as the page reads it (b275): the first answer's open items, then the finished and archived parts; each item
+  // is then read whole, for its why and criteria, which no row holds
+  const firstAnswer = await feed(base, 'backlog?ws=all');
+  const finished = await feed(base, 'backlog/list?ws=all&part=done');
+  const archived = await feed(base, 'backlog/list?ws=all&part=archived');
+  const items = [];
+  for (const row of [...firstAnswer.items, ...finished.items, ...archived.items]) {
+    const whole = await feed(base, `backlog/item?ws=${row.ws}&product=${row.product}&id=${row.id}`);
+    items.push({ ...whole.item, ...(row.archived ? { archived: true } : {}) });
+  }
   const decisions = await feed(base, 'decisions?ws=all');
   const cards = decisions.items;
   const runs = await feed(base, 'runs?ws=all');
