@@ -237,8 +237,8 @@ sp_snapshot() { # <out dir>
     case "$f" in *.lock) continue ;; esac
     printf '== %s\n' "${f##*/}" >> "$o/state"
     case "$f" in *samples.jsonl)
-      # started and boot (b262) are the runtime's own, with no bash before them: its unit test has them
-      jq -c 'del(.started, .boot) | .ts |= type | .load |= type | .mem_pct |= type | .swap_pct |= type' "$f" >> "$o/state"; continue ;;
+      # started and boot (b262) and watch (b268) are the runtime's own, with no bash before them: its unit tests have them
+      jq -c 'del(.started, .boot, .watch) | .ts |= type | .load |= type | .mem_pct |= type | .swap_pct |= type' "$f" >> "$o/state"; continue ;;
     esac
     awk -v now="$(date +%s)" '{
       for (i = 1; i <= NF; i++) if (length($i) == 10 && $i ~ /^[0-9]+$/ && $i > now - 86400 && $i <= now + 60) $i = "<clock>"

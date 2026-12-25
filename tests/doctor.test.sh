@@ -384,13 +384,24 @@ test_doctor_exec_load_is_red_over_the_bound() {
   assert_fails doctor_exec_load_line
 }
 
-# THE PROCESS RATE (b262): the kernel's count now against the steward's samples
-# of the last half hour. <minutes ago>:<count> a sample, and the count now.
-_doctor_started_box() { # <count now> <minutes ago>:<count>...
+# THE PROCESS RATE (b262, b268): the kernel's count now against the steward's
+# samples. <minutes ago>:<count> is a sample; <minutes ago>:<count>:<secs>:<name=count,...>
+# is a sample whose look kept those services' starts; a fifth field is the
+# sample's boot (1796000000 when absent). A minus in front of the minutes dates
+# the sample in the future. The clock is frozen, so a sample's age is exact and
+# so is every rate that comes of it.
+_doctor_started_box() { # <count now> <sample>...
   T="$(mktemp -d)"; export CEL_PROC_DIR="$T/proc" CEL_SAMPLES_FILE="$T/samples.jsonl"
   mkdir -p "$T/proc"; printf 'cpu 1\nbtime 1796000000\nprocesses %s\n' "$1" > "$T/proc/stat"; shift
-  local s; for s in "$@"; do
-    printf '{"ts":"%s","load":1,"panes":[],"started":%s,"boot":1796000000}\n' "$(date -u -d "@$(( $(date +%s) - ${s%%:*} * 60 ))" +%Y-%m-%dT%H:%M:%SZ)" "${s#*:}"
+  NOW_FIXED=1800000000
+  date() { if [ "${1:-}" = +%s ]; then printf '%s\n' "$NOW_FIXED"; else command date "$@"; fi; }
+  local s ago count secs svc boot watch
+  for s in "$@"; do
+    IFS=: read -r ago count secs svc boot <<<"$s"
+    watch=""
+    [ -z "${secs:-}" ] || watch=",\"watch\":{\"secs\":$secs,\"services\":$(jq -cn --arg s "${svc:-}" 'if $s == "" then {} else $s | split(",") | map(split("=") | {(.[0]): (.[1] | tonumber)}) | add end')}"
+    printf '{"ts":"%s","load":1,"panes":[],"started":%s,"boot":%s%s}\n' \
+      "$(date -u -d "@$(( NOW_FIXED - ago * 60 ))" +%Y-%m-%dT%H:%M:%SZ)" "$count" "${boot:-1796000000}" "$watch"
   done > "$T/samples.jsonl"
   _doctor_started_by() { printf 'most now from cel-steward 520'; }
 }
@@ -402,14 +413,14 @@ test_doctor_one_burst_does_not_turn_the_process_rate_red() {
   _doctor_started_box 1180840 28:1012000 13:1060000 2:1144000
   local out rc=0; out="$(doctor_started_line)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_eq "$out" "processes started: 100/sec over the last 28 min (bound 200)" || { rm -rf "$T"; return 1; }
+  assert_eq "$out" "processes started: 100/sec over the last 28 min (usual here 68 over only 13 min of samples; highest in them 84; red over 1000)" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 test_doctor_a_lasting_process_rate_is_red_and_names_who_starts_the_most() {
-  _doctor_started_box 1505600 28:1000000 13:1270000 2:1468000
+  _doctor_started_box 2681680 28:1000000 13:1270000 2:1468000
   local out rc=0; out="$(doctor_started_line)" || rc=$?
   assert_eq "$rc" 1 || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_eq "$out" "processes started: 300/sec over the last 28 min (bound 200) - most now from cel-steward 520" || { rm -rf "$T"; return 1; }
+  assert_eq "$out" "processes started: 1001/sec over the last 28 min (usual here 300 over only 13 min of samples; highest in them 300; red over 1000) - most now from cel-steward 520" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # No verdict where there is nothing to judge by: samples only of the last ten
@@ -436,6 +447,125 @@ test_doctor_says_who_starts_the_most_processes() {
   assert_eq "$(_doctor_started_by)" "most now from cel-steward 520, widget-orch 120, cel-dash 61 (of 710 whose starter was seen, 2310 started in 10 s)" || { rm -rf "$T"; return 1; }
   printf '#!/bin/sh\necho "cel 0.5.0 (abc)"\n' > "$T/cel"
   assert_eq "$(_doctor_started_by)" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE JUDGEMENT (b268): red over 1,000 a second in total; a service over 60 a
+# second in three of the steward's samples of the last twenty minutes; and the
+# usual and the highest of the day, which the line states beside the rate.
+test_doctor_an_ordinary_days_rate_is_green() {
+  _doctor_started_box 2283520 28:1000000 13:1900000 2:2200000
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "processes started: 764/sec over the last 28 min" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_doctor_over_1000_a_second_is_red_and_names_who_starts_the_most() {
+  _doctor_started_box 2681680 28:1000000 13:1900000 2:2200000
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "processes started: 1001/sec over the last 28 min" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" " - most now from cel-steward 520" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_doctor_a_service_over_60_a_second_in_three_samples_is_red_and_named() {
+  _doctor_started_box 1000000 15:1000000:10:cel-dash=610 10:1000000:10:cel-dash=610 5:1000000:10:cel-dash=610
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" " - cel-dash has started over 60 a second for 15 min (now 61), a service that should start few" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_doctor_a_service_over_60_in_two_of_three_samples_is_green() {
+  _doctor_started_box 1000000 15:1000000:10:cel-dash=610 10:1000000:10:cel-dash=610 5:1000000:10:cel-dash=50
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  case "$out" in *"has started over"*) echo "named a service: $out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+# The steward's look leaves agents out of its services: an agent at 330 a second
+# is in the total, which is green, and no service is named for it.
+test_doctor_an_agents_330_a_second_is_green_and_named_nowhere() {
+  _doctor_started_box 1297000 15:1000000:10: 10:1099000:10: 5:1198000:10:
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "processes started: 330/sec over the last 15 min" || { echo "$out"; rm -rf "$T"; return 1; }
+  case "$out" in *"has started over"*) echo "named: $out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+# Samples from before the watch carry no services: no evidence either way, never an error.
+test_doctor_samples_without_a_watch_are_green_and_still_say_the_rate() {
+  _doctor_started_box 1168000 28:1000000 13:1000000 2:1000000
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "processes started: 100/sec over the last 28 min" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Only the samples of the last twenty minutes count: the one of twenty-five
+# minutes is out, which leaves two of the three, and two are no judgement.
+test_doctor_a_sample_older_than_20_minutes_does_not_count() {
+  _doctor_started_box 1000000 25:1000000:10:cel-dash=610 10:1000000:10:cel-dash=610 5:1000000:10:cel-dash=610
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Ten-minute samples for five hours, the rate at each (the 30 minutes before it)
+# 340 a second, and three of them 764: the usual is the median (340), not the mean.
+test_doctor_usual_and_highest_are_the_median_and_the_max_of_the_day() {
+  local specs=() a
+  for a in $(seq 0 10 300); do specs+=("$a:$(( 20400 * (300 - a) + (a <= 100 ? 763200 : 0) ))"); done
+  _doctor_started_box 6883200 "${specs[@]}"
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$out" "processes started: 340/sec over the last 30 min (usual here 340, highest in a day 764; red over 1000)" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The same samples for two hours only: the usual says how little it is built on.
+# A point ten minutes old pairs with the sample twenty minutes older, so the
+# spike step gives 976 there (not 764): 1171200 over 1200 seconds.
+test_doctor_says_so_when_the_usual_is_from_under_3_hours() {
+  local specs=() a
+  for a in $(seq 0 10 120); do specs+=("$a:$(( 20400 * (300 - a) + (a <= 100 ? 763200 : 0) ))"); done
+  _doctor_started_box 6883200 "${specs[@]}"
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$out" "processes started: 340/sec over the last 30 min (usual here 340 over only 110 min of samples; highest in them 976; red over 1000)" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE WATCH'S JUDGEMENT IS OF THIS BOOT, OF REAL TIME, AND OF SPANNING TIME (b268,
+# review). A look from before a boot is no evidence; a sample dated in the future
+# (after a clock step) is not in it; three samples must span at least eight minutes,
+# so three runs one after another are not three pieces of evidence.
+test_doctor_three_red_samples_from_before_a_boot_are_no_evidence() {
+  _doctor_started_box 1000000 15:1000000:10:cel-dash=610:1700000000 10:1000000:10:cel-dash=610:1700000000 5:1000000:10:cel-dash=610:1700000000
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  case "$out" in *"has started over"*) echo "named: $out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+# The file's order: three samples dated in the future, then the quiet ones written since.
+test_doctor_three_red_samples_dated_in_the_future_are_no_evidence() {
+  _doctor_started_box 1000000 -30:1000000:10:cel-dash=610 -25:1000000:10:cel-dash=610 -20:1000000:10:cel-dash=610 5:1000000:10: 3:1000000:10: 1:1000000:10:
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  case "$out" in *"has started over"*) echo "named: $out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+# Three red samples within two minutes are one burst, not three steward passes.
+test_doctor_three_red_samples_within_two_minutes_are_no_judgement() {
+  _doctor_started_box 1000000 4:1000000:10:cel-dash=610 3:1000000:10:cel-dash=610 2:1000000:10:cel-dash=610
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  case "$out" in *"has started over"*) echo "named: $out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+# A sample dated in the future is not a point of the day's usual: its rate would
+# run from a partner over a span that has not happened.
+test_doctor_a_sample_dated_in_the_future_is_no_point_of_the_usual() {
+  _doctor_started_box 1180000 30:1000000 20:1000000 10:1000000 -5:1180000
+  local out rc=0; out="$(doctor_started_line)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$out" "processes started: 100/sec over the last 30 min (usual here 0 over only 20 min of samples; highest in them 0; red over 1000)" || { echo "$out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
