@@ -8,6 +8,7 @@ import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, callShown, co
 import type { Product } from "../api"
 import { failedWords } from "../press"
 import { productKey } from "../backlog"
+import { copyNote, heldWhile } from "../copied"
 import { Link, PR_PATH, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
 
 // THE PULL REQUESTS SCREEN. Open (the default): every open PR across the products the filters show, grouped by what each one
@@ -55,9 +56,12 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
     : show === "stuck" ? matching.filter((p) => !p.draft && (p.mergeable === "CONFLICTING" || p.review === "CHANGES_REQUESTED")) : matching
   const shown = inView.filter((p) => !withVisuals || p.visuals.length > 0)
   // no PR in the view has a picture: one line says why, and only a UI PR's card or row keeps its own note
-  const bare = inView.length > 0 && inView.every((p) => p.visuals.length === 0)
+  const bare = inView.length > 0 && inView.every((p) => p.visuals.length === 0 && !p.visuals_copied)
   const items = [{ value: "all", label: "any" }, ...products.map((p) => ({ value: p, label: p }))]
-  const handlers: Handlers = { ws, days, asking, bare, onLand: setLanding, onAsk: askRebase }
+  // a copy of the list (b272): Land and Ask to rebase wait for the live answer, and the page says the copy's time once
+  const copyHeld = heldWhile(feed.data)
+  const copied = copyNote(feed.data)
+  const handlers: Handlers = { ws, days, asking, bare, copyHeld, onLand: setLanding, onAsk: askRebase }
 
   // Ask to rebase: the owning product's orchestrator is asked, through the dashboard's one message route
   async function askRebase(card: PullCard) {
@@ -102,6 +106,7 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
         <p className="meta">Showing only the {show} PRs. <Link href={filtersHref(ws, { ...filters, visuals: false, show: null })}>Show every PR</Link></p>
       )}
       {unavailable.includes("prs") && <p role="status" className="notice">PR lists could not be read.</p>}
+      {copied && <p role="status" className="meta">{copied}</p>}
       {scope && !reading && !feed.error && !unavailable.includes("prs") && !unreadCount && state === "open" && !matching.length && (
         <p className="empty">No open PRs for {scope.name}.</p>
       )}
@@ -183,7 +188,7 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
           Reading the pull requests.
         </p>
       )}
-      {feed.data && reading && (
+      {feed.data && reading && !copied && (
         <p role="status" className="meta">
           Reading the {state === "open" ? "open PRs" : `${stateName} PRs`}.
         </p>
@@ -231,12 +236,13 @@ export function PullRequests({ ws, scope }: { ws: string; scope?: Product }) {
         }}
         prs={landing ? [landing] : []}
         title={landing ? `Land ${landing.repo}#${landing.number}` : "Land"}
+        waits={copyHeld}
       />
     </section>
   )
 }
 
-type Handlers = { ws: string; days: number; asking: string | null; bare: boolean; onLand: (card: PullCard) => void; onAsk: (card: PullCard) => void }
+type Handlers = { ws: string; days: number; asking: string | null; bare: boolean; copyHeld: string | null; onLand: (card: PullCard) => void; onAsk: (card: PullCard) => void }
 
 function Group({ group, members, reading, unknown, view, ...handlers }: { group: Group; members: PullCard[]; reading: boolean; unknown: boolean; view: View } & Handlers) {
   const id = `pulls-${group.toLowerCase().replace(/\W+/g, "-")}-h`
@@ -299,6 +305,7 @@ function Members({ members, view, unknown = false, ...handlers }: { members: Pul
 
 // what a PR without a picture says in its place
 function noVisuals(card: PullCard) {
+  if (card.visuals_copied) return "The pictures are still being read."
   if (card.ui === true) return "No screenshots attached · UI PRs must add them"
   if (card.ui === false) return "No visuals: this PR does not change what users see"
   return "No visuals yet"
@@ -315,12 +322,12 @@ function noPicturesLine(prs: PullCard[]) {
 
 // the actions a PR's card or row offers: an open PR can land or be asked to rebase, and every PR opens its page. A merged or
 // closed PR has nothing to land, so it only opens.
-function Actions({ card, ws, days, asking, onLand, onAsk }: { card: PullCard } & Omit<Handlers, "bare">) {
+function Actions({ card, ws, days, asking, copyHeld, onLand, onAsk }: { card: PullCard } & Omit<Handlers, "bare">) {
   const href = prHref(card, ws, days)
   if (card.state !== "open") {
     return <Button render={<Link href={href} />}>Open</Button>
   }
-  const held = landHeld(card)
+  const held = landHeld(card) ?? copyHeld
   return (
     <>
       <Button className="primary" disabled={held !== null} onClick={() => onLand(card)}>
@@ -328,7 +335,7 @@ function Actions({ card, ws, days, asking, onLand, onAsk }: { card: PullCard } &
       </Button>
       {held && <span className="meta pr-held">{held}</span>}
       {groupOf(card) === "Conflicting" && (
-        <Button disabled={!orchestratorOf(card.product) || asking !== null} onClick={() => onAsk(card)}>
+        <Button disabled={!orchestratorOf(card.product) || asking !== null || copyHeld !== null} onClick={() => onAsk(card)}>
           Ask to rebase
         </Button>
       )}
@@ -352,7 +359,7 @@ function StateTags({ card }: { card: PullCard }) {
   )
 }
 
-function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard } & Handlers) {
+function Card({ card, ws, days, asking, bare, copyHeld, onLand, onAsk }: { card: PullCard } & Handlers) {
   const fits = card.visuals.filter((v) => !v.too_large)
   const large = card.visuals.find((v) => v.too_large)
   const cover = coverOf(fits)
@@ -382,7 +389,7 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
             </Link>{" "}
             <span>{card.title}</span>
           </h3>
-          {card.visuals.length === 0 && (!bare || card.ui === true) && <p className="pr-reason">{noVisuals(card)}</p>}
+          {card.visuals.length === 0 && (card.visuals_copied || !bare || card.ui === true) && <p className="pr-reason">{noVisuals(card)}</p>}
           {olderOnly && <p className="pr-reason">The pictures are from an older version · UI PRs must add them for this head</p>}
           <p className="pr-line">{card.summary ?? "No summary yet."}</p>
           <ul className="pr-tags" aria-label="State">
@@ -408,7 +415,7 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
             )}
           </ul>
           <div className="actions">
-            <Actions card={card} ws={ws} days={days} asking={asking} onLand={onLand} onAsk={onAsk} />
+            <Actions card={card} ws={ws} days={days} asking={asking} copyHeld={copyHeld} onLand={onLand} onAsk={onAsk} />
           </div>
         </div>
       </article>
@@ -417,7 +424,7 @@ function Card({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard 
 }
 
 // a PR as a compact row: its title, its state, what it says about visuals, and the actions it offers
-function Row({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard } & Handlers) {
+function Row({ card, ws, days, asking, bare, copyHeld, onLand, onAsk }: { card: PullCard } & Handlers) {
   const href = prHref(card, ws, days)
   return (
     <li className="pr-row" data-group={card.state === "open" ? groupOf(card) : card.state}>
@@ -428,9 +435,9 @@ function Row({ card, ws, days, asking, bare, onLand, onAsk }: { card: PullCard }
         {card.title}
       </span>
       <span className="meta">{card.state === "open" ? `${REVIEW[card.review] ?? "review pending"} · ${CI[card.checks]}` : endedLabel(card)}</span>
-      {card.visuals.length === 0 && (!bare || card.ui === true) && <span className="meta">{noVisuals(card)}</span>}
+      {card.visuals.length === 0 && (card.visuals_copied || !bare || card.ui === true) && <span className="meta">{noVisuals(card)}</span>}
       <span className="actions">
-        <Actions card={card} ws={ws} days={days} asking={asking} onLand={onLand} onAsk={onAsk} />
+        <Actions card={card} ws={ws} days={days} asking={asking} copyHeld={copyHeld} onLand={onLand} onAsk={onAsk} />
       </span>
     </li>
   )

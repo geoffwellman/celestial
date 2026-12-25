@@ -160,6 +160,10 @@ export type Product = ProductRecord | UnavailableProduct
 
 export interface CheckpointFeed {
   at: string
+  saved?: boolean
+  as_of?: string | null
+  from_copy?: string[]
+  last_good_as_of?: string | null
   workspaces: string[]
   products: Product[]
   calls: Row[]

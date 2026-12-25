@@ -2,10 +2,12 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeAll, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
+import type { PipelinesFeed } from "../pipelines"
 import { backlogFeed, decisionsFeed, home, pipelinesFeed, shellFeed } from "./fixture"
 
 let start: { status: number; text: string } = { status: 200, text: "" }
 let act: { status: number; text: string } = { status: 200, text: "ok" }
+let list: PipelinesFeed = pipelinesFeed()
 const posts: { url: string; csrf: string | null; body: Record<string, unknown> }[] = []
 // a held answer for a POST: while set it waits; `fail` makes cel give no answer at all
 let gate: Promise<void> | null = null
@@ -18,6 +20,7 @@ beforeAll(() => {
 beforeEach(() => {
   start = { status: 200, text: JSON.stringify({ ws: "alpha", product: "widget", id: "261209-100000-a1b2", at: "intake" }) }
   act = { status: 200, text: "ok" }
+  list = pipelinesFeed()
   gate = null
   fail = false
   posts.length = 0
@@ -34,7 +37,7 @@ beforeEach(() => {
         const reply = u === "/api/v2/pipeline/start" ? start : act
         return new Response(reply.text, { status: reply.status })
       }
-      if (u.startsWith("/api/v2/pipelines?")) return Response.json(pipelinesFeed())
+      if (u.startsWith("/api/v2/pipelines?")) return Response.json(list)
       if (u.startsWith("/api/v2/backlog")) return Response.json(backlogFeed())
       if (u.startsWith("/api/v2/decisions")) return Response.json(decisionsFeed())
       return Response.json(home())
@@ -121,6 +124,24 @@ test("a start cel refuses says why in cel's words, and keeps the ask", async () 
   expect(await within(box()).findByText(`Not started: ${start.text}`)).toBeInTheDocument()
   expect(ask()).toHaveValue("Export the report as CSV")
 })
+
+test("a run is not started from a copied list of pipelines until it is read again; core takes an ask meanwhile", async () => {
+  const user = userEvent.setup()
+  list = { ...pipelinesFeed(), saved: true, as_of: "2026-12-05T08:30:00.000Z", loading: ["pipelines:alpha"] }
+  render(<App />)
+  await screen.findByRole("region", { name: "Products in the rail" })
+  await user.type(ask(), "Add a dark mode")
+  expect(within(box()).getByRole("button", { name: "Send" })).toBeEnabled()
+  await user.click(within(box()).getByRole("combobox", { name: "Where it goes" }))
+  await user.click(await screen.findByRole("option", { name: "widget pipeline" }))
+  expect(within(box()).getByRole("button", { name: "Send" })).toBeDisabled()
+  expect(box()).toHaveTextContent("Waits until the box is read again.")
+  await user.type(ask(), "{Enter}")
+  expect(posts).toEqual([])
+  list = pipelinesFeed()
+  await waitFor(() => expect(within(box()).getByRole("button", { name: "Send" })).toBeEnabled(), { timeout: 8000 })
+  expect(box()).not.toHaveTextContent("Waits until the box is read again.")
+}, 15000)
 
 test("Send waits for words to send", async () => {
   render(<App />)

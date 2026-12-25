@@ -24,6 +24,7 @@ import {
 } from "../checkpoint"
 import { useLocation } from "../router"
 import { clock, dayOnly, dayTime, plural } from "../format"
+import { copyNote } from "../copied"
 import { NeedsYou } from "../riskCalls"
 import type { DecisionsState } from "../decisions"
 
@@ -576,6 +577,9 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
 
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
+  // a copy says the box is read again, with its time: the words copied.ts gives every page. An answer on a card goes to the server, which decides
+  const copied = copyNote(data)
+  if (copied) lines.push(copied)
   for (const u of data?.unavailable ?? []) lines.push(`Couldn't read ${u.slice("checkpoint:".length)}'s checkpoint record.`)
 
   const body = () => {

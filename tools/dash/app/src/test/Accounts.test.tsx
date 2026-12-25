@@ -756,7 +756,7 @@ test("a pool that is only cooling or full for its window shows no block and Appl
   feed = accountsFeed({ usage })
   await open()
   expect(within(pool("work")).queryByRole("alert")).toBeNull()
-  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "false")
+  expect(screen.getByRole("button", { name: "Apply" })).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("a save whose answer says the re-apply waits says the saved pools are not in force yet, and that Apply puts them in force", async () => {
@@ -789,7 +789,7 @@ test("after a reload, a re-apply that waits leaves Apply on, says the saved pool
   expect(screen.getByText("The saved pools are not in force yet: the gateway still serves the pools applied before. Apply puts them in force.")).toBeInTheDocument()
   expect(screen.queryByText("Already applied.")).toBeNull()
   expect(screen.queryByText(/Applied: the gateway serves/)).toBeNull()
-  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "false")
+  expect(screen.getByRole("button", { name: "Apply" })).not.toHaveAttribute("aria-disabled", "true")
 })
 
 test("the Apply question opens from that state, and Apply in it puts the saved pools in force", async () => {

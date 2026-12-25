@@ -89,6 +89,8 @@ export interface Preview {
 }
 
 export interface PullCard extends PullRequest {
+  // a copy's PR (b272): its pictures are left out of the copy, and the live list has them. Until it is read again, it says so.
+  visuals_copied?: boolean
   head: string | null
   // whether the PR changes what users see; null when no risk call has read it yet
   ui: boolean | null
@@ -107,6 +109,10 @@ export interface PullCard extends PullRequest {
 
 export interface PullsFeed {
   at: string
+  saved?: boolean
+  as_of?: string | null
+  from_copy?: string[]
+  last_good_as_of?: string | null
   workspaces: string[]
   state: PullState
   prs: PullCard[]

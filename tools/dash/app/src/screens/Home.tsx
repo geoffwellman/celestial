@@ -4,7 +4,7 @@ import { KIND_LABEL, hrefOfRow, newsOf, seenOf, sendSeen, useMarked, type NewsFe
 import { NO_ANSWER, usePress } from "../press"
 import { useAccounts } from "../accounts"
 import { type Feed, type PullRequest } from "../api"
-import { sourceName } from "../copied"
+import { COPY_WORDS, copiedAt, heldWhile, sourceName } from "../copied"
 import { diskLevelText, gibText } from "../hosts"
 import { productKey } from "../backlog"
 import { entriesOf, entriesWaiting, type DecisionsState } from "../decisions"
@@ -16,15 +16,16 @@ import type { ShellData } from "../shell"
 import { VisualStrip, isRiskCard } from "../visuals"
 
 // `reading` names the other sources whose first read is still running, `more` says what could not be read
-function Notice({ feed, reading, lines: more }: { feed: Feed; reading: string[]; lines: string[] }) {
+function Notice({ feed, reading, lines: more, copied }: { feed: Feed; reading: string[]; lines: string[]; copied: { at: string; parts: string[] } | null }) {
   const d = feed.data
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
   const still = [...new Set([...(d?.loading ?? []).map(sourceName), ...reading])]
   if (still.length) lines.push(`Still reading ${still.join(", ")}.`)
-  if (d?.saved && d.as_of) lines.push(`Reading the box again; this is the answer from ${clock(d.as_of)}.`)
-  else if (d?.from_copy?.length && d.as_of) lines.push(`Shown from ${clock(d.as_of)} until it is read: ${d.from_copy.map(sourceName).join(", ")}.`)
-  if (d?.last_good_as_of) lines.push(`A read failed; the last good answer is from ${clock(d.last_good_as_of)}.`)
+  // everything this page shows from a copy in one line, with the oldest time of it: Home's own, the runs' and the accounts' (b272)
+  const from = [copiedAt(d), copied?.at].filter((t): t is string => !!t).sort()[0]
+  if (from) lines.push(d?.saved ? `${COPY_WORDS.reading} ${clock(from)}.` : `Shown from ${clock(from)} until it is read: ${[...(d?.from_copy ?? []), ...(copied?.parts ?? [])].map(sourceName).join(", ")}.`)
+  if (d?.last_good_as_of) lines.push(`${COPY_WORDS.failed} ${clock(d.last_good_as_of)}.`)
   if (d?.unavailable.length) {
     const plain = d.unavailable.filter((s) => !d.reasons?.[s])
     if (plain.length) lines.push(`Unavailable: ${plain.map(sourceName).join(", ")}. Shown as unknown, not as none.`)
@@ -110,6 +111,11 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
   const d = feed.data
   const runs = useRuns(ws)
   const accounts = useAccounts()
+  // what this page shows of runs and accounts from a copy: one line, with the earliest time they were saved (b272)
+  const runsAt = copiedAt(runs.data)
+  const accountsAt = copiedAt(accounts.data)
+  const copiedParts = [runsAt && "runs", accountsAt && "accounts"].filter((p): p is string => !!p)
+  const copied = copiedParts.length ? { at: [runsAt, accountsAt].filter((t): t is string => !!t).sort()[0], parts: copiedParts } : null
   const mark = useMarked()
   const { pressing, press } = usePress()
   const [markNote, setMarkNote] = useState("")
@@ -213,7 +219,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
           {d && ` Updated ${clock(d.at)}.`}
         </p>
       </header>
-      <Notice feed={feed} reading={reading} lines={unknown} />
+      <Notice feed={feed} reading={reading} lines={unknown} copied={copied} />
       {d ? (
         <>
           {!any && (
@@ -250,14 +256,14 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
                 {landable.slice(0, SHOWN).map((p) => (
                   <li key={`${p.ws}/${prRef(p)}`}>
                     <PrLink ws={ws} p={p} show="approved" />
-                    <Button onClick={() => setLanding([p])}>
+                    <Button disabled={heldWhile(d) !== null} onClick={() => setLanding([p])}>
                       Land{" "}
                       <span className="vh">{prRef(p)}</span>
                     </Button>
                   </li>
                 ))}
                 <li>
-                  <Button className="primary" onClick={() => setLanding(landable)}>
+                  <Button className="primary" disabled={heldWhile(d) !== null} onClick={() => setLanding(landable)}>
                     Land all {landable.length}
                   </Button>
                 </li>
@@ -402,7 +408,7 @@ export function Home({ feed, ws, shell = null, news, inbox }: { feed: Feed; ws: 
       ) : (
         !feed.error && <p className="empty">Reading the box.</p>
       )}
-      <LandAll open={landing !== null} onOpenChange={(open) => !open && setLanding(null)} prs={landing ?? []} title={landing?.length === 1 ? `Land ${prRef(landing[0])}` : undefined} />
+      <LandAll open={landing !== null} onOpenChange={(open) => !open && setLanding(null)} prs={landing ?? []} title={landing?.length === 1 ? `Land ${prRef(landing[0])}` : undefined} waits={heldWhile(d)} />
     </div>
   )
 }

@@ -2989,6 +2989,10 @@ td.meta {
   align-items: center;
   justify-content: flex-end;
   gap: calc(var(--ui-spacing) * 2);
+}
+
+/* drawn up to the tabs only when no line (a notice, a copy's time) stands between */
+.pipe-actions:first-child {
   margin-top: calc(var(--ui-spacing) * -2);
 }
 

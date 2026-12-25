@@ -10,6 +10,7 @@ import type { Usage } from "../api"
 import { NO_ANSWER, usePress } from "../press"
 import { Account, ReadingLine } from "../usageAccount"
 import { clock, hhmm } from "../format"
+import { copyNote, heldWhile } from "../copied"
 import {
   addPool,
   bodyOf,
@@ -209,7 +210,10 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   // an account's switch the owner is asked about: the account and the state it would be set to
   const [askSwitch, setAskSwitch] = useState<{ account: GatewayAccount; on: boolean } | null>(null)
   const { pressing, press } = usePress()
-  const working = busy || pressing !== null
+  // a copy is not acted on: Save, Apply and each switch wait for the gateway's live answer, and the page says so (copied.ts).
+  // The usage is not what they act on, so a usage still from a copy holds nothing.
+  const held = heldWhile(feed, "gateway")
+  const working = busy || pressing !== null || held !== null
 
   // The draft starts as the saved pools and is what Save posts; nothing is written until Save. An unreadable
   // gateway has no saved pools to start from, so there is no draft to edit or save.
@@ -374,9 +378,11 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const asks = needsConfirm(applyList)
 
   const lines: string[] = []
+  const copied = copyNote(feed)
+  if (copied) lines.push(copied)
   if (error) lines.push(`The dashboard server did not answer (${error}).`)
   if (!feed && !error) lines.push("Reading the gateway's accounts.")
-  if (feed && feed.loading.includes("gateway")) lines.push("Reading the gateway's accounts.")
+  if (feed && feed.loading.includes("gateway") && !copied) lines.push("Reading the gateway's accounts.")
   if (feed && feed.error) lines.push(`Couldn't read the gateway's accounts: ${feed.error}.`)
   else if (feed && feed.unavailable.includes("gateway")) lines.push("Couldn't read the gateway's accounts: cel gateway pools did not answer.")
   if (feed && feed.set === true && feed.usage === null) {
@@ -444,20 +450,22 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
       )}
       {feed && current && (
         <div className="ac-actions">
-          <Button className="primary" focusableWhenDisabled aria-disabled={!dirty || working} data-agent-confirm="Saves the gateway pools to the box config" onClick={() => void save()}>
+          <Button className="primary" disabled={!dirty || working} focusableWhenDisabled data-agent-confirm="Saves the gateway pools to the box config" onClick={() => void save()}>
             Save
           </Button>
           {feed.set === true && (
-            <Button focusableWhenDisabled aria-disabled={!canApply} data-agent-confirm="Applies the saved gateway pools to the gateway" onClick={() => void openApply()}>
+            <Button disabled={!canApply} focusableWhenDisabled data-agent-confirm="Applies the saved gateway pools to the gateway" onClick={() => void openApply()}>
               Apply
             </Button>
           )}
-          {dirty ? (
+          {held ? (
+            <span className="meta">{held}</span>
+          ) : dirty ? (
             <span className="meta">{feed.set === true ? "Save first, then Apply." : "Save the pools first."}</span>
           ) : (
             <span className="meta">Nothing to save: the draft is the saved pools.</span>
           )}
-          {feed.applied && !waits && <span className="meta">Already applied.</span>}
+          {!held && feed.applied && !waits && <span className="meta">Already applied.</span>}
         </div>
       )}
       {feed && current && (

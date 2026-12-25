@@ -779,7 +779,8 @@ const logReq = (req, code) => {
 };
 
 // the v2 page's feeds and its one named-action door
-const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTRY, agents, STATE_DIR, saved, decisions, decisionsFresh, deferredDecisions: () => deferredServed });
+const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTRY, agents, STATE_DIR, saved, decisions, decisionsFresh, deferredDecisions: () => deferredServed,
+  talkStatus: (url) => talk.status(url) });
 // the dashboard shell's reads (the rail's counts, the host card), in process through the v2 handler
 const shell = createShell({ v2: v2.handle, box: cfg.previewBox ? () => cfg.previewBox : undefined });
 const actions = createActions({ bin: process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'), workspaces: () => WORKSPACES.map((w) => w.name), withheldPr: (ws, repo) => v2.withheldPr(ws, repo) });
@@ -957,6 +958,8 @@ const server = createServer(async (req, res) => {
     if (await shell.handle(req, res)) return;
     // the feeds are text and compressed when the client asks; the live stream and a picture (pr-media) are not, by the path the router reads
     if (await v2.handle(req, req.method === 'GET' && feedRoute(req.url) ? compressing(req, res) : res, readBody)) return;
+    // the Talk screen's status is SAVED FIRST (v2.mjs): its copy at once while it is read again, else the live read
+    if (req.method === 'GET' && new URL(req.url, 'http://localhost').pathname === '/api/talk/status') { await v2.talkRoute(req, res, new URL(req.url, 'http://localhost')); return; }
     if (await talk.handle(req, res, readBody)) return;
     if (await actions.handle(req, res, readBody)) return;
     if (req.method === 'GET' && req.url === '/api/session') {

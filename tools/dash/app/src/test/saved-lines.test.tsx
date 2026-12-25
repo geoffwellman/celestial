@@ -1,17 +1,20 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import { App } from "../App"
 import { clock } from "../format"
 import type { PipelineFile, PipelinesFeed } from "../pipelines"
-import { accountsFeed, decisionsFeed, home, newsFeed, pipelineFile, pipelinesFeed, shellFeed } from "./fixture"
+import { accountsFeed, checkpointFeed, decisionsFeed, home, newsFeed, pipeline, pipelineFile, pipelinesFeed, runRow, runsFeed, shellFeed, sharedFeed } from "./fixture"
+import type { TalkStatus } from "../talk"
+import { card, pulls } from "./pulls-fixture"
 
 // The page lines a copy saved before a restart adds (b108): the copy's age while the live read runs, the line gone once
 // the live answer is in, a failed live read saying so with the copy's age, and Save held while a pipeline file is a copy.
 
 const AS_OF = "2026-12-05T08:30:00.000Z"
 const GOOD_AS_OF = "2026-12-05T07:15:00.000Z"
+const COPY_LINES = /^(Reading the box again|Still reading)/
 
 type Served = {
   home: Home | Error
@@ -19,11 +22,24 @@ type Served = {
   decisions: unknown
   pipelines: PipelinesFeed
   file: PipelineFile
+  pulls: unknown
+  runs: unknown
+  shared: unknown
+  checkpoint: unknown
+  accounts: unknown
+  talk: unknown
 }
 let served: Served
 const posts: string[] = []
 
 const copy = <T extends object>(v: T) => ({ ...v, saved: true, as_of: AS_OF, loading: ["fleet", "decisions", "prs", "approvals", "usage", "agents"] })
+const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
+  at: "2026-12-05T10:00:00.000Z", provider: "openai", label: "OpenAI", configured: true, line: null,
+  budget: { used: 0, cap: 5, resets: "2027-01-01", rate: 0.1, rate_source: "box", session_minutes: 5, session_usd: 0.5 },
+  check: null, voices: [], products: [], ...over,
+} as TalkStatus)
+// the one line every page says of a copy (copied.ts), and the copy's age
+const READING = `Reading the box again; this is the answer from ${clock(AS_OF)}.`
 
 afterEach(() => {
   cleanup()
@@ -38,6 +54,12 @@ beforeEach(() => {
     decisions: decisionsFeed(),
     pipelines: pipelinesFeed(),
     file: pipelineFile(),
+    pulls: { at: AS_OF, workspaces: [], state: "open", prs: [], loading: [], unavailable: [], reasons: {} },
+    runs: runsFeed(),
+    shared: sharedFeed(),
+    checkpoint: checkpointFeed(),
+    accounts: accountsFeed(),
+    talk: talkStatus(),
   }
   posts.length = 0
   localStorage.clear()
@@ -53,10 +75,12 @@ beforeEach(() => {
       if (u.startsWith("/api/v2/decisions")) return json(served.decisions)
       if (u.startsWith("/api/v2/pipelines")) return json(served.pipelines)
       if (u.startsWith("/api/v2/pipeline?")) return json(served.file)
-      if (u.startsWith("/api/v2/accounts")) return json(accountsFeed())
-      if (u.startsWith("/api/v2/runs")) return json({ at: "2026-12-05T10:00:00.000Z", workspaces: [], latest: 0, products: [], runs: [], loading: [], unavailable: [], recurring: [] })
-      if (u.startsWith("/api/v2/pulls")) return json({ at: "2026-12-05T10:00:00.000Z", workspaces: [], items: [], prs: [], loading: [], unavailable: [] })
-      if (u.startsWith("/api/v2/checkpoint")) return json({ at: "2026-12-05T10:00:00.000Z", workspaces: [], loading: [], unavailable: [] })
+      if (u.startsWith("/api/v2/accounts")) return json(served.accounts)
+      if (u.startsWith("/api/v2/runs")) return json(served.runs)
+      if (u.startsWith("/api/v2/shared")) return json(served.shared)
+      if (u.startsWith("/api/v2/pulls")) return json(served.pulls)
+      if (u.startsWith("/api/v2/checkpoint")) return json(served.checkpoint)
+      if (u.startsWith("/api/talk/status")) return json(served.talk)
       if (u.startsWith("/api/v2/backlog")) return json({ at: "2026-12-05T10:00:00.000Z", workspaces: [], products: [], items: [], loading: [], unavailable: [], counted: {} })
       return json({ at: "2026-12-05T10:00:00.000Z", workspaces: [], items: [], prs: [], products: [], runs: [], loading: [], unavailable: [] })
     })
@@ -128,11 +152,14 @@ test("Agents with nothing in yet still says they are being read", async () => {
   expect(await screen.findByText("Reading the agent roster.")).toBeTruthy()
 })
 
-test("Product from a copy says the box's age in its header", async () => {
+test("Product from a copy says the box's age, on its overview and its agents", async () => {
   served.home = copy(home()) as Home
   open("/product?ws=alpha&product=widget")
   expect(await screen.findByText(`Reading the box again; this is the list from ${clock(AS_OF)}.`)).toBeTruthy()
   expect(screen.queryByText("Reading the agent roster.")).toBeNull()
+  cleanup()
+  open("/product?ws=alpha&product=widget&tab=agents")
+  expect(await screen.findByText(`Reading the box again; this is the list from ${clock(AS_OF)}.`)).toBeTruthy()
 })
 
 // one slow source: the rest is live, and only what is still read comes from the copy
@@ -190,10 +217,270 @@ test("the rail's counts carry an age while they come from a copy, and only those
   expect(screen.getByRole("heading", { name: /^Products/ })).not.toHaveTextContent(age)
 })
 
+// b272: the six pages' copies say the same thing with the copy's time, and what they would act on waits for the live answer
+test("the Runs list from a copy says the box is read again, with the copy's time", async () => {
+  served.runs = { ...runsFeed(), saved: true, as_of: AS_OF, loading: ["runs"] }
+  open("/runs")
+  expect(await screen.findByText(READING)).toBeTruthy()
+})
+
+test("a run's Stop and Start fresh wait while the list is a copy, and come back with the live answer", async () => {
+  const run = runRow({ id: "261208-091500-aaaa", status: "running" })
+  served.runs = { ...runsFeed({ runs: [run] }), saved: true, as_of: AS_OF, loading: ["runs"] }
+  open("/runs")
+  expect(await screen.findByText(READING)).toBeTruthy()
+  expect(screen.getByRole("button", { name: `Stop run ${run.id}` })).toBeDisabled()
+  expect(screen.getByRole("button", { name: `Start fresh: run ${run.id}'s ask again` })).toBeDisabled()
+  served.runs = runsFeed({ runs: [run] })
+  await waitFor(() => expect(screen.queryByText(READING)).toBeNull(), { timeout: 8000 })
+  expect(screen.getByRole("button", { name: `Stop run ${run.id}` })).toBeEnabled()
+  expect(screen.getByRole("button", { name: `Start fresh: run ${run.id}'s ask again` })).toBeEnabled()
+})
+
+test("a workspace whose runs still come from the copy is named, and holds only its own runs", async () => {
+  const live = runRow({ ws: "alpha", id: "261208-091500-aaaa", status: "running" })
+  const slow = runRow({ ws: "beta", product: "gadget", id: "261208-091500-bbbb", status: "running" })
+  served.runs = { ...runsFeed({ runs: [live, slow] }), from_copy: ["runs:beta"], as_of: AS_OF, loading: ["runs:beta"] }
+  open("/runs")
+  expect(await screen.findByText(`Still reading runs of beta; shown from ${clock(AS_OF)}.`)).toBeTruthy()
+  expect(screen.getByRole("button", { name: `Stop run ${slow.id}` })).toBeDisabled()
+  expect(screen.getByRole("button", { name: `Stop run ${live.id}` })).toBeEnabled()
+})
+
+test("the Risk checkpoint from a copy says the box is read again, with the copy's time", async () => {
+  served.checkpoint = { ...checkpointFeed(), saved: true, as_of: AS_OF, loading: ["checkpoint"] }
+  open("/risk")
+  expect(await screen.findByText(READING)).toBeTruthy()
+})
+
+test("Accounts from a copy says the box is read again, holds Save and Apply until the live answer, then frees them", async () => {
+  const applied = { ...accountsFeed(), applied: true, apply_waits: false }
+  served.accounts = { ...applied, saved: true, as_of: AS_OF, loading: ["gateway", "usage"] }
+  open("/accounts")
+  expect(await screen.findByText(READING)).toBeTruthy()
+  for (const b of await screen.findAllByRole("button", { name: /^(Save|Apply)$/ })) {
+    // held, and drawn held: the library dims what carries data-disabled
+    expect(b.getAttribute("aria-disabled")).toBe("true")
+    expect(b.hasAttribute("data-disabled")).toBe(true)
+  }
+  // what the saved pools are is not claimed of a copy: the buttons say what they wait for
+  expect(screen.getByText("Waits until the box is read again.")).toBeTruthy()
+  expect(screen.queryByText(/^(Nothing to save|Already applied)/)).toBeNull()
+  expect(posts).toEqual([])
+  served.accounts = applied
+  await waitFor(() => expect(screen.queryByText(READING)).toBeNull(), { timeout: 8000 })
+  expect(screen.getByText(/^Nothing to save/)).toBeTruthy()
+  expect(screen.getByText("Already applied.")).toBeTruthy()
+})
+
+test("Talk from a copy says the box is read again, with the copy's time", async () => {
+  served.talk = talkStatus({ saved: true, as_of: AS_OF, loading: ["talk"] } as Partial<TalkStatus>)
+  open("/talk")
+  expect(await screen.findByText(READING)).toBeTruthy()
+})
+
+test("the PR page from a copy says the box is read again, and Land waits for the live answer", async () => {
+  // a PR that could land: only the copy holds it
+  const ready = card({ repo: "widget", number: 100, title: "A change", review: "APPROVED", checks: "green", mergeable: "MERGEABLE" })
+  served.pulls = { ...pulls([ready]), saved: true, as_of: AS_OF, loading: ["pulls"] }
+  open(`/pr?pr=${encodeURIComponent("alpha/widget#100")}`)
+  expect(await screen.findByText(READING)).toBeTruthy()
+  expect(await screen.findByRole("button", { name: "Land" })).toBeDisabled()
+  served.pulls = pulls([ready])
+  await waitFor(() => expect(screen.queryByText(READING)).toBeNull(), { timeout: 8000 })
+  expect(screen.getByRole("button", { name: "Land" })).toBeEnabled()
+})
+
+// b272 (finish): every reader of a copy says the time once and holds what it would act on until the live answer is in.
+const cardOf = async (name: string) => (await screen.findByRole("link", { name: new RegExp(`^${name}$`) })).closest("li") as HTMLElement
+
+test("the Pull requests list from a copy says the box is read again, and Land and Ask to rebase wait for the live answer", async () => {
+  const ready = card({ repo: "widget", number: 101, title: "Ready change", review: "APPROVED", checks: "green", mergeable: "MERGEABLE" })
+  const conflicting = card({ repo: "widget", number: 102, title: "Conflicting change", review: "REVIEW_REQUIRED", mergeable: "CONFLICTING" })
+  served.pulls = { ...pulls([ready, conflicting]), saved: true, as_of: AS_OF, loading: ["pulls"] }
+  open("/pulls")
+  expect(await screen.findByText(READING)).toBeTruthy()
+  expect(screen.queryByText("Reading the open PRs.")).toBeNull()
+  expect(within(await cardOf("widget#101")).getByRole("button", { name: "Land" })).toBeDisabled()
+  expect(within(await cardOf("widget#102")).getByRole("button", { name: "Ask to rebase" })).toBeDisabled()
+  expect(posts).toEqual([])
+  served.pulls = pulls([ready, conflicting])
+  await waitFor(() => expect(screen.queryByText(READING)).toBeNull(), { timeout: 8000 })
+  expect(within(await cardOf("widget#101")).getByRole("button", { name: "Land" })).toBeEnabled()
+})
+
+test("a copied PR with its pictures still to read says so on the list, not that it has none", async () => {
+  const pictured = card({ repo: "widget", number: 103, ui: true, visuals: [], visuals_copied: true })
+  served.pulls = { ...pulls([pictured]), saved: true, as_of: AS_OF, loading: ["pulls"] }
+  open("/pulls")
+  const row = await cardOf("widget#103")
+  expect(within(row).getByText("The pictures are still being read.")).toBeTruthy()
+  expect(within(row).queryByText(/No visuals|No screenshots/)).toBeNull()
+})
+
+test("a copied PR's page says its pictures are still being read, and offers no ask for them", async () => {
+  const pictured = card({ repo: "widget", number: 104, ui: true, visuals: [], visuals_copied: true })
+  served.pulls = { ...pulls([pictured]), saved: true, as_of: AS_OF, loading: ["pulls"] }
+  open(`/pr?pr=${encodeURIComponent("alpha/widget#104")}`)
+  expect(await screen.findByText("The pictures are still being read.")).toBeTruthy()
+  expect(screen.queryByRole("button", { name: "Ask for visuals" })).toBeNull()
+  expect(screen.queryByText("No screenshots or video attached.")).toBeNull()
+})
+
+test("Home says once the time of the runs and accounts it shows from a copy", async () => {
+  served.runs = { ...runsFeed(), saved: true, as_of: AS_OF, loading: ["runs"] }
+  served.accounts = { ...accountsFeed(), saved: true, as_of: AS_OF, loading: ["gateway", "usage"] }
+  open("/")
+  expect(await screen.findByText(`Shown from ${clock(AS_OF)} until it is read: runs, accounts.`)).toBeTruthy()
+  expect(screen.getAllByText(new RegExp(clock(AS_OF))).length).toBe(1)
+})
+
+test("Land on a product's overview waits while the list is Home's copy, and comes back with the live answer", async () => {
+  served.home = copy(home()) as Home
+  open("/product?ws=alpha&product=widget")
+  expect(await screen.findByRole("button", { name: "Land widget#7" })).toBeDisabled()
+  expect(screen.getByText("Waits until the box is read again.")).toBeTruthy()
+  served.home = home()
+  await waitFor(() => expect(screen.getByRole("button", { name: "Land widget#7" })).toBeEnabled(), { timeout: 8000 })
+  expect(posts).toEqual([])
+})
+
+test("Home on its copy with older runs says one line, with the oldest time", async () => {
+  served.home = copy(home()) as Home
+  served.runs = { ...runsFeed(), saved: true, as_of: GOOD_AS_OF, loading: ["runs"] }
+  open("/")
+  expect(await screen.findByText(`Reading the box again; this is the answer from ${clock(GOOD_AS_OF)}.`)).toBeTruthy()
+  expect(screen.queryByText(new RegExp(clock(AS_OF)))).toBeNull()
+  expect(screen.queryByText(/^Shown from/)).toBeNull()
+})
+
+test("an agent's Restart and a reviewer's Stop wait while the roster is a copy, on Agents and on the product's page", async () => {
+  const user = userEvent.setup()
+  for (const path of ["/agents?ws=alpha", "/product?ws=alpha&product=widget&tab=agents"]) {
+    served.home = copy(home()) as Home
+    open(path)
+    const actions = await screen.findByRole("group", { name: "Actions for widget-orch" })
+    expect(within(actions).getByRole("button", { name: "Restart" })).toBeDisabled()
+    expect(within(actions).getByText("Waits until the box is read again.")).toBeTruthy()
+    expect(within(actions).getByRole("button", { name: "Message" })).toBeEnabled()
+    await user.click(screen.getByRole("option", { name: /^widget-pr-8-review/ }))
+    expect(within(screen.getByRole("group", { name: "Actions for widget-pr-8-review" })).getByRole("button", { name: "Stop" })).toBeDisabled()
+    served.home = home()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled(), { timeout: 8000 })
+    expect(screen.queryByText("Waits until the box is read again.")).toBeNull()
+    cleanup()
+  }
+  expect(posts).toEqual([])
+}, 20000)
+
+// a page's Land dialog left open while the dashboard restarts: what it would land is then from a copy
+test("a Land dialog open across a restart waits on every page that has one", async () => {
+  const user = userEvent.setup()
+  const ready = card({ repo: "widget", number: 7, title: "Add the widget", review: "APPROVED", checks: "green", mergeable: "MERGEABLE" })
+  for (const path of ["/", "/product?ws=alpha&product=widget", "/pulls", `/pr?pr=${encodeURIComponent("alpha/widget#7")}`]) {
+    // live, with one slow part, so the page asks again in 2 s
+    served.home = { ...home(), loading: ["usage"] }
+    served.pulls = { ...pulls([ready]), loading: ["checkpoint"] }
+    open(path)
+    await user.click((await screen.findAllByRole("button", { name: /^Land( widget#7)?$/ }))[0])
+    const dialog = await screen.findByRole("dialog", { name: "Land widget#7" })
+    expect(within(dialog).queryByText("Waits until the box is read again.")).toBeNull()
+    served.home = copy(home()) as Home
+    served.pulls = { ...pulls([ready]), saved: true, as_of: AS_OF, loading: ["pulls"] }
+    expect(await within(dialog).findByText("Waits until the box is read again.", {}, { timeout: 8000 })).toBeTruthy()
+    cleanup()
+  }
+}, 40000)
+
+test("a product's overview drawn from several copies says it once, with the oldest time", async () => {
+  served.home = copy(home()) as Home
+  served.runs = { ...runsFeed(), saved: true, as_of: GOOD_AS_OF, loading: ["runs"] }
+  open("/product?ws=alpha&product=widget")
+  expect(await screen.findByText(`Reading the box again; this is the list from ${clock(GOOD_AS_OF)}.`)).toBeTruthy()
+  expect(screen.getAllByText(COPY_LINES).length).toBe(1)
+})
+
+test("a product's Pipeline, Runs and Pull requests tabs each say their own copy's time, once", async () => {
+  served.home = copy(home()) as Home
+  served.file = { ...pipelineFile(), saved: true, as_of: AS_OF, loading: ["pipeline"] } as PipelineFile
+  served.runs = { ...runsFeed(), saved: true, as_of: AS_OF, loading: ["runs"] }
+  served.pulls = { ...pulls([card({ repo: "widget", number: 101 })]), saved: true, as_of: AS_OF, loading: ["pulls"] }
+  for (const tab of ["pipeline", "runs", "pulls"]) {
+    open(`/product?product=alpha%2Fwidget&tab=${tab}`)
+    expect(await screen.findByText(READING)).toBeTruthy()
+    expect(screen.getAllByText(COPY_LINES).length).toBe(1)
+    cleanup()
+  }
+})
+
+test("Product says the time of the runs it shows from a copy", async () => {
+  served.runs = { ...runsFeed(), saved: true, as_of: AS_OF, loading: ["runs"] }
+  open("/product?ws=alpha&product=widget")
+  expect(await screen.findByText(`Reading the box again; this is the list from ${clock(AS_OF)}.`)).toBeTruthy()
+})
+
+test("Hosts says the time of the model accounts' usage that comes from a copy", async () => {
+  served.accounts = { ...accountsFeed(), saved: true, as_of: AS_OF, loading: ["gateway", "usage"] }
+  open("/hosts")
+  expect(await screen.findByText(`Usage shown from ${clock(AS_OF)} until it is read.`)).toBeTruthy()
+})
+
+test("Pipelines says the time of the shared agents it names from a copy", async () => {
+  const base = pipeline()
+  const named = { ...base.steps[0], id: "shared-review", name: "Shared review", owner: "shared:scout-1" }
+  served.file = { ...pipelineFile(), pipeline: { ...base, steps: [...base.steps, named] } } as PipelineFile
+  served.shared = { ...sharedFeed(), saved: true, as_of: AS_OF, loading: ["shared"] }
+  open("/product?product=alpha%2Fwidget&tab=pipeline")
+  expect(await screen.findByText(`Shared agents shown from ${clock(AS_OF)} until they are read.`)).toBeTruthy()
+})
+
+test("Accounts holds its switches only for the gateway: usage from a copy alone does not hold them", async () => {
+  served.accounts = { ...accountsFeed(), from_copy: ["usage"], as_of: AS_OF, loading: ["usage"] }
+  open("/accounts")
+  const switches = await screen.findAllByRole("switch")
+  expect(switches.length).toBeGreaterThan(0)
+  for (const s of switches) expect(s.getAttribute("aria-disabled")).not.toBe("true")
+})
+
+// a feed that has not answered: every other one does
+const unanswered = (path: string) => {
+  const base = globalThis.fetch
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => (String(url).startsWith(path) ? new Promise<Response>(() => {}) : base(url, init))))
+}
+
+test("the Pipeline panel asks for the file at once, not after the list of products", async () => {
+  unanswered("/api/v2/pipelines")
+  open("/product?product=alpha%2Fwidget&tab=pipeline")
+  expect(await screen.findByRole("tab", { name: "YAML" }, { timeout: 4000 })).toBeTruthy()
+})
+
+test("a product's Pipeline and Runs tabs are drawn from the address, before Home's answer; what needs Home says it is read", async () => {
+  unanswered("/api/v2/home")
+  open("/product?product=alpha%2Fwidget&tab=pipeline")
+  expect(await screen.findByRole("tab", { name: "YAML" }, { timeout: 4000 })).toBeTruthy()
+  expect(screen.getByRole("heading", { level: 1, name: "widget" })).toBeTruthy()
+  cleanup()
+  open("/product?product=alpha%2Fwidget&tab=runs")
+  expect(await screen.findByRole("table", { name: "Runs" })).toBeTruthy()
+  cleanup()
+  for (const tab of ["overview", "pulls", "agents"]) {
+    open(`/product?product=alpha%2Fwidget&tab=${tab}`)
+    expect(await screen.findByText("Reading the product.")).toBeTruthy()
+    cleanup()
+  }
+})
+
+test("a product the address names and this box has not got is said once Home has answered", async () => {
+  open("/product?product=alpha%2Fgone&tab=pipeline")
+  expect(await screen.findByText("No product alpha/gone on this box.")).toBeTruthy()
+  expect(screen.queryByRole("tab", { name: "Pipeline" })).toBeNull()
+})
+
 test("Pipelines from a copy says the file's age and holds Save until the file is read", async () => {
   served.file = { ...pipelineFile(), saved: true, as_of: AS_OF, loading: ["pipeline"] } as PipelineFile
   open("/product?product=alpha%2Fwidget&tab=pipeline")
-  expect(await screen.findByText(`Reading widget's pipeline file again; this is the file from ${clock(AS_OF)}.`)).toBeTruthy()
+  expect(await screen.findByText(`Reading the box again; this is the answer from ${clock(AS_OF)}.`)).toBeTruthy()
+  expect(await screen.findByText("Save waits until the box is read again.")).toBeTruthy()
   // a draft typed over the copy: the editor is dirty, so Save would be offered were the file not a copy
   const user = userEvent.setup()
   await user.click(await screen.findByRole("tab", { name: "YAML" }))

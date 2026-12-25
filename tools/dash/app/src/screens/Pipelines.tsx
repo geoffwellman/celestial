@@ -6,6 +6,7 @@ import { Textarea } from "@ui-sdk/react/textarea"
 import { useEffect, useId, useRef, useState } from "react"
 import { useListKeys } from "../listDetail"
 import { clock, plural } from "../format"
+import { copiedAt, copyNote, heldWhile } from "../copied"
 import { hrefFor, navigate, PRODUCT_PATH, useLocation } from "../router"
 import {
   TRIGGER,
@@ -28,7 +29,7 @@ import {
   type PipelineStep,
   type Problem,
 } from "../pipelines"
-import { SHARED, sharedOwner, useShared, type RunsProduct, type SharedAgent } from "../runs"
+import { SHARED, sharedOwner, useShared, type SharedAgent } from "../runs"
 import { NO_ANSWER, usePress } from "../press"
 import { PipelineCanvas } from "./PipelineCanvas"
 
@@ -166,10 +167,14 @@ function Steps({ p, label }: { p: Pipeline; label: string }) {
   const s = p.steps.find((x) => x.id === selected) ?? p.steps[0]
   const grid = useRef<HTMLDivElement>(null)
   useListKeys({ root: grid, values: p.steps.map((x) => x.id), value: s?.id ?? null, select: setSelected })
-  const shared = useShared(p.steps.some((x) => x.owner?.startsWith(SHARED))).data?.agents ?? []
+  const sharedFeed = useShared(p.steps.some((x) => x.owner?.startsWith(SHARED))).data
+  const shared = sharedFeed?.agents ?? []
+  // the shared agents' names are a copy until the box is read again: said once, with the copy's time (b272)
+  const sharedAt = copiedAt(sharedFeed)
   return (
     <div className="pipe-grid" ref={grid}>
       <div className="pipe-left">
+        {sharedAt && <p className="meta" role="status">Shared agents shown from {clock(sharedAt)} until they are read.</p>}
         <Listbox aria-label={label} className="pipe-steps" value={s?.id ?? null} onValueChange={(v) => v && setSelected(v)}>
           {p.steps.map((x, i) => (
             <ListboxItem key={x.id} value={x.id} label={x.name ?? x.id} className="pipe-step-row">
@@ -254,7 +259,7 @@ const CHECK_MS = 600
 // One product's pipeline: the file as cel reads it, a draft beside it, and
 // cel's word on the draft. The draft is checked as it is edited; Save sends
 // it to `cel pipeline save`, which checks it again and refuses an agent.
-function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
+function Editor({ row, f }: { row: { ws: string; name: string }; f: PipelineFile }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [checked, setChecked] = useState<{ text: string; c: Checked } | null>(null)
   const [justSaved, setJustSaved] = useState<{ text: string; c: Checked } | null>(null)
@@ -299,7 +304,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   const dirty = draft !== null && draft !== savedText
   // a copy from before a restart is not saved over: Save waits until the live file is read
   const canSave = dirty && !!now?.valid && !busy && !f.saved
-  const why = !dirty ? "Nothing to save: the editor holds the saved file." : f.saved ? "Save waits until the file is read again." : !now ? "Checking the draft." : !now.valid ? "Save waits until the draft is valid." : ""
+  const why = heldWhile(f) ? "Save waits until the box is read again." : !dirty ? "Nothing to save: the editor holds the saved file." : !now ? "Checking the draft." : !now.valid ? "Save waits until the draft is valid." : ""
 
   const save = async () => {
     if (!canSave || draft === null) return
@@ -477,9 +482,11 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
 // One product's pipeline, on the product page's Pipeline tab: the file as cel reads it, a draft beside it, and
 // cel's word on the draft. Starting a run from an ask is Give work's, not this panel's.
 export function PipelinePanel({ ws, product }: { ws: string; product: string }) {
+  // the file is asked at once: the address names the workspace and the product, so the list of products is not waited for
+  // before it (b272). The list still says what it knows: that a product has no pipeline, and a workspace that could not be read.
   const feed = usePipelines(ws)
   const row = productsOf(feed.data).find((p) => p.name === product) ?? null
-  const file = usePipelineFile(row?.ws ?? null, row?.name ?? null)
+  const file = usePipelineFile(ws, product)
   const f = isFile(file.data) ? file.data : null
 
   const lines: string[] = []
@@ -496,11 +503,11 @@ export function PipelinePanel({ ws, product }: { ws: string; product: string }) 
           ))}
         </div>
       )}
-      {!feed.data && !feed.error && <p className="empty">Reading pipelines.</p>}
+      {!f && !feed.data && !feed.error && <p className="empty">Reading pipelines.</p>}
       {feed.data && !row && !feed.data.loading.length && <p className="empty">No pipeline for {product} here.</p>}
-      {row && !f && !file.error && <p className="empty">Reading {row.name}'s pipeline file.</p>}
-      {row && f?.saved && f.as_of && <p className="meta" role="status">Reading {row.name}'s pipeline file again; this is the file from {clock(f.as_of)}.</p>}
-      {row && f && <Editor key={pipelineKey(row)} row={row} f={f} />}
+      {!f && !file.error && <p className="empty">Reading {product}'s pipeline file.</p>}
+      {copyNote(f) && <p className="meta" role="status">{copyNote(f)}</p>}
+      {f && <Editor key={pipelineKey({ ws, name: product })} row={{ ws, name: product }} f={f} />}
     </div>
   )
 }

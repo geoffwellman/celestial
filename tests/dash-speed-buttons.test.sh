@@ -39,7 +39,8 @@ test_speed_buttons_hold_their_ceilings() {
 }
 
 # The stand-ins answer the four calls the buttons make, with cel's words and status, and refuse any other argument of those verbs.
-# The fixture box's cel wrapper sends the verbs to them (and no other verb of them reaches the box's real cel).
+# The fixture box's cel wrapper sends these verbs to them. Their neighbours (subagents unset, serve preview without --stop,
+# agent stop) still reach the box's real cel, on the fixture's own state; no timed button sends one.
 test_speed_stand_ins_refuse_any_other_call() {
   _speed_box || return 1
   local fx="$T/box/fixtures" cel="$T/box/bin/cel" ref out rc

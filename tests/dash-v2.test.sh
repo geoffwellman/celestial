@@ -463,6 +463,408 @@ test_v2_saved_product_pipeline_answers_at_once_after_a_restart_with_reads_held()
   _v2_saved_screen pipeline alpha.widget 'pipeline?ws=alpha&product=widget' '.product == "widget" and (.loading | index("pipeline") != null)'
 }
 
+# b272: the feeds of the six pages join the saved first paint: after a restart each is answered at once from its copy, marked
+# (saved, as_of) and read live behind it, with what is still read named in `loading`. Shared agents and the gateway's accounts
+# are one copy per box; the talk status is per workspace (its own route, /api/talk/status).
+test_v2_saved_pulls_answers_at_once_after_a_restart_with_reads_held() {
+  _v2_saved_screen pulls alpha 'pulls?ws=alpha' '(.prs | type) == "array" and (.loading | index("pulls") != null)'
+}
+test_v2_saved_runs_answers_at_once_after_a_restart_with_reads_held() {
+  _v2_saved_screen runs alpha 'runs?ws=alpha' '(.runs | type) == "array" and (.loading | index("runs") != null)'
+}
+test_v2_saved_checkpoint_answers_at_once_after_a_restart_with_reads_held() {
+  _v2_saved_screen checkpoint alpha 'checkpoint?ws=alpha' '(.calls | type) == "array" and (.loading | index("checkpoint") != null)'
+}
+test_v2_saved_shared_agents_answer_at_once_after_a_restart_with_reads_held() {
+  _v2_saved_screen shared box 'shared' '(.agents | type) == "array" and (.loading | index("shared") != null)'
+}
+test_v2_saved_accounts_answer_at_once_after_a_restart_with_reads_held() {
+  _v2_saved_screen accounts box 'accounts' '(.pools | type) == "array" and (.loading | index("usage") != null)'
+}
+test_v2_saved_talk_status_answers_at_once_after_a_restart_with_reads_held() {
+  _v2_boot
+  local url="http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha"
+  _v2_get "$url" >/dev/null || { echo "no live talk status"; _v2_down; return 1; }
+  _v2_wait_for 60 test -s "$(_v2_saved_file talk alpha)" || { echo "no saved talk copy"; _v2_down; return 1; }
+  _v2_restart_held 5 || { echo "the server did not start again: $(tail -c 800 "$T/dash2.log" 2>/dev/null)"; _v2_down; return 1; }
+  # the port is the restarted server's own: the URL is made after the restart
+  url="http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha"
+  local t0 t1 code
+  t0="$(date +%s%N)"
+  code="$(curl -s -m 20 -o "$T/last.json" -w '%{http_code}' "$url")"
+  t1="$(date +%s%N)"
+  [ "$code" = 200 ] || { echo "talk status after the restart: HTTP $code: $(head -c 300 "$T/last.json")"; _v2_unhold; _v2_down; return 1; }
+  local ms=$(( (t1 - t0) / 1000000 ))
+  [ "$ms" -lt 500 ] || { echo "talk status answered in $ms ms after a restart"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, (.as_of | type), (.loading | index("talk") != null), (.products | type)]' "$T/last.json")" '[true,"string",true,"array"]' || { _v2_down; return 1; }
+  _v2_unhold; _v2_down
+}
+# A copy of a repo withheld since it was made names none of its PRs: not in the file it is served from, and not in the answer.
+test_v2_saved_pulls_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
+  _v2_boot
+  _v2_get "$(_v2_url 'pulls?ws=alpha')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready pulls alpha || { echo "no saved pulls copy"; _v2_down; return 1; }
+  [ "$(jq '[.v.prs[] | select(.repo == "widget")] | length' "$(_v2_saved_file pulls alpha)")" -gt 0 ] || { echo "the copy holds no widget PR to withhold"; _v2_down; return 1; }
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n' > "$T/alpha/workspace.yaml"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'pulls?ws=alpha')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, ([.prs[] | select(.repo == "widget")] | length)]' "$T/last.json")" '[true,0]' || { _v2_down; return 1; }
+  _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url 'pulls?ws=alpha')' >/dev/null; jq -e '[.v.prs[] | select(.repo == \"widget\")] | length == 0' '$(_v2_saved_file pulls alpha)' >/dev/null" \
+    || { echo "the rewritten copy still holds the withheld repo's PRs"; _v2_down; return 1; }
+  _v2_down
+}
+# A live read of the box's shared agents that fails after a copy says so, with the copy's time; the copy's agents stand.
+test_v2_saved_shared_read_that_fails_after_a_copy_says_so_with_its_time() {
+  _v2_boot
+  _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
+  mv "$T/bin/cel" "$T/bin/cel.real"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then echo "cel shared: the box registry is unreadable" >&2; exit 1; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url shared)' | jq -e '(.error | type) == \"string\" and (.last_good_as_of | type) == \"string\" and (.agents | type) == \"array\"' >/dev/null" \
+    || { echo "a failed shared read was not said with its time"; _v2_down; return 1; }
+  _v2_down
+}
+# A COPY KEEPS NO SECRET (b272): a shared agent whose record carries a token and a session id is copied without them; the agent stays.
+test_v2_saved_copy_keeps_no_secret_field() {
+  _v2_boot
+  mv "$T/bin/cel" "$T/bin/cel.real"
+  cat > "$T/bin/cel" <<EOF
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "shared list" ]; then printf '%s' '{"file":null,"agents":[{"name":"scout-1","status":"idle","token":"zebra-token-value","session_id":"zebra-session-value","access_token":"zebra-access-value","deep":[{"refreshToken":"zebra-refresh-value"}]}]}'; exit 0; fi
+exec "$T/bin/cel.real" "\$@"
+EOF
+  chmod +x "$T/bin/cel"
+  _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
+  grep -q 'scout-1' "$(_v2_saved_file shared box)" || { echo "the copy holds no agent"; _v2_down; return 1; }
+  if grep -q 'zebra-' "$(_v2_saved_file shared box)"; then echo "the copy holds a secret: $(grep -o 'zebra-[a-z-]*' "$(_v2_saved_file shared box)" | tr '\n' ' ')"; _v2_down; return 1; fi
+  _v2_down
+}
+# b272 (finish): the talk status is matched by its path, not by a prefix: another route that starts the same way is not the status.
+test_v2_talk_status_is_matched_by_its_path_not_a_prefix() {
+  _v2_boot
+  local code
+  code="$(curl -s -m 20 -o "$T/last.json" -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/talk/statusx?ws=alpha")"
+  [ "$code" != 200 ] || { echo "a route that starts /api/talk/status was answered as the status: $(head -c 200 "$T/last.json")"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a sign-in's state is not a secret. An account whose sign-in is unknown keeps its state in the copy, so the page can
+# say so rather than show a plain "Enabled".
+test_v2_saved_accounts_copy_keeps_a_sign_in_state() {
+  _v2_boot
+  cat > "$T/pools" <<EOF
+#!/usr/bin/env bash
+printf '%s' '{"set":true,"ok":true,"applied":true,"accounts":[{"provider":"claude","id":"alpha1","org":"","email":"a@example.invalid","plan":"max","disabled":false,"usable":true,"pool":"work","sign_in":{"state":"unknown","read":null,"why":"the sign-in was not checked"}}],"workspaces":[],"pools":[{"name":"work","accounts":[{"id":"alpha1","org":"","usable":true}]}],"faults":[],"warnings":[]}'
+EOF
+  chmod +x "$T/pools"
+  _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
+  assert_eq "$(jq -c '.v.accounts[0].sign_in.state' "$(_v2_saved_file accounts box)")" '"unknown"' || { _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a copy's PR is given no pictures; its row says the pictures are still being read (visuals_copied), since the live list has them.
+test_v2_saved_pulls_copy_says_its_pictures_are_still_being_read() {
+  _v2_boot
+  mkdir -p "$T/alpha/.cel/solo/widget/ABC-3-clash.shots/widget"; printf 'x' > "$T/alpha/.cel/solo/widget/ABC-3-clash.shots/widget/after.png"
+  _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url 'pulls?ws=alpha')' | jq -e '[.prs[] | select(.number == 9) | .visuals | length] == [1]' >/dev/null" \
+    || { echo "the live list does not show PR 9's picture"; _v2_down; return 1; }
+  _v2_saved_ready pulls alpha || { echo "no saved pulls copy"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[.v.prs[] | select(.number == 9) | [(.visuals | length), .visuals_copied]]' "$(_v2_saved_file pulls alpha)")" '[[0,true]]' || { _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): while the usage is still read, the gateway is live: the accounts answer names only usage as the copy's, and is not a copy.
+test_v2_saved_accounts_with_usage_still_read_are_live_for_the_gateway() {
+  # the kept pools outlast the test, so only the read a saved copy is owed at once can bring the live ones
+  export CEL_DASH_POOLS_TTL_MS=600000
+  _v2_boot
+  _v2_pools_fixture
+  _v2_quota_fixture
+  jq '. + {pools: [{name: "work", default: true, total: 1, usable: 1, state: "free", full: false, accounts: []}]}' "$T/quota.json" > "$T/q.json" && mv "$T/q.json" "$T/quota.json"
+  _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
+  _v2_wait_for 60 bash -c "jq -e '.v.usage != null' '$(_v2_saved_file accounts box)' >/dev/null" || { echo "the copy has no usage to keep"; _v2_down; return 1; }
+  mv "$T/bin/cel" "$T/bin/cel.real"
+  printf '#!/usr/bin/env bash\nif [ "$1" = quota ]; then sleep 60; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
+  _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url accounts)' | jq -e '(.saved != true) and (.from_copy == [\"usage\"]) and (.usage != null) and ((.pools | length) == 1) and (.loading | index(\"usage\") != null)' >/dev/null" \
+    || { echo "usage still read after a restart: $(_v2_get "$(_v2_url accounts)" | jq -c '{saved, from_copy, loading, unavailable, usage: (.usage != null), pools: ((.pools // []) | length)}') asked: $(grep -c '^quota' "$T/cel.log")"; tail -c 900 "$T/dash2.log"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): the gateway's pools served from the saved copy after a restart are named as the copy's, with its time, until the box is read again.
+test_v2_saved_gateway_pools_are_named_as_the_copy_until_the_box_is_read_again() {
+  _v2_boot
+  _v2_pools_fixture
+  _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
+  mv "$T/bin/cel" "$T/bin/cel.real"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "gateway pools" ]; then sleep 8; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
+  sleep 2
+  _v2_get "$(_v2_url accounts)" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, .from_copy, (.as_of | type), ((.pools // []) | length)]' "$T/last.json")" '[null,["gateway"],"string",1]' \
+    || { echo "the gateway's pools were not named as the copy's: $(jq -c '{saved, from_copy, as_of, loading}' "$T/last.json")"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a shared read still under way after a restart is the copy's only until it lands: the first ask after it has landed is live.
+test_v2_saved_shared_read_that_lands_after_a_copy_answers_live_at_the_next_ask() {
+  _v2_boot
+  _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
+  mv "$T/bin/cel" "$T/bin/cel.real"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then sleep 4; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  _v2_relaunch || { _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url shared)" | jq -c '[.saved, .loading]')" '[true,["shared"]]' || { _v2_down; return 1; }
+  sleep 6
+  assert_eq "$(_v2_get "$(_v2_url shared)" | jq -c '[.saved, .loading]')" '[null,[]]' || { echo "the first ask after the read landed was not live"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): the live feed watches the accounts, the shared agents and the talk status, so an open page is told when their answer is in.
+test_v2_live_feed_watches_accounts_shared_agents_and_talk_status() {
+  _v2_boot
+  local hello
+  hello="$(curl -sN -m 2 "http://127.0.0.1:$DASH_PORT/api/v2/live?w=/api/v2/accounts&w=/api/v2/shared&w=/api/v2/talk?ws=alpha" | head -c 400)"
+  assert_contains "$hello" '"watching":3' || { echo "$hello"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a live shared read that lands behind a copy is said to the open page at once: its live feed sends the change.
+test_v2_a_live_read_behind_a_copy_is_said_to_its_open_page_at_once() {
+  _v2_boot
+  _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
+  mv "$T/bin/cel" "$T/bin/cel.real"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then sleep 3; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  _v2_relaunch || { _v2_down; return 1; }
+  curl -sN -m 12 "http://127.0.0.1:$DASH_PORT/api/v2/live?w=/api/v2/shared" > "$T/live.log" 2>/dev/null &
+  _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
+  _v2_wait_for 10 grep -q '^event: changed' "$T/live.log" || { echo "the open page was not told the live answer is in: $(head -c 300 "$T/live.log")"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a whole answer that failed is the answer for this process too: once the box has answered, a copy is not offered as
+# being read again, and the failed answer does not replace the copy.
+test_v2_saved_inbox_read_that_fails_after_a_copy_is_not_offered_as_reading_again() {
+  _v2_boot
+  _v2_get "$(_v2_url 'decisions?ws=all')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready decisions all || { echo "no saved decisions copy"; _v2_down; return 1; }
+  local items; items="$(jq '.v.items | length' "$(_v2_saved_file decisions all)")"
+  # the dashboard runs its own checkout's bin/cel for the list, so the shell that runs it is what fails (as dash-live's does)
+  printf '#!/bin/bash\ncase "$*" in *"/bin/cel decide list "*) echo asked >> "%s/decide.asked"; sleep 1; echo "cel decide: the inbox is unreadable" >&2; exit 1 ;; esac\nexec /bin/bash "$@"\n' "$T" > "$T/bin/bash"; chmod +x "$T/bin/bash"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'decisions?ws=all')" >/dev/null || { _v2_down; return 1; }
+  sleep 5
+  # a new read: the inbox file moved, so the failing list is read again
+  touch "$T/inbox/alpha.jsonl"
+  _v2_wait_for 30 /bin/bash -c "curl -sf -m 20 '$(_v2_url 'decisions?ws=all')' | jq -e '(.loading | length) == 0' >/dev/null" || { echo "the failing read never finished"; _v2_down; return 1; }
+  [ -s "$T/decide.asked" ] || { echo "the list was never asked for, so nothing failed"; _v2_down; return 1; }
+  assert_eq "$(_v2_get "$(_v2_url 'decisions?ws=all')" | jq -c '[.saved, .loading, .unavailable, (.last_good_as_of | type)]')" '[true,[],["decisions"],"string"]' || { echo "a failed read was offered as being read again: $(_v2_get "$(_v2_url 'decisions?ws=all')" | jq -c '{saved, last_good_as_of, loading, unavailable, items: (if .items == null then null else (.items|length) end), as_of}')"; tail -c 1500 "$T/dash2.log"; _v2_down; return 1; }
+  assert_eq "$(jq '.v.items | length' "$(_v2_saved_file decisions all)")" "$items" || { echo "the failed answer replaced the copy"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): the rail's Runs count is the copy's while the runs are read again, with the copy's age: not unknown.
+test_v2_shell_runs_count_from_a_copy_carries_its_age() {
+  _v2_boot
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready runs alpha || { echo "no saved runs copy"; _v2_down; return 1; }
+  mv "$T/bin/cel" "$T/bin/cel.real"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2 $3" = "pipeline run list" ]; then sleep 3; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  _v2_relaunch || { _v2_down; return 1; }
+  local sh; sh="$(_v2_get "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[(.counts.runs | type), (.ages.runs | type)]' <<<"$sh")" '["number","number"]' || { echo "the rail: $(jq -c '{counts, ages, loading}' <<<"$sh")"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a copy of the runs names no run whose words name a withheld repo's PR: not in its file, and not in the answer.
+test_v2_saved_runs_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
+  _v2_boot
+  cat > "$T/runlist" <<EOF
+#!/usr/bin/env bash
+printf '%s' '[{"product":"widget","id":"261208-090000-a1b2","status":"running","said":"waiting on widget#9 to land","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null},{"product":"widget","id":"261208-100000-c3d4","status":"running","said":"nothing to merge yet","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]'
+EOF
+  chmod +x "$T/runlist"
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n' > "$T/alpha/workspace.yaml"
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready runs alpha || { echo "no saved runs copy"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[([.v.runs[] | select(.id == "261208-090000-a1b2")] | length), ([.v.runs[] | select(.id == "261208-100000-c3d4")] | length)]' "$(_v2_saved_file runs alpha)")" '[0,1]' || { echo "the copy holds the withheld run"; _v2_down; return 1; }
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'runs?ws=alpha')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, ([.runs[] | select(.id == "261208-090000-a1b2")] | length)]' "$T/last.json")" '[true,0]' || { echo "the served copy holds the withheld run"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): of a voice's last check a copy keeps when it was made and whether it worked, never what the provider said.
+test_v2_saved_talk_copy_keeps_a_voice_checks_outcome_and_not_the_providers_words() {
+  _v2_boot
+  mkdir -p "$T/state/talk"
+  local voice; voice="$(_v2_get "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" | jq -r .provider)"
+  [ -n "$voice" ] && [ "$voice" != null ] || { echo "the status names no voice"; _v2_down; return 1; }
+  printf '{"at":"%s","provider":"%s","ok":true,"line":"zebra-line","setupComplete":true,"setupMs":310,"firstReplyMs":900,"reply":"zebra-reply","closeCode":1000,"closeReason":"zebra-reason"}' \
+    "$(_v2_ago 60)" "$voice" > "$T/state/talk/check-$voice.json"
+  _v2_wait_for 90 bash -c "curl -sf -m 20 'http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha' >/dev/null; jq -e '.v.check.ok == true' '$(_v2_saved_file talk alpha)' >/dev/null 2>&1" \
+    || { echo "the copy never held the check"; _v2_down; return 1; }
+  assert_eq "$(jq -c '.v.check | [.ok, .setupMs, .closeCode]' "$(_v2_saved_file talk alpha)")" '[true,310,1000]' || { _v2_down; return 1; }
+  if grep -q 'zebra-' "$(_v2_saved_file talk alpha)"; then echo "the copy holds the provider's words: $(grep -o 'zebra-[a-z]*' "$(_v2_saved_file talk alpha)" | sort -u | tr '\n' ' ')"; _v2_down; return 1; fi
+  _v2_down
+}
+# A PART THAT FAILS AFTER A RESTART (b272, review): the list names it and has none of its rows, so it gives no "last good answer"
+# time over them. The copy held the rows, and the live answer has settled the screen.
+test_v2_saved_pulls_repo_that_fails_after_a_copy_is_unread_with_no_last_good_time() {
+  _v2_boot
+  _v2_get "$(_v2_url 'pulls?ws=alpha')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready pulls alpha || { echo "no saved pulls copy"; _v2_down; return 1; }
+  [ "$(jq '.v.prs | length' "$(_v2_saved_file pulls alpha)")" -gt 0 ] || { echo "the copy holds no PR"; _v2_down; return 1; }
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_failed_now() { _v2_get "$(_v2_url 'pulls?ws=alpha')" > "$T/last.json" && jq -e '(.saved != true) and (.loading == []) and ([.unavailable[] | select(startswith("prs"))] | length > 0)' "$T/last.json" >/dev/null; }
+  _v2_wait_for 40 _v2_failed_now || { echo "the failed list was not named: $(jq -c '{saved, loading, unavailable}' "$T/last.json")"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[(.prs | length), .last_good_as_of, (.from_copy // [])]' "$T/last.json")" '[0,null,[]]' || { _v2_down; return 1; }
+  _v2_down
+}
+
+test_v2_saved_runs_workspace_that_fails_after_a_copy_is_unread_with_no_last_good_time() {
+  _v2_boot
+  printf '#!/usr/bin/env bash\nprintf %%s '"'"'[{"product":"widget","id":"261208-090000-a1b2","status":"running","said":"","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]'"'"'\n' > "$T/runlist"; chmod +x "$T/runlist"
+  _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready runs alpha || { echo "no saved runs copy"; _v2_down; return 1; }
+  assert_eq "$(jq '.v.runs | length' "$(_v2_saved_file runs alpha)")" 1 || { echo "the copy holds no run"; _v2_down; return 1; }
+  printf '#!/usr/bin/env bash\necho "cel pipeline: the runs are unreadable" >&2\nexit 1\n' > "$T/runlist"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_failed_now() { _v2_get "$(_v2_url 'runs?ws=alpha')" > "$T/last.json" && jq -e '(.saved != true) and (.unavailable == ["runs:alpha"])' "$T/last.json" >/dev/null; }
+  _v2_wait_for 40 _v2_failed_now || { echo "the failed list was not named: $(jq -c '{saved, loading, unavailable}' "$T/last.json")"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[(.runs | length), .last_good_as_of, (.from_copy // [])]' "$T/last.json")" '[0,null,[]]' || { _v2_down; return 1; }
+  _v2_down
+}
+
+# the accounts have two parts: with no usage nothing of a copy is shown, and no time is given; pools still from the copy after the
+# gateway failed are shown with their own time
+test_v2_saved_accounts_give_a_last_good_time_only_for_pools_they_show() {
+  local part
+  for part in quota 'gateway pools'; do
+    _v2_boot
+    _v2_pools_fixture
+    _v2_quota_fixture
+    _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
+    _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
+    mv "$T/bin/cel" "$T/bin/cel.real"
+    printf '#!/usr/bin/env bash\ncase "$1 $2" in "%s"*) echo "cel: no answer" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$part" "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+    _v2_relaunch || { _v2_down; return 1; }
+    local want=usage; [ "$part" = quota ] || want=gateway
+    _v2_failed_now() { _v2_get "$(_v2_url accounts)" > "$T/last.json" && jq -e --arg w "$want" '(.saved != true) and (.loading == []) and (.unavailable | index($w) != null)' "$T/last.json" >/dev/null; }
+    _v2_wait_for 40 _v2_failed_now || { echo "the failed $want was not named: $(jq -c '{saved, loading, unavailable, from_copy}' "$T/last.json")"; _v2_down; return 1; }
+    if [ "$want" = usage ]; then
+      assert_eq "$(jq -c '[(.pools | length), .usage, .last_good_as_of]' "$T/last.json")" '[1,null,null]' || { echo "with no usage"; _v2_down; return 1; }
+    else
+      assert_eq "$(jq -c '[(.pools | length), .from_copy, (.last_good_as_of == .as_of), (.as_of | type)]' "$T/last.json")" '[1,["gateway"],true,"string"]' || { echo "with no gateway"; _v2_down; return 1; }
+    fi
+    _v2_down
+  done
+}
+
+# a workspace whose runs are in and being read once more is live: the copy's older run is not put back beside them
+test_v2_saved_runs_read_live_and_read_again_take_nothing_from_the_copy() {
+  export CEL_DASH_REREAD_FLOOR_MS=200
+  _v2_boot
+  cat > "$T/runlist" <<EOF
+#!/usr/bin/env bash
+w="\$(basename "\$PWD")"; id="261208-090000-\$w"
+if [ -f "$T/after" ]; then
+  [ "\$w" != bundle ] || sleep 60
+  if [ "\$w" = alpha ]; then [ ! -f "$T/once" ] || sleep 60; touch "$T/once"; id="261208-100000-\$w"; fi
+fi
+printf '[{"product":"widget","id":"%s","status":"running","said":"","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]' "\$id"
+EOF
+  chmod +x "$T/runlist"
+  _v2_get "$(_v2_url 'runs?ws=all')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready runs all || { echo "no saved runs copy"; _v2_down; return 1; }
+  touch "$T/after"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_live_now() { _v2_get "$(_v2_url 'runs?ws=all')" > "$T/last.json" && jq -e '(.saved != true) and ([.runs[] | select(.id == "261208-100000-alpha")] | length == 1)' "$T/last.json" >/dev/null; }
+  _v2_wait_for 12 _v2_live_now || { echo "alpha's runs were not live: $(jq -c '{saved, loading, ids: [.runs[].id]}' "$T/last.json")"; _v2_down; return 1; }
+  # a run of alpha's moves, so its list is read again, slowly this time: what stands is the list just read
+  mkdir -p "$T/alpha/.cel/runs/widget/261208-100000-alpha"; echo '{}' > "$T/alpha/.cel/runs/widget/261208-100000-alpha/events.jsonl"
+  _v2_again_now() { _v2_live_now && jq -e '.loading | index("runs:alpha") != null' "$T/last.json" >/dev/null; }
+  _v2_wait_for 12 _v2_again_now || { echo "alpha's runs were not read again: $(jq -c '{saved, loading, from_copy, ids: [.runs[].id]}' "$T/last.json")"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[.from_copy, ([.runs[] | select(.ws == "alpha").id])]' "$T/last.json")" '[["runs:bundle"],["261208-100000-alpha"]]' || { _v2_down; return 1; }
+  _v2_down
+}
+
+# b272 (finish): one workspace whose runs are slow to read holds back only itself: the other's are live at once, and the slow
+# one's stand from the copy, named with its time, until they are in.
+test_v2_saved_runs_of_a_slow_workspace_alone_come_from_the_copy() {
+  _v2_boot
+  # each workspace's list, read in its own folder: a run named for it, whose status is the file's word now
+  printf 'running' > "$T/runword"
+  cat > "$T/runlist" <<EOF
+#!/usr/bin/env bash
+w="\$(basename "\$PWD")"
+[ "\$w" = bundle ] && [ -f "$T/slow" ] && sleep 40
+printf '[{"product":"widget","id":"261208-090000-%s","status":"%s","said":"","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]' "\$w" "\$(cat "$T/runword")"
+EOF
+  chmod +x "$T/runlist"
+  _v2_get "$(_v2_url 'runs?ws=all')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready runs all || { echo "no saved runs copy"; _v2_down; return 1; }
+  printf 'done' > "$T/runword"; touch "$T/slow"
+  _v2_relaunch || { _v2_down; return 1; }
+  local want='[["runs:bundle"],["runs:bundle"],"string","done","running"]' got
+  _v2_runs_now() { got="$(_v2_get "$(_v2_url 'runs?ws=all')" | jq -c '[.loading, .from_copy, (.as_of | type), ([.runs[] | select(.id | endswith("-alpha")).status][0]), ([.runs[] | select(.id | endswith("-bundle")).status][0])]')"; [ "$got" = "$want" ]; }
+  _v2_wait_for 12 _v2_runs_now || { echo "with one workspace slow: $got"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a copy of the risk checkpoint names no call on a withheld repo's PR: not in its file, and not in the answer.
+test_v2_saved_checkpoint_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
+  _v2_boot
+  # widget is withheld. Its own call (9) is in no answer; a call of gadget's with a reason that names widget's PR (4) is the
+  # live page's to show and never a copy's; gadget's plain call (5) is in both, so an empty copy does not pass
+  mkdir -p "$T/alpha/.cel/checkpoint"
+  local gadget='s/"id":"widget/"id":"gadget/;s/"repo":"widget"/"repo":"gadget"/'
+  { _v2_call_ui 9 2; _v2_call_ui 4 2 | sed "$gadget"';s/"process":\[\]/"process":[],"reasons":["follows widget#9"]/'; _v2_call_ui 5 2 | sed "$gadget"; } > "$T/alpha/.cel/checkpoint/widget.jsonl"
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n  - name: gadget\n    url: git@github.com:alpha/gadget.git\n' > "$T/alpha/workspace.yaml"
+  _v2_get "$(_v2_url 'checkpoint?ws=alpha')" > "$T/live.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[([.calls[].pr] | sort), ([.calls[] | select(.pr == 4)][0].evidence.reasons)]' "$T/live.json")" '[[4,5],["follows widget#9"]]' || { echo "the live answer's calls"; _v2_down; return 1; }
+  _v2_saved_ready checkpoint alpha || { echo "no saved checkpoint copy"; _v2_down; return 1; }
+  assert_eq "$(jq -c '[.v.calls[].pr] | sort' "$(_v2_saved_file checkpoint alpha)")" '[5]' || { echo "the copy's calls"; _v2_down; return 1; }
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'checkpoint?ws=alpha')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, ([.calls[].pr] | sort)]' "$T/last.json")" '[true,[5]]' || { echo "the served copy's calls"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a copy of the shared agents leaves out an agent whose words name a withheld repo's PR, in its file and its answer.
+test_v2_saved_shared_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
+  _v2_boot
+  mv "$T/bin/cel" "$T/bin/cel.real"
+  cat > "$T/bin/cel" <<EOF
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "shared list" ]; then printf '%s' '{"file":null,"agents":[{"name":"scout-1","kind":"reviewer","state":"idle","focus":"reviewing widget#9"},{"name":"scout-2","kind":"reviewer","state":"idle","focus":"reviewing gadget docs"}]}'; exit 0; fi
+exec "$T/bin/cel.real" "\$@"
+EOF
+  chmod +x "$T/bin/cel"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
+  [ "$(jq '[.v.agents[] | select(.name == "scout-1")] | length' "$(_v2_saved_file shared box)")" = 1 ] || { echo "the copy holds no agent naming PR 9"; _v2_down; return 1; }
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n' > "$T/alpha/workspace.yaml"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url shared)" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, ([.agents[] | .name] | sort)]' "$T/last.json")" '[true,["scout-2"]]' || { _v2_down; return 1; }
+  _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url shared)' >/dev/null; jq -e '[.v.agents[] | .name] == [\"scout-2\"]' '$(_v2_saved_file shared box)' >/dev/null" \
+    || { echo "the rewritten copy still holds the withheld agent"; _v2_down; return 1; }
+  _v2_down
+}
+# b272 (finish): a copy of the talk status names no talk whose words name a withheld repo's PR: not in its file, and not in the answer.
+test_v2_saved_talk_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
+  _v2_boot
+  mkdir -p "$T/state/talk/sessions"
+  printf '{"id":"abcdef01","ws":"alpha","product":"widget","at":"%s","who":"owner","to":"lead","ended":"%s","unended":false,"minutes":1,"drafts":[{"title":"Land widget#9 once it is green","why":"owner asked"}],"lines":[],"file":null,"sent":null,"runs":[]}\n' "$(_v2_ago 600)" "$(_v2_ago 500)" > "$T/state/talk/sessions/abcdef01.json"
+  _v2_get "$(_v2_url 'talk?ws=alpha')" >/dev/null || { _v2_down; return 1; }
+  _v2_saved_ready talk alpha || { echo "no saved talk copy"; _v2_down; return 1; }
+  [ "$(jq '[.v.products[].talks[] | select(.id == "abcdef01")] | length' "$(_v2_saved_file talk alpha)")" = 1 ] || { echo "the copy holds no talk naming PR 9"; _v2_down; return 1; }
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n' > "$T/alpha/workspace.yaml"
+  _v2_relaunch || { _v2_down; return 1; }
+  _v2_get "$(_v2_url 'talk?ws=alpha')" > "$T/last.json" || { _v2_down; return 1; }
+  assert_eq "$(jq -c '[.saved, ([.products[].talks[] | select(.id == "abcdef01")] | length)]' "$T/last.json")" '[true,0]' || { _v2_down; return 1; }
+  _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url 'talk?ws=alpha')' >/dev/null; jq -e '[.v.products[].talks[] | select(.id == \"abcdef01\")] | length == 0' '$(_v2_saved_file talk alpha)' >/dev/null" \
+    || { echo "the rewritten copy still holds the withheld talk"; _v2_down; return 1; }
+  _v2_down
+}
 # With no saved copy the page is told it is reading, and the parts already in are shown: never a blank answer waiting on the slowest.
 test_v2_without_a_saved_copy_home_says_it_is_reading_and_shows_the_parts_in() {
   _v2_boot

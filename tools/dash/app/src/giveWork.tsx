@@ -4,6 +4,7 @@ import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectVa
 import { useState, type FormEvent, type ReactNode, type RefObject } from "react"
 import { sendControl } from "./api"
 import { productKey } from "./backlog"
+import { heldWhile } from "./copied"
 import { runKey } from "./runs"
 import { productsOf, usePipelines, type Started } from "./pipelines"
 import { NOT_SURE_SENT, NOT_SURE_STARTED, failedWords, usePress } from "./press"
@@ -23,6 +24,8 @@ export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInput
   ]
   const [picked, setPicked] = useState(CORE)
   const to = destinations.some((d) => d.value === picked) ? picked : CORE
+  // a run is not started from a copied list of pipelines; an ask to core needs no list
+  const held = to === CORE ? null : heldWhile(pipelines.data)
   const [text, setText] = useState("")
   const { pressing, press } = usePress()
   const [said, setSaid] = useState<ReactNode>(null)
@@ -31,7 +34,7 @@ export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInput
   const send = async (event: FormEvent) => {
     event.preventDefault()
     const words = text.trim()
-    if (!words) return
+    if (!words || held) return
     if (to === CORE) {
       const pressed = await press("Sending to core.", () => sendControl("/api/v2/act", JSON.stringify({ action: "message", target: "root", args: { ...(ws === "all" ? {} : { ws }), text: words } })))
       if (pressed.kind === "busy") return
@@ -90,12 +93,12 @@ export function GiveWork({ ws, input }: { ws: string; input: RefObject<HTMLInput
           value={text}
           onValueChange={setText}
         />
-        <Button type="submit" className="primary" disabled={!text.trim()} aria-disabled={pressing !== null || undefined}>
+        <Button type="submit" className="primary" disabled={!text.trim() || held !== null} aria-disabled={pressing !== null || undefined}>
           Send
         </Button>
       </form>
       <p aria-live="polite" className="meta">
-        {pressing ?? said}
+        {pressing ?? held ?? said}
       </p>
     </section>
   )

@@ -1,4 +1,5 @@
 import { sendControl, type Sent } from "./api"
+import type { Copied } from "./copied"
 import { failedWords } from "./press"
 import { usePoll, type Field, type RunsProduct } from "./runs"
 
@@ -94,7 +95,7 @@ export interface PipelineFile {
   read_at: string
 }
 
-export interface PipelinesFeed {
+export interface PipelinesFeed extends Copied {
   at: string
   workspaces: string[]
   products: RunsProduct[]

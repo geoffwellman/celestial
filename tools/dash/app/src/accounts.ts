@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
 import { resetAt } from "./format"
 import { failedWords } from "./press"
+import { useLive } from "./live"
 
 // The Accounts screen's feed: GET /api/v2/accounts (the box's gateway accounts
 // and pools as `cel gateway pools --json` gives them, each pool's usage as
@@ -77,6 +78,10 @@ export interface PoolUsage {
 
 export interface AccountsFeed {
   at: string
+  saved?: boolean
+  as_of?: string | null
+  from_copy?: string[]
+  last_good_as_of?: string | null
   error: string | null
   loading: string[]
   unavailable: string[]
@@ -298,6 +303,8 @@ const LOADING_REFRESH_MS = 2000
 
 // One poll of the feed; `refresh` asks again at once, after a save or an apply.
 export function useAccounts(): AccountsState {
+  // the live answer behind a copy is told to the open page as soon as it is in (useLive)
+  const pushed = useLive("/api/v2/accounts")
   const [state, setState] = useState<{ data: AccountsFeed | null; error: string | null }>({ data: null, error: null })
   const [ask, setAsk] = useState(0)
   useEffect(() => {
@@ -324,7 +331,7 @@ export function useAccounts(): AccountsState {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [ask])
+  }, [ask, pushed])
   const refresh = useCallback(() => setAsk((n) => n + 1), [])
   return { data: state.data, error: state.error, refresh }
 }
