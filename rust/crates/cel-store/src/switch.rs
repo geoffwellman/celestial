@@ -16,6 +16,10 @@
 //!   (the last step) and restore their modes.
 //! A switch whose verify fails leaves the files in charge and unsealed.
 //!
+//! The same must hold when the machine stops, not only the process: before a
+//! commit that speaks of the files they are synced, and their folder
+//! ([`crate::durable`]).
+//!
 //! Why a bring-back records its sizes first: while the store is in charge a
 //! late writer may append to a file (one that opened it before the seal). Its
 //! line lands at the file's length at that moment. Sizing the file to its final
@@ -24,6 +28,7 @@
 //! ([`late_start`]). The table of kill points is in the tests.
 
 use crate::db::{self, IoExt, Store};
+use crate::durable;
 use crate::holder::{holder, Holder};
 use crate::import::{self, cursor_files};
 use crate::mailboxes::cursor_body;
@@ -54,9 +59,9 @@ pub(crate) fn kill_at(step: &str) {
     }
 }
 
-/// Whether a test asks this step's commit to report an I/O error after it took
-/// effect (the commit happened; the caller is told it failed).
-fn fail_after_commit(step: &str) -> bool {
+/// Whether a test asks this step to report an I/O error. `in-charge`: a commit
+/// that took effect and says it failed. `sync-<n>`: the run's nth sync.
+pub(crate) fn fails(step: &str) -> bool {
     seam("CEL_STORE_FAIL", step)
 }
 
@@ -111,6 +116,7 @@ fn hold_file(p: &Path) -> io::Result<File> {
         // A missing file is made the way a writer makes it, then opened to hold.
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             lock::open_append(p)?;
+            durable::entry_changed();
             File::open(p)?
         }
         Err(e) => return Err(e),
@@ -211,6 +217,12 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     };
     kill_at("verified");
     let undo = seal(dir, &store, ws)?;
+    // The import recorded each file's length and hash, and a back compares them:
+    // a file that lost its last lines to a power cut would refuse every back.
+    if let Err(e) = durable::sync(dir, ws) {
+        undo_seal(&undo);
+        return Err(e);
+    }
     kill_at("sealed");
     pause_at("sealed");
     if let Err(e) = set_store_in_charge(&store, ws) {
@@ -254,6 +266,7 @@ fn seal(dir: &Path, store: &Store, ws: &str) -> io::Result<Vec<(PathBuf, u32)>> 
             undo_seal(&undo);
             return Err(e);
         }
+        durable::changed(p);
         undo.push((p.clone(), *m));
     }
     Ok(undo)
@@ -262,6 +275,7 @@ fn seal(dir: &Path, store: &Store, ws: &str) -> io::Result<Vec<(PathBuf, u32)>> 
 fn undo_seal(undo: &[(PathBuf, u32)]) {
     for (p, mode) in undo {
         let _ = fs::set_permissions(p, Permissions::from_mode(*mode));
+        durable::changed(p);
     }
 }
 
@@ -278,7 +292,7 @@ fn record_cursor_modes(store: &Store, ws: &str, modes: &[(PathBuf, u32)]) -> io:
         }
         Ok(())
     })();
-    commit_or_roll_back(&conn, done)
+    commit_or_roll_back(&conn, done, "modes")
 }
 
 fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
@@ -293,16 +307,22 @@ fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
             .io()?;
         Ok(())
     })();
-    commit_or_roll_back(&conn, done)?;
-    if fail_after_commit("in-charge") {
+    commit_or_roll_back(&conn, done, "store in charge")?;
+    if fails("in-charge") {
         return Err(io::Error::other("the commit reported an I/O error"));
     }
     Ok(())
 }
 
-fn commit_or_roll_back(conn: &Connection, done: io::Result<()>) -> io::Result<()> {
+/// Ends a transaction. `what` names the commit in a test's trace: one that
+/// speaks of the files comes after [`durable::sync`].
+fn commit_or_roll_back(conn: &Connection, done: io::Result<()>, what: &str) -> io::Result<()> {
     match done {
-        Ok(()) => conn.execute_batch("COMMIT").io(),
+        Ok(()) => {
+            conn.execute_batch("COMMIT").io()?;
+            durable::committed(what);
+            Ok(())
+        }
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK");
             Err(e)
@@ -477,6 +497,7 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     if arc_present {
         size_to(dir, ws, &arc_path, archive.len() as u64)?;
     }
+    durable::sync(dir, ws)?;
     record_open(&store, ws, mail_rec.as_ref(), arc_rec.as_ref(), true)?;
     kill_at("sized");
     if has_mail {
@@ -487,22 +508,29 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     }
     for (name, body) in &cursors {
         let p = dir.join(format!("{ws}.{name}.cursor"));
+        let made = !p.exists();
         make_writable(&p)?;
         fs::write(&p, body)?;
+        durable::changed(&p);
+        if made {
+            durable::entry_changed();
+        }
     }
     for (name, path) in cursor_files(dir, ws)? {
         if !cursors.iter().any(|(n, _)| *n == name) {
             fs::remove_file(path)?;
+            durable::entry_changed();
         }
     }
     kill_at("written");
     pause_at("written");
-    if has_mail && fs::read(&mail_path)? != mail {
-        return Err(io::Error::other(format!(
-            "{}: what was written is not what the store holds - the store stays in charge",
-            mail_path.display()
-        )));
-    }
+    written_whole(
+        dir,
+        ws,
+        has_mail.then_some(&mail[..]),
+        arc_present.then_some(&archive[..]),
+        &cursors,
+    )?;
     let mail_mode = mode_record(&conn, "import:mail")?.unwrap_or(0o644);
     let arc_mode = mode_record(&conn, "import:archive")?.unwrap_or(0o644);
     // The modes are back before the files are in charge: a kill after this
@@ -523,7 +551,9 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     };
     for (p, m) in &restore {
         fs::set_permissions(p, Permissions::from_mode(*m))?;
+        durable::changed(p);
     }
+    durable::sync(dir, ws)?;
     kill_at("restored");
     set_files_in_charge(
         &store,
@@ -549,11 +579,59 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     )))
 }
 
+/// Whether the files hold what the store holds, each of them read back: the
+/// mailbox, the archive, and every cursor and no other. Asked before the files
+/// are in charge; the store stays in charge when one does not.
+fn written_whole(
+    dir: &Path,
+    ws: &str,
+    mail: Option<&[u8]>,
+    archive: Option<&[u8]>,
+    cursors: &[(String, String)],
+) -> io::Result<()> {
+    let wrong = |what: &str| {
+        Err(io::Error::other(format!(
+            "{}: what was written is not what the store holds - the store stays in charge",
+            dir.join(what).display()
+        )))
+    };
+    for (end, bytes) in [("jsonl", mail), ("archive.jsonl", archive)] {
+        let file = format!("{ws}.{end}");
+        if let Some(b) = bytes {
+            if fs::read(dir.join(&file))? != b {
+                return wrong(&file);
+            }
+        }
+    }
+    let there = cursor_files(dir, ws)?;
+    for (name, body) in cursors {
+        let same = match there.get(name) {
+            Some(p) => fs::read(p)? == body.as_bytes(),
+            None => false,
+        };
+        if !same {
+            return wrong(&format!("{ws}.{name}.cursor"));
+        }
+    }
+    match there.keys().find(|n| !cursors.iter().any(|(c, _)| c == *n)) {
+        Some(more) => wrong(&format!("{ws}.{more}.cursor")),
+        None => Ok(()),
+    }
+}
+
 fn make_writable(p: &Path) -> io::Result<()> {
     if p.exists() {
         fs::set_permissions(p, Permissions::from_mode(0o600))?;
+        durable::changed(p);
     }
     Ok(())
+}
+
+/// A rewrite moved the generation, by a rename: the file and the folder owe a sync.
+fn rewritten(dir: &Path, ws: &str, path: &Path) {
+    durable::changed(path);
+    durable::changed(&dir.join(format!("{ws}.generation")));
+    durable::entry_changed();
 }
 
 /// Records the bring-back's state of each file, in one commit: at the start
@@ -579,7 +657,7 @@ fn record_open(
         }
         Ok(())
     })();
-    commit_or_roll_back(&conn, done)
+    commit_or_roll_back(&conn, done, if sized { "sized" } else { "begun" })
 }
 
 fn put_or_clear(conn: &Connection, key: &str, rec: Option<&Begun>) -> io::Result<()> {
@@ -604,7 +682,9 @@ fn size_to(dir: &Path, ws: &str, path: &Path, len: u64) -> io::Result<()> {
             .mode(0o600)
             .open(path)?;
         f.set_len(len)
-    })
+    })?;
+    rewritten(dir, ws, path);
+    Ok(())
 }
 
 /// Writes `bytes` over the start of a file already sized to their length, in
@@ -624,7 +704,9 @@ fn write_bytes(dir: &Path, ws: &str, path: &Path, bytes: &[u8]) -> io::Result<()
         kill_at("rewriting");
         f.write_all_at(&bytes[half..], half as u64)?;
         f.set_len(bytes.len() as u64)
-    })
+    })?;
+    rewritten(dir, ws, path);
+    Ok(())
 }
 
 /// Makes the files the answer: removes the store's authority and the record of
@@ -665,7 +747,7 @@ fn set_files_in_charge(
         }
         Ok(())
     })();
-    commit_or_roll_back(&conn, done)
+    commit_or_roll_back(&conn, done, "files in charge")
 }
 
 /// `cel store reconcile <ws>`: takes what a late writer put in the sealed files.
@@ -745,6 +827,10 @@ fn reconcile_held(
     let arc_path = dir.join(format!("{ws}.archive.jsonl"));
     let mail = read_or_empty(&mail_path)?;
     let arc = read_or_empty(&arc_path)?;
+    // What was read is recorded below, or by the bring-back that asks: a late
+    // writer's line is on the disk before anything says where it ends. Read first,
+    // so that nothing is recorded that came after the sync.
+    durable::sync(dir, ws)?;
     let open = open_back(&conn)?;
     let (open_mail, open_arc, wb) = match &open {
         Some(o) => (o.mail.as_ref(), o.archive.as_ref(), o.wb),
@@ -870,7 +956,7 @@ fn reconcile_held(
         }
         Ok(())
     })();
-    commit_or_roll_back(&conn, done)?;
+    commit_or_roll_back(&conn, done, "late lines")?;
     let mut said = Vec::new();
     if !mail_late.is_empty() {
         said.push(format!(

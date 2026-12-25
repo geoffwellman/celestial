@@ -310,6 +310,7 @@ pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
         }
         let mode = crate::switch::recorded_mode(dir, ws, &file)?;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode))?;
+        crate::durable::changed(&file);
         changed = true;
         crate::switch::kill_at("unseal-step");
     }

@@ -25,7 +25,9 @@ read the workspace through `cel inbox`, never the file.
 moves it to the files, and `cel store reconcile <ws>` takes a line a writer
 appended to a sealed file after the seal, once. Only core and the owner run
 them. Every interrupted step leaves one of the two in charge, whole, and the
-next run finishes it. A `<ws>.db` that is damaged, or a sealed mailbox whose
+next run finishes it. That holds when the machine stops too, not only the
+process: the files and their folder are synced before the store commits anything
+about them (a length, a hash, or that they are in charge). A `<ws>.db` that is damaged, or a sealed mailbox whose
 store is missing or unrecorded, is refused by name: nothing is read from the
 files in its place.
 
