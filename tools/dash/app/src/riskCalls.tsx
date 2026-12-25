@@ -99,7 +99,10 @@ export function NeedsYou({ ws, version, feed }: { ws: string; version: string; f
   const [said, setSaid] = useState("")
   const [errors, setErrors] = useState<Record<string, string>>({})
   const asked = (feed.data?.items ?? []).filter(isRisk)
-  const part = usePart<CardsPart>(asked.length ? partPath("cards", { ws }) : null, `${version}|${asked.map((d) => d.id).join()}`)
+  // the server's list of open cards can be older than the page's, or not read: a card it does not name is unread, never waited on
+  const part = usePart<CardsPart>(asked.length ? partPath("cards", { ws }) : null, `${version}|${asked.map((d) => d.id).join()}`, ({ cards }) =>
+    asked.every((d) => d.id in cards) ? "" : "a card is not in the server's list yet",
+  )
   const items: Item[] = asked
     .filter((d) => !closed[d.id])
     .flatMap((d) =>

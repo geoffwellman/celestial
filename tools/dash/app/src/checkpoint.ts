@@ -272,8 +272,9 @@ export const partPath = (part: "calls" | "call" | "cards" | "record", query: Rec
 
 // A part of the record, read when its path is first given and again when `version` moves (the first answer's time: it moves
 // when the record does). `data` is the last part read and `path` the one it was read for, so a caller can keep drawing it
-// while the next is read; `error` is about the path asked for now, which is tried again.
-export function usePart<T>(path: string | null, version: string): { data: T | null; path: string | null; error: string | null } {
+// while the next is read; `error` is about the path asked for now, which is tried again. `lacks` says what an answer that
+// came is short of ("" for nothing): what it holds is drawn, and it too is an error, tried again.
+export function usePart<T>(path: string | null, version: string, lacks?: (data: T) => string): { data: T | null; path: string | null; error: string | null } {
   const [read, setRead] = useState<{ data: T; path: string } | null>(null)
   const [failed, setFailed] = useState<{ path: string; error: string } | null>(null)
   const [tries, setTries] = useState(0)
@@ -288,6 +289,8 @@ export function usePart<T>(path: string | null, version: string): { data: T | nu
         const data = (await response.json()) as T
         if (controller.signal.aborted) return
         setRead({ data, path })
+        const short = lacks?.(data)
+        if (short) throw new Error(short)
         setFailed(null)
       } catch (error) {
         if (controller.signal.aborted) return

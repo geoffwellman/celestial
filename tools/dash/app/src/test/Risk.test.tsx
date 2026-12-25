@@ -79,7 +79,7 @@ const open = async (path = "/risk") => {
   await settled()
 }
 // every part the page asked for after its first answer has been read
-const settled = () => waitFor(() => expect(document.body).not.toHaveTextContent(/reading (its|them|these|more)/i))
+const settled = () => waitFor(() => expect(document.body).not.toHaveTextContent(/reading (its|them|these|more|\S+#\d+'s call)/i))
 const calls = () => screen.getByRole("listbox", { name: "Calls" })
 // the fold below the calls keeps its text in the page while closed
 const numbers = () => screen.getByRole("region", { name: "Gate numbers", hidden: true })
@@ -819,11 +819,49 @@ test("a link to one old call opens it, with its evidence and its place in the li
   expect(prs()).toHaveLength(400)
 })
 
-test("a link to a pull request with no call leaves the page as it was", async () => {
+test("a link to a pull request with no call says so and leaves the page as it was", async () => {
   await open("/risk?pr=widget%2399999")
+  expect(await screen.findByText("widget#99999 has no call in the last 90 days.")).toBeInTheDocument()
   await waitFor(() => expect(parts("call").some((u) => u.includes("pr=widget%2399999"))).toBe(true))
   await settled()
   expect(rowOf("widget#33")).toHaveAttribute("aria-selected", "true")
+})
+
+test("a linked call still being read, or not readable, is named: the call shown meanwhile is not passed off as it", async () => {
+  const link = partFails("call", "hang")
+  await page("/risk?pr=widget%2330")
+  expect(await screen.findByText("Reading widget#30's call.")).toBeInTheDocument()
+  cleanup()
+  link.how = "fail"
+  await page("/risk?pr=widget%2330")
+  expect(await screen.findByText("Couldn't read widget#30's call (500 the record moved). Trying again.")).toBeInTheDocument()
+})
+
+test("a call that has left the record since the list was read says so, and is not read for ever", async () => {
+  await page()
+  await settled()
+  const real = fetch
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (String(url).startsWith("/api/v2/checkpoint/call?") ? Response.json({ at: "now", call: null, place: null }) : real(url, init))))
+  await userEvent.click(rowOf("widget#31"))
+  await waitFor(() => expect(detail()).toHaveTextContent("This call is no longer in the record."))
+  expect(detail()).toHaveTextContent("widget#31 · called ask (41)")
+})
+
+test("the same head in two workspaces: one's evidence is never drawn under the other", async () => {
+  const user = userEvent.setup()
+  const [first] = checkpointCalls() as CallRecord[]
+  const theirs = { ...first, ws: "beta", evidence: { ...first.evidence, points: [{ signal: "overlay-path", points: 25, detail: "src/beta.ts" }] } }
+  feed = checkpointWhole({ products: [checkpointProduct(), checkpointProduct({ ws: "beta", last_call: "2026-12-01T10:00:00.000Z" })], calls: [first, theirs] })
+  const call = partFails("call", "hang")
+  call.how = "answer"
+  await page()
+  await settled()
+  expect(detail()).toHaveTextContent("access-deps")
+  call.how = "hang"
+  await user.click(screen.getByRole("combobox", { name: "Product" }))
+  await user.click(await screen.findByRole("option", { name: "widget (beta)" }))
+  await waitFor(() => expect(detail()).toHaveTextContent("Reading its evidence."))
+  expect(detail()).not.toHaveTextContent("access-deps")
 })
 
 test("another product's calls and figures are its own, read when it is picked", async () => {
@@ -852,8 +890,8 @@ const partFails = (part: string, how: "hang" | "fail") => {
   }))
   return state
 }
-const page = async () => {
-  history.replaceState(null, "", "/risk")
+const page = async (path = "/risk") => {
+  history.replaceState(null, "", path)
   render(<App />)
   await screen.findByRole("region", { name: "Gate progress" })
 }
@@ -930,6 +968,25 @@ test("a card's answers wait for the call they judge, all but Skip; a call that c
   expect(button("The call was right")).toBeDisabled()
   for (const name of ["Too cautious", "Should have stopped it", "Skip this PR"]) expect(button(name), name).toBeEnabled()
 })
+
+test("a card the server's list does not name yet is unread, not waited on, and is asked for again", async () => {
+  cards = decisionsFeed({ items: [riskCard("9001", "widget#32"), riskCard("9002", "widget#33")] })
+  const real = fetch
+  let named: string[] = ["9002"]
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (!String(url).startsWith("/api/v2/checkpoint/cards?")) return real(url, init)
+    return checkpointAnswer(url, checkpointWhole(), (cards.items ?? []).filter((d) => named.includes(d.id)))
+  }))
+  await page()
+  await waitFor(() => expect(need("widget#33")).toHaveTextContent("called ask"))
+  await waitFor(() => expect(need("widget#32")).toHaveTextContent("its call could not be read"))
+  const button = (name: string) => within(need("widget#32")).getByRole("button", { name })
+  for (const name of ["Too cautious", "Should have stopped it", "Skip this PR"]) expect(button(name), name).toBeEnabled()
+  expect(button("The call was right")).toBeDisabled()
+  named = ["9001", "9002"]
+  await waitFor(() => expect(need("widget#32")).toHaveTextContent("called block"), { timeout: 12000 })
+  expect(button("The call was right")).toBeEnabled()
+}, 20000)
 
 test("the resets and replays are counted at once and read only when the page is scrolled to them", async () => {
   let reach: (entries: { isIntersecting: boolean }[]) => void = () => {}

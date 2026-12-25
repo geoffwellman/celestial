@@ -117,7 +117,8 @@ const SIGNALS: [string, string][] = [
 
 // The selected call: what its row says at once, and the call whole (its evidence, your label) as it is read.
 function Details({ ws, row, version }: { ws: string; row: ListedRow | undefined; version: string }) {
-  const part = usePart<CallPart>(row?.kind === "call" ? partPath("call", { ws, product: productKey(row), id: row.id }) : null, version)
+  const path = row?.kind === "call" ? partPath("call", { ws, product: productKey(row), id: row.id }) : null
+  const part = usePart<CallPart>(path, version)
   if (!row) return <p className="empty">Pick a call in the list to see its floors, signals and evidence.</p>
   if (row.kind === "timeout")
     return (
@@ -138,15 +139,17 @@ function Details({ ws, row, version }: { ws: string; row: ListedRow | undefined;
       {row.repo}#{row.pr} · called {row.call} ({row.score ?? "?"})
     </h2>
   )
-  const r = part.data?.call
-  if (r?.kind !== "call" || r.id !== row.id)
+  // another call's answer, or the same head's in another workspace, is not this one's
+  const read = part.path === path ? part.data : null
+  const r = read?.call
+  if (r?.kind !== "call")
     return (
       <>
         {heading}
         <p className="meta">
           Head <code>{short(row.head)}</code> · recorded {when(row.at)}
         </p>
-        <p className="empty">{part.error ? `Couldn't read this call's evidence (${part.error}). Trying again.` : "Reading its evidence."}</p>
+        <p className="empty">{read ? "This call is no longer in the record." : part.error ? `Couldn't read this call's evidence (${part.error}). Trying again.` : "Reading its evidence."}</p>
       </>
     )
   const ev = r.evidence
@@ -615,7 +618,8 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   const asked = useLocation().query.get("pr")
   const linkPath = asked && data ? partPath("call", { ws, pr: asked }) : null
   const link = usePart<CallPart>(linkPath, version)
-  const linked = link.path === linkPath ? link.data?.call : null
+  // undefined until it is read, null when the record has no call on that pull request
+  const linked = link.path === linkPath ? link.data?.call : undefined
   const place = link.data?.place ?? 0
   // a linked call past the rows here is shown while they are read
   const chosen = drawn.find((r) => r.id === call) ?? (linked && linked.id === call && productKey(linked) === key ? linked : drawn[0])
@@ -640,6 +644,9 @@ export function Risk({ ws, inbox }: { ws: string; inbox: DecisionsState }) {
   // a copy says the box is read again, with its time: the words copied.ts gives every page. An answer on a card goes to the server, which decides
   const copied = copyNote(data)
   if (copied) lines.push(copied)
+  if (linkPath && !linked) {
+    lines.push(linked === null ? `${asked} has no call in the last 90 days.` : link.error ? `Couldn't read ${asked}'s call (${link.error}). Trying again.` : `Reading ${asked}'s call.`)
+  }
   for (const u of data?.unavailable ?? []) lines.push(`Couldn't read ${u.slice("checkpoint:".length)}'s checkpoint record.`)
 
   const body = () => {
