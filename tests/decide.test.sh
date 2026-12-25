@@ -1476,6 +1476,41 @@ test_an_unreadable_mailbox_hides_no_other_and_is_not_no_decision() {
   rm -rf "$T"
 }
 
+# A FAILED READ OF WHAT IS OPEN FILES NOTHING. The runtime refuses the read and still takes an append (one older than the
+# export's flags does just that): a question or a to-do asked again must not become a second open card. (A notice is the
+# runtime's own: it reads and writes in one step.)
+test_a_card_asked_again_is_not_filed_twice_when_the_open_cards_cannot_be_read() {
+  _decide_fixture
+  local before
+  export CEL_INBOX_ME=alpha-orch
+  _filing() {
+    case "$1" in
+      ask) cmd_decide ask --workspace alpha --title "Pick one" --option "a::x" --context "$DECIDE_CTX" ;;
+      todo) cmd_decide todo --workspace alpha --title "Top up the gateway" --happened "The gateway account ran out of credit, and only the owner can top it up." --action "Add credit" ;;
+    esac
+  }
+  (_filing ask && _filing todo) >/dev/null 2>&1 || { echo "the first cards were not filed"; rm -rf "$T"; return 1; }
+  before="$(cat "$CEL_INBOX_DIR/alpha.jsonl")"
+  (
+    eval "$(declare -f cmd_inbox | sed '1s/^cmd_inbox /_real_cmd_inbox /')"
+    cmd_inbox() { case "$1" in export|workspaces) echo "cel inbox $1: refused by an older runtime"; return 1 ;; esac; _real_cmd_inbox "$@"; }
+    for c in ask todo; do
+      rc=0; out="$( (_filing "$c") 2>&1)" || rc=$?
+      [ "$rc" -ne 0 ] || { echo "$c said it was filed: $out"; exit 1; }
+      assert_contains "$out" "nothing was filed" || exit 1
+      assert_contains "$out" "refused by an older runtime" || exit 1
+    done
+    rc=0; out="$( (cmd_decide migrate) 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || exit 1
+    assert_contains "$out" "nothing is migrated" || exit 1
+    rc=0; out="$( (cmd_decide list --mine) 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || exit 1
+    assert_contains "$out" "workspaces with mail cannot be read" || exit 1
+  ) || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$CEL_INBOX_DIR/alpha.jsonl")" "$before" || { echo "a second card was filed"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # THE READERS TAKE THE MAILBOX FROM CEL, NOT FROM ITS FILE. The mailbox file is not in the
 # folder at all: a stand-in `cmd_inbox` answers `workspaces` and `export` from a copy of it,
 # and answers no `path`. A reader that still opened <ws>.jsonl would find nothing and answer

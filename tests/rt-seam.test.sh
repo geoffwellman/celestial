@@ -225,6 +225,26 @@ test_rt_seam_update_window_serves_mail_from_the_installed_runtime() {
   rm -rf "$CEL_INBOX_DIR"
 }
 
+# A runtime older than a flag the bash commands use refuses it (the same mailbox protocol, so it is served): cel decide
+# then fails and says so, and never answers that there is no decision.
+test_rt_seam_update_window_a_flag_the_runtime_lacks_is_a_failure_not_an_empty_answer() {
+  _seam_window || return 1
+  local cel="$XDG_DATA_HOME/cel/bin/$_SEAM_OTHER/cel" out rc=0
+  rm -f "$cel"
+  cat > "$cel" <<EOS
+#!/usr/bin/env bash
+case " \$* " in *" export "*" --kind "*|*" export "*" --if-exists "*) echo "cel inbox export: unknown argument '--kind'"; exit 1 ;; esac
+exec "$CEL_SUITE_RT_BIN" "\$@"
+EOS
+  chmod +x "$cel"
+  printf '%s\n' '{"id":"500","ts":"2026-12-20T00:00:00+00:00","to":"owner","from":"demo-orch","kind":"decision","title":"Pick one","fp":"decide:pick","asker":"demo-orch","options":[{"label":"a","tradeoff":"y"}]}' >> "$CEL_INBOX_DIR/demo.jsonl"
+  out="$("$CEL_ROOT/bin/cel" decide list 2>"$CEL_INBOX_DIR/err")" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  case "$out" in *"no open owner decisions"*) echo "a refused read was no decisions: $out"; return 1 ;; esac
+  assert_contains "$(cat "$CEL_INBOX_DIR/err")" "a mailbox could not be read" || return 1
+  rm -rf "$CEL_INBOX_DIR"
+}
+
 # A real format change is a new mailbox protocol: the window does not serve
 # mail across it. A runtime that cannot say its protocol is not trusted with
 # the mailbox either. Commands the window does not serve keep the refusal.

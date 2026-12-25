@@ -684,6 +684,30 @@ test_risk_fill_in_names_a_failed_decision_read() {
   rm -rf "$T"
 }
 
+# A STEP THAT CANNOT READ WHAT IS OPEN FAILS, AND DOES NOTHING: read as "nothing open", the asks would file each open card
+# again, and the fill-in and the withdrawal would report a run that saw no card. The read can fail after the run's own check
+# of the mailbox passed.
+test_risk_steps_fail_and_do_nothing_when_the_open_cards_cannot_be_read() {
+  _nd_ws
+  local f="$T/.cel/checkpoint/bundle.jsonl" box before
+  box="$(cmd_inbox path --workspace bundled)"
+  _fi_call "$f" 201 "Dark scheme" "Adds a scheme." "$(_fi_money)"
+  checkpoint_label_tick "$T" >/dev/null 2>&1 || true
+  jq -e 'select(.kind == "decision")' "$box" >/dev/null || { echo "no card was filed"; rm -rf "$T"; return 1; }
+  before="$(cat "$box" "$f")"
+  (
+    eval "$(declare -f cmd_inbox | sed '1s/^cmd_inbox /_real_cmd_inbox /')"
+    cmd_inbox() { case "$*" in "export "*decision*) echo "refused: $*"; return 1 ;; esac; _real_cmd_inbox "$@"; }
+    for s in "_checkpoint_questions $T bundle $f" "_checkpoint_withdraw_legacy $T" "_checkpoint_backfill $T bundle $f plain []"; do
+      rc=0; out="$($s 2>&1)" || rc=$?
+      [ "$rc" -ne 0 ] || { echo "${s%% *} took a refused read for no open cards: $out"; exit 1; }
+      assert_contains "$out" "refused: export" || exit 1
+    done
+  ) || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$box" "$f")" "$before" || { echo "a step wrote something"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # ONE UNREADABLE DECISION MAILBOX IS ONE OWNER ITEM FOR ITS WORKSPACE, NOT ONE PER PRODUCT: the cause is the mailbox's, so
 # the workspace's key carries it; a product whose own record reads fine raises nothing. The owner hears it once, on the second run.
 test_risk_fill_in_raises_one_mailbox_failure_per_workspace_not_per_product() {

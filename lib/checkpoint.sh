@@ -1392,7 +1392,8 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, a
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  open="$(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries')"
+  open="$(_DECIDE_DEFERRED=with decide_open_json "$ws")" || return 1
+  open="$(jq -sc '[.[] | select(.asker == "checkpoint") | {key: .id, value: {happened, prs}}] | from_entries' <<<"$open")" || return 1
   chk="$(_checkpoint_tried_read "$wsdir")"
   # The rows are read once, by the caller; only those whose card is still open are worked on here (under the lock).
   rows="$(jq -c --argjson open "$open" '[.[] | select($open[.card_id] != null)]' <<<"$5")"
@@ -1462,15 +1463,16 @@ _checkpoint_backfill() { # <wsdir> <product> <file> <plain|blanks> <rows JSON, a
 # open one is: an answered card still labels its calls, and a withdrawn card's
 # calls wait for the questions below like any other call.
 _checkpoint_withdraw_legacy() { # <wsdir>
-  local ws id why rc=0
+  local ws id why open rc=0
   ws="$(ws_name "$1")"
   why="The risk check no longer files one card a day. A PR that needs your answer now gets its own card, with what it did and where each signal tripped. This card is withdrawn, not answered: its calls are labelled from their outcomes or asked about on their own cards."
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
+  open="$(_DECIDE_DEFERRED=with decide_open_json "$ws")" || return 1
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     _decide_locked "$ws" _decide_withdraw_locked "$ws" "$id" checkpoint "$why" >/dev/null 2>&1 || rc=1
-  done < <(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -r 'select(.asker == "checkpoint" and ((.title // "") | startswith("Risk check review"))) | .id')
+  done < <(jq -r 'select(.asker == "checkpoint" and ((.title // "") | startswith("Risk check review"))) | .id' <<<"$open")
   return "$rc"
 }
 
@@ -1499,7 +1501,9 @@ _checkpoint_questions() { # <wsdir> <product> <file>
   . "${BASH_SOURCE[0]%/*}/decide.sh"
   answered="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution)" || return 1
   answered="$(jq -cR 'fromjson? | select(.kind == "resolution" and (has("withdrawn") | not) and (has("answer") or has("dropped"))) | .ref' <<< "$answered")" || return 1
-  open="$(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | .id]')"
+  # with no answer here every open card would look unfiled, and be filed again
+  open="$(_DECIDE_DEFERRED=with decide_open_json "$ws")" || return 1
+  open="$(jq -sc '[.[] | select(.asker == "checkpoint") | .id]' <<<"$open")" || return 1
   # The answered refs grow with the workspace's mailbox, so they reach jq as a file, never as one argument (128 KiB at most).
   input="$(_checkpoint_all "$file" | jq -cs --argjson open "$open" --arg since "$(_ck_since)" \
     --slurpfile answered <(printf '%s\n' "$answered") '

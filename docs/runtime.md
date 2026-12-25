@@ -70,7 +70,10 @@ different or unreadable protocol is refused: a format an older reader would
 misread is a new protocol ([mailbox-contract.md](mailbox-contract.md)), and
 `tests/mailbox-golden.test.sh` fails a format change made without one. A
 newer caller's flag reaches the older runtime as an unknown argument, which
-it refuses rather than ignores.
+it refuses rather than ignores. The command that needed it then fails and says
+so; it never takes the refusal for no mail. `cel decide` asks for
+`export --kind` and `--if-exists`, so with a runtime older than those flags it
+lists, files and closes nothing until `cel update` has finished.
 
 Refused in the window:
 

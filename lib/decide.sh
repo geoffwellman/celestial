@@ -460,7 +460,7 @@ _decide_open_from() { # [ws]
 # Every registered workspace, plus any that holds a mailbox but has not
 # reached the registry yet: a question filed there must not be invisible.
 _decide_all_ws() {
-  local names f; names="$(cmd_inbox workspaces)" || return 1
+  local names f; names="$(cmd_inbox workspaces)" || { [ -z "$names" ] || printf '%s\n' "$names" >&2; return 1; }
   { registry_names 2>/dev/null || true; while IFS= read -r f; do
       case "$f" in *.*) continue ;; esac   # x.archive is not a mailbox
       printf '%s\n' "$f"
@@ -797,13 +797,16 @@ _decide_ask() {
 }
 
 _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
-  local wsname="$1" asker="$2" title="$3" fields="$4" sup="${5:-}"
+  local wsname="$1" asker="$2" title="$3" fields="$4" sup="${5:-}" open
+  # What is open decides whether this is a new card or an old one's next
+  # version: a mailbox that cannot be read is not one with nothing open.
+  open="$(_DECIDE_DEFERRED=with decide_open_json "$wsname")" \
+    || { c_err "cel decide: the open cards of $wsname cannot be read, so nothing was filed - it could be a second copy of one" >&2; return 1; }
   # SUPERSEDING IS CHECKED BEFORE ANYTHING IS WRITTEN, under the same lock: a
   # refused --supersedes must not leave the new question filed beside the old.
   # Only the asker's own open question in this mailbox can be replaced.
   if [ -n "$sup" ]; then
-    _DECIDE_DEFERRED=with decide_open_json "$wsname" | jq -e --arg id "$sup" --arg a "$asker" \
-      'select(.id == $id and .asker == $a)' >/dev/null 2>&1 \
+    jq -e --arg id "$sup" --arg a "$asker" 'select(.id == $id and .asker == $a)' <<< "$open" >/dev/null 2>&1 \
       || { c_err "cel decide ask: --supersedes $sup names no open question of yours in $wsname" >&2; return 1; }
   fi
   # ONE RECORD PER QUESTION: same asker, same title, still open. A to-do and
@@ -812,9 +815,9 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
   local ref="" was="" now noun=decision
   now="$(jq -r 'if .todo == true then "a to-do" else "a question" end' <<< "$fields")"
   [ "$now" = "a question" ] || noun=to-do
-  read -r ref was < <(_DECIDE_DEFERRED=with decide_open_json "$wsname" | jq -r --arg a "$asker" --arg t "$title" \
+  read -r ref was < <(jq -r --arg a "$asker" --arg t "$title" \
     'select(.asker == $a and .title == $t)
-     | "\(.id) \(if .todo == true then "to-do" elif .routine == true then "notice" else "question" end)"' | sed -n 1p) || true
+     | "\(.id) \(if .todo == true then "to-do" elif .routine == true then "notice" else "question" end)"' <<< "$open" | sed -n 1p) || true
   case "$now:$was" in
     "a to-do:question"|"a to-do:notice"|"a question:to-do")
       c_err "cel decide $([ "$noun" = to-do ] && printf todo || printf ask): '$title' is open as a $was ($ref) - withdraw it first (cel decide withdraw $ref --why <text>); $now never replaces it" >&2
@@ -1029,8 +1032,9 @@ _decide_list() {
     || die "cel decide list: --topic must be one of $_DECIDE_TOPICS (got '$topic')"
   [ "$mine" -eq 0 ] || [ -z "$for" ] || die "cel decide list: --mine and --for are one filter - pick one"
   if [ "$mine" -eq 1 ]; then
-    local w d named=0
-    for w in ${ws:-$(_decide_all_ws)}; do
+    local w d names named=0
+    names="${ws:-$(_decide_all_ws)}" || die "cel decide list --mine: the workspaces with mail cannot be read"
+    for w in $names; do
       d="$(registry_path "$w" 2>/dev/null || true)"
       [ -z "$d" ] || [ -z "$(ws_me "$d")" ] || { named=1; break; }
     done
@@ -1699,8 +1703,9 @@ _decide_migrate() {
       *) die "cel decide migrate: unknown argument '$1'" ;;
     esac
   done
-  local ws mail n=0 id to msg rc=0
-  for ws in $(_decide_all_ws); do
+  local ws names mail n=0 id to msg rc=0
+  names="$(_decide_all_ws)" || { c_err "cel decide migrate: the workspaces with mail cannot be read - nothing is migrated" >&2; return 1; }
+  for ws in $names; do
     mail="$(cmd_inbox export --workspace "$ws" --if-exists --kind decision,blocked,resolution)" \
       || { c_err "cel decide migrate: the mailbox of $ws cannot be read - nothing is migrated there: $mail" >&2; rc=1; continue; }
     while IFS=$'\t' read -r id to msg; do
