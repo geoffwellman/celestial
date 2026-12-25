@@ -16,7 +16,7 @@ mod import;
 pub mod mixed;
 mod mailboxes;
 mod semantics;
-mod switch;
+pub mod switch;
 mod verify;
 
 pub use cli::main;
