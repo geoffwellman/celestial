@@ -648,10 +648,14 @@ SERIAL_FILES=" suite-lock.test.sh orphans.test.sh memory.test.sh "
 #   sandbox-image  56  lib/sandbox-image.sh   sandbox-docker and sandbox-image
 #   gc-parity-base 33  lib/gc-parity-base.sh  gc-parity
 #   qa-tools       20  qa-record.test.sh      qa-record
+#   qa-tools       20  dash-speed.test.sh     dash-speed (the same Chrome, from CEL_TEST_CHROME)
+#   qa-tools       20  dash-speed-buttons.test.sh  dash-speed-buttons
 _SUITE_SETUPS='
 sandbox-image  56  lib/sandbox-image.sh
 gc-parity-base 33  lib/gc-parity-base.sh
 qa-tools       20  qa-record.test.sh
+qa-tools       20  dash-speed.test.sh
+qa-tools       20  dash-speed-buttons.test.sh
 '
 _suite_shard_of() { # <n> <file basename>... -> "<part>\t<file>" per file, in the order the planner placed them (longest first)
   local n="$1"; shift

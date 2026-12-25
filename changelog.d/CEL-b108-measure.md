@@ -1,0 +1,3 @@
+### Added
+- The dashboard's speed is measured on a fixture box the size of the owner's: its 19 screens and 18 buttons that change or load something, on a laptop over the box's own link and on a phone over a slow link, from a restarted server, a running one, and a warm browser. The same script writes the table: median, best and worst of the samples, the true number of reps, and the load.
+- A CI check holds the dashboard to budgets: each screen's bytes, its requests before first content and its long tasks, from one file of numbers and how to change them; its first content and each button's visible and confirmed times are held to three times the budget. A coverage check fails when a dashboard route or a button is named in no list.
