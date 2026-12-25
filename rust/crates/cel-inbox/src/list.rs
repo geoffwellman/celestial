@@ -6,6 +6,7 @@
 use crate::ident::Ctx;
 use crate::{die, err_line, sys, Arg, Args};
 use cel_format::json::Value;
+use cel_format::mailboxes::RawLine;
 
 /// `cel inbox export`: one mailbox's bytes as they are kept (the file, as it
 /// reads). With `--after <seq>` or `--seq`, its complete lines after that
@@ -48,8 +49,6 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             Arg::Flag(x) => return a.unknown(x),
         }
     }
-    // a kind's name as a JSON string: the text a line of that kind must hold
-    let needles: Vec<String> = kinds.iter().flatten().map(|k| format!("\"{k}\"")).collect();
     if all {
         // On stderr: stdout is the records, and a script keeps them.
         let mut rc = 0;
@@ -63,23 +62,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
         });
         for n in names {
             match ctx.mail.raw_lines(&n, after) {
-                Ok(lines) => {
-                    for l in lines {
-                        if kinds
-                            .as_ref()
-                            .is_some_and(|k| !kind_wanted(&l.raw, k, &needles))
-                        {
-                            continue;
-                        }
-                        let mut out = format!("[{n}] ");
-                        if seq {
-                            out.push_str(&format!("{}\t", l.seq));
-                        }
-                        out.push_str(&String::from_utf8_lossy(&l.raw));
-                        out.push('\n');
-                        sys::out(out.as_bytes());
-                    }
-                }
+                Ok(lines) => sys::out(&printed(&lines, &format!("[{n}] "), seq, kinds.as_deref())),
                 Err(e) => unread(format!("{n}: {e}")),
             }
         }
@@ -106,22 +89,8 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     }
     match ctx.mail.raw_lines(&name, after) {
         Ok(lines) => {
-            for l in lines {
-                if kinds
-                    .as_ref()
-                    .is_some_and(|k| !kind_wanted(&l.raw, k, &needles))
-                {
-                    continue;
-                }
-                let mut out = if after.is_some() || seq {
-                    format!("{}\t", l.seq).into_bytes()
-                } else {
-                    Vec::new()
-                };
-                out.extend_from_slice(&l.raw);
-                out.push(b'\n');
-                sys::out(&out);
-            }
+            let seq = seq || after.is_some();
+            sys::out(&printed(&lines, "", seq, kinds.as_deref()));
             0
         }
         Err(e) if missing(&e) => 0,
@@ -129,20 +98,45 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     }
 }
 
+/// The lines wanted (of `kinds`, or all), as they are printed: `tag`, the seq
+/// and a tab with `seq`, and the line as it is kept. In one piece, since a
+/// mailbox has tens of thousands of lines and each write is a system call.
+fn printed(lines: &[RawLine], tag: &str, seq: bool, kinds: Option<&[String]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for l in lines {
+        if kinds.is_some_and(|k| !kind_wanted(&l.raw, k)) {
+            continue;
+        }
+        out.extend_from_slice(tag.as_bytes());
+        if seq {
+            out.extend_from_slice(format!("{}\t", l.seq).as_bytes());
+        }
+        out.extend_from_slice(&l.raw);
+        out.push(b'\n');
+    }
+    out
+}
+
 /// Whether a line is a record of one of `kinds` (`--kind`): a JSON object
 /// whose `kind` is named. A line that does not parse is no record.
-fn kind_wanted(raw: &[u8], kinds: &[String], needles: &[String]) -> bool {
+fn kind_wanted(raw: &[u8], kinds: &[String]) -> bool {
     let Ok(text) = std::str::from_utf8(raw) else {
         return false;
     };
-    // A record of a kind holds the kind's name as a JSON string, so a line without one of
-    // those (the needles, quoted) is no such record: the parse is for the lines that pass that.
-    if !needles.iter().any(|n| text.contains(n.as_str())) {
-        return false;
-    }
-    cel_format::json::parse_object(text).is_some_and(
-        |v| matches!(v.get("kind"), Some(Value::Str(k)) if kinds.iter().any(|w| w == k)),
-    )
+    // The parse is only for a line that gives some `kind` one of the names:
+    // most mail is of other kinds.
+    let named = text.match_indices("\"kind\"").any(|(at, key)| {
+        text[at + key.len()..]
+            .trim_start()
+            .strip_prefix(':')
+            .and_then(|v| v.trim_start().strip_prefix('"'))
+            .and_then(|v| v.split_once('"'))
+            .is_some_and(|(v, _)| kinds.iter().any(|k| k == v))
+    });
+    named
+        && cel_format::json::parse_object(text).is_some_and(
+            |v| matches!(v.get("kind"), Some(Value::Str(k)) if kinds.iter().any(|w| w == k)),
+        )
 }
 
 /// `cel inbox cursors`: every cursor of a workspace (or of each one), with its
@@ -251,10 +245,14 @@ mod tests {
     #[test]
     fn a_line_is_kept_by_its_kind_only() {
         let kinds = vec!["decision".to_string(), "resolution".to_string()];
-        let needles: Vec<String> = kinds.iter().map(|k| format!("\"{k}\"")).collect();
-        let wanted = |raw: &[u8]| kind_wanted(raw, &kinds, &needles);
+        let wanted = |raw: &[u8]| kind_wanted(raw, &kinds);
         assert!(wanted(br#"{"id":"1","kind":"decision","title":"q"}"#));
         assert!(wanted(br#"{"id":"2","kind":"resolution","ref":"1"}"#));
+        assert!(wanted(br#"{"id": "2", "kind" : "resolution"}"#));
+        // the record's own kind decides, wherever another one stands
+        assert!(wanted(br#"{"route":{"kind":"x"},"kind":"decision"}"#));
+        assert!(!wanted(br#"{"route":{"kind":"decision"},"kind":"x"}"#));
+        assert!(!wanted(br#"{"id":"3","kind":"decisions"}"#));
         assert!(!wanted(
             br#"{"id":"3","kind":"status","message":"decision"}"#
         ));
