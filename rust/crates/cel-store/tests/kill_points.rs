@@ -1,0 +1,434 @@
+//! Kill points, races and refusals of switch, back and reconcile. A kill is a
+//! real process exit at a named step (the test build's seam, never a sleep); a
+//! race is two processes sequenced by a pause at a named step. Each test asserts
+//! who is in charge after the kill, what the next run does, the bytes, and the
+//! modes; the table in the report is these tests, step by step.
+
+mod common;
+
+use cel_format::mailboxes::Mailboxes;
+use cel_store::holder::{holder, Holder};
+use cel_store::switch::{back, reconcile, switch};
+use cel_store::{mixed, Store};
+use common::*;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const KILLED: i32 = 99;
+const LATE: &str = r#"{"id":"2000","ts":"t","to":"root","from":"late","kind":"status","message":"a late writer"}"#;
+
+/// The child: runs one command in this process when a parent test asks for it.
+/// Without the parent's environment it does nothing.
+#[test]
+fn child() {
+    let Ok(verb) = std::env::var("KILL_VERB") else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var("KILL_DIR").unwrap());
+    let ws = std::env::var("KILL_WS").unwrap();
+    let r = match verb.as_str() {
+        "switch" => switch(&dir, &ws),
+        "back" => back(&dir, &ws),
+        _ => reconcile(&dir, &ws),
+    };
+    match r {
+        Ok(Ok(said)) => println!("CHILD said {said}"),
+        Ok(Err(why)) => println!("CHILD refused {why}"),
+        Err(e) => println!("CHILD failed {e}"),
+    }
+    std::process::exit(0);
+}
+
+fn child_cmd(dir: &Path, verb: &str, seams: &[(&str, &Path)], values: &[(&str, &str)]) -> Command {
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", "child", "--nocapture", "--test-threads=1"])
+        .env("CEL_TESTING", "1")
+        .env("KILL_VERB", verb)
+        .env("KILL_DIR", dir)
+        .env("KILL_WS", WS)
+        .env_remove("CEL_STORE_KILL")
+        .env_remove("CEL_STORE_FAIL")
+        .env_remove("CEL_STORE_PAUSE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, p) in seams {
+        c.env(k, p);
+    }
+    for (k, v) in values {
+        c.env(k, v);
+    }
+    c
+}
+
+/// What a child did: its exit status, and the line it printed about its command.
+struct Ran {
+    code: i32,
+    said: String,
+}
+
+fn ran(o: Output) -> Ran {
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    // libtest writes "test child ... " before the child's own line, on the same line.
+    let said = text
+        .lines()
+        .find_map(|l| l.find("CHILD ").map(|i| l[i..].to_string()))
+        .unwrap_or_default();
+    Ran {
+        code: o.status.code().unwrap_or(-1),
+        said,
+    }
+}
+
+/// Runs `verb` in a child that exits at `step`, as a kill would leave things.
+fn killed_at(dir: &Path, verb: &str, step: &str) -> Ran {
+    let out = child_cmd(dir, verb, &[], &[("CEL_STORE_KILL", step)]).output().unwrap();
+    let r = ran(out);
+    assert_eq!(r.code, KILLED, "{verb} is killed at {step}: {}", r.said);
+    r
+}
+
+fn run(dir: &Path, verb: &str) -> Ran {
+    ran(child_cmd(dir, verb, &[], &[]).output().unwrap())
+}
+
+/// A late writer: a mailbox opened before the seal, which still writes after it.
+fn writer(dir: &Path) -> File {
+    OpenOptions::new()
+        .append(true)
+        .open(dir.join(format!("{WS}.jsonl")))
+        .unwrap()
+}
+
+fn text(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+/// Waits until `p` exists, or fails after ten seconds.
+fn wait_for(p: &Path) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !p.exists() {
+        assert!(Instant::now() < end, "{} never appeared", p.display());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn touch(p: &Path) {
+    std::fs::write(p, "").unwrap();
+}
+
+/// The modes a switched and brought-back workspace has, as `seed` gave them.
+fn assert_modes_as_seeded(d: &Path) {
+    assert_eq!(mode(&d.join("w.jsonl")), 0o644, "the mailbox's mode");
+    assert_eq!(mode(&d.join("w.archive.jsonl")), 0o640, "the archive's mode");
+    assert_eq!(mode(&d.join("w.ana.cursor")), 0o640, "a cursor's mode");
+    assert_eq!(mode(&d.join("w.root.ana.cursor")), 0o604, "a cursor's mode");
+}
+
+#[test]
+fn a_switch_killed_at_each_step_is_finished_by_the_next_switch() {
+    for step in ["imported", "verified", "sealed", "in-charge"] {
+        let d = folder(&format!("switch-{step}"));
+        seed(&d, WS);
+        let before = text(&d, "w.jsonl");
+        let mut fd = writer(&d);
+        killed_at(&d, "switch", step);
+        let want = if step == "in-charge" { Holder::Store } else { Holder::Files };
+        assert_eq!(holder(&d, WS).unwrap(), want, "{step}: who is in charge");
+        late(&mut fd, LATE);
+        let second = run(&d, "switch");
+        assert!(
+            second.said.starts_with("CHILD said") || second.said.contains("already switched"),
+            "{step}: the next switch: {}",
+            second.said
+        );
+        assert_eq!(holder(&d, WS).unwrap(), Holder::Store, "{step}: switched after it");
+        back_it(&d, WS);
+        assert_eq!(
+            text(&d, "w.jsonl"),
+            format!("{before}{LATE}\n"),
+            "{step}: the late line is there once"
+        );
+        assert_modes_as_seeded(&d);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Mail in the store: the send, read mark, resolution and prune of `use_it`
+/// grow the mailbox; this one only prunes it, so the files shrink.
+fn prune_two(mb: &dyn Mailboxes, ws: &str) {
+    let text = String::from_utf8(mb.bytes(ws).unwrap()).unwrap();
+    let (gone, kept): (Vec<&str>, Vec<&str>) = text
+        .lines()
+        .partition(|l| l.contains("\"id\":\"900\"") || l.contains("\"id\":\"1050\""));
+    let held = mb.hold(ws).unwrap();
+    held.archive(format!("{}\n", gone.join("\n")).as_bytes()).unwrap();
+    held.rewrite(format!("{}\n", kept.join("\n")).as_bytes()).unwrap();
+}
+
+const BACK_STEPS: [&str; 7] = [
+    "reconciled",
+    "begun",
+    "sized",
+    "rewriting",
+    "written",
+    "restored",
+    "flipped",
+];
+
+#[test]
+fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled() {
+    let uses: [(&str, fn(&dyn Mailboxes, &str)); 2] = [("grows", use_it), ("shrinks", prune_two)];
+    for (shape, using) in uses {
+        for step in BACK_STEPS {
+            let d = folder(&format!("back-{shape}-{step}"));
+            seed(&d, WS);
+            let mut fd = writer(&d);
+            switch_it(&d, WS);
+            let mb = mixed::open(&d);
+            using(&*mb, WS);
+            let held = Store::at(&d).bytes(WS).unwrap();
+            killed_at(&d, "back", step);
+            let want = if step == "flipped" { Holder::Files } else { Holder::Store };
+            assert_eq!(holder(&d, WS).unwrap(), want, "{shape} {step}: who is in charge");
+            late(&mut fd, LATE);
+            let second = run(&d, "back");
+            assert!(
+                second.said.starts_with("CHILD said") || second.said.contains("not switched"),
+                "{shape} {step}: the next back: {}",
+                second.said
+            );
+            let mut want_bytes = held.clone();
+            want_bytes.extend_from_slice(format!("{LATE}\n").as_bytes());
+            assert_eq!(
+                std::fs::read(d.join("w.jsonl")).unwrap(),
+                want_bytes,
+                "{shape} {step}: the store's lines and the late line, the late line once"
+            );
+            assert_modes_as_seeded(&d);
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_reconcile_after_a_kill_takes_the_late_line_and_the_bring_back_then_writes_it_whole() {
+    let d = folder("reconcile-after-kill");
+    seed(&d, WS);
+    let mut fd = writer(&d);
+    switch_it(&d, WS);
+    let mb = mixed::open(&d);
+    use_it(&*mb, WS);
+    let held = Store::at(&d).bytes(WS).unwrap();
+    killed_at(&d, "back", "written");
+    late(&mut fd, LATE);
+    let r = run(&d, "reconcile");
+    assert!(r.said.contains("finished the bring-back that stopped"), "{}", r.said);
+    assert!(r.said.contains("took 1 late line"), "{}", r.said);
+    back_it(&d, WS);
+    let mut want = held;
+    want.extend_from_slice(format!("{LATE}\n").as_bytes());
+    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), want);
+    assert_modes_as_seeded(&d);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_switch_killed_at_sealed_can_be_switched_again_and_keeps_the_modes_it_sealed() {
+    let d = folder("sealed-again");
+    seed(&d, WS);
+    killed_at(&d, "switch", "sealed");
+    assert_eq!(mode(&d.join("w.jsonl")), 0o444, "sealed by the first switch");
+    let again = run(&d, "switch");
+    assert!(again.said.starts_with("CHILD said"), "{}", again.said);
+    back_it(&d, WS);
+    assert_modes_as_seeded(&d);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn an_empty_store_beside_sealed_files_is_refused_and_the_files_are_not_read() {
+    let d = folder("empty-store");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let sealed = std::fs::read(d.join("w.jsonl")).unwrap();
+    for f in ["w.db", "w.db-wal", "w.db-shm"] {
+        let _ = std::fs::remove_file(d.join(f));
+    }
+    std::fs::write(d.join("w.db"), "").unwrap();
+    let e = holder(&d, WS).unwrap_err().to_string();
+    assert!(e.contains("w.db") && e.contains("damage"), "{e}");
+    assert!(switch(&d, WS).is_err(), "a switch refuses it too");
+    assert!(back(&d, WS).is_err(), "a bring-back refuses it");
+    assert!(reconcile(&d, WS).is_err(), "and a reconcile");
+    assert!(mixed::open(&d).look(WS).is_err(), "a read refuses it: not the files' old mail");
+    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), sealed, "the files are not touched");
+    assert_eq!(mode(&d.join("w.jsonl")), 0o444);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_store_with_no_import_record_beside_sealed_files_is_refused() {
+    let d = folder("no-import");
+    seed(&d, WS);
+    killed_at(&d, "switch", "sealed");
+    rusqlite::Connection::open(d.join("w.db"))
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'import:mail'", [])
+        .unwrap();
+    let e = holder(&d, WS).unwrap_err().to_string();
+    assert!(e.contains("no record"), "{e}");
+    assert!(switch(&d, WS).is_err());
+    assert_eq!(mode(&d.join("w.jsonl")), 0o444, "the files stay sealed");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_switch_whose_commit_took_effect_but_reported_an_error_leaves_the_store_in_charge() {
+    let d = folder("commit-error");
+    seed(&d, WS);
+    let r = ran(child_cmd(&d, "switch", &[], &[("CEL_STORE_FAIL", "in-charge")]).output().unwrap());
+    assert!(r.said.starts_with("CHILD failed"), "{}", r.said);
+    assert_eq!(holder(&d, WS).unwrap(), Holder::Store, "the store is in charge: checked");
+    assert_eq!(mode(&d.join("w.jsonl")), 0o444, "the files stay sealed: nothing was undone");
+    back_it(&d, WS);
+    assert_modes_as_seeded(&d);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_switch_whose_commit_did_not_take_effect_undoes_the_seal() {
+    let d = folder("seal-undone");
+    seed(&d, WS);
+    let r = ran(child_cmd(&d, "switch", &[], &[("CEL_STORE_FAIL", "in-charge-before")]).output().unwrap());
+    assert!(r.said.starts_with("CHILD failed"), "{}", r.said);
+    assert_eq!(holder(&d, WS).unwrap(), Holder::Files, "the files are in charge");
+    assert_eq!(mode(&d.join("w.jsonl")), 0o644, "unsealed again: the store did not take it");
+    assert_modes_as_seeded(&d);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_back_that_waited_for_the_locks_asks_again_and_finds_the_files_in_charge() {
+    let d = folder("back-race");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let (m1, g1) = (d.join("mark1"), d.join("go1"));
+    let (m2, g2) = (d.join("mark2"), d.join("go2"));
+    let first = child_cmd(
+        &d,
+        "back",
+        &[("CEL_STORE_PAUSE", Path::new("written")), ("CEL_STORE_MARK", m1.as_path()), ("CEL_STORE_GO", g1.as_path())],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m1);
+    let second = child_cmd(
+        &d,
+        "back",
+        &[("CEL_STORE_PAUSE", Path::new("checked")), ("CEL_STORE_MARK", m2.as_path()), ("CEL_STORE_GO", g2.as_path())],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m2);
+    let before = std::fs::read(d.join("w.jsonl")).unwrap();
+    touch(&g1);
+    assert_eq!(ran(first.wait_with_output().unwrap()).code, 0);
+    touch(&g2);
+    let second = ran(second.wait_with_output().unwrap());
+    assert!(second.said.contains("not switched"), "{}", second.said);
+    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), before, "the second wrote nothing");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_switch_that_waited_for_the_locks_finds_the_store_already_in_charge() {
+    let d = folder("switch-race");
+    seed(&d, WS);
+    let (m1, g1) = (d.join("mark1"), d.join("go1"));
+    let (m2, g2) = (d.join("mark2"), d.join("go2"));
+    let first = child_cmd(
+        &d,
+        "switch",
+        &[("CEL_STORE_PAUSE", Path::new("sealed")), ("CEL_STORE_MARK", m1.as_path()), ("CEL_STORE_GO", g1.as_path())],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m1);
+    let second = child_cmd(
+        &d,
+        "switch",
+        &[("CEL_STORE_PAUSE", Path::new("checked")), ("CEL_STORE_MARK", m2.as_path()), ("CEL_STORE_GO", g2.as_path())],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m2);
+    touch(&g1);
+    assert_eq!(ran(first.wait_with_output().unwrap()).code, 0);
+    touch(&g2);
+    let second = ran(second.wait_with_output().unwrap());
+    assert!(second.said.contains("already switched"), "{}", second.said);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn while_a_back_runs_a_writer_cannot_get_the_lock_it_writes_under() {
+    let d = folder("window");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let (m, g) = (d.join("mark"), d.join("go"));
+    let paused = child_cmd(
+        &d,
+        "back",
+        &[("CEL_STORE_PAUSE", Path::new("written")), ("CEL_STORE_MARK", m.as_path()), ("CEL_STORE_GO", g.as_path())],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m);
+    // The files are writable now (0600, the store in charge). A writer that
+    // opens them still has to take the mailbox's lock, and the back holds it.
+    assert_eq!(mode(&d.join("w.jsonl")), 0o600, "writable while the bring-back writes");
+    let fd = writer(&d);
+    assert!(!cel_format::lock::try_lock(&fd).unwrap(), "the lock is held by the back");
+    touch(&g);
+    assert_eq!(ran(paused.wait_with_output().unwrap()).code, 0);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_follow_of_a_refused_workspace_begins_at_the_end_once_it_can_be_read() {
+    let d = folder("follow-refused");
+    seed(&d, WS);
+    let mut fd = writer(&d);
+    killed_at(&d, "switch", "sealed");
+    rusqlite::Connection::open(d.join("w.db"))
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'import:mail'", [])
+        .unwrap();
+    let mb = mixed::open(&d);
+    let mut watcher = mb.follow(WS);
+    assert!(watcher.new_lines().is_empty(), "refused: nothing yet");
+    // Repaired: the store is whole again (the switch's record is put back).
+    rusqlite::Connection::open(d.join("w.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('import:mail', ?1)",
+            [format!(
+                "{{\"size\":{},\"sha256\":\"{}\",\"mode\":420}}",
+                std::fs::metadata(d.join("w.jsonl")).unwrap().len(),
+                sha(&d.join("w.jsonl"))
+            )],
+        )
+        .unwrap();
+    assert!(watcher.new_lines().is_empty(), "the old mail is not announced");
+    late(&mut fd, LATE);
+    let announced = watcher.new_lines();
+    assert_eq!(announced.len(), 1, "a line written after the repair is announced");
+    std::fs::remove_dir_all(d).unwrap();
+}

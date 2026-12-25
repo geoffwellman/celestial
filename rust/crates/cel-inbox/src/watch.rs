@@ -307,13 +307,10 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for n in &names {
         // Nothing is made for a name: a watch of an unknown workspace waits for
-        // its mail, as a file does. A refused workspace is said, and never followed.
+        // its mail, as a file does. A refused workspace is said once, and waited
+        // for: it is followed from the end of its mail once it can be read.
         if let Err(e) = ctx.mail.usable(n) {
-            sys::err(format!("cel inbox watch: {e}\n").as_bytes());
-            if single {
-                return 1;
-            }
-            continue;
+            sys::err(format!("cel inbox watch: {e} - waiting until it can be read\n").as_bytes());
         }
         followed.push(Followed {
             ws: n.clone(),

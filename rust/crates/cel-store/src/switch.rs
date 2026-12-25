@@ -60,6 +60,23 @@ fn fail_after_commit(step: &str) -> bool {
     seam("CEL_STORE_FAIL", step)
 }
 
+/// A synchronisation point a race test uses: the process writes its mark (the
+/// step's name) to `CEL_STORE_MARK`, then waits until `CEL_STORE_GO` exists.
+/// It holds whatever locks it holds meanwhile, which is what the test needs.
+fn pause_at(step: &str) {
+    if !seam("CEL_STORE_PAUSE", step) {
+        return;
+    }
+    let (Ok(mark), Ok(go)) = (std::env::var("CEL_STORE_MARK"), std::env::var("CEL_STORE_GO"))
+    else {
+        return;
+    };
+    let _ = fs::write(&mark, step);
+    while !Path::new(&go).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The four locks of one workspace, in the writers' order, held until dropped.
 struct Locks {
     _import: File,
@@ -169,6 +186,7 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
             "{ws}: neither the files nor the store know that workspace - nothing was done"
         )));
     }
+    pause_at("checked");
     let _locks = Locks::take(&store, dir, ws)?;
     // Asked again under the locks: a switch or a bring-back that held them
     // before this one may have moved the answer while this one waited.
@@ -192,6 +210,7 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     kill_at("verified");
     let undo = seal(dir, &store, ws)?;
     kill_at("sealed");
+    pause_at("sealed");
     if let Err(e) = set_store_in_charge(&store, ws) {
         // The commit may have taken effect although it reported an error. The
         // holder is asked before anything is undone: the store's own answer
@@ -264,6 +283,9 @@ fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
     let conn = store.open_write(ws)?;
     conn.execute_batch("BEGIN IMMEDIATE").io()?;
     let done = (|| -> io::Result<()> {
+        if seam("CEL_STORE_FAIL", "in-charge-before") {
+            return Err(io::Error::other("the commit reported an I/O error"));
+        }
         db::meta_put(&conn, "authority", "store")?;
         conn.execute("DELETE FROM meta WHERE key = 'written'", [])
             .io()?;
@@ -406,6 +428,7 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
             "{ws}: not switched - the files are in charge of its mail; left alone"
         )));
     }
+    pause_at("checked");
     let _locks = Locks::take(&store, dir, ws)?;
     // Asked again under the locks, as the switch asks.
     if holder(dir, ws)? == Holder::Files {
@@ -473,6 +496,7 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         }
     }
     kill_at("written");
+    pause_at("written");
     if has_mail && fs::read(&mail_path)? != mail {
         return Err(io::Error::other(format!(
             "{}: what was written is not what the store holds - the store stays in charge",
@@ -481,13 +505,8 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     }
     let mail_mode = mode_record(&conn, "import:mail")?.unwrap_or(0o644);
     let arc_mode = mode_record(&conn, "import:archive")?.unwrap_or(0o644);
-    set_files_in_charge(
-        &store,
-        ws,
-        has_mail.then_some((&mail[..], mail_mode)),
-        arc_present.then_some((&archive[..], arc_mode)),
-    )?;
-    kill_at("flipped");
+    // The modes are back before the files are in charge: a kill after this
+    // leaves the store in charge, and the next run finishes from there.
     let restore: Vec<(PathBuf, u32)> = {
         let mut v = Vec::new();
         if has_mail {
@@ -505,6 +524,14 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     for (p, m) in &restore {
         fs::set_permissions(p, Permissions::from_mode(*m))?;
     }
+    kill_at("restored");
+    set_files_in_charge(
+        &store,
+        ws,
+        has_mail.then_some((&mail[..], mail_mode)),
+        arc_present.then_some((&archive[..], arc_mode)),
+    )?;
+    kill_at("flipped");
     let records = mail.split(|&b| b == b'\n').filter(|l| !l.is_empty()).count();
     let late = if late.is_empty() {
         String::new()

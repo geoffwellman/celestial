@@ -35,11 +35,28 @@ pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
     })
 }
 
-/// A follow of a workspace that cannot be read: it has no line to give.
-struct Nothing;
+/// A follow of a workspace that cannot be read yet. It announces nothing, and
+/// nothing of the mail before the moment it can be read. Once it can be read,
+/// it follows from the end of the mail then, as a follow begun there would:
+/// the old mail is never announced, and the mail after that is.
+struct Deferred {
+    dir: PathBuf,
+    ws: String,
+    follow: Option<Box<dyn Follow>>,
+}
 
-impl Follow for Nothing {
+impl Follow for Deferred {
     fn new_lines(&mut self) -> Vec<Vec<u8>> {
+        if let Some(f) = self.follow.as_mut() {
+            return f.new_lines();
+        }
+        let Ok(who) = holder(&self.dir, &self.ws) else {
+            return Vec::new();
+        };
+        self.follow = Some(match who {
+            Holder::Store => Store::at(&self.dir).follow(&self.ws),
+            Holder::Files => Files::open(&self.dir).follow(&self.ws),
+        });
         Vec::new()
     }
 }
@@ -246,7 +263,11 @@ impl Mailboxes for Mixed {
         match holder(&self.dir, ws) {
             Ok(Holder::Store) => self.store.follow(ws),
             Ok(Holder::Files) => self.files.follow(ws),
-            Err(_) => Box::new(Nothing),
+            Err(_) => Box::new(Deferred {
+                dir: self.dir.clone(),
+                ws: ws.to_string(),
+                follow: None,
+            }),
         }
     }
 
