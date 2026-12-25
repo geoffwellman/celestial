@@ -1,18 +1,22 @@
 // The coverage check of the speed script's lists, on the source, with no browser:
 //   - every route the app serves is named in ROUTES: the router's screens and product and PR paths
 //     (tools/dash/app/src/router.tsx), and the server's own list (tools/dash/server.mjs APP_ROUTES);
-//   - every button the app declares is in a list: BUTTONS (measured, or with its reason) by its own text, or
-//     UNTIMED by its label. A button's label is its literal text, or its aria-label, or '' when it has none.
+//   - every button and switch the app declares is in a list: BUTTONS (measured, or with its reason) by its own text, or
+//     UNTIMED by its label. A button's label is its literal text, or its aria-label, or '' when it has no fixed one;
+//   - the buttons and switches each file declares, by label and number, are those of tests/lib/dash-speed-controls.json: a
+//     second "Save", or one more with no fixed label, is as new as a new label. --write rewrites that file, once the new
+//     one is timed in BUTTONS or is known not to need it.
+// Fields, tabs, menus, links and the parts of a list are not scanned.
 //
-//   node tests/lib/dash-speed-coverage.mjs <checkout root>
+//   node tests/lib/dash-speed-coverage.mjs <checkout root> [--write]
 //
 // Prints each gap and exits 1 when there is one. A new screen or a new button fails here until it is listed.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { ROUTES, BUTTONS, UNTIMED } from './dash-speed.mjs';
 
 const root = process.argv[2];
-if (!root) { console.error('usage: dash-speed-coverage.mjs <checkout root>'); process.exit(2); }
+if (!root) { console.error('usage: dash-speed-coverage.mjs <checkout root> [--write]'); process.exit(2); }
 
 const router = readFileSync(join(root, 'tools/dash/app/src/router.tsx'), 'utf8');
 const server = readFileSync(join(root, 'tools/dash/server.mjs'), 'utf8');
@@ -36,7 +40,7 @@ for (const r of ROUTES) {
 const ids = new Set(ROUTES.map((r) => r.id));
 for (const b of BUTTONS) {
   if (!ids.has(b.route)) problems.push(`button ${b.id} names route ${b.route}, which is not in ROUTES`);
-  if (!b.reason && !b.expect) problems.push(`button ${b.id} has neither an expect (driven) nor a reason (not driven)`);
+  if (!b.reason && !b.expect && !b.request) problems.push(`button ${b.id} is driven but names no request and no expect: nothing would say its press worked`);
   if (!['write', 'load', 'view'].includes(b.kind)) problems.push(`button ${b.id} has kind ${b.kind}, not write, load or view`);
   if (!b.reason && !b.text && !b.textRe && !b.selector && !b.type) problems.push(`button ${b.id} is driven but names no text, textRe or selector`);
 }
@@ -44,7 +48,7 @@ for (const [label, reason] of Object.entries(UNTIMED)) {
   if (!reason) problems.push(`UNTIMED label "${label}" has no reason`);
 }
 
-// every button the app declares: <Button> and <button> in the app's source (its tests excluded)
+// every button the app declares: <Button>, <button> and <Switch> in the app's source (its tests excluded)
 const files = [];
 const walk = (dir) => {
   for (const name of readdirSync(dir)) {
@@ -84,7 +88,7 @@ const literal = (body) => {
 const declared = [];
 for (const file of files) {
   const s = readFileSync(file, 'utf8');
-  const re = /<(Button|button)\b/g;
+  const re = /<(Button|button|Switch)\b/g;
   let m;
   while ((m = re.exec(s))) {
     const start = m.index + m[0].length;
@@ -95,7 +99,24 @@ for (const file of files) {
     const selfClosing = attrs.endsWith('/');
     const close = selfClosing ? -1 : s.indexOf(`</${m[1]}>`, end);
     const body = close > end ? s.slice(end + 1, close) : '';
-    declared.push({ file: relative(root, file), label: aria ?? literal(body) });
+    declared.push({ file: relative(join(root, 'tools/dash/app/src'), file), label: aria ?? literal(body) });
+  }
+}
+
+const controlsFile = join(root, 'tests/lib/dash-speed-controls.json');
+const found = {};
+for (const d of declared) { found[d.file] ??= {}; found[d.file][d.label] = (found[d.file][d.label] ?? 0) + 1; }
+if (process.argv.includes('--write')) {
+  const lines = Object.keys(found).sort().map((file) => `  ${JSON.stringify(file)}: ${JSON.stringify(found[file])}`);
+  writeFileSync(controlsFile, `{\n${lines.join(',\n')}\n}\n`);
+}
+const kept = JSON.parse(readFileSync(controlsFile, 'utf8'));
+for (const file of new Set([...Object.keys(found), ...Object.keys(kept)])) {
+  for (const label of new Set([...Object.keys(found[file] ?? {}), ...Object.keys(kept[file] ?? {})])) {
+    const now = found[file]?.[label] ?? 0, was = kept[file]?.[label] ?? 0;
+    const what = `${file}: ${label ? `button ${JSON.stringify(label)}` : 'buttons with no fixed label'}: ${now} in the source, ${was} in tests/lib/dash-speed-controls.json`;
+    if (now > was) problems.push(`${what}. Time the new one in BUTTONS (tests/lib/dash-speed.mjs), or give there the reason not to; then run node tests/lib/dash-speed-coverage.mjs . --write`);
+    if (now < was) problems.push(`${what}. Run node tests/lib/dash-speed-coverage.mjs . --write`);
   }
 }
 

@@ -27,8 +27,11 @@
 //                       together, and how many are back by then is the box's timing, not the page's doing)
 //           bytes       the transfer size of every resource to complete (cache hits are 0)
 //   button  visible the first DOM change after the press (a pending state counts)
-//           shown   the screen in the state the press asks for (BUTTONS[i].expect)
+//           shown   the screen in the state the press asks for (BUTTONS[i].expect; none for a press whose result is its
+//                   request's answer)
 //           confirmed the later of "shown" and the request's answer (when it makes one)
+//           A press that changes nothing on the page, never shows its result, or whose request is never sent or never
+//           answered has no time, and is a breach.
 // Each miss is split by the browser's own resource timing, over the window it is measured in: server = a request
 // waiting on the server (TTFB), link = a request connecting, sending or downloading, script = the rest: the page's own
 // JavaScript and rendering, when no request was in flight.
@@ -102,13 +105,15 @@ export const ROUTES = [
 ];
 export const SCREEN_ROUTES = ROUTES.filter((r) => !r.redirect && r.measure !== false);
 
-// EVERY BUTTON THAT CHANGES SOMETHING OR LOADS SOMETHING, by screen and kind:
+const firstOf = (id) => ROUTES.find((r) => r.id === id).first;
+// EVERY BUTTON THAT CHANGES SOMETHING OR LOADS SOMETHING, by screen and kind (each one without a `reason` is pressed):
 //   write  changes what cel holds (a POST to a control, or a confirmed action)
 //   load   fetches what the screen shows (a page-level read on press)
 //   view   changes only what the page shows (a tab, a toggle, a dialog, paging)
-// `text` is the button's own text (or `textRe`, or `selector`); `expect` is when the press has its result on screen;
-// `request` is the page's request for it; `prepClick` is clicked before the press (to pick what it acts on: a selector, or
-// the first of a selector's elements whose text matches `textRe`); `until`
+// `text` is the button's own text (or `textRe`, or `selector`); `request` is the page's request for it; `expect` is what
+// only the press's result puts on screen (needed when there is no request, whose answer is otherwise the result);
+// `prepClick` is clicked before the press (to pick what it acts on: a selector, or the first of a selector's elements
+// whose text matches `textRe`); `until`
 // steps the screen until the button is there; `owner` marks an owner-only write (see the header). A button that cannot
 // be driven here says why in `reason`, and is still listed.
 export const BUTTONS = [
@@ -117,37 +122,40 @@ export const BUTTONS = [
     expect: "(document.querySelector('section[aria-label=\"Selected decision\"] h2')?.textContent ?? '') !== window.__title0" },
   { id: 'inbox.next', route: 'inbox', kind: 'view', text: 'Next', expect: "(document.querySelector('section[aria-label=\"Selected decision\"] h2')?.textContent ?? '') !== window.__title0" },
   // a signed-off item cannot be signed off again, so each press takes the next one still proposed
-  { id: 'backlog.ready', route: 'backlog', kind: 'write', owner: true, prepClick: { selector: '#main [role=option]', textRe: '\\bproposed\\b' }, text: 'Sign off', request: { method: 'POST', url: '/api/v2/backlog/act' }, expect: 'true' },
-  { id: 'pulls.ask', route: 'pulls', kind: 'write', textRe: '^Ask to rebase$', request: { method: 'POST', url: '/api/v2/act' }, expect: 'true' },
-  { id: 'pulls.filter', route: 'pulls-stuck', kind: 'view', text: 'Show every PR', expect: 'true' },
-  { id: 'runs.open', route: 'runs', kind: 'load', selector: 'table[aria-label=Runs] tbody .run-ask a', request: { method: 'GET', url: '/api/v2/run?' }, expect: "!!document.querySelector('section.run-banner')" },
-  { id: 'runs.step', route: 'run', kind: 'load', selector: '[role=tab]:not([aria-selected=true])', request: { method: 'GET', url: '/api/v2/run-pane?' }, expect: 'true' },
-  { id: 'run.stop', route: 'run', kind: 'write', owner: true, selector: 'button[aria-label^="Stop run"]', request: { method: 'POST', url: '/api/v2/run/stop' }, expect: 'true' },
-  { id: 'risk.more', route: 'risk', kind: 'view', text: 'More', expect: 'true' },
-  { id: 'accounts.apply', route: 'accounts', kind: 'write', text: 'Apply', confirm: true, request: { method: 'POST', url: '/api/v2/accounts/apply' }, expect: 'true',
+  { id: 'backlog.ready', route: 'backlog', kind: 'write', owner: true, prepClick: { selector: '#main [role=option]', textRe: '\\bproposed\\b' }, text: 'Sign off', request: { method: 'POST', url: '/api/v2/backlog/act' } },
+  { id: 'pulls.ask', route: 'pulls', kind: 'write', textRe: '^Ask to rebase$', request: { method: 'POST', url: '/api/v2/act' } },
+  { id: 'pulls.filter', route: 'pulls-stuck', kind: 'view', text: 'Show every PR',
+    expect: "!!document.querySelector('section.pulls-group') && !/Showing only the stuck PRs/.test(document.querySelector('#main').innerText)" },
+  { id: 'runs.open', route: 'runs', kind: 'load', selector: 'table[aria-label=Runs] tbody .run-ask a', request: { method: 'GET', url: '/api/v2/run?' }, expect: firstOf('run') },
+  { id: 'runs.step', route: 'run', kind: 'load', selector: '[role=tab]:not([aria-selected=true])', request: { method: 'GET', url: '/api/v2/run-pane?' } },
+  { id: 'run.stop', route: 'run', kind: 'write', owner: true, selector: 'button[aria-label^="Stop run"]', request: { method: 'POST', url: '/api/v2/run/stop' } },
+  { id: 'risk.more', route: 'risk', kind: 'view', text: 'More', expect: "document.querySelector('.ck-more')?.getAttribute('aria-expanded') === 'true'" },
+  { id: 'accounts.apply', route: 'accounts', kind: 'write', text: 'Apply', confirm: true, request: { method: 'POST', url: '/api/v2/accounts/apply' },
     reason: 'Apply is disabled until the pools are saved; the driver that saves a pool is not written yet' },
   { id: 'skills.open', route: 'skills', kind: 'load', selector: '.sk-open', request: { method: 'GET', url: '/api/v2/skill?' }, expect: "!!document.querySelector('section.sk-pane')" },
-  { id: 'skills.switch', route: 'skills', kind: 'write', selector: '.sk-sets [role=switch]', request: { method: 'POST', url: '/api/v2/skills/set-' }, expect: 'true' },
-  { id: 'skills.add', route: 'skills', kind: 'view', text: 'Add a skill', expect: 'true' },
-  { id: 'agents.focus', route: 'agents', kind: 'write', text: 'Restart', request: { method: 'POST', url: '/api/v2/act' }, expect: 'true',
+  { id: 'skills.switch', route: 'skills', kind: 'write', selector: '.sk-sets [role=switch]', request: { method: 'POST', url: '/api/v2/skills/set-' } },
+  { id: 'skills.add', route: 'skills', kind: 'view', text: 'Add a skill', expect: "!!document.querySelector('[role=dialog]')" },
+  { id: 'agents.focus', route: 'agents', kind: 'write', text: 'Restart', request: { method: 'POST', url: '/api/v2/act' },
     reason: 'Restart starts a real agent; the fixture box does not start one' },
-  { id: 'subagents.save', route: 'subagents', kind: 'write', text: 'Save', request: { method: 'POST', url: '/api/v2/subagents/save' }, expect: 'true',
+  { id: 'subagents.save', route: 'subagents', kind: 'write', text: 'Save', request: { method: 'POST', url: '/api/v2/subagents/save' },
     reason: 'the Save button is only on once a model is changed; the fixture driver for that change is not written yet' },
-  { id: 'settings.set', route: 'settings', kind: 'write', owner: true, prepClick: '[role=switch]', text: 'Save', request: { method: 'POST', url: '/api/v2/settings/save' }, expect: 'true' },
-  { id: 'settings.view', route: 'settings', kind: 'view', text: 'Shortcuts', expect: 'true' },
-  { id: 'product.validate', route: 'product-pipeline', kind: 'write', text: 'Validate', request: { method: 'POST', url: '/api/v2/pipeline/' }, expect: 'true' },
-  { id: 'product.land', route: 'product', kind: 'view', textRe: '^Land all', expect: 'true',
+  { id: 'settings.set', route: 'settings', kind: 'write', owner: true, prepClick: '[role=switch]', text: 'Save', request: { method: 'POST', url: '/api/v2/settings/save' } },
+  { id: 'settings.view', route: 'settings', kind: 'view', text: 'Shortcuts', expect: "!!document.querySelector('table[aria-label=\"Shortcuts\"]')" },
+  { id: 'product.validate', route: 'product-pipeline', kind: 'write', text: 'Validate', request: { method: 'POST', url: '/api/v2/pipeline/' } },
+  { id: 'product.land', route: 'product', kind: 'view', textRe: '^Land all',
     reason: 'Land shows only for a PR approved at its head; the fixture box has none approved at its head' },
   { id: 'talk.start', route: 'talk', kind: 'write', selector: 'button[aria-label^="Talk to"]', expect: "!!document.querySelector('section[aria-label=\"Talk session\"]')",
     reason: 'a talk needs a voice provider and a microphone; the fixture box has neither, so the start ends in its own error line' },
   { id: 'home.land-all', route: 'home', kind: 'view', textRe: '^Land all \\d+$', expect: "!!document.querySelector('[role=dialog]')" },
-  { id: 'home.afk', route: 'home', kind: 'write', text: 'AFK', request: { method: 'POST', url: '/api/v2/act' }, expect: 'true', reason: "the AFK switch is the owner's and is not driven on the fixture box" },
-  { id: 'activity.mark-seen', route: 'activity', kind: 'write', text: 'Mark as seen', request: { method: 'POST', url: '/api/v2/seen' }, expect: 'true' },
-  { id: 'hosts.services-stop', route: 'hosts', kind: 'write', text: 'Stop', confirm: true, request: { method: 'POST', url: '/api/v2/act' }, expect: 'true', reason: 'the fixture box runs no server to stop' },
-  { id: 'hosts.accounts', route: 'hosts', kind: 'view', text: 'Open Accounts', expect: 'true' },
+  { id: 'home.afk', route: 'home', kind: 'write', text: 'AFK', request: { method: 'POST', url: '/api/v2/act' }, reason: "the AFK switch is the owner's and is not driven on the fixture box" },
+  { id: 'activity.mark-seen', route: 'activity', kind: 'write', text: 'Mark as seen', request: { method: 'POST', url: '/api/v2/seen' } },
+  { id: 'hosts.services-stop', route: 'hosts', kind: 'write', text: 'Stop', confirm: true, request: { method: 'POST', url: '/api/v2/act' }, reason: 'the fixture box runs no server to stop' },
+  { id: 'hosts.accounts', route: 'hosts', kind: 'view', text: 'Open Accounts', expect: firstOf('accounts') },
 ];
-// The buttons the app shows that change nothing (a close, a cancel, a copy, a field's own control): listed by label, with
-// the reason. The coverage test fails on a button whose label is in neither BUTTONS nor here.
+export const DRIVEN = BUTTONS.filter((b) => !b.reason);
+// The buttons that are not timed, by label, with the reason. The coverage test fails on a button whose label is in neither
+// BUTTONS nor here, and on any button, whatever its label, that its file did not have when tests/lib/dash-speed-controls.json
+// was last written.
 export const UNTIMED = {
   Close: 'closes a dialog or panel: no content to load', Cancel: 'closes a dialog without a change', Dismiss: 'hides a notice: no content to load',
   Done: 'closes an editor: no content to load', 'Clear selection': 'clears a local selection', 'Copy command': 'copies a command to the clipboard',
@@ -290,7 +298,7 @@ function pressInPage(spec) {
     const poll = () => {
       if (window.__shown === null) {
         let ok = false;
-        try { ok = eval(spec.expect); } catch (e) { ok = false; }
+        try { ok = !spec.expect || eval(spec.expect); } catch (e) { ok = false; }
         if (ok) window.__shown = performance.now();
       }
       if (spec.confirm && window.__confirm === null) {
@@ -492,7 +500,7 @@ export async function pressButton(page, base, action, route) {
     await page.evaluate(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => new RegExp(${JSON.stringify(textRe)}).test(e.textContent)); if (el) el.click(); })()`);
     await sleep(400);
   }
-  const started = await page.evaluate(`(${pressInPage.toString()})(${JSON.stringify({ text: action.text ?? null, textRe: action.textRe ?? null, selector: action.selector ?? null, scope: action.scope ?? null, expect: action.expect, confirm: !!action.confirm })})`);
+  const started = await page.evaluate(`(${pressInPage.toString()})(${JSON.stringify({ text: action.text ?? null, textRe: action.textRe ?? null, selector: action.selector ?? null, scope: action.scope ?? null, expect: action.expect ?? null, confirm: !!action.confirm })})`);
   if (!started) return { pressed: false, reason: 'no enabled control matches' };
   const fromAt = started.t0;
   const deadline = Date.now() + 28000;
@@ -522,23 +530,17 @@ export async function pressButton(page, base, action, route) {
   };
 }
 
-// One drivable button per kind per screen: the list's first drivable one of each (the rows the table times).
-export function firstPerKind(list) {
-  const seen = new Set();
-  return list.filter((a) => {
-    if (a.reason) return false;
-    const key = `${a.route}|${a.kind}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
+// The rows a run is asked for: every screen and every driven button, in each view and temperature.
+export const rowsAsked = ({ views, temps, only }) => views.flatMap((view) => temps.flatMap((temp) => [
+  ...(only.includes('screens') ? SCREEN_ROUTES : []).map((r) => ({ kind: 'screen', id: r.id, temp, view })),
+  ...(only.includes('buttons') ? DRIVEN : []).map((b) => ({ kind: 'button', id: b.id, temp, view })),
+]));
 
 // The measurement: every row of the table, by temperature and view. `onSample` gets each sample as it is taken.
 export async function measure({ box, views, temps, reps, onlyScreens, onlyButtons, port = 0, sharedProfile = false, onSample = () => {} }) {
   const out = [];
   const screens = onlyScreens ? SCREEN_ROUTES : [];
-  const buttons = onlyButtons ? firstPerKind(BUTTONS) : [];
+  const buttons = onlyButtons ? DRIVEN : [];
   const buttonRoute = (a) => ROUTES.find((r) => r.id === a.route);
   for (const view of views) for (const temp of temps) {
     const { width, link } = VIEWS[view];
@@ -628,7 +630,7 @@ export function summarise(row) {
       longtasks: median(done.map((s) => s.longtasks)), load: median(xs.map((s) => s.load)),
     };
   }
-  const pressed = xs.filter((s) => s.pressed && !s.refused && !s.failed);
+  const pressed = xs.filter((s) => s.pressed && !s.refused && !s.failed && s.visible_ms !== null && s.shown_ms !== null && s.confirmed_ms !== null);
   const v = pressed.map((s) => s.visible_ms), c = pressed.map((s) => s.confirmed_ms);
   return {
     n: pressed.length, total: xs.length, refused: xs.filter((s) => s.refused).length, failed: xs.find((s) => s.failed)?.failed ?? null,
@@ -648,29 +650,40 @@ export function breaches(samples, budget = BUDGET) {
     if (row.kind === 'screen') {
       if (s.first.med === null) bad.push(`${key}: no first content`);
       else if (s.first.med > budget.screen.first_ms * (1 + budget.margin)) bad.push(`${key}: first content ${Math.round(s.first.med)} ms, budget ${budget.screen.first_ms} ms`);
-    } else if (s.n === 0) bad.push(`${key}: not pressed in any sample`);
+    } else if (s.n === 0) bad.push(`${key}: no press with a result in any sample`);
     else {
-      if (s.visible.med === null || s.visible.med > budget.button.visible_ms * (1 + budget.margin)) bad.push(`${key}: visible ${s.visible.med === null ? 'none' : Math.round(s.visible.med)} ms, budget ${budget.button.visible_ms} ms`);
-      if (s.confirmed.med === null || s.confirmed.med > budget.button.confirmed_ms * (1 + budget.margin)) bad.push(`${key}: confirmed ${s.confirmed.med === null ? 'none' : Math.round(s.confirmed.med)} ms, budget ${budget.button.confirmed_ms} ms`);
+      if (s.visible.med > budget.button.visible_ms * (1 + budget.margin)) bad.push(`${key}: visible ${Math.round(s.visible.med)} ms, budget ${budget.button.visible_ms} ms`);
+      if (s.confirmed.med > budget.button.confirmed_ms * (1 + budget.margin)) bad.push(`${key}: confirmed ${Math.round(s.confirmed.med)} ms, budget ${budget.button.confirmed_ms} ms`);
     }
   }
   return bad;
 }
 
 // The CI check's own rules, from one budget file (tests/lib/dash-speed-budget.json): the hard budgets on each
-// screen's bytes, requests before first content and long tasks (first-load samples), and the time ceilings (any sample).
-// A screen with no budget or that never settles, a button never pressed, a request answered with an error, and an
-// owner-only write refused in the suite's own run are breaches.
-export function checkBudgets(samples, file, { suite = false } = {}) {
+// screen's bytes and requests before first content (first-load samples), and the time ceilings (any sample). Long tasks
+// are reported and not held: the browser counts them by wall clock, so a slower machine has more of them.
+// `rows` is what the run was asked for (rowsAsked) and `reps` the samples of each. One sample missing or without all its
+// times is a breach, so nothing passes by not being measured: a screen that never shows or never settles, a button never
+// pressed, a press with no effect, no result or no answer, a request answered with an error, and an owner-only write
+// refused in the suite's own run. So is a screen with no budget.
+export function checkBudgets(samples, file, { suite, rows, reps }) {
   const bad = [];
   const ceil = file.time;
-  for (const row of rowsOf(samples)) {
-    const key = `${row.kind} ${row.id} ${row.temp} ${row.view}`;
+  const keyOf = (row) => `${row.kind} ${row.id} ${row.temp} ${row.view}`;
+  const taken = rowsOf(samples);
+  const counts = new Map(taken.map((row) => [keyOf(row), row.samples.length]));
+  for (const row of rows) {
+    const n = counts.get(keyOf(row)) ?? 0;
+    if (n < reps) bad.push(`FAIL ${keyOf(row)}: ${n} of ${reps} samples taken`);
+  }
+  for (const row of taken) {
+    const key = keyOf(row);
     const s = summarise(row);
+    const xs = row.samples;
     if (row.kind === 'screen') {
-      if (s.first.med === null) { bad.push(`FAIL ${key}: no first content`); continue; }
+      if (xs.some((x) => x.first_ms === null)) { bad.push(`FAIL ${key}: no first content`); continue; }
       if (s.first.med > ceil.first_ms) bad.push(`FAIL ${key}: first content ${Math.round(s.first.med)} ms over the ceiling ${ceil.first_ms} ms`);
-      if (s.complete.med === null) bad.push(`FAIL ${key}: never settled: a request still open, a "still reading" line, or a page that goes on changing`);
+      if (xs.some((x) => x.complete_ms === null)) bad.push(`FAIL ${key}: never settled: a request still open, a "still reading" line, or a page that goes on changing`);
       // the hard budgets are the new-profile load's: a cold load (server restarted, new profile) and a first load (running
       // server, new profile) carry the same bytes and requests, and the CI check runs the cheaper one (see the test file)
       if (row.temp !== 'first') continue;
@@ -678,11 +691,15 @@ export function checkBudgets(samples, file, { suite = false } = {}) {
       if (!b) { bad.push(`FAIL ${key}: no budget for this screen in the budget file`); continue; }
       if (s.bytes > b.bytes) bad.push(`FAIL ${key}: bytes to complete ${Math.round(s.bytes)} over the budget ${b.bytes}`);
       if (s.requests > b.requests) bad.push(`FAIL ${key}: requests before first content ${s.requests} over the budget ${b.requests}`);
-      if (s.longtasks > b.longtasks) bad.push(`FAIL ${key}: long tasks ${s.longtasks} over the budget ${b.longtasks}`);
     } else {
+      const unpressed = xs.find((x) => !x.pressed);
+      const answered = xs.filter((x) => x.pressed && !x.refused && !x.failed);
       if (s.refused && suite) bad.push(`FAIL ${key}: owner-only write refused 403 in the suite's own run`);
       if (s.failed) bad.push(`FAIL ${key}: its request was answered with an error, so there is no time to hold: ${s.failed}`);
-      else if (s.n === 0 && !s.refused) bad.push(`FAIL ${key}: not pressed in any sample`);
+      if (unpressed) bad.push(`FAIL ${key}: not pressed: ${unpressed.reason ?? 'no reason given'}`);
+      if (answered.some((x) => x.visible_ms === null)) bad.push(`FAIL ${key}: the press changed nothing on the page`);
+      if (answered.some((x) => x.shown_ms === null)) bad.push(`FAIL ${key}: the page never showed the press's result`);
+      else if (answered.some((x) => x.confirmed_ms === null)) bad.push(`FAIL ${key}: its request was never sent, or never answered`);
       if (s.visible.med !== null && s.visible.med > ceil.visible_ms) bad.push(`FAIL ${key}: visible ${Math.round(s.visible.med)} ms over the ceiling ${ceil.visible_ms} ms`);
       if (s.confirmed.med !== null && s.confirmed.med > ceil.confirmed_ms) bad.push(`FAIL ${key}: confirmed ${Math.round(s.confirmed.med)} ms over the ceiling ${ceil.confirmed_ms} ms`);
     }
@@ -792,7 +809,7 @@ const main = async () => {
   const budgetFile = opt('budget', null);
   if (budgetFile) {
     const file = JSON.parse(readFileSync(budgetFile, 'utf8'));
-    const bad = checkBudgets(samples, file, { suite: meta.suite });
+    const bad = checkBudgets(samples, file, { suite: meta.suite, rows: rowsAsked(meta), reps });
     if (bad.length) { console.error(bad.join('\n')); process.exitCode = 1; }
     else console.error('every screen and button is within its budget');
   }

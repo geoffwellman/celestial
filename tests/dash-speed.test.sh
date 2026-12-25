@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # The dashboard's speed on the fixture box (b108): every route and button is listed (coverage), the fixture is the owner's
 # box size as the dashboard reads it, the budget rules hold, and the screens hold their budgets (bytes, requests before
-# first content, long tasks, first content's time ceiling). The buttons are in tests/dash-speed-buttons.test.sh.
+# first content, first content's time ceiling). The buttons are in tests/dash-speed-buttons.test.sh.
 # The measurement is tests/lib/dash-speed.mjs; the budgets are one file, tests/lib/dash-speed-budget.json (how to change
 # them is in it). Each test has the suite's own 120 s limit.
 #
@@ -28,6 +28,24 @@ test_speed_every_route_and_button_is_measured_or_named() {
   local out
   out="$(node "$CEL_ROOT/tests/lib/dash-speed-coverage.mjs" "$CEL_ROOT" 2>&1)" || { echo "$out"; return 1; }
   assert_contains "$out" "routes measured"
+}
+
+# A new button is found whatever it says: one with a label some other screen already has, one with no fixed label, a switch.
+test_speed_a_new_button_is_a_gap_whatever_its_label() {
+  T="$(mktemp -d)"
+  mkdir -p "$T/tools/dash/app" "$T/tests/lib"
+  cp -r "$CEL_ROOT/tools/dash/app/src" "$T/tools/dash/app/src"
+  cp "$CEL_ROOT/tools/dash/server.mjs" "$T/tools/dash/"
+  cp "$CEL_ROOT/tests/lib/dash-speed-controls.json" "$T/tests/lib/"
+  local screen="$T/tools/dash/app/src/screens/Hosts.tsx" new out rc
+  cp "$screen" "$T/kept.tsx"
+  node "$CEL_ROOT/tests/lib/dash-speed-coverage.mjs" "$T" >/dev/null || return 1
+  for new in '<Button onClick={() => void post("/api/v2/act")}>Save</Button>' '<button onClick={() => void post("/api/v2/act")}>{name}</button>' \
+             '<Switch aria-label={`Use ${name}`} checked={on} onCheckedChange={flip}><SwitchThumb /></Switch>'; do
+    { cat "$T/kept.tsx"; printf 'export const Probe = () => %s\n' "$new"; } > "$screen"
+    rc=0; out="$(node "$CEL_ROOT/tests/lib/dash-speed-coverage.mjs" "$T" 2>&1)" || rc=$?
+    assert_eq "$rc" 1; assert_contains "$out" "screens/Hosts.tsx: button"
+  done
 }
 
 test_speed_box_is_the_owners_size_as_the_dashboard_reads_it() {
