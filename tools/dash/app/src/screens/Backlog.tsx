@@ -32,6 +32,7 @@ import {
 import { usePart } from "../checkpoint"
 import { clock, plural } from "../format"
 import { ListDetail, type Row as ListRow } from "../listDetail"
+import { hold, split, useBreakReports, RowBroken } from "../boundary"
 import { useLocation } from "../router"
 import { sendControl } from "../api"
 import { NO_ANSWER, failedWords, usePress } from "../press"
@@ -84,6 +85,9 @@ function PrRef({ pr }: { pr: LinkedPr }) {
 // an item's open states: what the lead seat can still rank, sign off or drop
 const WORKING = ["proposed", "ready", "building", "built", "accepted", "rejected"]
 const ago = (at: string | null) => (at ? day(at) : "")
+
+// the fields the page reads of a row, in its own steps (filter, count, sort, search): a row whose reads throw is set aside (split)
+const readRow = (i: Row) => [i.ws, i.product, i.status, i.rank, i.archived, i.title, i.id, i.verdict?.result, i.verdict?.by]
 
 // The words a change shows while cel works on it, and the words it shows once cel has said it went through.
 function saying(item: Row, change: BacklogAct): { doing: string; did: string } {
@@ -175,7 +179,7 @@ function Details({
         <section aria-labelledby="bl-prs-h">
           <h3 id="bl-prs-h">Linked PRs</h3>
           {item ? (
-            item.prs.length ? (
+            item.prs.length !== 0 ? (
               <ul className="bl-prs">
                 {item.prs.map((pr) => (
                   <li key={`${pr.repo}#${pr.number}`}>
@@ -354,6 +358,13 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const archiveList = usePart<ListPart>(archiveWant, version)
   const doneRows = doneWant && doneList.path === doneWant ? (doneList.data?.items ?? null) : null
   const archiveRows = archiveWant && archiveList.path === archiveWant ? (archiveList.data?.items ?? null) : null
+  // the rows the page can use: the sound ones of each part (b276: a bad record is one line, reported, kept to its product)
+  const openProbe = split(data?.items ?? [], readRow, itemKey)
+  const doneProbe = split(doneRows ?? [], readRow, itemKey)
+  const archiveProbe = split(archiveRows ?? [], readRow, itemKey)
+  const openOk = data ? openProbe.sound : null
+  const doneOk = doneRows ? doneProbe.sound : null
+  const archiveOk = archiveRows ? archiveProbe.sound : null
   // a list that failed after a good read keeps its rows; the words say when they were read
   const listAt = status === "archived" ? archiveList.at : finished ? doneList.at : null
 
@@ -366,7 +377,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const archivedCount = products.filter(inProduct).reduce((n, p) => n + (p.archived ?? 0), 0)
   // an archive that could not be read is named by the feed: its count is unknown, not zero
   const archiveUnread = products.some((p) => inProduct(p) && (data?.unavailable.includes(`archive:${p.ws}`) ?? false))
-  const openCount = (data?.items ?? []).filter(inProduct).length
+  const openCount = (openOk ?? []).filter(inProduct).length
   // the chips above the list: Open, Done and Archived, with their counts; the single statuses are one chip's menu
   const statusChips = [
     { value: "open", label: data ? `Open ${openCount}` : "Open" },
@@ -377,7 +388,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   // what a status draws, from the rows it is read from: the open ones, the finished ones, or the archive. The archive is apart from
   // the working list: Open and Done show what is in it, Archived what moved out
   const statusOk = (i: Row) => (status === "archived" ? i.archived === true : status === "open" ? true : status === "done" ? DONE_STATUSES.includes(i.status) : i.status === status)
-  const sourceRows: Row[] | null = status === "archived" ? archiveRows : finished ? doneRows : (data?.items ?? null)
+  const sourceRows: Row[] | null = status === "archived" ? archiveOk : finished ? doneOk : openOk
   const statusRows = sourceRows && sourceRows.filter((i) => statusOk(i) && inProduct(i))
   const listError = status === "archived" ? archiveList.error : finished ? doneList.error : null
   const readingWhat = status === "archived" ? "the archive" : "the done items"
@@ -390,14 +401,16 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   // rows keep their order as an answer lands (keepOrder), so none moves. A row the page holds is matched by its id and title, as
   // it is shown; one the server matched on why, criteria or notes is shown while it is as the server saw it. A row the page does not
   // hold is the server's.
-  const held: Row[] = [...(data?.items ?? []), ...(doneRows ?? []), ...(archiveRows ?? [])]
+  const held: Row[] = [...(openOk ?? []), ...(doneOk ?? []), ...(archiveOk ?? [])]
   const heldBy = new Map(held.map((r) => [itemKey(r), r]))
   // the server's search is asked again when the stamp moves (any item's fields, the archive's included)
   const search = useBacklogSearch(ws, query, data?.stamp ?? "")
+  const searchProbe = split(search.items, readRow, itemKey)
+  useBreakReports("a backlog row", [...openProbe.faults, ...doneProbe.faults, ...archiveProbe.faults, ...searchProbe.faults])
   const candidates = new Map<string, Row>()
   if (searching) {
     for (const i of held) if (searchHit(i, parts)) candidates.set(itemKey(i), i)
-    for (const i of search.items) {
+    for (const i of searchProbe.sound) {
       const k = itemKey(i)
       const h = heldBy.get(k)
       if (!h) candidates.set(k, i)
@@ -441,7 +454,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const detailRow: Row | null = current ?? (linkPending && detailItem ? rowOfItem(detailItem) : null)
   useEffect(() => {
     if (!linkPending || !asked) return
-    const row = data?.items.find((i) => itemKey(i) === asked)
+    const row = openOk?.find((i) => itemKey(i) === asked)
     const it = detailItem && itemKey(detailItem) === asked ? detailItem : null
     if (!row && !it) {
       // THE SERVER SAYS (404): not in this backlog, and its workspace and archive are read. Only that gives the link up, and only
@@ -502,9 +515,18 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     }
   const reviewsUnknown = (w: string) => data?.unavailable.includes(`reviews:${w}`) ?? false
 
+  // a row set aside (its reads threw) is one line by its id, in the part it belongs to and under its product when that can be read
+  const brokenOf = searching ? searchProbe.broken : status === "archived" ? archiveProbe.broken : finished ? doneProbe.broken : openProbe.broken
+  const brokenLines: ListRow[] = brokenOf
+    .filter((r) => hold(() => inProduct(r), product === "all"))
+    .map((r) => {
+      const key = hold(() => itemKey(r), "")
+      return { value: key || "unreadable-row", label: "a row that cannot be drawn", content: <RowBroken id={key} reachable /> }
+    })
   const rows: ListRow[] = list.map((i) => ({
     value: itemKey(i),
     label: `${i.id} ${i.title}`,
+    record: i,
     content: (
       <>
         <span className="meta">
@@ -573,7 +595,8 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
         {(list.length > 0 || detailRow) && (
           <ListDetail
             label={searching ? `Search: ${words}` : "Backlog items"}
-            rows={rows}
+            rows={[...rows, ...brokenLines]}
+            detailRecord={detailItem}
             value={current ? itemKey(current) : null}
             onValueChange={(value) => {
               setPicked(value)

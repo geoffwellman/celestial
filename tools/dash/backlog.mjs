@@ -19,6 +19,29 @@ export const rowOf = (it) => ({
 
 const isOpen = (it) => it.archived !== true && !DONE_STATUS.has(it.status);
 
+// THE GUARD, for a lookup: the first item that matches and whose fields can be read
+const findEach = (items, match) => {
+  for (const it of items) {
+    try {
+      if (match(it)) return it;
+    } catch { /* this item cannot be matched */ }
+  }
+  return null;
+};
+
+// THE GUARD: each item is cut on its own, and one whose fields cannot be read is left out of the answer, not the whole answer
+// (the rest are cut as usual). The feed builder keeps the fields well formed; this keeps one surprise from losing every item.
+const cutEach = (items, cut) => {
+  const out = [];
+  for (const it of items) {
+    try {
+      const r = cut(it);
+      if (r) out.push(r);
+    } catch { /* this item is left out */ }
+  }
+  return out;
+};
+
 // THE STAMP: a short hash of the whole feed's items, everything the parts are cut from. The page asks a part again only when it
 // moves (or after a failure), so an unchanged backlog is not read again for every new first answer. Computed once per composed
 // feed object (a WeakMap keyed by the feed), not per request.
@@ -26,7 +49,9 @@ const stamps = new WeakMap();
 export function stampOf(feed) {
   let s = stamps.get(feed);
   if (s === undefined) {
-    s = createHash('sha256').update(JSON.stringify(feed.items)).digest('hex').slice(0, 16);
+    // an item whose fields cannot be read adds a fixed word, so the stamp still moves with every readable item
+    const parts = feed.items.map((it) => { try { return JSON.stringify(it); } catch { return 'unreadable'; } });
+    s = createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
     stamps.set(feed, s);
   }
   return s;
@@ -35,13 +60,13 @@ export function stampOf(feed) {
 // rank, which is the most a rank can move to (cel ranks the finished items too). Nothing else.
 export function backlogFirst(feed) {
   const top = new Map();
-  for (const it of feed.items) if (it.archived !== true && it.rank !== null) top.set(`${it.ws}/${it.product}`, Math.max(top.get(`${it.ws}/${it.product}`) ?? 0, it.rank));
+  for (const it of cutEach(feed.items, (it) => (it.archived !== true && it.rank !== null ? it : null))) top.set(`${it.ws}/${it.product}`, Math.max(top.get(`${it.ws}/${it.product}`) ?? 0, it.rank));
   return {
     at: feed.at,
     stamp: stampOf(feed),
     workspaces: feed.workspaces,
     products: feed.products.map((p) => ({ ...p, top_rank: top.get(`${p.ws}/${p.name}`) ?? 0 })),
-    items: feed.items.filter(isOpen).map(rowOf),
+    items: cutEach(feed.items, (it) => (isOpen(it) ? rowOf(it) : null)),
     loading: feed.loading,
     unavailable: feed.unavailable,
     // the rail's count (tools/dash/shell.mjs reads this same answer): the last good read's unfinished items, with its time
@@ -56,21 +81,20 @@ export const PARTS = ['done', 'archived', 'all', 'week'];
 export function backlogList(feed, part) {
   if (part === 'week') {
     const end = Date.parse(feed.at);
-    const items = feed.items
-      .filter((it) => it.verdict?.at && Number.isFinite(end) && end - Date.parse(it.verdict.at) <= WEEK_MS && Date.parse(it.verdict.at) <= end)
-      .map((it) => ({ ws: it.ws, product: it.product, id: it.id, status: it.status, verdict: { result: it.verdict.result, at: it.verdict.at } }));
+    const items = cutEach(feed.items, (it) => (it.verdict?.at && Number.isFinite(end) && end - Date.parse(it.verdict.at) <= WEEK_MS && Date.parse(it.verdict.at) <= end
+      ? { ws: it.ws, product: it.product, id: it.id, status: it.status, verdict: { result: it.verdict.result, at: it.verdict.at } } : null));
     return { at: feed.at, part, items };
   }
   const keep = part === 'done' ? (it) => it.archived !== true && DONE_STATUS.has(it.status)
     : part === 'archived' ? (it) => it.archived === true
     : () => true;
-  return { at: feed.at, part, items: feed.items.filter(keep).map(rowOf) };
+  return { at: feed.at, part, items: cutEach(feed.items, (it) => (keep(it) ? rowOf(it) : null)) };
 }
 
 // One item whole, as the feed holds it (its why, criteria, linked PRs with their reviews, verdict and history fields), wherever it
 // is: working, done or archived. null: the backlog has no such item.
 export function backlogItem(feed, { ws, product, id }) {
-  const it = feed.items.find((x) => x.ws === ws && x.product === product && x.id === id);
+  const it = findEach(feed.items, (x) => x.ws === ws && x.product === product && x.id === id);
   return it ? { at: feed.at, item: it } : null;
 }
 
@@ -110,6 +134,5 @@ export function searchSort(items, order) {
 
 // The search's matches over every item the feed holds (open, finished and archived), as rows, in the search's order.
 export function backlogSearch(feed, words) {
-  const hits = feed.items.filter((it) => searchHit(it, words));
-  return searchSort(hits, { workspaces: feed.workspaces, products: feed.products }).map(rowOf);
+  return searchSort(cutEach(feed.items, (it) => (searchHit(it, words) ? rowOf(it) : null)), { workspaces: feed.workspaces, products: feed.products });
 }

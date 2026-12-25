@@ -10,12 +10,36 @@ import { quietCaught } from "./caught"
 // One list, one bad record among good ones. The bad record throws while its row is drawn (an object where text goes), and only
 // there: the list's own steps read it without trouble. The good rows are drawn; the bad one is one line with its id; and the next
 // answer with it mended draws it. Each answer is a new object, as a poll gives.
-type Feed = () => Response
+type Feed = (url: string) => Response
 const feeds = new Map<string, Feed>()
 // the body is handed over as it is, not serialised: a record's getter runs when the app reads it
 const json = (body: unknown): Feed => () => ({ ok: true, status: 200, headers: new Headers(), json: async () => body, text: async () => "" }) as unknown as Response
 const serve = (prefix: string, feed: Feed) => feeds.set(prefix, feed)
 const bad = <T extends object>(record: T, text: object): T => ({ ...record, ...(text as object) }) as T
+// THE BACKLOG'S FORM (b275): the first answer holds the open items as rows; each item and each list part is asked by its own
+// address. A test gives the whole feed it means, and its rows and parts are cut from it as the server cuts them.
+type WholeFeed = ReturnType<typeof backlogFeed>
+type WholeItem = WholeFeed["items"][number]
+const DONE_STATUSES_T = ["accepted", "landed", "dropped"]
+const rowOf = (i: WholeItem) => ({ ws: i.ws, product: i.product, id: i.id, title: i.title, status: i.status, rank: i.rank,
+  verdict: i.verdict ? { result: i.verdict.result, by: i.verdict.by } : null, ...(i.archived ? { archived: true } : {}) })
+// a row whose `verdict` throws when read: the page's own steps cannot read it
+const unreadableRow = (id: string) => Object.defineProperty({ ws: "alpha", product: "widget", id, title: "Unreadable", status: "accepted", rank: null }, "verdict", { get() { throw new TypeError("no verdict") } })
+const answer = (body: unknown): (() => Response) => () => ({ ok: true, status: 200, headers: new Headers(), json: async () => body, text: async () => "" }) as unknown as Response
+const serveBacklog = (whole: WholeFeed, over: { search?: unknown } = {}) => {
+  const open = (i: WholeItem) => !i.archived && !DONE_STATUSES_T.includes(i.status)
+  serve("/api/v2/backlog/item", (u) => {
+    const q = new URL(u, "http://localhost").searchParams
+    return answer({ at: whole.at, item: whole.items.find((i) => i.ws === q.get("ws") && i.product === q.get("product") && i.id === q.get("id")) })()
+  })
+  serve("/api/v2/backlog/list", (u) => {
+    const part = new URL(u, "http://localhost").searchParams.get("part") ?? ""
+    const items = part === "done" ? whole.items.filter((i) => !i.archived && DONE_STATUSES_T.includes(i.status)) : part === "archived" ? whole.items.filter((i) => i.archived) : whole.items
+    return answer({ at: whole.at, part, items: items.map(rowOf) })()
+  })
+  serve("/api/v2/backlog/search", () => answer(over.search ?? { at: whole.at, words: [], items: [], unavailable: [], loading: [] })())
+  serve("/api/v2/backlog", () => answer({ ...whole, stamp: "test", items: whole.items.filter(open).map(rowOf), products: whole.products.map((p) => ({ ...p, top_rank: 0 })) })())
+}
 const drive = async () => act(() => vi.advanceTimersByTimeAsync(9000))
 const posts: string[] = []
 
@@ -38,7 +62,7 @@ beforeEach(() => {
         return new Response(null, { status: 204 })
       }
       const hit = [...feeds.keys()].find((prefix) => u.startsWith(prefix))
-      return hit ? feeds.get(hit)!() : new Response("not in this test", { status: 503 })
+      return hit ? feeds.get(hit)!(u) : new Response("not in this test", { status: 503 })
     })
   )
   history.replaceState(null, "", "/")
@@ -116,15 +140,44 @@ test("Backlog: an item that cannot be drawn is one line by its id; the others ar
   const good = { ...proposed, id: "b8" }
   const second = { ...proposed, id: "b9", title: "Second proposal" }
   const badItem = bad({ ...good, id: "bad9" }, { title: { draw: "not text" } })
-  serve("/api/v2/backlog", json(backlogFeed({ items: [badItem, second] })))
+  serveBacklog(backlogFeed({ items: [badItem, second] }))
   history.replaceState(null, "", "/backlog")
   render(<App />)
   expect(await screen.findByText(second.title)).toBeInTheDocument()
   expect(screen.getByText("Could not draw alpha/widget/bad9.")).toBeInTheDocument()
-  serve("/api/v2/backlog", json(backlogFeed({ items: [{ ...badItem, title: "Mended item" } as typeof badItem, second] })))
+  serveBacklog(backlogFeed({ items: [{ ...badItem, title: "Mended item" } as typeof badItem, second] }))
   await drive()
   expect(await screen.findByText("Mended item")).toBeInTheDocument()
   expect(screen.queryByText("Could not draw alpha/widget/bad9.")).toBeNull()
+})
+
+test("Backlog: a finished item that cannot be drawn is one line in the Done list, and the others are drawn", async () => {
+  quietCaught()
+  const [proposed] = backlogItems().filter((i) => i.status === "proposed")
+  const finished = { ...proposed, id: "b6", status: "accepted", rank: null, title: "Finished good" }
+  const badFinished = bad({ ...finished, id: "bad7" }, { title: { draw: "not text" } })
+  serveBacklog(backlogFeed({ items: [proposed, finished, badFinished] }))
+  history.replaceState(null, "", "/backlog")
+  const user = userEvent.setup()
+  render(<App />)
+  await screen.findByRole("listbox", { name: "Backlog items" })
+  await user.click(screen.getByRole("radio", { name: /^Done/ }))
+  expect(await screen.findByText("Finished good")).toBeInTheDocument()
+  expect(screen.getByText("Could not draw alpha/widget/bad7.")).toBeInTheDocument()
+})
+
+test("a search match whose reads throw is one line by its id; the other matches are drawn", async () => {
+  quietCaught()
+  const [proposed] = backlogItems().filter((i) => i.status === "proposed")
+  const good = { ...proposed, id: "b8", title: "Read good", status: "dropped", archived: true, rank: null }
+  serveBacklog(backlogFeed({ items: [proposed] }), { search: { at: "2026-12-05T10:00:00.000Z", words: ["read"], items: [rowOf(good), unreadableRow("bad4")], unavailable: [], loading: [] } })
+  history.replaceState(null, "", "/backlog")
+  const user = userEvent.setup()
+  render(<App />)
+  await screen.findByRole("listbox", { name: "Backlog items" })
+  await user.type(screen.getByRole("searchbox", { name: "Search the backlog and its archive, by id or words" }), "read")
+  expect(await screen.findByText("Read good")).toBeInTheDocument()
+  expect(screen.getByText("Could not draw alpha/widget/bad4.")).toBeInTheDocument()
 })
 
 test("Activity: a row that cannot be drawn is one line by its id; the others are drawn; the next answer with it mended draws it", async () => {
@@ -190,7 +243,7 @@ test("a broken detail pane says so and the list stays, with its other rows drawn
   const [proposed] = backlogItems().filter((i) => i.status === "proposed")
   const first = { ...proposed, id: "b8", prs: 5 } as unknown as typeof proposed
   const second = { ...proposed, id: "b9", title: "Second proposal" }
-  serve("/api/v2/backlog", json(backlogFeed({ items: [first, second] })))
+  serveBacklog(backlogFeed({ items: [first, second] }))
   history.replaceState(null, "", "/backlog")
   const user = userEvent.setup()
   render(<App />)

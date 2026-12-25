@@ -211,4 +211,6 @@ Each list that `cel backlog` reads is kept in
 read, `list`, `show` and `next` show the cache and say how old it is. A write
 is never queued: it is refused, and nothing is recorded. `cel backlog sync`
 reads the backend now. The dashboard reads every product's backlog through
-`cel backlog list --all --json`.
+`cel backlog list --all --json`, and sends its open items first; the finished
+and archived items, one item's whole record and the search are read when the
+page asks for them.
