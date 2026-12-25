@@ -10,6 +10,7 @@
 
 pub mod cli;
 mod db;
+mod durable;
 mod export;
 pub mod holder;
 mod import;
