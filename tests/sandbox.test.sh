@@ -806,7 +806,7 @@ test_sandbox_agent_inbox_answers_as_the_host_does_byte_for_byte() {
   rc=0; mine="$(CEL_INBOX_DIR="$T/sandbox-inbox" CEL_OUTBOX_DIR="$T/outbox" CEL_INBOX_WS=demo CEL_INBOX_ME=w1 "$agent" inbox read --for boss 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$mine" "mailbox boss is not this agent's (w1)" || return 1
-  assert_eq "$("$agent" version --json | jq -r '.program + " " + (.mailbox_protocol | tostring)')" "cel-agent 1" || return 1
+  assert_eq "$("$agent" version --json | jq -r '.program + " " + (.mailbox_protocol | tostring)')" "cel-agent 2" || return 1
   rm -rf "$T"
 }
 
@@ -902,8 +902,8 @@ test_sandbox_relay_replaces_a_stale_agent_and_one_broken_sandbox_stops_no_other(
   local good bad
   good="$(_new --agent w1)" || return 1
   bad="$(_new --agent w2)" || return 1
-  # good holds a cel-agent from a future mailbox protocol; bad cannot take a binary at all.
-  printf '#!/bin/sh\necho %s\n' "'{\"program\":\"cel-agent\",\"mailbox_protocol\":99}'" >"$T/old-agent"
+  # good holds an old cel-agent (protocol 1, as every sandbox made before this one holds); bad cannot take a binary at all.
+  printf '#!/bin/sh\necho %s\n' "'{\"program\":\"cel-agent\",\"mailbox_protocol\":1}'" >"$T/old-agent"
   _cel sandbox put "$good" "$T/old-agent" /cel/bin/cel --mode 0755 >/dev/null || return 1
   # (bad's cel-agent went in at create; a `bin` that is a file takes nothing more)
   rm -rf "$T/fake/fake-$bad/root/cel/bin" && : >"$T/fake/fake-$bad/root/cel/bin"
