@@ -26,8 +26,8 @@ import { createV2 } from './v2.mjs';
 import { compressing, feedRoute } from './compress.mjs';
 import { createShell } from './shell.mjs';
 import { agentMarkOf, createActions } from './actions.mjs';
-import { store } from './store.mjs';
-import { createCached } from './cached.mjs';
+import { createMail } from './mail.mjs';
+import { createCached, stampOf } from './cached.mjs';
 import { liveTtl } from './livetalk.mjs';
 import { createSaved } from './saved.mjs';
 import { createTalk } from './talk.mjs';
@@ -252,9 +252,11 @@ const viewer = () => cached('viewer', 3600000, async () => {
 
 // The workspace inbox: agent-to-agent mail that deliberately never types
 // into a pane, so the dashboard is where a human watches it move. Read
-// straight off the JSONL - no cursor is touched here, looking is not reading.
+// through cel's export and cursor list (mail.mjs) - no cursor is touched here, looking is not reading.
 const INBOX_DIR = process.env.CEL_INBOX_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/inbox');
 const TRIAGE_CACHE = () => process.env.CEL_TRIAGE_CACHE || join(INBOX_DIR, 'triage.cache');
+// the mailbox as cel reads it (mail.mjs): the dashboard opens no mailbox or cursor file itself
+const inboxMail = createMail({ inboxDir: INBOX_DIR, cel: () => process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel') });
 const triageRanks = () => {
   const out = new Map();
   let text;
@@ -266,18 +268,10 @@ const triageRanks = () => {
   }
   return out;
 };
-const inbox = (w) => cached(`inbox:${w.name}`, 8000, async () => {
-  const f = join(INBOX_DIR, `${w.name}.jsonl`);
-  if (!existsSync(f)) return { items: [], byWho: [], open: [] };
-  // the shared, append-aware parse; never mutated below
-  const items = store.jsonl(f);
-  // unread = after each recipient's cursor, so the dash agrees with cel inbox
-  const cursor = (who) => {
-    const c = join(INBOX_DIR, `${w.name}.${who}.cursor`);
-    try { return readFileSync(c, 'utf8').trim(); } catch { return ''; }
-  };
-  const cursors = {};
-  for (const it of items) if (!(it.to in cursors)) cursors[it.to] = cursor(it.to);
+const inbox = (w) => cached(`inbox:${w.name}`, liveTtl(inboxMail.folderFiles().length ? KEYED_TTL() : REFRESH_MS), async () => {
+  // the records and every read position, as cel gives them: the stamp below moves when either does
+  const items = await inboxMail.rows(w.name);
+  const cursors = await inboxMail.cursors(w.name);
   // Decisions are a LEDGER, not a queue: a `decision`/`blocked` item stays
   // open until a `resolution` record names its id, however many reads moved
   // the cursor past it. Resolution records themselves are bookkeeping and
@@ -287,7 +281,11 @@ const inbox = (w) => cached(`inbox:${w.name}`, 8000, async () => {
   const open = mail
     .filter((it) => (it.kind === 'decision' || it.kind === 'blocked') && !resolved.has(it.id))
     .map((it) => ({ id: it.id, ts: it.ts, to: it.to, from: it.from, kind: it.kind, message: it.message }));
-  const marked = mail.map((it) => ({ ...it, unread: !cursors[it.to] || it.id > cursors[it.to] }));
+  // unread is the contract's rule (docs/mailbox-contract.md): no cursor, an id above the mark, or a hole
+  const marked = mail.map((it) => {
+    const c = cursors.get(it.to);
+    return { ...it, unread: !c || it.id > c.mark || c.holes.has(it.id) };
+  });
   // The same order `cel inbox open --ranked` uses: a level per message from the
   // lib/triage.sh cache, else the kind's own default.
   const ranks = triageRanks();
@@ -307,7 +305,7 @@ const inbox = (w) => cached(`inbox:${w.name}`, 8000, async () => {
   const shown = marked.slice(-40).reverse().sort((a, b) =>
     (Number(b.unread) - Number(a.unread)) || (b.rank - a.rank));
   return { items: shown, byWho: Object.values(byWho).sort((a, b) => b.unread - a.unread), open };
-});
+}, undefined, () => stampOf([...inboxMail.mailFiles(w.name), ...inboxMail.cursorFiles(w.name), TRIAGE_CACHE()]));
 
 // My Linear queue, SCOPED TO THIS WORKSPACE's teams (repos' linear_team
 // keys). A workspace dashboard that showed every ticket in the account would
@@ -537,7 +535,7 @@ const readDecisions = async () => {
 // every five minutes (a net for a change no file shows), not every REFRESH_MS. While a talk is live it is read
 // within seconds, as every feed is.
 const KEYED_TTL = () => Number(process.env.CEL_DASH_KEYED_TTL_MS) || 300000;
-const inboxFilesNow = () => { try { return readdirSync(INBOX_DIR).filter((n) => n.endsWith('.jsonl')).sort().map((n) => join(INBOX_DIR, n)); } catch { return []; } };
+const inboxFilesNow = () => inboxMail.folderFiles();
 const inboxStamp = () => inboxFilesNow().map((f) => { try { const st = statSync(f); return `${f}:${st.mtimeMs}:${st.size}`; } catch { return `${f}:-`; } }).join('|');
 const decisions = () => cached('decisions', liveTtl(inboxFilesNow().length ? KEYED_TTL() : REFRESH_MS), readDecisions, [], inboxStamp, { join: true });
 // The decisions answer is current for the inbox files when its last good read began at their stamp now: a failed read
@@ -781,7 +779,7 @@ const logReq = (req, code) => {
 };
 
 // the v2 page's feeds and its one named-action door
-const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions, decisionsFresh, deferredDecisions: () => deferredServed });
+const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTRY, agents, STATE_DIR, saved, decisions, decisionsFresh, deferredDecisions: () => deferredServed });
 // the dashboard shell's reads (the rail's counts, the host card), in process through the v2 handler
 const shell = createShell({ v2: v2.handle, box: cfg.previewBox ? () => cfg.previewBox : undefined });
 const actions = createActions({ bin: process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'), workspaces: () => WORKSPACES.map((w) => w.name), withheldPr: (ws, repo) => v2.withheldPr(ws, repo) });
@@ -841,7 +839,7 @@ const stateFailed = (w) => ['decisions', 'agents', `inbox:${w.name}`, `prs:${w.n
 const stateSaved = new Set();
 const states = new Map();
 const fileSig = (f) => { try { const st = statSync(f); return `${st.size}:${st.mtimeMs}`; } catch { return '-'; } };
-const stateSig = () => WORKSPACES.map((x) => fileSig(join(INBOX_DIR, `${x.name}.jsonl`))).join('|');
+const stateSig = () => WORKSPACES.map((x) => inboxMail.mailFiles(x.name).map(fileSig).join(',')).join('|');
 const warmState = (w, warmer = false) => {
   let f = states.get(w.name);
   if (!f) { f = { v: undefined, at: 0, p: null, gen: 0, have: 0 }; states.set(w.name, f); }
@@ -866,10 +864,12 @@ const warmState = (w, warmer = false) => {
   };
   // the files moved since the last read began (warm, or still cold behind a
   // cold start's first answer): the caches that would hide the change go
-  // first, and a warm ask waits for an answer read after the change
+  // first, and a warm ask waits for an answer read after the change. The
+  // inbox is due at once rather than dropped: its own stamp says it changed,
+  // and a read cel fails keeps the last good answer, which a drop would not.
   if (f.psig !== undefined && f.psig !== sig) {
     delete cache.decisions;
-    for (const x of WORKSPACES) delete cache[`inbox:${x.name}`];
+    for (const x of WORKSPACES) if (cache[`inbox:${x.name}`]) cache[`inbox:${x.name}`].t = 0;
   }
   if (f.v !== undefined && f.sig !== sig) return refresh();
   if (f.v === undefined && !warmer && !coldServed.has(w.name)) {
