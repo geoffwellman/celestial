@@ -283,6 +283,14 @@ pub async fn pass(opts: &Opts) -> Report {
             }
         }
     }
+    // The cap warnings a send has failed for: tried again on every pass.
+    for r in receipts.iter().filter(|r| !r.usage.owed.is_empty()) {
+        let id = r.id.clone();
+        match tokio::task::spawn_blocking(move || crate::spend::send_owed(&id, false)).await {
+            Ok(errs) => rep.errors.extend(errs),
+            Err(e) => rep.errors.push(format!("{}: {e}", r.id)),
+        }
+    }
     // A whole pass also sends the day's line to root, once a day.
     if opts.owner.is_none() && opts.only.is_none() {
         match crate::daily::send(util::now()) {

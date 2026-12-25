@@ -100,9 +100,23 @@ pub struct Usage {
     /// `tokens` are its counts. 0 with no window.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub window_start: u64,
-    /// The 80% warnings already sent, one key per cap per window.
+    /// The 80% warnings already raised, one key per cap per window.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warned: Vec<String>,
+    /// The raised warnings that are not sent yet, one for each reader, oldest
+    /// first: each leaves when its mail is sent (spend::send_owed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed: Vec<Owed>,
+}
+
+/// Mail a receipt still owes: to the agent inside, or to root.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Owed {
+    pub to: String,
+    pub msg: String,
+    /// The one word to root that the sandbox ended owing warnings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
 }
 
 impl Receipt {
@@ -129,9 +143,12 @@ impl Receipt {
 
     /// The caps this use has just passed 80% of, each said once per cap per
     /// window (and the token's life once per expiry): what to tell the agent
-    /// and the owner, with the command that raises it.
+    /// and the owner, with the command that raises it. The receipt owes each
+    /// of the two that mail from here on (`usage.owed`). None once the sandbox
+    /// has ended: a request in flight is still settled then, and nobody can
+    /// act on a warning.
     pub fn cap_warnings(&mut self, now: u64) -> Vec<String> {
-        if self.token_sha256.is_none() {
+        if self.token_sha256.is_none() || !self.state.live() {
             return Vec::new();
         }
         let per = if self.caps.window_secs == 0 {
@@ -177,10 +194,45 @@ impl Receipt {
         for (key, hit, what) in checks {
             if hit && !self.usage.warned.contains(&key) {
                 self.usage.warned.push(key);
-                out.push(format!("sandbox {id} is at 80% of a cap: {what}"));
+                let msg = format!("sandbox {id} is at 80% of a cap: {what}");
+                for to in self.agent.iter().map(String::as_str).chain(["root"]) {
+                    let o = Owed {
+                        to: to.into(),
+                        msg: msg.clone(),
+                        ended: false,
+                    };
+                    if !self.usage.owed.contains(&o) {
+                        self.usage.owed.push(o);
+                    }
+                }
+                out.push(msg);
             }
         }
         out
+    }
+
+    /// Its sandbox has ended: the warnings it still owes help nobody now, so
+    /// it owes root one word instead, naming each and who did not get it.
+    pub fn owe_ended(&mut self) {
+        if self.state.live() || self.usage.owed.iter().all(|o| o.ended) {
+            return;
+        }
+        let unsent: Vec<String> = self
+            .usage
+            .owed
+            .iter()
+            .filter(|o| !o.ended)
+            .map(|o| format!("to {}: {}", o.to, o.msg))
+            .collect();
+        self.usage.owed = vec![Owed {
+            to: "root".into(),
+            msg: format!(
+                "sandbox {} ended before these warnings could be sent - {}",
+                self.id,
+                unsent.join("; ")
+            ),
+            ended: true,
+        }];
     }
 }
 
@@ -603,6 +655,31 @@ pub fn lock(id: &str) -> Result<Lock> {
         .open(lock_path(id))?;
     f.lock()?;
     Ok(Lock(f))
+}
+
+/// Held by whoever sends what receipt `id` owes (spend::send_owed), so no two
+/// send the same mail. It is not the receipt's lock: a model request takes
+/// that one, and never waits for a send. None when another holds it, unless
+/// `wait`.
+pub fn owed_lock(id: &str, wait: bool) -> Result<Option<Lock>> {
+    if !util::valid_id(id) {
+        bail!("not a sandbox id: {id:?}");
+    }
+    let f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths::receipts().join(format!("{id}.owed.lock")))?;
+    if wait {
+        f.lock()?;
+    } else {
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+    Ok(Some(Lock(f)))
 }
 
 fn parse(id: &str, text: &str) -> Result<Receipt> {
