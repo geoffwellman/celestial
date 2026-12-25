@@ -577,9 +577,13 @@ mod tests {
             kept: Default::default(),
             broken: false,
         };
-        let batch: Vec<String> = ["{\"id\":\"1\"}", "{\"id\":\"2\",\"m\":\"bad\"}", "{\"id\":\"3\"}"]
-            .map(String::from)
-            .to_vec();
+        let batch: Vec<String> = [
+            "{\"id\":\"1\"}",
+            "{\"id\":\"2\",\"m\":\"bad\"}",
+            "{\"id\":\"3\"}",
+        ]
+        .map(String::from)
+        .to_vec();
         let refused = append_batch(&h, &batch).unwrap();
         assert_eq!(refused.len(), 1);
         assert_eq!(refused[0].0, 1, "the second line is the one refused");
@@ -598,7 +602,10 @@ mod tests {
         };
         let batch = vec!["{\"id\":\"1\"}".to_string(), "{\"id\":\"2\"}".to_string()];
         assert!(append_batch(&h, &batch).is_err());
-        assert!(h.kept.borrow().is_empty(), "nothing is kept line by line either");
+        assert!(
+            h.kept.borrow().is_empty(),
+            "nothing is kept line by line either"
+        );
     }
 
     #[test]

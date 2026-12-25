@@ -178,11 +178,7 @@ pub fn unread_json(ctx: &Ctx, ws: &str, who: &str) -> Result<Vec<Value>, ()> {
 /// The unread count, and whether the mailbox is corrupt (then
 /// the count is a floor and the report is on stderr). An error is a mailbox
 /// or cursor that cannot be read: no count is made of it.
-pub fn count_one(
-    ctx: &Ctx,
-    ws: &str,
-    who: &str,
-) -> io::Result<(usize, Vec<index::Item>, bool)> {
+pub fn count_one(ctx: &Ctx, ws: &str, who: &str) -> io::Result<(usize, Vec<index::Item>, bool)> {
     match unread(ctx, ws, who, &count_cursors(ctx, who))? {
         None => Ok((0, Vec::new(), false)),
         Some(u) => {
