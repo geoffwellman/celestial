@@ -234,3 +234,5 @@
 1	suite-tmp.test.sh
 1	version.test.sh
 1	dash-talk-cancel.test.sh
+190	dash-speed-buttons.test.sh
+115	dash-speed.test.sh

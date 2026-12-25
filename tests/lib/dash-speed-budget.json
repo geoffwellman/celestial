@@ -1,0 +1,86 @@
+{
+  "_how": "Budgets for tests/lib/dash-speed.mjs, checked by the CI check. Screens: the worst of three suite runs (first-load samples, laptop) plus 15% for bytes and requests before first content, bytes rounded up to 1000; requests never get less than one more than their worst run, so a worst run of 0 is not a zero budget. Long tasks are reported in the table and not held here: the browser counts them by wall clock, so a CI runner has more of them than the box. time: 3 times b108's budgets (first content 1000 ms; a button 200 ms visible, 3000 ms confirmed). To change one: run the screens check (tests/dash-speed.test.sh, screens_hold) three times with DASH_SPEED_JSON set, take the worst numbers, apply the margins here in the same way, and say why in the PR. A screen added to ROUTES needs its entry here.",
+  "time": {
+    "first_ms": 3000,
+    "visible_ms": 600,
+    "confirmed_ms": 9000
+  },
+  "screens": {
+    "home": {
+      "bytes": 418000,
+      "requests": 9
+    },
+    "inbox": {
+      "bytes": 422000,
+      "requests": 6
+    },
+    "activity": {
+      "bytes": 416000,
+      "requests": 6
+    },
+    "pulls": {
+      "bytes": 426000,
+      "requests": 7
+    },
+    "pr": {
+      "bytes": 422000,
+      "requests": 9
+    },
+    "runs": {
+      "bytes": 418000,
+      "requests": 9
+    },
+    "run": {
+      "bytes": 421000,
+      "requests": 4
+    },
+    "backlog": {
+      "bytes": 438000,
+      "requests": 7
+    },
+    "risk": {
+      "bytes": 418000,
+      "requests": 7
+    },
+    "agents": {
+      "bytes": 417000,
+      "requests": 7
+    },
+    "talk": {
+      "bytes": 420000,
+      "requests": 7
+    },
+    "accounts": {
+      "bytes": 417000,
+      "requests": 7
+    },
+    "hosts": {
+      "bytes": 419000,
+      "requests": 10
+    },
+    "skills": {
+      "bytes": 543000,
+      "requests": 7
+    },
+    "skill": {
+      "bytes": 550000,
+      "requests": 2
+    },
+    "subagents": {
+      "bytes": 417000,
+      "requests": 7
+    },
+    "settings": {
+      "bytes": 428000,
+      "requests": 7
+    },
+    "product": {
+      "bytes": 437000,
+      "requests": 11
+    },
+    "product-pipeline": {
+      "bytes": 421000,
+      "requests": 10
+    }
+  }
+}

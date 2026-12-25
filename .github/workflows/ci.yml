@@ -208,12 +208,13 @@ jobs:
       # tests/qa-record.test.sh drives a headless Chrome and needs ffmpeg and ffprobe; under CI a missing one fails that
       # test rather than skipping it. Only the shard that holds the file installs them: ffmpeg from apt, Chrome at the
       # pinned build from @puppeteer/browsers (the build the box's own browser tests use), handed to the tests as
-      # CEL_TEST_CHROME (tools/qa-record/chrome.mjs findChrome).
-      - name: Install the QA recorder's tools (when this shard runs qa-record.test.sh)
+      # CEL_TEST_CHROME (tools/qa-record/chrome.mjs findChrome). tests/dash-speed.test.sh drives the same Chrome (the
+      # dashboard's speed check), so its shard installs the same tools.
+      - name: Install the QA recorder's tools (when this shard runs qa-record.test.sh or dash-speed.test.sh)
         working-directory: ${{ runner.temp }}/celestial-layout
         run: |
-          if ! bash tests/run.sh --shard "$PART" --list | grep -qx 'qa-record.test.sh'; then
-            echo "no qa-record test in shard $PART"
+          if ! bash tests/run.sh --shard "$PART" --list | grep -qxE 'qa-record.test.sh|dash-speed.test.sh|dash-speed-buttons.test.sh'; then
+            echo "no browser test in shard $PART"
             exit 0
           fi
           sudo apt-get install -y --no-install-recommends ffmpeg
