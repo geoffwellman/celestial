@@ -7,14 +7,7 @@ source "$CEL_ROOT/tests/lib/fake-units.sh"
 
 BUDGET_FILE="$CEL_ROOT/tests/lib/dash-speed-budget.json"
 
-_speed_box() {
-  T="$(mktemp -d)"
-  mkdir -p "$T/box"
-  node "$CEL_ROOT/tests/lib/dash-fixture-box.mjs" "$T/box" >/dev/null || return 1
-  export DASH_SPEED_UNITS="$T/units"; fake_units_install "$T/box/bin" "$DASH_SPEED_UNITS"
-  export XDG_DATA_HOME="$T/box/home/.local/share"
-  rt_fixture_install || return 1
-}
+source "$CEL_ROOT/tests/lib/dash-speed-box.sh"
 
 # DASH_SPEED_REPS (default 1), DASH_SPEED_BUDGET (default the file), DASH_SPEED_BUTTONS_JSON (the samples) and DASH_SPEED_BUTTONS
 # (a comma list of button ids: a run of some, for a red proof) let a red proof name another budget, keep the samples or pick buttons.

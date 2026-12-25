@@ -32,7 +32,7 @@ function answerOf(args) {
     // agent start orchestrator --workspace <ws> --product <product> --restart (lib/run.sh: "<name> restarted (pid <n>)")
     const [role, f1, ws, f2, product, f3] = rest;
     if (rest.length !== 6 || role !== 'orchestrator' || f1 !== '--workspace' || f2 !== '--product' || f3 !== '--restart') return null;
-    if (!workspace(ws)?.products.includes(product)) return null;
+    if (!workspace(ws)?.products.some((p) => p.name === product)) return null;
     return { out: `  ${TICK} ${product}-orch restarted (pid ${process.pid})\n`, code: 0 };
   }
   if (verb === 'pr' && sub === 'land') {

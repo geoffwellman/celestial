@@ -1031,6 +1031,9 @@ test("the resets and replays are counted at once and read only when the page is 
   await page()
   const resets = () => screen.getByRole("region", { name: "Resets" })
   expect(resets()).toHaveTextContent("1 reset in the last 90 days")
+  // nothing is being read yet, so it does not say so
+  expect(resets()).toHaveTextContent("They are read when you scroll to them.")
+  expect(resets()).not.toHaveTextContent("Reading them.")
   expect(parts("record")).toEqual([])
   act(() => reach([{ isIntersecting: false }]))
   expect(parts("record")).toEqual([])

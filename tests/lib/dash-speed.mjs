@@ -139,8 +139,8 @@ export const BUTTONS = [
   { id: 'skills.open', route: 'skills', kind: 'load', selector: '.sk-open', request: { method: 'GET', url: '/api/v2/skill?' }, expect: "!!document.querySelector('section.sk-pane')" },
   { id: 'skills.switch', route: 'skills', kind: 'write', selector: '.sk-sets [role=switch]', request: { method: 'POST', url: '/api/v2/skills/set-' } },
   { id: 'skills.add', route: 'skills', kind: 'view', text: 'Add a skill', expect: "!!document.querySelector('.sk-dialog:not([hidden])')" },
-  // the first agent the page shows (a product's orchestrator): cel's restart, a stand-in on the fixture box, answers its note
-  { id: 'agents.focus', route: 'agents', kind: 'write', owner: true, text: 'Restart', request: { method: 'POST', url: '/api/v2/act' },
+  // a product's orchestrator (core, first on the page, restarts otherwise): cel's restart, a stand-in on the fixture box, answers its note
+  { id: 'agents.focus', route: 'agents', kind: 'write', owner: true, prepClick: { selector: '#main [role=option]', textRe: '^widget-orch' }, scope: '[aria-label="Actions for widget-orch"]', text: 'Restart', request: { method: 'POST', url: '/api/v2/act' },
     expect: "/Restarted in its saved session\\./.test(document.querySelector('#main')?.innerText ?? '')" },
   // a model typed into the planning class's box default shows the Save bar; its Save is cel's set, a stand-in on the fixture box
   { id: 'subagents.save', route: 'subagents', kind: 'write', owner: true, prepFill: { selector: 'input[aria-label="Planning, box default"]', value: 'claude-opus-5-5' },
@@ -369,7 +369,7 @@ const asTheDashboard = (box, pid) => {
 export async function startServer(box, { port: fixedPort = 0 } = {}) {
   // the first workspace's name, wsdir and repos at the top level, as the box's launcher (lib/dash.sh) writes them
   const first = box.workspaces[0];
-  const repos = (w) => w.products.map((p) => ({ name: p, slug: `${w.name}/${p}` }));
+  const repos = (w) => w.products.flatMap((p) => p.repos.map((name) => ({ name, slug: `${w.name}/${name}` })));
   const cfg = {
     name: first.name, wsdir: join(box.root, first.name), repos: repos(first), host: '127.0.0.1', port: fixedPort, services: [],
     workspaces: box.workspaces.map((w) => ({ name: w.name, wsdir: join(box.root, w.name), services: [], repos: repos(w) })),
