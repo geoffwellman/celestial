@@ -168,16 +168,136 @@ fn a_reconcile_after_a_kill_takes_the_late_line_and_the_bring_back_then_writes_i
     killed_at(&d, "back", "written");
     late(&mut fd, LATE);
     let r = run(&d, "reconcile");
-    assert!(
-        r.said.contains("finished the bring-back that stopped"),
-        "{}",
-        r.said
-    );
+    assert!(r.said.contains("still open"), "{}", r.said);
+    assert!(!r.said.contains("finished"), "{}", r.said);
     assert!(r.said.contains("took 1 late line"), "{}", r.said);
+    assert_eq!(
+        holder(&d, WS).unwrap(),
+        Holder::Store,
+        "the store still holds the mail"
+    );
     back_it(&d, WS);
     let mut want = held;
     want.extend_from_slice(format!("{LATE}\n").as_bytes());
     assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), want);
+    assert_modes_as_seeded(&d);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A back killed at `step` (the files sized, or half written, and the store
+/// still in charge), then a reconcile, then a back that succeeds. A reconcile
+/// with an open bring-back keeps the record, says the bring-back is still open
+/// (never finished) and leaves the store in charge; the files end as the
+/// store's bytes, with a late line that was in them taken once.
+fn reconcile_then_back_after_a_kill(step: &str, late_too: bool) {
+    let d = folder(&format!("reconcile-{step}-{late_too}"));
+    seed(&d, WS);
+    let mut fd = writer(&d);
+    switch_it(&d, WS);
+    let mb = mixed::open(&d);
+    use_it(&*mb, WS);
+    let held = Store::at(&d).bytes(WS).unwrap();
+    killed_at(&d, "back", step);
+    let sealed = meta(&d, "import:mail");
+    if late_too {
+        late(&mut fd, LATE);
+    }
+    let r = run(&d, "reconcile");
+    assert_eq!(
+        meta(&d, "import:mail"),
+        sealed,
+        "{step}: no provenance is recorded from the sized or half-written files"
+    );
+    assert!(r.said.contains("still open"), "{step}: {}", r.said);
+    assert!(!r.said.contains("finished"), "{step}: {}", r.said);
+    assert_eq!(
+        r.said.contains("took 1 late line"),
+        late_too,
+        "{step}: {}",
+        r.said
+    );
+    assert_eq!(
+        holder(&d, WS).unwrap(),
+        Holder::Store,
+        "{step}: the store still holds the mail"
+    );
+    back_it(&d, WS);
+    let mut want = held;
+    if late_too {
+        want.extend_from_slice(format!("{LATE}\n").as_bytes());
+    }
+    assert_eq!(
+        std::fs::read(d.join("w.jsonl")).unwrap(),
+        want,
+        "{step}: the store's lines, the late line once"
+    );
+    assert_modes_as_seeded(&d);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_reconcile_of_a_back_killed_while_sized_keeps_its_record_and_the_next_back_finishes() {
+    for late_too in [false, true] {
+        reconcile_then_back_after_a_kill("sized", late_too);
+    }
+}
+
+#[test]
+fn a_reconcile_of_a_back_killed_mid_write_keeps_its_record_and_the_next_back_finishes() {
+    for late_too in [false, true] {
+        reconcile_then_back_after_a_kill("rewriting", late_too);
+    }
+}
+
+/// A meta value of the workspace's store, or None.
+fn meta(dir: &Path, key: &str) -> Option<String> {
+    rusqlite::Connection::open(dir.join(format!("{WS}.db")))
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .ok()
+}
+
+/// A back killed while sized, a late line, then a back killed at `reconciled`
+/// on its rerun (after it took the late line), a reconcile, and a back that
+/// succeeds: the late line is in the store once and in the files once.
+#[test]
+fn a_rerun_back_killed_at_reconciled_takes_the_late_line_once_and_the_next_back_finishes() {
+    let d = folder("rerun-reconciled");
+    seed(&d, WS);
+    let mut fd = writer(&d);
+    switch_it(&d, WS);
+    let mb = mixed::open(&d);
+    use_it(&*mb, WS);
+    let held = Store::at(&d).bytes(WS).unwrap();
+    killed_at(&d, "back", "sized");
+    late(&mut fd, LATE);
+    killed_at(&d, "back", "reconciled");
+    assert_eq!(
+        holder(&d, WS).unwrap(),
+        Holder::Store,
+        "the store still holds the mail"
+    );
+    let r = run(&d, "reconcile");
+    assert!(r.said.contains("still open"), "{}", r.said);
+    assert!(
+        !r.said.contains("took"),
+        "the line was taken by the rerun, not again: {}",
+        r.said
+    );
+    back_it(&d, WS);
+    let mut want = held;
+    want.extend_from_slice(format!("{LATE}\n").as_bytes());
+    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), want);
+    assert_eq!(
+        Store::at(&d)
+            .bytes(WS)
+            .unwrap()
+            .windows(LATE.len())
+            .filter(|w| *w == LATE.as_bytes())
+            .count(),
+        1,
+        "the store holds the late line once"
+    );
     assert_modes_as_seeded(&d);
     std::fs::remove_dir_all(d).unwrap();
 }

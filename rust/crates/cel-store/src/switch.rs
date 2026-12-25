@@ -442,7 +442,7 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     let started = Instant::now();
     // A line an old writer put in a sealed file reaches the store first: the
     // files are written from the store, and would lose it.
-    let late = match reconcile_held(dir, &store, ws)? {
+    let late = match reconcile_held(dir, &store, ws, true)? {
         Ok(line) => line,
         Err(why) => return Ok(Err(why)),
     };
@@ -685,7 +685,7 @@ pub fn reconcile(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
             "{ws}: not switched - the files are in charge of its mail; nothing to reconcile"
         )));
     }
-    reconcile_held(dir, &store, ws)
+    reconcile_held(dir, &store, ws, false)
 }
 
 /// Where a file's late bytes start: by the bring-back's record when one is
@@ -736,9 +736,18 @@ fn read_or_empty(p: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// What a late writer put in the files, taken into the store. One transaction
-/// takes it, moves each file's record to its new length and closes any open
-/// bring-back, so a line is taken once, whatever its id, and it is reported once.
-fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<String, String>> {
+/// takes it, so a line is taken once, whatever its id, and it is reported once.
+///
+/// An open bring-back (its record in the store) is left open: the files are
+/// sized or half written then, so nothing is recorded from them, and the record
+/// stays until the bring-back finishes. `by_back` is the bring-back itself
+/// asking, which reports its own result, so this says nothing of the open record.
+fn reconcile_held(
+    dir: &Path,
+    store: &Store,
+    ws: &str,
+    by_back: bool,
+) -> io::Result<Result<String, String>> {
     let conn = store.open_write(ws)?;
     let mail_path = dir.join(format!("{ws}.jsonl"));
     let arc_path = dir.join(format!("{ws}.archive.jsonl"));
@@ -804,8 +813,15 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
             cursors_late.push((name, body));
         }
     }
-    if open.is_none() && mail_late.is_empty() && arc_late.is_empty() && cursors_late.is_empty() {
-        return Ok(Ok(format!("{ws}: no late lines - nothing taken")));
+    let still_open = open.is_some() && !by_back;
+    if mail_late.is_empty() && arc_late.is_empty() && cursors_late.is_empty() {
+        return Ok(Ok(if still_open {
+            format!("{ws}: {}", still_open_said(ws))
+        } else if open.is_some() {
+            String::new()
+        } else {
+            format!("{ws}: no late lines - nothing taken")
+        }));
     }
     let mail_mode = mode_record(&conn, "import:mail")?.unwrap_or(0o644);
     let arc_mode = mode_record(&conn, "import:archive")?.unwrap_or(0o644);
@@ -818,7 +834,9 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
             db::mailbox_create(&conn)?;
             db::mark_changed(&conn, db::end_of(&conn)?)?;
         }
-        if mail_exists {
+        // Only a bring-back that is not open records the files: an open one has
+        // them sized or half written.
+        if mail_exists && open.is_none() {
             db::meta_put(
                 &conn,
                 "import:mail",
@@ -828,7 +846,20 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
         if !arc_late.is_empty() {
             import::insert_archive(&conn, &arc_late)?;
         }
-        if arc_exists {
+        // An open record moves to what the files hold now. The late lines are in
+        // the store, so their bytes are the bring-back's own, and its target is
+        // the store's new length: a later reconcile does not take them again.
+        if let Some(o) = &open {
+            if o.mail.is_some() && !mail_late.is_empty() {
+                let len = db::end_of(&conn)?;
+                db::meta_put(&conn, "back:mail", &Begun::of(&mail, len).text())?;
+            }
+            if o.archive.is_some() && !arc_late.is_empty() {
+                let len = db::archive_len(&conn)?;
+                db::meta_put(&conn, "back:archive", &Begun::of(&arc, len).text())?;
+            }
+        }
+        if arc_exists && open.is_none() {
             db::meta_put(
                 &conn,
                 "import:archive",
@@ -843,17 +874,10 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
             )
             .io()?;
         }
-        for key in ["back:mail", "back:archive", "back:wb"] {
-            conn.execute("DELETE FROM meta WHERE key = ?1", [key])
-                .io()?;
-        }
         Ok(())
     })();
     commit_or_roll_back(&conn, done)?;
     let mut said = Vec::new();
-    if open.is_some() {
-        said.push("finished the bring-back that stopped".to_string());
-    }
     if !mail_late.is_empty() {
         said.push(format!(
             "took {} late line{} the files gained after the seal (from {mail_at} to {} bytes) - taken once",
@@ -872,10 +896,21 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
     if !cursors_late.is_empty() {
         said.push(format!("took {} late cursor(s)", cursors_late.len()));
     }
+    if still_open {
+        said.push(still_open_said(ws));
+    }
     if said.is_empty() {
         said.push("no late lines - nothing taken".to_string());
     }
     Ok(Ok(format!("{ws}: {}", said.join(", "))))
+}
+
+/// What reconcile says of a bring-back that is open: it is not finished, the
+/// store still holds the mail, and a back finishes it.
+fn still_open_said(ws: &str) -> String {
+    format!(
+        "the bring-back that stopped is still open - the store still holds the mail; cel store back {ws} finishes it"
+    )
 }
 
 #[cfg(test)]
