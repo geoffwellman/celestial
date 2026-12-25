@@ -59,6 +59,10 @@ pub(crate) fn sample(roster: &str, f: &Path, look: Option<LookHandle>) -> End {
 }
 /// The look at the box's starts, begun at the top of a tick: ten seconds,
 /// which the sample takes once it is done. The tick's own steps run meanwhile.
+/// It stays at the top: what a pass writes makes the dashboard read again, some
+/// thousand short processes in a burst a minute or two later. Over 267 passes of
+/// 25 December a look at the top called no service red; one two minutes in would
+/// have called the dashboard red 17 times (b268).
 pub(crate) const LOOK_SECS: u64 = 10;
 pub(crate) type LookHandle = JoinHandle<Option<Look>>;
 pub(crate) fn begin_look() -> LookHandle {
