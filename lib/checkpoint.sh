@@ -1019,15 +1019,15 @@ _checkpoint_harvest() { # <wsdir> <file>
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
   ws="$(ws_name "$wsdir")"; [ -n "$ws" ] || return 1
-  # The mailbox's resolutions, read once for every card (cel inbox export: a mailbox
-  # that cannot be read fails the harvest, it is not read as no answers).
-  resolutions="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution | { jq -cR 'fromjson? | select(.kind == "resolution")' 2>/dev/null || true; })" || return 1
+  # The mailbox's resolutions, read once for every card. One that cannot be
+  # read fails the harvest: it is not a mailbox with no answers.
+  resolutions="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution)" || return 1
   [ -n "$resolutions" ] || return 0
   now="$(_ck_iso)"
   outs="$(_checkpoint_all "$file" | jq -sc 'map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = [$o.outcome, $o.happened])')"
   while IFS= read -r card; do
     [ -n "$card" ] || continue
-    res="$(printf '%s\n' "$resolutions" | jq -cR --arg id "$(jq -r .id <<<"$card")" 'fromjson? | select(.ref == $id)' 2>/dev/null | tail -n 1)"
+    res="$(printf '%s\n' "$resolutions" | jq -cR --arg id "$(jq -r .id <<<"$card")" 'fromjson? | select(.kind == "resolution" and .ref == $id)' 2>/dev/null | tail -n 1)"
     [ -n "$res" ] || continue
     if jq -e 'has("answer")' <<<"$res" >/dev/null; then
       lab="$(jq -nc --argjson c "$card" --argjson r "$res" '{answer: $r.answer, calls: $c.calls}' | _ck_labels answer)" || continue
@@ -1497,7 +1497,8 @@ _checkpoint_questions() { # <wsdir> <product> <file>
   ws="$(ws_name "$wsdir")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  answered="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution | { jq -cR 'fromjson? | select(.kind == "resolution" and (has("withdrawn") | not) and (has("answer") or has("dropped"))) | .ref' 2>/dev/null || true; })" || return 1
+  answered="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution)" || return 1
+  answered="$(jq -cR 'fromjson? | select(.kind == "resolution" and (has("withdrawn") | not) and (has("answer") or has("dropped"))) | .ref' <<< "$answered")" || return 1
   open="$(_DECIDE_DEFERRED=with decide_open_json "$ws" | jq -sc '[.[] | select(.asker == "checkpoint") | .id]')"
   # The answered refs grow with the workspace's mailbox, so they reach jq as a file, never as one argument (128 KiB at most).
   input="$(_checkpoint_all "$file" | jq -cs --argjson open "$open" --arg since "$(_ck_since)" \

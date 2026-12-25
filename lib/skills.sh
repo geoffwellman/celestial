@@ -1312,8 +1312,9 @@ _skills_card_now() { # -> JSON {} or the card with .state
   ws="$(jq -r .ws <<< "$card")"; id="$(jq -r .id <<< "$card")"
   res=""
   if [ -n "$ws" ]; then
-    res="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution | { jq -cR --arg id "$id" 'fromjson? | select(.kind == "resolution" and .ref == $id)' 2>/dev/null || true; } | tail -n 1)" \
+    res="$(cmd_inbox export --workspace "$ws" --if-exists --kind resolution)" \
       || { printf 'cel skills audit: the mailbox of %s cannot be read - the card is not known\n' "$ws" >&2; return 1; }
+    res="$(jq -cR --arg id "$id" 'fromjson? | select(.kind == "resolution" and .ref == $id)' <<< "$res" 2>/dev/null | tail -n 1)"
   fi
   if [ -z "$res" ]; then jq -c '. + {state: "open"}' <<< "$card"
   else jq -c --argjson r "$res" '. + {state: "answered", answer: ($r.answer // null), answered_at: ($r.ts // null), dropped: ($r.dropped // $r.withdrawn // null)}' <<< "$card"; fi
@@ -1353,7 +1354,7 @@ _skills_review() {
     if [ "$tick" = 1 ] && [ "$(jq -r '.card.month // ""' <<< "$(_skills_state)")" != "$(date -u +%Y-%m)" ]; then due=1; fi
     [ "$due" = 0 ] || notes+=("$(_skills_lock _skills_review_ask "$out" "$ws")")
   fi
-  card="$(_skills_card_now | jq -c 'del(.names, .paths)')" || _skills_die "" "cel skills audit: could not read the card's mailbox"
+  card="$(set -o pipefail; _skills_card_now | jq -c 'del(.names, .paths)')" || _skills_die "" "cel skills audit: could not read the card's mailbox"
   out="$(jq -c --argjson c "$card" --argjson notes "$(printf '%s\n' "${notes[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
     '. + {card: (if $c == {} then null else $c end), notes: $notes}' <<< "$out")"
   if [ "$json" = 1 ]; then printf '%s\n' "$out"; return 0; fi

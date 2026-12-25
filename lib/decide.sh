@@ -365,22 +365,30 @@ def _latest($all): .id as $i
 # alone on a record from before effects.
 _DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(select(. != "")) | join(" - ");'
 
-# The open owner decisions in one workspace, one JSON object per line, oldest
-# first, each as its latest version. Only the four kinds a decision is made
-# of reach jq: a busy mailbox is mostly status mail (plane's was 6.7 MB, its
-# decision lines under 1 MB), and parsing all of it made every list, answer
-# and dashboard read take seconds. The grep only narrows; jq still checks
-# each record's kind, so a line that merely mentions one is dropped there.
-# Each line is parsed on its own: one torn line (a write cut short) is
-# skipped, never the whole workspace's questions with it.
-# The record kinds a decide read takes from a mailbox: every kind the readers use.
+# THE MAIL COMES FROM CEL (cel inbox export), never from a mailbox file: where
+# it is kept is the runtime's own business. Only the kinds a decision is made
+# of are asked for: a busy mailbox is mostly status mail (plane's was 6.7 MB,
+# its decision lines under 1 MB), and parsing all of it made every list, answer
+# and dashboard read take seconds. A torn line (a write cut short) is no record
+# and is dropped, never the whole workspace's questions with it.
 _DECIDE_READ_KINDS='decision,update,resolution,confirm,defer,return'
 
-# The open owner decisions of one workspace (see _decide_open_from), read by cel inbox export of
-# those kinds: none when the workspace has no mailbox; a mailbox that cannot be read fails it.
+# Those records of every mailbox, each line prefixed `[ws] `, from one start of
+# the runtime. Status 1 when a mailbox could not be read: it is named on
+# stderr, and the others are here all the same.
+_decide_all_records() { cmd_inbox export --all-workspaces --kind "$_DECIDE_READ_KINDS"; }
+# On stdin such records: the workspaces they are of, and the records of <ws>.
+# A name is compared as it is written, never as a pattern.
+_decide_records_ws() { awk '{ w = substr($0, 2, index($0, "] ") - 2) } w != "" && !seen[w]++ { print w }'; }
+_decide_records_of() { awk -v p="[$1] " 'index($0, p) == 1 { print substr($0, length(p) + 1) }'; }
+
+# The open owner decisions of one workspace, one JSON object per line, oldest
+# first, each as its latest version: none when it has no mailbox; a mailbox
+# that cannot be read fails it.
 decide_open_json() { # <ws>
   local recs
-  recs="$(cmd_inbox export --workspace "$1" --if-exists --kind "$_DECIDE_READ_KINDS")" || return 1
+  recs="$(cmd_inbox export --workspace "$1" --if-exists --kind "$_DECIDE_READ_KINDS")" \
+    || { [ -z "$recs" ] || printf '%s\n' "$recs" >&2; return 1; }
   [ -n "$recs" ] || return 0
   printf '%s\n' "$recs" | _decide_open_from "$1"
 }
@@ -393,8 +401,7 @@ _decide_open_from() { # <ws>
   # that must see them too - to find a card by its id, to dedupe a re-ask -
   # sets _DECIDE_DEFERRED=with; =only is the deferred ones alone.
   local dm="${_DECIDE_DEFERRED:-hide}"
-  # The records come one line each, already of the read kinds, and jq reads them as a stream (never held whole). jq sits in a
-  # group that always succeeds: an unreadable mailbox is refused by the export, and pipefail fails the caller's pipeline.
+  # jq sits in a group that always succeeds: whether the mailbox could be read is the export's answer, given before this
   { jq -cnR --arg ws "$1" --arg now "$(date +%s)" --arg dm "$dm" "$_DECIDE_LATEST_JQ"'
     [inputs | fromjson? | objects] |
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
@@ -455,25 +462,17 @@ _decide_all_ws() {
     done <<< "$names"; } | awk 'NF && !seen[$0]++'
 }
 
-# The open decisions of one workspace, from the all-workspaces records (cel inbox export --all-workspaces:
-# each line prefixed [ws]), by the lines that prefix names.
-_decide_open_ws() { # <ws> <the all-workspaces records>
-  local recs
-  recs="$(printf '%s\n' "$2" | sed -n "s/^\[$1\] //p")"
-  [ -n "$recs" ] || return 0
-  printf '%s\n' "$recs" | _decide_open_from "$1"
-}
-
-# Every workspace's open decisions, from ONE read of every mailbox's read kinds (cel inbox export
-# --all-workspaces): a runtime start per workspace, a third of a second apiece on a busy box, would be
-# one per mailbox. Status 1, with the export's reason on stderr, when a mailbox cannot be read.
+# Every workspace's open decisions, oldest first. Status 1 when a mailbox could
+# not be read (_decide_all_records names it): the decisions of the others are
+# printed first, so a caller that can use a part has it, and none takes it for
+# the whole.
 decide_all_json() {
-  local ws all
-  all="$(cmd_inbox export --all-workspaces --if-exists --kind "$_DECIDE_READ_KINDS")" \
-    || { c_err "cel decide: a mailbox cannot be read, so its decisions are not listed: ${all}"; return 1; }
-  for ws in $(_decide_all_ws); do
-    _decide_open_ws "$ws" "$all"
+  local ws all rc=0
+  all="$(_decide_all_records)" || rc=1
+  for ws in $(_decide_records_ws <<< "$all"); do
+    _decide_records_of "$ws" <<< "$all" | _decide_open_from "$ws"
   done | jq -cs 'sort_by(.returned // .ts) | .[]' 2>/dev/null || true
+  return "$rc"
 }
 
 # CHECK-THEN-APPEND UNDER ONE LOCK. Deduping a re-ask and refusing to answer
@@ -1039,8 +1038,11 @@ _decide_list() {
     done
     [ "$named" -eq 1 ] || die "cel decide list --mine: this login names no person (no me: in its workspace.local.yaml) - use --for <id>"
   fi
-  local all
-  if [ "$deferred" -eq 1 ]; then all="$(_DECIDE_DEFERRED=only decide_all_json)" || die "cel decide list: a mailbox cannot be read - nothing is listed, and that is not no decisions"; else all="$(decide_all_json)" || die "cel decide list: a mailbox cannot be read - nothing is listed, and that is not no decisions"; fi
+  # One workspace is read alone: another's mailbox is nothing to it.
+  local all rc=0 show=hide; [ "$deferred" -eq 0 ] || show=only
+  if [ -n "$ws" ]; then all="$(_DECIDE_DEFERRED="$show" decide_open_json "$ws")" || rc=1
+  else all="$(_DECIDE_DEFERRED="$show" decide_all_json)" || rc=1; fi
+  [ "$rc" -eq 0 ] || c_err "cel decide list: a mailbox could not be read, so this is not every decision" >&2
   # Narrowed to one workspace and/or one asker: an agent's own questions.
   if [ -n "$all" ] && { [ -n "$ws" ] || [ -n "$asker" ]; }; then
     all="$(jq -c --arg w "$ws" --arg a "$asker" \
@@ -1059,16 +1061,25 @@ _decide_list() {
     all="$(jq -cs 'sort_by(.deferred_until_epoch // 99999999999) | .[]' <<< "$all")"
   fi
   [ -z "$all" ] || all="$(jq -cs "$_DECIDE_GROUP_JQ"' _grouped | .[]' <<< "$all")"
-  if [ "$json" -eq 1 ]; then [ -n "$all" ] && printf '%s\n' "$all"; return 0; fi
+  if [ "$json" -eq 1 ]; then [ -z "$all" ] || printf '%s\n' "$all"; return "$rc"; fi
   local where=" in any workspace"; [ -z "$ws" ] || where=" in $ws"
-  [ -n "$all" ] || { c_ok "no $([ "$deferred" -eq 1 ] && printf 'deferred' || printf 'open') owner decisions${asker:+ from $asker}$where" >&2; return 0; }
+  if [ -z "$all" ]; then
+    [ "$rc" -ne 0 ] || c_ok "no $([ "$deferred" -eq 1 ] && printf 'deferred' || printf 'open') owner decisions${asker:+ from $asker}$where" >&2
+    return "$rc"
+  fi
   jq -rs "$_DECIDE_DETAIL_JQ$_DECIDE_TEXT_JQ" <<< "$all"
+  return "$rc"
 }
 
-# The record for <id> in whichever workspace holds it.
-_decide_find() { # <id> -> record json; nothing (status 1) when a mailbox cannot be read
-  local all; all="$(_DECIDE_DEFERRED=with decide_all_json)" || return 1
-  printf '%s\n' "$all" | jq -c --arg id "$1" 'select(.id == $id)' | sed -n 1p
+# The record for <id> in whichever workspace holds it. Nothing when none does;
+# status 1 when it was not found and a mailbox could not be read: it may be there.
+_decide_find() { # <id> -> record json
+  local all rec rc=0
+  all="$(_DECIDE_DEFERRED=with decide_all_json)" || rc=1
+  rec="$(jq -c --arg id "$1" 'select(.id == $id)' <<< "$all" | sed -n 1p)"
+  if [ -n "$rec" ]; then printf '%s\n' "$rec"; return 0; fi
+  [ "$rc" -eq 0 ] || c_err "cel decide: $1 is in no mailbox that could be read, and one could not be" >&2
+  return "$rc"
 }
 
 # Resolve the record and mail the asker. One function so answer and drop
@@ -1141,7 +1152,7 @@ _decide_answer() {
       --voice|--voice=*) voice=1 ;;
     esac
   done
-  local rec; rec="$(_decide_find "$id")"
+  local rec; rec="$(_decide_find "$id")" || exit 1
   # an owner to-do has its own three answers, never given by voice
   if [ -n "$rec" ] && [ "$(jq -r '.todo == true' <<< "$rec")" = true ]; then
     [ -z "$voice" ] || die "cel decide answer: $id is an owner to-do - it is answered task, not_for_me or done on the dashboard's Decisions screen, in Focus Flow or from your shell, never by voice; nothing recorded"
@@ -1240,7 +1251,7 @@ _decide_answer_recommended() {
 
 _decide_recommended_one() { # <id>, with _DD_BY set
   local id="$1" by="$_DD_BY" rec n label via
-  rec="$(_decide_find "$id")"
+  rec="$(_decide_find "$id")" || exit 1
   [ -n "$rec" ] || die "cel decide answer: no open owner decision with id $id"
   [ "$(jq -r '.todo == true' <<< "$rec")" != true ] \
     || die "cel decide answer: $id is an owner to-do - it has no recommendation; it is answered task, not_for_me or done"
@@ -1326,7 +1337,7 @@ _decide_defer() {
 
 _decide_defer_one() { # <id>, with _DD_UNTIL _DD_WHY _DD_BY (and _DW_EPOCH _DW_BACK for a time) set
   local id="$1" by="$_DD_BY" rec ws via until_json
-  rec="$(_decide_find "$id")"
+  rec="$(_decide_find "$id")" || exit 1
   [ -n "$rec" ] || die "cel decide defer: no open owner decision with id $id"
   by="$(_decide_by defer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
   via="$(_decide_via defer)" || { printf '%s\n' "$via"; exit 1; }
@@ -1377,7 +1388,7 @@ _decide_defer_locked() { # <record> <by> <until-json> <why> <via>
 # return, ts keeps when it was first asked) - and its asker is told once. A
 # PR the forge cannot answer for now keeps its card deferred until next tick.
 _decide_return_due() {
-  local only="" ws rec id kind until_e ev state now reason all n=0
+  local only="" ws rec id kind until_e ev state now reason all n=0 rc=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --workspace) only="${2:-}"; shift 2 || true ;;
@@ -1385,10 +1396,11 @@ _decide_return_due() {
     esac
   done
   now="$(_decide_now)"
-  all="$(cmd_inbox export --all-workspaces --if-exists --kind "$_DECIDE_READ_KINDS")" \
-    || { c_err "cel decide return-due: a mailbox cannot be read - no deferred card is returned: ${all}"; return 1; }
+  # a mailbox that cannot be read is named, and its cards wait for the next
+  # pass; the others' are returned. Only a workspace with a defer is looked at.
+  all="$(_decide_all_records)" || rc=1
   local -A seen=()
-  for ws in ${only:-$(_decide_all_ws)}; do
+  for ws in ${only:-$({ grep -E '"kind" *: *"defer"' <<< "$all" || true; } | _decide_records_ws)}; do
     while IFS= read -r rec; do
       [ -n "$rec" ] || continue
       id="$(jq -r .id <<< "$rec")"; kind="$(jq -r '.deferred_kind // ""' <<< "$rec")"; reason=""
@@ -1409,10 +1421,10 @@ _decide_return_due() {
       fi
       [ -n "$reason" ] || continue
       _decide_locked "$ws" _decide_return_locked "$ws" "$id" "$(jq -r .deferred_id <<< "$rec")" "$reason" </dev/null && n=$((n + 1))
-    done < <(_DECIDE_DEFERRED=only _decide_open_ws "$ws" "$all")
+    done < <(_decide_records_of "$ws" <<< "$all" | _DECIDE_DEFERRED=only _decide_open_from "$ws")
   done
   [ "$n" -eq 0 ] || c_ok "returned $n deferred card(s) to the queue" >&2
-  return 0
+  return "$rc"
 }
 
 # A PERSON BRINGS ONE BACK EARLY (cel decide return <id>...): as the steward's
@@ -1435,7 +1447,7 @@ _decide_return() {
 
 _decide_return_one() { # <id>, with _DR_WHY _DR_BY set
   local id="$1" by rec ws reason
-  rec="$(_decide_find "$id")"
+  rec="$(_decide_find "$id")" || exit 1
   [ -n "$rec" ] || die "cel decide return: no open owner decision with id $id"
   [ "$(jq -r '.deferred == true' <<< "$rec")" = true ] || die "cel decide return: $id is not deferred - it is already in the queue"
   by="$(_decide_by return "$rec" "$_DR_BY")" || { printf '%s\n' "$by"; exit 1; }
@@ -1494,7 +1506,7 @@ _decide_answer_as_owner() { # <id> --option <n>|--text <text>|--todo <outcome js
   _decide_in_bridge_unit || die "cel decide: an owner's Focus Flow answer is recorded only by the cel-decide-bridge unit's own pass, and this process is not it; nothing recorded"
   case "$mode" in --option) free=2 ;; --text) free=1 ;; --todo) free=todo ;; *) die "_decide_answer_as_owner: --option, --text or --todo" ;; esac
   [ -n "$ans" ] && [ -n "$aid" ] || die "_decide_answer_as_owner: an answer and its id are required"
-  rec="$(_decide_find "$id")"
+  rec="$(_decide_find "$id")" || exit 1
   [ -n "$rec" ] || die "cel decide: no open owner decision with id $id"
   ann="$(_decide_annotate "$rec")"
   jq -e .mine <<< "$ann" >/dev/null || die "cel decide: $id is routed to someone other than the owner"
@@ -1603,7 +1615,7 @@ _decide_drop() {
 
 _decide_drop_one() { # <id>, with _DD_WHY and _DD_BY set
   local id="$1" why="$_DD_WHY" by="$_DD_BY"
-  local rec; rec="$(_decide_find "$id")"
+  local rec; rec="$(_decide_find "$id")" || exit 1
   [ -n "$rec" ] || die "cel decide drop: no open owner decision with id $id"
   by="$(_decide_by drop "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
   local via; via="$(_decide_via drop)" || { printf '%s\n' "$via"; exit 1; }
@@ -1625,7 +1637,7 @@ _decide_withdraw() {
   done
   [ -n "$why" ] || die "cel decide withdraw: --why is required"
   local me; me="$(cmd_inbox whoami)"
-  local rec; rec="$(_decide_find "$id")"
+  local rec; rec="$(_decide_find "$id")" || exit 1
   [ -n "$rec" ] || die "cel decide withdraw: no open owner decision with id $id"
   [ "$(jq -r .asker <<< "$rec")" = "$me" ] \
     || die "cel decide withdraw: $id was asked by $(jq -r .asker <<< "$rec"), not $me - only the asker may withdraw it"
@@ -1659,7 +1671,7 @@ _decide_confirm() {
   local me; me="$(cmd_inbox whoami)"
   local id rec asker ws rc=0
   for id in "${ids[@]}"; do
-    rec="$(_decide_find "$id")"
+    rec="$(_decide_find "$id")" || { rc=1; continue; }
     if [ -z "$rec" ]; then c_err "cel decide confirm: no open owner decision with id $id" >&2; rc=1; continue; fi
     asker="$(jq -r .asker <<< "$rec")"
     case "$me" in
@@ -1689,10 +1701,10 @@ _decide_migrate() {
       *) die "cel decide migrate: unknown argument '$1'" ;;
     esac
   done
-  local ws mail n=0 id to msg
+  local ws mail n=0 id to msg rc=0
   for ws in $(_decide_all_ws); do
     mail="$(cmd_inbox export --workspace "$ws" --if-exists --kind decision,blocked,resolution)" \
-      || { c_err "cel decide migrate: the mailbox of $ws cannot be read - nothing is migrated there: $mail"; return 1; }
+      || { c_err "cel decide migrate: the mailbox of $ws cannot be read - nothing is migrated there: $mail" >&2; rc=1; continue; }
     while IFS=$'\t' read -r id to msg; do
       [ -n "$id" ] || continue
       n=$((n + 1))
@@ -1715,4 +1727,5 @@ _decide_migrate() {
   done
   if [ "$apply" -eq 1 ]; then c_ok "resolved $n reminder item(s)" >&2
   else c_ok "$n reminder item(s) would be resolved - rerun with --apply" >&2; fi
+  return "$rc"
 }

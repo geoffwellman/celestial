@@ -130,6 +130,7 @@ async function receipt(args) {
   const id = args.find((a) => !a.startsWith("--"));
   if (!id || !/^\d+$/.test(id)) die("usage: cel inbox receipt <id> [--json]");
   // Every mailbox, one line each prefixed [ws]: the first workspace holding the id wins, and within it the last line.
+  // Mail that prune moved to an archive is in no mailbox: its cursor says nothing about it, so it has no state here.
   let mail;
   try { mail = await inboxRead(["export", "--all-workspaces"]); }
   catch (e) { die(`the mailboxes cannot be read - unknown, not missing: ${e.message}`, 3); }

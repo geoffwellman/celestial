@@ -4,7 +4,7 @@
 //! is never changed by them, and they do not move a cursor.
 
 use crate::ident::Ctx;
-use crate::{die, sys, Arg, Args};
+use crate::{die, err_line, sys, Arg, Args};
 use cel_format::json::Value;
 
 /// `cel inbox export`: one mailbox's bytes as they are kept (the file, as it
@@ -14,7 +14,9 @@ use cel_format::json::Value;
 /// `--if-exists`, a workspace with no mailbox exports nothing and succeeds.
 /// With `--kind k[,k...]`, only the complete lines whose record's `kind` is
 /// one of those, so a reader of a few kinds reads a small answer and one
-/// call covers every workspace (`--all-workspaces`).
+/// call covers every workspace (`--all-workspaces`). There, a mailbox that
+/// cannot be read is named on stderr and makes the status 1, and the others
+/// are given all the same.
 pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     let mut a = Args::new("export", args);
     let (mut ws, mut all, mut after, mut seq, mut if_exists) =
@@ -49,10 +51,16 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     // a kind's name as a JSON string: the text a line of that kind must hold
     let needles: Vec<String> = kinds.iter().flatten().map(|k| format!("\"{k}\"")).collect();
     if all {
-        let names = match ctx.mail.workspaces() {
-            Ok(n) => n,
-            Err(e) => return die(&format!("cel inbox export: {e}")),
+        // On stderr: stdout is the records, and a script keeps them.
+        let mut rc = 0;
+        let mut unread = |what: String| {
+            sys::err(err_line(&format!("cel inbox export: {what}")).as_bytes());
+            rc = 1;
         };
+        let names = ctx.mail.workspaces().unwrap_or_else(|e| {
+            unread(e.to_string());
+            Vec::new()
+        });
         for n in names {
             match ctx.mail.raw_lines(&n, after) {
                 Ok(lines) => {
@@ -72,10 +80,10 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
                         sys::out(out.as_bytes());
                     }
                 }
-                Err(e) => return die(&format!("cel inbox export: {n}: {e}")),
+                Err(e) => unread(format!("{n}: {e}")),
             }
         }
-        return 0;
+        return rc;
     }
     let Some(name) = ctx.ws_here(ws) else {
         return die(

@@ -240,15 +240,15 @@ _db_answers() {
 }
 
 # Where a decide id lives, open or not: {ws, open, answer_id, via, answer,
-# reasked}; nothing when no mailbox has it. A mailbox that cannot be read is
-# a failure, not an absence: the answer must not be taken for a question this
-# box does not hold.
+# reasked}; nothing when no mailbox has it. Not found while a mailbox could
+# not be read is a failure, not an absence: the answer must not be taken for
+# a question this box does not hold.
 _db_lookup() { # <id>
-  local ws r names all
-  names="$(_decide_all_ws)" || return 1
-  all="$(cmd_inbox export --all-workspaces --if-exists --kind "$_DECIDE_READ_KINDS")" || return 1
-  for ws in $names; do
-    r="$(printf '%s\n' "$all" | sed -n "s/^\[$ws\] //p" | { jq -cs --arg id "$1" --arg ws "$ws" '
+  local ws r all rc=0
+  all="$(_decide_all_records)" || rc=1
+  # only the workspaces with a line that names the id
+  for ws in $({ grep -F "\"$1\"" <<< "$all" || true; } | _decide_records_ws); do
+    r="$(_decide_records_of "$ws" <<< "$all" | { jq -cs --arg id "$1" --arg ws "$ws" '
       (map(select(.kind == "decision" and .to == "owner" and .id == $id)) | first) as $d
       | if $d == null then empty else
           (map(select(.kind == "resolution" and .ref == $id)) | first) as $r
@@ -257,6 +257,7 @@ _db_lookup() { # <id>
              reasked: any(.[]; .kind == "decision" and .reasked_from == $id)} end' 2>/dev/null || true; })"
     [ -z "$r" ] || { printf '%s\n' "$r"; return 0; }
   done
+  return "$rc"
 }
 
 # One of the owner's answers. 1 only when it could not be applied and must be
@@ -361,7 +362,7 @@ _db_undone() { # <id> <lookup json>
 
 _db_refile() { # <ws> <id> <the answer taken back> <who gave it> - under the decide lock
   local mail new rec title asker msg
-  mail="$(cmd_inbox export --workspace "$1")" || return 1
+  mail="$(cmd_inbox export --workspace "$1" --kind "$_DECIDE_READ_KINDS")" || return 1
   # filed again already (a pass that did not save its cursor)
   ! printf '%s\n' "$mail" | jq -se --arg id "$2" 'any(.[]; .kind == "decision" and .reasked_from == $id)' >/dev/null 2>&1 || return 0
   rec="$(printf '%s\n' "$mail" | jq -cs --arg id "$2" "$_DECIDE_LATEST_JQ"' . as $all

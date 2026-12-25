@@ -214,6 +214,14 @@ test_rt_seam_update_window_serves_mail_from_the_installed_runtime() {
   # the library path every bash command mails by (decide, status, steward)
   out="$(source "$CEL_ROOT/lib/rt.sh"; cmd_inbox count --for widget-orch --workspace demo 2>/dev/null)" || return 1
   assert_eq "$out" 0 || return 1
+  # and the reads the bash commands take their records from, so cel decide goes on too
+  local c
+  for c in "export --workspace demo" "export --all-workspaces --kind status" "cursors --workspace demo" workspaces; do
+    # shellcheck disable=SC2086 # the verb and its arguments
+    "$CEL_ROOT/bin/cel" inbox $c >/dev/null 2>"$CEL_INBOX_DIR/err" || { echo "cel inbox $c was refused in the window: $(cat "$CEL_INBOX_DIR/err")"; return 1; }
+  done
+  printf '%s\n' '{"id":"500","ts":"2026-12-20T00:00:00+00:00","to":"owner","from":"demo-orch","kind":"decision","title":"Pick one","fp":"decide:pick","asker":"demo-orch","options":[{"label":"a","tradeoff":"y"}]}' >> "$CEL_INBOX_DIR/demo.jsonl"
+  assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .id)" 500 || return 1
   rm -rf "$CEL_INBOX_DIR"
 }
 

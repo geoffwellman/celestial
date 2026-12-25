@@ -934,7 +934,7 @@ pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since> [<alias>]
   rec="$(solo_review_get "$ws" "$repo" "$n")"
   at="$(jq -r '.at // ""' <<<"${rec:-null}" 2>/dev/null)"
   if [ -z "$rec" ] || [ -z "$at" ] || [ "$(date -d "$at" +%s 2>/dev/null || echo 0)" -lt "$since" ]; then rec=null; fi
-  sent="$(cmd_inbox export --workspace "$(ws_name "$ws")" --if-exists 2>/dev/null \
+  sent="$(set -o pipefail; cmd_inbox export --workspace "$(ws_name "$ws")" --if-exists 2>/dev/null \
     | jq -Rr --arg f "${alias:-$(cel_alias_norm "$repo/pr-$n-review")}" --arg s "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S)" \
       'fromjson? | select(type == "object" and .from == $f and ((.ts // "") >= $s)) | .message // empty | strings' 2>/dev/null)" \
     || { echo "the mail its review alias sent cannot be read from the mailbox of $ws"; return 1; }

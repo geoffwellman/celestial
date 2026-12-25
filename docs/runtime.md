@@ -59,7 +59,8 @@ the runtime when it was moved without `cel update` (a `git pull` by hand), or
 by a `cel update` whose code predates that (the update that installs it).
 Mail does not stop for
 it. The `cel inbox` verbs that only read the mailbox or append to it - `send`,
-`read`, `count`, `wait`, `watch`, `open`, `resolve`, and `whoami` with no
+`read`, `count`, `wait`, `watch`, `open`, `resolve`, `export`, `cursors`,
+`workspaces`, and `whoami` with no
 arguments - are served by the installed runtime, with one line on stderr
 naming both commits. With them goes every bash command that mails or reads
 mail: `cel decide`, `cel here status`, `cel fleet`, `cel agent list`. They are

@@ -162,7 +162,9 @@ command in a child.
   it where no mail is a normal answer); `--kind decision,resolution` keeps only
   the complete lines of those kinds, so a reader of a few kinds reads a small
   answer. A mailbox that cannot be read fails the export, and a script must
-  report that failure rather than read it as no mail.
+  report that failure rather than read it as no mail. With
+  `--all-workspaces` the other mailboxes are still given: the unreadable one
+  is named on stderr and the status is 1.
 - **`cel inbox watch … --parent N` is one process** with no children. It
   sleeps on inotify for the mailbox and on a pidfd for its parent, so it
   neither polls nor starts processes, and it ends the moment the parent

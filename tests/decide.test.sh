@@ -1442,6 +1442,40 @@ test_several_cards_deferred_together_leave_each_the_lock_and_each_a_record() {
   rm -rf "$T"
 }
 
+# ONE MAILBOX THAT CANNOT BE READ HIDES NO OTHER, AND IS NEVER "NO SUCH DECISION": the list shows the rest, names the one
+# and exits 1; a card in a mailbox that can be read is found and closed; an id that is not found is not said to be no
+# decision, as it may be in the one that could not be read.
+test_an_unreadable_mailbox_hides_no_other_and_is_not_no_decision() {
+  _decide_fixture
+  local id out rc=0
+  id="$(_ask_as alpha-orch alpha --title "alpha's question" --option "a::x")"
+  _ask_as bundle-orch bundle --title "bundle's question" --option "a::x" >/dev/null
+  chmod 000 "$CEL_INBOX_DIR/bundle.jsonl"
+  out="$(cmd_decide list --json 2>"$T/err")" || rc=$?
+  assert_eq "$rc $(jq -r .id <<< "$out")" "1 $id" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/err")" "bundle: " || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/err")" "not every decision" || { rm -rf "$T"; return 1; }
+  # one workspace is read alone
+  rc=0; out="$(cmd_decide list --json --workspace alpha 2>"$T/err")" || rc=$?
+  assert_eq "$rc $(jq -r .id <<< "$out") $(cat "$T/err")" "0 $id " || { rm -rf "$T"; return 1; }
+  rc=0; out="$(cmd_decide list --workspace bundle 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "bundle: " || { rm -rf "$T"; return 1; }
+  case "$out" in *"no open owner decisions"*) echo "an unreadable mailbox read as no decisions: $out"; rm -rf "$T"; return 1 ;; esac
+  # the bridge finds what is there, and fails on what it cannot tell
+  assert_eq "$(. "$CEL_ROOT/lib/decide_bridge.sh"; _db_lookup "$id" 2>/dev/null | jq -r '[.ws, .open] | join(" ")')" "alpha true" || { rm -rf "$T"; return 1; }
+  ( . "$CEL_ROOT/lib/decide_bridge.sh"; _db_lookup 123 >/dev/null 2>&1 ) && { echo "an id that may be in the unreadable mailbox was looked up as in none"; rm -rf "$T"; return 1; }
+  rc=0; out="$( (cmd_decide drop 123 --why "moot") 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "one could not be" || { rm -rf "$T"; return 1; }
+  case "$out" in *"no open owner decision with id"*) echo "said to be no decision: $out"; rm -rf "$T"; return 1 ;; esac
+  rc=0; cmd_decide return-due >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
+  (cmd_decide drop "$id" --why "moot") >/dev/null 2>&1 || { echo "a card in a readable mailbox could not be dropped"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json --workspace alpha 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # THE READERS TAKE THE MAILBOX FROM CEL, NOT FROM ITS FILE. The mailbox file is not in the
 # folder at all: a stand-in `cmd_inbox` answers `workspaces` and `export` from a copy of it,
 # and answers no `path`. A reader that still opened <ws>.jsonl would find nothing and answer
