@@ -18,6 +18,7 @@ pub(crate) mod mail_sweep;
 pub(crate) mod mailbox;
 pub(crate) mod mem_restart;
 pub(crate) mod memory;
+pub(crate) mod old_watchers;
 pub(crate) mod orch;
 pub(crate) mod procs;
 pub(crate) mod quota;

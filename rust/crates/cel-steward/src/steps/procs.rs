@@ -34,7 +34,7 @@ extern "C" {
 }
 
 /// `kill -TERM <pid>`: true when it was sent.
-fn term(pid: &str) -> bool {
+pub(super) fn term(pid: &str) -> bool {
     // SAFETY: kill(2) only sends a signal.
     pid.parse::<c_int>()
         .is_ok_and(|p| p > 0 && unsafe { kill(p, 15) } == 0)

@@ -342,6 +342,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(2500);
     send('widget-orch', 'after-recovery', 'alpha');
     await sleep(2000);
+  } else if (sc === 'old-build') {
+    const build = (p) => { try { return require('node:fs').readlinkSync(`/proc/${p}/exe`).split('/').at(-2); } catch { return 'gone'; } };
+    const steward = () => execFileSync('bash', [process.env.CEL_ROOT + '/bin/cel', 'steward', '--step', 'old_watchers'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    r.pid1 = livePid();
+    r.build1 = build(r.pid1);
+    r.saidBefore = steward();
+    r.pidBefore = livePid();
+    execFileSync('ln', ['-sfn', 'now', process.env.XDG_DATA_HOME + '/cel/bin/current']);
+    r.said = steward();
+    send('widget-orch', 'during-downtime', 'beta');
+    r.pid2 = await waitLive(4000, r.pid1);
+    await sleep(2500);
+    r.build2 = build(r.pid2);
+    r.saidAgain = steward();
+    send('widget-orch', 'after-recovery', 'alpha');
+    await sleep(2000);
+    r.pid3 = livePid();
   } else if (sc === 'draft-then-clear' || sc === 'busy-then-idle') {
     send('widget-orch', 'held-msg', 'alpha');
     await sleep(1500);
@@ -476,6 +493,31 @@ test_omp_inbox_dead_watcher_is_recovered_and_downtime_mail_lands_once() {
   assert_eq "$(jq -r '.turn' <<<"$out")" "null"
   assert_eq "$(jq -r '.meUnread' <<<"$out")" "0"
   assert_eq "$(jq -r '.alive' <<<"$out")" "false"
+}
+
+# AN UPDATE REACHES A WATCHER THAT IS ALREADY RUNNING (b277). The hook starts one per session, so it runs the build that
+# was installed then for as long as the agent lives. The steward's old_watchers step ends it, once, and the hook starts
+# one of the installed build; mail sent while none ran wakes the agent like any other, and one of this build is left alone.
+test_omp_inbox_watcher_of_an_old_build_is_replaced_after_an_update_and_no_mail_is_lost() {
+  command -v node >/dev/null || return 0
+  local data out b f; data="$(mktemp -d)"
+  for b in was now; do
+    mkdir -p "$data/cel/bin/$b"
+    for f in cel cel-watchdog cel-agent; do # files of its own, so /proc names the build
+      ln -L "${CEL_SUITE_RT_BIN%/*}/$f" "$data/cel/bin/$b/$f" 2>/dev/null || cp -L "${CEL_SUITE_RT_BIN%/*}/$f" "$data/cel/bin/$b/$f" || return 1
+    done
+  done
+  ln -s was "$data/cel/bin/current"
+  out="$(XDG_DATA_HOME="$data" CEL_RT_ALLOW_SKEW=1 CEL_STEWARD_LOCK="$data/tick.lock" CEL_STEWARD_STATE="$data/steward/state" _delivery old-build)"
+  rm -rf "$data"
+  assert_eq "$(jq -r '.error // ""' <<<"$out")" "" || return 1
+  assert_eq "$(jq -r '[.build1, .build2] | join(" ")' <<<"$out")" "was now" || return 1
+  # before the update there is nothing to end, and the new one is not ended again
+  jq -e '.saidBefore == "" and .pidBefore == .pid1 and .saidAgain == "" and .pid3 == .pid2' <<<"$out" >/dev/null || { jq 'del(.sent, .notes)' <<<"$out"; return 1; }
+  assert_contains "$(jq -r '.said' <<<"$out")" "ended 1 mail watcher of an earlier build" || return 1
+  assert_eq "$(_sent_text "$out" | grep -c during-downtime)" "1" || return 1
+  assert_eq "$(_sent_text "$out" | grep -c after-recovery)" "1" || return 1
+  assert_eq "$(jq -r '.meUnread' <<<"$out")" "0"
 }
 
 # A WATCHER THAT IS GONE IS RESPAWNED, whatever took it: a spawn the kernel

@@ -112,6 +112,7 @@ pub enum Native {
     CiRunners,
     Quota,
     InboxHooks,
+    OldWatchers,
     UnledgeredReport,
     RexGeneration,
     RexSweepNotice,
@@ -400,6 +401,9 @@ pub const STEPS: &[Step] = {
         n("orchestrators", Native::Orchestrators)
             .uses(&[Config, Roster], &[Shell, State, Agents, Mail]),
         n("inbox_hooks", Native::InboxHooks).uses(&[Config, Rex], &[Shell, State, Agents, Mail]),
+        // A mail watcher started before the last install still runs that build.
+        // After the look above, which would find its agent without one.
+        n("old_watchers", Native::OldWatchers).uses(&[], &[Procs]),
         n("sessions_note_roster", Native::SessionsNoteRoster).uses(&[Roster], &[Shell, Agents]),
         // HYGIENE THAT NEED NOT BE FIVE MINUTES FRESH: launch lines older than
         // the installed build, previews of PRs that closed, long-lived servers
@@ -437,13 +441,17 @@ pub fn state_file() -> PathBuf {
     if let Some(s) = std::env::var_os("CEL_STEWARD_STATE").filter(|s| !s.is_empty()) {
         return PathBuf::from(s);
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
+    data_dir().join("cel/steward-state")
+}
+
+/// `${XDG_DATA_HOME:-$HOME/.local/share}`.
+pub(crate) fn data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        });
-    data.join("cel/steward-state")
+        })
 }
 
 thread_local! {
@@ -965,6 +973,7 @@ impl Tick {
             Kind::Native(Native::CiRunners) => steps::runners::run(self),
             Kind::Native(Native::Quota) => steps::quota::run(self),
             Kind::Native(Native::InboxHooks) => steps::hooks::run(self),
+            Kind::Native(Native::OldWatchers) => steps::old_watchers::run(),
             Kind::Native(Native::UnledgeredReport) => steps::unledgered::run(self),
             Kind::Native(Native::RexGeneration) => steps::rex::generation(self),
             Kind::Native(Native::RexSweepNotice) => steps::rex::sweep_notices(self),
