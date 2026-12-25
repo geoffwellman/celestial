@@ -12,6 +12,19 @@ _inbox_sandbox() { CEL_INBOX_DIR="$(mktemp -d)"; export CEL_INBOX_DIR; rt_mail_s
 _inbox_sub() { ( "$@" ); }
 # `cel inbox <args...>` as agent <mailbox> (CEL_ROLE solo), with its status
 _inbox_as() { CEL_ROLE=solo CEL_INBOX_ME="$1" timeout 10 "$CEL_ROOT/bin/cel" inbox "${@:2}" 2>&1; echo "rc=$?"; }
+# THE SWITCHED SET, run in CI: a named few of the tests above run again with every sandbox
+# holding its workspaces in the store (CEL_TEST_SWITCH_WS). Each test is its own process; a failure names it.
+test_a_named_set_of_mail_tests_passes_on_a_switched_workspace() {
+  local t failed=0
+  export CEL_TEST_SWITCH_WS="demo alpha w beta"
+  for t in test_inbox_read_is_once_per_recipient test_inbox_addresses_all_and_filters_by_recipient \
+           test_inbox_all_does_not_consume test_resolve_clears_it_and_only_it \
+           test_open_decision_survives_being_read test_prune_dry_run_changes_nothing \
+           test_read_shows_an_update_as_one_line_not_a_second_item test_inbox_watch_is_single_per_parent_and_reader; do
+    ( "$t" ) || { echo "$t failed on a switched workspace"; failed=1; }
+  done
+  return "$failed"
+}
 
 # An item is delivered ONCE per recipient: the cursor is what makes a Monitor
 # and the catch-up hook safe to run against the same mailbox.

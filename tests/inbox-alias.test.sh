@@ -104,7 +104,8 @@ test_reading_for_the_full_name_finds_the_canonical_mailbox() {
 test_watch_delivers_to_the_canonical_alias_whichever_way_it_was_sent() {
   _ia_setup || return 1
   _ia_cel inbox send "$CANON" "seed" --from orch --workspace demo >/dev/null 2>&1
-  ( CEL_INBOX_ME="$CANON" timeout 6 bash "$CEL_ROOT/bin/cel" inbox watch --workspace demo >"$IA/watch.out" 2>/dev/null & )
+  CEL_INBOX_ME="$CANON" timeout 6 bash "$CEL_ROOT/bin/cel" inbox watch --workspace demo >"$IA/watch.out" 2>/dev/null &
+  local watcher=$!
   sleep 2
   _ia_cel inbox send "$FULL" "by full name" --from orch --workspace demo >/dev/null 2>&1
   _ia_cel inbox send "$CANON" "by alias" --from orch --workspace demo >/dev/null 2>&1
@@ -113,6 +114,8 @@ test_watch_delivers_to_the_canonical_alias_whichever_way_it_was_sent() {
   assert_contains "$out" "by full name"
   assert_contains "$out" "by alias"
   assert_eq "$(printf '%s\n' "$out" | grep -c 'by full name')" "1"
+  # the watch ends before the folder is removed: a store read may still create its files there
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null || true
   rm -rf "$IA"
 }
 
