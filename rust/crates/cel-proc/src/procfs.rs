@@ -76,6 +76,16 @@ impl Proc {
             .map(|p| p.to_string_lossy().into_owned())
     }
 
+    /// `readlink /proc/<pid>/exe`: the program file a process runs, without
+    /// the " (deleted)" the kernel adds once that file is gone.
+    pub fn exe(&self, pid: u32) -> Option<PathBuf> {
+        let link = fs::read_link(self.pid_path(pid).join("exe")).ok()?;
+        let text = link.to_str()?;
+        Some(PathBuf::from(
+            text.strip_suffix(" (deleted)").unwrap_or(text),
+        ))
+    }
+
     /// WHAT A PROCESS COSTS, in KiB: its PSS (`smaps_rollup`'s `Pss:`) where
     /// the kernel offers it - summed RSS counts every shared page once per
     /// process mapping it - else its `VmRSS:`; None when neither is readable.

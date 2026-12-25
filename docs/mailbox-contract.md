@@ -282,6 +282,13 @@ $XDG_RUNTIME_DIR/cel-inbox-watch/<who>.<N>.lock
 `CEL_INBOX_WATCH_LOCK_WAIT` seconds (default 1). A second watcher that cannot
 take it exits 0 without output. The watcher exits when process `N` exits.
 
+**After an update.** A running watcher keeps the build it was started with. The
+steward's `old_watchers` step, each tick, sends TERM to one an agent's hook
+started (`--parent` names its own parent) whose program file is not the
+installed build's; the hook starts another within seconds and counts the unread
+mail then. A watcher started by hand, with no `--parent`, is left alone: nothing
+would start it again.
+
 **Process shapes.** Recognisers (reviewer retirement, run evidence, the
 steward's hook check, `cel doctor`, orphan cleanup) accept both while any
 bash watcher may still run:

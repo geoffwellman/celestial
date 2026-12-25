@@ -59,6 +59,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "orphan_servers",
             "orchestrators",
             "inbox_hooks",
+            "old_watchers",
             "sessions_note_roster",
             "stale_orchestrators",
             "serve_sweep",
