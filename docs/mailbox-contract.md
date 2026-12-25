@@ -1,6 +1,6 @@
 # The mailbox contract
 
-**Mailbox protocol version 1.** Every program that reads or writes a Celestial
+**Mailbox protocol version 2.** Every program that reads or writes a Celestial
 mailbox follows this text: the Rust `cel inbox` (crate `cel-inbox`, formats
 in `cel-format`) - which bash libraries reach through `cmd_inbox`, and which
 files the records `cel decide` forms itself (`cel inbox append`) - the
@@ -10,6 +10,29 @@ would misread is a new version; adding a field readers ignore is not.
 
 Reader-facing behaviour is in [inbox.md](inbox.md). This page is the on-disk
 format and the locking rules.
+
+## Where a workspace's mail is kept
+
+A workspace's mail is held either by its files (`<ws>.jsonl`, its archive and
+its cursors, as protocol 1 kept them) or by its store (`<ws>.db`, in
+inbox.md). One answer says which, and every program asks it on each open: the
+store is in charge when `<ws>.db` says so, otherwise the files are. Where the
+store holds the mail, the files are its sealed copy: read-only (0444), and a
+reader of the files sees the mail as it was at the switch, so a program must
+read the workspace through `cel inbox`, never the file.
+
+`cel store switch <ws>` moves a workspace to the store, `cel store back <ws>`
+moves it to the files, and `cel store reconcile <ws>` takes a line a writer
+appended to a sealed file after the seal, once. Only core and the owner run
+them. Every interrupted step leaves one of the two in charge, whole, and the
+next run finishes it. A `<ws>.db` that is damaged, or a sealed mailbox whose
+store is missing or unrecorded, is refused by name: nothing is read from the
+files in its place.
+
+Protocol 2 exists because a protocol-1 reader would read a switched workspace's
+sealed files and show their old mail. The runtime's own window (lib/rt.sh)
+refuses a runtime whose protocol differs from the checkout's, and says to run
+`cel update`.
 
 ## Files
 

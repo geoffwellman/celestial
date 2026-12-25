@@ -477,7 +477,14 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
         Err(_) => return 1,
     };
     for (i, why) in &refused {
-        sys::err(format!("{}: the resolution of {} is not kept: {why}\n", f.display(), item_ids[*i]).as_bytes());
+        sys::err(
+            format!(
+                "{}: the resolution of {} is not kept: {why}\n",
+                f.display(),
+                item_ids[*i]
+            )
+            .as_bytes(),
+        );
     }
     drop(mb);
     let n = lines.len() - refused.len();

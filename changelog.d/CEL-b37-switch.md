@@ -4,3 +4,8 @@
 
 ### Changed
 - The mailbox protocol is 2. The protocol-2 golden is pinned in `tests/mailbox-golden.test.sh`.
+- `cel inbox resolve --all` keeps every resolution the mailbox accepts when one line is refused, and says which item was not kept.
+
+### Fixed
+- The guard refuses `cel store import|export|switch|back|reconcile` in quoted and path spellings too (`cel store "switch"`, `/bin/cel store back`), not only the plain one.
+- A cap warning whose thread cannot start is said, and what it owed is tried again by the reaper.

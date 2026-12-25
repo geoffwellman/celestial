@@ -5,7 +5,7 @@
 
 mod common;
 
-use cel_format::mailboxes::{append_batch, Mailboxes};
+use cel_format::mailboxes::append_batch;
 use cel_store::holder::{holder, Holder};
 use cel_store::mixed;
 use common::*;
@@ -25,8 +25,11 @@ fn batch_child() {
     let lines = std::env::var("KILL_LINES").unwrap();
     let mb = mixed::open(&dir);
     let held = mb.hold(WS).unwrap();
-    let refused = append_batch(&*held, &lines.split('\n').map(String::from).collect::<Vec<_>>())
-        .unwrap();
+    let refused = append_batch(
+        &*held,
+        &lines.split('\n').map(String::from).collect::<Vec<_>>(),
+    )
+    .unwrap();
     println!("CHILD refused {}", refused.len());
     std::process::exit(0);
 }
@@ -63,7 +66,11 @@ fn a_batch_killed_before_its_commit_is_kept_by_no_line_and_the_next_run_keeps_ea
     let items = batch(&["2001", "2002", "2003"]);
 
     let killed = child_append(&d, &items, true);
-    assert_eq!(killed.status.code(), Some(KILLED), "the child was killed before its commit");
+    assert_eq!(
+        killed.status.code(),
+        Some(KILLED),
+        "the child was killed before its commit"
+    );
     assert_eq!(
         holder(&d, WS).unwrap(),
         Holder::Store,
@@ -96,9 +103,7 @@ fn a_line_the_store_refuses_is_left_out_and_the_good_lines_are_kept() {
     let mb = mixed::open(&d);
     // A literal tab inside a string: cel's reader takes it, the store's JSON
     // reader does not, so the store refuses the line.
-    let bad = format!(
-        "{{\"id\":\"2002\",\"ts\":\"t\",\"to\":\"root\",\"from\":\"ana\",\"kind\":\"status\",\"message\":\"tab\there\"}}"
-    );
+    let bad = "{\"id\":\"2002\",\"ts\":\"t\",\"to\":\"root\",\"from\":\"ana\",\"kind\":\"status\",\"message\":\"tab\there\"}".to_string();
     let lines = vec![
         line("2001", "status", "ana", "root", "good one"),
         bad,
