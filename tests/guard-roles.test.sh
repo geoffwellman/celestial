@@ -850,7 +850,9 @@ test_store_switch_back_and_reconcile_are_cores_and_the_owners_only() {
   for r in solo orchestrator root member lead; do
     for c in 'cel store switch widget' 'cel store back widget' 'cel store reconcile widget' \
              'cel store  switch   widget' 'bin/cel store back widget' '/usr/local/bin/cel store reconcile widget' \
-             'cel store switch widget && cel inbox read' './cel store back widget'; do
+             'cel store switch widget && cel inbox read' './cel store back widget' \
+             'cel store "switch" widget' 'cel "store" back widget' '/bin/cel store reconcile widget' \
+             'bash -c "cel store switch widget"' 'cel store switch widget | cat'; do
       case "$(guard_classify $r "$c")" in deny*) ;; *) echo "$r allowed: $c"; return 1;; esac
     done
   done
