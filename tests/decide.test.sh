@@ -93,6 +93,7 @@ test_list_narrows_to_a_workspace_and_an_asker() {
 # line included - and a status line that only mentions a decision's kind in
 # its text is not a decision.
 test_list_reads_past_other_mail_and_a_torn_line() {
+  rt_mail_cannot_switch "writes a torn line into the mailbox file" && return 0
   _decide_fixture
   local id f; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x")"
   f="$CEL_INBOX_DIR/alpha.jsonl"
@@ -108,6 +109,7 @@ test_list_reads_past_other_mail_and_a_torn_line() {
 # A MAILBOX WITH NO DECISIONS IS NO DECISIONS, under errexit and pipefail too, whatever the call's shape; one that cannot
 # be read is an error (status 1) in every shape.
 test_open_json_reads_a_mailbox_with_no_decisions_as_none_under_errexit() {
+  rt_mail_cannot_switch "writes a corrupt line into the mailbox file" && return 0
   _decide_fixture
   local f out
   f="$CEL_INBOX_DIR/alpha.jsonl"
@@ -178,6 +180,7 @@ test_drop_resolves_and_tells_the_asker() {
 }
 
 test_migrate_dry_run_lists_only_reminders_and_apply_keeps_real_decisions() {
+  rt_mail_cannot_switch "rewrites the mailbox file with migrate" && return 0
   _decide_fixture
   local f="$CEL_INBOX_DIR/alpha.jsonl"
   printf '%s\n' \
@@ -230,6 +233,7 @@ test_numeric_free_text_is_an_answer() {
 
 # Two answers racing (double-click, two tabs) resolve once and tell the asker once.
 test_concurrent_answers_resolve_once() {
+  rt_mail_cannot_switch "counts resolutions in the mailbox file with jq" && return 0
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "race" --option "a::x")"
   local i; for i in 1 2 3 4 5; do ( cmd_decide answer "$id" 1 --by ana >/dev/null 2>&1 ) & done; wait
@@ -244,6 +248,7 @@ test_concurrent_answers_resolve_once() {
 # write. While decide holds it, the Rust writers wait; then the question
 # closes once, whoever goes first.
 test_inbox_resolve_and_owner_mail_wait_for_the_decide_lock() {
+  rt_mail_cannot_switch "counts resolutions in the mailbox file with jq" && return 0
   _decide_fixture
   local id rc i
   id="$(_ask_as alpha-orch alpha --title "held" --option "a::x")"
@@ -374,6 +379,7 @@ test_answer_if_recommended_must_be_the_option_answered() {
 # A question settled in chat, made moot by a merge, or replaced by a newer one
 # can be closed by the orchestrator that asked it, not only by the owner.
 test_withdraw_by_the_asker_resolves_it() {
+  rt_mail_cannot_switch "reads the withdrawal from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "still needed?")"
   CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$id" --why "settled in chat" >/dev/null 2>&1
@@ -396,6 +402,7 @@ test_withdraw_by_anyone_else_is_refused() {
 }
 
 test_ask_supersedes_closes_the_old_one_and_links_it() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local old new; old="$(_ask_as alpha-orch alpha --title "old shape")"
   new="$(_ask_as alpha-orch alpha --title "new shape" --supersedes "$old")"
@@ -427,6 +434,7 @@ test_supersedes_with_a_same_title_reask_is_refused() {
 
 # The owner's history shows why a question went away.
 test_withdraw_reason_is_in_the_resolution_message() {
+  rt_mail_cannot_switch "reads the resolution from the mailbox file with jq" && return 0
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "why gone?")"
   CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$id" --why "merged in another PR" >/dev/null 2>&1
@@ -617,6 +625,7 @@ _decide_rec() { # <id> -> the decision record as filed in alpha
 }
 
 test_route_goes_to_the_role_holders_of_the_askers_product() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_people_fixture
   local id r; id="$(_ask_as atlas-orch alpha --title "ship the qa build?" --topic qa)"
   r="$(_decide_rec "$id")"
@@ -633,6 +642,7 @@ test_route_goes_to_the_role_holders_of_the_askers_product() {
 }
 
 test_route_falls_back_to_the_owners_and_defaults_to_topic_owner() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_people_fixture
   local id; id="$(_ask_as atlas-orch alpha --title "cut a release?" --topic release)"
   assert_eq "$(_decide_rec "$id" | jq -c .route)" '{"role":"release","product":"atlas","people":["sam"]}' || { rm -rf "$T"; return 1; }
@@ -669,6 +679,7 @@ test_without_people_nothing_is_routed_and_answering_is_unchanged() {
 }
 
 test_answer_by_must_be_this_logins_person() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_people_fixture
   local id out; id="$(_ask_as atlas-orch alpha --title "qa q" --topic qa --option "a::x")"
   _decide_me jo
@@ -683,6 +694,7 @@ test_answer_by_must_be_this_logins_person() {
 }
 
 test_a_non_holder_is_refused_and_an_owner_override_is_recorded() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_people_fixture
   local id out; id="$(_ask_as atlas-orch alpha --title "qa q" --topic qa --option "a::x")"
   _decide_me ann
@@ -759,6 +771,7 @@ test_a_detached_agent_with_leftover_identity_cannot_answer_or_drop() {
 # resolution records how it was given: shell here (the dashboard and Focus
 # Flow have their own tests).
 test_a_shell_answer_needs_a_terminal_and_records_how_it_was_given() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id d out
   id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
@@ -808,6 +821,7 @@ _dp_rex_pane() { # <REX_BLOCK> <REX_SESSION> - this cel in a shell in a Rex pane
   _dp 1305 systemd 1 "$_DP_USER/init.scope"
 }
 test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id out agent="$_DP_USER/cel.slice/cel-agents.slice/cel-agent-alpha-orch-1-2.scope"
   export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
@@ -851,6 +865,7 @@ test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
 # names a session no receipt is left in: a person's shell in either is an agent's
 # pane, so its answer is refused. A person's own pane is still answered.
 test_decide_counts_a_shell_in_a_product_session_as_an_agents() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id out
   export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
@@ -1092,6 +1107,7 @@ _todo_res() { # <id> - its resolution in alpha, the to-do fields
 # mailed to the asker as `TO-DO "<title>": ...`. A question's answer is no
 # answer to a to-do.
 test_a_todo_is_answered_task_not_for_me_or_done_and_the_asker_is_told() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local a b c out mail
   a="$(_todo_as alpha-orch alpha --title "Add the production payments key" --happened "$TODO_HAPPENED" --action "Paste the key into the secrets store")"
@@ -1173,6 +1189,7 @@ _aged() { # <id> <days> - the card was first asked <days> ago
 _listed() { cmd_decide list --json "$@" 2>/dev/null | jq -r '.id' | tr '\n' ' '; }
 
 test_defer_takes_a_card_out_of_the_queue_and_the_tick_brings_it_back_and_the_asker_is_told() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _defer_fixture
   local id keep; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x" --option "b::y" --recommend 2)"
   keep="$(_ask_as alpha-orch alpha --title "other" --option "a::x")"
@@ -1204,6 +1221,7 @@ test_defer_takes_a_card_out_of_the_queue_and_the_tick_brings_it_back_and_the_ask
 # A person brings a deferred card back early: back in the queue now, its asker
 # told who did it; a card in the queue is refused, and a second return finds nothing.
 test_return_brings_a_deferred_card_back_now_and_says_who() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _defer_fixture
   local id keep; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x")"
   keep="$(_ask_as alpha-orch alpha --title "other" --option "a::x")"
@@ -1289,6 +1307,7 @@ test_defer_until_a_pr_lands_is_checked_at_defer_time_and_by_the_tick() {
 # THE LEAD'S RULING: after a return the card is new to the owner. Its age runs
 # from the return; when it was first asked is kept beside it and in ts.
 test_a_card_that_came_back_is_new_in_the_queue_and_keeps_when_it_was_first_asked() {
+  rt_mail_cannot_switch "ages a card by rewriting the mailbox file (_aged)" && return 0
   _defer_fixture
   local old new j; old="$(_ask_as alpha-orch alpha --title "ancient" --option "a::x")"
   _aged "$old" 69
@@ -1338,6 +1357,7 @@ test_a_deferred_card_can_still_be_answered_dropped_and_withdrawn_and_a_reask_kee
 }
 
 test_only_a_person_defers_an_agent_never_does_not_even_for_its_own_card() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _defer_fixture
   local id out role; id="$(_ask_as alpha-orch alpha --title "mine" --option "x::1")"
   for role in solo lead member; do
@@ -1364,6 +1384,7 @@ test_only_a_person_defers_an_agent_never_does_not_even_for_its_own_card() {
 }
 
 test_answer_recommended_takes_the_recommended_option_and_refuses_a_card_with_none() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _defer_fixture
   local id none out
   id="$(_ask_as alpha-orch alpha --title "pick" --option "flat::quick" --option "glossy::slow" --recommend 2)"
@@ -1391,6 +1412,7 @@ test_answer_recommended_takes_the_recommended_option_and_refuses_a_card_with_non
 }
 
 test_several_cards_are_each_handled_on_their_own_and_reported_one_line_apiece() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file with jq" && return 0
   _defer_fixture
   local a b c out rc ids
   a="$(_ask_as alpha-orch alpha --title "A" --option "x::1" --option "y::2" --recommend 2)"
@@ -1430,6 +1452,7 @@ test_several_cards_are_each_handled_on_their_own_and_reported_one_line_apiece() 
 }
 
 test_several_cards_deferred_together_leave_each_the_lock_and_each_a_record() {
+  rt_mail_cannot_switch "reads the decision records from the mailbox file" && return 0
   _defer_fixture
   local i ids=()
   for i in 1 2 3 4; do ids+=("$(_ask_as alpha-orch alpha --title "card $i" --option "x::1")"); done
