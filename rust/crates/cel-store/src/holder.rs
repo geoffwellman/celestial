@@ -136,7 +136,10 @@ mod tests {
         std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
         seal(&d.join("w.jsonl"));
         let e = holder(&d, "w").unwrap_err().to_string();
-        assert!(e.contains("w.jsonl") && e.contains("unknown, not empty"), "{e}");
+        assert!(
+            e.contains("w.jsonl") && e.contains("unknown, not empty"),
+            "{e}"
+        );
         assert!(!d.join("w.db").exists(), "a refusal makes nothing");
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -148,7 +151,10 @@ mod tests {
         let e = holder(&d, "w").unwrap_err().to_string();
         assert!(e.contains("w.db"), "{e}");
         assert!(!d.join("nowhere.db").exists());
-        assert!(Store::at(&d).open_write("w").is_err(), "a write refuses it too");
+        assert!(
+            Store::at(&d).open_write("w").is_err(),
+            "a write refuses it too"
+        );
         assert!(!d.join("nowhere.db").exists(), "and makes no target");
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -182,6 +188,57 @@ mod tests {
         drop(s.open_write("w").unwrap());
         let e = holder(&d, "w").unwrap_err().to_string();
         assert!(e.contains("w.jsonl") && e.contains("no record"), "{e}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_store_that_is_not_a_database_is_refused_naming_it() {
+        let d = tmp("damaged");
+        std::fs::write(d.join("w.db"), "not a database, damaged on disk\n").unwrap();
+        let e = holder(&d, "w").unwrap_err().to_string();
+        assert!(e.contains("w.db"), "{e}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_store_of_another_workspace_is_refused_naming_it() {
+        let d = tmp("other-ws");
+        drop(Store::at(&d).open_write("x").unwrap());
+        std::fs::copy(d.join("x.db"), d.join("w.db")).unwrap();
+        let e = holder(&d, "w").unwrap_err().to_string();
+        assert!(e.contains("w.db"), "{e}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_store_in_charge_after_a_switch_is_the_store() {
+        let d = tmp("in-charge");
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
+        crate::switch::switch(&d, "w").unwrap().unwrap();
+        assert_eq!(holder(&d, "w").unwrap(), Holder::Store);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_switch_that_stopped_after_its_seal_before_the_store_took_charge_is_the_files() {
+        let d = tmp("stopped");
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
+        crate::switch::switch(&d, "w").unwrap().unwrap();
+        let conn = Store::at(&d).open_write("w").unwrap();
+        conn.execute("DELETE FROM meta WHERE key = 'authority'", [])
+            .unwrap();
+        drop(conn);
+        assert!(sealed(&d, "w").unwrap());
+        assert_eq!(holder(&d, "w").unwrap(), Holder::Files);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_unsealed_store_not_in_charge_is_the_files() {
+        let d = tmp("unsealed-store");
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
+        drop(Store::at(&d).open_write("w").unwrap());
+        assert_eq!(holder(&d, "w").unwrap(), Holder::Files);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

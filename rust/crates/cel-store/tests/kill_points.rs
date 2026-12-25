@@ -17,7 +17,8 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const KILLED: i32 = 99;
-const LATE: &str = r#"{"id":"2000","ts":"t","to":"root","from":"late","kind":"status","message":"a late writer"}"#;
+const LATE: &str =
+    r#"{"id":"2000","ts":"t","to":"root","from":"late","kind":"status","message":"a late writer"}"#;
 
 /// The child: runs one command in this process when a parent test asks for it.
 /// Without the parent's environment it does nothing.
@@ -83,7 +84,9 @@ fn ran(o: Output) -> Ran {
 
 /// Runs `verb` in a child that exits at `step`, as a kill would leave things.
 fn killed_at(dir: &Path, verb: &str, step: &str) -> Ran {
-    let out = child_cmd(dir, verb, &[], &[("CEL_STORE_KILL", step)]).output().unwrap();
+    let out = child_cmd(dir, verb, &[], &[("CEL_STORE_KILL", step)])
+        .output()
+        .unwrap();
     let r = ran(out);
     assert_eq!(r.code, KILLED, "{verb} is killed at {step}: {}", r.said);
     r
@@ -121,7 +124,11 @@ fn touch(p: &Path) {
 /// The modes a switched and brought-back workspace has, as `seed` gave them.
 fn assert_modes_as_seeded(d: &Path) {
     assert_eq!(mode(&d.join("w.jsonl")), 0o644, "the mailbox's mode");
-    assert_eq!(mode(&d.join("w.archive.jsonl")), 0o640, "the archive's mode");
+    assert_eq!(
+        mode(&d.join("w.archive.jsonl")),
+        0o640,
+        "the archive's mode"
+    );
     assert_eq!(mode(&d.join("w.ana.cursor")), 0o640, "a cursor's mode");
     assert_eq!(mode(&d.join("w.root.ana.cursor")), 0o604, "a cursor's mode");
 }
@@ -134,7 +141,11 @@ fn a_switch_killed_at_each_step_is_finished_by_the_next_switch() {
         let before = text(&d, "w.jsonl");
         let mut fd = writer(&d);
         killed_at(&d, "switch", step);
-        let want = if step == "in-charge" { Holder::Store } else { Holder::Files };
+        let want = if step == "in-charge" {
+            Holder::Store
+        } else {
+            Holder::Files
+        };
         assert_eq!(holder(&d, WS).unwrap(), want, "{step}: who is in charge");
         late(&mut fd, LATE);
         let second = run(&d, "switch");
@@ -143,7 +154,11 @@ fn a_switch_killed_at_each_step_is_finished_by_the_next_switch() {
             "{step}: the next switch: {}",
             second.said
         );
-        assert_eq!(holder(&d, WS).unwrap(), Holder::Store, "{step}: switched after it");
+        assert_eq!(
+            holder(&d, WS).unwrap(),
+            Holder::Store,
+            "{step}: switched after it"
+        );
         back_it(&d, WS);
         assert_eq!(
             text(&d, "w.jsonl"),
@@ -163,8 +178,10 @@ fn prune_two(mb: &dyn Mailboxes, ws: &str) {
         .lines()
         .partition(|l| l.contains("\"id\":\"900\"") || l.contains("\"id\":\"1050\""));
     let held = mb.hold(ws).unwrap();
-    held.archive(format!("{}\n", gone.join("\n")).as_bytes()).unwrap();
-    held.rewrite(format!("{}\n", kept.join("\n")).as_bytes()).unwrap();
+    held.archive(format!("{}\n", gone.join("\n")).as_bytes())
+        .unwrap();
+    held.rewrite(format!("{}\n", kept.join("\n")).as_bytes())
+        .unwrap();
 }
 
 const BACK_STEPS: [&str; 7] = [
@@ -179,7 +196,8 @@ const BACK_STEPS: [&str; 7] = [
 
 #[test]
 fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled() {
-    let uses: [(&str, fn(&dyn Mailboxes, &str)); 2] = [("grows", use_it), ("shrinks", prune_two)];
+    type Use = fn(&dyn Mailboxes, &str);
+    let uses: [(&str, Use); 2] = [("grows", use_it), ("shrinks", prune_two)];
     for (shape, using) in uses {
         for step in BACK_STEPS {
             let d = folder(&format!("back-{shape}-{step}"));
@@ -190,8 +208,16 @@ fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled(
             using(&*mb, WS);
             let held = Store::at(&d).bytes(WS).unwrap();
             killed_at(&d, "back", step);
-            let want = if step == "flipped" { Holder::Files } else { Holder::Store };
-            assert_eq!(holder(&d, WS).unwrap(), want, "{shape} {step}: who is in charge");
+            let want = if step == "flipped" {
+                Holder::Files
+            } else {
+                Holder::Store
+            };
+            assert_eq!(
+                holder(&d, WS).unwrap(),
+                want,
+                "{shape} {step}: who is in charge"
+            );
             late(&mut fd, LATE);
             let second = run(&d, "back");
             assert!(
@@ -224,7 +250,11 @@ fn a_reconcile_after_a_kill_takes_the_late_line_and_the_bring_back_then_writes_i
     killed_at(&d, "back", "written");
     late(&mut fd, LATE);
     let r = run(&d, "reconcile");
-    assert!(r.said.contains("finished the bring-back that stopped"), "{}", r.said);
+    assert!(
+        r.said.contains("finished the bring-back that stopped"),
+        "{}",
+        r.said
+    );
     assert!(r.said.contains("took 1 late line"), "{}", r.said);
     back_it(&d, WS);
     let mut want = held;
@@ -239,7 +269,11 @@ fn a_switch_killed_at_sealed_can_be_switched_again_and_keeps_the_modes_it_sealed
     let d = folder("sealed-again");
     seed(&d, WS);
     killed_at(&d, "switch", "sealed");
-    assert_eq!(mode(&d.join("w.jsonl")), 0o444, "sealed by the first switch");
+    assert_eq!(
+        mode(&d.join("w.jsonl")),
+        0o444,
+        "sealed by the first switch"
+    );
     let again = run(&d, "switch");
     assert!(again.said.starts_with("CHILD said"), "{}", again.said);
     back_it(&d, WS);
@@ -262,8 +296,15 @@ fn an_empty_store_beside_sealed_files_is_refused_and_the_files_are_not_read() {
     assert!(switch(&d, WS).is_err(), "a switch refuses it too");
     assert!(back(&d, WS).is_err(), "a bring-back refuses it");
     assert!(reconcile(&d, WS).is_err(), "and a reconcile");
-    assert!(mixed::open(&d).look(WS).is_err(), "a read refuses it: not the files' old mail");
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), sealed, "the files are not touched");
+    assert!(
+        mixed::open(&d).look(WS).is_err(),
+        "a read refuses it: not the files' old mail"
+    );
+    assert_eq!(
+        std::fs::read(d.join("w.jsonl")).unwrap(),
+        sealed,
+        "the files are not touched"
+    );
     assert_eq!(mode(&d.join("w.jsonl")), 0o444);
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -288,10 +329,22 @@ fn a_store_with_no_import_record_beside_sealed_files_is_refused() {
 fn a_switch_whose_commit_took_effect_but_reported_an_error_leaves_the_store_in_charge() {
     let d = folder("commit-error");
     seed(&d, WS);
-    let r = ran(child_cmd(&d, "switch", &[], &[("CEL_STORE_FAIL", "in-charge")]).output().unwrap());
+    let r = ran(
+        child_cmd(&d, "switch", &[], &[("CEL_STORE_FAIL", "in-charge")])
+            .output()
+            .unwrap(),
+    );
     assert!(r.said.starts_with("CHILD failed"), "{}", r.said);
-    assert_eq!(holder(&d, WS).unwrap(), Holder::Store, "the store is in charge: checked");
-    assert_eq!(mode(&d.join("w.jsonl")), 0o444, "the files stay sealed: nothing was undone");
+    assert_eq!(
+        holder(&d, WS).unwrap(),
+        Holder::Store,
+        "the store is in charge: checked"
+    );
+    assert_eq!(
+        mode(&d.join("w.jsonl")),
+        0o444,
+        "the files stay sealed: nothing was undone"
+    );
     back_it(&d, WS);
     assert_modes_as_seeded(&d);
     std::fs::remove_dir_all(d).unwrap();
@@ -301,10 +354,22 @@ fn a_switch_whose_commit_took_effect_but_reported_an_error_leaves_the_store_in_c
 fn a_switch_whose_commit_did_not_take_effect_undoes_the_seal() {
     let d = folder("seal-undone");
     seed(&d, WS);
-    let r = ran(child_cmd(&d, "switch", &[], &[("CEL_STORE_FAIL", "in-charge-before")]).output().unwrap());
+    let r = ran(
+        child_cmd(&d, "switch", &[], &[("CEL_STORE_FAIL", "in-charge-before")])
+            .output()
+            .unwrap(),
+    );
     assert!(r.said.starts_with("CHILD failed"), "{}", r.said);
-    assert_eq!(holder(&d, WS).unwrap(), Holder::Files, "the files are in charge");
-    assert_eq!(mode(&d.join("w.jsonl")), 0o644, "unsealed again: the store did not take it");
+    assert_eq!(
+        holder(&d, WS).unwrap(),
+        Holder::Files,
+        "the files are in charge"
+    );
+    assert_eq!(
+        mode(&d.join("w.jsonl")),
+        0o644,
+        "unsealed again: the store did not take it"
+    );
     assert_modes_as_seeded(&d);
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -319,7 +384,11 @@ fn a_back_that_waited_for_the_locks_asks_again_and_finds_the_files_in_charge() {
     let first = child_cmd(
         &d,
         "back",
-        &[("CEL_STORE_PAUSE", Path::new("written")), ("CEL_STORE_MARK", m1.as_path()), ("CEL_STORE_GO", g1.as_path())],
+        &[
+            ("CEL_STORE_PAUSE", Path::new("written")),
+            ("CEL_STORE_MARK", m1.as_path()),
+            ("CEL_STORE_GO", g1.as_path()),
+        ],
         &[],
     )
     .spawn()
@@ -328,7 +397,11 @@ fn a_back_that_waited_for_the_locks_asks_again_and_finds_the_files_in_charge() {
     let second = child_cmd(
         &d,
         "back",
-        &[("CEL_STORE_PAUSE", Path::new("checked")), ("CEL_STORE_MARK", m2.as_path()), ("CEL_STORE_GO", g2.as_path())],
+        &[
+            ("CEL_STORE_PAUSE", Path::new("checked")),
+            ("CEL_STORE_MARK", m2.as_path()),
+            ("CEL_STORE_GO", g2.as_path()),
+        ],
         &[],
     )
     .spawn()
@@ -340,7 +413,11 @@ fn a_back_that_waited_for_the_locks_asks_again_and_finds_the_files_in_charge() {
     touch(&g2);
     let second = ran(second.wait_with_output().unwrap());
     assert!(second.said.contains("not switched"), "{}", second.said);
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), before, "the second wrote nothing");
+    assert_eq!(
+        std::fs::read(d.join("w.jsonl")).unwrap(),
+        before,
+        "the second wrote nothing"
+    );
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -353,7 +430,11 @@ fn a_switch_that_waited_for_the_locks_finds_the_store_already_in_charge() {
     let first = child_cmd(
         &d,
         "switch",
-        &[("CEL_STORE_PAUSE", Path::new("sealed")), ("CEL_STORE_MARK", m1.as_path()), ("CEL_STORE_GO", g1.as_path())],
+        &[
+            ("CEL_STORE_PAUSE", Path::new("sealed")),
+            ("CEL_STORE_MARK", m1.as_path()),
+            ("CEL_STORE_GO", g1.as_path()),
+        ],
         &[],
     )
     .spawn()
@@ -362,7 +443,11 @@ fn a_switch_that_waited_for_the_locks_finds_the_store_already_in_charge() {
     let second = child_cmd(
         &d,
         "switch",
-        &[("CEL_STORE_PAUSE", Path::new("checked")), ("CEL_STORE_MARK", m2.as_path()), ("CEL_STORE_GO", g2.as_path())],
+        &[
+            ("CEL_STORE_PAUSE", Path::new("checked")),
+            ("CEL_STORE_MARK", m2.as_path()),
+            ("CEL_STORE_GO", g2.as_path()),
+        ],
         &[],
     )
     .spawn()
@@ -385,7 +470,11 @@ fn while_a_back_runs_a_writer_cannot_get_the_lock_it_writes_under() {
     let paused = child_cmd(
         &d,
         "back",
-        &[("CEL_STORE_PAUSE", Path::new("written")), ("CEL_STORE_MARK", m.as_path()), ("CEL_STORE_GO", g.as_path())],
+        &[
+            ("CEL_STORE_PAUSE", Path::new("written")),
+            ("CEL_STORE_MARK", m.as_path()),
+            ("CEL_STORE_GO", g.as_path()),
+        ],
         &[],
     )
     .spawn()
@@ -393,9 +482,16 @@ fn while_a_back_runs_a_writer_cannot_get_the_lock_it_writes_under() {
     wait_for(&m);
     // The files are writable now (0600, the store in charge). A writer that
     // opens them still has to take the mailbox's lock, and the back holds it.
-    assert_eq!(mode(&d.join("w.jsonl")), 0o600, "writable while the bring-back writes");
+    assert_eq!(
+        mode(&d.join("w.jsonl")),
+        0o600,
+        "writable while the bring-back writes"
+    );
     let fd = writer(&d);
-    assert!(!cel_format::lock::try_lock(&fd).unwrap(), "the lock is held by the back");
+    assert!(
+        !cel_format::lock::try_lock(&fd).unwrap(),
+        "the lock is held by the back"
+    );
     touch(&g);
     assert_eq!(ran(paused.wait_with_output().unwrap()).code, 0);
     std::fs::remove_dir_all(d).unwrap();
@@ -426,9 +522,16 @@ fn a_follow_of_a_refused_workspace_begins_at_the_end_once_it_can_be_read() {
             )],
         )
         .unwrap();
-    assert!(watcher.new_lines().is_empty(), "the old mail is not announced");
+    assert!(
+        watcher.new_lines().is_empty(),
+        "the old mail is not announced"
+    );
     late(&mut fd, LATE);
     let announced = watcher.new_lines();
-    assert_eq!(announced.len(), 1, "a line written after the repair is announced");
+    assert_eq!(
+        announced.len(),
+        1,
+        "a line written after the repair is announced"
+    );
     std::fs::remove_dir_all(d).unwrap();
 }

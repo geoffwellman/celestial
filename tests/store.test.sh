@@ -95,25 +95,27 @@ test_store_import_takes_back_a_mailbox_that_went_away() {
   _store_fixture
   local S out; S="$(mktemp -d)"
   _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S"; return 1; }
-  local away f kept went back
+  local away f kept went went_also back back_also
   away="$(mktemp -d)"
   for f in widget.jsonl widget.archive.jsonl; do
     kept="its mailbox file is gone and the store holds 8 lines of it - not imported"
-    went="0 records, 1 archive, 2 cursors - removed (its file is gone)" back="6 records, 1 archive, 2 cursors - imported"
+    went="0 records, 1 archive, 2 cursors" went_also="removed its mailbox (its file is gone)"
+    back="6 records, 1 archive, 2 cursors" back_also="imported its mailbox"
     if [ "$f" = widget.archive.jsonl ]; then
       kept="its archive file is gone and the store holds 1 lines of it - not imported"
-      went="6 records, 0 archive, 2 cursors - imported" back="6 records, 1 archive, 2 cursors - unchanged"
+      went="6 records, 0 archive, 2 cursors" went_also="removed its archive (its file is gone)"
+      back="6 records, 1 archive, 2 cursors" back_also="imported its archive"
     fi
     mv "$F/$f" "$away/"
     out="$(_store import --from "$F" --to "$S" 2>&1)" && { echo "import dropped $f unasked: $out"; rm -rf "$F" "$S" "$away"; return 1; }
     assert_contains "$out" "widget: $kept" || { rm -rf "$F" "$S" "$away"; return 1; }
     assert_contains "$out" "alpha: 1 records" || { rm -rf "$F" "$S" "$away"; return 1; }
     out="$(_store import --from "$F" --to "$S" --replace widget)"
-    assert_contains "$out" "widget: $went" || { rm -rf "$F" "$S" "$away"; return 1; }
+    assert_contains "$out" "widget: $went" && assert_contains "$out" "$went_also" || { rm -rf "$F" "$S" "$away"; return 1; }
     out="$(_store verify --from "$F" --to "$S")" || { echo "after $f went: $out"; rm -rf "$F" "$S" "$away"; return 1; }
     mv "$away/$f" "$F/"
     out="$(_store import --from "$F" --to "$S")"
-    assert_contains "$out" "widget: $back" || { rm -rf "$F" "$S" "$away"; return 1; }
+    assert_contains "$out" "widget: $back" && assert_contains "$out" "$back_also" || { rm -rf "$F" "$S" "$away"; return 1; }
     out="$(_store verify --from "$F" --to "$S")" || { echo "after $f came back: $out"; rm -rf "$F" "$S" "$away"; return 1; }
     assert_contains "$out" "widget: 6 records, 1 archive, 2 cursors - identical" || { rm -rf "$F" "$S" "$away"; return 1; }
   done

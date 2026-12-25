@@ -24,21 +24,39 @@ fn a_switched_workspace_used_in_the_store_comes_back_as_the_store_held_it() {
 
     back_it(&d, WS);
 
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), held_mail, "the mailbox bytes");
+    assert_eq!(
+        std::fs::read(d.join("w.jsonl")).unwrap(),
+        held_mail,
+        "the mailbox bytes"
+    );
     assert_eq!(
         std::fs::read(d.join("w.archive.jsonl")).unwrap(),
         held_archive,
         "the archive bytes"
     );
     assert_eq!(mode(&d.join("w.jsonl")), 0o644, "the mailbox's mode");
-    assert_eq!(mode(&d.join("w.archive.jsonl")), 0o640, "the archive's mode");
+    assert_eq!(
+        mode(&d.join("w.archive.jsonl")),
+        0o640,
+        "the archive's mode"
+    );
     assert_eq!(mode(&d.join("w.ana.cursor")), 0o640, "a cursor's mode");
     assert_eq!(mode(&d.join("w.root.ana.cursor")), 0o604, "a cursor's mode");
     let files = Files::open(&d);
-    assert_eq!(ids(&*files, WS), held_ids, "a protocol-1 reader sees the same records");
-    assert_eq!(files.cursor(WS, "root", None).unwrap().unwrap().mark, held_root);
+    assert_eq!(
+        ids(&*files, WS),
+        held_ids,
+        "a protocol-1 reader sees the same records"
+    );
+    assert_eq!(
+        files.cursor(WS, "root", None).unwrap().unwrap().mark,
+        held_root
+    );
     let mut watcher = files.follow(WS);
-    assert!(watcher.new_lines().is_empty(), "a watcher started now announces nothing old");
+    assert!(
+        watcher.new_lines().is_empty(),
+        "a watcher started now announces nothing old"
+    );
     std::fs::remove_dir_all(d).unwrap();
 }
 

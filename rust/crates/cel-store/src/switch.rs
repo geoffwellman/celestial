@@ -67,8 +67,10 @@ fn pause_at(step: &str) {
     if !seam("CEL_STORE_PAUSE", step) {
         return;
     }
-    let (Ok(mark), Ok(go)) = (std::env::var("CEL_STORE_MARK"), std::env::var("CEL_STORE_GO"))
-    else {
+    let (Ok(mark), Ok(go)) = (
+        std::env::var("CEL_STORE_MARK"),
+        std::env::var("CEL_STORE_GO"),
+    ) else {
         return;
     };
     let _ = fs::write(&mark, step);
@@ -384,6 +386,7 @@ pub(crate) fn open_back(conn: &Connection) -> io::Result<Option<Open>> {
 ///   at `b` - unless the first byte after `b` is a zero: that is the size change
 ///   (a file grown with zeros), and the late bytes follow `e`. A file shrunk
 ///   below `b` keeps its first `pre` bytes, and the late bytes follow them.
+///
 /// Every other state is damage. A start that falls mid-line is refused too: a
 /// late writer's line would be joined to the line before it.
 pub(crate) fn late_start(x: &[u8], g: &Begun, wb: bool) -> Result<usize, &'static str> {
@@ -532,7 +535,10 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         arc_present.then_some((&archive[..], arc_mode)),
     )?;
     kill_at("flipped");
-    let records = mail.split(|&b| b == b'\n').filter(|l| !l.is_empty()).count();
+    let records = mail
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty())
+        .count();
     let late = if late.is_empty() {
         String::new()
     } else {
@@ -569,7 +575,8 @@ fn record_open(
         if !sized {
             put_or_clear(&conn, "back:mail", mail)?;
             put_or_clear(&conn, "back:archive", arc)?;
-            conn.execute("DELETE FROM meta WHERE key = 'back:wb'", []).io()?;
+            conn.execute("DELETE FROM meta WHERE key = 'back:wb'", [])
+                .io()?;
         } else {
             db::meta_put(&conn, "back:wb", "1")?;
         }
@@ -581,7 +588,10 @@ fn record_open(
 fn put_or_clear(conn: &Connection, key: &str, rec: Option<&Begun>) -> io::Result<()> {
     match rec {
         Some(b) => db::meta_put(conn, key, &b.text()),
-        None => conn.execute("DELETE FROM meta WHERE key = ?1", [key]).io().map(drop),
+        None => conn
+            .execute("DELETE FROM meta WHERE key = ?1", [key])
+            .io()
+            .map(drop),
     }
 }
 
@@ -640,7 +650,8 @@ fn set_files_in_charge(
             "back:archive",
             "back:wb",
         ] {
-            conn.execute("DELETE FROM meta WHERE key = ?1", [key]).io()?;
+            conn.execute("DELETE FROM meta WHERE key = ?1", [key])
+                .io()?;
         }
         for (key, file) in [("import:mail", mail), ("import:archive", archive)] {
             match file {
@@ -650,7 +661,8 @@ fn set_files_in_charge(
                     &import::provenance_text(&import::provenance_of(bytes, mode)),
                 )?,
                 None => {
-                    conn.execute("DELETE FROM meta WHERE key = ?1", [key]).io()?;
+                    conn.execute("DELETE FROM meta WHERE key = ?1", [key])
+                        .io()?;
                 }
             }
         }
@@ -738,7 +750,14 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
         None => (None, None, false),
     };
     // Everything is judged before anything is written: a refusal writes nothing.
-    let mail_at = match late_from(&conn, "import:mail", open_mail, wb, &mail, &format!("{ws}.jsonl"))? {
+    let mail_at = match late_from(
+        &conn,
+        "import:mail",
+        open_mail,
+        wb,
+        &mail,
+        &format!("{ws}.jsonl"),
+    )? {
         Ok(at) => at,
         Err(why) => return Ok(Err(why)),
     };
@@ -750,7 +769,14 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
             )))
         }
     };
-    let arc_at = match late_from(&conn, "import:archive", open_arc, wb, &arc, &format!("{ws}.archive.jsonl"))? {
+    let arc_at = match late_from(
+        &conn,
+        "import:archive",
+        open_arc,
+        wb,
+        &arc,
+        &format!("{ws}.archive.jsonl"),
+    )? {
         Ok(at) => at,
         Err(why) => return Ok(Err(why)),
     };
@@ -818,7 +844,8 @@ fn reconcile_held(dir: &Path, store: &Store, ws: &str) -> io::Result<Result<Stri
             .io()?;
         }
         for key in ["back:mail", "back:archive", "back:wb"] {
-            conn.execute("DELETE FROM meta WHERE key = ?1", [key]).io()?;
+            conn.execute("DELETE FROM meta WHERE key = ?1", [key])
+                .io()?;
         }
         Ok(())
     })();
@@ -896,7 +923,11 @@ mod tests {
     fn a_sized_file_takes_its_late_line_from_its_final_length() {
         // Sized to 2 before any byte was written; a late line then lands at 2.
         let g = rec(b"a\nbb\n", 2);
-        assert_eq!(late_start(b"a\nLATE\n", &g, true), Ok(2), "wb: the length is known");
+        assert_eq!(
+            late_start(b"a\nLATE\n", &g, true),
+            Ok(2),
+            "wb: the length is known"
+        );
     }
 
     #[test]

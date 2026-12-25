@@ -5,10 +5,10 @@
 
 mod common;
 
-use cel_format::mailboxes::{Files, Mailboxes};
+use cel_format::mailboxes::Files;
 use cel_store::holder::holder;
-use cel_store::switch::{back, reconcile, switch};
 use cel_store::mixed;
+use cel_store::switch::{back, reconcile, switch};
 use common::*;
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,10 @@ fn average(what: &str, n: u32, mut f: impl FnMut()) {
         f();
     }
     let each: Duration = t.elapsed() / n;
-    println!("TIMING {what}: {:.3} ms each over {n}", each.as_secs_f64() * 1e3);
+    println!(
+        "TIMING {what}: {:.3} ms each over {n}",
+        each.as_secs_f64() * 1e3
+    );
 }
 
 #[test]
@@ -45,10 +48,16 @@ fn timings_on_twenty_thousand_records() {
     }
     put(&d.join("w.jsonl"), &text, 0o644);
     for r in 0..4 {
-        put(&d.join(format!("w.r{r}.cursor")), &format!("{}", 1_000_000 + RECORDS / 2), 0o644);
+        put(
+            &d.join(format!("w.r{r}.cursor")),
+            &format!("{}", 1_000_000 + RECORDS / 2),
+            0o644,
+        );
     }
     let files = Files::open(&d);
-    timed("files: look (a read of the whole mailbox)", || files.look(WS).unwrap());
+    timed("files: look (a read of the whole mailbox)", || {
+        files.look(WS).unwrap()
+    });
     timed("switch (import, verify, seal, set in charge)", || {
         switch(&d, WS).unwrap().unwrap()
     });
@@ -56,7 +65,9 @@ fn timings_on_twenty_thousand_records() {
     average("holder: who holds the workspace (one ask)", 200, || {
         holder(&d, WS).unwrap();
     });
-    timed("store: look (a read through the store)", || mb.look(WS).unwrap());
+    timed("store: look (a read through the store)", || {
+        mb.look(WS).unwrap()
+    });
     average("store: look, per read", 5, || {
         mb.look(WS).unwrap();
     });
@@ -70,7 +81,11 @@ fn timings_on_twenty_thousand_records() {
         let r = reconcile(&d, WS).unwrap().unwrap();
         assert!(r.contains("no late lines"), "{r}");
     });
-    timed("back (write the files from the store)", || back(&d, WS).unwrap().unwrap());
-    timed("files: look after the bring-back", || files.look(WS).unwrap());
+    timed("back (write the files from the store)", || {
+        back(&d, WS).unwrap().unwrap()
+    });
+    timed("files: look after the bring-back", || {
+        files.look(WS).unwrap()
+    });
     std::fs::remove_dir_all(d).unwrap();
 }

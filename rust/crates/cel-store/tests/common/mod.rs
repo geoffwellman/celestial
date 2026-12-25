@@ -50,7 +50,11 @@ pub fn seed(d: &Path, ws: &str) {
         r#"{"id":"1200","ts":"t","kind":"resolution","ref":"1000","by":"me","to":"root","message":"resolved by me"}"#,
         r#"{"id":"1050","ts":"t","to":"bob","from":"root","kind":"status","message":"out of order"}"#,
     ];
-    put(&d.join(format!("{ws}.jsonl")), &format!("{}\n", lines.join("\n")), 0o644);
+    put(
+        &d.join(format!("{ws}.jsonl")),
+        &format!("{}\n", lines.join("\n")),
+        0o644,
+    );
     put(
         &d.join(format!("{ws}.archive.jsonl")),
         "{\"id\":\"500\",\"ts\":\"t\",\"to\":\"root\",\"from\":\"ana\",\"kind\":\"status\",\"message\":\"old\"}\n",
@@ -71,11 +75,15 @@ pub fn done(r: std::io::Result<Result<String, String>>, what: &str) -> String {
 }
 
 pub fn line(id: &str, kind: &str, from: &str, to: &str, message: &str) -> String {
-    format!(r#"{{"id":"{id}","ts":"t","to":"{to}","from":"{from}","kind":"{kind}","message":"{message}"}}"#)
+    format!(
+        r#"{{"id":"{id}","ts":"t","to":"{to}","from":"{from}","kind":"{kind}","message":"{message}"}}"#
+    )
 }
 
 pub fn resolution(id: &str, of: &str) -> String {
-    format!(r#"{{"id":"{id}","ts":"t","kind":"resolution","ref":"{of}","by":"me","to":"root","message":"resolved by me"}}"#)
+    format!(
+        r#"{{"id":"{id}","ts":"t","kind":"resolution","ref":"{of}","by":"me","to":"root","message":"resolved by me"}}"#
+    )
 }
 
 /// What a reader sees: each record's id, in file order.
@@ -96,14 +104,22 @@ pub fn use_it(mb: &dyn Mailboxes, ws: &str) {
         .unwrap()
         .append(&line("1300", "status", "ana", "root", "sent in the store"))
         .unwrap();
-    mb.hold(ws).unwrap().put_cursor("root", None, "1300").unwrap();
-    mb.hold(ws).unwrap().append(&resolution("1400", "1000")).unwrap();
+    mb.hold(ws)
+        .unwrap()
+        .put_cursor("root", None, "1300")
+        .unwrap();
+    mb.hold(ws)
+        .unwrap()
+        .append(&resolution("1400", "1000"))
+        .unwrap();
     let text = String::from_utf8(mb.bytes(ws).unwrap()).unwrap();
     let (gone, kept): (Vec<&str>, Vec<&str>) =
         text.lines().partition(|l| l.contains("\"id\":\"900\""));
     let held = mb.hold(ws).unwrap();
-    held.archive(format!("{}\n", gone.join("\n")).as_bytes()).unwrap();
-    held.rewrite(format!("{}\n", kept.join("\n")).as_bytes()).unwrap();
+    held.archive(format!("{}\n", gone.join("\n")).as_bytes())
+        .unwrap();
+    held.rewrite(format!("{}\n", kept.join("\n")).as_bytes())
+        .unwrap();
 }
 
 /// A late writer's line: a process that opened the mailbox before its seal
