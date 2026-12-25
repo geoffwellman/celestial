@@ -16,7 +16,7 @@ _da_boot() {
   mkdir -p "$T/bin" "$T/alpha" "$T/inbox" "$T/home" "$T/shots" "$T/update"
   printf '#!/usr/bin/env bash\nprintf "{\\"result\\":{\\"agents\\":[]}}"\n' > "$T/bin/herdr"
   printf '#!/usr/bin/env bash\nprintf "[]"\n' > "$T/bin/gh"
-  printf '#!/usr/bin/env bash\nprintf "[]"\n' > "$T/bin/cel"
+  printf '#!/usr/bin/env bash\ncase "$1 $2" in "inbox export"|"inbox cursors") exec "%s" "$@" ;; esac\nprintf "[]"\n' "$CEL_ROOT/bin/cel" > "$T/bin/cel"
   chmod +x "$T/bin/herdr" "$T/bin/gh" "$T/bin/cel"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$T/registry.yaml"
   printf 'name: alpha\n' > "$T/alpha/workspace.yaml"
