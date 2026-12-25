@@ -6,10 +6,11 @@
 #![allow(dead_code)]
 
 use cel_format::mailboxes::Mailboxes;
+use cel_store::mixed;
 use cel_store::switch::{back, reconcile, switch};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -40,6 +41,7 @@ pub fn child_main() {
     let r = match verb.as_str() {
         "switch" => switch(&dir, &ws),
         "back" => back(&dir, &ws),
+        "cursor" => cursor_write(&dir, &ws),
         _ => reconcile(&dir, &ws),
     };
     match r {
@@ -93,6 +95,15 @@ pub fn ran(o: Output) -> Ran {
         code: o.status.code().unwrap_or(-1),
         said,
     }
+}
+
+/// A reader's cursor write through the mail's hold: what a reader does to move
+/// its place, and what a sealed workspace refuses until it is unsealed.
+fn cursor_write(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
+    let mb = mixed::open(dir);
+    let held = mb.hold(ws)?;
+    held.put_cursor("ana", None, "1200")?;
+    Ok(Ok("cursor written".to_string()))
 }
 
 /// Runs `verb` in a child that exits at `step`, as a kill would leave things.

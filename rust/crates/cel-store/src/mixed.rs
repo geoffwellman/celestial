@@ -292,7 +292,12 @@ pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
         return Ok(false);
     }
     let mut changed = false;
-    for file in crate::switch::sealable_files(dir, ws)? {
+    // The mailbox last: while it is sealed the workspace still reads as sealed,
+    // so an unseal a kill stopped is finished by the next hold. Unsealed first,
+    // the cursors would stay sealed, and no hold would ask again.
+    let mut files = crate::switch::sealable_files(dir, ws)?;
+    files.sort_by_key(|p| *p == mail);
+    for file in files {
         let Ok(m) = std::fs::metadata(&file) else {
             continue;
         };
@@ -302,6 +307,7 @@ pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
         let mode = crate::switch::recorded_mode(dir, ws, &file)?;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode))?;
         changed = true;
+        crate::switch::kill_at("unseal-step");
     }
     Ok(changed)
 }

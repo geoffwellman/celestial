@@ -302,6 +302,31 @@ fn a_rerun_back_killed_at_reconciled_takes_the_late_line_once_and_the_next_back_
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A switch killed after its seal leaves the workspace sealed, its store not in
+/// charge. A reader's cursor write unseals it, and that unseal is killed after
+/// its first file. The next cursor write must still land: the mailbox is
+/// unsealed last, so while it is sealed the next hold finishes the unseal.
+#[test]
+fn a_cursor_write_whose_unseal_is_killed_part_way_is_finished_by_the_next_one() {
+    let d = folder("unseal-kill");
+    seed(&d, WS);
+    killed_at(&d, "switch", "sealed");
+    killed_at(&d, "cursor", "unseal-step");
+    let r = run(&d, "cursor");
+    assert!(
+        r.said.starts_with("CHILD said"),
+        "the next cursor write: {}",
+        r.said
+    );
+    assert_eq!(text(&d, "w.ana.cursor"), "1200", "the reader's place moved");
+    assert_eq!(
+        mode(&d.join("w.jsonl")),
+        0o644,
+        "the mailbox is unsealed as it was"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn a_switch_killed_at_sealed_can_be_switched_again_and_keeps_the_modes_it_sealed() {
     let d = folder("sealed-again");
