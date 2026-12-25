@@ -6,7 +6,6 @@
 use crate::ident::Ctx;
 use crate::{die, err_line, sys, Arg, Args};
 use cel_format::json::Value;
-use cel_format::mailboxes::RawLine;
 
 /// `cel inbox export`: one mailbox's bytes as they are kept (the file, as it
 /// reads). With `--after <seq>` or `--seq`, its complete lines after that
@@ -61,8 +60,8 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             Vec::new()
         });
         for n in names {
-            match ctx.mail.raw_lines(&n, after) {
-                Ok(lines) => sys::out(&printed(&lines, &format!("[{n}] "), seq, kinds.as_deref())),
+            match read(ctx, &n, after, seq, &format!("[{n}] "), kinds.as_deref()) {
+                Ok(text) => sys::out(&text),
                 Err(e) => unread(format!("{n}: {e}")),
             }
         }
@@ -87,10 +86,10 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             Err(e) => die(&format!("cel inbox export: {name}: {e}")),
         };
     }
-    match ctx.mail.raw_lines(&name, after) {
-        Ok(lines) => {
-            let seq = seq || after.is_some();
-            sys::out(&printed(&lines, "", seq, kinds.as_deref()));
+    let seq = seq || after.is_some();
+    match read(ctx, &name, after, seq, "", kinds.as_deref()) {
+        Ok(text) => {
+            sys::out(&text);
             0
         }
         Err(e) if missing(&e) => 0,
@@ -98,23 +97,43 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
     }
 }
 
-/// The lines wanted (of `kinds`, or all), as they are printed: `tag`, the seq
-/// and a tab with `seq`, and the line as it is kept. In one piece, since a
-/// mailbox has tens of thousands of lines and each write is a system call.
-fn printed(lines: &[RawLine], tag: &str, seq: bool, kinds: Option<&[String]>) -> Vec<u8> {
+/// A mailbox's complete lines after `after`, those of `kinds` alone when it is
+/// given, as they are printed: `tag`, the seq and a tab with `seq`, and the
+/// line as it is kept. In one piece, since a mailbox has tens of thousands of
+/// lines and each write is a system call.
+fn read(
+    ctx: &Ctx,
+    ws: &str,
+    after: Option<u64>,
+    seq: bool,
+    tag: &str,
+    kinds: Option<&[String]>,
+) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    for l in lines {
-        if kinds.is_some_and(|k| !kind_wanted(&l.raw, k)) {
-            continue;
+    let mut put = |at: Option<u64>, raw: &[u8]| {
+        if kinds.is_some_and(|k| !kind_wanted(raw, k)) {
+            return;
         }
         out.extend_from_slice(tag.as_bytes());
-        if seq {
-            out.extend_from_slice(format!("{}\t", l.seq).as_bytes());
+        if let Some(n) = at {
+            out.extend_from_slice(format!("{n}\t").as_bytes());
         }
-        out.extend_from_slice(&l.raw);
+        out.extend_from_slice(raw);
         out.push(b'\n');
+    };
+    if seq || after.is_some() {
+        for l in ctx.mail.raw_lines(ws, after)? {
+            put(seq.then_some(l.seq), &l.raw);
+        }
+    } else {
+        // No position is asked for: the lines are taken where they lie.
+        let kept = ctx.mail.bytes(ws)?;
+        let end = kept.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        for l in kept[..end].split_inclusive(|&b| b == b'\n') {
+            put(None, &l[..l.len() - 1]);
+        }
     }
-    out
+    Ok(out)
 }
 
 /// Whether a line is a record of one of `kinds` (`--kind`): a JSON object

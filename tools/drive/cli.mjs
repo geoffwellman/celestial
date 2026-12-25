@@ -134,10 +134,12 @@ async function receipt(args) {
   let mail;
   try { mail = await inboxRead(["export", "--all-workspaces"]); }
   catch (e) { die(`the mailboxes cannot be read - unknown, not missing: ${e.message}`, 3); }
+  // The mailboxes are tens of megabytes and one line of them is wanted, so the id is looked for, not each line taken apart.
   let item = null, ws = null;
-  for (const line of mail.split("\n")) {
-    const m = /^\[([^\]]*)\] (.*)$/.exec(line);
-    if (!m || !m[2].includes(`"${id}"`)) continue;
+  for (let at = mail.indexOf(`"${id}"`); at >= 0; at = mail.indexOf(`"${id}"`, at + 1)) {
+    const end = mail.indexOf("\n", at);
+    const m = /^\[([^\]]*)\] (.*)$/.exec(mail.slice(mail.lastIndexOf("\n", at) + 1, end < 0 ? undefined : end));
+    if (!m) continue;
     try { const o = JSON.parse(m[2]); if (o.id === id && (ws === null || ws === m[1])) { item = o; ws = m[1]; } } catch {}
   }
   if (!item) die(`no message ${id} in any mailbox`, 2);

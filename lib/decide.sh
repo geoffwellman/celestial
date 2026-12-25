@@ -393,17 +393,19 @@ decide_open_json() { # <ws>
   printf '%s\n' "$recs" | _decide_open_from "$1"
 }
 
-# The open decisions in the records on stdin, one line each (of the read kinds), for <ws>.
-_decide_open_from() { # <ws>
+# The open decisions in the records on stdin (of the read kinds, one line each), oldest first: the records of <ws>, or of
+# every workspace, each line prefixed `[ws] `, when none is named.
+_decide_open_from() { # [ws]
   # DEFERRED CARDS (cel decide defer) are not in the queue: this leaves them
   # out, so every reader of the queue (the list, the dashboard, the steward's
   # stale reminder, the Focus Flow mirror) skips them as it should. A caller
   # that must see them too - to find a card by its id, to dedupe a re-ask -
   # sets _DECIDE_DEFERRED=with; =only is the deferred ones alone.
   local dm="${_DECIDE_DEFERRED:-hide}"
-  # jq sits in a group that always succeeds: whether the mailbox could be read is the export's answer, given before this
-  { jq -cnR --arg ws "$1" --arg now "$(date +%s)" --arg dm "$dm" "$_DECIDE_LATEST_JQ"'
-    [inputs | fromjson? | objects] |
+  # jq sits in a group that always succeeds: whether a mailbox could be read is the export's to say, and the caller's to keep
+  { jq -cnR --arg ws "${1:-}" --arg now "$(date +%s)" --arg dm "$dm" "$_DECIDE_LATEST_JQ"'
+    # those among one workspace'"'"'s records
+    def _open($ws):
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
     def _epoch: ((try (.[0:19] + "Z" | fromdateiso8601) catch null) // ($now | tonumber))
       - ((try (.[19:] | capture("^(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2})")
@@ -448,7 +450,10 @@ _decide_open_from() { # <ws>
                asked_secs: (($now | tonumber) - (.ts | _epoch)),
                # since the asker last touched it: a re-ask is not stale
                idle_secs: (($now | tonumber) - ([(.updated // .ts), (.returned // empty)] | map(_epoch) | max))} ]
-    | map(select($dm == "with" or ($dm == "only" and .deferred == true) or ($dm != "only" and .deferred != true)))
+    | map(select($dm == "with" or ($dm == "only" and .deferred == true) or ($dm != "only" and .deferred != true)));
+    if $ws != "" then [inputs | fromjson? | objects] | _open($ws)
+    else [inputs | index("] ") as $i | select($i != null) | {w: .[1:$i], r: (.[$i + 2:] | fromjson? | objects)}]
+      | [group_by(.w)[] | .[0].w as $w | map(.r) | _open($w)[]] end
     | sort_by(.returned // .ts) | .[]' 2>/dev/null || true; }
 }
 
@@ -466,14 +471,7 @@ _decide_all_ws() {
 # not be read (_decide_all_records names it): the decisions of the others are
 # printed first, so a caller that can use a part has it, and none takes it for
 # the whole.
-decide_all_json() {
-  local ws all rc=0
-  all="$(_decide_all_records)" || rc=1
-  for ws in $(_decide_records_ws <<< "$all"); do
-    _decide_records_of "$ws" <<< "$all" | _decide_open_from "$ws"
-  done | jq -cs 'sort_by(.returned // .ts) | .[]' 2>/dev/null || true
-  return "$rc"
-}
+decide_all_json() { ( set -o pipefail; _decide_all_records | _decide_open_from ); }
 
 # CHECK-THEN-APPEND UNDER ONE LOCK. Deduping a re-ask and refusing to answer
 # a closed question both read the mailbox and then write it; two processes
