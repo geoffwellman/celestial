@@ -7,7 +7,7 @@ rt_fixture_install
 # THE MAILBOX IS RUST (lib/rt.sh): every test here drives `cel inbox` through
 # bin/cel, as an agent, a hook, a person or a bash library (cmd_inbox) does.
 _cel_inbox() { "$CEL_ROOT/bin/cel" inbox "$@"; }
-_inbox_sandbox() { CEL_INBOX_DIR="$(mktemp -d)"; export CEL_INBOX_DIR; }
+_inbox_sandbox() { CEL_INBOX_DIR="$(mktemp -d)"; export CEL_INBOX_DIR; rt_mail_switch "$CEL_INBOX_DIR" || exit 1; }
 # die() is exit: run a function in a subshell so assert_fails sees a status
 _inbox_sub() { ( "$@" ); }
 # `cel inbox <args...>` as agent <mailbox> (CEL_ROLE solo), with its status
@@ -453,7 +453,7 @@ test_stop_hook_fails_open_without_cel() {
 # lowercased, cut to 32 characters - so send normalises whatever string the
 # sender had to hand into that same name.
 test_the_recipient_is_normalised_at_send_time() {
-  local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"
+  local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   cel_inbox_send() { ( CEL_INBOX_ME=tester _cel_inbox send "$@" --workspace w ); }
   cel_inbox_send 'widget-WG-20-Faithful-Integrity' 'upper and long' >/dev/null
   cel_inbox_send 'widget-wg-20-faithful-integrity' 'already canonical' >/dev/null
@@ -466,7 +466,7 @@ test_the_recipient_is_normalised_at_send_time() {
 # ...and a recipient addressed in full still reaches a pane that answers to the
 # truncated form, which is every worker with a long branch name.
 test_an_overlong_recipient_reaches_the_pane_that_truncates() {
-  local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"
+  local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   ( CEL_INBOX_ME=tester _cel_inbox send 'product-platform-wg-46-terminal-transcript-durability' 'hi' --workspace w ) >/dev/null
   local to; to="$(jq -r '.to' "$T/w.jsonl")"
   assert_eq "$to" "$(cel_alias_norm "product-platform-wg-46-terminal-transcript-durability")"
@@ -475,7 +475,7 @@ test_an_overlong_recipient_reaches_the_pane_that_truncates() {
 }
 # The broadcast address is not a pane name and must survive untouched.
 test_the_broadcast_address_is_left_alone() {
-  local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"
+  local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   ( CEL_INBOX_ME=tester _cel_inbox send all 'everyone' --workspace w ) >/dev/null
   assert_eq "$(jq -r '.to' "$T/w.jsonl")" "all"
   rm -rf "$T"
@@ -483,7 +483,7 @@ test_the_broadcast_address_is_left_alone() {
 
 # --- prune ------------------------------------------------------------------
 _prune_fixture() { # a mailbox with mail for a live worker, a dead one, and root
-  T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"
+  T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   ( CEL_INBOX_ME=t _cel_inbox send widget-wg-1-live  'to the living' --workspace w ) >/dev/null
   ( CEL_INBOX_ME=t _cel_inbox send widget-wg-2-dead  'to the departed' --workspace w ) >/dev/null
   ( CEL_INBOX_ME=t _cel_inbox send root              'to root' --workspace w ) >/dev/null

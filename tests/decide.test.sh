@@ -10,7 +10,7 @@ _decide_fixture() {
   T="$(mktemp -d)"
   export HOME="$T/home"; mkdir -p "$HOME"
   export CEL_REGISTRY="$T/registry.yaml"
-  export CEL_INBOX_DIR="$T/inbox"; mkdir -p "$CEL_INBOX_DIR"
+  export CEL_INBOX_DIR="$T/inbox"; mkdir -p "$CEL_INBOX_DIR"; rt_mail_switch "$CEL_INBOX_DIR" || exit 1
   mkdir -p "$T/alpha" "$T/bundle"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  bundle: {path: "%s/bundle"}\n' "$T" "$T" > "$CEL_REGISTRY"
   printf 'name: alpha\n' > "$T/alpha/workspace.yaml"

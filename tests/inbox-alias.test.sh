@@ -20,6 +20,7 @@ _ia_setup() {
   IA="$(mktemp -d)"
   export HOME="$IA/home" CEL_INBOX_DIR="$IA/inbox" XDG_RUNTIME_DIR="$IA/run"
   mkdir -p "$HOME" "$CEL_INBOX_DIR" "$XDG_RUNTIME_DIR" "$IA/bin"
+  rt_mail_switch "$CEL_INBOX_DIR" || exit 1
   unset CEL_INBOX_ME CEL_INBOX_WS HERDR_ENV
   export PATH="$IA/bin:$PATH"
   assert_eq "${#CANON}" "32" || return 1
