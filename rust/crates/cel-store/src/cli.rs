@@ -7,7 +7,7 @@
 //! store; the source files are read and never changed.
 
 use crate::db::Store;
-use crate::{export, import, verify};
+use crate::{export, import, switch, verify};
 use cel_format::mailbox::box_inbox_dir;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,12 @@ const USAGE: &str = "cel store - the inbox's mailboxes, one SQLite file per work
                                 record, then what the readers see
   cel store export [--from DIR] --to DIR [--workspace WS]...
                                 write the store back as files, byte for byte
+  cel store switch <ws>         the store takes one workspace's mail in charge: import, verify, seal the
+                                files read-only, then set the store in charge; a failed verify leaves the files
+  cel store back <ws>           the files take the mail back from the store, byte for byte, unsealed as they were
+  cel store reconcile <ws>      takes what a late writer put in the sealed files, once
+switch, back and reconcile work on the inbox folder this box uses (CEL_INBOX_DIR when set), one workspace at
+a time, holding its locks for the whole run.
 --workspace limits a verb to the workspaces named (repeatable). A name that neither the files nor the
 store know is refused, and for export one that the store does not hold; nothing is done then. A
 workspace refused for its own mail does not stop the others.
@@ -37,6 +43,9 @@ pub fn main(args: &[String]) -> i32 {
     if matches!(sub, "help" | "--help" | "-h") {
         println!("{USAGE}");
         return 0;
+    }
+    if matches!(sub, "switch" | "back" | "reconcile") {
+        return run_one(sub, rest);
     }
     if !matches!(sub, "import" | "verify" | "export") {
         eprintln!("cel store: no such verb '{sub}'\n{USAGE}");
@@ -110,6 +119,39 @@ pub fn main(args: &[String]) -> i32 {
     };
     match result {
         Ok(code) => code,
+        Err(e) => {
+            eprintln!("cel store {sub}: {e}");
+            1
+        }
+    }
+}
+
+/// `cel store switch|back|reconcile <ws>`: one workspace, in the inbox folder
+/// this box uses.
+fn run_one(sub: &str, rest: &[String]) -> i32 {
+    let [ws] = rest else {
+        eprintln!("cel store {sub}: name one workspace: cel store {sub} <ws>");
+        return 2;
+    };
+    if ws.is_empty() || ws.contains(['.', '/']) || ws.starts_with('-') {
+        eprintln!("cel store {sub}: '{ws}' is not a workspace name");
+        return 2;
+    }
+    let dir = cel_format::mailbox::inbox_dir();
+    let result = match sub {
+        "switch" => switch::switch(&dir, ws),
+        "back" => switch::back(&dir, ws),
+        _ => switch::reconcile(&dir, ws),
+    };
+    match result {
+        Ok(Ok(text)) => {
+            println!("{text}");
+            0
+        }
+        Ok(Err(why)) => {
+            eprintln!("cel store {sub}: refused - {why}");
+            1
+        }
         Err(e) => {
             eprintln!("cel store {sub}: {e}");
             1

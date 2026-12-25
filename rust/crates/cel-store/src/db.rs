@@ -25,8 +25,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The extension of a workspace's store file: `<folder>/<ws>.db`.
 pub const DB_EXT: &str = "db";
 
-/// `PRAGMA user_version` of the schema below.
-const SCHEMA_VERSION: i64 = 1;
+/// `PRAGMA user_version` of the schema below. Version 2 added `off` (the byte
+/// offset of each line, the position a file reader would use); a version 1
+/// file was written by an earlier build and is refused, not read as no mail.
+const SCHEMA_VERSION: i64 = 2;
 
 /// How long a connection waits for another writer's transaction (an import's
 /// is the longest), or for a file another opener is making a WAL one, before
@@ -37,6 +39,7 @@ const SCHEMA: &str = r#"
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE mail (
   seq   INTEGER PRIMARY KEY AUTOINCREMENT, -- never used again: a watcher asks for what is past the last it saw
+  off   INTEGER NOT NULL,                  -- where the line starts in the mailbox file: the position `--seq` reports
   raw   TEXT NOT NULL,
   rec   INTEGER NOT NULL DEFAULT 1 CHECK (rec IN (0, 1)),
   nl    INTEGER NOT NULL DEFAULT 1 CHECK (nl IN (0, 1)),
@@ -49,6 +52,7 @@ CREATE TABLE mail (
   via   TEXT GENERATED ALWAYS AS (CASE WHEN rec = 1 AND json_type(raw, '$.via') = 'text' THEN json_extract(raw, '$.via') END) STORED,
   CHECK (rec = 0 OR (json_valid(raw) AND json_type(raw) = 'object'))
 );
+CREATE INDEX mail_off ON mail (off);
 CREATE INDEX mail_unread ON mail (to_, id) WHERE rec = 1 AND kind IS NOT 'resolution';
 CREATE INDEX mail_ref ON mail (ref, kind) WHERE ref IS NOT NULL;
 CREATE INDEX mail_fp ON mail (fp, from_, to_) WHERE fp IS NOT NULL;
@@ -211,14 +215,32 @@ impl Store {
         let path = self.file(ws);
         let cannot = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
         std::fs::create_dir_all(&self.dir).map_err(cannot)?;
-        if !path.exists() {
-            // Made 0600 before SQLite sees it: the file holds the mail.
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(&path)
-                .map_err(cannot)?;
+        // A file that is not there is made, 0600 before SQLite sees it: the file
+        // holds the mail. A link is followed, so one to nothing is refused here:
+        // creating the file would make its target, and a write would start an
+        // empty mailbox where a read had just refused.
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                if let Err(e) = std::fs::metadata(&path) {
+                    return Err(io::Error::other(format!(
+                        "{}: it is a link to nothing ({e}) - refused, and nothing was written",
+                        path.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                match OpenOptions::new()
+                    .create_new(true)
+                    .append(true)
+                    .mode(0o600)
+                    .open(&path)
+                {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(cannot(e)),
+                }
+            }
+            Err(e) => return Err(cannot(e)),
         }
         // SQLite turns an opener away at once, whatever its busy timeout, while
         // another connection makes the file a WAL one or tidies up as the last
@@ -383,7 +405,12 @@ pub(crate) fn mailbox_create(conn: &Connection) -> io::Result<()> {
 /// followed it in the file (`nl`; only a mailbox's last line can lack one).
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
+    /// The row's own identity, never reused: a watcher asks for what is past
+    /// the last it saw by this.
     pub seq: i64,
+    /// Where the line starts in the mailbox file: the position a reader is
+    /// given (`--seq`, `Entry.seq`), so it moves exactly as a file's would.
+    pub off: u64,
     pub raw: String,
     pub rec: bool,
     pub nl: bool,
@@ -392,21 +419,119 @@ pub(crate) struct Row {
 /// Every line of the mailbox in file order.
 pub(crate) fn rows(conn: &Connection) -> io::Result<Vec<Row>> {
     let mut st = conn
-        .prepare_cached("SELECT seq, raw, rec, nl FROM mail ORDER BY seq")
+        .prepare_cached("SELECT seq, off, raw, rec, nl FROM mail ORDER BY seq")
         .io()?;
     let v = st
         .query_map([], |r| {
             Ok(Row {
                 seq: r.get(0)?,
-                raw: r.get(1)?,
-                rec: r.get::<_, i64>(2)? == 1,
-                nl: r.get::<_, i64>(3)? == 1,
+                off: r.get::<_, i64>(1)? as u64,
+                raw: r.get(2)?,
+                rec: r.get::<_, i64>(3)? == 1,
+                nl: r.get::<_, i64>(4)? == 1,
             })
         })
         .io()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .io()?;
     Ok(v)
+}
+
+/// Appends `lines` (each its text, whether a record, whether a newline ends
+/// it) after the last line, at the offsets the file would give them. A last
+/// line without its newline gets one first, as the file would: the lines
+/// that follow it would otherwise be joined to it.
+pub(crate) fn append_lines(conn: &Connection, lines: &[(&str, bool, bool)]) -> io::Result<()> {
+    let last: Option<(i64, u64, i64, bool)> = conn
+        .query_row(
+            "SELECT seq, off, length(CAST(raw AS BLOB)), nl FROM mail ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get(2)?,
+                    r.get::<_, i64>(3)? == 1,
+                ))
+            },
+        )
+        .optional()
+        .io()?;
+    let mut at = match last {
+        None => 0,
+        Some((seq, off, len, nl)) => {
+            if !nl {
+                conn.execute("UPDATE mail SET nl = 1 WHERE seq = ?1", [seq])
+                    .io()?;
+            }
+            off + len as u64 + 1
+        }
+    };
+    let mut ins = conn
+        .prepare_cached("INSERT INTO mail (off, raw, rec, nl) VALUES (?1, ?2, ?3, ?4)")
+        .io()?;
+    for (raw, rec, nl) in lines {
+        ins.execute(params![at as i64, raw, i64::from(*rec), i64::from(*nl)])
+            .io()?;
+        at += raw.len() as u64 + u64::from(*nl);
+    }
+    Ok(())
+}
+
+/// Recomputes every line's `off` from the lines before it, after a change
+/// that removed or rewrote lines: the positions after the change move as the
+/// file's would. Only the lines whose position changed are written.
+pub(crate) fn renumber(conn: &Connection) -> io::Result<()> {
+    let mut st = conn
+        .prepare("SELECT seq, off, length(CAST(raw AS BLOB)), nl FROM mail ORDER BY seq")
+        .io()?;
+    let mut at = 0u64;
+    let mut moved = Vec::new();
+    for row in st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .io()?
+    {
+        let (seq, off, len, nl) = row.io()?;
+        if off as u64 != at {
+            moved.push((seq, at));
+        }
+        at += len as u64 + nl as u64;
+    }
+    drop(st);
+    for (seq, off) in moved {
+        conn.execute(
+            "UPDATE mail SET off = ?2 WHERE seq = ?1",
+            params![seq, off as i64],
+        )
+        .io()?;
+    }
+    Ok(())
+}
+
+/// Whether the store is in charge of its workspace's mail (the switch set it,
+/// `cel store back` clears it). A store that is not in charge is the files' copy.
+pub(crate) fn in_charge(conn: &Connection) -> io::Result<bool> {
+    Ok(meta_get(conn, "authority")?.as_deref() == Some("store"))
+}
+
+/// The length of the mailbox file the rows make: where its last line ends,
+/// its newline included. 0 for no line.
+pub(crate) fn end_of(conn: &Connection) -> io::Result<u64> {
+    conn.query_row(
+        "SELECT off + length(CAST(raw AS BLOB)) + nl FROM mail ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .io()
+    .map(|v| v.unwrap_or(0) as u64)
 }
 
 /// Whether the mailbox holds any line.
@@ -431,7 +556,7 @@ pub(crate) fn scan_of(rows: &[Row]) -> Scan {
         if r.rec {
             if let Ok(Some(value)) = parse_line(r.raw.as_bytes()) {
                 s.entries.push(Entry {
-                    seq: r.seq as u64,
+                    seq: r.off,
                     line: i + 1,
                     value,
                 });

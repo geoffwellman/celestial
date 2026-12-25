@@ -8,6 +8,7 @@ use cel_format::index;
 use cel_format::json::Value;
 use cel_format::mailbox::{self, Corrupt};
 use std::cmp::Ordering;
+use std::io;
 use std::path::Path;
 
 /// `inbox: <file> is corrupt (...)` on stderr. The reason is jq's own
@@ -55,12 +56,21 @@ pub fn caller_cursor<'a>(ctx: &'a Ctx, recipient: &'a str) -> (&'a str, Option<&
     (recipient, reader)
 }
 
-/// The cursors that exist among `which`, in order.
-pub fn read_cursors(ctx: &Ctx, ws: &str, which: &[(&str, Option<&str>)]) -> Vec<Cursor> {
-    which
-        .iter()
-        .filter_map(|(r, rd)| ctx.mail.cursor(ws, r, *rd).ok().flatten())
-        .collect()
+/// The cursors that exist among `which`, in order. A cursor that cannot be read
+/// is an error, never a cursor that is not there: the mail it held is then
+/// unknown, and must not be read as all unread.
+pub fn read_cursors(
+    ctx: &Ctx,
+    ws: &str,
+    which: &[(&str, Option<&str>)],
+) -> io::Result<Vec<Cursor>> {
+    let mut found = Vec::new();
+    for (r, rd) in which {
+        if let Some(c) = ctx.mail.cursor(ws, r, *rd)? {
+            found.push(c);
+        }
+    }
+    Ok(found)
 }
 
 /// `cel decide`'s lock, `<dir>/<ws>.decide.lock` (lib/decide.sh
@@ -84,18 +94,26 @@ pub struct Unread {
     pub corrupt: Option<Corrupt>,
 }
 
-pub fn unread(ctx: &Ctx, ws: &str, who: &str, cursors: &[(&str, Option<&str>)]) -> Option<Unread> {
-    let idx = ctx.mail.unread_index(ws).ok()??;
-    let cs: Vec<Cursor> = read_cursors(ctx, ws, cursors);
+/// The unread items of `ws`. A refusal of the mailbox or a cursor is an error.
+pub fn unread(
+    ctx: &Ctx,
+    ws: &str,
+    who: &str,
+    cursors: &[(&str, Option<&str>)],
+) -> io::Result<Option<Unread>> {
+    let Some(idx) = ctx.mail.unread_index(ws)? else {
+        return Ok(None);
+    };
+    let cs: Vec<Cursor> = read_cursors(ctx, ws, cursors)?;
     let items = idx
         .items
         .into_iter()
         .filter(|i| (i.to == who || i.to == "all") && cursor::unread_by_all(&cs, &i.id))
         .collect();
-    Some(Unread {
+    Ok(Some(Unread {
         items,
         corrupt: idx.corrupt,
-    })
+    }))
 }
 
 /// The unread rows, exactly: the records addressed to `who` or
@@ -103,9 +121,15 @@ pub fn unread(ctx: &Ctx, ws: &str, who: &str, cursors: &[(&str, Option<&str>)]) 
 /// are unread, in order, and the corruption that cut them short. The index
 /// finds them; every record read back must be the one the index named, or
 /// the mailbox moved under it and the answer comes from a full scan.
-pub fn unread_rows(ctx: &Ctx, ws: &str, who: &str) -> Option<(Vec<Value>, Option<Corrupt>)> {
+pub fn unread_rows(
+    ctx: &Ctx,
+    ws: &str,
+    who: &str,
+) -> io::Result<Option<(Vec<Value>, Option<Corrupt>)>> {
     let cursors = [(who, None)];
-    let u = unread(ctx, ws, who, &cursors)?;
+    let Some(u) = unread(ctx, ws, who, &cursors)? else {
+        return Ok(None);
+    };
     let read: Option<Vec<Value>> = u
         .items
         .iter()
@@ -117,10 +141,12 @@ pub fn unread_rows(ctx: &Ctx, ws: &str, who: &str) -> Option<(Vec<Value>, Option
         })
         .collect();
     if let Some(rows) = read {
-        return Some((rows, u.corrupt));
+        return Ok(Some((rows, u.corrupt)));
     }
-    let scan = ctx.mail.look(ws).ok()??;
-    let cs: Vec<Cursor> = read_cursors(ctx, ws, &cursors);
+    let Some(scan) = ctx.mail.look(ws)? else {
+        return Ok(None);
+    };
+    let cs: Vec<Cursor> = read_cursors(ctx, ws, &cursors)?;
     let rows = scan
         .entries
         .into_iter()
@@ -129,32 +155,41 @@ pub fn unread_rows(ctx: &Ctx, ws: &str, who: &str) -> Option<(Vec<Value>, Option
         .filter(|m| matches!(m.get_str("to"), Some(t) if t == who || t == "all"))
         .filter(|m| cursor::unread_by_all(&cs, m.get("id").unwrap_or(&Value::Null)))
         .collect();
-    Some((rows, scan.corrupt))
+    Ok(Some((rows, scan.corrupt)))
 }
 
 /// The unread records without touching a cursor. Err
-/// (said on stderr) when the mailbox is corrupt.
+/// (said on stderr) when the mailbox is corrupt or cannot be read.
 pub fn unread_json(ctx: &Ctx, ws: &str, who: &str) -> Result<Vec<Value>, ()> {
     match unread_rows(ctx, ws, who) {
-        None => Ok(Vec::new()),
-        Some((_, Some(c))) => {
+        Ok(None) => Ok(Vec::new()),
+        Ok(Some((_, Some(c)))) => {
             corrupt_report(&ctx.mail.path(ws), &c);
             Err(())
         }
-        Some((rows, None)) => Ok(rows),
+        Ok(Some((rows, None))) => Ok(rows),
+        Err(e) => {
+            sys::err(err_line(&format!("{ws}: {e}")).as_bytes());
+            Err(())
+        }
     }
 }
 
 /// The unread count, and whether the mailbox is corrupt (then
-/// the count is a floor and the report is on stderr).
-pub fn count_one(ctx: &Ctx, ws: &str, who: &str) -> (usize, Vec<index::Item>, bool) {
-    match unread(ctx, ws, who, &count_cursors(ctx, who)) {
-        None => (0, Vec::new(), false),
+/// the count is a floor and the report is on stderr). An error is a mailbox
+/// or cursor that cannot be read: no count is made of it.
+pub fn count_one(
+    ctx: &Ctx,
+    ws: &str,
+    who: &str,
+) -> io::Result<(usize, Vec<index::Item>, bool)> {
+    match unread(ctx, ws, who, &count_cursors(ctx, who))? {
+        None => Ok((0, Vec::new(), false)),
         Some(u) => {
             if let Some(c) = &u.corrupt {
                 corrupt_report(&ctx.mail.path(ws), c);
             }
-            (u.items.len(), u.items, u.corrupt.is_some())
+            Ok((u.items.len(), u.items, u.corrupt.is_some()))
         }
     }
 }
@@ -173,12 +208,13 @@ pub fn known(ctx: &Ctx, ws: &str, who: &str) -> bool {
         return true;
     }
     let prefix = format!("{who}.");
-    if ctx
-        .mail
-        .cursors(ws)
-        .iter()
-        .any(|n| n == who || n.starts_with(&prefix))
-    {
+    // A cursor that cannot be read is said by the read that asks for it: here
+    // it only means the workspace is known.
+    let named = match ctx.mail.cursors(ws) {
+        Ok(names) => names.iter().any(|n| n == who || n.starts_with(&prefix)),
+        Err(_) => true,
+    };
+    if named {
         return true;
     }
     match ctx.mail.look(ws) {

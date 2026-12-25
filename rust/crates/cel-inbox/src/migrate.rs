@@ -64,8 +64,11 @@ pub fn migrate(ctx: &Ctx, args: &[String]) -> i32 {
     if apply {
         match mail.hold_as_left(&ws) {
             Ok(h) => held = Some(h),
-            Err(_) => {
-                return crate::die(&format!("cel inbox migrate: cannot open {}", f.display()))
+            Err(e) => {
+                return crate::die(&format!(
+                    "cel inbox migrate: cannot open {}: {e}",
+                    f.display()
+                ))
             }
         }
     }
@@ -84,8 +87,21 @@ pub fn migrate(ctx: &Ctx, args: &[String]) -> i32 {
         }
     }
 
-    let coords: Vec<(String, String)> = mail.cursors(&ws).iter().filter_map(|c| coord(c)).collect();
-    let bytes = mail.bytes(&ws).unwrap_or_default();
+    let names = match mail.cursors(&ws) {
+        Ok(n) => n,
+        Err(e) => {
+            sys::err(format!("cel inbox migrate: {}: {e}\n", f.display()).as_bytes());
+            return 1;
+        }
+    };
+    let coords: Vec<(String, String)> = names.iter().filter_map(|c| coord(c)).collect();
+    let bytes = match mail.bytes(&ws) {
+        Ok(b) => b,
+        Err(e) => {
+            sys::err(format!("cel inbox migrate: {}: {e}\n", f.display()).as_bytes());
+            return 1;
+        }
+    };
     let recs: Vec<Value> = String::from_utf8_lossy(&bytes)
         .split('\n')
         .filter_map(json::parse_object)

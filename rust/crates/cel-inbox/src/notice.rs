@@ -310,6 +310,7 @@ mod tests {
 
     #[test]
     fn a_notice_is_a_routine_decision_with_no_choice_and_a_repeat_updates_it() {
+        cel_format::mailboxes::keep_files_for_tests();
         let d = std::env::temp_dir().join(format!("cel-notice-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -358,6 +359,7 @@ mod tests {
 
     #[test]
     fn a_talk_reply_files_as_a_routine_notice_grouped_by_its_product() {
+        cel_format::mailboxes::keep_files_for_tests();
         let d = std::env::temp_dir().join(format!("cel-notice-talk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -381,6 +383,7 @@ mod tests {
 
     #[test]
     fn a_notice_never_updates_an_open_question() {
+        cel_format::mailboxes::keep_files_for_tests();
         let d = std::env::temp_dir().join(format!("cel-notice-q-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

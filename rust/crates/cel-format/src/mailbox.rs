@@ -300,7 +300,7 @@ fn move_generation(dir: &Path, ws: &str) -> io::Result<()> {
 /// file ends at, whatever line ends it, in whichever clock tick. A rewrite
 /// killed half way has still moved it once, past every index taken before
 /// it began.
-pub(crate) fn rewrite_in_place<T>(
+pub fn rewrite_in_place<T>(
     dir: &Path,
     ws: &str,
     rewrite: impl FnOnce() -> io::Result<T>,

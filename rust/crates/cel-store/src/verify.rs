@@ -189,7 +189,7 @@ fn check_one(
         )));
     }
     let src_cursors = cursor_files(src, ws)?;
-    let store_names: BTreeSet<String> = store.cursors(ws).into_iter().collect();
+    let store_names: BTreeSet<String> = store.cursors(ws)?.into_iter().collect();
     let file_names: BTreeSet<String> = src_cursors.keys().cloned().collect();
     if let Some(n) = file_names.difference(&store_names).next() {
         return Ok(Err(format!(
@@ -231,6 +231,18 @@ fn check_one(
         records,
         cursors: store_names.len(),
     }))
+}
+
+/// One workspace checked as [`verify`] checks it: its report line when it
+/// matches, its difference when it does not. The switch checks each workspace
+/// it is about to put in the store's charge this way, under its locks.
+pub(crate) fn check_ws(src: &Path, store: &Store, ws: &str) -> Result<String, String> {
+    let files = Files::open(src);
+    match db::naming(&store.file(ws), check_one(src, &*files, store, ws)) {
+        Ok(Ok(c)) => Ok(c.line),
+        Ok(Err(diff)) => Err(diff),
+        Err(e) => Err(format!("{ws}: {e}")),
+    }
 }
 
 /// The first reader or recipient whose meaning differs, named with both sides.

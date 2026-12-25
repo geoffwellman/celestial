@@ -35,7 +35,7 @@ type Reader = (String, String, Option<Cursor>);
 /// The readers of `ws`: every cursor, and every recipient without one.
 fn readers(mb: &dyn Mailboxes, ws: &str, recipients: &BTreeSet<String>) -> io::Result<Vec<Reader>> {
     let mut out: Vec<Reader> = Vec::new();
-    for name in mb.cursors(ws) {
+    for name in mb.cursors(ws)? {
         let who = coord(&name).map_or_else(|| name.clone(), |(r, _)| r);
         let cur = mb.cursor_named(ws, &name)?;
         out.push((name, who, cur));
@@ -139,7 +139,7 @@ pub fn of_files(mb: &dyn Mailboxes, ws: &str) -> io::Result<Meaning> {
         .filter(|t| *t != "all" && !t.is_empty())
         .map(str::to_string)
         .collect();
-    for name in mb.cursors(ws) {
+    for name in mb.cursors(ws)? {
         if let Some((r, _)) = coord(&name) {
             recipients.insert(r);
         }
@@ -191,7 +191,7 @@ pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
             .map_err(io::Error::other)?;
         set
     };
-    for name in store.cursors(ws) {
+    for name in store.cursors(ws)? {
         if let Some((r, _)) = coord(&name) {
             recipients.insert(r);
         }

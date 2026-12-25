@@ -148,7 +148,7 @@ impl Mailboxes for Store {
         let c = self.mailbox_read(ws)?.ok_or_else(|| no_mailbox(ws))?;
         let after = after.map_or(-1, |a| a as i64);
         let mut st = c
-            .prepare_cached("SELECT seq, raw FROM mail WHERE nl = 1 AND seq > ?1 ORDER BY seq")
+            .prepare_cached("SELECT off, raw FROM mail WHERE nl = 1 AND off > ?1 ORDER BY seq")
             .io()?;
         let lines = st
             .query_map(params![after], |r| {
@@ -162,9 +162,10 @@ impl Mailboxes for Store {
         db::naming(&self.file(ws), lines)
     }
 
-    fn create(&self, ws: &str) -> io::Result<()> {
-        let c = self.open_write(ws)?;
-        db::naming(&self.file(ws), db::mailbox_create(&c))
+    /// A store file that cannot be read says why (`open_read` names it); a
+    /// workspace with no file is usable, and nothing is made.
+    fn usable(&self, ws: &str) -> io::Result<()> {
+        self.open_read(ws).map(drop)
     }
 
     fn changed(&self, ws: &str) -> Option<SystemTime> {
@@ -196,7 +197,7 @@ impl Mailboxes for Store {
         };
         let mut st = c
             .prepare_cached(
-                "SELECT seq, raw, to_ FROM mail WHERE rec = 1 \
+                "SELECT off, raw, to_ FROM mail WHERE rec = 1 \
                  AND kind IS NOT 'resolution' AND to_ IS NOT NULL ORDER BY seq",
             )
             .io()?;
@@ -224,7 +225,7 @@ impl Mailboxes for Store {
         let c = self.open_read(ws).ok()??;
         let raw: Option<String> = c
             .query_row(
-                "SELECT raw FROM mail WHERE seq = ?1 AND rec = 1",
+                "SELECT raw FROM mail WHERE off = ?1 AND rec = 1",
                 params![seq as i64],
                 |r| r.get(0),
             )
@@ -242,10 +243,10 @@ impl Mailboxes for Store {
         self.cursor_named(ws, &cursor_name(recipient, reader))
     }
 
-    fn cursors(&self, ws: &str) -> Vec<String> {
-        match self.open_read(ws) {
-            Ok(Some(c)) => cursor_names(&c).unwrap_or_default(),
-            _ => Vec::new(),
+    fn cursors(&self, ws: &str) -> io::Result<Vec<String>> {
+        match self.open_read(ws)? {
+            Some(c) => db::naming(&self.file(ws), cursor_names(&c)),
+            None => Ok(Vec::new()),
         }
     }
 
@@ -362,31 +363,15 @@ impl Held for StoreHeld {
                     }
                 }
             }
-            let mut added = 0u64;
-            // A last line without its newline gets one first: the file would
-            // have joined the new line to it.
-            let last: Option<(i64, bool)> = c
-                .query_row(
-                    "SELECT seq, nl FROM mail ORDER BY seq DESC LIMIT 1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)? == 1)),
-                )
-                .optional()
-                .io()?;
-            if let Some((seq, false)) = last {
-                c.execute("UPDATE mail SET nl = 1 WHERE seq = ?1", [seq])
-                    .io()?;
-                added += 1;
-            }
-            let mut ins = c
-                .prepare_cached("INSERT INTO mail (raw, rec, nl) VALUES (?1, ?2, 1)")
-                .io()?;
-            for (line, rec) in lines.split('\n').zip(recs) {
-                ins.execute(params![line, rec]).io()?;
-                added += line.len() as u64 + 1;
-            }
-            let len = db::len_of(c)? + added;
-            db::mark_changed(c, len)
+            // A last line without its newline gets one first, and the new
+            // lines take the positions the file would give them (db::append_lines).
+            let items: Vec<(&str, bool, bool)> = lines
+                .split('\n')
+                .zip(recs)
+                .map(|(line, rec)| (line, rec == 1, true))
+                .collect();
+            db::append_lines(c, &items)?;
+            db::mark_changed(c, db::end_of(c)?)
         })
     }
 
@@ -421,6 +406,8 @@ impl Held for StoreHeld {
                     ),
                 ));
             }
+            // What was cut moves the positions after it, as the file's would move.
+            db::renumber(c)?;
             let len = db::bytes_of(&db::rows(c)?).len() as u64;
             db::mark_changed(c, len)
         })
@@ -476,6 +463,7 @@ impl Held for StoreHeld {
                     .io()?;
                 }
             }
+            db::renumber(c)?;
             let len = db::bytes_of(&db::rows(c)?).len() as u64;
             db::mark_changed(c, len)?;
 

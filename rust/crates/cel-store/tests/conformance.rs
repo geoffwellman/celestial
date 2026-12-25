@@ -256,7 +256,7 @@ fn read_and_cursors_hold_a_mark_and_name_it() {
             "1"
         );
         assert_eq!(
-            mb.cursors("w"),
+            mb.cursors("w").unwrap(),
             ["ana", "ana.ops"],
             "name order, as the files sort"
         );
@@ -498,7 +498,7 @@ fn a_hold_is_of_one_mailbox() {
 fn has_mail_is_the_size_test_not_the_existence_test() {
     both("has-mail", |mb, _, _| {
         assert!(!mb.has_mail("w"), "no mailbox, no mail");
-        mb.create("w").unwrap();
+        drop(mb.hold("w").unwrap());
         assert!(mb.exists("w"), "an empty mailbox exists");
         assert!(!mb.has_mail("w"), "but it holds no mail");
         mb.hold("w")
@@ -595,7 +595,7 @@ fn reads_create_nothing_in_the_folder() {
         assert!(mb.unread_index("ghost").unwrap().is_none());
         assert!(mb.record("ghost", 1).is_none());
         assert!(mb.cursor("ghost", "ana", None).unwrap().is_none());
-        assert!(mb.cursors("ghost").is_empty());
+        assert!(mb.cursors("ghost").unwrap().is_empty());
         assert!(mb.changed("ghost").is_none());
         assert!(mb.stamp("ghost").is_none());
         assert!(mb.follow("ghost").new_lines().is_empty());

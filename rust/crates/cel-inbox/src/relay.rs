@@ -50,13 +50,22 @@ pub fn accept(dir: &Path, ws: &str, batch: &[u8]) -> Result<usize, String> {
         }
         new.push(v.compact());
     }
-    // One append for the batch. One that fails is sent again whole, and what
-    // of it is here by then is passed over by its id.
-    if !new.is_empty() {
-        mb.append(&new.join("\n"))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+    // One append for the batch: one commit. A batch the mailbox refuses as
+    // invalid data (a line the store cannot keep) is tried one line at a time,
+    // so the good lines are kept and only the refused line is left out, said
+    // once with its id. Any other failure is returned, and the batch is sent
+    // again whole: what of it is here by then is passed over by its id.
+    let refused = cel_format::mailboxes::append_batch(&*mb, &new)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    for (i, why) in &refused {
+        let id = parse_line(new[*i].as_bytes())
+            .ok()
+            .flatten()
+            .and_then(|v| v.get("id").map(Value::interp))
+            .unwrap_or_default();
+        crate::sys::err(format!("{}: record {id} is not kept: {why}\n", path.display()).as_bytes());
     }
-    Ok(new.len())
+    Ok(new.len() - refused.len())
 }
 
 /// The longest line an outbox keeps: one longer can never be carried up
@@ -106,6 +115,7 @@ mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> std::path::PathBuf {
+        cel_format::mailboxes::keep_files_for_tests();
         let d = std::env::temp_dir().join(format!("cel-relay-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

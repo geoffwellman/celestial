@@ -1,18 +1,22 @@
 //! `cel-store`: the inbox's mailboxes and cursors, one SQLite file per
 //! workspace, `<inbox folder>/<ws>.db`.
 //!
-//! The store implements the [`cel_format::mailboxes`] traits, so a program
-//! given either implementation behaves the same way. Nothing uses it by
-//! default yet: `cel store import|verify|export` move mail between the files
-//! and the store, and `cel inbox export|cursors|workspaces` read either one
-//! through the traits. Outside cel-agent's dependency fence (rust/deny-deps.toml).
+//! The store implements the [`cel_format::mailboxes`] traits. Each workspace is
+//! kept where [`holder::holder`] says: in the store once `cel store switch` has
+//! put it in charge ([`switch`]), in the files until then. `cel` keeps its mail
+//! through [`mixed::open`]; `cel-agent` cannot link this crate and keeps files.
+//! `cel store import|verify|export` move mail between the two, one workspace at
+//! a time.
 
 pub mod cli;
 mod db;
 mod export;
+pub mod holder;
 mod import;
+pub mod mixed;
 mod mailboxes;
 mod semantics;
+mod switch;
 mod verify;
 
 pub use cli::main;

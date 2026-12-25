@@ -52,7 +52,7 @@ mod tests {
         let t = text("cel");
         assert!(t.starts_with("cel "));
         assert!(t.contains(COMMIT));
-        assert!(t.contains("mailbox-protocol 1"));
+        assert!(t.contains(&format!("mailbox-protocol {MAILBOX_PROTOCOL} ")));
         assert!(t.ends_with(PROFILE));
     }
 
@@ -62,7 +62,7 @@ mod tests {
         assert_eq!(
             j,
             format!(
-                "{{\"program\":\"cel-agent\",\"commit\":\"{COMMIT}\",\"mailbox_protocol\":1,\"model_relay\":1,\"profile\":\"{PROFILE}\"}}"
+                "{{\"program\":\"cel-agent\",\"commit\":\"{COMMIT}\",\"mailbox_protocol\":{MAILBOX_PROTOCOL},\"model_relay\":{MODEL_RELAY_PROTOCOL},\"profile\":\"{PROFILE}\"}}"
             )
         );
     }

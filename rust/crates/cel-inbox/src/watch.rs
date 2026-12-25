@@ -306,7 +306,13 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     let mut followed: Vec<Followed> = Vec::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for n in &names {
-        if ctx.mail.create(n).is_err() {
+        // Nothing is made for a name: a watch of an unknown workspace waits for
+        // its mail, as a file does. A refused workspace is said, and never followed.
+        if let Err(e) = ctx.mail.usable(n) {
+            sys::err(format!("cel inbox watch: {e}\n").as_bytes());
+            if single {
+                return 1;
+            }
             continue;
         }
         followed.push(Followed {
@@ -510,18 +516,28 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         return 0;
     }
     drop(gate);
-    let _ = ctx.mail.create(&ws);
+    if let Err(e) = ctx.mail.usable(&ws) {
+        sys::err(format!("cel inbox wait: {e}\n").as_bytes());
+        return 1;
+    }
     let Ok(ino) = sys::inotify(&[ctx.mail.wake_dir(&ws).as_path()]) else {
         return 1;
     };
     let backstop = Duration::from_secs_f64(secs_env("CEL_INBOX_WAIT_POLL", 30.0).max(0.1));
     let n = loop {
         // a mailbox that does not parse is something to read, not nothing
-        let (n, _, corrupt) = {
+        let counted = {
             let devnull = StderrMute::new();
             let r = mail::count_one(ctx, &ws, &who);
             drop(devnull);
             r
+        };
+        let (n, _, corrupt) = match counted {
+            Ok(c) => c,
+            Err(e) => {
+                sys::err(format!("cel inbox wait: {e}\n").as_bytes());
+                return 1;
+            }
         };
         let n = if corrupt { n.max(1) } else { n };
         if n > 0 {
