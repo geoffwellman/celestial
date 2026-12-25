@@ -2435,6 +2435,25 @@ _rex_journalctl() {
   timeout -k 1 "${CEL_JOURNAL_SECS:-10}" "$p" "$@" 2>/dev/null
 }
 
+# OMP'S WORKER DAEMON, BY ITS SCOPE. The cgroup path (after `0::`) of each
+# running `omp __omp_worker_daemon`, one per line. A daemon outlives the agent
+# that started it and keeps that agent's old scope, and every service any agent
+# starts through it runs there too, so such a scope is no single agent's. The
+# Rust side reads the same fact for `cel doctor` (cel-proc started.rs `Owners`).
+_cel_omp_daemon_cgroups() { # <proc root>
+  local d a0 a1 l cg
+  for d in "$1"/[0-9]*; do
+    a0=""; a1=""
+    { IFS= read -r -d '' a0; IFS= read -r -d '' a1; } < "$d/cmdline" 2>/dev/null || true
+    [ "$a1" = __omp_worker_daemon ] || continue
+    case "${a0##*/}" in omp|omp.*) ;; *) continue ;; esac
+    cg=""
+    { while IFS= read -r l; do case "$l" in 0::*) cg="${l#0::}"; break ;; esac; done < "$d/cgroup"; } 2>/dev/null
+    [ -n "$cg" ] && printf '%s\n' "$cg"
+  done
+  return 0
+}
+
 # THE OUT-OF-MEMORY RECORD OF A DEAD LAUNCH, from journald, as one line, or
 # nothing. First the kernel's own (`journalctl -k`): the last "Killed
 # process" line since <since> that names the launch's pid, or follows an
@@ -2443,20 +2462,26 @@ _rex_journalctl() {
 # may not read the kernel's log gets none, so then the user manager's own word
 # on that scope ("The kernel OOM killer killed some processes in this unit").
 # No journal, no access, nothing found: nothing, and no failure.
+# A SCOPE OMP'S DAEMON SITS IN IS LEFT OUT: a kill there may be a service's that
+# another agent started. Only that one scope; a kill in any other scope of the
+# agent is still its own, and the launch's own pid names its death anywhere.
 rex_oom_line() { # <name> <pid> <since: epoch seconds>
-  local name="$1" pid="$2" since="$3" unit scope line=""
+  local name="$1" pid="$2" since="$3" unit scope line="" proc=/proc cg held="" skip
   [[ "$since" =~ ^[0-9]+$ ]] || return 0
+  cel_under_suite && proc="${CEL_PROC_DIR:-/proc}"
   # this agent's scope, cel-agent-<name>-<epoch>-<pid>.scope - never the scope
   # of an agent whose name only starts the same way
   unit="cel-agent-${name//[^A-Za-z0-9_.-]/_}-"
   scope="${unit//./[.]}[0-9]+-[0-9]+[.]scope"
-  line="$(_rex_journalctl -k --no-pager -o short-iso --since "@$since" | awk -v pid="$pid" -v scope="/$scope" '
-    /oom-kill:/ { scoped = ($0 ~ scope); next }
+  while IFS= read -r cg; do [[ "$cg" =~ /${scope}$ ]] && held+="${cg##*/} "; done < <(_cel_omp_daemon_cgroups "$proc")
+  skip='function skip(  i) { for (i = 1; i <= n; i++) if (index($0, d[i])) return 1; return 0 } BEGIN { n = split(held, d, " ") }'
+  line="$(_rex_journalctl -k --no-pager -o short-iso --since "@$since" | awk -v pid="$pid" -v scope="/$scope" -v held="$held" "$skip"'
+    /oom-kill:/ { scoped = ($0 ~ scope && !skip()); next }
     /Killed process/ { if (scoped || index($0, "Killed process " pid " (") > 0) hit = $0; scoped = 0 }
     END { if (hit != "") print hit }')" || line=""
   if [ -z "$line" ]; then
     line="$(_rex_journalctl --user --no-pager -o short-iso --since "@$since" -u "${unit}*.scope" \
-      | grep -E "$scope: .*OOM killer" | tail -n 1)" || line=""
+      | awk -v said="$scope: .*OOM killer" -v held="$held" "$skip"' $0 ~ said && !skip() { hit = $0 } END { if (hit != "") print hit }')" || line=""
   fi
   [ -n "$line" ] || return 0
   # "<time> <host> <source>: <message>" without the host

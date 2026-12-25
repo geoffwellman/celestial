@@ -161,6 +161,56 @@ test_rex_restart_with_its_session_alive_comes_back_in_place() {
   _rr_down
 }
 
+# OMP'S HELPER OUTLIVES THE AGENT WHOSE OLD SCOPE IT SITS IN (b274). omp keeps one
+# worker daemon for the box: an agent's runtime starts it, it takes a session of its
+# own and leaves its parent (the user manager is its parent then), and the services
+# other agents start through it are its children - all in the first agent's scope. A restart and a stop of that agent end its terminal and its
+# runtime, and nothing else in the scope. The stand-in user manager ends the whole
+# scope when it is asked to stop or kill it, as the real one would: a stop by scope
+# would fail this test.
+test_rex_restart_and_stop_of_an_agent_leave_omps_helper_and_its_services_running() {
+  _rr_setup
+  local out old p why=""
+  cat > "$RT/bin/helper" <<SH
+#!/bin/bash
+echo \$\$ > "$RT/helper.pid"
+setsid sleep 300 & echo \$! > "$RT/service.pid"
+wait
+SH
+  cat > "$RT/bin/runtime" <<SH
+#!/bin/bash
+[ -e "$RT/helper.pid" ] || ( setsid "$RT/bin/helper" </dev/null >/dev/null 2>&1 & )
+exec sleep 300
+SH
+  cat > "$RT/bin/systemctl" <<SH
+#!/bin/bash
+case " \$* " in
+  *" stop "*cel-agent-widget-orch*|*" kill "*cel-agent-widget-orch*) kill \$(cat "$RT/helper.pid" "$RT/service.pid") ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$RT/bin/helper" "$RT/bin/runtime" "$RT/bin/systemctl"
+  _rr_helper_up() { # <after what>
+    for p in helper service; do
+      kill -0 "$(cat "$RT/$p.pid" 2>/dev/null)" 2>/dev/null || { why="omp's $p was ended by $1"; return 1; }
+    done
+  }
+  _rr_end() { kill $(cat "$RT/helper.pid" "$RT/service.pid" 2>/dev/null) 2>/dev/null || true; [ -z "$1" ] || echo "$1"; _rr_down; [ -z "$1" ]; }
+  out="$(cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh 2>&1)" || { _rr_end "$out"; return 1; }
+  for ((i=0;i<100;i++)); do [ -s "$RT/service.pid" ] && break; sleep 0.05; done
+  _rr_helper_up "nothing yet" || { _rr_end "$why"; return 1; }
+  _rr_idle widget-orch || { _rr_end 'not live'; return 1; }
+  old="$(_rr_field widget-orch .pid)"
+  out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --restart --fresh) 2>&1)" || { _rr_end "$out"; return 1; }
+  ! kill -0 "$old" 2>/dev/null || { _rr_end 'the old runtime survived its restart'; return 1; }
+  _rr_helper_up "the agent's restart" || { _rr_end "$why"; return 1; }
+  old="$(_rr_field widget-orch .pid)"
+  rex_agent_stop "$(_rr_field widget-orch .pane_id)" || { _rr_end 'the agent did not stop'; return 1; }
+  ! kill -0 "$old" 2>/dev/null || { _rr_end 'the runtime survived its stop'; return 1; }
+  _rr_helper_up "the agent's stop" || { _rr_end "$why"; return 1; }
+  _rr_end ""
+}
+
 # A WINDOW AGENT COMES BACK IN ITS OWN WINDOW. A reviewer opened as a window of
 # its product agent's session is restarted in place - its next job, named by its
 # pane, with no host named - and its new terminal splits beside the old one, in
