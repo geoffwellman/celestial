@@ -32,7 +32,8 @@ fn trace(what: &str, of: &str) {
         return;
     };
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{what} {of}");
+        // one write, so a test never reads half a line
+        let _ = f.write_all(format!("{what} {of}\n").as_bytes());
     }
     static LINES: AtomicUsize = AtomicUsize::new(0);
     let n = LINES.fetch_add(1, Ordering::Relaxed);
@@ -56,7 +57,8 @@ fn name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// A file's bytes, length or mode changed: it owes a sync.
+/// A file's bytes, length or mode changed: it owes a sync. Said after the change,
+/// as every line is: one said before it could be synced away first.
 pub(crate) fn changed(p: &Path) {
     trace("change", &name(p));
 }
@@ -86,6 +88,11 @@ fn files(dir: &Path, ws: &str) -> io::Result<Vec<PathBuf>> {
 /// Called before each commit that speaks of them. A file whose sync fails fails
 /// the step: what the commit would say could not be promised.
 pub(crate) fn sync(dir: &Path, ws: &str) -> io::Result<()> {
+    static SYNCS: AtomicUsize = AtomicUsize::new(1);
+    let n = SYNCS.fetch_add(1, Ordering::Relaxed);
+    if crate::switch::fails(&format!("sync-{n}")) {
+        return Err(io::Error::other(format!("sync {n} failed")));
+    }
     for p in files(dir, ws)? {
         File::open(&p)
             .and_then(|f| f.sync_all())

@@ -59,9 +59,9 @@ pub(crate) fn kill_at(step: &str) {
     }
 }
 
-/// Whether a test asks this step's commit to report an I/O error after it took
-/// effect (the commit happened; the caller is told it failed).
-fn fail_after_commit(step: &str) -> bool {
+/// Whether a test asks this step to report an I/O error. `in-charge`: a commit
+/// that took effect and says it failed. `sync-<n>`: the run's nth sync.
+pub(crate) fn fails(step: &str) -> bool {
     seam("CEL_STORE_FAIL", step)
 }
 
@@ -116,6 +116,7 @@ fn hold_file(p: &Path) -> io::Result<File> {
         // A missing file is made the way a writer makes it, then opened to hold.
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             lock::open_append(p)?;
+            durable::entry_changed();
             File::open(p)?
         }
         Err(e) => return Err(e),
@@ -274,6 +275,7 @@ fn seal(dir: &Path, store: &Store, ws: &str) -> io::Result<Vec<(PathBuf, u32)>> 
 fn undo_seal(undo: &[(PathBuf, u32)]) {
     for (p, mode) in undo {
         let _ = fs::set_permissions(p, Permissions::from_mode(*mode));
+        durable::changed(p);
     }
 }
 
@@ -306,7 +308,7 @@ fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
         Ok(())
     })();
     commit_or_roll_back(&conn, done, "store in charge")?;
-    if fail_after_commit("in-charge") {
+    if fails("in-charge") {
         return Err(io::Error::other("the commit reported an I/O error"));
     }
     Ok(())
@@ -506,9 +508,13 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     }
     for (name, body) in &cursors {
         let p = dir.join(format!("{ws}.{name}.cursor"));
+        let made = !p.exists();
         make_writable(&p)?;
         fs::write(&p, body)?;
         durable::changed(&p);
+        if made {
+            durable::entry_changed();
+        }
     }
     for (name, path) in cursor_files(dir, ws)? {
         if !cursors.iter().any(|(n, _)| *n == name) {
@@ -617,8 +623,6 @@ fn make_writable(p: &Path) -> io::Result<()> {
     if p.exists() {
         fs::set_permissions(p, Permissions::from_mode(0o600))?;
         durable::changed(p);
-    } else {
-        durable::entry_changed();
     }
     Ok(())
 }
@@ -821,11 +825,12 @@ fn reconcile_held(
     let conn = store.open_write(ws)?;
     let mail_path = dir.join(format!("{ws}.jsonl"));
     let arc_path = dir.join(format!("{ws}.archive.jsonl"));
-    // What is read here is recorded below, or by the bring-back that asks: a late
-    // writer's line is on the disk before anything says where it ends.
-    durable::sync(dir, ws)?;
     let mail = read_or_empty(&mail_path)?;
     let arc = read_or_empty(&arc_path)?;
+    // What was read is recorded below, or by the bring-back that asks: a late
+    // writer's line is on the disk before anything says where it ends. Read first,
+    // so that nothing is recorded that came after the sync.
+    durable::sync(dir, ws)?;
     let open = open_back(&conn)?;
     let (open_mail, open_arc, wb) = match &open {
         Some(o) => (o.mail.as_ref(), o.archive.as_ref(), o.wb),

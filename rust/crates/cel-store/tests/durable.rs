@@ -174,44 +174,126 @@ fn every_commit_that_speaks_of_the_files_comes_after_they_are_synced() {
     }
 }
 
+/// What tells that a file is not the one it was: its inode, length, times, mode.
+type Stamp = (u64, u64, i64, i64, u32);
+
+fn stamps(d: &Path) -> BTreeMap<String, Stamp> {
+    named(d)
+        .into_iter()
+        .map(|(n, p)| {
+            let m = std::fs::metadata(p).unwrap();
+            (n, (m.ino(), m.len(), m.ctime(), m.ctime_nsec(), m.mode()))
+        })
+        .collect()
+}
+
+/// Watches the files from outside while `verb` runs a line at a time: whatever
+/// changed since the line before must be named by a `change` line before the
+/// next sync or commit, else the record leaves out something that owes a sync.
+fn assert_every_change_is_said(dir: &Path, verb: &str, what: &str) {
+    let mut was = stamps(dir);
+    let mut unsaid: BTreeSet<String> = BTreeSet::new();
+    let mut look = |unsaid: &mut BTreeSet<String>| {
+        let is = stamps(dir);
+        for n in was.keys().chain(is.keys()) {
+            match (was.get(n), is.get(n)) {
+                (Some(a), Some(b)) if a == b => {}
+                (Some(a), Some(b)) => {
+                    unsaid.insert(n.clone());
+                    if a.0 != b.0 {
+                        unsaid.insert(".".into());
+                    }
+                }
+                // an empty new file is its name and nothing more
+                (None, Some(b)) => {
+                    unsaid.insert(".".into());
+                    if b.1 > 0 {
+                        unsaid.insert(n.clone());
+                    }
+                }
+                (_, None) => drop(unsaid.insert(".".into())),
+            }
+        }
+        was = is;
+    };
+    at_each_line(dir, verb, |lines| {
+        let (n, (did, of)) = (lines.len() - 1, lines.last().unwrap());
+        look(&mut unsaid);
+        if did == "change" {
+            unsaid.remove(of);
+        } else {
+            assert!(
+                unsaid.is_empty(),
+                "{what}: {unsaid:?} changed, and no line says so before line {n} `{did} {of}`"
+            );
+        }
+    });
+    look(&mut unsaid);
+    assert!(
+        unsaid.is_empty(),
+        "{what}: {unsaid:?} changed after the last line"
+    );
+}
+
 /// The record is only worth what it leaves out: a file changed, made or removed
 /// without a line would owe a sync nobody asks for.
 #[test]
 fn no_file_changes_without_a_line_in_the_record() {
-    let stamps = |d: &Path| -> BTreeMap<String, (u64, u64, i64, i64, u32)> {
-        named(d)
-            .into_iter()
-            .map(|(n, p)| {
-                let m = std::fs::metadata(p).unwrap();
-                (n, (m.ino(), m.len(), m.ctime(), m.ctime_nsec(), m.mode()))
-            })
-            .collect()
-    };
-    let check = |d: &Path, verb: &str| {
-        let was = stamps(d);
-        let t = recorded(d, verb);
-        let is = stamps(d);
-        let changed: BTreeSet<&str> = t
-            .iter()
-            .filter(|(did, _)| did == "change")
-            .map(|(_, of)| of.as_str())
-            .collect();
-        for n in was.keys().chain(is.keys()) {
-            if was.get(n) != is.get(n) && is.contains_key(n) {
-                assert!(changed.contains(n.as_str()), "{verb}: {n} changed unsaid");
-            }
-            if was.contains_key(n) != is.contains_key(n) {
-                assert!(changed.contains("."), "{verb}: {n} came or went unsaid");
-            }
-        }
-    };
     let d = folder("unsaid-switch");
     seed(&d, WS);
-    check(&d, "switch");
+    assert_every_change_is_said(&d, "switch", "switch");
+    std::fs::remove_dir_all(d).unwrap();
+    // a workspace of cursors alone: the lock makes its mailbox
+    let d = folder("unsaid-cursors");
+    put(&d.join("w.ana.cursor"), "1100", 0o600);
+    assert_every_change_is_said(&d, "switch", "switch, cursors alone");
+    assert_every_change_is_said(&d, "back", "back, cursors alone");
     std::fs::remove_dir_all(d).unwrap();
     for (shape, using) in USES {
         let d = switched(&format!("unsaid-{shape}"), using);
-        check(&d, "back");
+        assert_every_change_is_said(&d, "reconcile", &format!("reconcile, {shape}"));
+        assert_every_change_is_said(&d, "back", &format!("back, {shape}"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// A sync that fails fails the step: who is in charge does not change, and the
+/// next run ends it.
+#[test]
+fn a_sync_that_fails_leaves_the_same_side_in_charge() {
+    let failed = |d: &Path, verb: &str, n: usize| {
+        let step = format!("sync-{n}");
+        let r = ran(child_cmd(d, verb, &[], &[("CEL_STORE_FAIL", &step)])
+            .output()
+            .unwrap());
+        assert!(
+            r.said.starts_with("CHILD failed") && r.said.contains(&format!("sync {n} failed")),
+            "{verb}, sync {n}: {}",
+            r.said
+        );
+    };
+    let d = folder("sync-fails-switch");
+    seed(&d, WS);
+    let modes = |d: &Path| -> Vec<u32> { named(d).values().map(|p| mode(p)).collect() };
+    let (all, was) = (std::fs::read(d.join("w.jsonl")).unwrap(), modes(&d));
+    failed(&d, "switch", 1);
+    assert_eq!(holder(&d, WS).unwrap(), Holder::Files);
+    assert_eq!(modes(&d), was, "unsealed as they were");
+    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), all);
+    switch_it(&d, WS);
+    std::fs::remove_dir_all(d).unwrap();
+    for n in 1..=3 {
+        let d = switched(&format!("sync-fails-{n}"), use_it);
+        let mut want = ids_of(&mixed::open(&d).bytes(WS).unwrap());
+        failed(&d, "back", n);
+        assert_eq!(holder(&d, WS).unwrap(), Holder::Store, "sync {n}");
+        back_it(&d, WS);
+        want.push("2000".into());
+        assert_eq!(
+            ids_of(&std::fs::read(d.join("w.jsonl")).unwrap()),
+            want,
+            "sync {n}"
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 }
@@ -312,15 +394,16 @@ impl Drop for HeldChild {
     }
 }
 
-/// Runs `verb` one recorded line at a time, and after each line stops the machine:
-/// `check` gets the folder it would start again with, and what had just happened.
-fn stopped_at_each_line(mut disk: Disk, verb: &str, mut check: impl FnMut(&Path, &str)) {
-    let dir = disk.dir.clone();
+/// Runs `verb` one recorded line at a time. After each line the run is held, and
+/// `at` gets the lines so far.
+fn at_each_line(dir: &Path, verb: &str, mut at: impl FnMut(&[(String, String)])) {
     let (t, go) = (dir.join("trace"), dir.join("go"));
+    let _ = std::fs::remove_file(&t);
+    let _ = std::fs::remove_dir_all(&go);
     std::fs::create_dir_all(&go).unwrap();
     let mut c = HeldChild(
         child_cmd(
-            &dir,
+            dir,
             verb,
             &[("CEL_STORE_TRACE", &t), ("CEL_STORE_STEP", &go)],
             &[],
@@ -328,21 +411,12 @@ fn stopped_at_each_line(mut disk: Disk, verb: &str, mut check: impl FnMut(&Path,
         .spawn()
         .unwrap(),
     );
-    let cut = dir.with_extension("cut");
     let mut n = 0;
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         let lines = lines_of(&t);
         if n < lines.len() {
-            let (did, of) = &lines[n];
-            disk.see(did, of);
-            for sized in [false, true] {
-                disk.cut(&cut, sized);
-                check(
-                    &cut,
-                    &format!("{verb}, line {n} `{did} {of}`, sized {sized}"),
-                );
-            }
+            at(&lines[..=n]);
             std::fs::write(go.join(n.to_string()), "").unwrap();
             n += 1;
         } else if c.0.try_wait().unwrap().is_some() && lines_of(&t).len() == n {
@@ -352,7 +426,27 @@ fn stopped_at_each_line(mut disk: Disk, verb: &str, mut check: impl FnMut(&Path,
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-    assert!(n > 5, "{verb}: only {n} lines were recorded");
+    assert!(n > 2, "{verb}: only {n} lines were recorded");
+}
+
+/// Stops the machine after each line of `verb`: `check` gets the folder it would
+/// start again with, what had just happened, and the lines so far.
+fn stopped_at_each_line(
+    mut disk: Disk,
+    verb: &str,
+    mut check: impl FnMut(&Path, &str, &[(String, String)]),
+) {
+    let dir = disk.dir.clone();
+    let cut = dir.with_extension("cut");
+    at_each_line(&dir, verb, |lines| {
+        let (n, (did, of)) = (lines.len() - 1, lines.last().unwrap());
+        disk.see(did, of);
+        for sized in [false, true] {
+            disk.cut(&cut, sized);
+            let at = format!("{verb}, line {n} `{did} {of}`, sized {sized}");
+            check(&cut, &at, lines);
+        }
+    });
     let _ = std::fs::remove_dir_all(cut);
 }
 
@@ -385,18 +479,25 @@ fn a_machine_that_stops_during_a_bring_back_gets_its_mail_back_whole() {
                 b
             }
         });
-        stopped_at_each_line(disk, "back", |cut, at| {
+        stopped_at_each_line(disk, "back", |cut, at, lines| {
             let who = holder(cut, WS).unwrap_or_else(|e| panic!("{shape}: {at}: {e}"));
             match back(cut, WS) {
                 Ok(Ok(_)) => {}
                 r => panic!("{shape}: {at}: the next back: {r:?}"),
             }
             let mut got = ids_of(&std::fs::read(cut.join("w.jsonl")).unwrap());
-            // a line no commit had spoken of yet may be lost with the machine
+            // the late line may be lost with the machine until a commit takes it
+            let taken = lines
+                .iter()
+                .any(|(d, o)| d == "commit" && o == "late lines");
             if got.last().is_some_and(|l| l == "2000") {
                 got.pop();
             } else {
-                assert_eq!(who, Holder::Store, "{shape}: {at}: the late line was taken");
+                assert!(
+                    !taken,
+                    "{shape}: {at}: the late line was taken, and is lost"
+                );
+                assert_eq!(who, Holder::Store, "{shape}: {at}");
             }
             assert_eq!(got, want, "{shape}: {at}: the mail");
             assert_eq!(
@@ -427,7 +528,7 @@ fn a_machine_that_stops_during_a_switch_loses_nothing_the_store_answers_for() {
             b
         }
     });
-    stopped_at_each_line(disk, "switch", |cut, at| {
+    stopped_at_each_line(disk, "switch", |cut, at, _| {
         let who = holder(cut, WS).unwrap_or_else(|e| panic!("{at}: {e}"));
         if who == Holder::Files {
             switch_it(cut, WS);
