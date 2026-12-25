@@ -400,6 +400,34 @@ test("the page's own matches show as he types, before the archive has answered, 
   expect(screen.queryByText(/Nothing in a backlog/)).not.toBeInTheDocument()
 })
 
+test("the server is asked about 100 ms after the words stop changing, not later, so its matches come soon after the page's own", async () => {
+  const user = userEvent.setup()
+  await open()
+  await user.type(searchBox(), "remembers")
+  await waitFor(() => expect(asked).toContain("/api/v2/backlog/search?ws=all&q=remembers"), { timeout: 200 })
+})
+
+test("an answer for older words never replaces the answer for the words typed since, even when it comes last", async () => {
+  const user = userEvent.setup()
+  const older = Promise.withResolvers<void>()
+  const old = { ...backlogFeed().items[2], id: "b8", title: "Answer for the old words", archived: true }
+  const newer = { ...backlogFeed().items[2], id: "b7", title: "Answer for the newer words", archived: true }
+  searchGates = { old: older.promise }
+  searchedBy = { old: archiveAnswer("old", [old]), newer: archiveAnswer("newer", [newer]) }
+  await open()
+  await user.type(searchBox(), "old")
+  await waitFor(() => expect(asked).toContain("/api/v2/backlog/search?ws=all&q=old"))
+  await user.clear(searchBox())
+  await user.type(searchBox(), "newer")
+  await waitFor(() => expect(shownTitles()).toEqual(["Answer for the newer words"]))
+  older.resolve()
+  const settle = Promise.withResolvers<void>()
+  setTimeout(settle.resolve, 50)
+  await settle.promise
+  expect(shownTitles()).toEqual(["Answer for the newer words"])
+  expect(screen.queryByText("Answer for the old words")).not.toBeInTheDocument()
+})
+
 test("a search with no match says so only after the archive has answered too", async () => {
   const user = userEvent.setup()
   const gate = Promise.withResolvers<void>()
@@ -684,6 +712,16 @@ test("a finished list or an item that cannot be read says so, and is never drawn
   expect(within(detail()).queryByText("The lead has not judged it yet.")).toBeNull()
 })
 
+test("an archive that cannot be read says so on the Archived filter, and is never drawn as an empty archive", async () => {
+  const user = userEvent.setup()
+  partStatus = { "list:archived": 500 }
+  await open()
+  await user.click(within(screen.getByRole("radiogroup", { name: "Product" })).getByRole("radio", { name: "widget (alpha)" }))
+  await user.click(screen.getByRole("radio", { name: /^Archived/ }))
+  expect(await screen.findByText("Couldn't read the archive, so what is in it is unknown.")).toBeInTheDocument()
+  expect(screen.queryByText(/has no archived items/)).toBeNull()
+})
+
 test("a change while an item is open refreshes it, without a click", async () => {
   keepClock()
   await open()
@@ -887,6 +925,19 @@ test("rank moves by the buttons and by Alt with the arrows, one place at a time,
   await waitFor(() => expect(acts).toHaveLength(2))
   expect(acts[1]).toEqual({ ws: "alpha", product: "widget", id: "b3", action: "rank", rank: 2 })
   expect(await screen.findByText("Moved b3 up")).toBeInTheDocument()
+})
+
+// the limit a rank can move to is the product's highest rank, and cel ranks the finished items too: the first answer's top_rank
+// counts a finished item's rank, so an open item at the top of the open ranks can still move down past them
+test("the rank can move as far as the product's highest rank, which a finished item can hold", async () => {
+  const user = userEvent.setup()
+  const [active, done] = backlogFeed().items
+  feed = backlogFeed({ items: [{ ...active, rank: 4 }, { ...done, id: "b5", title: "Finished at rank nine", rank: 9 }] })
+  await open()
+  await user.click(rowOf_("Sign-in remembers the last workspace"))
+  await user.keyboard("{Alt>}{ArrowDown}{/Alt}")
+  await waitFor(() => expect(acts).toHaveLength(1))
+  expect(acts[0]).toEqual({ ws: "alpha", product: "widget", id: "b1", action: "rank", rank: 5 })
 })
 
 test("Drop asks why and sends it", async () => {

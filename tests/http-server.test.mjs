@@ -271,8 +271,8 @@ test('dashboard: the backlog feed reads one known workspace, open and done items
   assert.equal(feed.items.some((i) => 'prs' in i || 'acceptance' in i || 'why' in i), false);
   assert.deepEqual(feed.products.filter((p) => p.name === 'widget').map((p) => [p.name, p.state, p.done, p.top_rank]), [['widget', 'read', 1, 3]]);
   // the finished item is a list part; the open item whole is one item of its own (its PRs, criteria and reviews)
-  const done = JSON.parse((await s.call('/api/v2/backlog/list?ws=test&part=done')).text);
-  assert.deepEqual(done.items.map((i) => [i.id, i.status]), [['b3', 'accepted']]);
+  const finished = JSON.parse((await s.call('/api/v2/backlog/list?ws=test&part=done')).text);
+  assert.deepEqual(finished.items.map((i) => [i.id, i.status]), [['b3', 'accepted']]);
   const item = JSON.parse((await s.call('/api/v2/backlog/item?ws=test&product=widget&id=b1')).text).item;
   assert.deepEqual(item.prs, [{ repo: 'widget', number: 7, url: null, review: { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: '2026-12-01T00:00:00.000Z', note: null }, slots: [] }]);
   assert.deepEqual(item.acceptance, [{ id: 'a1', text: 'works', evidence: 'test' }]);

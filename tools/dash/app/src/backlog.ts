@@ -287,7 +287,9 @@ export interface SearchState {
   error: string | null
 }
 
-const SEARCH_DEBOUNCE_MS = 250
+// the server is asked this long after the words last changed: the page's own open matches show before it, so the wait only
+// delays what the server adds (the finished items and the archive)
+const SEARCH_DEBOUNCE_MS = 100
 
 // The server's half of a search: asked of the server once the words stop changing for a moment, never per keystroke. The
 // answer for an older query is dropped the moment the words change (the request is aborted and its result ignored), and a

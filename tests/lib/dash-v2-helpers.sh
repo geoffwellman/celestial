@@ -622,7 +622,10 @@ esac
 EOF
   chmod +x "$T/backlog"
 }
-_v2_archive_kept() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '([.items[] | select(.archived == true) | .id] == ["a9"]) and ([.items[].id] | sort == ["a9", "b1"])' >/dev/null; }
+# the open items are the first answer's; the archive is its own part (b275), and the two together are the whole backlog
+_v2_archive_kept() {
+  { _v2_get "$(_v2_url 'backlog?ws=alpha')"; _v2_get "$(_v2_url 'backlog/list?ws=alpha&part=archived')"; } | jq -s -e '([.[1].items[] | select(.archived == true) | .id] == ["a9"]) and ([.[0].items[].id, .[1].items[].id] | sort == ["a9", "b1"])' >/dev/null
+}
 _v2_archive_named() { _v2_get "$(_v2_url 'backlog?ws=alpha')" | jq -e '.unavailable | index("archive:alpha") != null' >/dev/null; }
 _v2_archive_unnamed() { ! _v2_archive_named; }
 
@@ -681,10 +684,10 @@ _v2_spawns_in_window() { # <with a page: 1|0> -> the number of children the serv
   export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_SKILLS_AUDIT_FIRST_MS=3600000
   _V2_HOME_WORLD=1 _v2_boot || return 1
   if [ "$1" = 1 ]; then
-    node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 20 >/dev/null
+    node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 20 --finished >/dev/null
     # A fast empty or failed feed must not pass this gate. News has already
     # populated the backlog cache; inspect it once outside the timed window.
-    _v2_get "$(_v2_url 'backlog?ws=all')" | jq -e '(.items | length) == 12 and ([.products[] | select(.done == 1 and .archived == 1)] | length) == 4' >/dev/null || _v2_fail 'expected open, done and archived items in four products'
+    { _v2_get "$(_v2_url 'backlog?ws=all')"; _v2_get "$(_v2_url 'backlog/list?ws=all&part=done')"; _v2_get "$(_v2_url 'backlog/list?ws=all&part=archived')"; } | jq -s -e '(.[0].items | length) + (.[1].items | length) + (.[2].items | length) == 12 and ([.[0].products[] | select(.done == 1 and .archived == 1)] | length) == 4 and (.[1].items | length) == 4 and (.[2].items | length) == 4' >/dev/null || _v2_fail 'expected open, done and archived items in four products'
     _v2_get "$(_v2_url 'runs?ws=all')" | jq -e '(.runs | length) == 4 and all(.runs[]; .steps | index("running") == null) and ([.products[] | select(.pipeline == "valid")] | length) == 4' >/dev/null || _v2_fail 'expected four pipelines with runs'
   fi
   sleep "$([ "$1" = 1 ] && echo 0 || echo 20)"
@@ -693,7 +696,7 @@ _v2_spawns_in_window() { # <with a page: 1|0> -> the number of children the serv
   cpu=$(awk '{print $14+$15+$16+$17}' "/proc/$DASH_PID/stat")
   _v2_bookkeeping &
   local bookkeeping=$!
-  if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 60 >"$T/page.out"; else sleep 60; fi
+  if [ "$1" = 1 ]; then node "$CEL_ROOT/tests/lib/dash-page.mjs" "$DASH_PORT" 60 --finished >"$T/page.out"; else sleep 60; fi
   wait "$bookkeeping" || return 1
   SPAWN_TOTAL=$(( $(wc -l < "$CEL_SPAWN_LOG") - before ))
   local after; after=$(awk '{print $14+$15+$16+$17}' "/proc/$DASH_PID/stat")

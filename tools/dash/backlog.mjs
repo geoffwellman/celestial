@@ -28,8 +28,6 @@ export function backlogFirst(feed) {
     items: feed.items.filter(isOpen).map(rowOf),
     loading: feed.loading,
     unavailable: feed.unavailable,
-    // the count the rail reads over this address (tools/dash/shell.mjs): a count, not an item
-    counted: feed.counted,
   };
 }
 
