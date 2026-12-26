@@ -1020,13 +1020,27 @@ test("a card the server's list does not name yet is unread, not waited on, and i
 }, 20000)
 
 test("the resets and replays are counted at once and read only when the page is scrolled to them", async () => {
-  let reach: (entries: { isIntersecting: boolean }[]) => void = () => {}
+  // as a browser's: whoever watches an element is told at once whether it is near, and again when that changes - so a part of
+  // the page that is drawn anew after the scroll is told too
+  type Hit = (entries: { isIntersecting: boolean }[]) => void
+  const watching = new Set<Hit>()
+  let near = false
   vi.stubGlobal("IntersectionObserver", class {
-    constructor(hit: typeof reach) {
-      reach = hit
+    hit: Hit
+    constructor(hit: Hit) {
+      this.hit = hit
     }
-    observe() {}
-    disconnect() {}
+    observe() {
+      watching.add(this.hit)
+      this.hit([{ isIntersecting: near }])
+    }
+    disconnect() {
+      watching.delete(this.hit)
+    }
+  })
+  const scroll = (to: boolean) => act(() => {
+    near = to
+    for (const hit of [...watching]) hit([{ isIntersecting: near }])
   })
   await page()
   const resets = () => screen.getByRole("region", { name: "Resets" })
@@ -1035,9 +1049,9 @@ test("the resets and replays are counted at once and read only when the page is 
   expect(resets()).toHaveTextContent("They are read when you scroll to them.")
   expect(resets()).not.toHaveTextContent("Reading them.")
   expect(parts("record")).toEqual([])
-  act(() => reach([{ isIntersecting: false }]))
+  scroll(false)
   expect(parts("record")).toEqual([])
-  act(() => reach([{ isIntersecting: true }]))
+  scroll(true)
   await waitFor(() => expect(resets()).toHaveTextContent("it called land on widget#29, you said ask (an unsafe miss)"))
   expect(new Set(parts("record")).size).toBe(1)
 })
