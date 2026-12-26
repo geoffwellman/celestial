@@ -1889,3 +1889,91 @@ EOS
   [ ! -e "$(cat "$TB/curl.hdrpath")" ] || { echo "the header file was left behind"; rm -rf "$TB" "$CEL_INBOX_DIR"; return 1; }
   rm -rf "$TB" "$CEL_INBOX_DIR"
 }
+
+# --- b279: a watch whose mailbox cannot be read says so once, when that has lasted CEL_INBOX_TROUBLE_SECS
+# (1 s here), keeps trying, and says once that it can be read again, then delivers the mail that came
+# meanwhile. Nothing before the trouble is told again.
+_trouble_watch_start() { # <out> - a watch for root on demo, its trouble limit in one second
+  CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_WAIT_POLL=0.2 CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --workspace demo > "$1" 2>/dev/null &
+  TW=$!
+}
+test_watch_says_once_when_its_mailbox_cannot_be_read_and_again_when_it_can() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  local out bad=""; out="$(mktemp)"
+  _trouble_watch_start "$out"
+  sleep 0.5; _cel_inbox send root "first" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 3
+  [ "$(grep -c 'cannot be read' "$out")" = 1 ] || bad="want one trouble line: $(cat "$out")"
+  grep -q 'cannot be read.*demo.jsonl' "$out" || bad="${bad:-the trouble line names the file: $(cat "$out")}"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"; sleep 1
+  _cel_inbox send root "meanwhile" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1.5
+  kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
+  [ "$(grep -c 'can be read again' "$out")" = 1 ] || bad="${bad:-want one again line: $(cat "$out")}"
+  [ "$(grep -c 'meanwhile' "$out")" = 1 ] || bad="${bad:-the mail that came meanwhile, once: $(cat "$out")}"
+  [ "$(grep -c 'first' "$out")" = 1 ] || bad="${bad:-nothing old told again: $(cat "$out")}"
+  [ "$(grep -n 'can be read again' "$out" | cut -d: -f1)" -lt "$(grep -n 'meanwhile' "$out" | cut -d: -f1)" ] || bad="${bad:-the again line comes before the mail: $(cat "$out")}"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A trouble shorter than the limit is not said: the watch is silent through a fault that is cleared in time.
+test_watch_says_nothing_for_a_trouble_cleared_within_its_limit() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  local out; out="$(mktemp)"
+  CEL_INBOX_TROUBLE_SECS=3 CEL_INBOX_WAIT_POLL=0.2 CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --workspace demo > "$out" 2>/dev/null &
+  local w=$!
+  sleep 0.5; _cel_inbox send root "first" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 0.5; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 1; chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 3
+  kill "$w" 2>/dev/null; wait "$w" 2>/dev/null || true
+  local bad=""
+  case "$(cat "$out")" in *"cannot be read"*|*"can be read again"*) bad="said a trouble that cleared in time: $(cat "$out")" ;; esac
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A mailbox that is not there yet is not trouble, whatever the limit.
+test_watch_says_nothing_for_a_mailbox_not_there_yet() {
+  _inbox_sandbox
+  local out; out="$(mktemp)"
+  _trouble_watch_start "$out"
+  sleep 2.5; kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
+  local bad=""
+  case "$(cat "$out")" in *"cannot be read"*) bad="said trouble for a mailbox not there: $(cat "$out")" ;; esac
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A store that is damaged while it keeps the mail: said once, by the store's file, and again when it is back.
+test_watch_says_a_damaged_store_once_and_again_when_it_reads() {
+  rt_mail_cannot_switch "writes the mailbox file itself, and switches it" && return 0
+  _inbox_sandbox
+  : > "$CEL_INBOX_DIR/demo.jsonl"
+  CEL_ROLE=core CEL_INBOX_DIR="$CEL_INBOX_DIR" "$CEL_ROOT/bin/cel" store switch demo >/dev/null 2>&1 \
+    || { echo "could not switch demo"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  local out kept bad=""; out="$(mktemp)"
+  _trouble_watch_start "$out"
+  sleep 0.5; _cel_inbox send root "stored" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1
+  kept="$(mktemp)"; cp "$CEL_INBOX_DIR/demo.db" "$kept"
+  rm -f "$CEL_INBOX_DIR/demo.db" "$CEL_INBOX_DIR/demo.db-wal" "$CEL_INBOX_DIR/demo.db-shm"
+  printf 'not a database at all, whatever its name says' > "$CEL_INBOX_DIR/demo.db"
+  sleep 3
+  [ "$(grep -c 'cannot be read' "$out")" = 1 ] || bad="want one trouble line: $(cat "$out")"
+  grep -q 'cannot be read.*demo.db' "$out" || bad="${bad:-the trouble line names the store file: $(cat "$out")}"
+  cp "$kept" "$CEL_INBOX_DIR/demo.db"; sleep 1
+  _cel_inbox send root "back" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1.5
+  kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
+  [ "$(grep -c 'can be read again' "$out")" = 1 ] || bad="${bad:-want one again line: $(cat "$out")}"
+  [ "$(grep -c 'back' "$out")" = 1 ] || bad="${bad:-the mail that came meanwhile, once: $(cat "$out")}"
+  rm -f "$out" "$kept"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
