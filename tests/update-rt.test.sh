@@ -478,6 +478,13 @@ test_update_rt_rollback_stops_before_a_build_that_cannot_read_a_switched_workspa
   assert_contains "$out" "the mail files of widget are sealed" || { _urt_cleanup; return 1; }
   assert_contains "$out" "cel store back widget; then roll back" || { _urt_cleanup; return 1; }
   assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$new" || { _urt_cleanup; return 1; }
+  # a closed mailbox (mode 000, as a switch now leaves it) is sealed all the same, and refused the same way
+  chmod 000 "$I/widget.jsonl" "$I/widget.archive.jsonl"
+  rc=0; out="$(cmd_update --rollback 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "rolled back past a closed mailbox: $out"; _urt_cleanup; return 1; }
+  assert_contains "$out" "cel store back widget; then roll back" || { _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$new" || { _urt_cleanup; return 1; }
+  chmod 0444 "$I/widget.jsonl" "$I/widget.archive.jsonl"
   # in the box's own folder while the caller names another; through a link; and with this build's protocol unreadable
   local own="${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox" how
   chmod 0644 "$I/widget.jsonl"; mkdir -p "$own"

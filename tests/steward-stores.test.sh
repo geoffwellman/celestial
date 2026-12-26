@@ -40,6 +40,19 @@ test_stores_takes_a_late_line_and_looks_again_only_when_a_sealed_file_changed() 
   _end 0
 }
 
+# A store in charge keeps its files closed. A switch of an older build leaves them read-only, and a kill can leave one at
+# 0400: the next look closes it and says so once, and a look that finds them closed says nothing and runs nothing.
+test_stores_closes_a_workspace_whose_files_are_open_and_says_so_once() {
+  _stores_box || { _end 1; return 1; }
+  _stores >/dev/null || { _end 1; return 1; }
+  assert_eq "$(stat -c %a "$CEL_INBOX_DIR/alpha.jsonl")" 0 || { _end 1; return 1; }
+  chmod 0444 "$CEL_INBOX_DIR/alpha.jsonl"
+  assert_contains "$(_stores)" "closed" || { _end 1; return 1; }
+  assert_eq "$(stat -c %a "$CEL_INBOX_DIR/alpha.jsonl")" 0 || { _end 1; return 1; }
+  assert_eq "$(_stores)" "" || { _end 1; return 1; }
+  _end 0
+}
+
 test_stores_copies_a_store_every_hour_and_a_workspace_on_its_files_never() {
   _stores_box || { _end 1; return 1; }
   local c="$CEL_INBOX_DIR/copies"
