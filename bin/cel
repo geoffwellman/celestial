@@ -559,8 +559,9 @@ cel - the celestial plane
                                 services and every `try` preview - state,
                                 health, memory, and the URL that reaches it
                                 from the laptop; start|stop|restart|logs <name>
-  cel store import|verify|export    the mailboxes, one SQLite file per workspace,
-                                beside the inbox; nothing uses it yet (docs/inbox.md)
+  cel store import|verify|export|switch|back|reconcile|copy|restore
+                                the mailboxes, one SQLite file per workspace,
+                                beside the inbox, and its copy (docs/inbox.md)
   cel inbox send|read|count|watch   agent messages that never type into a pane
   cel inbox open|resolve|whoami     decisions stay OPEN until resolved - reading
                                 one does not answer it; whoami = your role by cwd

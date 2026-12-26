@@ -31,7 +31,7 @@ pub const DB_EXT: &str = "db";
 /// `PRAGMA user_version` of the schema below. Version 2 added `off` (the byte
 /// offset of each line, the position a file reader would use); a version 1
 /// file was written by an earlier build and is refused, not read as no mail.
-const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 2;
 
 /// How long a connection waits for another writer's transaction (an import's
 /// is the longest), or for a file another opener is making a WAL one, before
@@ -210,6 +210,12 @@ impl Store {
         Ok(f)
     }
 
+    /// The same lock, or None when another holds it for as long as `wait`.
+    pub(crate) fn import_lock_within(&self, ws: &str, wait: Duration) -> io::Result<Option<File>> {
+        let f = cel_format::lock::open_append(&self.dir.join(format!("{ws}.import.lock")))?;
+        Ok(cel_format::lock::lock_within(&f, wait)?.then_some(f))
+    }
+
     /// The workspaces with a store file in the folder, in name order: every
     /// `<ws>.db`, whether or not it holds a mailbox, and whatever it is. A
     /// folder or a link of that name is listed too: what opens it says what is
@@ -270,10 +276,13 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
         }
-        let conn = named(&path, Connection::open_with_flags(&path, rw_flags()))?;
-        named(&path, conn.busy_timeout(BUSY))?;
-        named(&path, keep_log(&conn))?;
-        named(&path, self.settle(&conn, ws))?;
+        // An empty file has no schema, and is not opened to ask: SQLite deletes a log
+        // that lies beside an empty database. If this one was emptied by damage, the
+        // newest mail is in that log.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+            return Ok(None);
+        }
+        let conn = named(&path, self.open_file(ws))?;
         let v = named(
             &path,
             conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)),
@@ -284,6 +293,13 @@ impl Store {
         check_version(v, &path)?;
         check_name(&conn, ws, &path)?;
         Ok(Some(conn))
+    }
+
+    /// The store file of `ws` as it is, whatever it holds, in SQLite's own words.
+    pub(crate) fn open_file(&self, ws: &str) -> rusqlite::Result<Connection> {
+        let conn = open_path(&self.file(ws))?;
+        self.settle(&conn, ws)?;
+        Ok(conn)
     }
 
     /// The store of `ws` for writing: made (0600, with its schema and its name)
@@ -383,15 +399,21 @@ pub(crate) fn shown_late(path: &Path, began: Instant) {
         .and_then(|log| log.set_modified(SystemTime::now()));
 }
 
-fn rw_flags() -> OpenFlags {
+/// A store file at any path, which its log stays beside when it is closed.
+pub(crate) fn open_path(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(path, rw_flags())?;
+    conn.busy_timeout(BUSY)?;
+    keep_log(&conn)?;
+    Ok(conn)
+}
+
+pub(crate) fn rw_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
 }
 
 /// A connection in WAL mode, which a write needs and a read does not change.
 fn open_wal(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open_with_flags(path, rw_flags())?;
-    conn.busy_timeout(BUSY)?;
-    keep_log(&conn)?;
+    let conn = open_path(path)?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
     Ok(conn)
 }
@@ -438,6 +460,13 @@ fn check_name(conn: &Connection, ws: &str, path: &Path) -> io::Result<()> {
             path.display()
         ))),
     }
+}
+
+/// Whether the open file is a store of `ws` that this cel reads.
+pub(crate) fn check_schema(conn: &Connection, ws: &str, path: &Path) -> io::Result<()> {
+    let v = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    check_version(named(path, v)?, path)?;
+    check_name(conn, ws, path)
 }
 
 /// Creates the schema in an empty store file, and checks an existing one. Two

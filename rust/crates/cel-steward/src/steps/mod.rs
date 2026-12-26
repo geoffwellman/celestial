@@ -28,6 +28,7 @@ pub(crate) mod rex;
 pub(crate) mod runners;
 pub(crate) mod servers;
 pub(crate) mod small;
+pub(crate) mod stores;
 pub(crate) mod subs;
 pub(crate) mod unledgered;
 

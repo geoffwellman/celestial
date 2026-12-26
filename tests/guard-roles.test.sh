@@ -840,15 +840,16 @@ test_store_move_is_cores_and_the_owners_and_agents_only_read() {
     done
   done
 }
-test_store_switch_back_and_reconcile_are_cores_and_the_owners_only() {
+test_store_verbs_that_move_mail_are_cores_and_the_owners_only() {
   local r c
   for r in core other; do
-    for c in 'cel store switch widget' 'cel store back widget' 'cel store reconcile widget'; do
+    for c in 'cel store switch widget' 'cel store back widget' 'cel store reconcile widget' 'cel store copy' 'cel store restore widget'; do
       assert_eq "$(guard_classify $r "$c")" allow || { echo "$r: $c"; return 1; }
     done
   done
   for r in solo orchestrator root member lead; do
     for c in 'cel store switch widget' 'cel store back widget' 'cel store reconcile widget' \
+             'cel store copy' 'cel store copy widget' 'cel store restore widget' '/bin/cel store "restore" widget' \
              'cel store  switch   widget' 'bin/cel store back widget' '/usr/local/bin/cel store reconcile widget' \
              'cel store switch widget && cel inbox read' './cel store back widget' \
              'cel store "switch" widget' 'cel "store" back widget' '/bin/cel store reconcile widget' \

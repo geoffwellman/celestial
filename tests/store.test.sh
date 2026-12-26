@@ -32,15 +32,15 @@ JSONL
   printf '{"id":"1700000000000000002","ts":"2026-12-02T09:00:00+11:00","to":"bo","from":"steward","kind":"status","message":"a second mailbox"}\n' >"$F/alpha.jsonl"
 }
 
-# switch, back and reconcile are core's and the owner's: an agent is refused by the verb itself, the test cel
+# The verbs that move mail are core's and the owner's: an agent is refused by the verb itself, the test cel
 # decide uses to tell an agent from a person, and the workspace's mail is left as it was (not sealed).
-test_store_switch_back_and_reconcile_refuse_an_agent_and_leave_the_files() {
+test_store_verbs_that_move_mail_refuse_an_agent_and_leave_the_files() {
   _store_fixture
   local I verb rc out mode
   I="$(_store_box)"
   cp "$F/widget.jsonl" "$I/widget.jsonl"
   mode="$(stat -c %a "$I/widget.jsonl")"
-  for verb in switch back reconcile; do
+  for verb in switch back reconcile copy restore; do
     rc=0
     out="$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" store "$verb" widget 2>&1)" || rc=$?
     assert_eq "$rc" 1 || { rm -rf "$F" "$I"; return 1; }
@@ -380,6 +380,33 @@ test_store_a_late_line_is_taken_once_and_said_once() {
   assert_contains "$out" "took 1 late line" || { rm -rf "$F"; return 1; }
   out="$(_store_core reconcile widget)" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "no late lines - nothing taken" || { rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# A store that is damaged is refused by every reader, and comes back from its copy with the mail that was in its log alone.
+test_store_a_damaged_store_is_restored_from_its_copy_and_a_whole_one_is_left() {
+  _store_fixture
+  local I out rc=0; I="$(_store_box)"
+  cp "$F/widget.jsonl" "$F/alpha.jsonl" "$I/"
+  _store_core switch widget >/dev/null || { rm -rf "$F"; return 1; }
+  "$CEL_ROOT/bin/cel" inbox send ana "newest, in the log" --from steward --workspace widget >/dev/null || { rm -rf "$F"; return 1; }
+  out="$(_store_core copy)" || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "widget: copied, 9 lines" || { rm -rf "$F"; return 1; }
+  case "$out" in *alpha*) echo "a workspace on its files was named: $out"; rm -rf "$F"; return 1 ;; esac
+  assert_contains "$(_store_core copy)" "widget: not changed since its copy of" || { rm -rf "$F"; return 1; }
+  out="$(_store_core restore widget 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "its store reads whole - nothing was changed" || { rm -rf "$F"; return 1; }
+  rm -f "$I/widget.db-wal" "$I/widget.db-shm"; printf 'damaged on disk\n' > "$I/widget.db"
+  rc=0; out="$(_store_core copy 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "is kept" || { rm -rf "$F"; return 1; }
+  rc=0; "$CEL_ROOT/bin/cel" inbox read --for ana --workspace widget --all >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "a damaged store reads"; rm -rf "$F"; return 1; }
+  out="$(_store_core restore widget 2>&1)" || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "widget: restored from its copy of" || { rm -rf "$F"; return 1; }
+  assert_contains "$("$CEL_ROOT/bin/cel" inbox read --for ana --workspace widget --all)" "newest, in the log" || { rm -rf "$F"; return 1; }
+  assert_eq "$(cat "$I"/copies/widget.damaged-*.db)" "damaged on disk" || { rm -rf "$F"; return 1; }
   rm -rf "$F"
 }
 

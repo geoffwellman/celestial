@@ -123,6 +123,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-steward-runner-{}",
     "cel-steward-sbx-{}",
     "cel-steward-serial-{}",
+    "cel-steward-stores-{}",
     "cel-steward-term-{}",
     "cel-store-commit-{}",
     "cel-store-db-{}",

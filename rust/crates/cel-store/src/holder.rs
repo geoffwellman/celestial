@@ -87,9 +87,8 @@ fn refused_no_store(dir: &Path, ws: &str) -> io::Error {
     let mail = dir.join(format!("{ws}.jsonl"));
     let db = dir.join(format!("{ws}.db"));
     io::Error::other(format!(
-        "{}: it is sealed read-only, but {} is gone - its mail is unknown, not empty; refused. Put {} back, or make the file writable as it was",
+        "{}: it is sealed read-only, but {} is gone - its mail is unknown, not empty; refused. cel store restore {ws} puts its last copy back",
         mail.display(),
-        db.display(),
         db.display()
     ))
 }

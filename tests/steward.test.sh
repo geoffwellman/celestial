@@ -1083,7 +1083,7 @@ _stk_fixture() {
 
 # Every step of the tick, in the tick's order (yaml_warm first, the fleet
 # cache warm-up last), less gc and box, which --no-gc skips.
-_STK_STEPS="yaml_warm rex_generation rex_sweep_notice rex_upgrade rex_agents_down lane_duplicates agent_list dead_agents held_prs_load review_sweep solo_sweep sample team_sweep clear_dead_panes root_unread afk_sweep blocked_agents mail_sweep decide_return page_feedback checkpoint_labels pipeline_runs images qa_record update_check ready_tickets ci_runners quota subscriptions orch_pool usage_pace memory mem_restart orphans services suite_lock servers gateway_catalog tailnet_binds orphan_servers orchestrators inbox_hooks old_watchers sessions_note_roster stale_orchestrators serve_sweep preview_sweep unledgered_report build_daemons fleet_cache_warm"
+_STK_STEPS="yaml_warm rex_generation rex_sweep_notice rex_upgrade rex_agents_down lane_duplicates agent_list dead_agents held_prs_load review_sweep solo_sweep sample team_sweep clear_dead_panes root_unread afk_sweep blocked_agents mail_sweep stores decide_return page_feedback checkpoint_labels pipeline_runs images qa_record update_check ready_tickets ci_runners quota subscriptions orch_pool usage_pace memory mem_restart orphans services suite_lock servers gateway_catalog tailnet_binds orphan_servers orchestrators inbox_hooks old_watchers sessions_note_roster stale_orchestrators serve_sweep preview_sweep unledgered_report build_daemons fleet_cache_warm"
 
 # The names on a tick's `steward step <name> ...` lines, in order, one line.
 _stk_steps() { # <stderr file>

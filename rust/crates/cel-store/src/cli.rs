@@ -7,7 +7,7 @@
 //! store; the source files are read and never changed.
 
 use crate::db::Store;
-use crate::{export, import, switch, verify};
+use crate::{copy, export, import, switch, verify};
 use cel_format::mailbox::box_inbox_dir;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -26,8 +26,12 @@ const USAGE: &str = "cel store - the inbox's mailboxes, one SQLite file per work
                                 files read-only, then set the store in charge; a failed verify leaves the files
   cel store back <ws>           the files take the mail back from the store, byte for byte, unsealed as they were
   cel store reconcile <ws>      takes what a late writer put in the sealed files, once
-switch, back and reconcile work on the inbox folder this box uses (CEL_INBOX_DIR when set), one workspace at
-a time, holding its locks for the whole run.
+  cel store copy [<ws>]...      copies each store that is in charge to <folder>/copies/<ws>.db, checked; one that
+                                has not changed since its copy is left. The steward runs it every hour
+  cel store restore <ws>        puts the last copy in the place of a store that is damaged or gone, and keeps
+                                what was there; a store that reads whole is never replaced
+These work on the inbox folder this box uses (CEL_INBOX_DIR when set). switch, back, reconcile and restore take
+one workspace, and hold its locks for the whole run; copy lets mail be sent meanwhile.
 --workspace limits a verb to the workspaces named (repeatable). A name that neither the files nor the
 store know is refused, and for export one that the store does not hold; nothing is done then. A
 workspace refused for its own mail does not stop the others.
@@ -44,8 +48,11 @@ pub fn main(args: &[String]) -> i32 {
         println!("{USAGE}");
         return 0;
     }
-    if matches!(sub, "switch" | "back" | "reconcile") {
+    if matches!(sub, "switch" | "back" | "reconcile" | "restore") {
         return run_one(sub, rest);
+    }
+    if sub == "copy" {
+        return run_copy(rest);
     }
     if !matches!(sub, "import" | "verify" | "export") {
         eprintln!("cel store: no such verb '{sub}'\n{USAGE}");
@@ -126,21 +133,52 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-/// `cel store switch|back|reconcile <ws>`: one workspace, in the inbox folder
-/// this box uses.
+/// Says so when `ws` cannot be a workspace's name.
+fn is_name(sub: &str, ws: &str) -> bool {
+    let is = !(ws.is_empty() || ws.contains(['.', '/']) || ws.starts_with('-'));
+    if !is {
+        eprintln!("cel store {sub}: '{ws}' is not a workspace name");
+    }
+    is
+}
+
+/// `cel store copy [<ws>]...`: each store in charge, or those named.
+fn run_copy(only: &[String]) -> i32 {
+    if !only.iter().all(|ws| is_name("copy", ws)) {
+        return 2;
+    }
+    match copy::copy_all(&cel_format::mailbox::inbox_dir(), only) {
+        Ok(done) => {
+            for l in &done.lines {
+                println!("{l}");
+            }
+            for f in &done.failed {
+                eprintln!("cel store copy: NOT copied - {f}");
+            }
+            i32::from(!done.failed.is_empty())
+        }
+        Err(e) => {
+            eprintln!("cel store copy: {e}");
+            1
+        }
+    }
+}
+
+/// `cel store switch|back|reconcile|restore <ws>`: one workspace, in the inbox
+/// folder this box uses.
 fn run_one(sub: &str, rest: &[String]) -> i32 {
     let [ws] = rest else {
         eprintln!("cel store {sub}: name one workspace: cel store {sub} <ws>");
         return 2;
     };
-    if ws.is_empty() || ws.contains(['.', '/']) || ws.starts_with('-') {
-        eprintln!("cel store {sub}: '{ws}' is not a workspace name");
+    if !is_name(sub, ws) {
         return 2;
     }
     let dir = cel_format::mailbox::inbox_dir();
     let result = match sub {
         "switch" => switch::switch(&dir, ws),
         "back" => switch::back(&dir, ws),
+        "restore" => copy::restore(&dir, ws),
         _ => switch::reconcile(&dir, ws),
     };
     match result {
