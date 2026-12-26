@@ -7,6 +7,11 @@
 //! one of them is not as it was at the last one, or when the store is another file:
 //! one that was restored can lack a line that was taken after its copy.
 //!
+//! CLOSED FILES. A store in charge keeps its files closed (mode 000), so a script that
+//! opens one is refused. A tick that finds a sealed file with a permission bit runs
+//! `cel store reconcile`, which closes it (a kill in the middle of a read leaves one at
+//! 0400), and says one line when it closed one. A file that is closed costs a stat.
+//!
 //! THE COPY. `cel store copy` keeps a checked copy of the store no more than an
 //! hour old: it runs once 55 minutes have passed, and a tick comes every five. One
 //! that fails is tried again at the next tick.
@@ -60,7 +65,7 @@ fn run_(t: &mut Tick) -> Step<()> {
     }
     for ws in sealed {
         let (key, now) = (format!("{SEALED}{ws}"), stamp(&dir, &ws));
-        if t.state.value(&key).as_deref() != Some(now.as_str()) {
+        if unclosed(&dir, &ws) || t.state.value(&key).as_deref() != Some(now.as_str()) {
             let said = cel("reconcile", &ws);
             if said.is_ok() {
                 let _ = t.state.set(&key, &[&now]);
@@ -107,6 +112,31 @@ fn sealed(dir: &Path) -> Vec<String> {
         .collect();
     v.sort();
     v
+}
+
+/// Whether one of `ws`'s files (its mailbox, its archive, its cursors) is sealed and
+/// still has a permission bit: a store in charge keeps them closed, and a look closes
+/// the ones that are not (`cel store reconcile`, which holds the answer). The same rule
+/// as cel-store's `switch::needs_closing`. Stat only.
+fn unclosed(dir: &Path, ws: &str) -> bool {
+    let own = format!("{ws}.");
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let name = e.file_name();
+            let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(&own)) else {
+                return false;
+            };
+            if !(rest == "jsonl" || rest == "archive.jsonl" || rest.ends_with(".cursor")) {
+                return false;
+            }
+            e.metadata().is_ok_and(|m| {
+                let mode = m.permissions().mode() & 0o777;
+                m.is_file() && mode & 0o200 == 0 && mode != 0
+            })
+        })
 }
 
 /// The state of the sealed files of `ws` (its mailbox, its archive and its
@@ -175,8 +205,10 @@ fn told(t: &mut Tick, ws: &str, what: &str, said: Result<String, String>) -> Ste
     let (key, fp) = (format!("{WRONG}{ws}/{slug}"), format!("store-{slug}:{ws}"));
     match said {
         Ok(line) => {
-            if line.contains("late line") && line.contains("took") {
-                ok(&line);
+            for text in line.lines().filter(|l| {
+                (l.contains("late line") && l.contains("took")) || l.contains(": closed ")
+            }) {
+                ok(text);
             }
             if t.state.has(&key) {
                 take_back(t, ws, &slug)?;
@@ -195,6 +227,9 @@ fn told(t: &mut Tick, ws: &str, what: &str, said: Result<String, String>) -> Ste
                 }
                 "copy" => format!(
                     "steward: the hourly copy of {ws}'s mail store failed: {why}. If the store is damaged, cel store restore {ws} puts its last copy back"
+                ),
+                _ if why.contains("could not be closed") => format!(
+                    "steward: {ws}'s mail files could not be closed while its store is in charge, so they stay read-only: {why}"
                 ),
                 _ => format!(
                     "steward: mail that a process wrote to {ws}'s sealed files could not be taken into its store, and nobody sees it until it is: {why}"
@@ -272,6 +307,39 @@ mod tests {
             .unwrap();
         std::fs::write(d.join("kept.jsonl"), "{}\n{}\n").unwrap();
         assert_ne!(stamp(&d, "kept"), with_place);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_has_an_unclosed_file_only_while_one_of_its_files_has_a_permission_bit() {
+        let d = std::env::temp_dir().join(format!("cel-steward-unclosed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let put = |name: &str, mode: u32| {
+            let p = d.join(name);
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644));
+            std::fs::write(&p, "{}\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        put("kept.jsonl", 0o000);
+        put("kept.archive.jsonl", 0o000);
+        put("kept.ana.cursor", 0o000);
+        put("other.jsonl", 0o644);
+        assert!(!unclosed(&d, "kept"), "all closed");
+        put("kept.ana.cursor", 0o444);
+        assert!(
+            unclosed(&d, "kept"),
+            "a cursor read-only from an older build"
+        );
+        put("kept.ana.cursor", 0o000);
+        put("kept.archive.jsonl", 0o400);
+        assert!(unclosed(&d, "kept"), "an archive left open by a kill");
+        put("kept.archive.jsonl", 0o000);
+        put("other.jsonl", 0o444);
+        assert!(
+            !unclosed(&d, "kept"),
+            "another workspace's file does not count"
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 }
