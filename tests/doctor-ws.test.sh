@@ -8,6 +8,8 @@ source "$CEL_ROOT/lib/registry.sh"
 source "$CEL_ROOT/lib/workspace.sh"
 source "$CEL_ROOT/lib/manifest.sh"
 source "$CEL_ROOT/lib/doctor.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # the root mailbox's read is `cel inbox mail`, the Rust runtime (lib/rt.sh)
 
 # A well-formed, local-only workspace registered as "alpha" in a tmp registry.
 # Each test breaks one property from here, so the happy path is proven once.
@@ -343,4 +345,67 @@ test_check_workspaces_warns_on_an_owns_paths_glob_that_claims_all_of_home() {
     assert_contains "$out" "alpha/widget: repos[].owns_paths glob '$g' claims the whole" || { rm -rf "$T"; return 1; }
   done
   rm -rf "$T"
+}
+
+# --- the root mailbox line (b279): a mailbox root's reader cannot read is a RED fault, named with its file and
+# the reason the read gave, and it fails the pass. A mailbox not there yet is nothing, and a corrupt one keeps
+# its warning. Beta is alpha's copy: two workspaces, each with its own mailbox in a fixture inbox.
+_doctor_mail_setup() {
+  _doctor_ws_setup
+  cp -r "$T/alpha" "$T/beta"
+  sed -i 's/^name: alpha$/name: beta/' "$T/beta/workspace.yaml"
+  registry_add beta "$T/beta" ""
+  CEL_INBOX_DIR="$T/inbox"; export CEL_INBOX_DIR
+  mkdir -p "$CEL_INBOX_DIR"
+}
+
+# A folder where the mailbox file should be cannot be read, whoever reads it: one of two is red, and it is named.
+test_doctor_says_red_for_one_mailbox_root_cannot_read_naming_the_file_and_the_reason() {
+  _doctor_mail_setup
+  mkdir "$CEL_INBOX_DIR/alpha.jsonl"
+  local out rc=0 red bad=""
+  out="$(check_workspaces 2>&1)" || rc=$?
+  red="$(grep -F "✗" <<<"$out" | grep -F "root's mailbox" || true)"
+  case "$red" in *"alpha: root's mailbox cannot be read - "*"Is a directory"*) ;; *) bad="a red line naming alpha's file and its reason: $out" ;; esac
+  case "$red" in *beta*) bad="${bad:-beta can be read and is not red: $red}" ;; esac
+  [ "$rc" != 0 ] || bad="${bad:-an unreadable root mailbox fails the pass}"
+  rm -rf "$T"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# Both mailboxes unreadable: each is its own red line.
+test_doctor_says_red_for_each_mailbox_root_cannot_read() {
+  _doctor_mail_setup
+  mkdir "$CEL_INBOX_DIR/alpha.jsonl" "$CEL_INBOX_DIR/beta.jsonl"
+  local out red n bad=""
+  out="$(check_workspaces 2>&1)" || true
+  red="$(grep -F "✗" <<<"$out" | grep -F "root's mailbox cannot be read" || true)"
+  n="$(grep -c . <<<"$red" || true)"
+  [ "$n" = 2 ] || bad="two red lines, one a workspace: $n: $out"
+  case "$red" in *"alpha: root's mailbox"*) ;; *) bad="${bad:-alpha is red: $red}" ;; esac
+  case "$red" in *"beta: root's mailbox"*) ;; *) bad="${bad:-beta is red: $red}" ;; esac
+  rm -rf "$T"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A mailbox root has not got yet is nothing: no line, and the pass stays as clean as it was without mail.
+test_doctor_says_nothing_for_a_mailbox_root_has_not_got_yet() {
+  _doctor_mail_setup
+  local out rc=0
+  out="$(check_workspaces 2>&1)" || rc=$?
+  rm -rf "$T"
+  case "$out" in *"root's mailbox"*) echo "a mailbox not there yet is reported: $out"; return 1 ;; esac
+  assert_eq "$rc" 0
+}
+
+# A corrupt root mailbox keeps its warning, and is not red.
+test_doctor_keeps_a_corrupt_root_mailbox_as_a_warning_not_a_fault() {
+  _doctor_mail_setup
+  printf '{"id":"0","ts":\n' > "$CEL_INBOX_DIR/alpha.jsonl"
+  local out line
+  out="$(check_workspaces 2>&1)" || true
+  line="$(grep -F "root's mailbox" <<<"$out" || true)"
+  rm -rf "$T"
+  case "$line" in *"is corrupt"*) ;; *) echo "no corrupt warning: $out"; return 1 ;; esac
+  case "$line" in *"✗"*) echo "a corrupt mailbox is red: $line"; return 1 ;; esac
 }
