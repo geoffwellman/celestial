@@ -443,9 +443,9 @@ impl Mixed {
                         // that refuses twice with nothing to put back, the files in
                         // charge both times, is not ours to write: that is the error.
                         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                            if !unseal_if_files(&self.dir, ws)?
-                                && std::mem::replace(&mut refused, true)
-                            {
+                            let unsealed = unseal_if_files(&self.dir, ws)?;
+                            crate::switch::pause_at("unsealed");
+                            if !unsealed && std::mem::replace(&mut refused, true) {
                                 return Err(e);
                             }
                         }
