@@ -1913,9 +1913,9 @@ test_watch_says_once_when_its_mailbox_cannot_be_read_and_again_when_it_can() {
   sleep 1.5
   kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
   [ "$(grep -c 'can be read again' "$out")" = 1 ] || bad="${bad:-want one again line: $(cat "$out")}"
-  [ "$(grep -c 'meanwhile' "$out")" = 1 ] || bad="${bad:-the mail that came meanwhile, once: $(cat "$out")}"
-  [ "$(grep -c 'first' "$out")" = 1 ] || bad="${bad:-nothing old told again: $(cat "$out")}"
-  [ "$(grep -n 'can be read again' "$out" | cut -d: -f1)" -lt "$(grep -n 'meanwhile' "$out" | cut -d: -f1)" ] || bad="${bad:-the again line comes before the mail: $(cat "$out")}"
+  [ "$(grep -c 'INBOX.*meanwhile' "$out")" = 1 ] || bad="${bad:-the mail that came meanwhile, once: $(cat "$out")}"
+  [ "$(grep -c 'INBOX.*first' "$out")" = 1 ] || bad="${bad:-nothing old told again: $(cat "$out")}"
+  [ "$(grep -n 'can be read again' "$out" | cut -d: -f1)" -lt "$(grep -n 'INBOX.*meanwhile' "$out" | cut -d: -f1)" ] || bad="${bad:-the again line comes before the mail: $(cat "$out")}"
   rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
@@ -1973,7 +1973,7 @@ test_watch_says_a_damaged_store_once_and_again_when_it_reads() {
   sleep 1.5
   kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
   [ "$(grep -c 'can be read again' "$out")" = 1 ] || bad="${bad:-want one again line: $(cat "$out")}"
-  [ "$(grep -c 'back' "$out")" = 1 ] || bad="${bad:-the mail that came meanwhile, once: $(cat "$out")}"
+  [ "$(grep -c 'INBOX.*back' "$out")" = 1 ] || bad="${bad:-the mail that came meanwhile, once: $(cat "$out")}"
   rm -f "$out" "$kept"; rm -rf "$CEL_INBOX_DIR"
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
