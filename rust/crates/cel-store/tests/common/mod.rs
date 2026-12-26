@@ -58,10 +58,12 @@ pub fn child_main() {
         "switch-full" => no_room::set().and_then(|()| switch(&dir, &ws)),
         _ => reconcile(&dir, &ws),
     };
+    // One line: `ran` reads the first line that names the child, so a multi-line answer is joined.
+    let one = |s: &str| s.replace('\n', " | ");
     match r {
-        Ok(Ok(said)) => println!("CHILD said {said}"),
-        Ok(Err(why)) => println!("CHILD refused {why}"),
-        Err(e) => println!("CHILD failed {e}"),
+        Ok(Ok(said)) => println!("CHILD said {}", one(&said)),
+        Ok(Err(why)) => println!("CHILD refused {}", one(&why)),
+        Err(e) => println!("CHILD failed {}", one(&e.to_string())),
     }
     std::process::exit(0);
 }
@@ -334,6 +336,31 @@ pub fn folder(name: &str) -> PathBuf {
 
 pub fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+}
+
+/// The bytes of a file as cel reads a closed one: its owner's read bit for a moment,
+/// put back after. A test that reads a closed file itself is refused, and says so in
+/// `closed.rs`; the tests that only need its bytes read it this way.
+pub fn read_as_cel(p: &Path) -> io::Result<Vec<u8>> {
+    let m = std::fs::metadata(p)?.permissions().mode() & 0o7777;
+    if m & 0o400 != 0 {
+        return std::fs::read(p);
+    }
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(m | 0o400))?;
+    let bytes = std::fs::read(p);
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(m))?;
+    bytes
+}
+
+/// Whether this process is root, which reads a file whatever its mode: a test
+/// that asserts a direct read of a closed file fails leaves that out for root.
+pub fn is_root() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|u| u.split_whitespace().nth(1))
+        == Some("0")
 }
 
 pub fn sha(p: &Path) -> String {
