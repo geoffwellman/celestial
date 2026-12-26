@@ -202,7 +202,7 @@ fn check_one(
         )));
     }
     for (name, path) in &src_cursors {
-        let want = std::fs::read(path)?;
+        let want = crate::modes::read(path)?;
         let have = match &c {
             Some(c) => cursor_body(c, name)?.unwrap_or_default(),
             None => String::new(),
