@@ -456,6 +456,45 @@ test_update_rt_rollback_switches_without_rebuilding() {
   _urt_cleanup
 }
 
+# A rollback to a build of the same mailbox protocol gives a switched workspace's closed mail files (mode 000) back the
+# mode an older build reads them with: a build from before closed files opens them with a plain open, which fails. The
+# mailbox, archive and cursor go to 0444 with their bytes unchanged; another workspace's writable mailbox is left alone;
+# the workspace's name is said. A rollback with nothing closed says nothing about closed mail files.
+test_update_rt_rollback_gives_closed_mail_files_back_the_mode_an_older_build_reads() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  local f="$ROOT/rust/crates/cel-format/src/build.rs" I="$T/inbox" old new out n
+  export CEL_INBOX_DIR="$I"; mkdir -p "${f%/*}" "$I" "$CEL_UPDATE_DIR"
+  git -C "$ROOT" reset -q --hard v0.2.0
+  printf 'pub const MAILBOX_PROTOCOL: u32 = 2;\n' >"$f"
+  git -C "$ROOT" add -A; git -C "$ROOT" commit -qm "protocol 2, older"
+  old="$(git -C "$ROOT" rev-parse HEAD)"
+  printf 'pub const MAILBOX_PROTOCOL: u32 = 2;\n// newer\n' >"$f"
+  git -C "$ROOT" add -A; git -C "$ROOT" commit -qm "protocol 2, newer"
+  new="$(git -C "$ROOT" rev-parse HEAD)"
+  rt_ensure >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  printf '{}\n' >"$I/widget.jsonl"; printf '{}\n' >"$I/widget.archive.jsonl"; printf '{}\n' >"$I/widget.ana.cursor"
+  printf '{}\n' >"$I/alpha.jsonl"
+  chmod 000 "$I/widget.jsonl" "$I/widget.archive.jsonl" "$I/widget.ana.cursor"
+  chmod 0644 "$I/alpha.jsonl"
+  printf '%s\n' "$old" >"$CEL_UPDATE_DIR/previous"
+  out="$(cmd_update --rollback 2>&1)" || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$old" || { _urt_cleanup; return 1; }
+  for n in widget.jsonl widget.archive.jsonl widget.ana.cursor; do
+    assert_eq "$(stat -c %a "$I/$n")" 444 "$n is 0444 after the rollback" || { echo "$out"; _urt_cleanup; return 1; }
+    assert_eq "$(cat "$I/$n")" "{}" "$n keeps its bytes" || { _urt_cleanup; return 1; }
+  done
+  assert_eq "$(stat -c %a "$I/alpha.jsonl")" 644 "another workspace's writable mailbox is left alone" || { _urt_cleanup; return 1; }
+  assert_contains "$out" "widget" || { echo "$out"; _urt_cleanup; return 1; }
+  # with nothing closed the rollback says nothing about closed mail files
+  chmod 0444 "$I/widget.jsonl" "$I/widget.archive.jsonl" "$I/widget.ana.cursor"
+  git -C "$ROOT" reset -q --hard "$new"
+  printf '%s\n' "$old" >"$CEL_UPDATE_DIR/previous"
+  out="$(cmd_update --rollback 2>&1)" || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$old" || { _urt_cleanup; return 1; }
+  case "$out" in *"closed mail"*) echo "said about closed mail files with none closed: $out"; _urt_cleanup; return 1 ;; esac
+  _urt_cleanup
+}
+
 # A build of an older mailbox protocol would show a switched workspace's sealed files as its mail: it is not rolled back
 # to until that mail is in the files again. A build that reads the store is.
 test_update_rt_rollback_stops_before_a_build_that_cannot_read_a_switched_workspaces_mail() {
@@ -478,13 +517,6 @@ test_update_rt_rollback_stops_before_a_build_that_cannot_read_a_switched_workspa
   assert_contains "$out" "the mail files of widget are sealed" || { _urt_cleanup; return 1; }
   assert_contains "$out" "cel store back widget; then roll back" || { _urt_cleanup; return 1; }
   assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$new" || { _urt_cleanup; return 1; }
-  # a closed mailbox (mode 000, as a switch now leaves it) is sealed all the same, and refused the same way
-  chmod 000 "$I/widget.jsonl" "$I/widget.archive.jsonl"
-  rc=0; out="$(cmd_update --rollback 2>&1)" || rc=$?
-  [ "$rc" != 0 ] || { echo "rolled back past a closed mailbox: $out"; _urt_cleanup; return 1; }
-  assert_contains "$out" "cel store back widget; then roll back" || { _urt_cleanup; return 1; }
-  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$new" || { _urt_cleanup; return 1; }
-  chmod 0444 "$I/widget.jsonl" "$I/widget.archive.jsonl"
   # in the box's own folder while the caller names another; through a link; and with this build's protocol unreadable
   local own="${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox" how
   chmod 0644 "$I/widget.jsonl"; mkdir -p "$own"
