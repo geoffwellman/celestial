@@ -9,8 +9,9 @@
 //! holds one of the last two, so none writes while one runs. Each step is
 //! committed before the next, so a kill leaves [`crate::holder`]'s answer whole:
 //!   switch: import, verify, record each cursor's mode, seal the files
-//!   read-only as they are, then set the store in charge (the last step), and
-//!   take the store's first copy ([`crate::copy`]);
+//!   read-only as they are, set the store in charge, then close the files
+//!   (mode 000) and take the store's first copy ([`crate::copy`]). A look
+//!   ([`reconcile`]) closes any file a kill left open after the store took charge;
 //!   back: take late lines; record, per file, what it is and what it must
 //!   become (`back:mail`, `back:archive`); size each file to its final length
 //!   (`back:wb` once that is done); write it; then set the files in charge
@@ -34,13 +35,14 @@ use crate::durable;
 use crate::holder::{holder, Holder};
 use crate::import::{self, cursor_files};
 use crate::mailboxes::cursor_body;
+use crate::modes;
 use crate::verify;
 use cel_format::cursor::Cursor;
 use cel_format::json;
 use cel_format::lock;
 use cel_format::mailboxes::Mailboxes;
 use rusqlite::Connection;
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -113,7 +115,7 @@ impl Locks {
 /// sealed file (0444) cannot be opened for append, which is why a switch or a
 /// bring-back failed on the very file it had to lock.
 fn hold_file(p: &Path) -> io::Result<File> {
-    let f = match File::open(p) {
+    let f = match modes::open_read(p) {
         Ok(f) => f,
         // A missing file is made the way a writer makes it, then opened to hold.
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -178,9 +180,9 @@ fn already_switched(ws: &str) -> String {
     format!("{ws}: already switched - the store is in charge of its mail; left alone")
 }
 
-/// `cel store switch <ws>`: the store takes the workspace's mail in charge.
-/// `Ok(Err)` is a refusal that leaves the files in charge; `Err` is a failure
-/// of the store itself.
+/// `cel store switch <ws>`: the store takes the workspace's mail in charge, and
+/// closes the files. `Ok(Err)` is a refusal that leaves the files in charge; `Err`
+/// is a failure of the store itself.
 pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     let store = Store::at(dir);
     if holder(dir, ws)? == Holder::Store {
@@ -243,13 +245,24 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         return Err(e);
     }
     kill_at("in-charge");
+    // The store has the mail, so the files close. A close that fails leaves them read-only
+    // and says so: a look closes them.
+    let closing = match close_files(dir, ws) {
+        Ok(_) => format!(
+            "{ws}: its files are closed (mode 000): nothing can open them to read. `cel inbox export --workspace {ws}` reads the mail; `cel store back {ws}` brings the files back"
+        ),
+        Err(e) => format!(
+            "{ws}: its files are NOT closed ({e}) - they stay read-only until a look closes them: cel store reconcile {ws}"
+        ),
+    };
+    kill_at("closed");
     let took = started.elapsed().as_secs_f64();
     // The store is in charge whether or not it could be copied: the steward tries
     // again within the hour.
     let copied = copy::copy_held(&store, ws)
         .unwrap_or_else(|e| format!("{ws}: NOT copied ({e}) - cel store copy {ws} tries again"));
     Ok(Ok(format!(
-        "{imported}\n{verified}\n{ws}: switched in {took:.2}s - the store is in charge of its mail; its files are sealed read-only (cel store back {ws} brings them back)\n{copied}\n{ws}: a writer that opened the mailbox before the switch can still append a late line to the sealed file, and the store does not have it until it is taken: once no such writer runs, run `cel store reconcile {ws}` (a back takes it too)"
+        "{imported}\n{verified}\n{ws}: switched in {took:.2}s - the store is in charge of its mail\n{closing}\n{copied}\n{ws}: a writer that opened the mailbox before the switch can still append a late line to its file, and the store does not have it until it is taken: once no such writer runs, run `cel store reconcile {ws}` (a back takes it too)"
     )))
 }
 
@@ -271,7 +284,7 @@ fn seal(dir: &Path, store: &Store, ws: &str) -> io::Result<Vec<(PathBuf, u32)>> 
     record_cursor_modes(store, ws, &modes)?;
     let mut undo = Vec::new();
     for (p, m) in &modes {
-        if let Err(e) = fs::set_permissions(p, Permissions::from_mode(0o444)) {
+        if let Err(e) = modes::set_mode(p, 0o444) {
             undo_seal(&undo);
             return Err(e);
         }
@@ -281,9 +294,44 @@ fn seal(dir: &Path, store: &Store, ws: &str) -> io::Result<Vec<(PathBuf, u32)>> 
     Ok(undo)
 }
 
+/// Closes the workspace's files (mode 000) once the store is in charge: each file a
+/// seal left read-only, and any a kill left open at 0400. A file that is writable is
+/// not touched, and nor is one that is closed already. Returns how many it closed.
+/// Asked only of a workspace the store is in charge of, under its locks.
+pub(crate) fn close_files(dir: &Path, ws: &str) -> io::Result<usize> {
+    let mut closed = 0;
+    for p in sealable_files(dir, ws)? {
+        if needs_closing(fs::metadata(&p)?.permissions().mode() & 0o7777) {
+            modes::set_mode(&p, 0o000)?;
+            durable::changed(&p);
+            closed += 1;
+        }
+    }
+    Ok(closed)
+}
+
+/// Whether a file of mode `m` is sealed and still has a permission bit: the files a
+/// look closes. The steward's stores step applies the same rule to its own stat.
+pub(crate) fn needs_closing(m: u32) -> bool {
+    m & 0o200 == 0 && m & 0o777 != 0
+}
+
+/// Whether one of `ws`'s files has no owner write bit, closed (000) or not. The files
+/// a workspace the files hold are writable: one that is not is left sealed by a
+/// stopped switch, or its archive and cursors are closed by a store that was lost
+/// while its mailbox was made writable again.
+pub(crate) fn any_sealed(dir: &Path, ws: &str) -> io::Result<bool> {
+    for p in sealable_files(dir, ws)? {
+        if fs::metadata(&p)?.permissions().mode() & 0o200 == 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn undo_seal(undo: &[(PathBuf, u32)]) {
     for (p, mode) in undo {
-        let _ = fs::set_permissions(p, Permissions::from_mode(*mode));
+        let _ = modes::set_mode(p, *mode);
         durable::changed(p);
     }
 }
@@ -485,7 +533,7 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
             return Ok(Ok(alone()));
         }
         for (p, m) in &files {
-            fs::set_permissions(p, Permissions::from_mode(*m))?;
+            modes::set_mode(p, *m)?;
             durable::changed(p);
         }
         durable::sync(dir, ws)?;
@@ -588,7 +636,7 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         v
     };
     for (p, m) in &restore {
-        fs::set_permissions(p, Permissions::from_mode(*m))?;
+        modes::set_mode(p, *m)?;
         durable::changed(p);
     }
     durable::sync(dir, ws)?;
@@ -643,7 +691,7 @@ fn written_whole(
     for (end, bytes) in [("jsonl", mail), ("archive.jsonl", archive)] {
         let file = format!("{ws}.{end}");
         if let Some(b) = bytes {
-            if fs::read(dir.join(&file))? != b {
+            if modes::read(&dir.join(&file))? != b {
                 return wrong(&file);
             }
         }
@@ -651,7 +699,7 @@ fn written_whole(
     let there = cursor_files(dir, ws)?;
     for (name, body) in cursors {
         let same = match there.get(name) {
-            Some(p) => fs::read(p)? == body.as_bytes(),
+            Some(p) => modes::read(p)? == body.as_bytes(),
             None => false,
         };
         if !same {
@@ -666,7 +714,7 @@ fn written_whole(
 
 fn make_writable(p: &Path) -> io::Result<()> {
     if p.exists() {
-        fs::set_permissions(p, Permissions::from_mode(0o600))?;
+        modes::set_mode(p, 0o600)?;
         durable::changed(p);
     }
     Ok(())
@@ -809,7 +857,28 @@ pub fn reconcile(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
             "{ws}: not switched - the files are in charge of its mail; nothing to reconcile"
         )));
     }
-    reconcile_held(dir, &store, ws, false)
+    // The store is in charge, so the files are closed: this look closes any that a
+    // seal left read-only or a kill left open. It says so only when it closed one.
+    let taken = reconcile_held(dir, &store, ws, false)?;
+    let closed = close_files(dir, ws)
+        .map(|n| {
+            (n > 0).then(|| {
+                format!(
+                    "{ws}: closed {n} file{} that were open - the store is in charge, so its files stay closed; cel store back {ws} opens them",
+                    if n == 1 { "" } else { "s" }
+                )
+            })
+        })
+        .map_err(|e| format!("{ws}: its files could not be closed ({e})"));
+    // A close that fails is said after the late lines, which are taken either way.
+    Ok(match (taken, closed) {
+        (Ok(line), Ok(None)) => Ok(line),
+        (Ok(line), Ok(Some(c))) => Ok(format!("{line}\n{c}")),
+        (Err(why), Ok(None)) => Err(why),
+        (Err(why), Ok(Some(c))) => Err(format!("{why}\n{c}")),
+        (Ok(line), Err(e)) => Err(format!("{line}\n{e}")),
+        (Err(why), Err(e)) => Err(format!("{why}\n{e}")),
+    })
 }
 
 /// Where a file's late bytes start: by the bring-back's record when one is
@@ -847,7 +916,7 @@ fn late_from(
 }
 
 fn read_or_empty(p: &Path) -> io::Result<Vec<u8>> {
-    match fs::read(p) {
+    match modes::read(p) {
         Ok(b) => Ok(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
@@ -922,7 +991,7 @@ pub(crate) fn reconcile_held(
     };
     let mut cursors_late = Vec::new();
     for (name, path) in cursor_files(dir, ws)? {
-        let body = String::from_utf8(fs::read(&path)?)
+        let body = String::from_utf8(modes::read(&path)?)
             .map_err(|_| io::Error::other(format!("{}: not UTF-8", path.display())))?;
         let stored = cursor_body(&conn, &name)?;
         if stored.as_deref() == Some(body.as_str()) {

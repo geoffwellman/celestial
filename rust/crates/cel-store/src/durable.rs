@@ -94,7 +94,7 @@ pub(crate) fn sync(dir: &Path, ws: &str) -> io::Result<()> {
         return Err(io::Error::other(format!("sync {n} failed")));
     }
     for p in files(dir, ws)? {
-        File::open(&p)
+        crate::modes::open_read(&p)
             .and_then(|f| f.sync_all())
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
         trace("sync", &name(&p));

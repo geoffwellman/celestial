@@ -106,7 +106,7 @@ fn check_one(
     ws: &str,
 ) -> io::Result<Result<Checked, String>> {
     let c = store.open_read(ws)?;
-    let file_mail = match std::fs::read(src.join(format!("{ws}.jsonl"))) {
+    let file_mail = match crate::modes::read(&src.join(format!("{ws}.jsonl"))) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
@@ -169,7 +169,7 @@ fn check_one(
             }
         }
     }
-    let arc_file = match std::fs::read(src.join(format!("{ws}.archive.jsonl"))) {
+    let arc_file = match crate::modes::read(&src.join(format!("{ws}.archive.jsonl"))) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
