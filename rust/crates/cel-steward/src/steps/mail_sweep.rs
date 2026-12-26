@@ -100,6 +100,12 @@ fn trouble_secs() -> i64 {
         .unwrap_or(600)
 }
 
+/// A workspace the word can go into: its mailbox reads, or it has none yet (a send
+/// makes it). An unreadable one is never written to.
+fn carries(s: &Mailbox) -> bool {
+    matches!(s, Mailbox::Read | Mailbox::Absent)
+}
+
 /// Tells core, once, that a mailbox has not been readable for ten minutes. Core reads
 /// root's mail in every workspace, so the word goes into the root mailbox of one that
 /// reads (the broken one is not written to). It is taken back when the mailbox reads
@@ -109,7 +115,7 @@ fn trouble_sweep(t: &mut Tick, states: &[(String, Mailbox)]) -> Step<()> {
     let now = epoch_secs();
     let readable: Option<String> = states
         .iter()
-        .find(|(_, s)| *s == Mailbox::Read)
+        .find(|(_, s)| carries(s))
         .map(|(ws, _)| ws.clone());
     for (ws, state) in states {
         let since_key = format!("mailbox-unreadable-since-{ws}");
@@ -137,9 +143,7 @@ fn trouble_sweep(t: &mut Tick, states: &[(String, Mailbox)]) -> Step<()> {
             }
             Mailbox::Read => {
                 if let Some(target) = t.state.value(&told_key) {
-                    let target_reads = states
-                        .iter()
-                        .any(|(w, s)| *w == target && *s == Mailbox::Read);
+                    let target_reads = states.iter().any(|(w, s)| *w == target && carries(s));
                     if target_reads
                         && t.inbox
                             .open_fp_ids(&target, &fp, "steward", "root")
@@ -170,7 +174,11 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<M
     // `trouble_sweep` tells, and a mailbox that is not there has no mail at all.
     let msgs = match t.inbox.mail.look(ws) {
         Ok(None) => return Ok(Mailbox::Absent),
-        Err(e) => return Ok(Mailbox::Unreadable(named_error(&t.inbox.file(ws), &e))),
+        Err(e) => {
+            let why = named_error(&t.inbox.file(ws), &e);
+            warn(&format!("{ws}: {why}"));
+            return Ok(Mailbox::Unreadable(why));
+        }
         Ok(Some(scan)) => match records(scan) {
             Some(msgs) => msgs,
             None => {
