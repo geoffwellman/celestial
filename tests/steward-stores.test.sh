@@ -1,0 +1,72 @@
+# shellcheck shell=bash
+# `cel steward --step stores` against a fixture box whose workspace alpha keeps
+# its mail in the store and beta in its files: late lines are taken into the
+# store, the store is copied once an hour, and root is told of what is wrong,
+# once, in a mailbox that takes mail (rust/crates/cel-steward/src/steps/stores.rs).
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/steward-parity.sh"
+
+_stores_box() {
+  sp_setup || return 1
+  local ws
+  printf 'workspaces:\n' > "$CEL_REGISTRY"
+  for ws in alpha beta; do
+    mkdir -p "$SP_FX/$ws"
+    printf 'name: %s\n' "$ws" > "$SP_FX/$ws/workspace.yaml"
+    printf '  %s: {path: "%s/%s"}\n' "$ws" "$SP_FX" "$ws" >> "$CEL_REGISTRY"
+    printf '{"id":"1700000000000000001","ts":"2026-12-01T10:00:00Z","to":"ana","from":"bo","kind":"status","message":"%s"}\n' "$ws" > "$CEL_INBOX_DIR/$ws.jsonl"
+  done
+  exec 7>>"$CEL_INBOX_DIR/alpha.jsonl"
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch alpha >/dev/null || return 1
+}
+_stores() { CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$CEL_ROOT/bin/cel" steward --step stores 2>/dev/null; }
+_alpha() { "$CEL_ROOT/bin/cel" inbox export --workspace alpha 2>/dev/null; }
+_open() { "$CEL_ROOT/bin/cel" inbox open --for root --workspace "$1" 2>/dev/null; }
+_end() { exec 7>&-; sp_teardown; return "$1"; }
+
+test_stores_takes_a_late_line_and_looks_again_only_when_a_sealed_file_changed() {
+  _stores_box || { _end 1; return 1; }
+  _stores >/dev/null || { _end 1; return 1; }
+  local before; before="$(stat -c '%Y %s' "$CEL_INBOX_DIR/alpha.db-wal" 2>/dev/null)"
+  printf '%s\n' '{"id":"1700000000000000042","ts":"2026-12-02T10:00:00Z","to":"ana","from":"late","kind":"status","message":"a late writer"}' >&7
+  assert_contains "$(_stores)" "took 1 late line" || { _end 1; return 1; }
+  assert_contains "$(_alpha)" "a late writer" || { _end 1; return 1; }
+  # nothing changed: nothing is said, and no command runs
+  rm -f "$CEL_INBOX_DIR/copies/alpha.db"
+  assert_eq "$(_stores)" "" || { _end 1; return 1; }
+  [ ! -e "$CEL_INBOX_DIR/copies/alpha.db" ] || { echo "copied again within the hour"; _end 1; return 1; }
+  assert_eq "$(_alpha | grep -c 'a late writer')" 1 || { _end 1; return 1; }
+  _end 0
+}
+
+test_stores_copies_a_store_every_hour_and_a_workspace_on_its_files_never() {
+  _stores_box || { _end 1; return 1; }
+  local c="$CEL_INBOX_DIR/copies"
+  "$CEL_ROOT/bin/cel" inbox send ana "sent since the switch" --from bo --workspace alpha >/dev/null || { _end 1; return 1; }
+  _stores >/dev/null
+  assert_eq "$(ls "$c")" alpha.db || { _end 1; return 1; }
+  grep -aq "sent since the switch" "$c/alpha.db" || { echo "the copy lacks the newest mail"; _end 1; return 1; }
+  "$CEL_ROOT/bin/cel" inbox send ana "an hour later" --from bo --workspace alpha >/dev/null || { _end 1; return 1; }
+  _stores >/dev/null
+  if grep -aq "an hour later" "$c/alpha.db"; then echo "copied before the hour was up"; _end 1; return 1; fi
+  CEL_STEWARD_STORE_COPY_SECS=0 _stores >/dev/null
+  grep -aq "an hour later" "$c/alpha.db" || { echo "not copied after the hour"; _end 1; return 1; }
+  _end 0
+}
+
+# Its own mailbox takes no mail then, so root reads it in another; once; and the word is taken back after the restore.
+test_stores_tells_root_once_of_a_damaged_store_where_mail_is_taken_and_takes_it_back() {
+  _stores_box || { _end 1; return 1; }
+  rm -f "$CEL_INBOX_DIR/alpha.db-wal" "$CEL_INBOX_DIR/alpha.db-shm"
+  printf 'damaged on disk\n' > "$CEL_INBOX_DIR/alpha.db"
+  local i; for i in 1 2 3; do _stores >/dev/null; done
+  local open; open="$(_open beta)"
+  assert_contains "$open" "the hourly copy of alpha's mail store failed" || { _end 1; return 1; }
+  assert_contains "$open" "cel store restore alpha" || { _end 1; return 1; }
+  assert_eq "$(grep -c 'hourly copy of alpha' "$CEL_INBOX_DIR/beta.jsonl")" 1 || { cat "$CEL_INBOX_DIR/beta.jsonl"; _end 1; return 1; }
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store restore alpha >/dev/null || { _end 1; return 1; }
+  _stores >/dev/null
+  case "$(_open beta)" in *"mail store"*) echo "still open: $(_open beta)"; _end 1; return 1 ;; esac
+  _end 0
+}

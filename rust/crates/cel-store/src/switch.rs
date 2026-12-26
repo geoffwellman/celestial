@@ -9,7 +9,8 @@
 //! holds one of the last two, so none writes while one runs. Each step is
 //! committed before the next, so a kill leaves [`crate::holder`]'s answer whole:
 //!   switch: import, verify, record each cursor's mode, seal the files
-//!   read-only as they are, then set the store in charge (the last step);
+//!   read-only as they are, then set the store in charge (the last step), and
+//!   take the store's first copy ([`crate::copy`]);
 //!   back: take late lines; record, per file, what it is and what it must
 //!   become (`back:mail`, `back:archive`); size each file to its final length
 //!   (`back:wb` once that is done); write it; then set the files in charge
@@ -27,6 +28,7 @@
 //! after a kill can tell the late line from what the bring-back wrote
 //! ([`late_start`]). The table of kill points is in the tests.
 
+use crate::copy;
 use crate::db::{self, IoExt, Store};
 use crate::durable;
 use crate::holder::{holder, Holder};
@@ -85,7 +87,7 @@ fn pause_at(step: &str) {
 }
 
 /// The four locks of one workspace, in the writers' order, held until dropped.
-struct Locks {
+pub(crate) struct Locks {
     _import: File,
     _decide: File,
     _file: File,
@@ -93,7 +95,7 @@ struct Locks {
 }
 
 impl Locks {
-    fn take(store: &Store, dir: &Path, ws: &str) -> io::Result<Locks> {
+    pub(crate) fn take(store: &Store, dir: &Path, ws: &str) -> io::Result<Locks> {
         let import = store.import_lock(ws)?;
         let decide = hold_file(&dir.join(format!("{ws}.decide.lock")))?;
         let file = hold_file(&dir.join(format!("{ws}.jsonl")))?;
@@ -216,6 +218,9 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         }
     };
     kill_at("verified");
+    // What copy there is, is of an earlier switch: it must not be there once the
+    // store is in charge, or a restore could put that mail back.
+    copy::forget(dir, ws)?;
     let undo = seal(dir, &store, ws)?;
     // The import recorded each file's length and hash, and a back compares them:
     // a file that lost its last lines to a power cut would refuse every back.
@@ -238,9 +243,13 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         return Err(e);
     }
     kill_at("in-charge");
+    let took = started.elapsed().as_secs_f64();
+    // The store is in charge whether or not it could be copied: the steward tries
+    // again within the hour.
+    let copied = copy::copy_held(&store, ws)
+        .unwrap_or_else(|e| format!("{ws}: NOT copied ({e}) - cel store copy {ws} tries again"));
     Ok(Ok(format!(
-        "{imported}\n{verified}\n{ws}: switched in {:.2}s - the store is in charge of its mail; its files are sealed read-only (cel store back {ws} brings them back)\n{ws}: a writer that opened the mailbox before the switch can still append a late line to the sealed file, and the store does not have it until it is taken: once no such writer runs, run `cel store reconcile {ws}` (a back takes it too)",
-        started.elapsed().as_secs_f64()
+        "{imported}\n{verified}\n{ws}: switched in {took:.2}s - the store is in charge of its mail; its files are sealed read-only (cel store back {ws} brings them back)\n{copied}\n{ws}: a writer that opened the mailbox before the switch can still append a late line to the sealed file, and the store does not have it until it is taken: once no such writer runs, run `cel store reconcile {ws}` (a back takes it too)"
     )))
 }
 
@@ -563,6 +572,8 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         arc_present.then_some((&archive[..], arc_mode)),
     )?;
     kill_at("flipped");
+    // One left behind does no harm: the next switch does not go on until it is gone.
+    let _ = copy::forget(dir, ws);
     let records = mail
         .split(|&b| b == b'\n')
         .filter(|l| !l.is_empty())

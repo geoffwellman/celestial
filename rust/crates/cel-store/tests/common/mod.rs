@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 use cel_format::mailboxes::Mailboxes;
+use cel_store::copy::{copy_all, restore};
 use cel_store::mixed;
 use cel_store::switch::{back, reconcile, switch};
 use sha2::{Digest, Sha256};
@@ -43,6 +44,11 @@ pub fn child_main() {
     let r = match verb.as_str() {
         "switch" => switch(&dir, &ws),
         "back" => back(&dir, &ws),
+        "copy" => copy_all(&dir, &[]).map(|c| match c.failed[..] {
+            [] => Ok(c.lines.join("; ")),
+            _ => Err(c.failed.join("; ")),
+        }),
+        "restore" => restore(&dir, &ws),
         "cursor" => cursor_write(&dir, &ws),
         "send-slowly" => slow_flush::set().and_then(|()| send_one(&dir, &ws)),
         "reconcile-slowly" => slow_flush::set().and_then(|()| reconcile(&dir, &ws)),

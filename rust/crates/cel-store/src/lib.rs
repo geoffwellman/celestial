@@ -9,6 +9,7 @@
 //! a time.
 
 pub mod cli;
+pub mod copy;
 mod db;
 mod durable;
 mod export;

@@ -6,6 +6,7 @@
 mod common;
 
 use cel_format::mailboxes::Files;
+use cel_store::copy::{copy_all, restore};
 use cel_store::holder::holder;
 use cel_store::mixed;
 use cel_store::switch::{back, reconcile, switch};
@@ -98,6 +99,29 @@ fn timings_on_twenty_thousand_records() {
     timed("reconcile (nothing late)", || {
         let r = reconcile(&d, WS).unwrap().unwrap();
         assert!(r.contains("no late lines"), "{r}");
+    });
+    // The switch took the first copy; the sends above changed the store since.
+    timed("copy (a changed store)", || {
+        assert!(copy_all(&d, &[]).unwrap().failed.is_empty());
+    });
+    timed("copy (nothing changed: the copy is checked)", || {
+        assert!(copy_all(&d, &[]).unwrap().failed.is_empty());
+    });
+    let sizes = [
+        WS.to_string() + ".jsonl",
+        WS.to_string() + ".db",
+        format!("copies/{WS}.db"),
+    ]
+    .map(|f| std::fs::metadata(d.join(f)).unwrap().len() / 1000);
+    println!(
+        "SIZES sealed files {} kB, store {} kB, copy {} kB",
+        sizes[0], sizes[1], sizes[2]
+    );
+    for s in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(d.join(format!("{WS}.db{s}")));
+    }
+    timed("restore", || {
+        restore(&d, WS).unwrap().unwrap();
     });
     timed("back (write the files from the store)", || {
         back(&d, WS).unwrap().unwrap()

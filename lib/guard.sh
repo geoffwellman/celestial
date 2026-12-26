@@ -1897,16 +1897,17 @@ _guard_inbox_count_owner() { # <--for value> <own mailbox> <the count's words...
   ( . "$lib/workspace.sh" && . "$lib/rex.sh" && . "$lib/reviewer-retirement.sh" \
       && reviewer_count_owner "$_GAN" "$own" "${CEL_WORKSPACE:-}" ) 2>/dev/null
 }
-# `cel store import|export|switch|back|reconcile` move mail between the files and the store: core and the owner run them.
+# `cel store import|export|switch|back|reconcile` move mail between the files and the store, `copy|restore` between the
+# store and its copy: core and the owner run them (the steward too, and it has no guard).
 # The store is cel's own file beside the mailboxes; an agent that moves them would decide what the next runtime reads.
-_GUARD_STORE_MOVE_DENY='deny cel store import, export, switch, back and reconcile move mail between the files and the store - core and the owner run them; an agent does not. Ask core: cel inbox send root "<what you need>"'
-_guard_store_move() { # <command> -> 0 when one command it runs is cel store import, export, switch, back or reconcile
+_GUARD_STORE_MOVE_DENY='deny cel store import, export, switch, back, reconcile, copy and restore move mail between the files, the store and its copy - core and the owner run them; an agent does not. Ask core: cel inbox send root "<what you need>"'
+_guard_store_move() { # <command> -> 0 when one command it runs is a cel store verb that moves mail
   # The commands are read normalised (_guard_segments: quotes and a path to cel gone, each command on its own line),
   # so `cel store "switch"`, `/bin/cel store switch` and `bash -c 'cel store back'` are all the same command.
   local piece segs
   segs="$(_guard_segments "$1")"
   while IFS= read -r piece || [ -n "$piece" ]; do
-    [[ "$piece" =~ ^cel[[:space:]]+store[[:space:]]+(import|export|switch|back|reconcile)([[:space:]]|$) ]] && return 0
+    [[ "$piece" =~ ^cel[[:space:]]+store[[:space:]]+(import|export|switch|back|reconcile|copy|restore)([[:space:]]|$) ]] && return 0
   done <<< "$segs"
   return 1
 }
@@ -5399,7 +5400,7 @@ guard_classify() { # <role> <command>
   if _guard_shared_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_bots_owner "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
-  # `cel store import|export|switch|back|reconcile` move mail between the files and the store (cel store, docs/inbox.md):
+  # `cel store import|export|switch|back|reconcile|copy|restore` move mail (cel store, docs/inbox.md):
   # core and the owner run them. An agent does not; reading the store (cel store verify, cel inbox export|cursors|workspaces) is open.
   if [ "$role" != core ] && [ "$role" != other ] && _guard_store_move "$cmd"; then
     printf '%s' "$_GUARD_STORE_MOVE_DENY"; return 0

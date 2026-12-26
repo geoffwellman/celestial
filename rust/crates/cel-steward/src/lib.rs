@@ -113,6 +113,7 @@ pub enum Native {
     Quota,
     InboxHooks,
     OldWatchers,
+    Stores,
     UnledgeredReport,
     RexGeneration,
     RexSweepNotice,
@@ -315,6 +316,8 @@ pub const STEPS: &[Step] = {
             .beside(),
         // STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER.
         n("mail_sweep", Native::MailSweep).uses(&[Config, Roster], &[Shell, State, Mail]),
+        // a mailbox kept in the store: late lines taken in, and its hourly copy
+        n("stores", Native::Stores).uses(&[Config], &[Shell, State, Mail]),
         // DEFERRED OWNER CARDS (cel decide defer): each one whose time has come, or
         // whose PR has landed or closed, goes back to the queue as new, and its
         // asker is told (lib/decide.sh _decide_return_due)
@@ -974,6 +977,7 @@ impl Tick {
             Kind::Native(Native::Quota) => steps::quota::run(self),
             Kind::Native(Native::InboxHooks) => steps::hooks::run(self),
             Kind::Native(Native::OldWatchers) => steps::old_watchers::run(),
+            Kind::Native(Native::Stores) => steps::stores::run(self),
             Kind::Native(Native::UnledgeredReport) => steps::unledgered::run(self),
             Kind::Native(Native::RexGeneration) => steps::rex::generation(self),
             Kind::Native(Native::RexSweepNotice) => steps::rex::sweep_notices(self),

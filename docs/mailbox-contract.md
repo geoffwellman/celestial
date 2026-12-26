@@ -29,13 +29,13 @@ next run finishes it. That holds when the machine stops too, not only the
 process: the files and their folder are synced before the store commits anything
 about them (a length, a hash, or that they are in charge). A `<ws>.db` that is damaged, or a sealed mailbox whose
 store is missing or unrecorded, is refused by name: nothing is read from the
-files in its place.
+files in its place. `cel store restore <ws>` puts the store's last copy there
+("The copy of a store", inbox.md).
 
 A writer that opened the mailbox before its seal can still append a line to
-it, and the store does not hold that line until a reconcile takes it. Nothing
-checks for such a line on its own. Run `cel store reconcile <ws>` once no
-writer of that workspace that opened it before the switch is still running;
-a back runs it first, so a reconcile is needed only to take the line sooner.
+it, and the store does not hold that line until a reconcile takes it. The
+steward's `stores` step looks at the sealed files each tick, and runs one when
+they changed; core can run it sooner, and a back runs it first.
 A reconcile during a back takes the line and leaves the back open: the store
 stays in charge until `cel store back <ws>` finishes it.
 
