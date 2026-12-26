@@ -186,7 +186,8 @@ impl Store {
     }
 
     /// The store of `ws` for reading: None when there is no file, or none with
-    /// a schema yet (an empty file). Creates nothing.
+    /// a schema yet (an empty file). Creates nothing. What is read holds every
+    /// commit that had reached the store's log by now (see [`wait_shown`]).
     pub(crate) fn open_read(&self, ws: &str) -> io::Result<Option<Connection>> {
         let path = self.file(ws);
         // Only a file that is not there is no mail: one that cannot be looked
@@ -198,6 +199,7 @@ impl Store {
         }
         let conn = named(&path, Connection::open_with_flags(&path, rw_flags()))?;
         named(&path, conn.busy_timeout(BUSY))?;
+        named(&path, wait_shown(&conn))?;
         let v = named(
             &path,
             conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)),
@@ -260,6 +262,18 @@ impl Store {
         restrict(&path)?;
         Ok(conn)
     }
+}
+
+/// Waits until a commit under way is shown to readers, as long as a writer waits
+/// for another ([`BUSY`]). SQLite writes a commit to the log, flushes it, and shows
+/// it last, through shared memory: that changes no file's stamp and wakes no
+/// watcher. A reader woken by the log's write, or by its stamp, could otherwise
+/// read the mail without that commit and never look again. The writer holds the
+/// store's write lock until its commit is shown, so a reader that has had the lock
+/// sees every commit it could know of. The lock is given back at once, and nothing
+/// is written.
+pub(crate) fn wait_shown(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK")
 }
 
 fn rw_flags() -> OpenFlags {

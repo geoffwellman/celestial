@@ -6,7 +6,7 @@
 //! and a bring-back hold the same locks, so the answer cannot change while the
 //! writer holds one. A writer that finds the answer moved lets go and tries again.
 
-use crate::db::{self, Store};
+use crate::db::{self, IoExt, Store};
 use crate::holder::{holder, Holder};
 use cel_format::follow::{file_after, file_all, file_mark, merge, read_lines, Line, Track};
 use cel_format::mailboxes::{Files, Follow, Held, Mailboxes, RawLine, Stamp};
@@ -223,8 +223,12 @@ impl MixedFollow {
         let conn = self.keep.as_ref();
         // Opening the mail can itself move its marks (a store's first open after
         // a switch tidies its log), so the marks a read must not outlive are the
-        // ones taken here, after the open.
+        // ones taken here, after the open. What a commit under way put in them is
+        // shown before the read.
         let base = Marks::of(&self.dir, &self.ws);
+        if let Some(c) = &conn {
+            db::wait_shown(c).io()?;
+        }
         let (lines, place, resynced) = match &conn {
             Some(c) => {
                 let t = self
