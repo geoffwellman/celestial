@@ -8,11 +8,12 @@ _CEL_VERSION=1
 cel_version() { tr -d '[:space:]' < "$CEL_ROOT/VERSION"; }
 
 # Newest release tag on origin, empty when offline - bounded and
-# noninteractive so no caller ever hangs on it.
+# noninteractive so no caller ever hangs on it. Never a failure: its callers run
+# under `set -e` with pipefail, where one network error ended cel doctor.
 cel_latest_remote_version() {
   local -a t=(); have timeout && t=(timeout 10)
   GIT_TERMINAL_PROMPT=0 "${t[@]}" git -C "$CEL_ROOT" ls-remote --tags --refs origin 'v*' 2>/dev/null \
-    | sed 's#.*refs/tags/v##' | sort -V | tail -1
+    | sed 's#.*refs/tags/v##' | sort -V | tail -1 || true
 }
 
 # THE BUILD, not the release. On a box that tracks main, VERSION alone hides

@@ -991,6 +991,10 @@ _update_judge() {
     c_warn "doctor is red, but not from this update: there is nothing to roll back"
     return 0
   fi
+  if ! _update_doctor_said "${_UPDATE_AFTER:-}" 'OK|problems found'; then
+    c_err "update landed, but cel doctor stopped before its verdict, so the box is not checked - run: cel doctor. The way back is: cel update --rollback"
+    return 1
+  fi
   [ -z "$new" ] || printf 'newly red:\n%s' "$new"
   c_err "update landed but doctor is red - inspect above, or: cel update --rollback"
   return 1

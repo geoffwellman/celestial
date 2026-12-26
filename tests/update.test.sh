@@ -84,6 +84,8 @@ EOS
   _update_stale_gateway_env() { :; }
   _update_verify() {
     printf 'verify\n' >>"$LOG"
+    _UPDATE_AFTER="$LOG.doctor"
+    if [ "${VERIFY_RC:-0}" = 0 ]; then printf 'doctor: OK\n'; else printf 'doctor: problems found\n'; fi >"$_UPDATE_AFTER"
     return "${VERIFY_RC:-0}"
   }
 }
@@ -471,6 +473,9 @@ test_update_offers_the_rollback_when_a_doctor_did_not_end() {
   printf '  ✗ gateway: no answer\ndoctor: problems found\n' | tee "$_UPDATE_BEFORE" >/dev/null; printf '  ✗ gateway: no answer\n' >"$_UPDATE_AFTER"
   out="$(_update_judge 2>&1)" || rc=$?
   assert_eq "$rc" 1 && assert_contains "$out" "--rollback" || { echo "$out"; return 1; }
+  # it is not called red: there is nothing above to inspect
+  assert_contains "$out" "cel doctor stopped before its verdict" || return 1
+  ! grep -q 'doctor is red' <<<"$out" || { echo "$out"; return 1; }
 }
 
 # A red doctor after an update is the exact moment someone needs to be told
@@ -813,6 +818,17 @@ test_version_reads_how_far_a_real_checkout_is_behind_main_and_the_newest_tag() {
   git -C "$ROOT" reset -q --hard origin/main
   assert_eq "$(cel_commits_behind_main)" 0 || { _upd_cleanup; return 1; }
   _upd_cleanup
+}
+
+# An origin that cannot be asked is an empty answer, not a failure: under cel's
+# own `set -euo pipefail` a failure here ended cel doctor at its first heading.
+test_version_reads_no_tag_and_does_not_fail_when_origin_cannot_be_asked() {
+  _upd_channel_fixture
+  local out rc=0
+  git -C "$ROOT" remote set-url origin "$ROOT/no-such-origin"
+  out="$(CEL_ROOT="$ROOT" /bin/bash -c 'have() { command -v "$1" >/dev/null; }; set -euo pipefail; . "$1/lib/version.sh"; v="$(cel_latest_remote_version)"; printf "[%s] and on" "$v"' _ "$_UPD_REPO")" || rc=$?
+  _upd_cleanup
+  assert_eq "$rc" 0 && assert_eq "$out" "[] and on"
 }
 
 test_update_check_on_main_channel_lists_the_commits_and_the_unreleased_notes() {
