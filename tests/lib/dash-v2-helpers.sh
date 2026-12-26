@@ -195,7 +195,7 @@ _v2_standing_fixture() {
 # why, and never takes the other repos' PRs down with it.
 _v2_bundle_forges() {
   printf 'name: bundle\ngithub: {user: bot}\nrepos:\n  - {name: fine, url: "git@github.com:bundle/fine.git"}\n  - {name: secret, url: "git@github.com:bundle/secret.git"}\n  - {name: tool, url: "git@forge.example.invalid:team/tool.git", forge: forgejo, host: forge.example.invalid}\n  - {name: locked, url: "git@forge.example.invalid:team/locked.git", forge: forgejo, host: forge.example.invalid}\n' > "$T/bundle/workspace.yaml"
-  mv "$T/bin/gh" "$T/bin/gh.base"
+  cp -p "$T/bin/gh" "$T/bin/gh.base"
   _dash_stub gh <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2 \$3" = "auth token --user" ]; then [ -e "$T/bot-out" ] && exit 1; printf 'tok-%s\n' "\$4"; exit 0; fi
@@ -207,7 +207,7 @@ case "\$*" in
   *) exec "$T/bin/gh.base" "\$@" ;;
 esac
 EOF
-  mv "$T/bin/cel" "$T/bin/cel.base"
+  cp -p "$T/bin/cel" "$T/bin/cel.base"
   _dash_stub cel <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "pr list" ]; then
@@ -764,7 +764,7 @@ _v2_runs_settled() { local i; for i in $(seq 1 40); do _v2_get "$(_v2_url 'runs?
 # A HALT IS A CHANGE WITH NO EVENT: the engine writes or removes a run's halt.json without appending an event, so a run going
 # halted, or running again, showed on the runs feed only once its record or the runs folder moved, up to five minutes later.
 _v2_runs_fake() { # `cel pipeline run list`: a run whose halt.json is there is halted (run.rs status), else running
-  cat >"$T/runlist" <<EOF
+  _dash_swap "$T/runlist" <<EOF
 #!/usr/bin/env bash
 for r in "$T"/alpha/.cel/runs/*/*/; do
   [ -d "\$r" ] || continue
@@ -772,7 +772,6 @@ for r in "$T"/alpha/.cel/runs/*/*/; do
   printf '{"product":"%s","id":"%s","status":"%s","at":null,"cost_usd":0,"created_at":null,"updated_at":null,"input":{},"said":"","card":null}\n' "\$(basename "\$(dirname "\$r")")" "\$(basename "\$r")" "\$s"
 done | jq -sc '.'
 EOF
-  chmod +x "$T/runlist"
 }
 # once nothing is still being read: an ask just after a change may answer with the list from before, and says so (b108)
 _v2_run_status() { _v2_runs_settled; _v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[] | select(.id == "261208-090000-a1b2") | .status'; }

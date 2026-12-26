@@ -397,7 +397,7 @@ test_live_asks_stay_listed_while_a_long_read_runs() {
 test_live_a_busy_risk_record_runs_its_gate_once_in_the_window() {
   _live_boot
   mkdir -p "$T/alpha/.cel/checkpoint"; : > "$T/alpha/.cel/checkpoint/widget.jsonl"
-  printf '#!/bin/bash\ncase "$*" in *"gate.py page "*) echo x >> "%s/gates" ;; esac\nPATH="${PATH#*:}" exec python3 "$@"\n' "$T" > "$T/bin/python3"; chmod +x "$T/bin/python3"
+  printf '#!/bin/bash\ncase "$*" in *"gate.py page "*) echo x >> "%s/gates" ;; esac\nPATH="${PATH#*:}" exec python3 "$@"\n' "$T" | _dash_stub python3
   printf '{"id":"1000000000000000061","ts":"%s","kind":"decision","to":"owner","asker":"checkpoint","group_key":"checkpoint-labels:widget","prs":[{"ref":"widget#9"}],"title":"Risk check: widget#9","options":[{"label":"Land","tradeoff":"ship it"},{"label":"Block","tradeoff":"hold it"}],"context":"The checkpoint rated this change and asks which way it should go before it can land on main."}\n' "$(date -Is)" > "$T/inbox/alpha.jsonl"
   local i; for i in {1..40}; do curl -fsS "$base/decisions?ws=alpha" | jq -e '(.items | length) == 1' >/dev/null && break; sleep 0.2; done
   [ -s "$T/gates" ] || { echo 'the gate never ran, so this proves nothing'; return 1; }

@@ -242,7 +242,7 @@ test_v2_prs_say_the_declared_account_is_not_logged_in() {
 # own rule for every gh call - and a refusal says so.
 test_v2_prs_without_a_declared_account_read_as_the_box_login() {
   _v2_boot
-  mv "$T/bin/gh" "$T/bin/gh.base"
+  cp -p "$T/bin/gh" "$T/bin/gh.base"
   printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "${GH_TOKEN:-none}" "$*" >> "%s/gh-token.log"\ncase "$*" in *alpha/widget*) echo "GraphQL: Could not resolve to a Repository" >&2; exit 1;; esac\nexec "%s/bin/gh.base" "$@"\n' "$T" "$T" | _dash_stub gh
   local f
   f="$(_v2_get "$(_v2_url 'fleet?ws=alpha')")"
@@ -736,7 +736,7 @@ test_v2_home_says_a_slow_approvals_run_once_when_it_lands() {
 test_v2_homes_fleet_and_agent_resources_are_read_again_only_when_the_roster_moves() {
   export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200 CEL_DASH_HELD_STAMP_MS=700
   _v2_boot || return 1
-  mv "$T/bin/cel" "$T/bin/cel.base"
+  cp -p "$T/bin/cel" "$T/bin/cel.base"
   _dash_stub cel <<EOF
 #!/usr/bin/env bash
 case "\$*" in
@@ -788,7 +788,7 @@ test_v2_home_keeps_its_agents_while_a_changed_roster_is_read() {
   _v2_until 'home?ws=alpha' '(.loading | index("agents") | not) and any(.agents[]; .name == "widget-ui")' || _v2_fail "Home never showed its agent: $(_v2_get "$(_v2_url 'home?ws=alpha')" | jq -c '[.loading, .agents]')"
   local i body shown=0 named=0
   # the roster is the real cel's, which asks this herdr: slower than the page's 300 ms wait
-  mv "$T/bin/herdr" "$T/bin/herdr.base"
+  cp -p "$T/bin/herdr" "$T/bin/herdr.base"
   printf '#!/usr/bin/env bash\necho "$*" >> "%s/slow.log"\nsleep 2\nexec "%s/bin/herdr.base" "$@"\n' "$T" "$T" | _dash_stub herdr
   _v2_rex widget-api claude working "$T/alpha/.cel/solo/widget/lane-api" "$T/alpha" solo
   for i in $(seq 1 120); do
@@ -914,12 +914,11 @@ test_v2_home_cost_running_round_ages_without_events() {
   printf 'const now = Date.now; Date.now = () => now() + (require("node:fs").existsSync(__dirname + "/later") ? 301000 : 0);\n' > "$clock/clock.cjs"
   export NODE_OPTIONS="--require=$clock/clock.cjs"
   _v2_boot || return 1
-  cat > "$T/runlist" <<EOF
+  _dash_swap "$T/runlist" <<EOF
 #!/usr/bin/env bash
 secs=1; [ ! -f "$clock/later" ] || secs=302
 printf '[{"product":"widget","id":"261208-090000-a1b2","status":"running","steps":["running"],"active_secs":%s}]\n' "\$secs"
 EOF
-  chmod +x "$T/runlist"
   _v2_runs_settled || _v2_fail 'runs did not settle'
   assert_eq "$(_v2_get "$(_v2_url 'runs?ws=alpha')" | jq -r '.runs[0].active_secs')" 1
   : > "$clock/later"

@@ -476,6 +476,9 @@ _suite_clear_caller_env() {
       # browser tests - they say how to test, not who is testing
       CEL_TEST_*|CEL_DASH_SHOTS) ;;
       CEL_*|HERDR_*|REX_*|OMP_GATEWAY_TOKEN|PI_CODING_AGENT_DIR) unset "$v" ;;
+      # code the caller has every node and python load first (omp's helper shells
+      # do): it lies in the real home, which the fence hides, so each would fail
+      NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME) unset "$v" ;;
     esac
   done
 }

@@ -518,7 +518,7 @@ test_v2_saved_shared_read_that_fails_after_a_copy_says_so_with_its_time() {
   _v2_boot
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then echo "cel shared: the box registry is unreadable" >&2; exit 1; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url shared)' | jq -e '(.error | type) == \"string\" and (.last_good_as_of | type) == \"string\" and (.agents | type) == \"array\"' >/dev/null" \
@@ -528,7 +528,7 @@ test_v2_saved_shared_read_that_fails_after_a_copy_says_so_with_its_time() {
 # A COPY KEEPS NO SECRET (b272): a shared agent whose record carries a token and a session id is copied without them; the agent stays.
 test_v2_saved_copy_keeps_no_secret_field() {
   _v2_boot
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   _dash_stub cel <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "shared list" ]; then printf '%s' '{"file":null,"agents":[{"name":"scout-1","status":"idle","token":"zebra-token-value","session_id":"zebra-session-value","access_token":"zebra-access-value","deep":[{"refreshToken":"zebra-refresh-value"}]}]}'; exit 0; fi
@@ -583,7 +583,7 @@ test_v2_saved_accounts_with_usage_still_read_are_live_for_the_gateway() {
   _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
   _v2_wait_for 60 bash -c "jq -e '.v.usage != null' '$(_v2_saved_file accounts box)' >/dev/null" || { echo "the copy has no usage to keep"; _v2_down; return 1; }
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   printf '#!/usr/bin/env bash\nif [ "$1" = quota ]; then sleep 60; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
@@ -597,7 +597,7 @@ test_v2_saved_gateway_pools_are_named_as_the_copy_until_the_box_is_read_again() 
   _v2_pools_fixture
   _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   printf '#!/usr/bin/env bash\nif [ "$1 $2" = "gateway pools" ]; then sleep 8; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
@@ -612,7 +612,7 @@ test_v2_saved_shared_read_that_lands_after_a_copy_answers_live_at_the_next_ask()
   _v2_boot
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then sleep 4; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   assert_eq "$(_v2_get "$(_v2_url shared)" | jq -c '[.saved, .loading]')" '[true,["shared"]]' || { _v2_down; return 1; }
@@ -633,7 +633,7 @@ test_v2_a_live_read_behind_a_copy_is_said_to_its_open_page_at_once() {
   _v2_boot
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then sleep 3; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   curl -sN -m 12 "http://127.0.0.1:$DASH_PORT/api/v2/live?w=/api/v2/shared" > "$T/live.log" 2>/dev/null &
@@ -666,7 +666,7 @@ test_v2_shell_runs_count_from_a_copy_carries_its_age() {
   _v2_boot
   _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready runs alpha || { echo "no saved runs copy"; _v2_down; return 1; }
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   printf '#!/usr/bin/env bash\nif [ "$1 $2 $3" = "pipeline run list" ]; then sleep 3; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   local sh; sh="$(_v2_get "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")" || { _v2_down; return 1; }
@@ -676,11 +676,10 @@ test_v2_shell_runs_count_from_a_copy_carries_its_age() {
 # b272 (finish): a copy of the runs names no run whose words name a withheld repo's PR: not in its file, and not in the answer.
 test_v2_saved_runs_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
   _v2_boot
-  cat > "$T/runlist" <<EOF
+  _dash_swap "$T/runlist" <<EOF
 #!/usr/bin/env bash
 printf '%s' '[{"product":"widget","id":"261208-090000-a1b2","status":"running","said":"waiting on widget#9 to land","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null},{"product":"widget","id":"261208-100000-c3d4","status":"running","said":"nothing to merge yet","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]'
 EOF
-  chmod +x "$T/runlist"
   printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n' > "$T/alpha/workspace.yaml"
   _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready runs alpha || { echo "no saved runs copy"; _v2_down; return 1; }
@@ -694,8 +693,10 @@ EOF
 test_v2_saved_talk_copy_keeps_a_voice_checks_outcome_and_not_the_providers_words() {
   _v2_boot
   mkdir -p "$T/state/talk"
-  local voice; voice="$(_v2_get "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" | jq -r .provider)"
-  [ -n "$voice" ] && [ "$voice" != null ] || { echo "the status names no voice"; _v2_down; return 1; }
+  # the first answer after a start can come before the status is read, and names no voice then
+  local voice=""
+  _v2_voice_named() { voice="$(_v2_get "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" | jq -r '.provider // empty')"; [ -n "$voice" ]; }
+  _v2_wait_for 20 _v2_voice_named || { echo "the status names no voice"; _v2_down; return 1; }
   printf '{"at":"%s","provider":"%s","ok":true,"line":"zebra-line","setupComplete":true,"setupMs":310,"firstReplyMs":900,"reply":"zebra-reply","closeCode":1000,"closeReason":"zebra-reason"}' \
     "$(_v2_ago 60)" "$voice" > "$T/state/talk/check-$voice.json"
   _v2_wait_for 90 bash -c "curl -sf -m 20 'http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha' >/dev/null; jq -e '.v.check.ok == true' '$(_v2_saved_file talk alpha)' >/dev/null 2>&1" \
@@ -721,11 +722,11 @@ test_v2_saved_pulls_repo_that_fails_after_a_copy_is_unread_with_no_last_good_tim
 
 test_v2_saved_runs_workspace_that_fails_after_a_copy_is_unread_with_no_last_good_time() {
   _v2_boot
-  printf '#!/usr/bin/env bash\nprintf %%s '"'"'[{"product":"widget","id":"261208-090000-a1b2","status":"running","said":"","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]'"'"'\n' > "$T/runlist"; chmod +x "$T/runlist"
+  printf '#!/usr/bin/env bash\nprintf %%s '"'"'[{"product":"widget","id":"261208-090000-a1b2","status":"running","said":"","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]'"'"'\n' | _dash_swap "$T/runlist"
   _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready runs alpha || { echo "no saved runs copy"; _v2_down; return 1; }
   assert_eq "$(jq '.v.runs | length' "$(_v2_saved_file runs alpha)")" 1 || { echo "the copy holds no run"; _v2_down; return 1; }
-  printf '#!/usr/bin/env bash\necho "cel pipeline: the runs are unreadable" >&2\nexit 1\n' > "$T/runlist"
+  printf '#!/usr/bin/env bash\necho "cel pipeline: the runs are unreadable" >&2\nexit 1\n' | _dash_swap "$T/runlist"
   _v2_relaunch || { _v2_down; return 1; }
   _v2_failed_now() { _v2_get "$(_v2_url 'runs?ws=alpha')" > "$T/last.json" && jq -e '(.saved != true) and (.unavailable == ["runs:alpha"])' "$T/last.json" >/dev/null; }
   _v2_wait_for 40 _v2_failed_now || { echo "the failed list was not named: $(jq -c '{saved, loading, unavailable}' "$T/last.json")"; _v2_down; return 1; }
@@ -743,7 +744,7 @@ test_v2_saved_accounts_give_a_last_good_time_only_for_pools_they_show() {
     _v2_quota_fixture
     _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
     _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
-    mv "$T/bin/cel" "$T/bin/cel.real"
+    cp -p "$T/bin/cel" "$T/bin/cel.real"
     printf '#!/usr/bin/env bash\ncase "$1 $2" in "%s"*) echo "cel: no answer" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$part" "$T/bin/cel.real" | _dash_stub cel
     _v2_relaunch || { _v2_down; return 1; }
     local want=usage; [ "$part" = quota ] || want=gateway
@@ -762,7 +763,7 @@ test_v2_saved_accounts_give_a_last_good_time_only_for_pools_they_show() {
 test_v2_saved_runs_read_live_and_read_again_take_nothing_from_the_copy() {
   export CEL_DASH_REREAD_FLOOR_MS=200
   _v2_boot
-  cat > "$T/runlist" <<EOF
+  _dash_swap "$T/runlist" <<EOF
 #!/usr/bin/env bash
 w="\$(basename "\$PWD")"; id="261208-090000-\$w"
 if [ -f "$T/after" ]; then
@@ -771,7 +772,6 @@ if [ -f "$T/after" ]; then
 fi
 printf '[{"product":"widget","id":"%s","status":"running","said":"","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]' "\$id"
 EOF
-  chmod +x "$T/runlist"
   _v2_get "$(_v2_url 'runs?ws=all')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready runs all || { echo "no saved runs copy"; _v2_down; return 1; }
   touch "$T/after"
@@ -792,13 +792,12 @@ test_v2_saved_runs_of_a_slow_workspace_alone_come_from_the_copy() {
   _v2_boot
   # each workspace's list, read in its own folder: a run named for it, whose status is the file's word now
   printf 'running' > "$T/runword"
-  cat > "$T/runlist" <<EOF
+  _dash_swap "$T/runlist" <<EOF
 #!/usr/bin/env bash
 w="\$(basename "\$PWD")"
 [ "\$w" = bundle ] && [ -f "$T/slow" ] && sleep 40
 printf '[{"product":"widget","id":"261208-090000-%s","status":"%s","said":"","card":null,"input":{},"cost_usd":0,"created_at":null,"updated_at":null,"at":null}]' "\$w" "\$(cat "$T/runword")"
 EOF
-  chmod +x "$T/runlist"
   _v2_get "$(_v2_url 'runs?ws=all')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready runs all || { echo "no saved runs copy"; _v2_down; return 1; }
   printf 'done' > "$T/runword"; touch "$T/slow"
@@ -836,7 +835,7 @@ test_v2_saved_checkpoint_copy_names_no_withheld_repo_in_its_file_or_its_answer()
 # b272 (finish): a copy of the shared agents leaves out an agent whose words name a withheld repo's PR, in its file and its answer.
 test_v2_saved_shared_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
   _v2_boot
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   _dash_stub cel <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "shared list" ]; then printf '%s' '{"file":null,"agents":[{"name":"scout-1","kind":"reviewer","state":"idle","focus":"reviewing widget#9"},{"name":"scout-2","kind":"reviewer","state":"idle","focus":"reviewing gadget docs"}]}'; exit 0; fi
@@ -1040,7 +1039,7 @@ test_v2_one_slow_source_after_a_restart_holds_back_only_itself() {
   local at asks prs; at="$(jq -r .at "$(_v2_saved_file home all)")"; asks="$(jq '.v.needsYou.total' "$(_v2_saved_file home all)")"
   local shown='[([.prs[] | "\(.ws)/\(.repo)#\(.number)"] | sort), ([.products[] | select(.name == "widget") | .prs.open] | add)]'
   prs="$(jq -c ".v | $shown" "$(_v2_saved_file home all)")"
-  mv "$T/bin/gh" "$T/bin/gh.fast"; printf '#!/usr/bin/env bash\nsleep 60\nexec "%s" "$@"\n' "$T/bin/gh.fast" | _dash_stub gh
+  cp -p "$T/bin/gh" "$T/bin/gh.fast"; printf '#!/usr/bin/env bash\nsleep 60\nexec "%s" "$@"\n' "$T/bin/gh.fast" | _dash_stub gh
   _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
   CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --title "pick a colour" --option "red::quick" --option "blue::pretty" --recommend 2 \
     --context "The widget colour is needed before the beta build can ship. Option one, red, ships today with a known gap in the hover state and costs nothing more. Option two, blue, waits a day for the new shading and breaks nothing. I recommend option two because the beta build is public; if nobody answers, the build waits." >/dev/null 2>&1 || { echo "no card made"; _v2_down; return 1; }
@@ -1169,7 +1168,7 @@ test_v2_a_pr_landed_while_down_shows_from_the_copy_and_a_land_is_refused_by_the_
   assert_eq "$(jq -c '[.v.prs[]? | .number] | index(9) != null' "$(_v2_saved_file home all)")" true || { _v2_down; return 1; }
   # while it was down the PR landed: gh no longer lists it open, and cel refuses a land of a PR that is not open
   printf '#!/usr/bin/env bash\nprintf "[]"\n' | _dash_stub gh
-  mv "$T/bin/cel" "$T/bin/cel.real"
+  cp -p "$T/bin/cel" "$T/bin/cel.real"
   printf '#!/usr/bin/env bash\nif [ "$1 $2" = "pr land" ]; then echo "PR widget#9 is not open" >&2; exit 1; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_restart_held 3 || { _v2_down; return 1; }
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"

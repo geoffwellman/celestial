@@ -221,8 +221,7 @@ _da_land_dash() { # <log>: the sample dashboard with the stand-in cel; DASH_PORT
 # refuses is shown in its words and changes nothing, and an agent's session
 # saves and applies nothing.
 _da_acc_standin() { # the dashboard's cel (the $T/bin/cel stub _da_boot made) answers the gateway verbs
-  printf '#!/usr/bin/env bash\nexec "%s" "%s" "$@"\n' "$DA_NODE" "$CEL_ROOT/tests/lib/accounts-cel-standin.mjs" > "$T/bin/cel"
-  chmod +x "$T/bin/cel"
+  printf '#!/usr/bin/env bash\nexec "%s" "%s" "$@"\n' "$DA_NODE" "$CEL_ROOT/tests/lib/accounts-cel-standin.mjs" | _dash_stub cel
 }
 
 

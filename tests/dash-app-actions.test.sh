@@ -770,7 +770,7 @@ test_dash_app_accounts_feed_passes_named_fields_and_cel_quotas_pool_usage() {
 test_dash_app_accounts_names_the_error_of_a_crashed_command() {
   _da_boot || return 1
   printf 'const status = undefined;\nprocess.stderr.write("api_key=aaaabbbb11112222\\n");\nconsole.log(status.pools);\n' > "$T/crash.mjs"
-  printf '#!/usr/bin/env bash\ncase "$*" in "gateway pools"*) exec "%s" "%s" ;; esac\nprintf "[]"\n' "$DA_NODE" "$T/crash.mjs" > "$T/bin/cel"
+  printf '#!/usr/bin/env bash\ncase "$*" in "gateway pools"*) exec "%s" "%s" ;; esac\nprintf "[]"\n' "$DA_NODE" "$T/crash.mjs" | _dash_stub cel
   local body i
   for i in $(seq 1 40); do
     body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
@@ -878,13 +878,12 @@ test_dash_app_accounts_save_from_no_pools_builds_the_split_through_cel() {
 test_dash_app_accounts_feed_says_usage_failed_while_it_is_tried_again() {
   _da_boot || return 1
   _da_acc_standin
-  mv "$T/bin/cel" "$T/bin/cel-acc"
-  cat >"$T/bin/cel" <<EOF
+  cp -p "$T/bin/cel" "$T/bin/cel-acc"
+  _dash_stub cel <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = quota ] && [ ! -e "$T/quota-ok" ]; then sleep 1.6; exit 1; fi
 exec "$T/bin/cel-acc" "\$@"
 EOF
-  chmod +x "$T/bin/cel"
   local body i
   for i in $(seq 1 20); do
     body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"

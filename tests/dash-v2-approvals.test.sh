@@ -25,8 +25,8 @@ test_v2_a_forgejo_prs_checks_are_read_from_its_head_status() {
   printf 'name: bundle\nrepos:\n  - {name: tool, url: "git@forge.example.invalid:team/tool.git", forge: forgejo, host: forge.example.invalid}\n' > "$T/bundle/workspace.yaml"
   local sha other
   sha="$(printf 'a%.0s' $(seq 1 40))" other="$(printf 'b%.0s' $(seq 1 40))"
-  mv "$T/bin/cel" "$T/bin/cel.base"
-  cat >"$T/bin/cel" <<EOF
+  cp -p "$T/bin/cel" "$T/bin/cel.base"
+  _dash_stub cel <<EOF
 #!/usr/bin/env bash
 row() { printf '{"number":%s,"title":"pr %s","state":"open","head_ref":"T-%s","head_sha":"$sha","draft":false,"mergeable":"clean","updated_at":"2026-12-02T00:00:00Z","url":"https://forge.example.invalid/team/tool/pulls/%s"}' "\$1" "\$1" "\$1" "\$1"; }
 if [ "\$1 \$2 \$3" = "pr list tool" ] && [ "\$4" = open ]; then
@@ -46,7 +46,6 @@ if [ "\$1 \$2" = "pr checks" ]; then
 fi
 exec "$T/bin/cel.base" "\$@"
 EOF
-  chmod +x "$T/bin/cel"
   local f
   f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
   assert_eq "$(printf '%s' "$f" | jq -c '[.prs[] | [.number, .checks]] | sort')" '[[21,"green"],[22,"failing"],[23,"none"],[24,"pending"],[25,"unknown"],[26,"unknown"]]'
