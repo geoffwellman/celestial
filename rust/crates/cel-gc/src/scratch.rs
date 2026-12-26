@@ -59,6 +59,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-clock-{}",
     "cel-conf-{name}-{kind}-{}",
     "cel-dead-{}",
+    "cel-inotify-{}",
     "cel-df-{}",
     "cel-engine-{}-{name}",
     "cel-example-{}",

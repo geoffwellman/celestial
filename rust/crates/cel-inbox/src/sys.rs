@@ -48,6 +48,11 @@ pub const IN_ATTRIB: u32 = 0x4;
 pub const IN_CLOSE_WRITE: u32 = 0x8;
 pub const IN_MOVED_TO: u32 = 0x80;
 pub const IN_CREATE: u32 = 0x100;
+/// A file in the folder was unlinked. A store's last connection unlinks its
+/// log when it closes, and a watch that missed that woke on nothing.
+pub const IN_DELETE: u32 = 0x200;
+/// A file in the folder was renamed away.
+pub const IN_MOVED_FROM: u32 = 0x40;
 
 /// An owned file descriptor, closed on drop.
 pub struct Fd(pub c_int);
@@ -78,7 +83,13 @@ pub fn inotify(dirs: &[&Path]) -> io::Result<Fd> {
     let fd = Fd(fd);
     for d in dirs {
         let c = CString::new(d.as_os_str().as_bytes()).map_err(io::Error::other)?;
-        let mask = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE;
+        let mask = IN_MODIFY
+            | IN_ATTRIB
+            | IN_CLOSE_WRITE
+            | IN_MOVED_FROM
+            | IN_MOVED_TO
+            | IN_CREATE
+            | IN_DELETE;
         if unsafe { inotify_add_watch(fd.0, c.as_ptr(), mask) } < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -121,6 +132,34 @@ pub fn kill_group(pgid: i32) {
         // SAFETY: a negative pid names the group.
         unsafe { kill(-pgid, 9) };
     }
+}
+
+/// The id of the moment this process started, 100 ms earlier for the grain of the
+/// clock: an epoch-nanosecond id, as a mail id is. From the start time in
+/// /proc/self/stat (clock ticks since boot, USER_HZ 100 on Linux) and the uptime,
+/// paired with the wall clock now. None where /proc does not say.
+pub fn process_start_id() -> Option<String> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The fields after the command name: field 22, starttime, is index 19.
+    let ticks: f64 = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()?;
+    let up: f64 = std::fs::read_to_string("/proc/uptime")
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos() as f64;
+    let start = now - (up - ticks / 100.0) * 1e9 - 100e6;
+    (start > 0.0).then(|| format!("{:019}", start as u128))
 }
 
 pub fn parent_pid() -> i32 {

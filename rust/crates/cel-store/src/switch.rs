@@ -934,7 +934,10 @@ fn reconcile_held(
                 let rec = Begun::of(&mail, mail.len() as u64);
                 db::meta_put(&conn, "back:mail", &rec.text())?;
             }
-            if o.archive.is_some() && !arc_late.is_empty() {
+            // Recorded whether or not the bring-back had an archive record when it
+            // began: a late archive line that is taken and not recorded is taken
+            // again by the next reconcile.
+            if !arc_late.is_empty() {
                 let rec = Begun::of(&arc, arc.len() as u64);
                 db::meta_put(&conn, "back:archive", &rec.text())?;
             }

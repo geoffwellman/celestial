@@ -318,6 +318,16 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         });
         dirs.push(ctx.mail.wake_dir(n));
     }
+    // With --parent the watch begins at the moment its process started, not at the
+    // moment it reads the mail: a hook counts the mail as it starts the watch, so a
+    // message that lands between is new, and is announced once.
+    if !parent.is_empty() {
+        if let Some(start) = sys::process_start_id() {
+            for f in followed.iter_mut() {
+                f.follow.begin_at(&start);
+            }
+        }
+    }
     dirs.sort();
     dirs.dedup();
     if followed.is_empty() {
@@ -339,7 +349,13 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     };
     loop {
         for f in followed.iter_mut() {
-            for raw in f.follow.new_lines() {
+            let mut raws = f.follow.new_lines();
+            // It could not tell where it was: what is still unread for its
+            // reader is announced, rather than nothing.
+            if f.follow.lost() {
+                unread_added(f.follow.as_mut(), &mut raws, unread_raws(ctx, &f.ws, &who));
+            }
+            for raw in raws {
                 if let Some((line, [kind, from, ws, msg, route])) =
                     render(&raw, &who, &f.ws, single)
                 {
@@ -351,12 +367,36 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             }
         }
         notices.tend();
-        match sleep_for(Some(&ino), &sig, &parent, notices.next()) {
+        // A follow whose look gave up is asked again in its own time, whether or not
+        // anything changes by then (see `Follow::again_in`).
+        let wait = followed
+            .iter()
+            .filter_map(|f| f.follow.again_in())
+            .fold(notices.next(), Duration::min);
+        match sleep_for(Some(&ino), &sig, &parent, wait) {
             Woke::Signal => return 130,
             Woke::Parent => return 0,
             Woke::Mail | Woke::Timeout => {}
         }
     }
+}
+
+/// Adds to a look's lines what is unread for the reader, when the follow lost its
+/// place. What the follow has announced before, or in this look, is left out. A
+/// message appended while the unread list was read is in both, and comes once.
+/// What is added is recorded with the follow, so a later look does not take it again.
+fn unread_added(follow: &mut dyn Follow, raws: &mut Vec<Vec<u8>>, unread: Vec<Vec<u8>>) {
+    let added: Vec<Vec<u8>> = unread.into_iter().filter(|r| !follow.knows(r)).collect();
+    follow.announced(&added);
+    raws.extend(added);
+}
+
+/// What is unread for `who` in `ws`, as the raw lines a look renders.
+fn unread_raws(ctx: &Ctx, ws: &str, who: &str) -> Vec<Vec<u8>> {
+    let muted = StderrMute::new();
+    let items = mail::unread_json(ctx, ws, who).unwrap_or_default();
+    drop(muted);
+    items.iter().map(|v| v.compact().into_bytes()).collect()
 }
 
 /// Makes the folder a watch wakes on when it is not there yet, and no mailbox
@@ -526,28 +566,46 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         sys::err(format!("cel inbox wait: {e}\n").as_bytes());
         return 1;
     }
+    // The store stays open while this waits (see `Mailboxes::keep_open`): its
+    // own checks would otherwise wake it on every look.
+    let _keep = ctx.mail.keep_open(&ws);
     let wake = ctx.mail.wake_dir(&ws);
     make_wake_dir(&wake);
     let Ok(ino) = sys::inotify(&[wake.as_path()]) else {
         return 1;
     };
     let backstop = Duration::from_secs_f64(secs_env("CEL_INBOX_WAIT_POLL", 30.0).max(0.1));
+    // An idle waiter reads nothing: a count of none cannot change until the
+    // mailbox does, so it is kept with the mailbox's mark and not taken again
+    // while the mark stays the same. The mark is read by stat before the count,
+    // so a write during the count is counted on the next look; and reading it
+    // opens nothing, so it wakes no watcher.
+    let mut none_at: Option<String> = None;
     let n = loop {
-        // a mailbox that does not parse is something to read, not nothing
-        let counted = {
-            let devnull = StderrMute::new();
-            let r = mail::count_one(ctx, &ws, &who);
-            drop(devnull);
-            r
-        };
-        let (n, _, corrupt) = match counted {
-            Ok(c) => c,
-            Err(e) => {
-                sys::err(format!("cel inbox wait: {e}\n").as_bytes());
-                return 1;
+        let mark = ctx.mail.mark(&ws);
+        let n = if mark.is_some() && none_at == mark {
+            0
+        } else {
+            // a mailbox that does not parse is something to read, not nothing
+            let counted = {
+                let devnull = StderrMute::new();
+                let r = mail::count_one(ctx, &ws, &who);
+                drop(devnull);
+                r
+            };
+            let (n, _, corrupt) = match counted {
+                Ok(c) => c,
+                Err(e) => {
+                    sys::err(format!("cel inbox wait: {e}\n").as_bytes());
+                    return 1;
+                }
+            };
+            let n = if corrupt { n.max(1) } else { n };
+            if n == 0 {
+                none_at = mark;
             }
+            n
         };
-        let n = if corrupt { n.max(1) } else { n };
         if n > 0 {
             break n;
         }
@@ -647,6 +705,87 @@ impl Drop for StderrMute {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_deleted_file_in_the_watched_folder_wakes_the_watch() {
+        let d = std::env::temp_dir().join(format!("cel-inotify-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("x.db-wal");
+        std::fs::write(&f, b"x").unwrap();
+        let ino = sys::inotify(&[d.as_path()]).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        let woke = sys::wait_readable(&[ino.0], 0)[0];
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(woke, "an unlink in the watched folder must wake the watch");
+    }
+
+    #[test]
+    fn the_process_start_is_a_recent_epoch_id() {
+        let id: u128 = sys::process_start_id().unwrap().parse().unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        assert!(id <= now, "the start is not after now");
+        assert!(
+            now - id < 600_000_000_000,
+            "the start is within ten minutes"
+        );
+    }
+
+    struct Fake {
+        next: Vec<Vec<u8>>,
+        seen: std::collections::HashSet<String>,
+    }
+
+    impl Follow for Fake {
+        fn new_lines(&mut self) -> Vec<Vec<u8>> {
+            let raws = std::mem::take(&mut self.next);
+            self.announced(&raws);
+            raws
+        }
+
+        fn announced(&mut self, raws: &[Vec<u8>]) {
+            for r in raws {
+                if let Some(id) = cel_format::follow::id_of(r) {
+                    self.seen.insert(id);
+                }
+            }
+        }
+
+        fn knows(&self, raw: &[u8]) -> bool {
+            cel_format::follow::id_of(raw).is_some_and(|id| self.seen.contains(&id))
+        }
+    }
+
+    fn msg(id: &str) -> Vec<u8> {
+        format!("{{\"id\":\"{id}\"}}").into_bytes()
+    }
+
+    fn ids(raws: &[Vec<u8>]) -> Vec<String> {
+        raws.iter()
+            .filter_map(|r| cel_format::follow::id_of(r))
+            .collect()
+    }
+
+    #[test]
+    fn a_message_in_the_unread_list_and_in_the_look_comes_once() {
+        let mut f = Fake {
+            next: vec![msg("3"), msg("4")],
+            seen: std::collections::HashSet::new(),
+        };
+        let mut raws = f.new_lines();
+        // The unread list was read after message 5 came, so it has 5 as well.
+        unread_added(&mut f, &mut raws, vec![msg("3"), msg("4"), msg("5")]);
+        assert_eq!(ids(&raws), ["3", "4", "5"]);
+        let mut again = f.new_lines();
+        unread_added(&mut f, &mut again, vec![msg("3"), msg("4"), msg("5")]);
+        assert!(
+            again.is_empty(),
+            "announced before, so not again: {:?}",
+            ids(&again)
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -6,6 +6,7 @@
 //! its mailboxes are kept ([`keep`]); everything else asks [`open`].
 
 use crate::cursor::{self, Cursor};
+use crate::follow::{file_after, file_all, file_mark, merge, read_lines, Track};
 use crate::index::{self, Index};
 pub use crate::journal::{fold_cursor, migrate_line, migration_groups, migration_pairs};
 use crate::json::Value;
@@ -77,6 +78,20 @@ pub trait Mailboxes: Send + Sync {
     fn follow(&self, ws: &str) -> Box<dyn Follow>;
     /// The directory whose changes wake a watcher of `ws` (inotify).
     fn wake_dir(&self, ws: &str) -> PathBuf;
+    /// A handle that keeps `ws`'s store open for as long as it is held, when
+    /// the store keeps the mail. A store's log file goes when its last
+    /// connection closes and comes back with the next open, so each open and
+    /// close of a waiter's own would change what a waiter looks at, and wake it.
+    /// None for files, which nothing needs to keep.
+    fn keep_open(&self, _ws: &str) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+    /// A token that changes whenever the mail of `ws` may have changed, read by
+    /// stat alone: it opens no store, so reading it wakes no watcher. None when
+    /// the workspace has no mail to mark.
+    fn mark(&self, _ws: &str) -> Option<String> {
+        None
+    }
 }
 
 /// One mailbox under its lock, until dropped.
@@ -133,6 +148,29 @@ pub trait Follow: Send {
     /// anew under the name is read from its start (tail -F); a shrunk one
     /// (a rewrite in place) from its new end.
     fn new_lines(&mut self) -> Vec<Vec<u8>>;
+    /// Whether the follow could not tell where it was: it could not read the
+    /// mail when it began, and began again at the end of the mail on the look
+    /// that first could. Reported once. The caller announces what is still
+    /// unread for its reader, instead of nothing.
+    fn lost(&mut self) -> bool {
+        false
+    }
+    /// Records lines the watch announced from outside the follow (what was unread
+    /// when the follow lost its place), so no later look announces them again.
+    fn announced(&mut self, raws: &[Vec<u8>]);
+    /// Whether the follow has announced, or taken as new, a line with this id since
+    /// it began.
+    fn knows(&self, raw: &[u8]) -> bool;
+    /// How long until the follow wants another look though nothing changed; None
+    /// when its last look read the mail, or found there was none. A look that gave
+    /// up is asked again: the change that made it give up may be the last there is.
+    fn again_in(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// Begins as of the moment `id`, before the follow was made: what was sent from
+    /// then on is new, though it was there. Only the mixed follow (what every program
+    /// opens) takes it; the others keep the end of the mail as their start.
+    fn begin_at(&mut self, _id: &str) {}
 }
 
 /// See [`Mailboxes::stamp`]: the file, its length, and when it last changed.
@@ -333,14 +371,10 @@ impl Mailboxes for Files {
     }
 
     fn follow(&self, ws: &str) -> Box<dyn Follow> {
-        let path = self.path(ws);
-        let (ino, off) = std::fs::metadata(&path).map_or((0, 0), |m| (m.ino(), m.size()));
-        Box::new(Followed {
-            path,
-            ino,
-            off,
-            partial: Vec::new(),
-        })
+        Box::new(Followed::begin(
+            self.path(ws),
+            self.dir.join(format!("{ws}.archive.jsonl")),
+        ))
     }
 
     fn wake_dir(&self, ws: &str) -> PathBuf {
@@ -383,8 +417,14 @@ impl Held for FileHeld<'_> {
     }
 
     fn archive(&self, lines: &[u8]) -> io::Result<()> {
-        lock::open_append(&self.dir.join(format!("{}.archive.jsonl", self.ws)))
-            .and_then(|mut a| a.write_all(lines))
+        let path = self.dir.join(format!("{}.archive.jsonl", self.ws));
+        let mut a = lock::open_append(&path)?;
+        // A last line without its newline gets one first: the lines written
+        // after it would otherwise join it into one record.
+        if ends_unterminated(&path)? {
+            a.write_all(b"\n")?;
+        }
+        a.write_all(lines)
     }
 
     fn put_cursor(&self, recipient: &str, reader: Option<&str>, mark: &str) -> io::Result<()> {
@@ -416,48 +456,134 @@ impl Held for FileHeld<'_> {
     }
 }
 
+/// A mailbox file followed from its place (see [`crate::follow`]): a look reads
+/// the lines after the place while the line before it is still there, and the
+/// new lines of the mail and its archive otherwise.
 struct Followed {
     path: PathBuf,
-    ino: u64,
-    off: u64,
-    partial: Vec<u8>,
+    archive: PathBuf,
+    track: Track,
+    /// The mailbox's and the archive's state as the last look read them.
+    seen: Option<(Option<String>, Option<String>)>,
+    /// Set when the mail could not be read at the start: the first look that
+    /// can begins again from the end, and reports it as `lost`.
+    unknown: bool,
+    lost_flag: bool,
+}
+
+impl Followed {
+    fn begin(path: PathBuf, archive: PathBuf) -> Followed {
+        let mut f = Followed {
+            path,
+            archive,
+            track: Track::default(),
+            seen: None,
+            unknown: false,
+            lost_flag: false,
+        };
+        if f.init().is_err() {
+            f.unknown = true;
+        }
+        f
+    }
+
+    fn marks(&self) -> (Option<String>, Option<String>) {
+        (file_mark(&self.path), file_mark(&self.archive))
+    }
+
+    fn init(&mut self) -> io::Result<()> {
+        let now = self.marks();
+        let mail = read_lines(&self.path)?;
+        let archive = crate::follow::read_archive(&self.archive)?;
+        self.track.begin(&mail, &archive);
+        self.seen = Some(now);
+        Ok(())
+    }
+
+    fn look(&mut self, now: (Option<String>, Option<String>)) -> io::Result<Vec<Vec<u8>>> {
+        if self.unknown {
+            self.init()?;
+            self.unknown = false;
+            self.lost_flag = true;
+            return Ok(Vec::new());
+        }
+        let (lines, place, resynced) = match File::open(&self.path) {
+            Ok(f) => {
+                let len = f.metadata()?.len();
+                let t = self
+                    .track
+                    .take(|p| file_after(&f, len, p), || file_all(&f, len))?;
+                (t.lines, t.place, t.resynced)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.seen = Some(now);
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e),
+        };
+        let archive_moved = self.seen.as_ref().map(|s| &s.1) != Some(&now.1);
+        let archived = if resynced || archive_moved {
+            self.track.fresh(read_lines(&self.archive)?)
+        } else {
+            Vec::new()
+        };
+        // Taken only if the files did not change while they were read: a
+        // bring-back sizes a file before it writes it. Otherwise the next look asks again.
+        if self.marks() != now {
+            self.seen = None;
+            return Ok(Vec::new());
+        }
+        let merged = merge(archived, lines);
+        self.track.place = Some(place);
+        self.track.note(&merged);
+        self.seen = Some(now);
+        Ok(merged.into_iter().map(|l| l.raw).collect())
+    }
 }
 
 impl Follow for Followed {
-    fn new_lines(&mut self) -> Vec<Vec<u8>> {
-        let Ok(f) = File::open(&self.path) else {
-            return Vec::new();
-        };
-        let Ok(m) = f.metadata() else {
-            return Vec::new();
-        };
-        if m.ino() != self.ino {
-            self.ino = m.ino();
-            self.off = 0;
-            self.partial.clear();
-        }
-        if m.size() < self.off {
-            self.off = m.size();
-            self.partial.clear();
-        }
-        let mut lines = Vec::new();
-        while self.off < m.size() {
-            let mut buf = vec![0u8; ((m.size() - self.off) as usize).min(1 << 20)];
-            let n = match f.read_at(&mut buf, self.off) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            self.off += n as u64;
-            self.partial.extend_from_slice(&buf[..n]);
-        }
-        while let Some(i) = self.partial.iter().position(|&b| b == b'\n') {
-            let rest = self.partial.split_off(i + 1);
-            let mut line = std::mem::replace(&mut self.partial, rest);
-            line.pop();
-            lines.push(line);
-        }
-        lines
+    fn announced(&mut self, raws: &[Vec<u8>]) {
+        self.track.announce(raws);
     }
+
+    fn knows(&self, raw: &[u8]) -> bool {
+        self.track.knows(raw)
+    }
+
+    fn new_lines(&mut self) -> Vec<Vec<u8>> {
+        let now = self.marks();
+        if self.seen.as_ref() == Some(&now) {
+            return Vec::new();
+        }
+        match self.look(now) {
+            Ok(lines) => lines,
+            Err(_) => {
+                self.seen = None;
+                Vec::new()
+            }
+        }
+    }
+
+    fn lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost_flag)
+    }
+}
+
+/// Whether a file's last byte is not a newline: a line a writer has not finished
+/// (or one that lost its newline). An absent or empty file is not.
+fn ends_unterminated(path: &Path) -> io::Result<bool> {
+    let f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let len = f.metadata()?.len();
+    if len == 0 {
+        return Ok(false);
+    }
+    let mut last = [0u8];
+    f.read_exact_at(&mut last, len - 1)?;
+    Ok(last[0] != b'\n')
 }
 
 #[cfg(test)]

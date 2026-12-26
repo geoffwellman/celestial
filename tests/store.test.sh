@@ -332,6 +332,23 @@ test_store_watch_of_a_refused_workspace_says_it_waits_and_prints_no_old_mail() {
   assert_eq "$(ls -A "$I")" "nope.jsonl" || return 1
 }
 
+# A watch of a workspace whose store is damaged waits: asking opens the store and closes it, which wakes the watch, and
+# that wake must not ask again (b277). Processor time over two seconds, of 200 ticks.
+test_store_watch_of_a_damaged_store_does_not_wake_itself() {
+  local I w a b; I="$(_store_box)"
+  printf '%s\n' '{"id":"1700000000000000001","ts":"2026-12-01T10:00:00+11:00","to":"ana","from":"steward","kind":"blocked","message":"old mail"}' >"$I/nope.jsonl"
+  chmod 0444 "$I/nope.jsonl"
+  printf 'not a database at all, whatever its name says' > "$I/nope.db"
+  "$CEL_ROOT/bin/cel" inbox watch --for ana --workspace nope >"$I/../watch.out" 2>/dev/null &
+  w=$!
+  sleep 1.5; a="$(awk '{print $14 + $15}' "/proc/$w/stat")"
+  sleep 2; b="$(awk '{print $14 + $15}' "/proc/$w/stat")"
+  kill "$w" 2>/dev/null; wait "$w" 2>/dev/null || true
+  [ -n "$a" ] && [ -n "$b" ] || { echo "the watch did not stay up"; return 1; }
+  [ "$((b - a))" -le 20 ] || { echo "a watch that waits used $((b - a)) ticks of 200"; return 1; }
+  assert_eq "$(cat "$I/../watch.out")" ""
+}
+
 # The switch prints what it read, its verify lines and its time, and the switched mailbox is kept only in the store.
 test_store_switch_prints_its_verify_lines_and_time_and_then_cel_reads_the_store() {
   _store_fixture

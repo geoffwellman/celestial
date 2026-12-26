@@ -43,6 +43,7 @@ pub fn child_main() {
         "switch" => switch(&dir, &ws),
         "back" => back(&dir, &ws),
         "cursor" => cursor_write(&dir, &ws),
+        "send-slowly" => slow_flush::set().and_then(|()| send_one(&dir, &ws)),
         _ => reconcile(&dir, &ws),
     };
     match r {
@@ -95,6 +96,73 @@ pub fn ran(o: Output) -> Ran {
     Ran {
         code: o.status.code().unwrap_or(-1),
         said,
+    }
+}
+
+/// Sends the message with the id in `KILL_ID`.
+fn send_one(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
+    let id = std::env::var("KILL_ID").unwrap();
+    let mb = mixed::open(dir);
+    mb.hold(ws)?
+        .append(&line(&id, "status", "ana", "root", "sent"))?;
+    Ok(Ok("sent".to_string()))
+}
+
+/// A process whose flush of a store's log takes a while, as on a busy disk. SQLite
+/// writes a commit to the log, flushes it, and shows it to readers after that, so
+/// here a commit is in the log for a while before any reader can see it.
+pub mod slow_flush {
+    use rusqlite::ffi::*;
+    use std::ffi::{c_char, c_int};
+    use std::io;
+    use std::ptr::null_mut;
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    pub const TAKES: Duration = Duration::from_millis(400);
+
+    static VFS: OnceLock<usize> = OnceLock::new();
+    static METHODS: OnceLock<usize> = OnceLock::new();
+
+    /// Makes the box's own file layer, with that one difference, this process's default.
+    pub fn set() -> io::Result<()> {
+        unsafe {
+            let own = sqlite3_vfs_find(std::ptr::null());
+            VFS.set(own as usize).expect("set once");
+            let mut slow = *own;
+            slow.pNext = null_mut();
+            slow.zName = c"slow-flush".as_ptr();
+            slow.xOpen = Some(open);
+            match sqlite3_vfs_register(Box::leak(Box::new(slow)), 1) {
+                SQLITE_OK => Ok(()),
+                rc => Err(io::Error::other(format!("no slow file layer: {rc}"))),
+            }
+        }
+    }
+
+    unsafe extern "C" fn open(
+        _: *mut sqlite3_vfs,
+        name: *const c_char,
+        file: *mut sqlite3_file,
+        flags: c_int,
+        out: *mut c_int,
+    ) -> c_int {
+        let own = *VFS.get().unwrap() as *mut sqlite3_vfs;
+        let rc = ((*own).xOpen.unwrap())(own, name, file, flags, out);
+        if rc == SQLITE_OK && flags & SQLITE_OPEN_WAL != 0 {
+            let methods = (*file).pMethods;
+            METHODS.get_or_init(|| methods as usize);
+            let mut slow = *methods;
+            slow.xSync = Some(sync);
+            (*file).pMethods = Box::leak(Box::new(slow));
+        }
+        rc
+    }
+
+    unsafe extern "C" fn sync(file: *mut sqlite3_file, flags: c_int) -> c_int {
+        std::thread::sleep(TAKES);
+        let methods = *METHODS.get().unwrap() as *const sqlite3_io_methods;
+        ((*methods).xSync.unwrap())(file, flags)
     }
 }
 

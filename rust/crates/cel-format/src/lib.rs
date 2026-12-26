@@ -8,6 +8,7 @@
 
 pub mod build;
 pub mod cursor;
+pub mod follow;
 pub mod index;
 mod journal;
 pub mod json;

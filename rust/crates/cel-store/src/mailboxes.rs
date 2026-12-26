@@ -12,6 +12,7 @@
 
 use crate::db::{self, IoExt, Store};
 use cel_format::cursor::Cursor;
+use cel_format::follow::Track;
 use cel_format::index::{Index, Item};
 use cel_format::json::Value;
 use cel_format::mailbox::{parse_line, Scan};
@@ -271,19 +272,7 @@ impl Mailboxes for Store {
     }
 
     fn follow(&self, ws: &str) -> Box<dyn Follow> {
-        let last = match self.open_read(ws) {
-            Ok(Some(c)) => c
-                .query_row("SELECT COALESCE(MAX(seq), 0) FROM mail", [], |r| {
-                    r.get::<_, i64>(0)
-                })
-                .unwrap_or(0),
-            _ => 0,
-        };
-        Box::new(StoreFollow {
-            store: self.clone(),
-            ws: ws.to_string(),
-            last,
-        })
+        Box::new(StoreFollow::begin(self.clone(), ws))
     }
 
     /// The folder: every workspace's file is in it, so one inotify watch on the
@@ -417,14 +406,12 @@ impl Held for StoreHeld {
 
     fn archive(&self, lines: &[u8]) -> io::Result<()> {
         self.step(|c| {
-            for (line, nl) in text_lines(lines)? {
-                c.execute(
-                    "INSERT INTO mail_archive (raw, nl) VALUES (?1, ?2)",
-                    params![line, i64::from(nl)],
-                )
-                .io()?;
-            }
-            Ok(())
+            let owned: Vec<(String, bool)> = text_lines(lines)?
+                .into_iter()
+                .map(|(line, nl)| (line.to_string(), nl))
+                .collect();
+            // As the file does it: a last archive line without its newline gets one first.
+            crate::import::insert_archive(c, &owned)
         })
     }
 
@@ -509,35 +496,89 @@ impl Held for StoreHeld {
     }
 }
 
-/// A mailbox followed from where it ended when the follow began: the rows
-/// appended since, as whole lines.
+/// A mailbox followed in the store alone: the same follow as the mixed one (see
+/// [`cel_format::follow`]), for a program that keeps its mail in the store.
 pub struct StoreFollow {
     store: Store,
     ws: String,
-    last: i64,
+    track: Track,
+    arch: Option<String>,
+    /// Set when the store could not be read when the follow began.
+    unknown: bool,
+    lost_flag: bool,
+}
+
+impl StoreFollow {
+    fn begin(store: Store, ws: &str) -> StoreFollow {
+        let mut f = StoreFollow {
+            store,
+            ws: ws.to_string(),
+            track: Track::default(),
+            arch: None,
+            unknown: false,
+            lost_flag: false,
+        };
+        if f.init().is_err() {
+            f.unknown = true;
+        }
+        f
+    }
+
+    /// Begins at the end of the mail as it is now: every id in it is old.
+    fn init(&mut self) -> io::Result<()> {
+        let Some(c) = self.store.open_read(&self.ws)? else {
+            self.track.begin(&[], &[]);
+            return Ok(());
+        };
+        self.track
+            .begin(&db::store_all(&c)?, &db::store_archive_all(&c)?);
+        self.arch = Some(db::archive_mark(&c)?);
+        Ok(())
+    }
+
+    fn look(&mut self) -> io::Result<Vec<Vec<u8>>> {
+        if self.unknown {
+            self.init()?;
+            self.unknown = false;
+            self.lost_flag = true;
+            return Ok(Vec::new());
+        }
+        let Some(c) = self.store.open_read(&self.ws)? else {
+            return Ok(Vec::new());
+        };
+        let t = self
+            .track
+            .take(|p| db::store_after(&c, p), || db::store_all(&c))?;
+        let arch = db::archive_mark(&c)?;
+        let archived = if t.resynced || self.arch.as_deref() != Some(arch.as_str()) {
+            self.track.fresh(db::store_archive(&c)?)
+        } else {
+            Vec::new()
+        };
+        let merged = cel_format::follow::merge(archived, t.lines);
+        self.track.place = Some(t.place);
+        self.track.note(&merged);
+        self.arch = Some(arch);
+        Ok(merged.into_iter().map(|l| l.raw).collect())
+    }
 }
 
 impl Follow for StoreFollow {
+    fn announced(&mut self, raws: &[Vec<u8>]) {
+        self.track.announce(raws);
+    }
+
+    fn knows(&self, raw: &[u8]) -> bool {
+        self.track.knows(raw)
+    }
+
     fn new_lines(&mut self) -> Vec<Vec<u8>> {
-        let Ok(Some(c)) = self.store.open_read(&self.ws) else {
-            return Vec::new();
-        };
-        let rows = (|| -> rusqlite::Result<Vec<(i64, String)>> {
-            let mut st = c.prepare_cached(
-                "SELECT seq, raw FROM mail WHERE seq > ?1 AND nl = 1 ORDER BY seq",
-            )?;
-            let rows = st
-                .query_map(params![self.last], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<(i64, String)>>>();
-            rows
-        })();
-        let Ok(rows) = rows else {
-            return Vec::new();
-        };
-        if let Some((seq, _)) = rows.last() {
-            self.last = *seq;
-        }
-        rows.into_iter().map(|(_, raw)| raw.into_bytes()).collect()
+        // A read that fails is asked again on the next look.
+        self.look().unwrap_or_default()
+    }
+
+    fn lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost_flag)
     }
 }
 

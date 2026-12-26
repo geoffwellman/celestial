@@ -120,7 +120,7 @@ in `said`, which the wake text prints, and the running total in `count`.
 
 An id is the decimal Unix time in seconds followed by the nanoseconds as
 exactly nine digits: `date +%s%N`, 19 digits until the year 2286. Because
-every id has the same width, **string order is time order**: a reader
+every id has the same width, **string order is the order of the ids**: a reader
 compares ids as strings, never as numbers. A writer never produces an id of
 another width.
 
@@ -271,6 +271,53 @@ INBOX <kind> from <from>: <message>  (cel inbox read --for <who>)
   keeps reading mail and answering INT/TERM (exit 130) while it runs, kills
   one still running after 20 seconds, and takes any left with it on exit.
 
+**What a watcher announces.** Each message addressed to the reader is
+announced once, in the order it was sent, whatever is sent, pruned, switched or
+brought back between two looks of the watcher. A watcher keeps a place: where
+the mail ended when it last read it, and the bytes of the line that ends there.
+A look that still finds that line where the place says reads only what came
+after it. A look that does not (a prune, a switch or a bring-back moved the
+mail) takes every line that is new: sent after the watch began (its id is above
+the highest id the mail held then) and not announced yet. An id the mail held
+then that is above the clock, or that is no number, is not that highest id: it
+is old by name, and hides nothing sent after it. A line a prune moved
+to `<ws>.archive.jsonl` (or the store's archive) is taken the same way, so a
+message pruned before a look is still announced. A line is never announced
+before its newline is written, so no message is announced in half.
+
+The limit: one writer takes a message's id before it takes the mailbox lock,
+`lib/decide.sh` (its `date +%s%N` runs before `cel inbox append`). A message from
+it can carry an id below the highest id a watch began with and still be written
+after that watch began. The watch announces it from its place as any other, and
+misses it only when a prune, a switch or a bring-back moved the place before the
+watch looked. The Rust writer
+(`cel inbox send`) takes its id under the lock, so it has no such gap.
+
+A watch started with `--parent` begins at the start of its own process, not at
+the moment it reads the mail, so a message that lands between the two is
+announced once. A look that could not settle (the store was refused, or the mail
+changed while it was read) is asked again within half a second, without waiting
+for another change to the folder, and then at twice the interval each time, up to
+half a minute.
+
+A line a writer delivered through a file descriptor that a seal had left open
+reaches the watcher when it arrives, and is announced once then, even if later
+messages were announced first.
+
+A watcher that cannot read its mail when it begins cannot tell where it was.
+On the first look that can read it, it reports that it lost its place: the
+watcher then announces what is still unread for its reader (`cel inbox count`
+would count it), rather than nothing. Nothing is announced while the mail
+cannot be read.
+
+**An idle look reads nothing.** While a workspace's mail is unchanged, a look
+asks nothing of it. A store-kept workspace's connection is held open for as
+long as its watcher, and `cel inbox wait`, run: otherwise the store's log file
+is removed and made again by each open, which changes what the watcher looks at
+and wakes it again. `cel inbox wait` looks at a mark of its mail first: a read
+of file metadata only, which opens nothing. It takes no count of unread mail
+while the mark is the same as the last count of none.
+
 **One watcher per parent and reader.** With `--parent N` it takes an
 exclusive `flock` on
 
@@ -286,8 +333,9 @@ take it exits 0 without output. The watcher exits when process `N` exits.
 steward's `old_watchers` step, each tick, sends TERM to one an agent's hook
 started (`--parent` names its own parent) whose program file is not the
 installed build's; the hook starts another within seconds and counts the unread
-mail then. A watcher started by hand, with no `--parent`, is left alone: nothing
-would start it again.
+mail then. A watcher with no `--parent` is left alone: nothing would start it
+again. One started by hand with `--parent` naming its own shell is ended like a
+hook's, and stays ended.
 
 **Process shapes.** Recognisers (reviewer retirement, run evidence, the
 steward's hook check, `cel doctor`, orphan cleanup) accept both while any
