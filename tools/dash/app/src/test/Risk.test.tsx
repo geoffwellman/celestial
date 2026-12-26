@@ -1049,6 +1049,8 @@ test("the resets and replays are counted at once and read only when the page is 
   expect(resets()).toHaveTextContent("They are read when you scroll to them.")
   expect(resets()).not.toHaveTextContent("Reading them.")
   expect(parts("record")).toEqual([])
+  // with nothing watching yet, no read would prove nothing
+  await waitFor(() => expect(watching.size).not.toBe(0))
   scroll(false)
   expect(parts("record")).toEqual([])
   scroll(true)
