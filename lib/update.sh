@@ -278,7 +278,7 @@ _update_mail_before_rollback() { # <commit>
     done
   done
   [ "${#sealed[@]}" -gt 0 ] || return 0
-  c_err "rollback stopped, and nothing was changed: the mail files of ${sealed[*]} are sealed, because the mail is in a store, and the build at ${1:0:12} cannot read one (mailbox protocol $to, this build's is ${own:-not known}). Bring it back to the files first: $(printf 'cel store back %s; ' "${sealed[@]}")then roll back"
+  c_err "rollback stopped, and nothing was changed: the mail files of ${sealed[*]} are sealed: the mail is in a store, or a switch to one stopped. The build at ${1:0:12} cannot read a store (mailbox protocol $to, this build's is ${own:-not known}). Bring it back to the files first: $(printf 'cel store back %s; ' "${sealed[@]}")then roll back"
   return 1
 }
 
