@@ -57,6 +57,35 @@ fn a_verify_of_a_switched_workspace_reads_its_closed_cursors() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A kill inside verify's read window (the owner's read bit added to each closed file
+/// while verify compares it with the store) leaves each file at most 0400: readable by
+/// its owner, not writable. The next look closes them again.
+#[test]
+fn a_kill_inside_a_verify_that_reads_closed_files_leaves_them_at_most_0400_and_the_next_look_closes_them(
+) {
+    let d = folder("verifykill");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    killed_at(&d, "verify", "verify-readable");
+    for name in ["w.jsonl", "w.archive.jsonl", "w.ana.cursor"] {
+        let m = mode(&d.join(name));
+        assert_eq!(
+            m & !0o400,
+            0,
+            "{name} is at most 0400 after the kill, but is {m:o}"
+        );
+    }
+    done(reconcile(&d, WS), "reconcile");
+    for name in ["w.jsonl", "w.archive.jsonl", "w.ana.cursor"] {
+        assert_eq!(
+            mode(&d.join(name)),
+            0o000,
+            "{name} is closed again by the next look"
+        );
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// A switch leaves every file of the workspace closed: the mailbox, the archive
 /// and each cursor. A direct read of the mailbox fails, as a script that reads the
 /// files itself must (root reads whatever its mode, so it is not asked).
