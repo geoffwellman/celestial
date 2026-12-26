@@ -359,11 +359,27 @@ test_store_switch_prints_its_verify_lines_and_time_and_then_cel_reads_the_store(
   assert_contains "$out" "widget: 6 records" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "identical" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "switched in " || { rm -rf "$F"; return 1; }
-  local sealed; sealed="$(sha256sum "$I/widget.jsonl")"
   "$CEL_ROOT/bin/cel" inbox send ana "only in the store" --from steward --workspace widget >/dev/null || { rm -rf "$F"; return 1; }
   out="$("$CEL_ROOT/bin/cel" inbox read --for ana --workspace widget --all)" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "only in the store" || { rm -rf "$F"; return 1; }
-  assert_eq "$(sha256sum "$I/widget.jsonl")" "$sealed" || { rm -rf "$F"; return 1; }
+  assert_eq "$(stat -c %a "$I/widget.jsonl")" 0 || { rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# A switched mailbox is closed (mode 000): a script that reads the file itself is refused, and cel reads the mail through its store.
+test_store_a_switched_mailbox_is_closed_and_a_direct_read_is_refused() {
+  _store_fixture
+  local I out; I="$(_store_box)"
+  cp "$F/widget.jsonl" "$I/widget.jsonl"
+  _store_core switch widget >/dev/null || { rm -rf "$F"; return 1; }
+  assert_eq "$(stat -c %a "$I/widget.jsonl")" 0 || { rm -rf "$F"; return 1; }
+  if [ "$(id -u)" = 0 ]; then
+    echo "(root reads a closed file whatever its mode: the direct read is not asked)"
+  elif cat "$I/widget.jsonl" >/dev/null 2>&1; then
+    echo "a script read the closed mailbox"; rm -rf "$F"; return 1
+  fi
+  out="$("$CEL_ROOT/bin/cel" inbox export --workspace widget 2>/dev/null)" || { rm -rf "$F"; return 1; }
+  assert_contains "$out" "first, id 5" || { rm -rf "$F"; return 1; }
   rm -rf "$F"
 }
 
