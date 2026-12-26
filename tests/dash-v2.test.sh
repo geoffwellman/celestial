@@ -819,7 +819,9 @@ test_v2_saved_checkpoint_copy_names_no_withheld_repo_in_its_file_or_its_answer()
   local gadget='s/"id":"widget/"id":"gadget/;s/"repo":"widget"/"repo":"gadget"/'
   { _v2_call_ui 9 2; _v2_call_ui 4 2 | sed "$gadget"';s/"process":\[\]/"process":[],"reasons":["follows widget#9"]/'; _v2_call_ui 5 2 | sed "$gadget"; } > "$T/alpha/.cel/checkpoint/widget.jsonl"
   printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n    read_only: true\n  - name: gadget\n    url: git@github.com:alpha/gadget.git\n' > "$T/alpha/workspace.yaml"
-  _v2_get "$(_v2_url 'checkpoint?ws=alpha')" > "$T/live.json" || { _v2_down; return 1; }
+  # a slow first read answers that it is still loading, with no calls: the live answer is the one after it
+  _v2_checkpoint_live() { _v2_get "$(_v2_url 'checkpoint?ws=alpha')" > "$T/live.json" && jq -e '.loading == [] and .saved != true' "$T/live.json" >/dev/null; }
+  _v2_wait_for 20 _v2_checkpoint_live || { echo "the checkpoint was still loading"; cat "$T/live.json"; _v2_down; return 1; }
   assert_eq "$(jq -c '[.calls[].pr] | sort' "$T/live.json")" '[4,5]' || { echo "the live answer's calls"; _v2_down; return 1; }
   assert_eq "$(_v2_get "$(_v2_url 'checkpoint/call?ws=alpha&pr=gadget%234')" | jq -c .call.evidence.reasons)" '["follows widget#9"]' || { echo "the live call's reasons"; _v2_down; return 1; }
   assert_eq "$(_v2_get "$(_v2_url 'checkpoint/call?ws=alpha&pr=widget%239')" | jq -c .call)" 'null' || { echo "the withheld call was served"; _v2_down; return 1; }
