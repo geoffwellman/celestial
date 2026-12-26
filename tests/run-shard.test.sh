@@ -41,6 +41,21 @@ test_every_file_lands_in_exactly_one_shard_and_always_the_same_one() {
   rm -rf "$T"
 }
 
+# A test that stepped aside is in the passed count; the last line says how many did, and nothing when none did.
+test_the_summary_counts_the_tests_that_stepped_aside() {
+  local T out
+  T="$(mktemp -d)"
+  _rs_suite "$T" alpha bravo charlie
+  out="$(bash "$T/tests/run.sh" 2>&1 | tail -n 1)"
+  assert_eq "$out" "3 passed, 0 failed" || { rm -rf "$T"; return 1; }
+  printf 'test_bravo_runs() { echo "note: stepped aside: no widget here"; }\ntest_bravo_says() { echo "note: read 3 widgets"; }\n' > "$T/tests/bravo.test.sh"
+  printf 'test_charlie_runs() { echo "note: stepped aside: no gadget here"; return 1; }\n' > "$T/tests/charlie.test.sh"
+  out="$(bash "$T/tests/run.sh" 2>&1 | tail -n 1)"
+  # one that failed is a failure, whatever it said
+  assert_eq "$out" "3 passed, 1 failed - 1 of the passed stepped aside and checked nothing" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_shards_balance_by_recorded_seconds_not_file_count() {
   local T one two
   T="$(mktemp -d)"

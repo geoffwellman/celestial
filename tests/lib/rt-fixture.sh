@@ -62,7 +62,7 @@ rt_mail_archived() { # <ws>
 # and the store holds its mail. Under the seam it prints why and passes; unset, it does nothing and returns 1.
 rt_mail_cannot_switch() { # <reason>
   [ -n "${CEL_TEST_SWITCH_WS:-}" ] || return 1
-  echo "  skipped on a switched workspace: $1"
+  echo "note: stepped aside on a switched workspace: $1"
   return 0
 }
 _rt_fixture_link() { # <target> <link>
