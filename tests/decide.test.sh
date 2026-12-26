@@ -1215,7 +1215,7 @@ test_an_answer_to_a_card_of_a_switched_workspace_reaches_the_asker_and_wakes_it(
   for how in before after; do
     [ "$how" = after ] || id="$(_ask_as bundle-orch bundle --title "asked $how" --option "ship::now" --option "wait::a day")"
     [ "$how" = after ] || CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch bundle >/dev/null || { rm -rf "$T"; return 1; }
-    [ "$how" = after ] || sealed="$(cksum < "$CEL_INBOX_DIR/bundle.jsonl")"
+    [ "$how" = after ] || sealed="$(stat -c '%s %y %i %a' "$CEL_INBOX_DIR/bundle.jsonl")"
     [ "$how" = before ] || id="$(_ask_as bundle-orch bundle --title "asked $how" --option "ship::now" --option "wait::a day")"
     cmd_inbox read --for bundle-orch --workspace bundle >/dev/null 2>&1
     "$CEL_ROOT/bin/cel" inbox wait --for bundle-orch --workspace bundle --parent $$ > "$T/woken" 2>&1 & w=$!
@@ -1232,7 +1232,7 @@ test_an_answer_to_a_card_of_a_switched_workspace_reaches_the_asker_and_wakes_it(
     assert_eq "$(_listed)" "" || { rm -rf "$T"; return 1; }
     assert_eq "$(rt_mail_filed bundle | jq -r --arg id "$id" 'select(.kind == "resolution" and .ref == $id) | .by')" ana || { rm -rf "$T"; return 1; }
   done
-  assert_eq "$(cksum < "$CEL_INBOX_DIR/bundle.jsonl")" "$sealed" || { echo "the sealed file was written"; rm -rf "$T"; return 1; }
+  assert_eq "$(stat -c '%s %y %i %a' "$CEL_INBOX_DIR/bundle.jsonl")" "$sealed" || { echo "the sealed file was written"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 _listed() { cmd_decide list --json "$@" 2>/dev/null | jq -r '.id' | tr '\n' ' '; }

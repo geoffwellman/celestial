@@ -33,7 +33,7 @@ fn writer(dir: &Path) -> File {
 }
 
 fn text(dir: &Path, name: &str) -> String {
-    std::fs::read_to_string(dir.join(name)).unwrap()
+    String::from_utf8(read_as_cel(&dir.join(name)).unwrap()).unwrap()
 }
 
 /// Waits until `p` exists, or fails after ten seconds.
@@ -146,7 +146,7 @@ fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled(
             let mut want_bytes = held.clone();
             want_bytes.extend_from_slice(format!("{LATE}\n").as_bytes());
             assert_eq!(
-                std::fs::read(d.join("w.jsonl")).unwrap(),
+                read_as_cel(&d.join("w.jsonl")).unwrap(),
                 want_bytes,
                 "{shape} {step}: the store's lines and the late line, the late line once"
             );
@@ -162,14 +162,14 @@ fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled(
 fn a_back_unseals_what_a_stopped_switch_sealed() {
     let d = folder("back-stopped-switch");
     seed(&d, WS);
-    let before = std::fs::read(d.join("w.jsonl")).unwrap();
+    let before = read_as_cel(&d.join("w.jsonl")).unwrap();
     killed_at(&d, "switch", "sealed");
     assert_eq!(holder(&d, WS).unwrap(), Holder::Files);
     assert_eq!(mode(&d.join("w.jsonl")) & 0o777, 0o444);
     let said = back_it(&d, WS);
     assert!(said.contains("writable again"), "{said}");
     assert_modes_as_seeded(&d);
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), before);
+    assert_eq!(read_as_cel(&d.join("w.jsonl")).unwrap(), before);
     assert!(back_it(&d, WS).contains("left alone"));
     let mb = mixed::open(&d);
     mb.hold(WS)
@@ -204,7 +204,7 @@ fn a_reconcile_after_a_kill_takes_the_late_line_and_the_bring_back_then_writes_i
     back_it(&d, WS);
     let mut want = held;
     want.extend_from_slice(format!("{LATE}\n").as_bytes());
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), want);
+    assert_eq!(read_as_cel(&d.join("w.jsonl")).unwrap(), want);
     assert_modes_as_seeded(&d);
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -252,7 +252,7 @@ fn reconcile_then_back_after_a_kill(step: &str, late_too: bool) {
         want.extend_from_slice(format!("{LATE}\n").as_bytes());
     }
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         want,
         "{step}: the store's lines, the late line once"
     );
@@ -312,7 +312,7 @@ fn a_rerun_back_killed_at_reconciled_takes_the_late_line_once_and_the_next_back_
     back_it(&d, WS);
     let mut want = held;
     want.extend_from_slice(format!("{LATE}\n").as_bytes());
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), want);
+    assert_eq!(read_as_cel(&d.join("w.jsonl")).unwrap(), want);
     assert_eq!(
         Store::at(&d)
             .bytes(WS)
@@ -403,7 +403,7 @@ fn a_back_killed_twice_is_finished_by_the_third_with_and_without_a_late_line() {
             }
             back_it(&d, WS);
             assert_eq!(
-                std::fs::read(d.join("w.jsonl")).unwrap(),
+                read_as_cel(&d.join("w.jsonl")).unwrap(),
                 want,
                 "{shape} {first}"
             );
@@ -421,7 +421,7 @@ fn an_archive_that_ends_without_a_newline_can_be_brought_back() {
         let d = folder(&format!("archive-no-newline-{late_too}"));
         seed(&d, WS);
         let p = d.join("w.archive.jsonl");
-        let mut want = std::fs::read(&p).unwrap();
+        let mut want = read_as_cel(&p).unwrap();
         assert_eq!(want.pop(), Some(b'\n'));
         std::fs::write(&p, &want).unwrap();
         let mut fd = OpenOptions::new().append(true).open(&p).unwrap();
@@ -432,7 +432,7 @@ fn an_archive_that_ends_without_a_newline_can_be_brought_back() {
         }
         back_it(&d, WS);
         assert_eq!(
-            String::from_utf8(std::fs::read(&p).unwrap()).unwrap(),
+            String::from_utf8(read_as_cel(&p).unwrap()).unwrap(),
             String::from_utf8(want).unwrap()
         );
         std::fs::remove_dir_all(d).unwrap();
@@ -627,14 +627,14 @@ fn a_back_that_waited_for_the_locks_asks_again_and_finds_the_files_in_charge() {
     .spawn()
     .unwrap();
     wait_for(&m2);
-    let before = std::fs::read(d.join("w.jsonl")).unwrap();
+    let before = read_as_cel(&d.join("w.jsonl")).unwrap();
     touch(&g1);
     assert_eq!(ran(first.wait_with_output().unwrap()).code, 0);
     touch(&g2);
     let second = ran(second.wait_with_output().unwrap());
     assert!(second.said.contains("not switched"), "{}", second.said);
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         before,
         "the second wrote nothing"
     );
@@ -739,7 +739,7 @@ fn a_send_that_meets_the_seal_waits_for_the_switch_and_the_store_keeps_it_once()
     wait_for(&m);
     // The files are sealed and still in charge: the send is refused by the file
     // and waits for the switch that holds the mailbox's lock.
-    let sealed = std::fs::read(d.join("w.jsonl")).unwrap();
+    let sealed = read_as_cel(&d.join("w.jsonl")).unwrap();
     let sending = {
         let d = d.clone();
         std::thread::spawn(move || send(&d, "9001"))
