@@ -4,6 +4,7 @@
 //! labelling cards (lib/checkpoint.sh) - once per tick, however many runs
 //! wait on cards - with how each was answered (its `via`).
 
+use cel_inbox::SENT_BY_CEL;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -88,7 +89,7 @@ impl Cards for Decide {
         let out = bash_in(
             READ_SECS,
             Some(&self.ws),
-            &[("CEL_INBOX_ME", &c.asker)],
+            &[("CEL_INBOX_ME", &c.asker), (SENT_BY_CEL, &c.asker)],
             r#"exec "$1/bin/cel" decide ask "${@:2}""#,
             &args,
         )?;
@@ -122,7 +123,7 @@ impl Cards for Decide {
         bash_in(
             READ_SECS,
             Some(&self.ws),
-            &[("CEL_INBOX_ME", asker)],
+            &[("CEL_INBOX_ME", asker), (SENT_BY_CEL, asker)],
             r#"exec "$1/bin/cel" decide withdraw "$2" --why "$3""#,
             &[id, why],
         )
@@ -133,7 +134,7 @@ impl Cards for Decide {
         bash_in(
             READ_SECS,
             Some(&self.ws),
-            &[],
+            &[(SENT_BY_CEL, "1")],
             r#"exec "$1/bin/cel" inbox send "$2" "$3" --from steward"#,
             &[to, text],
         )

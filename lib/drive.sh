@@ -63,7 +63,9 @@ _drive_send() { # <orch> <message> [--workspace w] [--json]
   # shellcheck source=lib/rt.sh
   . "${BASH_SOURCE[0]%/*}/rt.sh"
   local id
-  id="$(cmd_inbox send "$orch" "$msg" --from owner --kind owner --workspace "$ws")" || die "cel agent send: mail failed"
+  # as typed, not through cmd_inbox: the owner's name is the owner's to use, and an agent that runs this is refused it
+  id="$("$CEL_ROOT/bin/cel" inbox send "$orch" "$msg" --from owner --kind owner --workspace "$ws")" \
+    || { printf '%s\n' "$id" >&2; die "cel agent send: mail failed"; }   # its reason is on stdout, where the id would be
   if [ "$json" -eq 1 ]; then
     jq -nc --arg id "$id" --arg to "$orch" --arg ws "$ws" '{id: $id, to: $to, workspace: $ws, state: "queued"}'
   else

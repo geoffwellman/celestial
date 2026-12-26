@@ -9,6 +9,7 @@
 //! spent, and whether an agent is gone - asked every tick of every running
 //! one-time step - is read only inside that time ([`GONE_SECS`]).
 
+use cel_inbox::SENT_BY_CEL;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -253,7 +254,7 @@ impl Hands for Host {
         bash_in(
             READ_SECS,
             Some(&self.ws),
-            &[],
+            &[(SENT_BY_CEL, "1")],
             r#"exec "$1/bin/cel" inbox send "$2" "$3" --from steward"#,
             &[to, text],
         )
@@ -665,7 +666,7 @@ impl Jobs for Host {
         bash_in(
             READ_SECS,
             Some(&self.ws),
-            &[],
+            &[(SENT_BY_CEL, "1")],
             r#"exec "$1/bin/cel" inbox send "$2" "$3" --from steward --fp "$4""#,
             &[to, text, fp],
         )

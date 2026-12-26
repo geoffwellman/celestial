@@ -437,7 +437,7 @@ _steward_timer_send() { # <key> <message>
   . "${BASH_SOURCE[0]%/*}/registry.sh"
   ws="$(registry_names 2>/dev/null | head -n1)" || ws=""
   [ -n "$ws" ] || return 1
-  "$CEL_ROOT/bin/cel" inbox send root "$2" --from steward --workspace "$ws" --kind blocked --fp "$1" >/dev/null 2>&1
+  CEL_SENT_BY_CEL=1 "$CEL_ROOT/bin/cel" inbox send root "$2" --from steward --workspace "$ws" --kind blocked --fp "$1" >/dev/null 2>&1
 }
 _steward_timer_notice_isolated() { # -> 0 when the inbox a notice goes to is not the box's real one
   local home inbox real
@@ -460,10 +460,10 @@ _steward_timer_resolve() { # <key> <message>
   [ -n "$ws" ] || return 0
   ids="$("$CEL_ROOT/bin/cel" inbox open --fp "$1" --from steward --for root --workspace "$ws" 2>/dev/null)" || return 0
   for id in $ids; do
-    if "$CEL_ROOT/bin/cel" inbox resolve "$id" --by steward --workspace "$ws" >/dev/null 2>&1; then n=$((n + 1)); fi
+    if CEL_SENT_BY_CEL=1 "$CEL_ROOT/bin/cel" inbox resolve "$id" --by steward --workspace "$ws" >/dev/null 2>&1; then n=$((n + 1)); fi
   done
   [ "$n" -gt 0 ] || return 0
-  "$CEL_ROOT/bin/cel" inbox send root "cleared: $2" --from steward --workspace "$ws" --kind status >/dev/null 2>&1 || true
+  CEL_SENT_BY_CEL=1 "$CEL_ROOT/bin/cel" inbox send root "cleared: $2" --from steward --workspace "$ws" --kind status >/dev/null 2>&1 || true
 }
 
 # `cel steward failed <counter-file> [gc|labels|bots]` (internal, cel-steward-failed.service;

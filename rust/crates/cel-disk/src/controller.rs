@@ -961,7 +961,9 @@ impl Controller {
         self.save()?;
         let r = match self.live_cel() {
             Ok(cel) => {
-                let env = self.env.clone();
+                // cel's own mail, whoever runs the monitor
+                let mut env = self.env.clone();
+                env.insert(cel_inbox::SENT_BY_CEL.into(), "1".into());
                 let kind = if recipient == "root" {
                     "escalation"
                 } else {

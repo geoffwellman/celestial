@@ -26,6 +26,7 @@ mod watch;
 
 pub use ident::alias_norm;
 use ident::Ctx;
+pub use ident::SENT_BY_CEL;
 // Who is alive to read a mailbox (the steward's root-mail step), and the
 // workspace a folder names (the run engine's mailbox reads).
 pub use ident::{reader_of, workspace_at};
@@ -163,7 +164,10 @@ pub fn main(args: &[String]) -> i32 {
         "cursors" => list::cursors(&ctx, rest),
         "workspaces" => list::workspaces(&ctx, rest),
         "whoami" => {
-            sys::out(format!("{}\n", ctx.me()).as_bytes());
+            match ctx.signer("whoami", "") {
+                Ok(me) => sys::out(format!("{me}\n").as_bytes()),
+                Err(e) => return die(&e),
+            }
             0
         }
         "help" | "--help" | "-h" => {

@@ -541,6 +541,8 @@ cmd_inbox() {
       [ -z "${!v+x}" ] || export "${v?}"
     done
     CEL_ROOT="$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)"; export CEL_ROOT
+    # cel's own command is sending: it may name whom it sends for, whoever ran it (cel-inbox ident.rs `signer`)
+    export CEL_SENT_BY_CEL="${CEL_SENT_BY_CEL:-1}"
     rt_exec inbox "$@"
   )
 }

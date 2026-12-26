@@ -174,7 +174,7 @@ pub(crate) fn send(ctx: &Ctx, args: &[String]) -> i32 {
         return die("cel inbox send: the message is empty - nothing was sent");
     }
     let mut a = Args::new("send", &args[2..]);
-    let (mut from, mut ws, mut kind, mut fp) = (String::new(), "", "status", "");
+    let (mut from, mut ws, mut kind, mut fp) = ("", "", "status", "");
     loop {
         match a.next() {
             Arg::End => break,
@@ -184,7 +184,7 @@ pub(crate) fn send(ctx: &Ctx, args: &[String]) -> i32 {
                     Err(rc) => return rc,
                 };
                 match f {
-                    "--from" => from = v.to_string(),
+                    "--from" => from = v,
                     "--workspace" => ws = v,
                     "--kind" => kind = v,
                     _ => fp = v,
@@ -216,9 +216,10 @@ pub(crate) fn send(ctx: &Ctx, args: &[String]) -> i32 {
         );
     }
     let ws = ctx.ws(ws);
-    if from.is_empty() {
-        from = ctx.me().to_string();
-    }
+    let from = match ctx.signer("send", from) {
+        Ok(f) => f,
+        Err(e) => return die(&e),
+    };
     let pane = env("HERDR_PANE_ID").unwrap_or_default();
     let m = Message {
         to: &to,
@@ -278,6 +279,9 @@ pub(crate) fn append_records(ctx: &Ctx, args: &[String]) -> i32 {
         return die(
             "cel inbox append: --workspace is required - a record goes into a named mailbox",
         );
+    }
+    if let Some(e) = ctx.records_refused() {
+        return die(&e);
     }
     let mut input = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut input) {
