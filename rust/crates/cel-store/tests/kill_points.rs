@@ -677,6 +677,101 @@ fn a_switch_that_waited_for_the_locks_finds_the_store_already_in_charge() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// Writes one line as every program does: whoever holds the mail takes it.
+fn send(d: &Path, id: &str) -> std::io::Result<()> {
+    mixed::open(d)
+        .hold(WS)?
+        .append(&line(id, "status", "ana", "root", "sent across"))
+}
+
+#[test]
+fn a_send_that_meets_the_seal_waits_for_the_switch_and_the_store_keeps_it_once() {
+    let d = folder("send-meets-seal");
+    seed(&d, WS);
+    let (m, g) = (d.join("mark"), d.join("go"));
+    let switching = child_cmd(
+        &d,
+        "switch",
+        &[
+            ("CEL_STORE_PAUSE", Path::new("sealed")),
+            ("CEL_STORE_MARK", m.as_path()),
+            ("CEL_STORE_GO", g.as_path()),
+        ],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m);
+    // The files are sealed and still in charge: the send is refused by the file
+    // and waits for the switch that holds the mailbox's lock.
+    let sealed = std::fs::read(d.join("w.jsonl")).unwrap();
+    let sending = {
+        let d = d.clone();
+        std::thread::spawn(move || send(&d, "9001"))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!sending.is_finished(), "the send waits for the switch");
+    touch(&g);
+    assert_eq!(ran(switching.wait_with_output().unwrap()).code, 0);
+    sending.join().unwrap().expect("the send is taken");
+    assert_eq!(holder(&d, WS).unwrap(), Holder::Store);
+    let kept = ids(&*mixed::open(&d), WS);
+    assert_eq!(kept.iter().filter(|i| *i == "9001").count(), 1, "{kept:?}");
+    assert_eq!(
+        std::fs::read(d.join("w.jsonl")).unwrap(),
+        sealed,
+        "nothing was written to the sealed file"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn sends_that_meet_a_switch_that_stopped_are_all_kept_though_one_of_them_unsealed_the_files() {
+    let d = folder("sends-meet-stopped");
+    seed(&d, WS);
+    let mut sent = Vec::new();
+    for round in 0..10 {
+        assert_eq!(killed_at(&d, "switch", "sealed").code, KILLED);
+        assert_eq!(mode(&d.join("w.jsonl")), 0o444, "the switch stopped sealed");
+        let together = std::sync::Arc::new(std::sync::Barrier::new(6));
+        let senders: Vec<_> = (0..6)
+            .map(|n| {
+                let (d, together) = (d.clone(), together.clone());
+                std::thread::spawn(move || {
+                    let id = format!("9{round}{n}00");
+                    together.wait();
+                    send(&d, &id).map(|()| id)
+                })
+            })
+            .collect();
+        for s in senders {
+            sent.push(s.join().unwrap().expect("every send is taken"));
+        }
+    }
+    let kept = ids(&*mixed::open(&d), WS);
+    for id in &sent {
+        assert_eq!(kept.iter().filter(|k| *k == id).count(), 1, "{id}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_mailbox_this_user_may_never_write_is_still_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = folder("not-mine");
+    let set = |bits| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(bits)).unwrap();
+    // No switch sealed anything: the folder does not let a mailbox be made in it.
+    set(0o500);
+    let refused = send(&d, "9001");
+    let bound = File::create(d.join("probe")).is_err();
+    set(0o700);
+    if bound {
+        let e = refused.expect_err("it cannot be written");
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+    } // else uid 0, which modes do not bind
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn while_a_back_runs_a_writer_cannot_get_the_lock_it_writes_under() {
     let d = folder("window");
