@@ -282,6 +282,32 @@ _update_mail_before_rollback() { # <commit>
   return 1
 }
 
+# AFTER A ROLLBACK SWITCHED TO AN OLDER BUILD: the closed mail files of the folders _update_mail_before_rollback looks at
+# (a mailbox, archive or cursor closed by a switch is mode 000) are given 0444 back. A build from before closed files
+# opens its files with a plain open, which a closed file refuses. This runs after the switch, not before it: this build's
+# steward could close them again until then. A build that closes files closes them again at its own next look, so nothing
+# else is needed. The store (.db) and folders are not touched. A file that cannot be changed is named, with the command
+# to run by hand, and the rollback goes on.
+_update_mail_reopen_after_rollback() {
+  local d f name ws names=()
+  for d in "${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox" ${CEL_INBOX_DIR:+"$CEL_INBOX_DIR"}; do
+    for f in "$d"/*.jsonl "$d"/*.cursor; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      [ "$(stat -c %a "$f")" = 0 ] || continue
+      if chmod 0444 "$f"; then
+        name="${f##*/}"; ws="${name%%.*}"
+        names+=("$ws")
+      else
+        c_warn "rollback: $f is closed and could not be given its 0444 mode back, so an older build cannot read it: run chmod 0444 '$f' by hand"
+      fi
+    done
+  done
+  [ "${#names[@]}" -gt 0 ] || return 0
+  local list
+  list="$(printf '%s\n' "${names[@]}" | sort -u | paste -sd, - | sed 's/,/, /g')"
+  c_ok "opened the closed mail files of $list: 0444 again, as an older build reads them"
+}
+
 _update_dir() { printf '%s' "${CEL_UPDATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/update}"; }
 
 # WHICH STREAM THIS BOX FOLLOWS. A box on the `main` channel is told about
@@ -1141,6 +1167,7 @@ _update_rollback() {
     # THIS process: the code rolled back to may predate it, and it knows the
     # way back for the disk timers.
     _update_move "$prev" reset || return 1
+    _update_mail_reopen_after_rollback
     _update_reconcile || c_warn "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD), but its reconcile pass did not complete (see above) - finish with: cel setup"
     _update_reapply || die "rolled back to $prev but re-applying it failed - inspect above"
     c_ok "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD) (v$(cel_version))"
