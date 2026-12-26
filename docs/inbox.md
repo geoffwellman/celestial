@@ -230,7 +230,7 @@ DIR defaults to this box's inbox folder for import and verify, but that folder m
 cel store export --from ~/.local/share/cel/inbox/copies/2026-12-20 --to ~/old-mail --workspace <ws>
 ```
 
-That changes nothing in the inbox, and `~/old-mail/<ws>.jsonl` holds the mail as it was; delete the folder afterwards. A copy older than a week is removed by the next hourly copy of any workspace. When no workspace keeps its mail in a store any more, nothing makes copies or removes them, and what is in `copies/` can be deleted by hand.
+That changes nothing in the inbox, and `~/old-mail/<ws>.jsonl` holds the mail as it was; delete the folder afterwards. The next copy of a workspace removes its own that are older than a week. A store that is damaged and cannot be copied keeps the ones it has, however old. After a bring-back nothing removes them: `cel store back` says so, and they can be deleted by hand.
 
 `cel store restore <ws>` puts that copy in the place of a store that is damaged or gone. Mail sent, and places read, after the copy are not in it; what was there is kept as `copies/<ws>.damaged-<when>.db`, where they can be looked for. Late lines in the sealed files that the copy lacks are taken again. It refuses a store that reads whole, one it cannot show to be damaged (a later cel's, another workspace's, one it may not open, a link whose target is away), and a workspace whose files are not sealed. One read that fails is not damage: the store is read again, and a disk that cannot be read is named as that. While it runs the mail is refused, never empty, and one that was stopped is finished by running it again. A watch goes on across it and tells nothing twice.
 

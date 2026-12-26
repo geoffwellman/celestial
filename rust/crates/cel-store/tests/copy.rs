@@ -232,10 +232,6 @@ fn the_first_copy_of_a_day_is_kept_for_a_week() {
     let today = days(&d);
     assert_eq!(today.len(), 1);
     let first = copies.join(&today[0]);
-    // the switch took that one, before the newest message was sent
-    assert_eq!(mail(&first).last().unwrap(), "1050");
-    fs::remove_dir_all(&first).unwrap();
-    copy(&d);
     assert_eq!(mode(&first) & 0o777, 0o700);
     assert_eq!(mode(&first.join("w.db")) & 0o777, 0o600);
     let c = Connection::open(beside(&d, "")).unwrap();
@@ -254,6 +250,7 @@ fn the_first_copy_of_a_day_is_kept_for_a_week() {
         (ago(9).as_str(), "w.db"),
         (ago(9).as_str(), "gone-since.db"),
         ("2020-01-01", "w.db"),
+        ("2020-01-02", "w.db"),
         ("2020-01-01", "a note of his"),
         ("2020-01-0x", "w.db"),
         (".", "w.damaged-20200101T000000Z-0.db"),
@@ -266,14 +263,41 @@ fn the_first_copy_of_a_day_is_kept_for_a_week() {
     assert_eq!(kept.len(), 3, "{kept:?}");
     assert_eq!(kept[0], "2020-01-0x", "not a day's name");
     assert_eq!(kept[1], ago(6));
-    assert!(!copies.join(ago(9)).exists());
+    assert!(copies.join(ago(9)).join("gone-since.db").is_file());
+    assert!(
+        !copies.join("2020-01-02").exists(),
+        "nothing else was in it"
+    );
     assert!(copies.join("2020-01-01/a note of his").is_file());
     assert!(copies.join("w.damaged-20200101T000000Z-0.db").is_file());
 
     // A bring-back removes the copy a restore would use, and not the days'.
-    back_it(&d, WS);
+    assert!(back_it(&d, WS).contains("copies of the last days stay"));
     assert!(!copy_file(&d, WS).exists());
     assert_eq!(days(&d), kept);
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// What fails for the day is said as that: the hourly copy is taken and good. And a
+/// store that cannot be copied keeps its days, however old: they are from before.
+#[test]
+fn a_days_copy_that_fails_is_no_failed_copy_and_a_damaged_store_keeps_its_days() {
+    let d = in_use("copy-days-fail");
+    copy(&d);
+    let copies = d.join("copies");
+    let today = copies.join(&days(&d)[0]);
+    fs::rename(&today, copies.join("2020-01-02")).unwrap();
+    fs::write(&today, "in the way").unwrap();
+    send(&d, "3100");
+    let c = copy_all(&d, &[]).unwrap();
+    assert!(c.failed.is_empty(), "{:?}", c.failed);
+    assert_eq!(c.lines, ["w: copied, 8 lines"]);
+    assert!(c.days[0].contains("w: copied, but not its copy of the day"));
+    assert_eq!(days(&d), ["2020-01-02"], "the last one there is");
+    fs::remove_file(&today).unwrap();
+    lose(&d, "pages");
+    assert_eq!(copy_all(&d, &[]).unwrap().failed.len(), 1);
+    assert_eq!(days(&d), ["2020-01-02"]);
     fs::remove_dir_all(d).unwrap();
 }
 

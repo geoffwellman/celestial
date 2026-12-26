@@ -189,6 +189,10 @@ fn told(t: &mut Tick, ws: &str, what: &str, said: Result<String, String>) -> Ste
                 return Ok(());
             }
             let msg = match what {
+                // The store and its hourly copy are good: nothing is to be restored.
+                "copy" if why.contains(": copied, but ") => {
+                    format!("steward: the copies of {ws}'s mail store by day: {why}")
+                }
                 "copy" => format!(
                     "steward: the hourly copy of {ws}'s mail store failed: {why}. If the store is damaged, cel store restore {ws} puts its last copy back"
                 ),

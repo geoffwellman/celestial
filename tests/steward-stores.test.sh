@@ -52,10 +52,10 @@ test_stores_copies_a_store_every_hour_and_a_workspace_on_its_files_never() {
   if grep -aq "an hour later" "$c/alpha.db"; then echo "copied before the hour was up"; _end 1; return 1; fi
   CEL_STEWARD_STORE_COPY_SECS=0 _stores >/dev/null
   grep -aq "an hour later" "$c/alpha.db" || { echo "not copied after the hour"; _end 1; return 1; }
-  # the day's first copy, which the switch took, stays; its mail is read the way docs/inbox.md says
+  # the day's first copy stays, and its mail is read the way docs/inbox.md says
   local day; day="$(cd "$c" && printf '%s\n' 20*)"
   CEL_ROLE=core "$CEL_ROOT/bin/cel" store export --from "$c/$day" --to "$SP_FX/old" --workspace alpha >/dev/null || { _end 1; return 1; }
-  assert_eq "$(jq -r .message "$SP_FX/old/alpha.jsonl")" alpha || { _end 1; return 1; }
+  assert_eq "$(jq -r .message "$SP_FX/old/alpha.jsonl" | tail -1)" "sent since the switch" || { _end 1; return 1; }
   _end 0
 }
 

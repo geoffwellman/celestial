@@ -155,7 +155,10 @@ fn run_copy(only: &[String]) -> i32 {
             for f in &done.failed {
                 eprintln!("cel store copy: NOT copied - {f}");
             }
-            i32::from(!done.failed.is_empty())
+            for d in &done.days {
+                eprintln!("cel store copy: {d}");
+            }
+            i32::from(!done.failed.is_empty() || !done.days.is_empty())
         }
         Err(e) => {
             eprintln!("cel store copy: {e}");

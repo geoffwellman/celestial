@@ -611,8 +611,13 @@ pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     } else {
         format!("{late}\n")
     };
+    let days = if copy::has_days(dir, ws) {
+        format!("\n{ws}: its copies of the last days stay in copies/<date>/{ws}.db, and nothing removes them now: delete them when you do not need them")
+    } else {
+        String::new()
+    };
     Ok(Ok(format!(
-        "{late}{ws}: brought back in {:.2}s - {records} lines, {} archive bytes, {} cursors, byte for byte as the store held them; the files are in charge, writable as they were",
+        "{late}{ws}: brought back in {:.2}s - {records} lines, {} archive bytes, {} cursors, byte for byte as the store held them; the files are in charge, writable as they were{days}",
         started.elapsed().as_secs_f64(),
         archive.len(),
         cursors.len()
