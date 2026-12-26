@@ -216,6 +216,7 @@ fn check_one(
         }
     }
     // The meaning, from both sides.
+    let _readable = crate::modes::readable(src, ws)?;
     let fm = semantics::of_files(files, ws)?;
     let sm = semantics::of_store(store, ws)?;
     if let Some(why) = meaning_difference(ws, &fm, &sm) {
