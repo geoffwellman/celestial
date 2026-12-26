@@ -30,6 +30,22 @@ fn assert_modes_as_seeded(d: &std::path::Path) {
     assert_eq!(mode(&d.join("w.ana.cursor")), 0o640, "a cursor's mode");
 }
 
+/// `cel store verify` reads the workspace's cursors as well as its mailbox and
+/// archive: a switched workspace's cursors are closed too, so the verify must read
+/// them through the owner's read bit, as it does the other files.
+#[test]
+fn a_verify_of_a_switched_workspace_reads_its_closed_cursors() {
+    let d = folder("verifies");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let args: Vec<String> = ["verify", "--from", d.to_str().unwrap(), "--workspace", WS]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(cel_store::cli::main(&args), 0, "verify of a switched workspace");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// A switch leaves every file of the workspace closed: the mailbox, the archive
 /// and each cursor. A direct read of the mailbox fails, as a script that reads the
 /// files itself must (root reads whatever its mode, so it is not asked).
