@@ -595,6 +595,93 @@ test_inbox_wait_over_a_torn_mailbox_wakes_and_says_what_to_do() {
   _aw_down
 }
 
+# --- b279: a wait whose mailbox cannot be read ends with its line and status 4 once that has lasted
+# CEL_INBOX_TROUBLE_SECS (1 s here). The next wait for the same reader and workspace is quiet while the
+# trouble lasts, and ends when the mailbox can be read again (with the "again" line) or when mail comes.
+_aw_trouble_setup() { # the state folder is the test's own: cel keeps the trouble record there
+  _aw_setup
+  XDG_STATE_HOME="$(mktemp -d)"; export XDG_STATE_HOME
+}
+_aw_trouble_down() { rm -rf "$XDG_STATE_HOME"; _aw_down; }
+test_inbox_wait_ends_with_its_line_and_status_4_when_its_mailbox_cannot_be_read() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _aw_trouble_setup
+  _aw_cel send widget-lane-a "old" --from root --workspace demo >/dev/null 2>&1
+  chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  local out rc=0
+  out="$(CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_WAIT_POLL=0.2 timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo 2>&1)" || rc=$?
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  local bad=""
+  [ "$rc" = 4 ] || bad="status 4 expected, got $rc: $out"
+  case "$out" in *"cannot be read"*"demo.jsonl"*) ;; *) bad="${bad:-names the file and says it cannot be read: $out}" ;; esac
+  case "$out" in *"start cel inbox wait again"*) ;; *) bad="${bad:-says to start it again: $out}" ;; esac
+  [ -s "$XDG_STATE_HOME/cel/inbox-trouble/demo.widget-lane-a" ] || bad="${bad:-the trouble is recorded in the state folder}"
+  [ -e "$CEL_INBOX_DIR/demo.widget-lane-a" ] && bad="${bad:-nothing is written into the inbox folder}"
+  _aw_trouble_down
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+test_the_next_wait_is_quiet_while_the_trouble_lasts_and_ends_when_it_reads_again() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _aw_trouble_setup
+  _aw_cel send widget-lane-a "old" --from root --workspace demo >/dev/null 2>&1
+  chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_WAIT_POLL=0.2 timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo >/dev/null 2>&1 || true
+  local o rc=0 bad=""; o="$(mktemp)"
+  CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_WAIT_POLL=0.2 "$AW_CEL" inbox wait --for widget-lane-a --workspace demo > "$o" 2>&1 & local w=$!
+  sleep 3
+  kill -0 "$w" 2>/dev/null || bad="the second wait ended while the trouble lasted: $(cat "$o")"
+  [ ! -s "$o" ] || bad="${bad:-the second wait said something while the trouble lasted: $(cat "$o")}"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  wait "$w" || rc=$?
+  [ "$rc" = 0 ] || bad="${bad:-the readable mailbox ends the wait with 0, got $rc: $(cat "$o")}"
+  case "$(cat "$o")" in *"can be read again"*) ;; *) bad="${bad:-the again line: $(cat "$o")}" ;; esac
+  [ ! -e "$XDG_STATE_HOME/cel/inbox-trouble/demo.widget-lane-a" ] || bad="${bad:-the record is taken back}"
+  rm -f "$o"; _aw_trouble_down
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+test_a_wait_that_ends_with_mail_after_a_trouble_says_again_and_the_mail_once() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _aw_trouble_setup
+  _aw_cel send widget-lane-a "old" --from root --workspace demo >/dev/null 2>&1
+  chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_WAIT_POLL=0.2 timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo >/dev/null 2>&1 || true
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  _aw_cel send widget-lane-a "wake up" --from root --workspace demo >/dev/null 2>&1
+  local out rc=0 bad=""
+  out="$(timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || bad="mail ends the wait with 0, got $rc: $out"
+  [ "$(grep -c 'can be read again' <<<"$out")" = 1 ] || bad="${bad:-one again line: $out}"
+  [ "$(grep -c 'wake up' <<<"$out")" = 1 ] || bad="${bad:-the mail once: $out}"
+  _aw_trouble_down
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A mailbox that is not there yet is not trouble for a wait: it is bounded as before and stops without mail (3).
+test_a_wait_over_a_mailbox_not_there_yet_is_not_trouble() {
+  _aw_trouble_setup
+  local out rc=0
+  out="$(CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_WAIT_MAX=2 CEL_WATCH_PARENT_POLL=1 _aw_cel wait --for widget-lane-a --workspace demo 2>&1)" || rc=$?
+  _aw_trouble_down
+  assert_eq "$rc" 3 || return 1
+  case "$out" in *"cannot be read"*) echo "said trouble for a mailbox not there: $out"; return 1 ;; esac
+}
+
+# The trouble exit is not an armed waiter: the agy Stop hook sees none and asks the conversation to start one.
+test_a_wait_that_ended_with_its_trouble_is_not_armed() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _aw_trouble_setup
+  _aw_cel send widget-lane-a "old" --from root --workspace demo >/dev/null 2>&1
+  chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_WAIT_POLL=0.2 timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo >/dev/null 2>&1 || true
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  local rc=0
+  _aw_cel wait --check --for widget-lane-a --workspace demo || rc=$?
+  _aw_trouble_down
+  assert_eq "$rc" 1 || return 1
+}
+
 # agy's gateway route is not wired: such a profile is refused, not rerouted.
 test_a_gateway_profile_on_agy_is_refused() {
   _agy_ws

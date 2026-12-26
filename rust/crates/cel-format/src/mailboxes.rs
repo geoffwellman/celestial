@@ -149,6 +149,15 @@ pub fn append_batch(held: &dyn Held, lines: &[String]) -> io::Result<Vec<(usize,
     }
 }
 
+/// Why a follow could not read its mail, and since when (see [`Follow::trouble`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trouble {
+    /// The file and what the system said of it.
+    pub reason: String,
+    /// When the first look of this trouble failed, on the wall clock.
+    pub since: SystemTime,
+}
+
 /// A mailbox followed from where it ended when the follow began.
 pub trait Follow: Send {
     /// The complete lines appended since the last look. A mailbox made
@@ -172,6 +181,13 @@ pub trait Follow: Send {
     /// when its last look read the mail, or found there was none. A look that gave
     /// up is asked again: the change that made it give up may be the last there is.
     fn again_in(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// Why the follow cannot read its mail, and since when: the first failed look of
+    /// the trouble, kept while the looks after it fail too. None when its last look
+    /// read the mail or found that there is none. Not reading is not the trouble by
+    /// itself: a look whose mail kept changing under it counts from its first such look.
+    fn trouble(&self) -> Option<Trouble> {
         None
     }
     /// Begins as of the moment `id`, before the follow was made: what was sent from

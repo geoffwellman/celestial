@@ -484,3 +484,84 @@ test_mail_sweep_rust_matches_the_bash() {
   [[ "$(sp_got unsent state)" != *decide-stale-* ]] || { echo "unsent: the day key was written"; sp_teardown; return 1; }
   sp_teardown
 }
+
+# --- b279: a mailbox that cannot be read for ten minutes is told to core ONCE, as a steward item in another
+# workspace's root mailbox (core reads root's mail in every workspace, so the broken one is not needed), and
+# that item is taken back when the mailbox can be read again. Nothing is written to the mailbox that cannot
+# be read. The steward's first sight of the trouble is its state record, backdated here instead of waited for.
+_trouble_since() { # <secs ago> - alpha has been unreadable that long
+  printf 'mailbox-unreadable-since-alpha %s\n' "$(( EPOCHSECONDS - $1 ))" >> "$CEL_STEWARD_STATE"
+}
+_told_about_alpha() { # the steward's items about alpha's mailbox in beta's root mailbox
+  jq -c 'select(.from == "steward" and .to == "root" and ((.message // "") | test("the mailbox of alpha cannot be read")))' "$CEL_INBOX_DIR/beta.jsonl" 2>/dev/null | grep -c . || true
+}
+test_mail_tells_core_once_through_another_workspace_after_ten_minutes_unreadable() {
+  _mail_box || { sp_teardown; return 1; }
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 700
+  _mail >/dev/null 2>&1
+  local bad="" n
+  n="$(_told_about_alpha)"
+  [ "$n" = 1 ] || bad="core is told once through beta, got $n"
+  chmod 644 "$F"
+  n="$(jq -c 'select(.from == "steward")' "$F" | grep -c . || true)"
+  [ "$n" = 0 ] || bad="${bad:-nothing is written into alpha's mailbox by the steward: $n}"
+  sp_teardown
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+test_mail_does_not_tell_core_before_ten_minutes_unreadable() {
+  _mail_box || { sp_teardown; return 1; }
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 300
+  _mail >/dev/null 2>&1
+  local n; n="$(_told_about_alpha)"
+  chmod 644 "$F"; sp_teardown
+  assert_eq "$n" 0
+}
+
+test_mail_tells_core_about_a_trouble_once_not_on_every_tick() {
+  _mail_box || { sp_teardown; return 1; }
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 700
+  _mail >/dev/null 2>&1
+  _mail >/dev/null 2>&1
+  _mail >/dev/null 2>&1
+  local n; n="$(_told_about_alpha)"
+  chmod 644 "$F"; sp_teardown
+  assert_eq "$n" 1
+}
+
+test_mail_takes_back_the_word_to_core_when_the_mailbox_reads_again() {
+  _mail_box || { sp_teardown; return 1; }
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 700
+  _mail >/dev/null 2>&1
+  chmod 644 "$F"
+  _mail >/dev/null 2>&1
+  local bad="" taken
+  taken="$(jq -c 'select(.from == "steward" and .to == "root" and ((.message // "") | test("^cleared: .*alpha.*can be read again")))' "$CEL_INBOX_DIR/beta.jsonl" | grep -c . || true)"
+  [ "$taken" = 1 ] || bad="the word is taken back in beta once: $taken"
+  grep -q '^mailbox-unreadable-since-alpha ' "$CEL_STEWARD_STATE" && bad="${bad:-the trouble is forgotten once it is right}"
+  sp_teardown
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+test_mail_says_no_readable_mailbox_is_left_to_tell_core_through() {
+  _mail_box || { sp_teardown; return 1; }
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  _item 2 2020-01-01T00:00:00Z w root status "hello" > "$CEL_INBOX_DIR/beta.jsonl"
+  chmod 000 "$F" "$CEL_INBOX_DIR/beta.jsonl"
+  _trouble_since 700
+  local out; out="$(_mail 2>&1)"
+  chmod 644 "$F" "$CEL_INBOX_DIR/beta.jsonl"
+  local bad=""
+  case "$out" in *"no readable mailbox"*) ;; *) bad="said there is no readable mailbox to tell core through: $out" ;; esac
+  [ "$(_told_about_alpha)" = 0 ] || bad="${bad:-nothing was written}"
+  sp_teardown
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
