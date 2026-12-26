@@ -53,10 +53,17 @@ cel inbox - messages between agents that never type into a pane
       own cursor, whoever asks]}, same exits.
   cel inbox watch [--for <who>] [--workspace w|--all-workspaces] [--parent <pid>]
       tail new items, one line each for a runtime task that monitors stdout.
+      A mailbox that cannot be read for a minute (CEL_INBOX_TROUBLE_SECS) is
+      said of once, on stdout; when it reads again that is said once, and the
+      mail that came meanwhile follows.
       The command itself does not wake an agent. Decisions/blockers also raise
       a desktop notification via herdr; set CEL_INBOX_NOTIFY=0 to silence it.
   cel inbox wait [--for <who>] [--workspace w] [--parent <pid>] [--check]
       block until the reader has unread mail, print one notice and exit 0.
+      A mailbox that cannot be read for CEL_INBOX_TROUBLE_SECS (default 60)
+      ends it with a line saying so and exit 4 (its own status: not 0, not 3,
+      not 1); the next wait for that reader is quiet while the trouble lasts
+      and ends with mail, or with a line saying it reads again, exit 0.
       It reads nothing (the cursor stays the reader's). For a runtime whose
       wake for an idle conversation is one of its own background tasks
       finishing (agy): the agent starts it as one. One per reader: a second

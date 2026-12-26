@@ -9,7 +9,7 @@
 use crate::db::{self, IoExt, Store};
 use crate::holder::{holder, holder_by, Holder};
 use cel_format::follow::{file_after, file_all, lines_with_last, merge, Line, Track};
-use cel_format::mailboxes::{Files, Follow, Held, Mailboxes, RawLine, Stamp};
+use cel_format::mailboxes::{named_error, Files, Follow, Held, Mailboxes, RawLine, Stamp, Trouble};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::io;
@@ -114,8 +114,8 @@ impl Again {
 enum Look {
     /// The lines to announce, from mail that was read, or is not there.
     Read(Vec<Vec<u8>>),
-    /// The workspace cannot be read as it is.
-    Refused,
+    /// The workspace cannot be read as it is, and why (the words name the file).
+    Refused(String),
     /// The mail changed while it was read.
     Moved,
 }
@@ -145,6 +145,12 @@ struct MixedFollow {
     /// store's log is not removed and made again between looks (see
     /// `Mailboxes::keep_open`).
     keep: Option<Connection>,
+    /// What the last look failed on, and since when; None while the mail reads.
+    trouble: Option<Trouble>,
+    /// When the mail began to change under every look, and none read it.
+    moved: Option<SystemTime>,
+    /// The holder the last look asked, whether or not it read: names the file a failure is about.
+    looking: Holder,
 }
 
 impl MixedFollow {
@@ -160,16 +166,50 @@ impl MixedFollow {
             last_who: None,
             arch: None,
             keep: None,
+            trouble: None,
+            moved: None,
+            looking: Holder::Files,
         };
         match holder(dir, ws) {
             Ok(who) => {
-                if f.init(who).is_err() {
+                if let Err(e) = f.init(who) {
                     f.unknown = true;
+                    f.fail(named_error(&f.path_of(who), &e));
                 }
             }
-            Err(_) => f.unknown = true,
+            Err(e) => {
+                f.unknown = true;
+                f.fail(e.to_string());
+            }
         }
         f
+    }
+
+    /// The file a holder keeps this workspace's mail in.
+    fn path_of(&self, who: Holder) -> PathBuf {
+        match who {
+            Holder::Store => Store::at(&self.dir).file(&self.ws),
+            Holder::Files => self.dir.join(format!("{}.jsonl", self.ws)),
+        }
+    }
+
+    /// A look that failed: the trouble begins now, or goes on with its first time kept.
+    fn fail(&mut self, reason: String) {
+        match &mut self.trouble {
+            Some(t) => t.reason = reason,
+            None => {
+                self.trouble = Some(Trouble {
+                    reason,
+                    since: SystemTime::now(),
+                })
+            }
+        }
+    }
+
+    /// A look that read the mail, or found there is none: no trouble.
+    fn read_ok(&mut self) {
+        self.trouble = None;
+        self.moved = None;
     }
 
     /// The mail of `who` as it is now, and its archive's mark.
@@ -206,9 +246,11 @@ impl MixedFollow {
     }
 
     fn look(&mut self, now: Marks) -> io::Result<Look> {
-        let Ok(who) = holder(&self.dir, &self.ws) else {
-            return Ok(Look::Refused);
+        let who = match holder(&self.dir, &self.ws) {
+            Ok(who) => who,
+            Err(e) => return Ok(Look::Refused(e.to_string())),
         };
+        self.looking = who;
         if self.unknown {
             self.init(who)?;
             self.unknown = false;
@@ -227,7 +269,12 @@ impl MixedFollow {
                 if self.keep.is_none() {
                     match Store::at(&self.dir).open_read(&self.ws)? {
                         Some(c) => self.keep = Some(c),
-                        None => return Ok(Look::Refused),
+                        None => {
+                            return Ok(Look::Refused(format!(
+                                "{}: its store cannot be read",
+                                Store::at(&self.dir).file(&self.ws).display()
+                            )))
+                        }
                     }
                 }
             }
@@ -333,13 +380,24 @@ impl Follow for MixedFollow {
         self.seen = match self.look(now) {
             Ok(Look::Read(lines)) => {
                 self.again = None;
+                self.read_ok();
                 return lines;
             }
-            Ok(Look::Moved) => None,
+            Ok(Look::Moved) => {
+                self.moved.get_or_insert_with(SystemTime::now);
+                None
+            }
             // Marked after the look, and kept: asking a workspace that is refused
             // opens its store and closes it, which wakes every watch of the folder,
             // this one too. Its own wake must find nothing new.
-            Ok(Look::Refused) | Err(_) => Some(Marks::of(&self.dir, &self.ws)),
+            Ok(Look::Refused(why)) => {
+                self.fail(why);
+                Some(Marks::of(&self.dir, &self.ws))
+            }
+            Err(e) => {
+                self.fail(named_error(&self.path_of(self.looking), &e));
+                Some(Marks::of(&self.dir, &self.ws))
+            }
         };
         self.again = Some(Again::after(self.again));
         Vec::new()
@@ -347,6 +405,18 @@ impl Follow for MixedFollow {
 
     fn lost(&mut self) -> bool {
         std::mem::take(&mut self.lost_flag)
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        self.trouble.clone().or_else(|| {
+            self.moved.map(|since| Trouble {
+                reason: format!(
+                    "{}: its mail kept changing while it was read",
+                    self.path_of(self.looking).display()
+                ),
+                since,
+            })
+        })
     }
 }
 

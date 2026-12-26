@@ -31,7 +31,10 @@ fn idle_reads(mb: &dyn Mailboxes, what: &str) {
         assert!(f.new_lines().is_empty());
     }
     let n = reads() - before - overhead;
-    assert_eq!(n, 0, "{what}: an idle follow made {n} read calls in 500 looks");
+    assert_eq!(
+        n, 0,
+        "{what}: an idle follow made {n} read calls in 500 looks"
+    );
 }
 
 #[test]

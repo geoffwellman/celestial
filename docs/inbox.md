@@ -207,6 +207,22 @@ until it restarts. Reviewer retirement, run evidence, the steward's hook
 check, `cel doctor` and orphan cleanup accept both shapes, and `cel doctor`
 says `bash watchers still running: N`; the window has closed when that is 0.
 
+## A mailbox that cannot be read
+
+A watch or a wait whose mailbox cannot be read says so, once, when that has lasted a minute (`CEL_INBOX_TROUBLE_SECS`, 60 by default). A minute is above every lock and commit wait cel makes: a store's busy timeout is 30 seconds, so a writer that holds the store that long is waited for and never reported. What counts as a mailbox that cannot be read: a file or store without permission, a store that is damaged or refused, a folder where the mailbox file should be, a read that gives an error. What does not: a mailbox that is not there yet, a torn or corrupt line in a file-kept mailbox (a line a writer has not finished, or one that does not parse), and a switch or a back under the watch.
+
+`cel inbox watch` writes one line on stdout, where its mail lines go, and goes on trying:
+
+    cel inbox watch: the mailbox of demo cannot be read: <file>: <reason>; since <time>; it goes on trying, and if it lasts ten minutes core is told.
+
+When the mailbox can be read again it writes `cel inbox watch: the mailbox of demo can be read again (it could not be read since <time>). What came meanwhile follows.`, before the mail that came meanwhile, which is delivered once. Nothing announced before the trouble is announced again. A watch says each workspace's trouble with its own name.
+
+`cel inbox wait` ends at that point: its line is `cel inbox wait: stopped without mail for <who> in <ws> - the mailbox of <ws> cannot be read: ...`, and it exits 4, its own status (0 is mail, 3 is stopped without mail, 1 is refused or failed). It is not started again by cel. The next wait for that reader and workspace is quiet while the trouble lasts: it goes on trying without a word, and it ends when there is mail, or when the mailbox reads again, with the "can be read again" line and exit 0. That wait's record of what it said is in cel's state folder (`${XDG_STATE_HOME:-$HOME/.local/state}/cel/inbox-trouble/`), never in the inbox folder. agy's Stop hook sees no armed waiter after exit 4 and asks the conversation to start one (lib/agy.sh).
+
+Ten minutes: the steward tells core once, as an escalation in the root mailbox of a workspace that can be read, and takes the word back when the mailbox reads again (`CEL_STEWARD_TROUBLE_SECS`, 600 by default). Core reads root's mail in every workspace, so the broken mailbox is not needed for it. The steward writes nothing into a mailbox it cannot read. If no workspace can be read, the steward says so on its own output and tells nobody.
+
+An idle watch or wait costs no more than before: while the mail is unchanged a look reads nothing, and nothing is timed while all is well.
+
 ## The store, and who holds a workspace's mail
 
 `cel store` keeps the inbox's mailboxes, archives and cursors in SQLite, one file per workspace: `<ws>.db` in the inbox folder, beside the workspace's `<ws>.jsonl`. A workspace's mail is held by its files until core runs `cel store switch <ws>` on it, and then by its store (`<ws>.db`); mailbox-contract.md says which, and how a switch, a bring-back and a late line are finished. A script reads a workspace through `cel inbox export|cursors|workspaces|count|read` either way and never opens the file or the store itself. Switching is not done by any change to the code: on this box it is done by core, one workspace at a time. The mail inside a sandbox always stays in files: its inbox folder is the sandbox's own, `cel-agent` has no store verb there, and the verbs on the host move the host's folder alone. What the relay brings up from a sandbox is written on the host as any sender writes it, so it goes to whoever holds the workspace's mail.

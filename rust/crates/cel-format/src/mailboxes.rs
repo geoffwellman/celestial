@@ -158,6 +158,23 @@ pub struct Trouble {
     pub since: SystemTime,
 }
 
+/// What a failed read of `path` says: the file, and what the system said. An error
+/// that already names the file is kept as it is.
+pub fn named_error(path: &std::path::Path, e: &io::Error) -> String {
+    let said = e.to_string();
+    let p = path.display().to_string();
+    if said.contains(&p) {
+        said
+    } else {
+        format!("{p}: {said}")
+    }
+}
+
+/// An error of a read of `path`, carrying [`named_error`]'s words.
+pub(crate) fn at<T>(path: &std::path::Path, r: io::Result<T>) -> io::Result<T> {
+    r.map_err(|e| io::Error::new(e.kind(), named_error(path, &e)))
+}
+
 /// A mailbox followed from where it ended when the follow began.
 pub trait Follow: Send {
     /// The complete lines appended since the last look. A mailbox made
@@ -527,6 +544,10 @@ struct Followed {
     /// can begins again from the end, and reports it as `lost`.
     unknown: bool,
     lost_flag: bool,
+    /// What the last look failed on, and since when; None while the mail reads.
+    trouble: Option<Trouble>,
+    /// When the mail began to change under every look, and none read it.
+    moved: Option<SystemTime>,
 }
 
 impl Followed {
@@ -539,11 +560,33 @@ impl Followed {
             seen: None,
             unknown: false,
             lost_flag: false,
+            trouble: None,
+            moved: None,
         };
-        if f.init().is_err() {
+        if let Err(e) = f.init() {
             f.unknown = true;
+            f.fail(named_error(&f.path, &e));
         }
         f
+    }
+
+    /// A look that failed: the trouble begins now, or goes on with its first time kept.
+    fn fail(&mut self, reason: String) {
+        match &mut self.trouble {
+            Some(t) => t.reason = reason,
+            None => {
+                self.trouble = Some(Trouble {
+                    reason,
+                    since: SystemTime::now(),
+                })
+            }
+        }
+    }
+
+    /// A look that read the mail, or found there is none: no trouble.
+    fn read_ok(&mut self) {
+        self.trouble = None;
+        self.moved = None;
     }
 
     fn marks(&self) -> (Option<String>, Option<String>) {
@@ -552,8 +595,14 @@ impl Followed {
 
     fn init(&mut self) -> io::Result<()> {
         let now = self.marks();
-        let mail = crate::follow::read_lines_with(&self.path, self.open)?;
-        let archive = crate::follow::read_archive_with(&self.archive, self.open)?;
+        let mail = at(
+            &self.path,
+            crate::follow::read_lines_with(&self.path, self.open),
+        )?;
+        let archive = at(
+            &self.archive,
+            crate::follow::read_archive_with(&self.archive, self.open),
+        )?;
         self.track.begin(&mail, &archive);
         self.seen = Some(now);
         Ok(())
@@ -564,26 +613,33 @@ impl Followed {
             self.init()?;
             self.unknown = false;
             self.lost_flag = true;
+            self.read_ok();
             return Ok(Vec::new());
         }
         let (lines, place, resynced) = match (self.open)(&self.path) {
             Ok(f) => {
-                let len = f.metadata()?.len();
-                let t = self
-                    .track
-                    .take(|p| file_after(&f, len, p), || file_all(&f, len))?;
+                let len = at(&self.path, f.metadata())?.len();
+                let t = at(
+                    &self.path,
+                    self.track
+                        .take(|p| file_after(&f, len, p), || file_all(&f, len)),
+                )?;
                 (t.lines, t.place, t.resynced)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.seen = Some(now);
+                self.read_ok();
                 return Ok(Vec::new());
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(io::Error::new(e.kind(), named_error(&self.path, &e))),
         };
         let archive_moved = self.seen.as_ref().map(|s| &s.1) != Some(&now.1);
         let archived = if resynced || archive_moved {
             self.track
-                .fresh(crate::follow::read_lines_with(&self.archive, self.open)?)
+                .fresh(at(
+                    &self.archive,
+                    crate::follow::read_lines_with(&self.archive, self.open),
+                )?)
         } else {
             Vec::new()
         };
@@ -591,12 +647,14 @@ impl Followed {
         // bring-back sizes a file before it writes it. Otherwise the next look asks again.
         if self.marks() != now {
             self.seen = None;
+            self.moved.get_or_insert_with(SystemTime::now);
             return Ok(Vec::new());
         }
         let merged = merge(archived, lines);
         self.track.place = Some(place);
         self.track.note(&merged);
         self.seen = Some(now);
+        self.read_ok();
         Ok(merged.into_iter().map(|l| l.raw).collect())
     }
 }
@@ -617,7 +675,8 @@ impl Follow for Followed {
         }
         match self.look(now) {
             Ok(lines) => lines,
-            Err(_) => {
+            Err(e) => {
+                self.fail(e.to_string());
                 self.seen = None;
                 Vec::new()
             }
@@ -626,6 +685,18 @@ impl Follow for Followed {
 
     fn lost(&mut self) -> bool {
         std::mem::take(&mut self.lost_flag)
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        self.trouble.clone().or_else(|| {
+            self.moved.map(|since| Trouble {
+                reason: format!(
+                    "{}: its mail kept changing while it was read",
+                    self.path.display()
+                ),
+                since,
+            })
+        })
     }
 }
 

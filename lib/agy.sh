@@ -91,7 +91,7 @@ agy_conversation_file() { # <conversation id>
 # (docs/mailbox-contract.md, `cel inbox wait`). Said once here: the first turn and the Stop
 # hook both say it.
 agy_wait_instruction() {
-  printf '%s' 'Before you end your turn, start your inbox waiter: call run_command with CommandLine "cel inbox wait" and WaitMsBeforeAsync 500, without IsDaemon. It keeps running as a background task and finishes when mail arrives, which wakes you; do not wait for it, poll it or kill it. If it says it is already armed, nothing more is needed.'
+  printf '%s' 'Before you end your turn, start your inbox waiter: call run_command with CommandLine "cel inbox wait" and WaitMsBeforeAsync 500, without IsDaemon. It keeps running as a background task and finishes when mail arrives, which wakes you, or when its mailbox cannot be read for a minute (it says so and ends with status 4; then start it again, and it keeps trying quietly until the mailbox reads). Do not wait for it, poll it or kill it. If it says it is already armed, nothing more is needed.'
 }
 
 agy_kickoff() { # <agent-name> -> the first turn of every cel agy launch
