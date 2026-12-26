@@ -828,7 +828,7 @@ fn read_or_empty(p: &Path) -> io::Result<Vec<u8>> {
 /// sized or half written then, so nothing is recorded from them, and the record
 /// stays until the bring-back finishes. `by_back` is the bring-back itself
 /// asking, which reports its own result, so this says nothing of the open record.
-fn reconcile_held(
+pub(crate) fn reconcile_held(
     dir: &Path,
     store: &Store,
     ws: &str,

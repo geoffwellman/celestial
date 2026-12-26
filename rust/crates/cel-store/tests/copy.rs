@@ -80,7 +80,14 @@ fn files(d: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// The ways a store is lost. Each leaves its mail unreadable.
-const LOSSES: [&str; 5] = ["gone", "database gone", "empty", "no database", "pages"];
+const LOSSES: [&str; 6] = [
+    "gone",
+    "database gone",
+    "empty",
+    "emptied beside its log",
+    "no database",
+    "pages",
+];
 
 fn lose(d: &Path, how: &str) {
     let db = beside(d, "");
@@ -95,6 +102,15 @@ fn lose(d: &Path, how: &str) {
             no_log();
         }
         "database gone" => fs::remove_file(&db).unwrap(),
+        "emptied beside its log" => {
+            // the newest mail is in the log: nothing that asks may delete it
+            fs::write(&db, "").unwrap();
+            let log = fs::read(beside(d, "-wal")).unwrap();
+            assert!(!log.is_empty());
+            assert!(holder(d, WS).is_err() && mixed::open(d).hold(WS).is_err());
+            assert_eq!(copy_all(d, &[]).unwrap().failed.len(), 1);
+            assert_eq!(fs::read(beside(d, "-wal")).unwrap(), log);
+        }
         "empty" => {
             fs::write(&db, "").unwrap();
             no_log();
@@ -117,6 +133,18 @@ fn lose(d: &Path, how: &str) {
     }
     let mb = mixed::open(d);
     assert!(mb.look(WS).is_err(), "{how}: the mail still reads");
+}
+
+/// The names that restores have kept a store under, each once: its log has the same.
+fn kept(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = files(d)
+        .into_keys()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".damaged-") && !n.ends_with("-shm"))
+        .map(|n| n.trim_end_matches("-wal").to_string())
+        .collect();
+    v.dedup();
+    v
 }
 
 /// Moves the store's log into its file, then overwrites the first page of the table
@@ -326,22 +354,54 @@ fn a_restore_names_the_mail_that_is_newer_than_the_copy() {
         assert_eq!(mail(&d).last().unwrap(), "3000");
         fs::remove_dir_all(d).unwrap();
     }
-    // and when there was none, it says that
+    // and when there was none, it says that; a link somebody else made is not ours
     let d = in_use("restore-none-newer");
     copy(&d);
-    let c = Connection::open(beside(&d, "")).unwrap();
-    c.execute_batch("UPDATE meta SET value = 'x' WHERE key = 'name'")
-        .unwrap();
-    drop(c);
+    lose_page(&d, "cursor");
+    fs::hard_link(beside(&d, ""), d.join("a-backup-of-his")).unwrap();
     let said = done(restore(&d, WS), "restore");
-    assert!(said.contains("it is another workspace's"), "{said}");
     assert!(said.contains("No mail in it was newer"), "{said}");
+    assert!(said.contains("Kept, as it was: "), "{said}");
+    assert_eq!(kept(&d).len(), 1);
+    // the store that an earlier restore kept says nothing of one that is gone
+    copy(&d);
+    send(&d, "3700");
+    lose(&d, "gone");
+    let said = done(restore(&d, WS), "restore");
+    assert!(said.contains("can no longer be read: ask"), "{said}");
+    assert!(!said.contains("Kept, as it was: "), "{said}");
     fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
 fn a_restore_leaves_alone_what_is_not_shown_to_be_damaged() {
     let d = in_use("restore-refused");
+    assert!(refused(&d).contains("reads whole"));
+    copy(&d);
+    // one read of it failed, and the next did not
+    let once = [("CEL_STORE_FAIL", "restore-read")];
+    let before = files(&d);
+    let r = ran(child_cmd(&d, "restore", &[], &once).output().unwrap());
+    assert!(r.said.contains("reads whole"), "{}", r.said);
+    assert_eq!(files(&d), before);
+    // a link to a disk that is not there now
+    let away = d.join("away");
+    fs::rename(beside(&d, ""), &away).unwrap();
+    std::os::unix::fs::symlink(d.join("not-mounted"), beside(&d, "")).unwrap();
+    assert!(refused(&d).contains("it is a link"));
+    fs::remove_file(beside(&d, "")).unwrap();
+    fs::rename(&away, beside(&d, "")).unwrap();
+    // a whole store that is not this one's, or that no switch of cel's made
+    let sql = |sql: &str| {
+        let c = Connection::open(beside(&d, "")).unwrap();
+        c.execute_batch(sql).unwrap();
+    };
+    sql("UPDATE meta SET value = 'x' WHERE key = 'name'");
+    assert!(refused(&d).contains("of the workspace 'x'"));
+    sql("UPDATE meta SET value = 'w' WHERE key = 'name';
+         UPDATE meta SET key = 'was:' || key WHERE key IN ('authority', 'import:mail')");
+    assert!(refused(&d).contains("no record of its files"));
+    sql("UPDATE meta SET key = substr(key, 5) WHERE key LIKE 'was:%'");
     assert!(refused(&d).contains("reads whole"));
     // a store that a later cel wrote is not a damaged one
     let version = |v: i64| {
@@ -379,12 +439,13 @@ fn a_restore_leaves_alone_what_is_not_shown_to_be_damaged() {
 fn a_restore_killed_at_each_step_is_finished_by_the_next() {
     let steps = [
         "restore-made",
+        "restore-half-kept",
         "restore-kept",
         "restore-removed",
         "restore-cleared",
         "restored-copy",
     ];
-    for how in ["pages", "database gone"] {
+    for how in ["pages", "database gone", "emptied beside its log"] {
         for step in steps {
             let what = format!("{how}, {step}");
             let d = in_use(&format!("kill-{}-{step}", how.replace(' ', "-")));
@@ -404,6 +465,7 @@ fn a_restore_killed_at_each_step_is_finished_by_the_next() {
                 assert_eq!(mail(&d), want, "{what}");
             }
             assert!(!d.join(".w.restore").exists(), "{what}: left behind");
+            assert_eq!(kept(&d).len(), 1, "{what}: one store, under one name");
             fs::remove_dir_all(d).unwrap();
         }
     }
@@ -459,25 +521,35 @@ fn a_watch_goes_on_across_a_restore() {
 }
 
 /// The place where the sealed files' late lines start is in the copy, as it was
-/// then: a line taken since is taken again, and one taken before is not.
+/// then: a restore takes a line that was taken since again, and none from before. One
+/// that is killed before it does leaves that to the next reconcile.
 #[test]
 fn late_lines_are_in_a_restored_store_once() {
-    let d = folder("restore-late");
-    seed(&d, WS);
-    let mut fd = fs::OpenOptions::new()
-        .append(true)
-        .open(d.join("w.jsonl"))
-        .unwrap();
-    switch_it(&d, WS);
-    late(&mut fd, &line("2000", "status", "late", "root", "one"));
-    assert!(run(&d, "reconcile").said.contains("took 1 late line"));
-    copy(&d);
-    late(&mut fd, &line("2100", "status", "late", "root", "two"));
-    assert!(run(&d, "reconcile").said.contains("took 1 late line"));
-    let want = mail(&d);
-    lose(&d, "no database");
-    done(restore(&d, WS), "restore");
-    assert!(run(&d, "reconcile").said.contains("took 1 late line"));
-    assert_eq!(mail(&d), want);
-    fs::remove_dir_all(d).unwrap();
+    for killed in [false, true] {
+        let d = folder(&format!("restore-late-{killed}"));
+        seed(&d, WS);
+        let mut fd = fs::OpenOptions::new()
+            .append(true)
+            .open(d.join("w.jsonl"))
+            .unwrap();
+        switch_it(&d, WS);
+        late(&mut fd, &line("2000", "status", "late", "root", "one"));
+        assert!(run(&d, "reconcile").said.contains("took 1 late line"));
+        copy(&d);
+        late(&mut fd, &line("2100", "status", "late", "root", "two"));
+        assert!(run(&d, "reconcile").said.contains("took 1 late line"));
+        let want = mail(&d);
+        lose(&d, "no database");
+        let said = if killed {
+            killed_at(&d, "restore", "restored-copy");
+            run(&d, "reconcile").said
+        } else {
+            done(restore(&d, WS), "restore")
+        };
+        assert!(said.contains("took 1 late line"), "{said}");
+        assert_eq!(mail(&d), want);
+        assert!(run(&d, "reconcile").said.contains("no late lines"));
+        assert_eq!(mail(&d), want);
+        fs::remove_dir_all(d).unwrap();
+    }
 }

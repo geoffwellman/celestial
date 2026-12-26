@@ -70,3 +70,17 @@ test_stores_tells_root_once_of_a_damaged_store_where_mail_is_taken_and_takes_it_
   case "$(_open beta)" in *"mail store"*) echo "still open: $(_open beta)"; _end 1; return 1 ;; esac
   _end 0
 }
+
+# Back on its files, the workspace is not looked at any more: what root was told goes too.
+test_stores_takes_its_word_back_when_the_workspace_is_back_on_its_files() {
+  _stores_box || { _end 1; return 1; }
+  rm -f "$CEL_INBOX_DIR/alpha.db-wal" "$CEL_INBOX_DIR/alpha.db-shm"
+  printf 'damaged on disk\n' > "$CEL_INBOX_DIR/alpha.db"
+  _stores >/dev/null
+  assert_contains "$(_open beta)" "alpha's mail store" || { _end 1; return 1; }
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store restore alpha >/dev/null || { _end 1; return 1; }
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store back alpha >/dev/null || { _end 1; return 1; }
+  _stores >/dev/null
+  case "$(_open beta)" in *"mail store"*) echo "still open: $(_open beta)"; _end 1; return 1 ;; esac
+  _end 0
+}

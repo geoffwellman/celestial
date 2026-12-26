@@ -35,7 +35,8 @@ files in its place. `cel store restore <ws>` puts the store's last copy there
 A writer that opened the mailbox before its seal can still append a line to
 it, and the store does not hold that line until a reconcile takes it. The
 steward's `stores` step looks at the sealed files each tick, and runs one when
-they changed; core can run it sooner, and a back runs it first.
+they changed or the store is another file; core can run it sooner, and a back
+and a restore run it themselves.
 A reconcile during a back takes the line and leaves the back open: the store
 stays in charge until `cel store back <ws>` finishes it.
 

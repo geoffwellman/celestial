@@ -276,6 +276,12 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
         }
+        // An empty file has no schema, and is not opened to ask: SQLite deletes a log
+        // that lies beside an empty database. If this one was emptied by damage, the
+        // newest mail is in that log.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+            return Ok(None);
+        }
         let conn = named(&path, self.open_file(ws))?;
         let v = named(
             &path,

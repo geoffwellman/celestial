@@ -16,14 +16,15 @@
 //! THE RESTORE replaces a store only when it can show that the store is damaged
 //! ([`State`]). One that reads whole, one that is only busy or that another version
 //! of cel wrote, and mail that the files hold are left alone. What it replaces is
-//! kept beside the copy. It holds the workspace's locks for its whole run, and
+//! kept beside the copy, under a name the new store records before anything is
+//! touched, so a restore that was stopped goes on with that name. It holds the workspace's locks for its whole run, and
 //! while the old store is gone and the new one is not there yet its mail reads as
 //! refused, not as empty ([`crate::holder`], state 2), so a kill anywhere is
 //! finished by running it again. The table of kill points is in the tests.
 
 use crate::db::{self, IoExt, Store};
 use crate::holder::{holder_by, sealed, Holder};
-use crate::switch::{kill_at, Locks};
+use crate::switch::{fails, kill_at, reconcile_held, Locks};
 use cel_format::time::{epoch_secs, iso_now, iso_utc};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
@@ -312,23 +313,57 @@ enum State {
     Unknown(String),
 }
 
+/// What is in the store's place. Damage is believed only when it is there twice and
+/// the files read whole from the disk in between: a single read that fails looks the
+/// same to SQLite as a page that is wrong.
 fn state(store: &Store, ws: &str) -> State {
+    let first = if fails("restore-read") {
+        State::Damaged("database disk image is malformed".into())
+    } else {
+        look(store, ws)
+    };
+    let why = match first {
+        State::Damaged(why) => why,
+        other => return other,
+    };
+    for suffix in ["", "-wal"] {
+        let p = beside(&store.file(ws), suffix);
+        match File::open(&p).and_then(|mut f| io::copy(&mut f, &mut io::sink())) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return State::Unknown(format!("it cannot be read from the disk ({e})"))
+            }
+            _ => {}
+        }
+    }
+    match look(store, ws) {
+        State::Damaged(_) => State::Damaged(why),
+        other => other,
+    }
+}
+
+fn look(store: &Store, ws: &str) -> State {
     let path = store.file(ws);
-    if let Err(e) = fs::metadata(&path) {
-        return match e.kind() {
-            io::ErrorKind::NotFound => State::Damaged("it is gone".into()),
-            _ => State::Unknown(e.to_string()),
-        };
+    match (fs::symlink_metadata(&path), fs::metadata(&path)) {
+        (Err(e), _) if e.kind() == io::ErrorKind::NotFound => {
+            return State::Damaged("it is gone".into())
+        }
+        (Ok(_), Err(e)) if e.kind() == io::ErrorKind::NotFound => {
+            return State::Unknown("it is a link, and what it names is not there".into())
+        }
+        (Err(e), _) | (_, Err(e)) => return State::Unknown(e.to_string()),
+        // Not opened: SQLite deletes a log that lies beside an empty database.
+        (_, Ok(m)) if m.len() == 0 => return State::Damaged("it is empty".into()),
+        _ => {}
     }
     let asked = (|| -> rusqlite::Result<State> {
         let c = store.open_file(ws)?;
         let version = c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
-        if version == 0 {
-            return Ok(State::Damaged("it is empty (no schema)".into()));
-        }
         // Asked first: a page that says a wrong version is damage, a newer cel is not.
         if let Some(why) = wrong(&c)? {
             return Ok(State::Damaged(why));
+        }
+        if version == 0 {
+            return Ok(State::Damaged("it is empty (no schema)".into()));
         }
         if version != db::SCHEMA_VERSION {
             return Ok(State::Unknown(format!(
@@ -342,14 +377,17 @@ fn state(store: &Store, ws: &str) -> State {
             })
             .optional()
         };
-        if meta("name")?.as_deref() != Some(ws) {
-            return Ok(State::Damaged("it is another workspace's".into()));
+        let name = meta("name")?.unwrap_or_default();
+        if name != ws {
+            return Ok(State::Unknown(format!(
+                "it is a whole store, of the workspace '{name}'"
+            )));
         }
         Ok(
             match (meta("authority")?.as_deref(), meta("import:mail")?) {
                 (Some("store"), _) => State::Whole,
                 (_, Some(_)) => State::Files,
-                _ => State::Damaged("it holds no record of its files".into()),
+                _ => State::Unknown("it is a whole store with no record of its files".into()),
             },
         )
     })();
@@ -404,7 +442,8 @@ pub fn restore(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         Err(e) => return Ok(Err(format!("{e} - nothing was changed"))),
     };
     let new = dir.join(format!(".{ws}.restore"));
-    let made = ready(&copy, &new);
+    let old = kept_as(dir, ws, &path, &new);
+    let made = ready(&copy, &new, &old);
     let lines = match made {
         Ok(n) => n,
         Err(e) => {
@@ -413,7 +452,7 @@ pub fn restore(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         }
     };
     kill_at("restore-made");
-    keep(dir, ws, &path)?;
+    keep(&path, &old)?;
     kill_at("restore-kept");
     // The database first: without it the mail is refused. Its log goes before the
     // new one comes, or SQLite would play the old log into it.
@@ -426,17 +465,23 @@ pub fn restore(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     fs::rename(&new, &path).map_err(|e| at(&path, e))?;
     sync_folder(dir)?;
     kill_at("restored-copy");
-    let kept = kept(dir, ws);
-    let newer = kept
-        .last()
-        .map_or_else(|| lost(&taken.when), |k| newer(k, &copy, &taken.when));
-    let kept: String = kept
+    // Late lines that came after the copy are in the sealed files still.
+    let late = match reconcile_held(dir, &store, ws, false) {
+        Ok(Ok(said)) => said,
+        Ok(Err(why)) => format!("{ws}: late lines were NOT looked for: {why}"),
+        Err(e) => format!("{ws}: late lines were NOT looked for: {e}"),
+    };
+    let kept = ["", "-wal"]
+        .map(|s| beside(&old, s))
         .iter()
-        .map(|k| format!("\nKept, as it was: {}", k.display()))
-        .collect();
+        .find(|p| p.symlink_metadata().is_ok())
+        .map_or_else(String::new, |p| {
+            format!("\nKept, as it was: {}", p.display())
+        });
     Ok(Ok(format!(
-        "{ws}: restored from its copy of {} - {lines} lines. The store that was there: {why}\nPlaces read since that copy are lost, so mail read since can be told again.\n{newer}{kept}",
-        taken.when
+        "{ws}: restored from its copy of {when} - {lines} lines. The store that was there: {why}\nPlaces read since that copy are lost, so mail read since can be told again.\n{}{kept}\n{late}",
+        newer(&old, &copy, &taken.when),
+        when = taken.when
     )))
 }
 
@@ -450,6 +495,10 @@ fn lost(when: &str) -> String {
 /// The mail that the store kept at `old` has and `copy` has not, as far as it can
 /// still be read. A restore loses it, and a person may take it from that file.
 fn newer(old: &Path, copy: &Path, when: &str) -> String {
+    // An empty one is not opened, as in [`look`].
+    if fs::metadata(old).is_ok_and(|m| m.len() == 0) {
+        return lost(when);
+    }
     let mut found: Vec<String> = Vec::new();
     let read = (|| -> rusqlite::Result<()> {
         let last: i64 = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?
@@ -486,9 +535,10 @@ fn newer(old: &Path, copy: &Path, when: &str) -> String {
     )
 }
 
-/// Makes `new` the store that `copy` is a copy of, on the disk and one whole file.
-/// Returns how many lines of mail it holds.
-fn ready(copy: &Path, new: &Path) -> io::Result<i64> {
+/// Makes `new` the store that `copy` is a copy of, on the disk and one whole file. It
+/// records that what it takes the place of is kept as `old`. Returns how many lines of
+/// mail it holds.
+fn ready(copy: &Path, new: &Path, old: &Path) -> io::Result<i64> {
     remove(new)?;
     let mut from = File::open(copy).map_err(|e| at(copy, e))?;
     io::copy(&mut from, &mut make(new)?).map_err(|e| at(new, e))?;
@@ -496,6 +546,8 @@ fn ready(copy: &Path, new: &Path) -> io::Result<i64> {
     c.execute_batch("PRAGMA synchronous = FULL").io()?;
     c.execute("DELETE FROM meta WHERE key IN ('copy:of', 'copy:at')", [])
         .io()?;
+    let name = old.file_name().unwrap_or_default().to_string_lossy();
+    db::meta_put(&c, "restore:kept", &name)?;
     let lines = Holds::of(&c)?.lines;
     if let Some(why) = wrong(&c).io()? {
         return Err(io::Error::other(format!("{}: {why}", new.display())));
@@ -510,52 +562,56 @@ fn ready(copy: &Path, new: &Path) -> io::Result<i64> {
     Ok(lines)
 }
 
-/// Gives the store and its log as they are a second name beside the copy, if they
-/// are there. The log can hold mail that the copy does not. One that has a second
-/// name was given it by a restore that was stopped.
-fn keep(dir: &Path, ws: &str, path: &Path) -> io::Result<()> {
+/// The name that what is in the store's place is kept under, beside the copy: the one
+/// a restore that was stopped chose, which its new store `new` records, or a free one.
+fn kept_as(dir: &Path, ws: &str, path: &Path, new: &Path) -> PathBuf {
+    let folder = dir.join("copies");
+    // Free, or already a second name of the file that is there now.
+    let fits = |to: &PathBuf| {
+        ["", "-wal"].iter().all(|s| {
+            let is = |p: PathBuf| fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+            let (there, now) = (is(beside(to, s)), is(beside(path, s)));
+            there.is_none() || now.is_none() || there == now
+        })
+    };
+    let stopped = || {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let c = Connection::open_with_flags(new, flags).ok()?;
+        let name = db::meta_get(&c, "restore:kept").ok()??;
+        Some(folder.join(name))
+    };
     let when: String = iso_utc(epoch_secs())
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    let folder = dir.join("copies");
-    let both = ["", "-wal"];
-    let to = (0..)
-        .map(|n| folder.join(format!("{ws}.damaged-{when}-{n}.db")))
-        .find(|p| {
-            both.iter()
-                .all(|s| beside(p, s).symlink_metadata().is_err())
-        })
-        .expect("a name that is free");
-    for suffix in both {
-        let from = beside(path, suffix);
-        if fs::symlink_metadata(&from).is_ok_and(|m| m.nlink() > 1) {
-            continue;
-        }
-        match fs::hard_link(&from, beside(&to, suffix)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(&from, e)),
-            _ => {}
-        }
-    }
-    sync_folder(&folder)
+    stopped().filter(fits).unwrap_or_else(|| {
+        (0..)
+            .map(|n| folder.join(format!("{ws}.damaged-{when}-{n}.db")))
+            .find(|to| {
+                ["", "-wal"]
+                    .iter()
+                    .all(|s| beside(to, s).symlink_metadata().is_err())
+            })
+            .expect("a name that is free")
+    })
 }
 
-/// The stores that restores of `ws` replaced, the oldest first. A log is named by
-/// itself only where its database was gone.
-fn kept(dir: &Path, ws: &str) -> Vec<PathBuf> {
-    let own = format!("{ws}.damaged-");
-    let mut v: Vec<PathBuf> = fs::read_dir(dir.join("copies"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with(&own) && (name.ends_with(".db") || name.ends_with(".db-wal"))
-        })
-        .map(|e| e.path())
-        .collect();
-    v.sort();
-    v.dedup_by(|log, db| *log == beside(db, "-wal"));
-    v
+/// Gives the store and its log as they are the second name `to`, if they are there.
+/// The log can hold mail that the copy does not.
+fn keep(path: &Path, to: &Path) -> io::Result<()> {
+    for suffix in ["", "-wal"] {
+        let from = beside(path, suffix);
+        match fs::hard_link(&from, beside(to, suffix)) {
+            // no such file, or a restore that was stopped had kept it
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists
+                ) => {}
+            Err(e) => return Err(at(&from, e)),
+            Ok(()) => {}
+        }
+        kill_at("restore-half-kept");
+    }
+    sync_folder(to.parent().unwrap_or(Path::new(".")))
 }

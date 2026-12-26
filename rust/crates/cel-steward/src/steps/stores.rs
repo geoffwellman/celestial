@@ -4,7 +4,8 @@
 //! LATE LINES. A process that opened the mailbox before the switch can still add
 //! a line to the sealed file, and nobody sees that mail until it is taken into the
 //! store. Each tick looks at the sealed files, and `cel store reconcile` runs when
-//! one of them is not as it was at the last one.
+//! one of them is not as it was at the last one, or when the store is another file:
+//! one that was restored can lack a line that was taken after its copy.
 //!
 //! THE COPY. `cel store copy` keeps a checked copy of the store no more than an
 //! hour old: it runs once 55 minutes have passed, and a tick comes every five. One
@@ -45,6 +46,16 @@ fn run_(t: &mut Tick) -> Step<()> {
         if t.state.any(prefix) {
             let keep: Vec<_> = sealed.iter().map(|ws| format!("{prefix}{ws}")).collect();
             t.state.forget_unseen(prefix, &keep);
+        }
+    }
+    // Nothing is wrong any more with a workspace that is back on its files.
+    for key in t.state.keys(WRONG) {
+        let Some((ws, slug)) = key[WRONG.len()..].split_once('/') else {
+            continue;
+        };
+        if !sealed.iter().any(|s| s == ws) {
+            take_back(t, ws, slug)?;
+            t.state.forget(&key);
         }
     }
     for ws in sealed {
@@ -99,7 +110,8 @@ fn sealed(dir: &Path) -> Vec<String> {
 }
 
 /// The state of the sealed files of `ws` (its mailbox, its archive and its
-/// readers' places), as one word: it changes when any of them does.
+/// readers' places), and which file its store is, as one word: it changes when any
+/// of them does, and not when the store is written.
 fn stamp(dir: &Path, ws: &str) -> String {
     let own = format!("{ws}.");
     let mut v: Vec<String> = std::fs::read_dir(dir)
@@ -110,6 +122,9 @@ fn stamp(dir: &Path, ws: &str) -> String {
             let name = e.file_name().into_string().ok()?;
             let rest = name.strip_prefix(&own)?;
             let is = rest == "jsonl" || rest == "archive.jsonl" || rest.ends_with(".cursor");
+            if rest == "db" {
+                return Some(format!("db:{}", e.metadata().ok()?.ino()));
+            }
             let m = e.metadata().ok().filter(|_| is)?;
             Some(format!(
                 "{rest}:{}:{}.{}",
@@ -164,15 +179,7 @@ fn told(t: &mut Tick, ws: &str, what: &str, said: Result<String, String>) -> Ste
                 ok(&line);
             }
             if t.state.has(&key) {
-                for at in places(t, ws)? {
-                    for id in t
-                        .inbox
-                        .open_fp_ids(&at, &fp, "steward", "root")
-                        .unwrap_or_default()
-                    {
-                        t.inbox.resolve(&at, &id);
-                    }
-                }
+                take_back(t, ws, &slug)?;
                 t.state.forget(&key);
                 ok(&format!("{ws}'s mail store: {what} works again"));
             }
@@ -198,6 +205,18 @@ fn told(t: &mut Tick, ws: &str, what: &str, said: Result<String, String>) -> Ste
                 // Nobody was told: it is news again at the next tick.
                 t.state.forget(&key);
             }
+        }
+    }
+    Ok(())
+}
+
+/// Resolves what root was told of `ws` about `slug`, wherever it was told.
+fn take_back(t: &mut Tick, ws: &str, slug: &str) -> Step<()> {
+    let fp = format!("store-{slug}:{ws}");
+    for at in places(t, ws)? {
+        let open = t.inbox.open_fp_ids(&at, &fp, "steward", "root");
+        for id in open.unwrap_or_default() {
+            t.inbox.resolve(&at, &id);
         }
     }
     Ok(())
@@ -232,9 +251,16 @@ mod tests {
         assert_eq!(sealed(&d), ["gone", "kept"]);
 
         let before = stamp(&d, "kept");
-        put("kept.db", 0o600);
         put("open.root.cursor", 0o444);
-        assert_eq!(stamp(&d, "kept"), before, "not one of its sealed files");
+        assert_eq!(stamp(&d, "kept"), before, "not one of its files");
+        put("kept.db", 0o600);
+        let with_store = stamp(&d, "kept");
+        assert_ne!(with_store, before);
+        std::fs::write(d.join("kept.db"), "written to\n").unwrap();
+        assert_eq!(stamp(&d, "kept"), with_store, "mail was sent");
+        std::fs::rename(d.join("open.db"), d.join("kept.db")).unwrap();
+        assert_ne!(stamp(&d, "kept"), with_store, "it was restored");
+        let before = stamp(&d, "kept");
         put("kept.root.cursor", 0o444);
         let with_place = stamp(&d, "kept");
         assert_ne!(with_place, before);
