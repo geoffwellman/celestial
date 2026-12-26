@@ -271,9 +271,10 @@ rt_skew_serves() { # <args...>
 # build.rs) and the one the installed runtime reports (`cel version`:
 # `cel <commit> mailbox-protocol <n> profile <p>`). Fails when either cannot
 # be read.
-rt_checkout_mailbox_protocol() {
-  local n
-  n="$(sed -n 's/^pub const MAILBOX_PROTOCOL: u32 = \([0-9][0-9]*\);$/\1/p' "$CEL_ROOT/rust/crates/cel-format/src/build.rs" 2>/dev/null)"
+rt_checkout_mailbox_protocol() { # [commit] - of that commit, else of the checkout as it is
+  local n f=rust/crates/cel-format/src/build.rs
+  n="$({ if [ -n "${1:-}" ]; then git -C "$CEL_ROOT" show "$1:$f"; else cat "$CEL_ROOT/$f"; fi; } 2>/dev/null \
+    | sed -n 's/^pub const MAILBOX_PROTOCOL: u32 = \([0-9][0-9]*\);$/\1/p')"
   [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n"
 }
 rt_runtime_mailbox_protocol() {

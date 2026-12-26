@@ -43,7 +43,9 @@ stays in charge until `cel store back <ws>` finishes it.
 Protocol 2 exists because a protocol-1 reader would read a switched workspace's
 sealed files and show their old mail. The runtime's own window (lib/rt.sh)
 refuses a runtime whose protocol differs from the checkout's, and says to run
-`cel update`.
+`cel update`. `cel update --rollback` stops before a build of an older protocol
+while any workspace is switched, and names the `cel store back <ws>` to run
+first.
 
 ## Files
 
@@ -337,6 +339,14 @@ installed build's; the hook starts another within seconds and counts the unread
 mail then. A watcher with no `--parent` is left alone: nothing would start it
 again. One started by hand with `--parent` naming its own shell is ended like a
 hook's, and stays ended.
+
+What a watcher does while `cel update` runs, then, is what it did before: it is a
+process of its own, reads the files or the store itself, and needs neither the
+checkout nor `current`. If the new build changed the store's schema and a command
+of it has written one, the old watcher refuses that store and asks again at growing
+intervals up to 30 seconds; the next tick ends it, and the agent's hook counts what
+arrived meanwhile when it starts the new one. The hooks call `current`, which moves
+in one step.
 
 **Process shapes.** Recognisers (reviewer retirement, run evidence, the
 steward's hook check, `cel doctor`, orphan cleanup) accept both while any

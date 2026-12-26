@@ -262,6 +262,23 @@ _update_disk_before_rollback() { # <commit>
   return 1
 }
 
+# A build of an older mailbox protocol reads a workspace's files alone. Those of a workspace whose mail is in its store
+# are sealed, as they were at the switch: that build would show their old mail as new, and lose what is sent. So its mail
+# comes back to the files first (docs/mailbox-contract.md).
+_update_mail_before_rollback() { # <commit>
+  local own to f ws in_store=()
+  own="$(rt_checkout_mailbox_protocol)" || own=0
+  to="$(rt_checkout_mailbox_protocol "$1")" || to=0
+  [ "$to" -lt "$own" ] || return 0
+  for f in "${CEL_INBOX_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox}"/*.jsonl; do
+    ws="${f##*/}"; ws="${ws%.jsonl}"
+    [[ "$ws" == *.* ]] || [ ! -f "$f" ] || (( 8#$(stat -c %a "$f") & 0200 )) || in_store+=("$ws")
+  done
+  [ "${#in_store[@]}" -gt 0 ] || return 0
+  c_err "rollback stopped, and nothing was changed: the mail of ${in_store[*]} is in its store, and the build at ${1:0:12} cannot read one (mailbox protocol $to, this build's is $own). Bring it back to the files first: $(printf 'cel store back %s; ' "${in_store[@]}")then roll back"
+  return 1
+}
+
 _update_dir() { printf '%s' "${CEL_UPDATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/update}"; }
 
 # WHICH STREAM THIS BOX FOLLOWS. A box on the `main` channel is told about
@@ -1113,6 +1130,7 @@ _update_rollback() {
   if [ -z "$prev" ] && [ ! -s "$(_update_dir)/agents-previous.json" ]; then die "no previous build recorded in $(_update_dir)/previous - nothing to roll back to"; fi
   if [ -n "$prev" ]; then
     _update_require_pristine
+    _update_mail_before_rollback "$prev" || return 1
     _update_disk_before_rollback "$prev" || return 1
     # The kept folder for that commit is switched to with the checkout, in
     # one step: no network, no rebuild unless the folder was pruned (then it

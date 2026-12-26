@@ -96,7 +96,31 @@ impl<T> IoExt<T> for rusqlite::Result<T> {
 
 /// Names `path` in a SQLite failure, so that a damaged file is named.
 fn named<T>(path: &Path, r: rusqlite::Result<T>) -> io::Result<T> {
-    r.map_err(|e| io::Error::other(format!("{}: {e}", path.display())))
+    r.map_err(|e| io::Error::other(format!("{}: {}", path.display(), words(&e))))
+}
+
+/// A SQLite error in its own words, except where those are "disk I/O error" for a
+/// disk with no room.
+pub(crate) fn words(e: &rusqlite::Error) -> String {
+    if no_shared_memory(e) {
+        "there is no room on the disk to open it (its shared memory file, 32 kB)".to_string()
+    } else {
+        e.to_string()
+    }
+}
+
+/// Whether SQLite could not make a store's shared memory file, which the first to
+/// open a store makes: on a disk with no room for it.
+fn no_shared_memory(e: &rusqlite::Error) -> bool {
+    use rusqlite::ffi::{SQLITE_IOERR_SHMMAP, SQLITE_IOERR_SHMOPEN, SQLITE_IOERR_SHMSIZE};
+    e.sqlite_error().is_some_and(|s| {
+        [
+            SQLITE_IOERR_SHMSIZE,
+            SQLITE_IOERR_SHMOPEN,
+            SQLITE_IOERR_SHMMAP,
+        ]
+        .contains(&s.extended_code)
+    })
 }
 
 /// Names `path` in an error that is still SQLite's own: damage found once the
@@ -296,10 +320,18 @@ impl Store {
     }
 
     /// The store file of `ws` as it is, whatever it holds, in SQLite's own words.
+    ///
+    /// A single read works on a disk with no room too. Nothing can be written there,
+    /// so there is no change under way to wait for.
     pub(crate) fn open_file(&self, ws: &str) -> rusqlite::Result<Connection> {
         let conn = open_path(&self.file(ws))?;
-        self.settle(&conn, ws)?;
-        Ok(conn)
+        match self.settle(&conn, ws) {
+            Err(e) if self.early.is_some() && (no_shared_memory(&e) || is_full(&e)) => {
+                drop(conn);
+                open_without_shared_memory(&self.file(ws))
+            }
+            r => r.map(|()| conn),
+        }
     }
 
     /// The store of `ws` for writing: made (0600, with its schema and its name)
@@ -352,6 +384,31 @@ impl Store {
         restrict(&path)?;
         Ok(conn)
     }
+}
+
+/// A store opened for reading alone, with SQLite's index of the log in this process's
+/// own memory. The failed open before it left the shared memory file, empty: SQLite
+/// asks that it is there. A process that has the store open with one that is whole
+/// shares it as ever.
+fn open_without_shared_memory(path: &Path) -> rusqlite::Result<Connection> {
+    let name: String = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .map(|b| match b {
+            b'/' | b'.' | b'-' | b'_' => (*b as char).to_string(),
+            b if b.is_ascii_alphanumeric() => (*b as char).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect();
+    let conn = Connection::open_with_flags(
+        format!("file:{name}?mode=ro&readonly_shm=1"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY)?;
+    Ok(conn)
 }
 
 /// Waits until a commit under way is shown to readers, as long as a writer waits
@@ -416,6 +473,10 @@ fn open_wal(path: &Path) -> rusqlite::Result<Connection> {
     let conn = open_path(path)?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
     Ok(conn)
+}
+
+fn is_full(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
 }
 
 fn is_busy(e: &rusqlite::Error) -> bool {

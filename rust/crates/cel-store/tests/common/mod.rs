@@ -52,6 +52,9 @@ pub fn child_main() {
         "cursor" => cursor_write(&dir, &ws),
         "send-slowly" => slow_flush::set().and_then(|()| send_one(&dir, &ws)),
         "reconcile-slowly" => slow_flush::set().and_then(|()| reconcile(&dir, &ws)),
+        "read-full" => no_room::set().and_then(|()| read_all(&dir, &ws)),
+        "send-full" => no_room::set().and_then(|()| send_one(&dir, &ws)),
+        "switch-full" => no_room::set().and_then(|()| switch(&dir, &ws)),
         _ => reconcile(&dir, &ws),
     };
     match r {
@@ -114,6 +117,95 @@ fn send_one(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     mb.hold(ws)?
         .append(&line(&id, "status", "ana", "root", "sent"))?;
     Ok(Ok("sent".to_string()))
+}
+
+/// What single reads of the mail answer: each id, and how many readers have a place.
+fn read_all(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
+    let mb = mixed::open(dir);
+    if mb.look(ws)?.is_none() {
+        return Ok(Ok("no mail".to_string()));
+    }
+    Ok(Ok(format!(
+        "{} places {}",
+        ids(&*mb, ws).join(","),
+        mb.cursors(ws)?.len()
+    )))
+}
+
+/// A process on a disk with no room: SQLite can write to no file, nor make a store's
+/// shared memory. (The real thing was swept with every verb on a small file system.)
+pub mod no_room {
+    use rusqlite::ffi::*;
+    use std::ffi::{c_char, c_int, c_void};
+    use std::io;
+    use std::ptr::null_mut;
+    use std::sync::OnceLock;
+
+    static VFS: OnceLock<usize> = OnceLock::new();
+
+    /// Makes the box's own file layer, with that difference, this process's default.
+    pub fn set() -> io::Result<()> {
+        unsafe {
+            let own = sqlite3_vfs_find(std::ptr::null());
+            VFS.set(own as usize).expect("set once");
+            let mut full = *own;
+            full.pNext = null_mut();
+            full.zName = c"no-room".as_ptr();
+            full.xOpen = Some(open);
+            match sqlite3_vfs_register(Box::leak(Box::new(full)), 1) {
+                SQLITE_OK => Ok(()),
+                rc => Err(io::Error::other(format!("no such file layer: {rc}"))),
+            }
+        }
+    }
+
+    unsafe extern "C" fn open(
+        _: *mut sqlite3_vfs,
+        name: *const c_char,
+        file: *mut sqlite3_file,
+        flags: c_int,
+        out: *mut c_int,
+    ) -> c_int {
+        let own = *VFS.get().unwrap() as *mut sqlite3_vfs;
+        let rc = ((*own).xOpen.unwrap())(own, name, file, flags, out);
+        if rc == SQLITE_OK {
+            let methods = (*file).pMethods;
+            let mut full = *methods;
+            full.xWrite = Some(write);
+            if flags & SQLITE_OPEN_MAIN_DB != 0 {
+                SHM_MAP.get_or_init(|| (*methods).xShmMap.unwrap());
+                full.xShmMap = Some(shm_map);
+            }
+            (*file).pMethods = Box::leak(Box::new(full));
+        }
+        rc
+    }
+
+    type ShmMap =
+        unsafe extern "C" fn(*mut sqlite3_file, c_int, c_int, c_int, *mut *mut c_void) -> c_int;
+    static SHM_MAP: OnceLock<ShmMap> = OnceLock::new();
+
+    unsafe extern "C" fn shm_map(
+        file: *mut sqlite3_file,
+        region: c_int,
+        size: c_int,
+        extend: c_int,
+        out: *mut *mut c_void,
+    ) -> c_int {
+        if extend != 0 {
+            return SQLITE_IOERR_SHMSIZE;
+        }
+        SHM_MAP.get().unwrap()(file, region, size, extend, out)
+    }
+
+    unsafe extern "C" fn write(
+        _: *mut sqlite3_file,
+        _: *const c_void,
+        _: c_int,
+        _: sqlite3_int64,
+    ) -> c_int {
+        SQLITE_FULL
+    }
 }
 
 /// A process whose flush of a store's log takes a while (`FLUSH_MS`, 400 ms unless

@@ -393,7 +393,7 @@ fn look(store: &Store, ws: &str) -> State {
     })();
     asked.unwrap_or_else(|e| match e.sqlite_error_code() {
         Some(DatabaseCorrupt | NotADatabase) => State::Damaged(e.to_string()),
-        _ => State::Unknown(e.to_string()),
+        _ => State::Unknown(db::words(&e)),
     })
 }
 
