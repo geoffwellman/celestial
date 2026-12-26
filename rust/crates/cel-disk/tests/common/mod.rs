@@ -218,6 +218,8 @@ impl Drop for Fx {
 
 impl Fx {
     pub fn new() -> Fx {
+        // the growing-log check files its Home notice in the fixture's inbox
+        cel_format::mailboxes::keep_files_for_tests();
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let h = std::env::temp_dir().join(format!(
             "cel-headroom-test-{}-{}",
