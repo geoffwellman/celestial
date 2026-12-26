@@ -93,6 +93,58 @@ fn a_watch_that_begins_does_not_tell_mail_with_an_id_that_is_no_moment_or_still_
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// An id from a clock ahead of this box, or one no clock made, marks no moment up
+/// to now: the mail sent after it began has lower ids and is new all the same, when
+/// a prune has moved the place and lines are found by id.
+fn odd_ids_hide_no_later_mail(name: &str, in_store: bool, archived: bool) {
+    let d = folder(name);
+    seed(&d, WS);
+    if in_store {
+        switch_it(&d, WS);
+    }
+    let mb = mixed::open(&d);
+    send(&*mb, "1700000000000000100");
+    let odd = ["9100000000000000000", "legacy-7"].map(msg);
+    if archived {
+        let held = mb.hold(WS).unwrap();
+        held.archive(format!("{}\n", odd.join("\n")).as_bytes())
+            .unwrap();
+    } else {
+        for l in &odd {
+            mb.hold(WS).unwrap().append(l).unwrap();
+        }
+    }
+    let mut f = mb.follow(WS);
+    assert!(look(&mut *f).is_empty());
+    for id in ["1700000000000000200", "9200000000000000000", "legacy-8"] {
+        send(&*mb, id);
+        // The line before the new one goes, as a prune takes it: the place is gone.
+        let text = String::from_utf8(mb.bytes(WS).unwrap()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let (last, before) = lines.split_last().unwrap();
+        let (gone, kept) = before.split_last().unwrap();
+        let held = mb.hold(WS).unwrap();
+        held.archive(format!("{gone}\n").as_bytes()).unwrap();
+        held.rewrite(format!("{}\n{last}\n", kept.join("\n")).as_bytes())
+            .unwrap();
+        drop(held);
+        assert_eq!(look(&mut *f), [msg(id)], "{name}: the new one alone");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn an_id_no_clock_of_now_made_hides_no_later_mail_on_files() {
+    odd_ids_hide_no_later_mail("odd-files", false, false);
+    odd_ids_hide_no_later_mail("odd-files-archived", false, true);
+}
+
+#[test]
+fn an_id_no_clock_of_now_made_hides_no_later_mail_in_the_store() {
+    odd_ids_hide_no_later_mail("odd-store", true, false);
+    odd_ids_hide_no_later_mail("odd-store-archived", true, true);
+}
+
 /// Asking a refused workspace opens its store and closes it, which wakes the
 /// watch that asked. A look with nothing changed is therefore no look: the
 /// workspace is asked again when its time has come, and at once when it changes.

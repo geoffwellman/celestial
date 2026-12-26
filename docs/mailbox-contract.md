@@ -278,7 +278,9 @@ the mail ended when it last read it, and the bytes of the line that ends there.
 A look that still finds that line where the place says reads only what came
 after it. A look that does not (a prune, a switch or a bring-back moved the
 mail) takes every line that is new: sent after the watch began (its id is above
-the highest id the mail held then) and not announced yet. A line a prune moved
+the highest id the mail held then) and not announced yet. An id the mail held
+then that is above the clock, or that is no number, is not that highest id: it
+is old by name, and hides nothing sent after it. A line a prune moved
 to `<ws>.archive.jsonl` (or the store's archive) is taken the same way, so a
 message pruned before a look is still announced. A line is never announced
 before its newline is written, so no message is announced in half.

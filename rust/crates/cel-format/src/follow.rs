@@ -8,8 +8,9 @@
 //! the mail was replaced) takes every line that is new: its id is above the
 //! `base` the follow began with, and it has not been announced already. Ids are
 //! fixed width, so text order and value order agree. The mail that was there when
-//! the follow began has ids at or below `base`, and every message sent since has an
-//! id above it, if its writer took the id after the follow began. One writer takes
+//! the follow began has ids at or below `base` (an id above the clock, or one that
+//! is no number, is kept by name instead), and every message sent since has an id
+//! above it, if its writer took the id after the follow began. One writer takes
 //! its id before it takes the mailbox lock (`lib/decide.sh`); the contract states
 //! that limit. A line a prune moved to the archive is taken from the archive
 //! the same way, so a message is announced whether or not a look saw it before
@@ -24,7 +25,6 @@ use std::io;
 /// order is time order; a legacy mailbox can hold ids of other widths, so digit
 /// ids compare by value, and any other pair as text.
 pub fn id_cmp(a: &str, b: &str) -> Ordering {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
     if digits(a) && digits(b) {
         (a.len(), a).cmp(&(b.len(), b))
     } else {
@@ -32,10 +32,14 @@ pub fn id_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
+fn digits(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit())
+}
+
 /// Whether an id is a moment, as every writer of today mints one: 19 digits, the
 /// nanoseconds since 1970. Two of them compare as text.
 fn is_moment(id: &str) -> bool {
-    id.len() == 19 && id.bytes().all(|c| c.is_ascii_digit())
+    id.len() == 19 && digits(id)
 }
 
 /// The id a message sent now would have.
@@ -98,15 +102,6 @@ pub fn complete(buf: &[u8], base: u64) -> Vec<Line> {
     out
 }
 
-/// The highest id among `lines`, "" when none has one.
-pub fn high(lines: &[Line]) -> String {
-    lines
-        .iter()
-        .filter_map(|l| id_of(&l.raw))
-        .max_by(|a, b| id_cmp(a, b))
-        .unwrap_or_default()
-}
-
 /// `a` and `b` as one list in id order, each id once: a line pruned while a
 /// look was reading can be in both, and is kept once. Lines without an id come
 /// first. The archive lists its lines in the order they were pruned, which is
@@ -136,9 +131,12 @@ pub fn merge(a: Vec<Line>, b: Vec<Line>) -> Vec<Line> {
 #[derive(Clone, Debug, Default)]
 pub struct Track {
     pub place: Option<Place>,
-    /// The highest id the mail and its archive held when the follow began. A
-    /// line at or below it is old; a line above it was sent since.
+    /// The highest id up to that moment the mail and its archive held when the
+    /// follow began. A line at or below it is old; a line above it was sent since.
     pub base: String,
+    /// The other ids they held then: above the clock, or no number. They are old as
+    /// well, by name: as `base`, one would hide all the mail sent after it.
+    odd: HashSet<String>,
     /// Every id announced since the follow began.
     pub seen: HashSet<String>,
     /// Set until the first look (see [`Track::begin_at`]): what was sent from
@@ -161,12 +159,16 @@ impl Track {
     /// before its newline. `mail` comes whole only: a line with no newline is not a
     /// sent message, so its id is not old; once its newline comes, it is new.
     pub fn begin(&mut self, mail: &[Line], archive: &[Line]) {
-        let (m, a) = (high(mail), high(archive));
-        self.base = if id_cmp(&a, &m) == Ordering::Greater {
-            a
-        } else {
-            m
-        };
+        let now = id_now();
+        self.base.clear();
+        self.odd.clear();
+        for id in mail.iter().chain(archive).filter_map(|l| id_of(&l.raw)) {
+            if !digits(&id) || id_cmp(&id, &now) == Ordering::Greater {
+                self.odd.insert(id);
+            } else if id_cmp(&id, &self.base) == Ordering::Greater {
+                self.base = id;
+            }
+        }
         self.place = Some(end_of(mail));
         self.seen.clear();
         self.since = None;
@@ -185,7 +187,8 @@ impl Track {
             .into_iter()
             .filter(|l| {
                 id_of(&l.raw).is_some_and(|id| {
-                    (id_cmp(&id, &self.base) == Ordering::Greater || sent_since(&id))
+                    let above = id_cmp(&id, &self.base) == Ordering::Greater;
+                    (above && !self.odd.contains(&id) || sent_since(&id))
                         && !self.seen.contains(&id)
                 })
             })
