@@ -581,6 +581,7 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
     // so a write during the count is counted on the next look; and reading it
     // opens nothing, so it wakes no watcher.
     let mut none_at: Option<String> = None;
+    let mut early = false;
     let n = loop {
         let mark = ctx.mail.mark(&ws);
         let n = if mark.is_some() && none_at == mark {
@@ -601,8 +602,11 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
                 }
             };
             let n = if corrupt { n.max(1) } else { n };
+            // A count made without a change that is stuck (its writer frozen, its
+            // flush hanging) is not kept: this looks again until it has it.
+            early = !ctx.mail.early().is_empty();
             if n == 0 {
-                none_at = mark;
+                none_at = mark.filter(|_| !early);
             }
             n
         };
@@ -616,7 +620,12 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         if now >= deadline {
             return stopped(format!("it reached its {max_raw}s limit"));
         }
-        match sleep_for(Some(&ino), &sig, &follow, backstop.min(deadline - now)) {
+        let step = if early {
+            backstop.min(Duration::from_secs(1))
+        } else {
+            backstop
+        };
+        match sleep_for(Some(&ino), &sig, &follow, step.min(deadline - now)) {
             Woke::Signal => return 130,
             Woke::Parent => return gone(),
             Woke::Mail | Woke::Timeout => {}

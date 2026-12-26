@@ -92,6 +92,13 @@ pub trait Mailboxes: Send + Sync {
     fn mark(&self, _ws: &str) -> Option<String> {
         None
     }
+    /// The workspaces whose mail was read, since this was last asked, without a change
+    /// that was under way for too long to wait for: what was read is the mail as it was
+    /// before that change. A follow never reads so. Always empty for files, where a
+    /// line is there or is not.
+    fn early(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// One mailbox under its lock, until dropped.

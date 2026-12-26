@@ -77,6 +77,24 @@ fn timings_on_twenty_thousand_records() {
             .append(&line("2000001", "status", "a", "r0", "one more"))
             .unwrap()
     });
+    // Every cel command opens the store and closes it: alone, it is the first to open
+    // and the last to close, and with a watch it is neither.
+    let mut n = 3_000_000;
+    let mut send = || {
+        n += 1;
+        let l = line(&n.to_string(), "status", "a", "r0", "one more");
+        mixed::open(&d).hold(WS).unwrap().append(&l).unwrap();
+    };
+    average("store: a send, alone", 400, &mut send);
+    average("store: a cursor read, alone, after them", 100, || {
+        mixed::open(&d).cursors(WS).unwrap();
+    });
+    let watch = mb.keep_open(WS);
+    average("store: a send, while a watch is on", 400, &mut send);
+    average("store: a cursor read, while a watch is on", 100, || {
+        mixed::open(&d).cursors(WS).unwrap();
+    });
+    drop(watch);
     timed("reconcile (nothing late)", || {
         let r = reconcile(&d, WS).unwrap().unwrap();
         assert!(r.contains("no late lines"), "{r}");

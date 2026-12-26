@@ -24,7 +24,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 /// A cursor's name: `<recipient>`, or `<recipient>.<reader>`, as its file
 /// is named between the mailbox and `.cursor`.
@@ -272,7 +272,11 @@ impl Mailboxes for Store {
     }
 
     fn follow(&self, ws: &str) -> Box<dyn Follow> {
-        Box::new(StoreFollow::begin(self.clone(), ws))
+        Box::new(StoreFollow::begin(Store::at(self.dir()), ws))
+    }
+
+    fn early(&self) -> Vec<String> {
+        self.take_early()
     }
 
     /// The folder: every workspace's file is in it, so one inotify watch on the
@@ -314,9 +318,11 @@ impl StoreHeld {
     fn step<T>(&self, f: impl FnOnce(&Connection) -> io::Result<T>) -> io::Result<T> {
         let done = (|| {
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).io()?;
+            let began = Instant::now();
             let v = f(&tx)?;
             db::mark_written(&tx)?;
             tx.commit().io()?;
+            db::shown_late(&self.file, began);
             Ok(v)
         })();
         db::naming(&self.file, done)

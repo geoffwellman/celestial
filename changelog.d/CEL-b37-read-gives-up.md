@@ -1,0 +1,3 @@
+### Changed
+- Mail kept in the store: a frozen writer, or a disk that stops answering, no longer takes reading from everyone in that workspace. `cel inbox count`, `open`, `export`, `cursors` and the dashboard wait 2 seconds for a change under way, then answer with the mail as it was before it and say that a newer message may be on its way. `cel inbox watch` and `cel inbox wait` never settle on such an answer.
+- A command that closes a store no longer flushes the store's log into its database under a lock that keeps readers out. The mail is `<ws>.db` and `<ws>.db-wal` together: copy both, or use `cel store export`.
