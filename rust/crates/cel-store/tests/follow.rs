@@ -230,6 +230,36 @@ fn a_follow_whose_store_is_gone_goes_on_from_the_end_of_the_file() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// The watch above, and the archive is still closed after it: the follow reads a
+/// closed archive through its read window, which puts the closed mode back.
+#[test]
+fn a_follow_of_a_store_that_is_gone_leaves_the_closed_archive_closed() {
+    let d = folder("follow-archive-closed");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let mb = mixed::open(&d);
+    let mut f = mb.follow(WS);
+    send(&*mb, "2001");
+    assert_eq!(look(&mut *f), [msg("2001")]);
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(d.join(format!("{WS}.db{end}")));
+    }
+    assert!(look(&mut *f).is_empty(), "refused: nothing is announced");
+    let p = d.join(format!("{WS}.jsonl"));
+    let text = String::from_utf8(read_as_cel(&p).unwrap()).unwrap();
+    std::fs::remove_file(&p).unwrap();
+    put(&p, &text, 0o644);
+    assert!(look(&mut *f).is_empty(), "none of the old mail");
+    send(&*mb, "2002");
+    assert_eq!(look(&mut *f), [msg("2002")]);
+    assert_eq!(
+        mode(&d.join(format!("{WS}.archive.jsonl"))),
+        0o000,
+        "the archive is closed after the follow"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn a_follow_begun_in_the_store_announces_a_message_sent_across_a_back_once() {
     let d = folder("follow-back");
