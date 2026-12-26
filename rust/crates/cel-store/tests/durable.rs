@@ -174,7 +174,10 @@ fn every_commit_that_speaks_of_the_files_comes_after_they_are_synced() {
     }
 }
 
-/// What tells that a file is not the one it was: its inode, length, times, mode.
+/// What tells that a file is not the one it was: its inode, length, modification
+/// time and mode. A write moves the modification time; a chmod moves only the change
+/// time, and a closed file opened for a read (its mode put back at once) moves that
+/// alone, so it is not a change a commit has to speak of.
 type Stamp = (u64, u64, i64, i64, u32);
 
 fn stamps(d: &Path) -> BTreeMap<String, Stamp> {
@@ -182,7 +185,7 @@ fn stamps(d: &Path) -> BTreeMap<String, Stamp> {
         .into_iter()
         .map(|(n, p)| {
             let m = std::fs::metadata(p).unwrap();
-            (n, (m.ino(), m.len(), m.ctime(), m.ctime_nsec(), m.mode()))
+            (n, (m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.mode()))
         })
         .collect()
 }
@@ -315,7 +318,7 @@ fn len(p: &Path) -> u64 {
 }
 
 fn held(p: &Path) -> Option<(Vec<u8>, u32)> {
-    Some((std::fs::read(p).ok()?, mode(p)))
+    Some((read_as_cel(p).ok()?, mode(p)))
 }
 
 impl Disk {
