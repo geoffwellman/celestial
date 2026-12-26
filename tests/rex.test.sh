@@ -812,6 +812,7 @@ test_rex_resume_by_the_steward_runs_the_agent_in_its_own_scope() {
 test_rex_server_starts_in_its_own_scope_with_oom_policy_continue() {
   local words d
   d="$(mktemp -d)"
+  _rexlog_fake_rex "$d/bin"
   export CEL_CONFIG_FILE="$d/none.yaml"
   words="$(_rex_server_start_argv running)"
   assert_contains "$words" "$(printf 'systemd-run\n--user\n--scope\n')" || return 1
@@ -827,16 +828,17 @@ test_rex_server_starts_in_its_own_scope_with_oom_policy_continue() {
 test_rex_server_start_argv_appends_each_extra_listen() {
   local d words
   d="$(mktemp -d)"
+  _rexlog_fake_rex "$d/bin"
   export CEL_CONFIG_FILE="$d/config.yaml"
   printf 'update:\n  channel: stable\n' > "$CEL_CONFIG_FILE"
   words="$(_rex_server_start_argv running)" || return 1
-  assert_eq "$(tail -n 3 <<<"$words")" "$(printf 'server\nstart\n--tailscale')" || return 1
+  assert_eq "$(tail -n 5 <<<"$words")" "$(printf 'server\nstart\n--tailscale\n--log-level\nwarn')" || return 1
   printf 'rex:\n  extra_listen:\n    - tailnet://:7878\n' > "$CEL_CONFIG_FILE"
   words="$(_rex_server_start_argv running)" || return 1
-  assert_eq "$(tail -n 5 <<<"$words")" "$(printf 'server\nstart\n--tailscale\n--extra-listen\ntailnet://:7878')" || return 1
+  assert_eq "$(tail -n 7 <<<"$words")" "$(printf 'server\nstart\n--tailscale\n--extra-listen\ntailnet://:7878\n--log-level\nwarn')" || return 1
   printf 'rex:\n  extra_listen:\n    - tailnet://:7878\n    - "http://[::1]:7979"\n' > "$CEL_CONFIG_FILE"
   words="$(_rex_server_start_argv off)" || return 1
-  assert_eq "$(tail -n 6 <<<"$words")" "$(printf 'server\nstart\n--extra-listen\ntailnet://:7878\n--extra-listen\nhttp://[::1]:7979')"
+  assert_eq "$(tail -n 8 <<<"$words")" "$(printf 'server\nstart\n--extra-listen\ntailnet://:7878\n--extra-listen\nhttp://[::1]:7979\n--log-level\nwarn')"
 }
 
 # A value that is not one endpoint word refuses the start with a plain line,
@@ -869,6 +871,7 @@ test_rex_server_start_refuses_a_bad_extra_listen() {
 test_rex_doctor_reports_extra_listeners_from_server_status() {
   local d out rc=0
   d="$(mktemp -d)"
+  _rexlog_fake_rex "$d/bin"
   export CEL_CONFIG_FILE="$d/config.yaml"
   printf 'rex:\n  extra_listen:\n    - tailnet://:7878\n    - http://127.0.0.1:7979\n' > "$CEL_CONFIG_FILE"
   cat > "$d/status" <<'TXT'
@@ -969,4 +972,624 @@ test_rex_agent_list_json_says_each_agents_model() {
     '[["widget-idle",null],["widget-lane","claude-sonnet-5-5"],["widget-orch","claude-opus-5-5"],["widget-prof","gpt-6-astra"],["widget-sbx","claude-haiku-5-5"]]' \
     || { echo "$out"; _rext_down; return 1; }
   _rext_down
+}
+# ── Rex's log level (b253) ──────────────────────────────────────────────────
+# Rex logs one INFO line per control request (about 280 a second on the box,
+# nearly all block.method), and a unit's stderr reaches syslog. cel asks for
+# warnings and errors only: `--log-level warn` on every server it starts, and
+# on the owner's systemd unit - the ExecStart line in his drop-in, with every
+# other argument kept and a copy of the file kept beside it.
+
+# The owner's drop-in on the box, as it is (b253 was written against it).
+_rexlog_owner_dropin() {
+  cat <<'TXT'
+# Always serve over the tailnet as the embedded node "rex" (rex.example.ts.net),
+# so the server comes back reachable after a reboot. Also listen on the host's
+# own node at http://box.example.ts.net:7878. A comment that names ExecStart= is
+# not a command.
+[Service]
+ExecStart=
+ExecStart=/usr/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878
+TXT
+}
+
+# A private unit folder, the package's unit and a stand-in systemctl that logs
+# its argv and fails daemon-reload on request. Nothing reaches the user manager.
+_rexlog_setup() {
+  T="$(mktemp -d)"
+  export CEL_SYSTEMD_DIR="$T/units" CEL_REX_PACKAGE_UNIT="$T/package/rex.service" \
+    XDG_STATE_HOME="$T/state" RLOG_LOG="$T/systemctl.log" RLOG_RELOAD_FAIL="$T/reload-fail" \
+    CEL_CONFIG_FILE="$T/config.yaml"
+  mkdir -p "$CEL_SYSTEMD_DIR/rex.service.d" "$T/package" "$T/bin"
+  printf '[Unit]\nDescription=Rex Personal Server\n\n[Service]\nType=notify\nExecStart=/usr/bin/rex server run --log-format text\nRestart=on-failure\n' > "$CEL_REX_PACKAGE_UNIT"
+  cat > "$T/bin/systemctl" <<'S'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$RLOG_LOG"
+case "$*" in
+  *FragmentPath*) if [ -n "${RLOG_NOSHOW:-}" ]; then exit 1; fi; if [ -n "${RLOG_EMPTY:-}" ]; then echo; exit 0; fi; printf '%s\n' "${RLOG_FRAG:-$CEL_REX_PACKAGE_UNIT}" ;;
+  *daemon-reload*) if [ -s "$RLOG_RELOAD_FAIL" ]; then exit 1; fi ;;
+esac
+exit 0
+S
+  chmod +x "$T/bin/systemctl"
+  PATH="$T/bin:$PATH"
+  export PATH
+  DROPIN="$CEL_SYSTEMD_DIR/rex.service.d/tailscale.conf"
+  _rexlog_owner_dropin > "$DROPIN"
+  chmod 644 "$DROPIN"
+  # the command runs a stand-in that names --log-level in its help, never the box's rex
+  _rexlog_fake_rex "$T/bin"
+  sed -i "s|/usr/bin/rex|$T/bin/rex|" "$CEL_REX_PACKAGE_UNIT" "$DROPIN"
+  cp "$DROPIN" "$T/owner.orig"
+}
+
+test_rex_server_start_argv_asks_for_warnings_and_errors_only() {
+  local d words
+  d="$(mktemp -d)"
+  _rexlog_fake_rex "$d/bin"
+  export CEL_CONFIG_FILE="$d/none.yaml"
+  words="$(_rex_server_start_argv running)" || return 1
+  assert_eq "$(tail -n 2 <<<"$words")" "$(printf -- '--log-level\nwarn')" || return 1
+  words="$(_rex_server_start_argv off)" || return 1
+  assert_eq "$(tail -n 2 <<<"$words")" "$(printf -- '--log-level\nwarn')"
+}
+
+test_rex_log_level_edits_the_owners_execstart_keeping_every_argument() {
+  _rexlog_setup
+  rex_log_level_units >/dev/null || { echo 'the unit was not written'; return 1; }
+  local want
+  want="$(sed 's/--extra-listen tailnet:\/\/:7878$/& --log-level warn/' "$T/owner.orig")"
+  assert_eq "$(cat "$DROPIN")" "$want" || return 1
+  diff "$T/owner.orig" "$DROPIN" | grep -c '^[<>]' | grep -qx 2 || { echo 'more than the ExecStart line changed'; return 1; }
+  grep -q "^ExecStart=$" "$DROPIN" || { echo 'the empty ExecStart reset was lost'; return 1; }
+  local copy
+  copy="$(find "$XDG_STATE_HOME/cel/rex-unit" -type f)"
+  [ "$(wc -l <<<"$copy")" = 1 ] && cmp -s "$copy" "$T/owner.orig" || { echo 'the copy of the original is missing or differs'; return 1; }
+  grep -qx -- '--user daemon-reload' "$RLOG_LOG" || { echo 'no daemon-reload'; return 1; }
+  ! grep -q -- 'restart' "$RLOG_LOG" || { echo 'the unit was restarted'; return 1; }
+}
+
+test_rex_log_level_is_idempotent_and_keeps_its_copy() {
+  _rexlog_setup
+  rex_log_level_units >/dev/null || return 1
+  local once copies reloads
+  once="$(cat "$DROPIN")"
+  copies="$(find "$XDG_STATE_HOME/cel/rex-unit" -type f | wc -l)"
+  reloads="$(grep -c daemon-reload "$RLOG_LOG")"
+  rex_log_level_units >/dev/null || return 1
+  assert_eq "$(cat "$DROPIN")" "$once" || return 1
+  assert_eq "$(find "$XDG_STATE_HOME/cel/rex-unit" -type f | wc -l)" "$copies" || return 1
+  assert_eq "$(grep -c daemon-reload "$RLOG_LOG")" "$reloads" || { echo 'a second run reloaded systemd'; return 1; }
+}
+
+test_rex_log_level_leaves_an_owner_log_level_line_alone() {
+  _rexlog_setup
+  sed -i 's/--tailscale --extra-listen tailnet:\/\/:7878$/& --log-level debug/' "$DROPIN"
+  cp "$DROPIN" "$T/owner.orig"
+  local out
+  out="$(rex_log_level_units 2>&1)" || { echo "$out"; return 1; }
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  [ -z "$out" ] || { echo "$out"; return 1; }
+  [ ! -e "$XDG_STATE_HOME/cel/rex-unit" ] || { echo 'a copy was kept for an unchanged unit'; return 1; }
+}
+
+test_rex_log_level_refuses_a_unit_it_cannot_read_as_one_rex_server() {
+  _rexlog_setup
+  printf '[Service]\nExecStart=\nExecStart=/usr/bin/rex server run --log-format text\nExecStart=/usr/bin/rex server run --tailscale\n' > "$DROPIN"
+  cp "$DROPIN" "$T/owner.orig"
+  rex_log_level_units >/dev/null 2>&1 && { echo 'two ExecStart commands were edited'; return 1; }
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  printf '[Service]\nExecStart=\nExecStart=/usr/bin/other-server --serve\n' > "$DROPIN"
+  cp "$DROPIN" "$T/owner.orig"
+  rex_log_level_units >/dev/null 2>&1 && { echo 'a server that is not rex server run was edited'; return 1; }
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  ! grep -q daemon-reload "$RLOG_LOG" || { echo 'systemd was reloaded for a refusal'; return 1; }
+  return 0
+}
+
+test_rex_log_level_writes_cels_own_dropin_when_only_the_package_unit_runs() {
+  _rexlog_setup
+  rm -f "$DROPIN"
+  rex_log_level_units >/dev/null || return 1
+  local own="$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" want
+  [ -f "$own" ] || { echo 'no cel drop-in'; return 1; }
+  want="$(printf '%s\n' '# Written by cel (b253): Rex logs warnings and errors only, so its per-request INFO lines stay out of syslog.' '[Service]' 'ExecStart=' "ExecStart=$T/bin/rex server run --log-format text --log-level warn")"
+  assert_eq "$(cat "$own")" "$want" || return 1
+  rex_log_level_units >/dev/null || return 1
+  assert_eq "$(cat "$own")" "$want"
+}
+
+test_rex_log_level_dry_run_prints_the_change_and_writes_nothing() {
+  _rexlog_setup
+  local out
+  out="$(rex_log_level_units --dry-run 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" 'would edit' || return 1
+  assert_contains "$out" "+ExecStart=$T/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878 --log-level warn" || return 1
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  [ ! -e "$XDG_STATE_HOME/cel/rex-unit" ] || { echo 'a dry run kept a copy'; return 1; }
+  ! grep -q daemon-reload "$RLOG_LOG" || { echo 'a dry run reloaded systemd'; return 1; }
+  rm -f "$DROPIN"
+  out="$(rex_log_level_units --dry-run 2>&1)" || return 1
+  assert_contains "$out" 'would create' || return 1
+  [ ! -e "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ]
+}
+
+test_rex_log_level_restores_the_unit_when_daemon_reload_fails() {
+  _rexlog_setup
+  echo 1 > "$RLOG_RELOAD_FAIL"
+  rex_log_level_units >/dev/null 2>&1 && { echo 'a failed reload was reported as written'; return 1; }
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  rm -f "$DROPIN"
+  echo 1 > "$RLOG_RELOAD_FAIL"
+  rex_log_level_units >/dev/null 2>&1 && return 1
+  [ ! -e "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ] || { echo 'a created drop-in survived a failed reload'; return 1; }
+  return 0
+}
+
+test_rex_log_level_keeps_the_unit_file_mode() {
+  _rexlog_setup
+  chmod 640 "$DROPIN"
+  rex_log_level_units >/dev/null || return 1
+  assert_eq "$(stat -c %a "$DROPIN")" 640
+}
+
+# The running server's own command line says whether it has the setting; a
+# unit that has it while the server predates it is said so.
+test_doctor_names_a_rex_server_that_runs_without_the_log_level() {
+  _rexlog_setup
+  local d out rc=0
+  d="$(mktemp -d)"
+  export CEL_CONFIG_FILE="$d/none.yaml"
+  source "$CEL_ROOT/lib/doctor.sh"
+  _rex_server_status() { printf '{"pid":4242,"started_at":"2026-12-10T19:13:55Z","instance_id":"i"}'; }
+  _rex_server_cmdline() { printf '%s\n' /usr/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878; }
+  out="$(doctor_rex_log_level_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || return 1
+  assert_contains "$out" 'Rex server (pid 4242) logs at info' || { echo "$out"; return 1; }
+  assert_contains "$out" 'only at its next start' || return 1
+  _rex_server_cmdline() { printf '%s\n' /usr/bin/rex server run --log-format text --log-level warn; }
+  out="$(doctor_rex_log_level_lines 2>&1)" || return 1
+  assert_contains "$out" 'Rex server (pid 4242) logs at warn' || { echo "$out"; return 1; }
+  case "$out" in *'logs at info'*) echo 'a server with the setting was named'; return 1 ;; esac
+  _rex_server_cmdline() { return 1; }
+  out="$(doctor_rex_log_level_lines 2>&1)" || return 1
+  assert_contains "$out" 'cannot read the command line of the Rex server (pid 4242)' || { echo "$out"; return 1; }
+  _rex_server_status() { return 1; }
+  out="$(doctor_rex_log_level_lines 2>&1)" || return 1
+  [ -z "$out" ] || { echo "no server answered, yet: $out"; return 1; }
+  return 0
+}
+
+# ── b253 rework: the binary must name the flag, links are refused, the box
+# config can keep the owner's level. Stand-in rex answers `server run|start
+# --help`; REX_FAKE_NO_LOG drops the flag from its help, REX_FAKE_HANG makes it
+# sleep past the probe's deadline.
+_rexlog_fake_rex() { # <dir> -> writes <dir>/rex and points CEL_REX_BIN at it
+  mkdir -p "$1"
+  cat > "$1/rex" <<'SH'
+#!/bin/sh
+if [ "$1" = server ] && { [ "$2" = run ] || [ "$2" = start ]; } && [ "$3" = --help ]; then
+  [ -z "${REX_FAKE_HANG:-}" ] || exec sleep 30
+  [ -z "${REX_FAKE_SLOW:-}" ] || sleep 1
+  echo "      --log-format FORMAT   write server logs as FORMAT"
+  [ -n "${REX_FAKE_NO_LOG:-}" ] || echo "      --log-level LEVEL     log at LEVEL and above"
+  exit 0
+fi
+exit 1
+SH
+  chmod +x "$1/rex"
+  export CEL_REX_BIN="$1/rex"
+}
+
+test_rex_log_level_refuses_a_binary_that_does_not_name_the_flag() {
+  _rexlog_setup
+  _rexlog_fake_rex "$T/old"
+  sed -i "s|$T/bin/rex|$T/old/rex|" "$DROPIN"; cp "$DROPIN" "$T/owner.orig"
+  export REX_FAKE_NO_LOG=1
+  local out rc=0
+  out="$(rex_log_level_units 2>&1)" || rc=$?
+  unset REX_FAKE_NO_LOG
+  assert_eq "$rc" 1 || { echo "$out"; return 1; }
+  assert_contains "$out" "$T/old/rex (the unit's rex) does not name --log-level" || return 1
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  ! grep -q daemon-reload "$RLOG_LOG" || { echo 'the unit was reloaded'; return 1; }
+}
+
+test_rex_log_level_leaves_the_unit_when_the_binary_does_not_answer() {
+  _rexlog_setup
+  _rexlog_fake_rex "$T/hang"
+  sed -i "s|$T/bin/rex|$T/hang/rex|" "$DROPIN"; cp "$DROPIN" "$T/owner.orig"
+  export REX_FAKE_HANG=1
+  local start rc=0 out
+  start="$(date +%s)"
+  out="$(rex_log_level_units 2>&1)" || rc=$?
+  unset REX_FAKE_HANG
+  assert_eq "$rc" 1 || return 1
+  [ "$(( $(date +%s) - start ))" -lt 10 ] || { echo 'the probe was not bounded'; return 1; }
+  assert_contains "$out" 'does not name --log-level' || return 1
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")"
+}
+
+test_rex_server_start_argv_omits_the_flag_when_the_binary_lacks_it() {
+  local d words start
+  d="$(mktemp -d)"
+  export CEL_CONFIG_FILE="$d/none.yaml"
+  _rexlog_fake_rex "$d/old"
+  export REX_FAKE_NO_LOG=1
+  words="$(_rex_server_start_argv running 2>"$d/err")" || return 1
+  unset REX_FAKE_NO_LOG
+  case "$words" in *--log-level*) echo 'the flag went to a binary that does not name it'; return 1 ;; esac
+  assert_contains "$(cat "$d/err")" 'has no --log-level' || return 1
+  _rexlog_fake_rex "$d/hang"
+  export REX_FAKE_HANG=1
+  start="$(date +%s)"
+  words="$(_rex_server_start_argv running 2>/dev/null)" || return 1
+  unset REX_FAKE_HANG
+  [ "$(( $(date +%s) - start ))" -lt 10 ] || { echo 'the start probe was not bounded'; return 1; }
+  case "$words" in *--log-level*) echo 'a silent binary got the flag'; return 1 ;; esac
+  _rexlog_fake_rex "$d/ok"
+  words="$(_rex_server_start_argv running)" || return 1
+  assert_eq "$(tail -n 2 <<<"$words")" "$(printf -- '--log-level\nwarn')"
+}
+
+test_rex_log_level_refuses_a_linked_drop_in() {
+  _rexlog_setup
+  local real="$T/elsewhere/tailscale.conf"
+  mkdir -p "$T/elsewhere"; cp "$DROPIN" "$real"; cp "$real" "$T/real.orig"
+  rm -f "$DROPIN"; ln -s "$real" "$DROPIN"
+  local out rc=0
+  out="$(rex_log_level_units 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; return 1; }
+  assert_contains "$out" "$DROPIN is a link" || return 1
+  [ -L "$DROPIN" ] || { echo 'the link was replaced by a plain file'; return 1; }
+  assert_eq "$(cat "$real")" "$(cat "$T/real.orig")"
+}
+
+test_rex_log_level_refuses_a_linked_drop_in_folder() {
+  _rexlog_setup
+  local real="$T/dotfiles/rex.service.d"
+  mkdir -p "$real"; mv "$DROPIN" "$real/tailscale.conf"; cp "$real/tailscale.conf" "$T/real.orig"
+  rmdir "$CEL_SYSTEMD_DIR/rex.service.d"; ln -s "$real" "$CEL_SYSTEMD_DIR/rex.service.d"
+  local out rc=0
+  out="$(rex_log_level_units 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; return 1; }
+  assert_contains "$out" "is a link" || return 1
+  [ -L "$CEL_SYSTEMD_DIR/rex.service.d" ] || { echo 'the folder link was replaced'; return 1; }
+  assert_eq "$(cat "$real/tailscale.conf")" "$(cat "$T/real.orig")"
+}
+
+_rexlog_config() { # <yaml text> -> a box config the test names
+  local d; d="$(mktemp -d)"
+  export CEL_CONFIG_FILE="$d/config.yaml"
+  printf '%s\n' "$1" > "$CEL_CONFIG_FILE"
+}
+
+test_rex_log_level_keep_leaves_the_unit_and_the_start_alone() {
+  _rexlog_setup
+  _rexlog_config 'rex:
+  log_level: keep'
+  local out
+  out="$(rex_log_level_units --dry-run 2>&1)" || return 1
+  assert_contains "$out" 'rex.log_level is keep' || return 1
+  rex_log_level_units >/dev/null || return 1
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  [ ! -e "$XDG_STATE_HOME/cel/rex-unit" ] || { echo 'keep kept a copy'; return 1; }
+  local words
+  _rexlog_fake_rex "$T/keep"
+  words="$(_rex_server_start_argv running)" || return 1
+  case "$words" in *--log-level*) echo 'keep still starts with the flag'; return 1 ;; esac
+  return 0
+}
+
+test_rex_log_level_refuses_an_unknown_or_unreadable_setting() {
+  _rexlog_setup
+  _rexlog_config 'rex:
+  log_level: debug'
+  rex_log_level_units >/dev/null 2>&1 && { echo 'an unknown setting was acted on'; return 1; }
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  _rexlog_config 'rex: [
+  log_level'
+  rex_log_level_units >/dev/null 2>&1 && { echo 'an unreadable config was acted on'; return 1; }
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  ! grep -q daemon-reload "$RLOG_LOG" 2>/dev/null || { echo 'reloaded on refusal'; return 1; }
+  return 0
+}
+
+test_doctor_says_what_is_left_to_do_for_the_rex_log_level() {
+  _rexlog_setup
+  local out own="$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf"
+  source "$CEL_ROOT/lib/doctor.sh"
+  _rex_server_status() { printf '{"pid":4242,"instance_id":"i"}'; }
+  _rex_server_cmdline() { printf '%s\n' /usr/bin/rex server run --log-format text; }
+  _says() { out="$(doctor_rex_log_level_lines 2>&1)"; [[ "$out" == *"$2"* ]] || { echo "$1: $out"; return 1; }; }
+  _says 'not written yet' "cel setup writes --log-level warn into its unit" || return 1
+  rex_log_level_units >/dev/null || return 1
+  _says "on the owner's line" "its unit already names --log-level warn, so the next restart applies it" || return 1
+  sed -i 's/ --log-level warn/ --log-level debug/' "$DROPIN"
+  _says 'a level the owner chose' "its unit names --log-level debug, which cel leaves as it is" || return 1
+  rm -f "$DROPIN"; rex_log_level_units >/dev/null || return 1
+  [ -f "$own" ] || { echo "no drop-in of cel's"; return 1; }
+  _says "in cel's own drop-in" "its unit already names --log-level warn, so the next restart applies it" || return 1
+  printf '[Service]\nExecStart=\nExecStart="%s/bin/rex" server run\n' "$T" >"$DROPIN"
+  _says 'a unit cel refuses' "cel leaves its unit as it is; cel setup --preview-rex-log says why" || return 1
+}
+
+test_doctor_takes_keep_as_the_owners_choice() {
+  _rexlog_setup
+  local out
+  _rexlog_config 'rex:
+  log_level: keep'
+  source "$CEL_ROOT/lib/doctor.sh"
+  _rex_server_status() { printf '{"pid":4242,"instance_id":"i"}'; }
+  _rex_server_cmdline() { printf '%s\n' /usr/bin/rex server run --log-format text; }
+  out="$(doctor_rex_log_level_lines 2>&1)" || return 1
+  assert_contains "$out" 'rex.log_level is keep' || { echo "$out"; return 1; }
+  case "$out" in *'logs at info'*) echo 'keep was named as a fault'; return 1 ;; esac
+  return 0
+}
+
+# cel setup --preview-rex-log prints the unit change and writes nothing else.
+test_setup_preview_rex_log_prints_the_plan_and_changes_nothing() {
+  _rexlog_setup
+  source "$CEL_ROOT/lib/install.sh"
+  local out
+  out="$(cmd_setup --preview-rex-log 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" 'would edit' || return 1
+  assert_contains "$out" '--log-level warn' || return 1
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")" || return 1
+  [ ! -e "$XDG_STATE_HOME/cel/rex-unit" ] || { echo 'the preview kept a copy'; return 1; }
+  ! grep -q daemon-reload "$RLOG_LOG" 2>/dev/null || { echo 'the preview reloaded systemd'; return 1; }
+  return 0
+}
+
+# b253 review round 3. The command comes from the unit systemd really loads
+# (FragmentPath), so a full override keeps its arguments; no answer changes
+# nothing; cel's own drop-in sorts first and yields to an owner's ExecStart;
+# two runs at once write the flag once; a systemd `;` separator is refused.
+_rexlog_override_unit() { # <path> -> a full unit that runs the stand-in with the box's arguments
+  mkdir -p "$(dirname "$1")"
+  printf '[Unit]\nDescription=Rex Personal Server\n[Service]\nType=notify\nExecStart=%s/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878\n' "$T" > "$1"
+}
+
+test_rex_log_level_takes_the_command_from_a_full_unit_override() {
+  _rexlog_setup
+  rm -f "$DROPIN"
+  export RLOG_FRAG="$CEL_SYSTEMD_DIR/rex.service"
+  _rexlog_override_unit "$RLOG_FRAG"
+  rex_log_level_units >/dev/null || { echo 'the override was not written'; return 1; }
+  local own="$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf"
+  [ -f "$own" ] || { echo 'no cel drop-in'; return 1; }
+  grep -qx "ExecStart=$T/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878 --log-level warn" "$own" \
+    || { echo "the override's arguments were lost:"; cat "$own"; return 1; }
+}
+
+test_rex_log_level_takes_the_command_from_an_etc_unit_override() {
+  _rexlog_setup
+  rm -f "$DROPIN"
+  export RLOG_FRAG="$T/etc/systemd/user/rex.service"
+  _rexlog_override_unit "$RLOG_FRAG"
+  rex_log_level_units >/dev/null || { echo 'the /etc override was not written'; return 1; }
+  grep -qx "ExecStart=$T/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878 --log-level warn" \
+    "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" || { echo "the /etc override's arguments were lost"; return 1; }
+}
+
+test_rex_log_level_changes_nothing_when_systemd_does_not_answer() {
+  _rexlog_setup
+  rm -f "$DROPIN"
+  export RLOG_NOSHOW=1
+  local out rc=0
+  out="$(rex_log_level_units 2>&1)" || rc=$?
+  unset RLOG_NOSHOW
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" 'FragmentPath' || { echo "$out"; return 1; }
+  [ ! -e "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ] || { echo 'a drop-in was written with no answer'; return 1; }
+  ! grep -q daemon-reload "$RLOG_LOG" || { echo 'systemd was reloaded with no answer'; return 1; }
+}
+
+test_rex_log_level_cels_own_dropin_yields_to_a_later_owner_line() {
+  _rexlog_setup
+  rm -f "$DROPIN"
+  rex_log_level_units >/dev/null || return 1
+  local own="$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" owner="$CEL_SYSTEMD_DIR/rex.service.d/10-tailscale.conf"
+  [ -f "$own" ] || { echo 'cel drop-in not named 00-'; return 1; }
+  printf '[Service]\nExecStart=\nExecStart=%s/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878\n' "$T" > "$owner"
+  rex_log_level_units >/dev/null || { echo 'the owner line was not set'; return 1; }
+  [ ! -e "$own" ] || { echo "cel's drop-in survived an owner's ExecStart"; return 1; }
+  grep -qx "ExecStart=$T/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878 --log-level warn" "$owner" \
+    || { echo 'the owner line lacks the flag'; cat "$owner"; return 1; }
+  assert_eq "$(grep -o -- '--log-level' "$owner" | wc -l | tr -d ' ')" 1 || return 1
+  rex_log_level_units >/dev/null || return 1
+  assert_eq "$(grep -o -- '--log-level' "$owner" | wc -l | tr -d ' ')" 1
+}
+
+test_rex_log_level_two_runs_at_once_write_the_flag_once() {
+  _rexlog_setup
+  _rexlog_fake_rex "$T/slow"
+  sed -i "s|$T/bin/rex|$T/slow/rex|" "$DROPIN"; cp "$DROPIN" "$T/owner.orig"
+  export REX_FAKE_SLOW=1
+  ( rex_log_level_units >"$T/a.out" 2>&1 ) & local a=$!
+  ( rex_log_level_units >"$T/b.out" 2>&1 ) & local b=$!
+  wait "$a"; wait "$b"
+  unset REX_FAKE_SLOW
+  assert_eq "$(grep -o -- '--log-level' "$DROPIN" | wc -l | tr -d ' ')" 1 || { cat "$DROPIN"; return 1; }
+}
+
+test_rex_log_level_refuses_a_command_with_a_systemd_separator() {
+  _rexlog_setup
+  printf '[Service]\nExecStart=\nExecStart=%s/bin/rex server run --log-format text ; /bin/true x\n' "$T" > "$DROPIN"
+  cp "$DROPIN" "$T/owner.orig"
+  rex_log_level_units >/dev/null 2>&1 && { echo 'a command with a separator was edited'; return 1; }
+  assert_eq "$(cat "$DROPIN")" "$(cat "$T/owner.orig")"
+}
+
+# b253 round 2. Cel's own drop-in is never an input: each run works out the
+# command that would run without it and makes the disk match. The table runs
+# each step from what the step before left on disk; every step is run twice,
+# and the second run must change nothing and say nothing.
+_rexlog_effective() { # -> the command systemd would run: the unit file's, then each drop-in in order, each ExecStart= reset clearing it
+  local cmd="" f line frag="${RLOG_FRAG:-$CEL_REX_PACKAGE_UNIT}"
+  for f in "$frag" "$CEL_SYSTEMD_DIR"/rex.service.d/*.conf; do
+    [ -f "$f" ] || continue
+    while IFS= read -r line; do
+      case "$line" in ExecStart=*) cmd="${line#ExecStart=}" ;; esac
+    done < "$f"
+  done
+  printf '%s' "$cmd"
+}
+
+_rexlog_snapshot() { # the disk under the unit folder: every file's name and checksum
+  find "$CEL_SYSTEMD_DIR" -type f -exec cksum {} + | sort
+}
+
+_rexlog_want_config() { # <warn|keep>
+  printf 'rex:\n  log_level: %s\n' "$1" > "$CEL_CONFIG_FILE"
+}
+
+_rexlog_step() { # <name> <expected effective command> [--no-reload-check]
+  local name="$1" want="$2" out rc before reloads got
+  out="$(rex_log_level_units 2>&1)"; rc=$?
+  [ "$rc" = 0 ] || { echo "$name: rc $rc: $out"; return 1; }
+  got="$(_rexlog_effective)"
+  [ "$got" = "$want" ] || { echo "$name: effective command [$got], want [$want]"; return 1; }
+  before="$(_rexlog_snapshot)"; reloads="$(grep -c daemon-reload "$RLOG_LOG")"
+  out="$(rex_log_level_units 2>&1)"; rc=$?
+  [ "$rc" = 0 ] || { echo "$name: second run rc $rc: $out"; return 1; }
+  [ "$(_rexlog_snapshot)" = "$before" ] || { echo "$name: the second run changed the disk"; return 1; }
+  [ "$(grep -c daemon-reload "$RLOG_LOG")" = "$reloads" ] || { echo "$name: the second run reloaded systemd"; return 1; }
+  [ -z "$out" ] || { echo "$name: the second run said: $out"; return 1; }
+  [ "$(_rexlog_effective)" = "$want" ] || { echo "$name: the second run changed the effective command"; return 1; }
+}
+
+test_rex_log_level_table_each_step_from_the_disk_before() {
+  _rexlog_setup
+  local T_OVR="$T/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878"
+  local T_OVR2="$T/bin/rex server run --log-format text --tailscale --extra-listen tailnet://:7878 --extra-listen http://127.0.0.1:7979"
+  local T_PKG="$T/bin/rex server run --log-format text"
+  local OVR="$CEL_SYSTEMD_DIR/rex.service" OWNER="$CEL_SYSTEMD_DIR/rex.service.d/10-tailscale.conf"
+  _rexlog_want_config warn
+  rm -f "$DROPIN"
+
+  # 1. package only: cel's own drop-in carries the package's command and the flag
+  _rexlog_step 'package only' "$T_PKG --log-level warn" || return 1
+  [ -f "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ] || { echo 'package only: no cel drop-in'; return 1; }
+
+  # 2. the owner adds a full override with --tailscale and --extra-listen
+  _rexlog_override_unit "$OVR"; export RLOG_FRAG="$OVR"
+  _rexlog_step 'full override added' "$T_OVR --log-level warn" || return 1
+
+  # 3. the owner edits the override: a second listener
+  printf '[Service]\nExecStart=%s\n' "$T_OVR2" > "$OVR"
+  _rexlog_step 'override edited' "$T_OVR2 --log-level warn" || return 1
+
+  # 4. the owner adds a drop-in with his own ExecStart: the flag goes on his line, cel's file goes
+  printf '[Service]\nExecStart=\nExecStart=%s\n' "$T_OVR" > "$OWNER"
+  _rexlog_step 'drop-in added' "$T_OVR --log-level warn" || return 1
+  [ ! -e "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ] || { echo 'drop-in added: cel drop-in still on disk'; return 1; }
+  assert_eq "$(grep -o -- '--log-level' "$OWNER" | wc -l | tr -d ' ')" 1 || return 1
+
+  # 5. the drop-in is removed: the override's command, with the flag again
+  rm -f "$OWNER"
+  _rexlog_step 'drop-in removed' "$T_OVR2 --log-level warn" || return 1
+
+  # 6. the override is removed: the package's command
+  rm -f "$OVR"; unset RLOG_FRAG
+  _rexlog_step 'override removed' "$T_PKG --log-level warn" || return 1
+
+  # 7. the package's ExecStart changes
+  printf '[Unit]\nDescription=Rex\n[Service]\nType=notify\nExecStart=%s/bin/rex server run --log-format json\n' "$T" > "$CEL_REX_PACKAGE_UNIT"
+  _rexlog_step 'package command changed' "$T/bin/rex server run --log-format json --log-level warn" || return 1
+
+  # 8. the fragment names its own level: it stands, and cel's file goes
+  printf '[Unit]\nDescription=Rex\n[Service]\nType=notify\nExecStart=%s/bin/rex server run --log-format json --log-level error\n' "$T" > "$CEL_REX_PACKAGE_UNIT"
+  _rexlog_step 'fragment names its own level' "$T/bin/rex server run --log-format json --log-level error" || return 1
+  [ ! -e "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ] || { echo 'fragment names its level: cel drop-in still on disk'; return 1; }
+
+  # 9. back to a fragment without a level: cel's file returns
+  printf '[Unit]\nDescription=Rex\n[Service]\nType=notify\nExecStart=%s/bin/rex server run --log-format json\n' "$T" > "$CEL_REX_PACKAGE_UNIT"
+  _rexlog_step 'fragment without a level again' "$T/bin/rex server run --log-format json --log-level warn" || return 1
+
+  # 10. keep: cel's own drop-in goes and nothing else changes
+  _rexlog_want_config keep
+  _rexlog_step 'keep' "$T/bin/rex server run --log-format json" || return 1
+  [ ! -e "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ] || { echo 'keep: cel drop-in still on disk'; return 1; }
+
+  # 11. warn again: the flag comes back
+  _rexlog_want_config warn
+  _rexlog_step 'warn again' "$T/bin/rex server run --log-format json --log-level warn" || return 1
+}
+
+test_rex_log_level_names_an_owners_line_whose_rex_does_not_know_the_flag() {
+  _rexlog_setup
+  rex_log_level_units >/dev/null || return 1 # the flag is on the owner's line
+  local before out; before="$(cat "$DROPIN")"
+  out="$(rex_log_level_units 2>&1)" || return 1
+  [ -z "$out" ] || { echo "a rex that knows the flag: $out"; return 1; }
+  export REX_FAKE_NO_LOG=1
+  out="$(rex_log_level_units 2>&1)" || { unset REX_FAKE_NO_LOG; return 1; }
+  unset REX_FAKE_NO_LOG
+  assert_contains "$out" "$DROPIN starts $T/bin/rex with --log-level, which that rex does not know, so Rex would not start" || return 1
+  assert_eq "$(cat "$DROPIN")" "$before"
+}
+
+# A REFUSAL LEAVES NOTHING OF CEL'S IN FORCE: cel wrote its drop-in for a package-only unit, then something changed that
+# cel refuses to act on. Its drop-in still holds the old command, so it goes, and the command that runs is the owner's.
+test_rex_log_level_a_refusal_removes_cels_own_dropin_so_the_owners_command_runs() {
+  _rexlog_setup
+  local own="$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ovr="$CEL_SYSTEMD_DIR/rex.service" what out rc
+  local args='--log-format text --tailscale --extra-listen tailnet://:7878'
+  _rexlog_want_config warn
+  rm -f "$DROPIN"
+  for what in wrapped quoted two-commands no-flag no-answer reload; do
+    unset RLOG_FRAG RLOG_NOSHOW REX_FAKE_NO_LOG; rm -f "$ovr" "$RLOG_RELOAD_FAIL"
+    rex_log_level_units >/dev/null 2>&1 || { echo "$what: the package-only run failed"; return 1; }
+    [ -f "$own" ] || { echo "$what: no cel drop-in to start from"; return 1; }
+    export RLOG_FRAG="$ovr"
+    case "$what" in
+      wrapped) printf '[Service]\nExecStart=%s/bin/rex server run --log-format text \\\n  --tailscale --extra-listen tailnet://:7878\n' "$T" >"$ovr" ;;
+      quoted) printf '[Service]\nExecStart=%s/bin/rex server run --log-format "text" --tailscale\n' "$T" >"$ovr" ;;
+      two-commands) printf '[Service]\nExecStart=%s/bin/rex server run %s ; /bin/true x\n' "$T" "$args" >"$ovr" ;;
+      no-flag) printf '[Service]\nExecStart=%s/bin/rex server run %s\n' "$T" "$args" >"$ovr"; export REX_FAKE_NO_LOG=1 ;;
+      no-answer) printf '[Service]\nExecStart=%s/bin/rex server run %s\n' "$T" "$args" >"$ovr"; export RLOG_NOSHOW=1 ;;
+      reload) printf '[Service]\nExecStart=%s/bin/rex server run %s\n' "$T" "$args" >"$ovr"; echo x >"$RLOG_RELOAD_FAIL" ;;
+    esac
+    cp "$ovr" "$T/ovr.orig"
+    if [ "$what" = wrapped ]; then # a dry run says it and removes nothing
+      out="$(rex_log_level_units --dry-run 2>&1)" && { echo "a dry run of a refusal passed"; return 1; }
+      assert_contains "$out" "would remove $own" || return 1
+      [ -f "$own" ] || { echo 'a dry run removed the drop-in'; return 1; }
+    fi
+    rc=0; out="$(rex_log_level_units 2>&1)" || rc=$?
+    [ "$rc" = 1 ] || { echo "$what: rc $rc: $out"; return 1; }
+    [ ! -e "$own" ] || { echo "$what: cel's drop-in still overrides the owner's unit"; return 1; }
+    assert_contains "$out" "removed cel's own drop-in" || return 1
+    case "$what:$out" in reload:*"systemd did not reload"*) ;; reload:*) echo "a failed reload was not said: $out"; return 1 ;; *"systemd did not reload"*) echo "$what: said a reload failed"; return 1 ;; esac
+    cmp -s "$ovr" "$T/ovr.orig" || { echo "$what: the owner's unit was changed"; return 1; }
+    assert_eq "$(_rexlog_effective)" "$(sed -n 's/^ExecStart=//p' "$ovr")" || { echo "$what: not the owner's command"; return 1; }
+  done
+  unset RLOG_FRAG RLOG_NOSHOW REX_FAKE_NO_LOG; rm -f "$RLOG_RELOAD_FAIL"
+  # a file of that name that is not cel's, and a link, are never removed
+  printf '[Service]\nExecStart=\nExecStart="%s/bin/rex" server run --tailscale\n' "$T" >"$own"
+  _rex_log_level_withdraw; [ -f "$own" ] || { echo "a file that is not cel's was removed"; return 1; }
+  # with no Rex unit left at all, cel's own drop-in goes too, and a second run is quiet
+  rm -f "$own" "$ovr"; rex_log_level_units >/dev/null 2>&1 || return 1
+  export RLOG_EMPTY=1
+  rex_log_level_units >/dev/null 2>&1 || { echo 'no unit: refused'; return 1; }
+  [ ! -e "$own" ] || { echo "no unit: cel's drop-in stayed"; return 1; }
+  out="$(rex_log_level_units 2>&1)" || return 1
+  [ -z "$out" ] || { echo "no unit: the second run said: $out"; return 1; }
+  unset RLOG_EMPTY
+}
+
+# No rex.service at all: systemd names no unit (empty FragmentPath), which is
+# quiet, not a warning at every setup and update.
+test_rex_log_level_is_quiet_when_there_is_no_rex_unit() {
+  _rexlog_setup
+  rm -f "$DROPIN" "$CEL_REX_PACKAGE_UNIT"
+  export RLOG_EMPTY=1
+  local out rc=0
+  out="$(rex_log_level_units 2>&1)" || rc=$?
+  unset RLOG_EMPTY
+  assert_eq "$rc" 0 || return 1
+  [ -z "$out" ] || { echo "a missing unit was named: $out"; return 1; }
+  [ ! -e "$CEL_SYSTEMD_DIR/rex.service.d/00-cel-log-level.conf" ] || { echo 'a drop-in was written for no unit'; return 1; }
 }

@@ -222,6 +222,7 @@ Path is `cel_config_file` (`lib/config.sh:12`): `$CEL_CONFIG_FILE`, else `$XDG_D
 | `agent_memory.swap_max_mb` | Swap cap per Rex agent scope (MemorySwapMax) | whole MB, at least 0 | 25% of SwapTotal | box | owner, hand edit | next Rex agent launch | no | `lib/rex.sh:555` |
 | `agent_memory.oom_policy` | What an out-of-memory kill of one agent does to its scope | `continue` / `kill` / `stop` (any other value is `continue`) | `continue` | box | owner, hand edit | next Rex agent launch | no | `lib/rex.sh:552-553` |
 | `rex.extra_listen` | Extra Rex endpoints the server listens on, each one word (`scheme://…`) | list of endpoint strings | none | box | owner, hand edit | restart the Rex server | no | `lib/rex.sh:2391-2412` |
+| `rex.log_level` | Rex's log level: `warn` writes `--log-level warn` into the Rex unit and starts servers with it; `keep` leaves the owner's own level alone | `warn` / `keep` (any other value, or an unreadable config, leaves the unit alone and is named) | `warn` | box | owner, hand edit | Rex's next restart | no | `lib/rex.sh` (`_rex_log_level_wanted`) |
 
 ### 3d. Core (box-level coordinator agent)
 

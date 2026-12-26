@@ -218,6 +218,8 @@ impl Drop for Fx {
 
 impl Fx {
     pub fn new() -> Fx {
+        // the growing-log check files its Home notice in the fixture's inbox
+        cel_format::mailboxes::keep_files_for_tests();
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let h = std::env::temp_dir().join(format!(
             "cel-headroom-test-{}-{}",
@@ -313,6 +315,11 @@ impl Fx {
             Controller::with_budget(&self.h, &self.config, pass, handler, reserve, Box::new(sys))
                 .unwrap();
         c.env = self.env.clone();
+        // Every fixture reads its own logs and writes its own inbox, never the
+        // box's /var/log or the owner's inbox.
+        c.log_syslog = self.h.join("var/log/syslog");
+        c.log_journal = self.h.join("var/log/journal");
+        c.log_inbox = self.h.join("inbox");
         c
     }
 

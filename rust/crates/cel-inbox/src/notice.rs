@@ -57,11 +57,12 @@ pub enum Filed {
 /// steward, a product's empty Rex session it closed; `spend` - cel sandbox, at
 /// each USD 50 step) and what agents report (`landed`, `rebased`; `talk` -
 /// `cel talk reply`, a product's lead telling the owner what it made of a voice
-/// talk; `choice` - a decision made within the agent's existing authority).
+/// talk; `choice` - a decision made within the agent's existing authority;
+/// `disk` - cel disk, a system log that grows faster than 2 GiB a day).
 /// Anything else - blocked, down, ceiling, escalation - needs a person
 /// and is a question or root mail, never a notice.
 pub const KINDS: &[&str] = &[
-    "landed", "rebased", "restart", "session", "spend", "talk", "choice",
+    "landed", "rebased", "restart", "session", "spend", "talk", "choice", "disk",
 ];
 
 pub fn kind_ok(k: &str) -> bool {
