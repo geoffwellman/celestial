@@ -242,6 +242,12 @@ SH
   chmod +x "$T/bin/git"
   printf '0.6.0\n' > "$SP_FX/latest"
   sp_save; sp_case newer update_check
+  # origin could not be asked (an empty answer, lib/version.sh): the marker stays as it is. The bash step failed here,
+  # as the read itself did, so this case is the Rust step's alone
+  : > "$SP_FX/latest"
+  sp_save; sp_new "$T/new.r/unread" update_check
+  assert_contains "$(sp_got unread state)" "0.6.0" || { echo "an unread release took the marker down"; sp_teardown; return 1; }
+  assert_eq "$(sp_got unread rc)" "$(sp_got newer rc)" || { sp_teardown; return 1; }
   # from where the newer release left the box: its marker comes down
   printf '0.5.0\n' > "$SP_FX/latest"
   sp_save; sp_case same update_check

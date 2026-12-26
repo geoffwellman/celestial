@@ -393,7 +393,11 @@ fn update(t: &mut Tick) -> Step<()> {
         return Err(End::Fail(latest.status));
     }
     let (v, latest) = (v.out, latest.out);
-    if !latest.is_empty() && t.ok(&["cel_version_lt", &v, &latest])? {
+    // origin could not be asked: what the last answer left stands
+    if latest.is_empty() {
+        return Ok(());
+    }
+    if t.ok(&["cel_version_lt", &v, &latest])? {
         write_marker(&dir, &marker, &format!("{latest}\n"))?;
         warn(&format!(
             "celestial v{latest} is out (installed v{v}) - run: cel update"
