@@ -26,7 +26,7 @@ use cel_format::lock;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Opens `path` for reading, however it is closed. The mode is the same after.
 /// A missing file is `NotFound`, as a plain open says.
@@ -66,6 +66,40 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// Holds a workspace's closed files readable for as long as it lives, for a reader
+/// that opens them with a plain open (cel-format's `Files`, which verify reads the
+/// sealed copy through). A file with no owner read bit is given 0400 and put back at
+/// its own mode when this drops; a file that is readable already is left alone. A
+/// kill while it is held leaves the files at 0400, and the next look closes them. A
+/// file that cannot be put back stays at 0400 for the same reason.
+pub(crate) struct Readable(Vec<(PathBuf, u32)>);
+
+pub(crate) fn readable(dir: &Path, ws: &str) -> io::Result<Readable> {
+    // Built in place, so an error part-way drops what was opened and puts it back.
+    let mut held = Readable(Vec::new());
+    for file in crate::switch::sealable_files(dir, ws)? {
+        let mode = match mode_of(&file) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if mode & 0o400 != 0 {
+            continue;
+        }
+        set_mode(&file, mode | 0o400)?;
+        held.0.push((file, mode));
+    }
+    Ok(held)
+}
+
+impl Drop for Readable {
+    fn drop(&mut self) {
+        for (file, mode) in self.0.drain(..).rev() {
+            let _ = set_mode(&file, mode);
+        }
+    }
 }
 
 /// Sets `path`'s mode, under the folder's lock (see the module comment).

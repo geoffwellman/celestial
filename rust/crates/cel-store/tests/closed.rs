@@ -42,7 +42,18 @@ fn a_verify_of_a_switched_workspace_reads_its_closed_cursors() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    assert_eq!(cel_store::cli::main(&args), 0, "verify of a switched workspace");
+    assert_eq!(
+        cel_store::cli::main(&args),
+        0,
+        "verify of a switched workspace"
+    );
+    for name in ["w.jsonl", "w.archive.jsonl", "w.ana.cursor"] {
+        assert_eq!(
+            mode(&d.join(name)),
+            0o000,
+            "{name} is closed again after the verify"
+        );
+    }
     std::fs::remove_dir_all(d).unwrap();
 }
 
