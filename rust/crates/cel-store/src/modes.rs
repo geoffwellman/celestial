@@ -91,6 +91,9 @@ pub(crate) fn readable(dir: &Path, ws: &str) -> io::Result<Readable> {
         set_mode(&file, mode | 0o400)?;
         held.0.push((file, mode));
     }
+    // A kill here is the test of this window: every file is left at 0400, readable by
+    // its owner and not writable, and the next look closes them.
+    crate::switch::kill_at("verify-readable");
     Ok(held)
 }
 

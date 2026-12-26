@@ -49,6 +49,7 @@ pub fn child_main() {
             _ => Err(c.failed.join("; ")),
         }),
         "restore" => restore(&dir, &ws),
+        "verify" => verify_it(&dir, &ws),
         "cursor" => cursor_write(&dir, &ws),
         "send-slowly" => slow_flush::set().and_then(|()| send_one(&dir, &ws)),
         "reconcile-slowly" => slow_flush::set().and_then(|()| reconcile(&dir, &ws)),
@@ -66,6 +67,18 @@ pub fn child_main() {
         Err(e) => println!("CHILD failed {}", one(&e.to_string())),
     }
     std::process::exit(0);
+}
+
+/// `cel store verify <ws>` as a person runs it: the command's status is its answer.
+fn verify_it(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
+    let args: Vec<String> = ["verify", "--from", dir.to_str().unwrap(), "--workspace", ws]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    Ok(match cel_store::cli::main(&args) {
+        0 => Ok("verified".to_string()),
+        code => Err(format!("verify exit {code}")),
+    })
 }
 
 pub fn child_cmd(
