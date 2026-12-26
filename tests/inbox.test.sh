@@ -1480,6 +1480,17 @@ _inbox_watch_bg() { # <parent-pid> <outfile> -> prints the watcher's pgid
   printf '%s' "$!"
 }
 _inbox_group_size() { ps -o pid= -g "$1" 2>/dev/null | grep -c . || true; }
+# Returns once the watcher of that group listens for mail, which it does after it has taken its place; fails after 20 s.
+_inbox_listens() { # <pgid>
+  local i p
+  for i in {1..200}; do
+    for p in $(ps -o pid= -g "$1" 2>/dev/null); do
+      ls -l "/proc/$p/fd" 2>/dev/null | grep inotify >/dev/null && return 0
+    done
+    sleep 0.1
+  done
+  echo "the watcher never listened"; return 1
+}
 
 test_inbox_watch_all_workspaces_is_a_bounded_process_group() {
   _inbox_registry_fixture
@@ -1506,7 +1517,7 @@ test_inbox_watch_is_single_per_parent_and_reader() {
   sleep 60 & local parent=$!
   local o1 o2; o1="$(mktemp)"; o2="$(mktemp)"
   local g1; g1="$(_inbox_watch_bg "$parent" "$o1")"
-  sleep 1
+  _inbox_listens "$g1" || return 1
   local g2; g2="$(_inbox_watch_bg "$parent" "$o2")"
   sleep 2.5
   assert_eq "$(_inbox_group_size "$g2")" "0"

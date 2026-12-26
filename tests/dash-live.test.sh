@@ -32,11 +32,6 @@ _live_launch() { # the dashboard on the state folder as it is: the first start, 
   _dash_launch "$T/dash.log" "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"acme/widget\"}],\"services\":[]}" "$T/bin:$PATH"
   base="http://127.0.0.1:$DASH_PORT/api/v2"
 }
-# A stand-in program swapped while the dashboard runs it: written beside and renamed over. Written in place, a start in that
-# moment fails ("Text file busy") or reads half a script.
-_live_stub() { # <name>, the script on stdin
-  cat > "$T/bin/.$1.new" && chmod +x "$T/bin/.$1.new" && mv -f "$T/bin/.$1.new" "$T/bin/$1"
-}
 _live_wait() {
   local i
   for i in {1..50}; do grep -Fq "$1" "$T/events" && return 0; sleep 0.1; done
@@ -138,7 +133,7 @@ test_live_agent_state_change_reaches_home() {
   curl -fsS "$base/home?ws=alpha" >/dev/null
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   local start; start=$(date +%s%3N)
-  printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
+  printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _dash_stub herdr
   # Herdr has no per-agent receipt. The steward's pane sample signals the change.
   printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
   # the first push may be a late part of the first answer, so this follows them as a page does
@@ -189,7 +184,7 @@ test_live_an_agent_change_shows_when_its_slow_read_is_done() {
   local i; for i in {1..30}; do curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="idle")' >/dev/null && break; sleep 0.2; done
   sleep 3.2 # past the re-read floor, as an agent that has been idle is
   cp -p "$T/bin/herdr" "$T/bin/herdr.base"
-  printf '#!/bin/sh\nsleep 1.8\nexec "%s/bin/herdr.base" "$@"\n' "$T" | _live_stub herdr
+  printf '#!/bin/sh\nsleep 1.8\nexec "%s/bin/herdr.base" "$@"\n' "$T" | _dash_stub herdr
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   local start; start="$(date +%s%3N)"
   jq '.agent_status="working"' "$CEL_REX_STATE/widget.json" > "$T/next" && mv "$T/next" "$CEL_REX_STATE/widget.json"
@@ -202,7 +197,7 @@ test_live_one_ask_after_an_agent_change_is_never_an_old_list_given_as_final() {
   _live_boot
   local i body; for i in {1..40}; do curl -fsS "$base/home?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
   sleep 3.2
-  printf '#!/bin/sh\nsleep 0.3\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
+  printf '#!/bin/sh\nsleep 0.3\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _dash_stub herdr
   printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
   body="$(curl -fsS "$base/home?ws=alpha")"
   jq -e 'any(.agents[]; .name == "widget-orch" and .status == "working") or (.loading | index("agents") != null)' <<<"$body" >/dev/null ||
@@ -218,7 +213,7 @@ test_live_a_page_on_its_saved_copy_is_told_when_the_live_answer_is_in() {
   local i body start
   for i in {1..60}; do curl -fsS "$base/home?ws=alpha" >/dev/null; compgen -G "$T/state/dash-saved/home.*" >/dev/null && break; sleep 0.2; done
   compgen -G "$T/state/dash-saved/home.*" >/dev/null || { echo "Home was never saved"; return 1; }
-  printf '#!/bin/sh\nsleep 2\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
+  printf '#!/bin/sh\nsleep 2\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _dash_stub herdr
   _dash_stop_group "$DASH_PID"; _live_launch
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   start="$(date +%s%3N)"
@@ -235,7 +230,7 @@ test_live_an_agent_change_just_after_a_read_still_shows_within_five_seconds() {
   local i start
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   for i in {1..40}; do curl -fsS "$base/home?ws=alpha" | jq -e '.loading | index("agents") | not' >/dev/null && break; sleep 0.1; done
-  printf '#!/bin/sh\nsleep 0.8\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _live_stub herdr
+  printf '#!/bin/sh\nsleep 0.8\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"}],\"workspaces\":[]}}'" | _dash_stub herdr
   start=$(date +%s%3N)
   printf '{"panes":[{"cwd":"%s/alpha","status":"working"}]}\n' "$T" >> "$CEL_SAMPLES_FILE"
   _live_follow 'home?ws=alpha' 'any(.agents[]; .name=="widget-orch" and .status=="working")' 5000 "$start"
@@ -243,7 +238,7 @@ test_live_an_agent_change_just_after_a_read_still_shows_within_five_seconds() {
 
 _live_slow_merged() { # a merged list that takes as long as $T/state/slow says, and answers as it was when asked
   printf '[]' > "$T/state/merged.json"
-  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) cat "$PRS_FILE" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json")"; echo x >> "%s/state/merged.asks"; [ ! -f "%s/state/slow" ] || sleep "$(cat "%s/state/slow")"; printf "%%s" "$l" ;; *) printf "[]" ;; esac\n' "$T" "$T" "$T" "$T" | _live_stub gh
+  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) cat "$PRS_FILE" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json")"; echo x >> "%s/state/merged.asks"; [ ! -f "%s/state/slow" ] || sleep "$(cat "%s/state/slow")"; printf "%%s" "$l" ;; *) printf "[]" ;; esac\n' "$T" "$T" "$T" "$T" | _dash_stub gh
   local i; for i in {1..30}; do curl -fsS "$base/news?ws=alpha" | jq -e '.loading == []' >/dev/null && break; sleep 0.2; done
 }
 _live_land_9() {
@@ -290,7 +285,7 @@ test_live_slow_failing_reads_do_not_drive_the_page() {
   # decisions are read by the plane's own cel, which finds its bash on the PATH
   printf '#!/bin/bash\ncase "$*" in *"/bin/cel decide list "*) echo decide >> "%s/runs"; sleep 1.3; exit 1 ;; esac\nexec /bin/bash "$@"\n' "$W" > "$W/bash"; chmod +x "$W/bash"
   PATH="$W:$PATH" _live_boot "$W/cel"
-  printf '#!/bin/sh\nsleep 1.3\nexit 1\n' | _live_stub herdr
+  printf '#!/bin/sh\nsleep 1.3\nexit 1\n' | _dash_stub herdr
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   curl -fsS "$base/home?ws=alpha" >/dev/null
   local start seen=0 n asks=0; start="$(date +%s)"
@@ -508,7 +503,7 @@ _live_slow_boot() { # the dashboard's cel and gh take 3 s while $T/state/slow is
   local W; W="$(mktemp -d)"
   printf '#!/usr/bin/env bash\necho "$*" >> "$CEL_DASH_STATE_DIR/cel.asks"\n[ ! -f "$CEL_DASH_STATE_DIR/slow" ] || sleep 3\nexec "%s/bin/cel" "$@"\n' "$CEL_ROOT" > "$W/cel"; chmod +x "$W/cel"
   _live_boot "$W/cel"
-  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json" 2>/dev/null || echo "[]")" ;; *) l="[]" ;; esac\n[ ! -f "%s/state/slow" ] || sleep 3\nprintf "%%s" "$l"\n' "$T" "$T" | _live_stub gh
+  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")" ;; *--state\\ merged*|*merged:*) l="$(cat "%s/state/merged.json" 2>/dev/null || echo "[]")" ;; *) l="[]" ;; esac\n[ ! -f "%s/state/slow" ] || sleep 3\nprintf "%%s" "$l"\n' "$T" "$T" | _dash_stub gh
 }
 _live_keeps() { # <url path> <jq: the rows' names, sorted> <the names before> <the names after> <the change...>
   local path="$1" names="$2" before="$3" after="$4" i body got asks=0 behind=0 t0 took quickest=99999; shift 4
@@ -665,7 +660,7 @@ _live_two_landings() { # <url path> <jq: the numbers of the open PRs it shows>
   _live_landed 9 10 11
   for i in {1..50}; do curl -fsS "$base/$1" | jq -e "$2 == [9,10,11]" >/dev/null && break; sleep 0.2; done
   [ "$i" -lt 50 ] || { echo "the open PRs never showed: $(curl -fsS "$base/$1" | cut -c1-600)" >&2; return 1; }
-  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")"; sleep 1.2; printf "%%s" "$l" ;; *) printf "[]" ;; esac\n' | _live_stub gh
+  printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ open*) l="$(cat "$PRS_FILE")"; sleep 1.2; printf "%%s" "$l" ;; *) printf "[]" ;; esac\n' | _dash_stub gh
   sleep 3.2
   _live_open "w=/api/v2/$(jq -rn --arg p "$1" '$p | @uri')"
   # the page is asking for the first landing when the second comes, a second on: five seconds from that one
@@ -753,7 +748,7 @@ test_live_an_agent_change_read_for_another_feed_still_reaches_home() {
   for i in {1..30}; do curl -fsS "$base/home?ws=alpha" | jq -e 'any(.agents[]; .name=="widget-orch" and .status=="working")' >/dev/null && break; sleep 0.2; done
   sleep 3.2
   cp -p "$T/bin/herdr" "$T/bin/herdr.base"
-  printf '#!/bin/sh\nsleep 0.9\nexec "%s/bin/herdr.base" "$@"\n' "$T" | _live_stub herdr
+  printf '#!/bin/sh\nsleep 0.9\nexec "%s/bin/herdr.base" "$@"\n' "$T" | _dash_stub herdr
   _live_open 'w=/api/v2/home%3Fws%3Dalpha'
   start="$(date +%s%3N)"
   jq '.agent_status="idle"' "$CEL_REX_STATE/widget.json" > "$T/next" && mv "$T/next" "$CEL_REX_STATE/widget.json"

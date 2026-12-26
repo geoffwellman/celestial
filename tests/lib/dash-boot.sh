@@ -32,3 +32,9 @@ _dash_stop_group() { # <pid>   (the pid is also the process-group id: see _dash_
   for i in $(seq 1 50); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
   wait "$pid" 2>/dev/null || true
 }
+
+# A stand-in program swapped while the dashboard runs it: written beside and renamed over. Written in place, a start in that
+# moment fails ("Text file busy") or reads half a script.
+_dash_stub() { # <name>, the script on stdin
+  cat > "$T/bin/.$1.new" && chmod +x "$T/bin/.$1.new" && mv -f "$T/bin/.$1.new" "$T/bin/$1"
+}
