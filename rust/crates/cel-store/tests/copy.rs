@@ -75,7 +75,7 @@ fn files(d: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .map(|e| e.unwrap().path())
         .filter(|p| p.is_file())
         .filter(|p| !p.to_string_lossy().ends_with(".lock") && !p.ends_with("w.db-shm"))
-        .map(|p| (p.clone(), fs::read(&p).unwrap()))
+        .map(|p| (p.clone(), read_as_cel(&p).unwrap()))
         .filter(|(p, bytes)| !bytes.is_empty() || !p.ends_with("w.db-wal"))
         .collect()
 }

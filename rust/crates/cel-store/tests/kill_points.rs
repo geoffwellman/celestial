@@ -502,7 +502,7 @@ fn an_empty_store_beside_sealed_files_is_refused_and_the_files_are_not_read() {
     let d = folder("empty-store");
     seed(&d, WS);
     switch_it(&d, WS);
-    let sealed = std::fs::read(d.join("w.jsonl")).unwrap();
+    let sealed = read_as_cel(&d.join("w.jsonl")).unwrap();
     for f in ["w.db", "w.db-wal", "w.db-shm"] {
         let _ = std::fs::remove_file(d.join(f));
     }
@@ -517,11 +517,15 @@ fn an_empty_store_beside_sealed_files_is_refused_and_the_files_are_not_read() {
         "a read refuses it: not the files' old mail"
     );
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         sealed,
         "the files are not touched"
     );
-    assert_eq!(mode(&d.join("w.jsonl")), 0o444);
+    assert_eq!(
+        mode(&d.join("w.jsonl")),
+        0o000,
+        "closed by the switch, and not opened by the refusal"
+    );
     std::fs::remove_dir_all(d).unwrap();
 }
 
