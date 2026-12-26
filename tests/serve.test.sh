@@ -732,6 +732,37 @@ test_serve_permanent_unit_outlives_any_ttl_idle_or_pressure() {
   _sp_down
 }
 
+# A server an agent started through omp's worker daemon is listed by `cel serve
+# list` like any other: its name is the service's, its owner the agent that
+# started it, and it is unledgered (its TTL column). The naming is `cel
+# process-owner`'s, tested in Rust; a stub stands in for the binary here. The
+# daemon's scope is an agent's old one, and that agent is not the owner.
+test_serve_list_shows_an_omp_service_under_the_agent_that_started_it() {
+  local t; t="$(mktemp -d)"
+  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_SERVE_PROC_ROOT="$t/proc" CEL_PROC="$t/proc"
+  export CEL_CONFIG_FILE="$t/config.yaml" CEL_PROCESS_OWNER_BIN="$t/cel-owner" CEL_SERVE_PROC_DATA=''
+  export CEL_SERVE_ADOPT_DATA='[{"pid":4321,"port":8123,"memory_mb":40,"age_seconds":900,"worktree":"/w/celestial","command":"node dash/server.mjs","managed":false},{"pid":4322,"port":8124,"memory_mb":40,"age_seconds":900,"worktree":"/w/widget","command":"node own.mjs","managed":false}]'
+  mkdir -p "$CEL_SERVE_STATE" "$t/proc/4321" "$t/proc/4322"
+  cat > "$t/cel-owner" <<'SH'
+#!/bin/bash
+# stands in for `cel process-owner <pid>`
+[ "$1" = process-owner ] || exit 2
+case "$2" in 4321) printf 'alpha-orch\tagent\tprobe-service\tdaemon\n' ;; 4322) printf 'widget-orch\tagent\t-\tdaemon\n' ;; *) exit 1 ;; esac
+SH
+  chmod +x "$t/cel-owner"
+  serve_fixture_alive 4321
+  serve_fixture_alive 4322
+  printf '0::/user.slice/user-1000.slice/user@1000.service/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796905532-55684.scope\n' | tee "$t/proc/4321/cgroup" > "$t/proc/4322/cgroup"
+  local out rc=0; out="$(cmd_serve list)" || rc=$?
+  unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_PROC_ROOT CEL_PROC CEL_CONFIG_FILE CEL_PROCESS_OWNER_BIN CEL_SERVE_PROC_DATA CEL_SERVE_ADOPT_DATA
+  rm -rf "$t"
+  assert_contains "$out" "probe-service" || return 1
+  assert_contains "$out" "alpha-orch" || return 1
+  assert_contains "$out" "unledgered" || return 1
+  case "$out" in *widget-orch*) echo "the list named the scope's agent: $out"; return 1 ;; esac
+  return "$rc"
+}
+
 test_serve_permanent_server_is_listed_with_owner_port_memory() {
   _sp_setup
   cmd_serve adopt shop-server --owner shop-orch --workspace alpha --permanent --port 8090 >/dev/null || { _sp_down; return 1; }
@@ -740,6 +771,12 @@ test_serve_permanent_server_is_listed_with_owner_port_memory() {
   local out; out="$(cmd_serve list)"
   assert_contains "$out" "shop-server" || { _sp_down; return 1; }
   assert_contains "$out" "permanent" || { _sp_down; return 1; }
+  # a record with no start and no request time is listed too, and does not end the list
+  local rec; rec="$(compgen -G "$CEL_SERVE_STATE/*.json" | head -n 1)"
+  jq 'del(.started_at, .last_request_at) | .name = "early-server"' "$rec" > "$CEL_SERVE_STATE/aaa.json"
+  out="$(cmd_serve list 2>&1)"
+  assert_contains "$out" "early-server" || { _sp_down; return 1; }
+  assert_contains "$out" "shop-server" || { _sp_down; return 1; }
   _sp_down
 }
 

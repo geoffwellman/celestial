@@ -954,6 +954,31 @@ serve_adopt_json() {
   for i in "${keep[@]}"; do printf '%s\n' "${cj[i]}"; done |
     jq -s 'map(. + {group:(.unit // .worktree // "unknown")}) | sort_by([-.memory_mb, (if (.pid // 0) > 0 then "pid:\(.pid)" else "unit:\(.unit)" end)])'
 }
+# OMP'S SERVICES IN THE LIST. A server an agent starts through omp's worker
+# daemon is unledgered, as a server started by hand is, and `cel serve list`
+# shows it beside the ledgered ones: NAME is the service's name, OWNER the
+# agent that started it (omp's shared services when that cannot be told), and
+# TTL says unledgered. The owner is `cel process-owner`'s answer, never the
+# scope the daemon sits in; what the agent of that scope runs itself is no
+# service, and not listed. The rows are the adopt scan's; adopting one is still
+# `cel serve adopt`'s to do.
+_serve_owner_bin() { printf '%s' "${CEL_PROCESS_OWNER_BIN:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin/current/cel}"; }
+serve_omp_rows() {
+  local cel row pid line owner kind svc daemon port mem age cmd name
+  cel="$(_serve_owner_bin)"
+  [ -x "$cel" ] || return 0
+  while IFS= read -r row; do
+    pid="$(jq -r '.pid // 0' <<<"$row")"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
+    line="$(CEL_PROC="${CEL_SERVE_PROC_ROOT:-/proc}" "$cel" process-owner "$pid" 2>/dev/null)" || continue
+    IFS=$'\t' read -r owner kind svc daemon <<<"$line"
+    [ "$daemon" = daemon ] && [ "$kind/$svc" != agent/- ] || continue
+    IFS=$'\x1f' read -r port mem age cmd < <(jq -r '[((.port // 0) | tostring), (((.memory_mb // 0) | tostring) + "M"), (((.age_seconds // 0) | tostring) + "s"), (.command // "")] | join("\u001f")' <<<"$row")
+    name="$svc"; [ -n "$name" ] && [ "$name" != - ] || name="pid:$pid"
+    printf '%-24s %-18s %-12s %-7s %-10s %-14s %-10s %s\n' "$name" "$owner" - "$port" "$mem" "$age" unledgered -
+    [ -z "$cmd" ] || printf '  runs %s\n' "$cmd"
+  done < <(serve_adopt_json | jq -c '.[]' 2>/dev/null)
+}
 # EXPLICIT ADOPTION ONLY. A TTL adoption takes a row `cel serve adopt` lists:
 # the classifier above is what keeps agents and standing services off a clock
 # that stops them. A PERMANENT one (ttl `permanent`) is never stopped by
@@ -1194,11 +1219,12 @@ cmd_serve() {
         printf '%-24s %-18s %-12s %-7s %-10s %-14s %-10s %s\n' NAME OWNER WORKSPACE PORT MEMORY AGE TTL LAST-REQUEST
         # a permanent server also says where it runs and what: what a
         # registration shields from every sweep is in view of a person
-        serve_list_json | jq -r '.[] | [.name,.owner,.workspace,(.port|tostring),((.memory_mb|tostring)+"M"),((.age_seconds|tostring)+"s"),(if .permanent then "permanent" else ((.ttl_seconds // 0) / 3600 | floor | tostring) + "h" end),((now - (.last_request_at // .started_at))|floor|tostring + "s ago"),(if .permanent then "dir \(.working_directory // .worktree // "?")  runs \(.command // "?")" else "" end)] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' \
+        serve_list_json | jq -r '.[] | [.name,.owner,.workspace,(.port|tostring),((.memory_mb|tostring)+"M"),((.age_seconds|tostring)+"s"),(if .permanent then "permanent" else ((.ttl_seconds // 0) / 3600 | floor | tostring) + "h" end),((.last_request_at // .started_at) as $at | if $at == null then "-" else ((now - $at)|floor|tostring) + "s ago" end),(if .permanent then "dir \(.working_directory // .worktree // "?")  runs \(.command // "?")" else "" end)] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' \
           | while IFS=$'\x1f' read -r name owner ws port mem age ttl last detail; do
             printf '%-24s %-18s %-12s %-7s %-10s %-14s %-10s %s\n' "$name" "$owner" "$ws" "$port" "$mem" "$age" "$ttl" "$last"
             [ -z "$detail" ] || printf '  %s\n' "$detail"
           done
+        serve_omp_rows
       fi;;
     stop) [ $# -eq 1 ] || die 'cel serve stop <name|unit|pid>'; serve_stop "$1";;
     adopt)

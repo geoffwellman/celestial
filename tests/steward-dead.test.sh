@@ -479,6 +479,57 @@ EOF
   return "$rc"
 }
 
+# omp's worker daemon sits in an agent's old scope and starts its services
+# there, so a kill for memory in that scope can be a service's another agent
+# started. The record is kept and says so - it can as well be the agent's own
+# child - and the launch's own pid needs no such word.
+test_rex_oom_line_says_when_a_kill_may_be_another_agents_server() {
+  local T; T="$(mktemp -d)"
+  (
+    mkdir -p "$T/bin" "$T/proc/7001"
+    cat > "$T/bin/journalctl" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" -k "*) cat "$T/kernel" 2>/dev/null ;; *" --user "*) cat "$T/user" 2>/dev/null ;; esac
+SH
+    chmod +x "$T/bin/journalctl"
+    export PATH="$T/bin:$PATH" CEL_PROC_DIR="$T/proc"
+    source "$CEL_ROOT/lib/rex.sh"
+    printf 'omp\0__omp_worker_daemon\0' > "$T/proc/7001/cmdline"
+    printf '0::/user.slice/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796609669-1684263.scope\n' > "$T/proc/7001/cgroup"
+    cat > "$T/kernel" <<'EOF'
+2026-12-08T00:49:09+11:00 box kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/user.slice/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796609669-1684263.scope,task=omp,pid=1689154,uid=1000
+2026-12-08T00:49:09+11:00 box kernel: Memory cgroup out of memory: Killed process 1689154 (omp) total-vm:27891516kB, anon-rss:9328236kB
+EOF
+    local kill="2026-12-08T00:49:09+11:00 kernel: Memory cgroup out of memory: Killed process 1689154 (omp) total-vm:27891516kB, anon-rss:9328236kB"
+    local maybe=" (omp's shared services run in that scope too: it may have been a server another agent started)"
+    assert_eq "$(rex_oom_line widget-orch 4242 1796609000)" "$kill$maybe" || exit 1
+    assert_eq "$(rex_oom_line widget-orch 1689154 1796609000)" "$kill" || exit 1
+    # a service killed after the runtime does not take its place
+    sed 's/00:49:09/00:51:00/; s/1689154/1690000/; s/(omp)/(node)/' "$T/kernel" >> "$T/kernel.2"
+    cat "$T/kernel.2" >> "$T/kernel"
+    assert_eq "$(rex_oom_line widget-orch 1689154 1796609000)" "$kill" || exit 1
+    : > "$T/kernel"
+    cat > "$T/user" <<'EOF'
+2026-12-08T00:49:09+11:00 box systemd[1305]: cel-agent-widget-orch-1796609669-1684263.scope: The kernel OOM killer killed some processes in this unit.
+EOF
+    assert_eq "$(rex_oom_line widget-orch 4242 1796609000)" \
+      "2026-12-08T00:49:09+11:00 systemd[1305]: cel-agent-widget-orch-1796609669-1684263.scope: The kernel OOM killer killed some processes in this unit.$maybe" || exit 1
+    # the agent's scope of today holds no daemon: a kill there, of a child of its runtime, is its own, without a doubt
+    sed -i 's/1796609669-1684263/1796700000-99/' "$T/user"
+    assert_eq "$(rex_oom_line widget-orch 4242 1796609000)" \
+      "2026-12-08T00:49:09+11:00 systemd[1305]: cel-agent-widget-orch-1796700000-99.scope: The kernel OOM killer killed some processes in this unit." || exit 1
+    cat > "$T/kernel" <<'EOF'
+2026-12-09T00:49:09+11:00 box kernel: oom-kill:constraint=CONSTRAINT_MEMCG,oom_memcg=/user.slice/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796700000-99.scope,task=node,pid=501,uid=100
+2026-12-09T00:49:09+11:00 box kernel: Memory cgroup out of memory: Killed process 501 (node) total-vm:278kB, anon-rss:93kB
+EOF
+    assert_eq "$(rex_oom_line widget-orch 4242 1796609000)" \
+      "2026-12-09T00:49:09+11:00 kernel: Memory cgroup out of memory: Killed process 501 (node) total-vm:278kB, anon-rss:93kB" || exit 1
+  )
+  local rc=$?
+  rm -rf "$T"
+  return "$rc"
+}
+
 # lib/rex.sh rex_death_restart: the restart the memory restart runs - the
 # launch's own recorded line with --restart, and no --pane (nothing live is
 # replaced) - and only for the dead launch the steward judged: never one that

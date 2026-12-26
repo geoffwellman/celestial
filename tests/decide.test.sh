@@ -860,6 +860,23 @@ test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
   rm -rf "$T"
 }
 
+# A process in a scope that holds omp's worker daemon is no person's shell. It
+# is an agent's own or a service another agent started, so the refusal says that
+# and names no agent.
+test_a_daemon_child_is_refused_as_omp_s_shared_services_not_its_scopes_agent() {
+  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
+  _decide_fixture
+  local id out agent="$_DP_USER/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796905532-55684.scope"
+  id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
+  _da() { ( CEL_PROC_DIR="$T/proc" cmd_decide answer "$id" 1 --by ana ) 2>&1; }
+  rm -rf "$T/proc"; _dp "$$" bash 7001 "$agent"; _dp 7001 omp 1 "$agent"
+  printf 'omp\0__omp_worker_daemon\0' > "$T/proc/7001/cmdline"
+  out="$(_da)" && { echo "a daemon's child answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "omp's shared services" || { rm -rf "$T"; return 1; }
+  case "$out" in *widget-orch*) echo "the refusal named the scope's agent: $out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+
 # A PRODUCT'S SESSION IS AGENT TERRITORY, whatever its windows are. A reviewer's
 # window in a session with no session-scoped receipt, and a product record that
 # names a session no receipt is left in: a person's shell in either is an agent's
