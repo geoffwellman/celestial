@@ -150,7 +150,7 @@ test_talk_grant_locks_the_session_and_never_hands_out_the_key() {
   [ $((new - now)) -le 60 ] || _tk_fail "newSessionExpireTime is $((new - now)) s away, want at most 60"
   # the key is in neither the page, the status nor the dashboard's log
   _tk_absent "$(curl -sf "http://127.0.0.1:$DASH_PORT/talk")" "$TK_KEY"
-  _tk_absent "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status")" "$TK_KEY"
+  _tk_absent "$(_dash_talk_status)" "$TK_KEY"
   _tk_absent "$(cat "$T/dash.log")" "$TK_KEY"
   _tk_down
 }
@@ -170,7 +170,7 @@ test_talk_without_a_key_says_what_to_do() {
   TK_NO_KEY=1 _tk_boot
   assert_eq "$(_tk_post grant '{"ws":"alpha","product":"widget"}')" "503"
   assert_eq "$(jq -r .line "$T/out")" "Talk needs a Google Gemini key on this box: put GEMINI_API_KEY=... in a workspace's env.local, then run cel dash --restart."
-  local st; st="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha")"
+  local st; st="$(_dash_talk_status "?ws=alpha")"
   assert_eq "$(jq -r .configured <<<"$st")" "false"
   assert_contains "$(jq -r .line <<<"$st")" "GEMINI_API_KEY"
   assert_eq "$(_tk_post check '{}')" "503"
@@ -470,7 +470,7 @@ test_talk_resume_keeps_one_session_one_transcript_and_one_reservation() {
   assert_eq "$(jq -c '[.body.uses, (.body | has("fieldMask")), .key]' <<<"$g2")" "[1,false,\"$TK_KEY\"]"
   # one talk, one reservation: the month's spend is the grant's and no more
   assert_eq "$(jq -sc 'map(.kind)' "$T/state/talk/spend.jsonl")" '["grant"]'
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.23"
+  assert_eq "$(_dash_talk_status | jq -r .budget.used)" "0.23"
   assert_eq "$(ls "$T/state/talk/sessions" | grep -c '\.json$')" "1"
   # a mint Google refuses is not one of the three; the fourth pick-up is refused
   echo deny > "$T/google.mode"
@@ -577,7 +577,7 @@ test_talk_reply_shows_on_its_own_talk_and_files_a_routine_notice() {
   assert_eq "$(curl -sf "$session$a" | jq -r .reply.text)" "$(cat "$T/answer.md")"
   assert_eq "$(curl -sf "$session$a" | jq -r .reply.by)" "owner"
   assert_eq "$(curl -sf "$session$b" | jq -r .reply)" "null"
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" \
+  assert_eq "$(_dash_talk_status "?ws=alpha" \
     | jq -r --arg a "$a" '.products[] | select(.name == "widget") | .talks[] | select(.id == $a) | .reply.text')" "$(cat "$T/answer.md")"
   # one routine notice for the owner, grouped per product, never a question
   local n; n="$(jq -c 'select(.kind == "decision" and .notice == "talk")' "$T/inbox/alpha.jsonl")"
@@ -617,12 +617,12 @@ test_talk_reply_shows_on_its_own_talk_and_files_a_routine_notice() {
 test_talk_spend_is_counted_at_grant_and_refused_past_the_cap() {
   TK_CONFIG='  monthly_cap_usd: 0.5
 ' _tk_boot
-  local st; st="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status")"
+  local st; st="$(_dash_talk_status)"
   assert_eq "$(jq -r .budget.rate <<<"$st")" "0.023"
   assert_contains "$(jq -r .budget.rate_source <<<"$st")" "https://ai.google.dev/gemini-api/docs/pricing"
   local a b; a="$(_tk_grant)"; b="$(_tk_grant)"
   # two ten-minute grants are USD 0.46 of 0.50: a third could pass the cap
-  assert_eq "$(jq -r .used <<<"$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq .budget)")" "0.46"
+  assert_eq "$(jq -r .used <<<"$(_dash_talk_status | jq .budget)")" "0.46"
   assert_eq "$(_tk_post grant '{"ws":"alpha","product":"widget"}')" "402"
   local reset; reset="$(date -u -d "$(date -u +%Y-%m-01) +1 month" '+%-d %B %Y')"
   assert_eq "$(jq -r .line "$T/out")" "Talk is off until $reset: this month's voice spend is USD 0.46 of its USD 0.50 cap, and a talk can cost up to USD 0.23."
@@ -631,7 +631,7 @@ test_talk_spend_is_counted_at_grant_and_refused_past_the_cap() {
   # still open a session for its first minute (the refund waits for the
   # sweep; test_talk_settles_and_hands_over_on_the_server_clock)
   _tk_post end "{\"session\":\"$a\",\"transcript\":[]}" >/dev/null
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.46"
+  assert_eq "$(_dash_talk_status | jq -r .budget.used)" "0.46"
   assert_eq "$(_tk_post grant '{"ws":"alpha","product":"widget"}')" "402"
   : "$b"
   _tk_down
@@ -958,7 +958,7 @@ _tk_state() { sha256sum "$W"/.cel/products/*/backlog.yaml "$W"/.cel/products/*/b
 # asked of Google. The lead's talk is given none of core's reach.
 test_talk_to_core_is_offered_and_locked_to_cores_read_only_tools() {
   _tk_boot
-  local st; st="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha")"
+  local st; st="$(_dash_talk_status "?ws=alpha")"
   assert_eq "$(jq -c '[.products[] | [.name, (.to | join(","))]]' <<<"$st")" \
     '[["widget","lead,orchestrator,core"],["gadget","lead,orchestrator,core"],["plain","orchestrator,core"]]'
   assert_eq "$(_tk_post grant "$TK_OWNER")" "200"
@@ -986,7 +986,7 @@ test_talk_to_core_is_offered_and_locked_to_cores_read_only_tools() {
   assert_eq "$(_tk_post grant '{"ws":"alpha","product":"plain","to":"lead"}')" "409"
   assert_contains "$(jq -r .line "$T/out")" "plain has no lead to hand a talk to"
   assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "2"
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.46"
+  assert_eq "$(_dash_talk_status | jq -r .budget.used)" "0.46"
   # core's tools read any product; a product no workspace has is not found
   assert_eq "$(jq -c '[.workspaces[] | [.workspace, ([.products[].name] | join(","))]]' <<<"$(_tk_tool "$id" list_products '{}')")" '[["alpha","widget,gadget,plain"]]'
   assert_eq "$(jq -c '[.product, .items[0].title]' <<<"$(_tk_tool "$id" list_backlog '{}')")" '["widget","Widget sign-in"]'
@@ -1060,7 +1060,7 @@ test_talk_to_core_reaches_core_once_and_only_core_answers_it() {
   assert_eq "$(curl -sf "$session$id" | jq -r .reply)" "null"
   out="$(_tk_reply_as core '' root "$id" --text "Asked gadget-lead to rank the launch first." --workspace alpha --product widget)" || _tk_fail "core could not answer its own talk: $out"
   assert_eq "$(curl -sf "$session$id" | jq -c '[.to, .reply.text, .reply.by]')" '["core","Asked gadget-lead to rank the launch first.","core"]'
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" \
+  assert_eq "$(_dash_talk_status "?ws=alpha" \
     | jq -c --arg a "$id" '.products[] | select(.name == "widget") | .talks[] | select(.id == $a) | [.to, .reply.by]')" '["core","core"]'
   local n; n="$(jq -c 'select(.kind == "decision" and .notice == "talk")' "$T/inbox/alpha.jsonl")"
   assert_eq "$(printf '%s\n' "$n" | grep -c .)" "1"
@@ -1522,7 +1522,7 @@ test_talk_every_choice_counts_toward_the_one_monthly_cap() {
   _tk_grant >/dev/null
   _tk_grant_orch >/dev/null
   _tk_grant_core >/dev/null
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.69"
+  assert_eq "$(_dash_talk_status | jq -r .budget.used)" "0.69"
   assert_eq "$(jq -r 'select(.kind == "grant") | .to' "$T/state/talk/spend.jsonl" | tr '\n' ' ')" "lead orchestrator core "
   local reset to; reset="$(date -u -d "$(date -u +%Y-%m-01) +1 month" '+%-d %B %Y')"
   for to in "$TK_OWNER" "$TK_ORCH" "$TK_CORE"; do
@@ -1530,7 +1530,7 @@ test_talk_every_choice_counts_toward_the_one_monthly_cap() {
     assert_eq "$(jq -r .line "$T/out")" "Talk is off until $reset: this month's voice spend is USD 0.69 of its USD 0.70 cap, and a talk can cost up to USD 0.23."
   done
   assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "3"
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.69"
+  assert_eq "$(_dash_talk_status | jq -r .budget.used)" "0.69"
   _tk_down
 }
 
@@ -1634,9 +1634,9 @@ test_talk_to_orchestrator_reaches_it_once_and_only_it_answers() {
   # its own answer, by the line its TALK message gave, shows beside its talk
   out="$(TK_CWD="$W" _tk_reply_as solo widget widget-orch "$id" --text "Rebased widget#5; its checks are green.")" || _tk_fail "the orchestrator could not answer its own talk: $out"
   assert_eq "$(curl -sf "$session$id" | jq -c '[.to, .reply.text, .reply.by]')" '["orchestrator","Rebased widget#5; its checks are green.","widget-orch"]'
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" \
+  assert_eq "$(_dash_talk_status "?ws=alpha" \
     | jq -c --arg a "$id" '.products[] | select(.name == "widget") | .talks[] | select(.id == $a) | [.to, .reply.by]')" '["orchestrator","widget-orch"]'
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" | jq -c '.products[] | select(.name == "gadget") | .talks')" "[]"
+  assert_eq "$(_dash_talk_status "?ws=alpha" | jq -c '.products[] | select(.name == "gadget") | .talks')" "[]"
   local n; n="$(jq -c 'select(.kind == "decision" and .notice == "talk")' "$T/inbox/alpha.jsonl")"
   assert_eq "$(printf '%s\n' "$n" | grep -c .)" "1"
   assert_eq "$(jq -r .title <<<"$n")" "Talk $id (widget): Rebased widget#5; its checks are green."

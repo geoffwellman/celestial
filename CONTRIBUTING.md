@@ -149,6 +149,7 @@ which the runner calls; the command inside runs as your own user, not as root):
 A test that opts in to a host that resolves beyond loopback (below) gets a network namespace of its own, whose only way out
 is the runner's proxy; its mount and pid namespaces still apply. Every other test, including one that opts in to a loopback
 address, has no route out. A passing test's `note: ` lines are shown under its name, so a run's log says what it checked.
+One that cannot check its subject in this run says `note: stepped aside <why>`, and the last line counts them.
 
 What is not fenced: `cargo test --locked` and the dependency fence (the Rust half of the gate) are not test files. An
 unsharded run starts them as its own child in the box's build slot, with the real home, network and suite grant. A

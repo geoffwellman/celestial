@@ -2049,5 +2049,9 @@ if [ -s "$_SUITE_FENCE_HITS" ]; then
     "$(wc -l < "$_SUITE_FENCE_HITS")" "$(sed 's/^/       /' "$_SUITE_FENCE_HITS")"
   fail=$((fail + 1))
 fi
-printf '\n%d passed, %d failed\n' "$pass" "$fail"
+# A test that stepped aside (its `note: stepped aside` line) passed without checking what it is for: the summary says how many.
+# A test that failed is counted as failed alone.
+_suite_aside="$(cat "$RESULTS"/*.out 2>/dev/null | awk '/32mok/{ok = 1} /31mFAIL/{ok = 0} ok && /^ *note: stepped aside/{n++; ok = 0} END{print n + 0}')"
+[ "${_suite_aside:-0}" -eq 0 ] || _suite_aside=" - $_suite_aside of the passed stepped aside and checked nothing"
+printf '\n%d passed, %d failed%s\n' "$pass" "$fail" "${_suite_aside#0}"
 [ "$fail" -eq 0 ]

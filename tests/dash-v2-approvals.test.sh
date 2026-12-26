@@ -345,7 +345,7 @@ test_v2_a_feed_asked_again_with_no_change_starts_no_child_and_a_change_is_picked
   printf '# Talk\n\n## Transcript\n\nOwner: Can we drop passwords?\nVoice: I have drafted a magic link item.\n' > "$tk"
   printf '{"id":"0a1b2c3d","ws":"alpha","product":"widget","to":"lead","who":"owner","at":"2026-12-06T09:00:00.000Z","ended":"2026-12-06T09:05:00.000Z","settled":{"minutes":5,"at":"2026-12-06T09:05:00.000Z"},"minutes":10,"drafts":[],"sent":"1","file":"%s"}\n' "$tk" > "$T/state/talk/sessions/0a1b2c3d.json"
   local talk="http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id=0a1b2c3d&lines=1"
-  assert_eq "$(_v2_get "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" | jq -r '[.products[].talks[].id] | join(",")')" "0a1b2c3d"
+  assert_eq "$(_dash_talk_status "?ws=alpha" | jq -r '[.products[].talks[].id] | join(",")')" "0a1b2c3d"
   assert_eq "$(_v2_get "http://127.0.0.1:$DASH_PORT/api/talk/session?ws=alpha&id=0a1b2c3d&lines=1" | jq -r '[.lines[].who] | join(",")')" "owner,model"
   local f i
   # warm: every feed asked until none is still reading

@@ -38,3 +38,14 @@ _dash_stop_group() { # <pid>   (the pid is also the process-group id: see _dash_
 # new one calls is copied (cp -p), not moved.
 _dash_swap() { cat > "$1.new" && chmod +x "$1.new" && mv -f "$1.new" "$1"; } # <file>, the script on stdin
 _dash_stub() { _dash_swap "$T/bin/$1"; } # <name>, the script on stdin
+# The talk status with its read in. A fresh server that has not read it within the page's wait answers that it is loading,
+# with no products and no spend: a test that took that for the answer failed on a slow machine.
+_dash_talk_status() { # [<query>, as ?ws=alpha]
+  local i b
+  for i in $(seq 1 150); do
+    b="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/talk/status${1:-}")" || return 1
+    jq -e '(.loading // []) == []' <<<"$b" >/dev/null && break
+    sleep 0.1
+  done
+  printf '%s\n' "$b"
+}
