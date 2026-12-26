@@ -42,6 +42,17 @@ rt_mail_switch() { # <inbox dir>
     }
   done
 }
+# The mail of a workspace, one record a line, wherever it is kept: what a test reads in place of the mailbox file.
+rt_mail_filed() { "$CEL_ROOT/bin/cel" inbox export --workspace "$1" --if-exists 2>/dev/null; } # <ws>
+# Its archive, the same way: the store writes it out, the files have it beside the mailbox. Nothing when there is none.
+rt_mail_archived() { # <ws>
+  local d
+  [ -e "$CEL_INBOX_DIR/$1.db" ] || { cat "$CEL_INBOX_DIR/$1.archive.jsonl" 2>/dev/null; return 0; }
+  d="$(mktemp -d)" || return 1
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store export --from "$CEL_INBOX_DIR" --to "$d" --workspace "$1" >/dev/null || { rm -rf "$d"; return 1; }
+  cat "$d/$1.archive.jsonl" 2>/dev/null
+  rm -rf "$d"
+}
 # A test that writes or reads a mailbox file itself cannot pass on a switched workspace: its file is sealed,
 # and the store holds its mail. Under the seam it prints why and passes; unset, it does nothing and returns 1.
 rt_mail_cannot_switch() { # <reason>

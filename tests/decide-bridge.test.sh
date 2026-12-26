@@ -21,7 +21,7 @@ _fb() {
   T="$(mktemp -d)"
   export HOME="$T/home" XDG_DATA_HOME="$T/data"; mkdir -p "$HOME" "$XDG_DATA_HOME"
   rt_fixture_install || return 1
-  export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"; mkdir -p "$CEL_INBOX_DIR"
+  export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"; mkdir -p "$CEL_INBOX_DIR"; rt_mail_switch "$CEL_INBOX_DIR" || return 1
   mkdir -p "$T/alpha" "$T/bundle"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  bundle: {path: "%s/bundle"}\n' "$T" "$T" > "$CEL_REGISTRY"
   printf 'name: alpha\nrepos:\n  - {name: widget, url: "ssh://git@github.com/someone/widget.git"}\n' > "$T/alpha/workspace.yaml"
@@ -68,7 +68,7 @@ _ans() { # <ref> <answer> [option] [label] [text] [id] - every answer Focus Flow
       answered_at: "2026-12-05T09:59:00Z", by: "owner"} + (if $id != "" then {id: $id} else {} end)'
 }
 _resolutions() { # <ws> <id>
-  jq -c --arg id "$2" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/$1.jsonl"
+  rt_mail_filed "$1" | jq -c --arg id "$2" 'select(.kind == "resolution" and .ref == $id)'
 }
 _mail_for() { # <ws> <alias>
   cmd_inbox read --for "$2" --workspace "$1" --all 2>/dev/null
@@ -176,15 +176,50 @@ test_bridge_mirrors_a_hostile_pr_title_as_plain_words() {
   _fb_done
 }
 
+# A workspace moves to the mail store and back again: each card reaches Focus Flow once whichever side it was filed on,
+# none is sent or withdrawn again by the move, and an answer from there reaches the asker on either side.
+test_bridge_sends_nothing_twice_across_a_switch_and_a_switch_back() {
+  _fb || { _fb_done; return 1; }
+  local a b c want step
+  _once() { # <step> <refs...>: every card so far posted once, none withdrawn, over two passes
+    step="$1"; shift
+    _tick && _tick || { echo "$step"; cat "$T/tick.err"; return 1; }
+    want="$(printf '%s\n' "$@" | sort)"
+    assert_eq "$(_posted_refs)" "$want" || { echo "posted, $step"; return 1; }
+    assert_eq "$(_count '.method == "DELETE"')" 0 || { echo "withdrawn, $step"; return 1; }
+  }
+  _answered() { # <step> <card> <answer>: recorded once as the owner's, and mailed to the asker once
+    assert_eq "$(_resolutions bundle "$2" | jq -r '[.by, .via, .answer] | join("|")')" "owner|focus_flow|$3" || { echo "$1"; return 1; }
+    assert_eq "$(_mail_for bundle gadget-orch | grep -c "ANSWER to \"$1\"")" 1 || { echo "mail, $1"; return 1; }
+  }
+  a="$(_ask_as gadget-orch bundle --title "asked on files" --option "yes::ship" --option "no::wait")"
+  _once "on files" "$a" || { _fb_done; return 1; }
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch bundle >/dev/null || { _fb_done; return 1; }
+  _once "after the switch" "$a" || { _fb_done; return 1; }
+  b="$(_ask_as gadget-orch bundle --title "asked in the store" --option "yes::ship" --option "no::wait")"
+  _once "a card filed in the store" "$a" "$b" || { _fb_done; return 1; }
+  _batch 1 "[$(_ans "$a" option 2 no "" ia_1)]"
+  _once "an answer to the card from before" "$a" "$b" || { _fb_done; return 1; }
+  _answered "asked on files" "$a" no || { _fb_done; return 1; }
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store back bundle >/dev/null || { _fb_done; return 1; }
+  _once "after the switch back" "$a" "$b" || { _fb_done; return 1; }
+  _answered "asked on files" "$a" no || { echo "after the switch back"; _fb_done; return 1; }
+  _batch 2 "[$(_ans "$b" option 1 yes "" ia_2)]"
+  c="$(_ask_as gadget-orch bundle --title "asked on files again" --option "yes::ship" --option "no::wait")"
+  _once "on files again" "$a" "$b" "$c" || { _fb_done; return 1; }
+  _answered "asked in the store" "$b" yes || { _fb_done; return 1; }
+  _fb_done
+}
+
 # More than one batch's worth goes out in batches of at most 50.
 test_bridge_posts_in_batches_of_fifty() {
   _fb || { _fb_done; return 1; }
-  local i f="$CEL_INBOX_DIR/bundle.jsonl"
+  local i
   for i in $(seq 1 60); do
     jq -nc --arg id "17911000000000$((10000 + i))" --arg t "question $i" \
       '{id: $id, ts: "2026-12-05T09:00:00+00:00", to: "owner", from: "bundle-orch", kind: "decision", asker: "bundle-orch",
-        title: $t, message: $t, context: "c", blocks: "", options: [{label: "a", tradeoff: ""}, {label: "b", tradeoff: ""}]}' >> "$f"
-  done
+        title: $t, message: $t, context: "c", blocks: "", options: [{label: "a", tradeoff: ""}, {label: "b", tradeoff: ""}]}'
+  done | "$CEL_ROOT/bin/cel" inbox append --workspace bundle || { _fb_done; return 1; }
   _tick || { cat "$T/tick.err"; _fb_done; return 1; }
   assert_eq "$(_reqs '.method == "POST"' | jq -r '.body.cards | length' | tr '\n' ' ')" "50 10 " || { _fb_done; return 1; }
   _fb_done

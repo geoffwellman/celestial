@@ -20,7 +20,10 @@ test_a_named_set_of_mail_tests_passes_on_a_switched_workspace() {
   for t in test_inbox_read_is_once_per_recipient test_inbox_addresses_all_and_filters_by_recipient \
            test_inbox_all_does_not_consume test_resolve_clears_it_and_only_it \
            test_open_decision_survives_being_read test_prune_dry_run_changes_nothing \
-           test_read_shows_an_update_as_one_line_not_a_second_item test_inbox_watch_is_single_per_parent_and_reader; do
+           test_read_shows_an_update_as_one_line_not_a_second_item test_inbox_watch_is_single_per_parent_and_reader \
+           test_concurrent_sends_of_one_fingerprint_open_one_item test_inbox_open_fp_lists_every_open_item_of_one_condition \
+           test_inbox_append_files_records_exactly_as_given_under_the_lock \
+           test_concurrent_resolves_of_one_item_close_it_once test_concurrent_bulk_resolves_close_each_item_exactly_once; do
     ( "$t" ) || { echo "$t failed on a switched workspace"; failed=1; }
   done
   return "$failed"
@@ -72,17 +75,18 @@ test_inbox_count_is_zero_for_an_empty_mailbox() {
 # A count is the RECIPIENT's backlog: the same number from any caller, and
 # root's mail drained by root's own reader counts as read for every caller.
 test_inbox_count_is_the_recipients_backlog() {
-  rt_mail_cannot_switch "writes a read position into the cursor file, and reads the mailbox file with jq" && return 0
   _inbox_sandbox
   _cel_inbox send root "one" --workspace demo >/dev/null 2>&1
   _cel_inbox send root "two" --workspace demo >/dev/null 2>&1
   assert_eq "$(CEL_INBOX_ME=someone-else _cel_inbox count --for root --workspace demo)" "2"
-  local last; last="$(jq -r 'select(.to=="root") | .id' "$CEL_INBOX_DIR/demo.jsonl" | tail -1)"
-  printf '%s' "$last" > "$CEL_INBOX_DIR/demo.root.cursor"
+  CEL_INBOX_ME=root _cel_inbox read --for root --workspace demo >/dev/null 2>&1
   assert_eq "$(CEL_INBOX_ME=someone-else _cel_inbox count --for root --workspace demo)" "0"
   assert_eq "$(CEL_INBOX_ME=steward _cel_inbox count --for root --workspace demo)" "0"
   rm -rf "$CEL_INBOX_DIR"
 }
+
+# No reader of demo has a place in it yet: no cursor file, and none that cel tells of.
+_no_cursor_moved() { [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] && [ -z "$(_cel_inbox cursors --workspace demo --json)" ]; }
 
 # AN AGENT READS ITS OWN MAIL. `read --for` someone else moves their cursor
 # (their mail is gone before they see it), watch prints it, wait holds their
@@ -107,8 +111,8 @@ test_inbox_for_is_an_agents_own_mailbox_only() {
   out="$(CEL_ROLE_FILE=/r.md CEL_INBOX_ME=w1 "$CEL_ROOT/bin/cel" inbox read --for root --workspace demo 2>&1; echo "rc=$?")"
   assert_contains "$out" "mailbox root is not this agent's (w1)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
   # nothing of root's was read or closed: no cursor moved, no resolution
-  [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] || { echo "a refused read moved a cursor"; rm -rf "$CEL_INBOX_DIR"; return 1; }
-  ! grep -q '"resolution"' "$CEL_INBOX_DIR/demo.jsonl" || { echo "a refused resolve closed root's item"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  _no_cursor_moved || { echo "a refused read moved a cursor"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  ! { rt_mail_filed demo | grep -q '"resolution"'; } || { echo "a refused resolve closed root's item"; rm -rf "$CEL_INBOX_DIR"; return 1; }
   # its own, however it is spelled; core's root
   assert_contains "$(CEL_ROLE=solo CEL_INBOX_ME=w1 _cel_inbox read --for W1 --workspace demo 2>/dev/null)" "for w1" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
   assert_eq "$(CEL_ROLE=core _cel_inbox count --for root --workspace demo 2>/dev/null)" 2 || { rm -rf "$CEL_INBOX_DIR"; return 1; }
@@ -147,7 +151,7 @@ _launched() {
   rm -rf "$P"; return "$rc"
 }
 _signer_fixture() { _inbox_sandbox; _cel_inbox send w1 "a first item" --kind blocked --workspace demo >/dev/null 2>&1; }
-_mail_from() { jq -rs 'map(select(.message == $m) | .from) | join(",")' --arg m "$1" "$CEL_INBOX_DIR/demo.jsonl"; }
+_mail_from() { rt_mail_filed demo | jq -rs 'map(select(.message == $m) | .from) | join(",")' --arg m "$1"; }
 
 test_mail_from_an_agents_bare_child_carries_the_agents_name() {
   _signer_fixture
@@ -156,10 +160,10 @@ test_mail_from_an_agents_bare_child_carries_the_agents_name() {
   assert_eq "$(_mail_from 'from a helper')" w1 || return 1
   assert_eq "$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- whoami)" w1 || return 1
   out="$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- notice landed --title "a thing landed" --workspace demo)" || { echo "$out"; return 1; }
-  assert_eq "$(jq -rs 'map(select(.title == "a thing landed") | .asker) | join(",")' "$CEL_INBOX_DIR/demo.jsonl")" w1 || return 1
-  id="$(jq -rs 'map(select(.message == "a first item")) | .[0].id' "$CEL_INBOX_DIR/demo.jsonl")"
+  assert_eq "$(rt_mail_filed demo | jq -rs 'map(select(.title == "a thing landed") | .asker) | join(",")')" w1 || return 1
+  id="$(rt_mail_filed demo | jq -rs 'map(select(.message == "a first item")) | .[0].id')"
   out="$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- resolve "$id" --workspace demo)" || { echo "$out"; return 1; }
-  assert_eq "$(jq -rs --arg id "$id" 'map(select(.ref == $id) | .by) | join(",")' "$CEL_INBOX_DIR/demo.jsonl")" w1 || return 1
+  assert_eq "$(rt_mail_filed demo | jq -rs --arg id "$id" 'map(select(.ref == $id) | .by) | join(",")')" w1 || return 1
   # core is an agent as well, and its name is root
   out="$(_launched CEL_ROLE=core -- send bob "from core" --workspace demo)" || { echo "$out"; return 1; }
   assert_eq "$(_mail_from 'from core')" root || return 1
@@ -169,7 +173,7 @@ test_mail_from_an_agents_bare_child_carries_the_agents_name() {
 test_mail_an_agent_cannot_sign_is_refused_and_never_roots() {
   _signer_fixture
   local before out rc
-  before="$(wc -c < "$CEL_INBOX_DIR/demo.jsonl")"
+  before="$(rt_mail_filed demo | wc -c)"
   for words in "send bob hello --workspace demo" "notice landed --title x --workspace demo" "whoami"; do
     rc=0; out="$(_launched CEL_ROLE=solo -- $words)" || rc=$?
     assert_eq "$rc" 1 || { echo "$words: $out"; return 1; }
@@ -179,14 +183,14 @@ test_mail_an_agent_cannot_sign_is_refused_and_never_roots() {
   rc=0; out="$(_LAUNCHED_ME=owner _launched CEL_ROLE=solo -- send bob hello --workspace demo)" || rc=$?
   assert_eq "$rc" 1 || { echo "CEL_INBOX_ME=owner: $out"; return 1; }
   assert_contains "$out" "its launch names no mailbox" || return 1
-  assert_eq "$(wc -c < "$CEL_INBOX_DIR/demo.jsonl")" "$before" || { echo "a refused send was written"; return 1; }
+  assert_eq "$(rt_mail_filed demo | wc -c)" "$before" || { echo "a refused send was written"; return 1; }
   rm -rf "$CEL_INBOX_DIR"
 }
 
 test_an_agent_signs_with_no_name_but_its_own() {
   _signer_fixture
   local before out rc name id
-  id="$(jq -rs '.[0].id' "$CEL_INBOX_DIR/demo.jsonl")"; before="$(wc -c < "$CEL_INBOX_DIR/demo.jsonl")"
+  id="$(rt_mail_filed demo | jq -rs '.[0].id')"; before="$(rt_mail_filed demo | wc -c)"
   for name in root owner steward w2; do
     rc=0; out="$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- send bob hello --from "$name" --workspace demo)" || rc=$?
     assert_eq "$rc" 1 || { echo "--from $name: $out"; return 1; }
@@ -196,7 +200,7 @@ test_an_agent_signs_with_no_name_but_its_own() {
   done
   rc=0; out="$(printf '{"id":"1","from":"root"}\n' | _launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- append --workspace demo)" || rc=$?
   assert_eq "$rc" 1 || { echo "append: $out"; return 1; }
-  assert_eq "$(wc -c < "$CEL_INBOX_DIR/demo.jsonl")" "$before" || { echo "a refused word was written"; return 1; }
+  assert_eq "$(rt_mail_filed demo | wc -c)" "$before" || { echo "a refused word was written"; return 1; }
   # its own name is its own to give, and a person or a service names whom it likes
   _launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- send bob "own name" --from W1 --workspace demo >/dev/null || return 1
   assert_eq "$(_mail_from 'own name')" w1 || return 1
@@ -268,8 +272,8 @@ test_inbox_count_for_a_reviewer_is_its_pull_requests_owners_alone() {
   jq '.role = "core"' "$T/rex/$rv.json" > "$T/r" && mv "$T/r" "$T/rex/$rv.json"
   assert_contains "$(_inbox_as gadget-orch count --for "$rv" --workspace demo)" "mailbox $rv is not this agent's (gadget-orch)" || { rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
   # nothing was read or closed
-  [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] || { echo "a count moved a cursor"; rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
-  ! grep -q '"resolution"' "$CEL_INBOX_DIR/demo.jsonl" || { echo "a refused resolve closed an item"; rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
+  _no_cursor_moved || { echo "a count moved a cursor"; rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
+  ! { rt_mail_filed demo | grep -q '"resolution"'; } || { echo "a refused resolve closed an item"; rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
   unset CEL_REX_STATE CEL_WORKSPACE; rm -rf "$T" "$CEL_INBOX_DIR"
 }
 
@@ -291,7 +295,7 @@ test_inbox_send_refuses_a_blank_message_and_writes_nothing() {
     [ "$rc" -ne 0 ] || { echo "a blank message was sent: '$m' ($out)"; return 1; }
     assert_contains "$out" "nothing was sent" || return 1
   done
-  [ ! -s "$CEL_INBOX_DIR/demo.jsonl" ] || { echo "a refused message was written"; return 1; }
+  [ -z "$(rt_mail_filed demo)" ] || { echo "a refused message was written"; return 1; }
   _cel_inbox send root " . " --workspace demo >/dev/null 2>&1 || { echo "a message with a word in it was refused"; return 1; }
   assert_eq "$(_cel_inbox count --for root --workspace demo)" "1" || return 1
   rm -rf "$CEL_INBOX_DIR"
@@ -301,9 +305,8 @@ test_inbox_send_refuses_a_blank_message_and_writes_nothing() {
 test_inbox_a_blank_message_already_there_still_reads() {
   _inbox_sandbox
   _cel_inbox send root "before" --from ana --workspace demo >/dev/null 2>&1
-  _cel_inbox send root "to be blanked" --from ana --workspace demo >/dev/null 2>&1
-  sed -i '2s/to be blanked//' "$CEL_INBOX_DIR/demo.jsonl"
-  assert_eq "$(sed -n 2p "$CEL_INBOX_DIR/demo.jsonl" | jq -r '.message')" "" || return 1
+  _inbox_raw demo "$(date +%s%N)" "$(date -Is)" ana status "" || return 1
+  assert_eq "$(rt_mail_filed demo | sed -n 2p | jq -c '[.from, .message]')" '["ana",""]' || return 1
   _cel_inbox send root "after" --from ana --workspace demo >/dev/null 2>&1
   assert_eq "$(_cel_inbox count --for root --workspace demo)" "3" || return 1
   local out; out="$(_cel_inbox read --for root --workspace demo)"
@@ -514,7 +517,6 @@ test_resolve_refuses_an_unknown_or_non_decision_id() {
 # Resolving is checked against the mailbox as it stands: an item already
 # closed is refused, naming who closed it, and no second record is written.
 test_resolve_refuses_an_item_already_resolved() {
-  rt_mail_cannot_switch "reads the mailbox file with jq to count resolutions" && return 0
   _inbox_sandbox
   local a err rc=0
   a="$(_cel_inbox send root "q1" --kind decision --workspace demo 2>/dev/null)"
@@ -522,7 +524,7 @@ test_resolve_refuses_an_item_already_resolved() {
   err="$(_inbox_sub _cel_inbox resolve "$a" --by robot --workspace demo 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a closed item was resolved a second time"; return 1; }
   assert_contains "$err" "already resolved (by human"
-  assert_eq "$(jq -c --arg a "$a" 'select(.kind == "resolution" and .ref == $a)' "$CEL_INBOX_DIR/demo.jsonl" | wc -l | tr -d ' ')" "1"
+  assert_eq "$(rt_mail_filed demo | jq -c --arg a "$a" 'select(.kind == "resolution" and .ref == $a)' | wc -l | tr -d ' ')" "1"
   rm -rf "$CEL_INBOX_DIR"
 }
 test_send_rejects_an_unknown_kind() {
@@ -570,13 +572,12 @@ test_stop_hook_fails_open_without_cel() {
 # lowercased, cut to 32 characters - so send normalises whatever string the
 # sender had to hand into that same name.
 test_the_recipient_is_normalised_at_send_time() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   cel_inbox_send() { ( CEL_INBOX_ME=tester _cel_inbox send "$@" --workspace w ); }
   cel_inbox_send 'widget-WG-20-Faithful-Integrity' 'upper and long' >/dev/null
   cel_inbox_send 'widget-wg-20-faithful-integrity' 'already canonical' >/dev/null
   # both land in ONE mailbox, the one the recipient will actually look in
-  local tos; tos="$(jq -r '.to' "$T/w.jsonl" | sort -u)"
+  local tos; tos="$(rt_mail_filed w | jq -r '.to' | sort -u)"
   assert_eq "$(printf '%s\n' "$tos" | wc -l)" "1"
   assert_eq "$tos" "$(cel_alias_norm 'widget-wg-20-faithful-integrity')"
   rm -rf "$T"
@@ -584,20 +585,18 @@ test_the_recipient_is_normalised_at_send_time() {
 # ...and a recipient addressed in full still reaches a pane that answers to the
 # truncated form, which is every worker with a long branch name.
 test_an_overlong_recipient_reaches_the_pane_that_truncates() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   ( CEL_INBOX_ME=tester _cel_inbox send 'product-platform-wg-46-terminal-transcript-durability' 'hi' --workspace w ) >/dev/null
-  local to; to="$(jq -r '.to' "$T/w.jsonl")"
+  local to; to="$(rt_mail_filed w | jq -r '.to')"
   assert_eq "$to" "$(cel_alias_norm "product-platform-wg-46-terminal-transcript-durability")"
   [ "${#to}" -le 32 ] || { echo "recipient not truncated: $to"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # The broadcast address is not a pane name and must survive untouched.
 test_the_broadcast_address_is_left_alone() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   local T; T="$(mktemp -d)"; export CEL_INBOX_DIR="$T"; rt_mail_switch "$T" || return 1
   ( CEL_INBOX_ME=tester _cel_inbox send all 'everyone' --workspace w ) >/dev/null
-  assert_eq "$(jq -r '.to' "$T/w.jsonl")" "all"
+  assert_eq "$(rt_mail_filed w | jq -r '.to')" "all"
   rm -rf "$T"
 }
 
@@ -615,42 +614,39 @@ EOS
   chmod +x "$STUB"; export PATH="$T:$PATH"
 }
 test_prune_archives_mail_for_workers_that_no_longer_exist() {
-  rt_mail_cannot_switch "reads the mailbox file and its archive with grep and cat" && return 0
   _prune_fixture
   _cel_inbox prune --workspace w >/dev/null
-  local left; left="$(jq -r '.to' "$T/w.jsonl" | sort -u | tr '\n' ' ')"
+  local left; left="$(rt_mail_filed w | jq -r '.to' | sort -u | tr '\n' ' ')"
   assert_contains "$left" "widget-wg-1-live"
   assert_contains "$left" "root"
   assert_contains "$left" "widget-orch"
   ! printf '%s' "$left" | grep -q "wg-2-dead" || { echo "dead worker's mail kept"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/w.archive.jsonl")" "to the departed"
+  assert_contains "$(rt_mail_archived w)" "to the departed"
   rm -rf "$T"
 }
 # Root and the orchestrators are restarted routinely - a compaction, a model
 # change, a crash - and mail sent while one was down is what it most needs on
 # the way back up.
 test_prune_never_touches_root_or_an_orchestrator() {
-  rt_mail_cannot_switch "reads the mailbox file with grep" && return 0
   _prune_fixture
   _cel_inbox prune --workspace w >/dev/null
-  assert_contains "$(cat "$T/w.jsonl")" "to root"
-  assert_contains "$(cat "$T/w.jsonl")" "to the orchestrator"
+  assert_contains "$(rt_mail_filed w)" "to root"
+  assert_contains "$(rt_mail_filed w)" "to the orchestrator"
   rm -rf "$T"
 }
 # herdr being unreachable is not evidence that everyone died.
 test_prune_refuses_when_the_roster_is_unreadable() {
-  rt_mail_cannot_switch "reads the mailbox file with grep" && return 0
   _prune_fixture
   printf '#!/usr/bin/env bash\necho "{}"\n' > "$T/herdr"; chmod +x "$T/herdr"
   _cel_inbox prune --workspace w >/dev/null 2>&1
-  assert_contains "$(cat "$T/w.jsonl")" "to the departed"
+  assert_contains "$(rt_mail_filed w)" "to the departed"
   rm -rf "$T"
 }
 test_prune_dry_run_changes_nothing() {
   _prune_fixture
-  local before; before="$(wc -l < "$T/w.jsonl")"
+  local before; before="$(rt_mail_filed w | wc -l)"; assert_eq "$before" 4 || return 1
   _cel_inbox prune --workspace w --dry-run >/dev/null
-  assert_eq "$(wc -l < "$T/w.jsonl")" "$before"
+  assert_eq "$(rt_mail_filed w | wc -l)" "$before"
   rm -rf "$T"
 }
 
@@ -671,31 +667,46 @@ _inbox_rex_reader() { # <name> -> a live Rex receipt for it in $T/rex (CEL_REX_S
       pane_id: "rex/session:fixture/block:fixture"}' > "$CEL_REX_STATE/$name.json"
 }
 test_inbox_discovers_both_backends_and_prune_keeps_rex_mail() {
-  rt_mail_cannot_switch "reads the mailbox file and its archive with cat" && return 0
   _prune_fixture
   _inbox_rex_reader rex-reader
   ( CEL_INBOX_ME=t _cel_inbox send rex-reader 'for Rex' --workspace w ) >/dev/null
   _cel_inbox prune --workspace w >/dev/null
-  assert_contains "$(cat "$T/w.jsonl")" 'for Rex' || { kill "$REXP"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/w.archive.jsonl")" 'to the departed' || { kill "$REXP"; rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_filed w)" 'for Rex' || { kill "$REXP"; rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_archived w)" 'to the departed' || { kill "$REXP"; rm -rf "$T"; return 1; }
   # a roster the caller holds is the answer: there the Rex reader is gone
   _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-wg-1-live _cel_inbox prune --workspace w >/dev/null
-  assert_contains "$(cat "$T/w.archive.jsonl")" 'for Rex'
+  assert_contains "$(rt_mail_archived w)" 'for Rex'
   kill "$REXP"; rm -rf "$T"
 }
 
 test_inbox_prune_keeps_every_message_when_merged_discovery_fails() {
-  rt_mail_cannot_switch "reads the mailbox file with cat" && return 0
   _prune_fixture
   # herdr answers; a Rex receipt that does not read makes the whole roster unknown
   export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
   printf '{"name":"rex-reader"}\n' > "$CEL_REX_STATE/rex-reader.json"
   _cel_inbox prune --workspace w >/dev/null 2>&1
-  assert_contains "$(cat "$T/w.jsonl")" 'to the departed'
-  [ ! -e "$T/w.archive.jsonl" ] || { echo 'pruned on failed discovery'; return 1; }
+  assert_contains "$(rt_mail_filed w)" 'to the departed'
+  [ -z "$(rt_mail_archived w)" ] || { echo 'pruned on failed discovery'; return 1; }
   # a caller that could not ask says so, and nothing is pruned either
   _INBOX_ROSTER_OK=0 _cel_inbox prune --workspace w >/dev/null 2>&1
-  [ ! -e "$T/w.archive.jsonl" ] || { echo 'pruned on a held "could not ask"'; return 1; }
+  [ -z "$(rt_mail_archived w)" ] || { echo 'pruned on a held "could not ask"'; return 1; }
+  rm -rf "$T"
+}
+
+# In the store there is no archive file to stop prune on: prune and a send are both started while another writer has the
+# store, and both go through once it lets go, in either order.
+_prune_and_send_in_the_store() {
+  _hold_mail w || return 1
+  _cel_inbox prune --workspace w >/dev/null 2>&1 & local pruner=$!
+  ( CEL_INBOX_ME=t _cel_inbox send widget-wg-1-live 'sent during prune' --workspace w ) >/dev/null 2>&1 & local sender=$!
+  sleep 1
+  kill -0 "$pruner" && kill -0 "$sender" || { echo "a writer did not wait for the store"; kill "$HELD"; return 1; }
+  kill "$HELD"; wait "$HELD" 2>/dev/null || true
+  wait "$pruner" || { echo "prune failed"; return 1; }
+  wait "$sender" || { echo "the send failed"; return 1; }
+  assert_contains "$(rt_mail_filed w)" 'sent during prune' || return 1
+  assert_contains "$(rt_mail_archived w)" 'to the departed' || return 1
+  ! rt_mail_filed w | grep -qF 'to the departed' || { echo "dead worker's mail kept"; return 1; }
   rm -rf "$T"
 }
 
@@ -705,8 +716,8 @@ test_inbox_prune_keeps_every_message_when_merged_discovery_fails() {
 # archive is a FIFO here, so prune stops between its read and its rewrite -
 # holding the lock - until the test reads it, and the send is made then.
 test_prune_keeps_mail_sent_while_it_runs() {
-  rt_mail_cannot_switch "holds the mailbox file's own lock and blocks its archive with a FIFO" && return 0
   _prune_fixture
+  if [ -e "$T/w.db" ]; then _prune_and_send_in_the_store; return; fi
   mkfifo "$T/w.archive.jsonl"
   _cel_inbox prune --workspace w >/dev/null 2>&1 & local pruner=$!
   local i
@@ -770,10 +781,9 @@ test_inbox_me_is_root_for_core() {
   rm -rf "$C"
 }
 test_mail_to_core_lands_in_roots_mailbox() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   ( CEL_INBOX_ME=t _cel_inbox send core "for the coordinator" --workspace demo ) >/dev/null 2>&1
-  assert_eq "$(jq -r .to "$CEL_INBOX_DIR/demo.jsonl")" root
+  assert_eq "$(rt_mail_filed demo | jq -r .to)" root
   assert_contains "$(CEL_INBOX_ME=root _cel_inbox read --for root --workspace demo)" "for the coordinator"
   rm -rf "$CEL_INBOX_DIR"
 }
@@ -931,7 +941,6 @@ EOS
 # is on the route is notified; one whose me: is not stays quiet; an unrouted
 # decision, or a login that names no person, is notified as before.
 test_watch_notifies_a_routed_decision_only_to_its_people() {
-  rt_mail_cannot_switch "writes records straight into the mailbox file" && return 0
   _inbox_notify_fixture
   local W; W="$(mktemp -d)"
   export CEL_REGISTRY="$W/registry.yaml"
@@ -940,7 +949,7 @@ test_watch_notifies_a_routed_decision_only_to_its_people() {
   _watch_one() { # <decision-json>: appended under a running watch
     ( CEL_INBOX_ME=root timeout 4 "$CEL_ROOT/bin/cel" inbox watch --for root --workspace demo >/dev/null 2>&1 & )
     sleep 1.5
-    printf '%s\n' "$1" >> "$CEL_INBOX_DIR/demo.jsonl"
+    printf '%s\n' "$1" | "$CEL_ROOT/bin/cel" inbox append --workspace demo
     sleep 1.5
   }
   local routed='{"id":"1","to":"root","from":"atlas-orch","kind":"decision","message":"qa q","route":{"role":"qa","product":"atlas","people":["jo","kim"]}}'
@@ -990,13 +999,11 @@ EOS
 # A fingerprint makes a repeat an UPDATE on the item that is already open
 # rather than another item nobody will read.
 _inbox_raw() { # <ws> <id> <ts> <from> <kind> <message>
-  local f="$CEL_INBOX_DIR/$1.jsonl"; mkdir -p "$CEL_INBOX_DIR"
   jq -nc --arg id "$2" --arg ts "$3" --arg from "$4" --arg kind "$5" --arg msg "$6" \
-    '{id:$id, ts:$ts, to:"root", from:$from, kind:$kind, message:$msg}' >> "$f"
+    '{id:$id, ts:$ts, to:"root", from:$from, kind:$kind, message:$msg}' | "$CEL_ROOT/bin/cel" inbox append --workspace "$1"
 }
 
 test_a_fingerprint_rolls_a_repeat_into_the_open_item() {
-  rt_mail_cannot_switch "reads the mailbox file with jq and checks its last update line" && return 0
   _inbox_sandbox
   local a b
   a="$(_cel_inbox send root "deepseek credit is -0.24 (floor 1)" --from steward --kind blocked --fp quota-dry-deepseek --workspace demo 2>/dev/null)"
@@ -1010,7 +1017,7 @@ test_a_fingerprint_rolls_a_repeat_into_the_open_item() {
   local j; j="$(_cel_inbox open --for root --workspace demo --json)"
   assert_eq "$(printf '%s' "$j" | jq -r .count)" "2"
   assert_eq "$(printf '%s' "$j" | jq -r .last_ts)" \
-    "$(jq -r 'select(.kind == "update") | .ts' "$CEL_INBOX_DIR/demo.jsonl" | tail -1)"
+    "$(rt_mail_filed demo | jq -r 'select(.kind == "update") | .ts' | tail -1)"
   # resolving the item takes its updates with it
   _cel_inbox resolve "$a" --by steward --workspace demo >/dev/null 2>&1
   assert_eq "$(_cel_inbox open --for root --workspace demo)" ""
@@ -1035,10 +1042,9 @@ test_read_shows_an_update_as_one_line_not_a_second_item() {
 # weeks of old ones was read as 52 in 17 minutes.
 _inbox_update() { # <id> <ts> <message>: a repeat of item 100
   jq -nc --arg id "$1" --arg ts "$2" --arg m "$3" \
-    '{id:$id, ts:$ts, to:"root", from:"steward", kind:"update", ref:"100", message:$m}' >> "$CEL_INBOX_DIR/demo.jsonl"
+    '{id:$id, ts:$ts, to:"root", from:"steward", kind:"update", ref:"100", message:$m}' | "$CEL_ROOT/bin/cel" inbox append --workspace demo
 }
 test_a_repeat_counts_what_is_new_and_dates_its_total() {
-  rt_mail_cannot_switch "writes update lines straight into the mailbox file" && return 0
   _inbox_sandbox
   local i out
   _inbox_raw demo 100 2026-11-15T09:00:00+11:00 steward blocked "a server"
@@ -1064,7 +1070,6 @@ _resolve_all_fixture() {
   _inbox_raw demo 300 "$(date -Is)"                    bundle-orch decision "ship v2 or wait?"
 }
 test_resolve_all_narrows_by_sender() {
-  rt_mail_cannot_switch "writes records straight into the mailbox file" && return 0
   _resolve_all_fixture
   local out; out="$(_cel_inbox resolve --all --from steward --for root --by human --workspace demo 2>&1)"
   assert_contains "$out" "resolved 2"
@@ -1074,7 +1079,6 @@ test_resolve_all_narrows_by_sender() {
   rm -rf "$CEL_INBOX_DIR"
 }
 test_resolve_all_narrows_by_matching_kind_and_age() {
-  rt_mail_cannot_switch "writes records and their ages straight into the mailbox file" && return 0
   _resolve_all_fixture
   assert_contains "$(_cel_inbox resolve --all --matching "stalled" --for root --by human --workspace demo 2>&1)" "resolved 1"
   assert_contains "$(_cel_inbox open --for root --workspace demo)" "quota is dry"
@@ -1089,7 +1093,6 @@ test_resolve_all_narrows_by_matching_kind_and_age() {
 # No filter is allowed and means everything open for the reader - the count is
 # printed, so the operator sees what one line just did.
 test_resolve_all_with_no_filter_clears_the_reader() {
-  rt_mail_cannot_switch "writes records straight into the mailbox file" && return 0
   _resolve_all_fixture
   assert_contains "$(_cel_inbox resolve --all --for root --by human --workspace demo 2>&1)" "resolved 3"
   assert_eq "$(_cel_inbox open --for root --workspace demo)" ""
@@ -1105,6 +1108,27 @@ test_resolve_all_counts_a_rolled_up_item_once() {
   rm -rf "$CEL_INBOX_DIR"
 }
 
+# Holds the lock every writer of <ws>'s mail takes, in a live process, until $HELD is killed: the file's flock, or the
+# store's own write lock once the workspace is switched.
+# THE HOLDER IS A LIVE PROCESS. The kernel lists a lock by its owner, and a fence's pid namespace
+# does not list one whose owner has exited (an fd-form `flock` ends at once), so the waiters
+# queued behind it would not be counted. `flock -o` keeps the descriptor with the flock process
+# alone: killing it frees the mailbox.
+_hold_mail() { # <ws>
+  local i held="$CEL_INBOX_DIR/held"
+  if [ ! -e "$CEL_INBOX_DIR/$1.db" ]; then flock -o "$CEL_INBOX_DIR/$1.jsonl" sleep 300 & HELD=$!; return 0; fi
+  python3 - "$CEL_INBOX_DIR/$1.db" "$held" <<'PY' &
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("BEGIN IMMEDIATE")
+open(sys.argv[2], "w").close()
+time.sleep(300)
+PY
+  HELD=$!
+  for i in $(seq 100); do [ -e "$held" ] && return 0; sleep 0.1; done
+  echo "the store's lock was not taken"; kill "$HELD"; return 1
+}
+
 # --- resolvers racing ----------------------------------------------------------
 # Two identical resolvers run at once against one mailbox. The test holds the
 # mailbox lock until both are waiting on a lock (the kernel's /proc/locks
@@ -1114,31 +1138,30 @@ test_resolve_all_counts_a_rolled_up_item_once() {
 # the race the locks prevent is forced every run. Statuses land in
 # race.a/race.b, output in race.{a,b}.out.
 _resolve_race() { # <cel inbox resolve args...>
-  local f="$CEL_INBOX_DIR/demo.jsonl" who i holder
+  local who i
   local -a pids=()
-  # THE HOLDER IS A LIVE PROCESS. The kernel lists a lock by its owner, and a fence's pid namespace
-  # does not list one whose owner has exited (an fd-form `flock` ends at once), so the waiters
-  # queued behind it would not be counted. `flock -o` keeps the descriptor with the flock process
-  # alone: killing it frees the mailbox.
-  flock -o "$f" sleep 300 & holder=$!
+  _hold_mail demo || return 1
   for who in a b; do
     ( rc=0; ( _cel_inbox resolve "$@" ) > "$CEL_INBOX_DIR/race.$who.out" 2>&1 || rc=$?
       printf '%s' "$rc" > "$CEL_INBOX_DIR/race.$who" ) &
     pids+=("$!")
   done
-  _waiting() { echo $(( $(_inbox_lock_waiters "$f") + $(_inbox_lock_waiters "$CEL_INBOX_DIR/demo.decide.lock") )); }
+  # The store's lock is not in /proc/locks as a flock: there, one waiting for decide's lock says the other has it.
+  _waiting() {
+    local d; d="$(_inbox_lock_waiters "$CEL_INBOX_DIR/demo.decide.lock")"
+    if [ -e "$CEL_INBOX_DIR/demo.db" ]; then echo $((d * 2)); else echo $((d + $(_inbox_lock_waiters "$CEL_INBOX_DIR/demo.jsonl"))); fi
+  }
   for i in $(seq 300); do [ "$(_waiting)" -ge 2 ] && break; sleep 0.1; done
   if [ "$(_waiting)" -lt 2 ]; then
-    echo "a resolver never reached the locks"; kill "$holder"; wait "$holder" 2>/dev/null || true; wait "${pids[@]}"; return 1
+    echo "a resolver never reached the locks"; kill "$HELD"; wait "$HELD" 2>/dev/null || true; wait "${pids[@]}"; return 1
   fi
-  kill "$holder"; wait "$holder" 2>/dev/null || true
+  kill "$HELD"; wait "$HELD" 2>/dev/null || true
   wait "${pids[@]}"
 }
 test_concurrent_bulk_resolves_close_each_item_exactly_once() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _resolve_all_fixture
   _resolve_race --all --for root --by human --workspace demo
-  assert_eq "$(jq -r 'select(.kind == "resolution") | .ref' "$CEL_INBOX_DIR/demo.jsonl" | sort | tr '\n' ' ')" "100 200 300 "
+  assert_eq "$(rt_mail_filed demo | jq -r 'select(.kind == "resolution") | .ref' | sort | tr '\n' ' ')" "100 200 300 "
   assert_eq "$(cat "$CEL_INBOX_DIR/race.a" "$CEL_INBOX_DIR/race.b")" "00"
   local outs; outs="$(cat "$CEL_INBOX_DIR/race.a.out" "$CEL_INBOX_DIR/race.b.out")"
   assert_contains "$outs" "resolved 3"
@@ -1147,11 +1170,10 @@ test_concurrent_bulk_resolves_close_each_item_exactly_once() {
   rm -rf "$CEL_INBOX_DIR"
 }
 test_concurrent_resolves_of_one_item_close_it_once() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   local a; a="$(_cel_inbox send root "q" --kind decision --workspace demo 2>/dev/null)"
   _resolve_race "$a" --by human --workspace demo
-  assert_eq "$(jq -c --arg a "$a" 'select(.kind == "resolution" and .ref == $a)' "$CEL_INBOX_DIR/demo.jsonl" | wc -l | tr -d ' ')" "1"
+  assert_eq "$(rt_mail_filed demo | jq -c --arg a "$a" 'select(.kind == "resolution" and .ref == $a)' | wc -l | tr -d ' ')" "1"
   assert_eq "$(cat "$CEL_INBOX_DIR/race.a" "$CEL_INBOX_DIR/race.b" | fold -w1 | sort | tr -d '\n')" "01"
   assert_contains "$(cat "$CEL_INBOX_DIR/race.a.out" "$CEL_INBOX_DIR/race.b.out")" "already resolved"
   rm -rf "$CEL_INBOX_DIR"
@@ -1175,12 +1197,11 @@ test_inbox_open_all_workspaces_prefixes_every_line() {
 # Status stops being mail, a mailbox with no reader is a fault, and what is
 # left gets ranked. NOTHING HERE DELETES A MESSAGE, so the tests below check
 # the file is exactly as long as it was.
-_inbox_lines() { wc -l < "$CEL_INBOX_DIR/${1:-demo}.jsonl" 2>/dev/null | tr -d ' ' || printf 0; }
+_inbox_lines() { rt_mail_filed "${1:-demo}" | wc -l; }
 
 # Status to root warns rather than refusing: a role file may still send it,
 # so the message is delivered and the sender is told.
 test_status_to_root_warns_and_still_delivers() {
-  rt_mail_cannot_switch "counts the lines of the mailbox file" && return 0
   _inbox_sandbox
   local err
   err="$( ( _cel_inbox send root "widget: ABC-9 landed" --from widget-orch --workspace demo >/dev/null ) 2>&1 )"
@@ -1538,13 +1559,12 @@ test_inbox_a_workspace_that_does_not_exist_exits_non_zero_either_way() {
 
 # A fingerprint rolls up whatever the kind, `status` included.
 test_a_fingerprint_rolls_up_a_status_item_too() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   local a b
   a="$(_cel_inbox send root "afk expired" --from steward --kind status --fp afk-expired --workspace demo 2>/dev/null)"
   b="$(_cel_inbox send root "afk expired" --from steward --kind status --fp afk-expired --workspace demo 2>/dev/null)"
   assert_eq "$b" "$a"
-  assert_eq "$(jq -s '[.[] | select(.kind == "update" and .ref == "'"$a"'")] | length' "$CEL_INBOX_DIR/demo.jsonl")" "1"
+  assert_eq "$(rt_mail_filed demo | jq -s '[.[] | select(.kind == "update" and .ref == "'"$a"'")] | length')" "1"
   rm -rf "$CEL_INBOX_DIR"
 }
 
@@ -1552,7 +1572,6 @@ test_a_fingerprint_rolls_up_a_status_item_too() {
 # item and the append that follows it hold one mailbox lock, so senders of the
 # same fingerprint released at the same moment roll up into one item.
 test_concurrent_sends_of_one_fingerprint_open_one_item() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox; export CEL_INBOX_DIR
   local i gate="$CEL_INBOX_DIR/gate" g
   exec {g}>"$gate"; flock -x "$g"
@@ -1562,9 +1581,8 @@ test_concurrent_sends_of_one_fingerprint_open_one_item() {
   done
   sleep 0.5; exec {g}>&-
   wait
-  local f="$CEL_INBOX_DIR/demo.jsonl"
-  assert_eq "$(jq -s '[.[] | select(.fp == "quota-dry" and .kind == "blocked")] | length' "$f")" "1"
-  assert_eq "$(jq -s '[.[] | select(.kind == "update")] | length' "$f")" "7"
+  assert_eq "$(rt_mail_filed demo | jq -s '[.[] | select(.fp == "quota-dry" and .kind == "blocked")] | length')" "1"
+  assert_eq "$(rt_mail_filed demo | jq -s '[.[] | select(.kind == "update")] | length')" "7"
   rm -rf "$CEL_INBOX_DIR"
 }
 
@@ -1659,12 +1677,12 @@ test_inbox_send_outside_any_workspace_honours_cel_inbox_ws() {
   _inbox_sandbox
   local d; d="$(mktemp -d)"
   ( cd "$d" && CEL_INBOX_WS=xenon _cel_inbox send xenon-orch "report" --from w1:p1 >/dev/null 2>&1 )
-  assert_contains "$(cat "$CEL_INBOX_DIR/xenon.jsonl" 2>/dev/null)" "report"
+  assert_contains "$(rt_mail_filed xenon 2>/dev/null)" "report"
   [ ! -e "$CEL_INBOX_DIR/default.jsonl" ] || { echo "sent to default"; return 1; }
   # an explicit --workspace still wins over the launch
   ( cd "$d" && CEL_INBOX_WS=xenon _cel_inbox send xenon-orch "elsewhere" --from w1:p1 --workspace argon >/dev/null 2>&1 )
-  assert_contains "$(cat "$CEL_INBOX_DIR/argon.jsonl" 2>/dev/null)" "elsewhere"
-  ! grep -q elsewhere "$CEL_INBOX_DIR/xenon.jsonl" || { echo "--workspace lost to CEL_INBOX_WS"; return 1; }
+  assert_contains "$(rt_mail_filed argon 2>/dev/null)" "elsewhere"
+  ! { rt_mail_filed xenon | grep -q elsewhere; } || { echo "--workspace lost to CEL_INBOX_WS"; return 1; }
   rm -rf "$CEL_INBOX_DIR" "$d"
 }
 
@@ -1725,15 +1743,14 @@ test_inbox_refuses_a_leftover_inbox_dir_outside_the_suite() {
 # there, under the mailbox lock every writer takes; a line that is not a JSON
 # object, no line, or no workspace is refused and nothing is written.
 test_inbox_append_files_records_exactly_as_given_under_the_lock() {
-  rt_mail_cannot_switch "appends a record to the mailbox file itself and reads it back" && return 0
   _inbox_sandbox
-  local f="$CEL_INBOX_DIR/demo.jsonl" q r out rc
+  local q r out rc
   _cel_inbox send root "first" --workspace demo >/dev/null 2>&1
   q='{"id":"1999999999000000001","ts":"2026-01-01T00:00:00+00:00","to":"owner","kind":"decision","message":"a \"quoted\" question, caf\u00e9 \u2192 bar"}'
   r='{"ref":"1999999999000000001","id":"1999999999000000002","kind":"resolution","to":"owner","message":"withdrawn"}'
-  { cat "$f"; printf '%s\n%s\n' "$q" "$r"; } > "$CEL_INBOX_DIR/want"
+  { rt_mail_filed demo; printf '%s\n%s\n' "$q" "$r"; } > "$CEL_INBOX_DIR/want"
   printf '%s\n%s\n' "$q" "$r" | _cel_inbox append --workspace demo || { echo "append failed"; return 1; }
-  cmp -s "$CEL_INBOX_DIR/want" "$f" || { echo "append changed the records' bytes"; diff "$CEL_INBOX_DIR/want" "$f"; return 1; }
+  rt_mail_filed demo | cmp -s "$CEL_INBOX_DIR/want" - || { echo "append changed the records' bytes"; rt_mail_filed demo | diff "$CEL_INBOX_DIR/want" -; return 1; }
   rc=0; out="$(printf '%s\nnot json\n' "$q" | _cel_inbox append --workspace demo 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "line 2 is not a JSON object - nothing was written" || return 1
@@ -1743,15 +1760,18 @@ test_inbox_append_files_records_exactly_as_given_under_the_lock() {
   rc=0; out="$(printf '%s\n' "$q" | _cel_inbox append 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "--workspace is required" || return 1
-  cmp -s "$CEL_INBOX_DIR/want" "$f" || { echo "a refused append wrote"; return 1; }
+  rt_mail_filed demo | cmp -s "$CEL_INBOX_DIR/want" - || { echo "a refused append wrote"; return 1; }
   # it waits for the mailbox lock, and lands once the holder lets go: a live holder (as _resolve_race)
-  flock -o "$f" sleep 300 & local h=$!
+  _hold_mail demo || return 1
   ( printf '%s\n' '{"id":"1999999999000000003","to":"owner","kind":"confirm"}' | _cel_inbox append --workspace demo ) & local w=$!
-  local i; for i in $(seq 50); do [ "$(_inbox_lock_waiters "$f")" -ge 1 ] && break; sleep 0.1; done
-  [ "$(_inbox_lock_waiters "$f")" -ge 1 ] || { echo "append did not wait for the lock"; kill "$h" "$w"; return 1; }
-  cmp -s "$CEL_INBOX_DIR/want" "$f" || { echo "append wrote past a held lock"; kill "$h" "$w"; return 1; }
-  kill "$h"; wait "$h" 2>/dev/null || true; wait "$w"
-  assert_eq "$(tail -n 1 "$f")" '{"id":"1999999999000000003","to":"owner","kind":"confirm"}'
+  if [ -e "$CEL_INBOX_DIR/demo.db" ]; then sleep 1; kill -0 "$w" 2>/dev/null || { echo "append did not wait for the store's lock"; kill "$HELD"; return 1; }
+  else
+    local i; for i in $(seq 50); do [ "$(_inbox_lock_waiters "$CEL_INBOX_DIR/demo.jsonl")" -ge 1 ] && break; sleep 0.1; done
+    [ "$(_inbox_lock_waiters "$CEL_INBOX_DIR/demo.jsonl")" -ge 1 ] || { echo "append did not wait for the lock"; kill "$HELD" "$w"; return 1; }
+  fi
+  rt_mail_filed demo | cmp -s "$CEL_INBOX_DIR/want" - || { echo "append wrote past a held lock"; kill "$HELD" "$w"; return 1; }
+  kill "$HELD"; wait "$HELD" 2>/dev/null || true; wait "$w"
+  assert_eq "$(rt_mail_filed demo | tail -n 1)" '{"id":"1999999999000000003","to":"owner","kind":"confirm"}'
   rm -rf "$CEL_INBOX_DIR"
 }
 
@@ -1779,13 +1799,17 @@ test_inbox_path_says_where_a_mailbox_is_and_whether_it_is_known() {
   rm -rf "$IT" "$CEL_INBOX_DIR" "$REG"
 }
 
+# All a look could change of demo: its files, or in the store its mail and every reader's place.
+_mail_state() {
+  [ -e "$CEL_INBOX_DIR/demo.db" ] || { ( cd "$CEL_INBOX_DIR" && cksum ./* ); return; }
+  rt_mail_filed demo | cksum; _cel_inbox cursors --workspace demo --json
+}
 # MAIL gives each recipient's counts by the inbox's own rules, in one look:
 # unread by its own cursor, count as `cel inbox count` says it to the caller
 # (whose own cursor counts too), its open decisions and blockers, how long the
 # oldest unread has waited, and who is alive to read it. Counts, never a
 # message; no cursor moves; root when nobody is named.
 test_inbox_mail_gives_each_recipients_counts_and_never_a_message() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
   export _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=core
   _inbox_raw demo 1000000000000000001 "$(date -Is -d '2 hours ago')" w1 escalation "the old escalation"
@@ -1793,7 +1817,7 @@ test_inbox_mail_gives_each_recipients_counts_and_never_a_message() {
   ( CEL_INBOX_ME=t _cel_inbox send widget-orch "for the orchestrator" --from w1 --workspace demo ) >/dev/null 2>&1
   ( CEL_INBOX_ME=t _cel_inbox send all "for everyone" --from w1 --workspace demo ) >/dev/null 2>&1
   CEL_INBOX_ME=monitor _cel_inbox read --for root --workspace demo >/dev/null 2>&1
-  local before out; before="$(cd "$CEL_INBOX_DIR" && cksum ./*)"
+  local before out; before="$(_mail_state)"
   out="$(CEL_INBOX_ME=monitor _cel_inbox mail --workspace demo --for root --for widget-orch)" || { echo "mail failed"; return 1; }
   assert_eq "$(printf '%s\n' "$out" | jq -c '{for, unread, count, open, reader}')" \
     '{"for":"root","unread":3,"count":0,"open":1,"reader":"core"}
@@ -1802,7 +1826,7 @@ test_inbox_mail_gives_each_recipients_counts_and_never_a_message() {
   local secs; secs="$(printf '%s\n' "$out" | jq -r 'select(.for == "root") | .oldest_secs')"
   [ "$secs" -ge 7100 ] && [ "$secs" -le 7400 ] || { echo "oldest unread waited $secs s, not two hours"; return 1; }
   ! grep -qE 'escalation"|ship or hold|for the orchestrator|for everyone' <<<"$out" || { echo "mail showed a message"; return 1; }
-  assert_eq "$(cd "$CEL_INBOX_DIR" && cksum ./*)" "$before" || { echo "a look moved a cursor or wrote"; return 1; }
+  assert_eq "$(_mail_state)" "$before" || { echo "a look moved a cursor or wrote"; return 1; }
   assert_eq "$(_cel_inbox mail --workspace demo | jq -r .for)" root || return 1
   rm -rf "$CEL_INBOX_DIR"
 }
@@ -1813,9 +1837,7 @@ test_inbox_mail_gives_each_recipients_counts_and_never_a_message() {
 # --for it is any reader's. Ids, never a message: an agent may ask, though
 # `open` itself still reads only its own mailbox.
 test_inbox_open_fp_lists_every_open_item_of_one_condition() {
-  rt_mail_cannot_switch "reads the mailbox file with jq" && return 0
   _inbox_sandbox
-  local f="$CEL_INBOX_DIR/demo.jsonl"
   {
     printf '%s\n' '{"id":"101","to":"root","from":"steward","kind":"blocked","fp":"k","message":"a"}'
     printf '%s\n' '{"id":"102","to":"root","from":"steward","kind":"status","fp":"k","message":"b"}'
@@ -1825,7 +1847,7 @@ test_inbox_open_fp_lists_every_open_item_of_one_condition() {
     printf '%s\n' '{"id":"106","to":"widget-orch","from":"steward","kind":"blocked","fp":"k","message":"e"}'
     printf '%s\n' '{"id":"107","to":"root","from":"steward","kind":"update","ref":"101","fp":"k","message":"f"}'
     printf '%s\n' '{"id":"108","to":"root","from":"steward","kind":"blocked","fp":"other","message":"g"}'
-  } > "$f"
+  } | "$CEL_ROOT/bin/cel" inbox append --workspace demo || return 1
   local one; one="$(_cel_inbox open --fp k --from steward --for root --workspace demo)" || return 1
   assert_eq "$one" $'101\n102' || return 1
   assert_eq "$(_cel_inbox open --fp k --from steward --workspace demo)" $'101\n102\n106' || return 1
