@@ -33,7 +33,7 @@ _ia_roster() { # <name>...   a herdr that reports these agents live
   chmod +x "$IA/bin/herdr"
 }
 
-_ia_tos() { jq -r .to "$CEL_INBOX_DIR/demo.jsonl" | sort -u | tr '\n' ' '; }
+_ia_tos() { rt_mail_filed demo | jq -r .to | sort -u | tr '\n' ' '; }
 
 # --- one normalisation rule -------------------------------------------------
 
@@ -74,7 +74,6 @@ test_alias_rule_is_one_rule_across_inbox_and_run() {
 # --- one worker, one mailbox, through the CLI --------------------------------
 
 test_full_name_and_canonical_alias_reach_the_same_worker_mailbox() {
-  rt_mail_cannot_switch "reads the mailbox file with jq (_ia_tos)" && return 0
   _ia_setup || return 1
   _ia_cel inbox send "$FULL" "via the full name" --from orch --workspace demo >/dev/null 2>&1
   _ia_cel inbox send "$CANON" "via the alias" --from orch --workspace demo >/dev/null 2>&1
@@ -91,13 +90,15 @@ test_full_name_and_canonical_alias_reach_the_same_worker_mailbox() {
 }
 
 test_reading_for_the_full_name_finds_the_canonical_mailbox() {
-  rt_mail_cannot_switch "reads the mailbox file with jq (_ia_tos)" && return 0
   _ia_setup || return 1
   _ia_cel inbox send "$CANON" "hello" --from orch --workspace demo >/dev/null 2>&1
   assert_eq "$(_ia_cel inbox count --for "$FULL" --workspace demo 2>/dev/null)" "1"
   assert_contains "$(_ia_cel inbox read --for "$FULL" --workspace demo 2>/dev/null)" "hello"
   assert_eq "$(_ia_tos)" "$CANON " || return 1
-  ls "$CEL_INBOX_DIR" | grep -q "^demo\.$PHANTOM\." && { echo "phantom cursor created"; return 1; }
+  # the whole key: the canonical name begins with the other one
+  local cur; cur="$(_ia_cel inbox cursors --workspace demo --json)" || return 1
+  assert_contains "$cur" "\"cursor\":\"$CANON." || return 1
+  case "$cur" in *"\"cursor\":\"$PHANTOM."*) echo "phantom cursor created: $cur"; return 1 ;; esac
   rm -rf "$IA"
 }
 
@@ -221,7 +222,7 @@ test_migrate_survives_sends_and_reads_running_through_it() {
   local want="p1 p2 c3 p3 b1 p4 live1 live2 live3 live4 live5 live6 live7 live8 live9 live10 live11 live12"
   assert_eq "$(sort "$got" | tr '\n' ' ')" "$(printf '%s\n' $want | sort | tr '\n' ' ')" \
     || { echo "a message was lost or delivered twice"; return 1; }
-  assert_eq "$(grep -c . "$CEL_INBOX_DIR/demo.jsonl")" "$(( 9 + 12 ))" || { echo "messages lost from the file"; return 1; }
+  assert_eq "$({ rt_mail_filed demo | grep -c .; })" "$(( 9 + 12 ))" || { echo "messages lost from the file"; return 1; }
   rm -rf "$IA"
 }
 
@@ -381,7 +382,7 @@ test_migrate_killed_at_any_step_changes_no_readers_unread_set() {
       assert_eq "$(_ia_msgs "$CANON")" "p1 p2 c3 p3 b1 p4 $extra" || { echo "worker, killed at $step, resumed by $via"; return 1; }
       assert_eq "$(_ia_msgs "$CANON")" "" || { echo "worker redelivered ($step/$via)"; return 1; }
       jq -c . "$CEL_INBOX_DIR/demo.jsonl" >/dev/null || { echo "garbled mailbox ($step/$via)"; return 1; }
-      assert_eq "$(grep -c . "$CEL_INBOX_DIR/demo.jsonl")" "$(( 9 + ${#extra} / 5 ))" || { echo "lost or doubled mail ($step/$via)"; return 1; }
+      assert_eq "$({ rt_mail_filed demo | grep -c .; })" "$(( 9 + ${#extra} / 5 ))" || { echo "lost or doubled mail ($step/$via)"; return 1; }
       [ ! -e "$CEL_INBOX_DIR/demo.migrate.pending" ] || { echo "journal left behind ($step/$via)"; return 1; }
       rm -rf "$IA"
     done

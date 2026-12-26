@@ -69,7 +69,7 @@ test_a_blank_required_text_is_refused_and_nothing_is_sent() {
       case "$out" in *[Nn]"othing was sent"*) ;; *) echo "$c: does not say nothing was sent ('$b'): $out"; rm -rf "$T"; return 1 ;; esac
     done
   done
-  [ ! -s "$CEL_INBOX_DIR/alpha.jsonl" ] || { echo "a refused text was written"; rm -rf "$T"; return 1; }
+  [ -z "$(rt_mail_filed alpha)" ] || { echo "a refused text was written"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # An agent's own questions: --workspace and --asker narrow the list.
@@ -160,7 +160,7 @@ test_answer_resolves_and_delivers_only_to_the_asker() {
   assert_eq "$(cmd_inbox read --for root --workspace bundle --all 2>/dev/null)" ""
   assert_contains "$(cmd_inbox read --for gadget-orch --workspace bundle --all 2>/dev/null)" "$before"
   # the answerer is recorded
-  assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/bundle.jsonl")" '"by":"monitor"'
+  assert_contains "$(rt_mail_filed bundle | jq -c 'select(.kind == "resolution")')" '"by":"monitor"'
   # free text is an answer too
   id="$(_ask_as gadget-orch bundle --title "colour?")"
   cmd_decide answer "$id" "teal, like the logo" --by ana >/dev/null 2>&1
@@ -233,12 +233,11 @@ test_numeric_free_text_is_an_answer() {
 
 # Two answers racing (double-click, two tabs) resolve once and tell the asker once.
 test_concurrent_answers_resolve_once() {
-  rt_mail_cannot_switch "counts resolutions in the mailbox file with jq" && return 0
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "race" --option "a::x")"
   local i; for i in 1 2 3 4 5; do ( cmd_decide answer "$id" 1 --by ana >/dev/null 2>&1 ) & done; wait
-  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "1"
-  assert_eq "$(jq -c 'select(.to == "alpha-orch")' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "1"
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")' | grep -c . || true)" "1"
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.to == "alpha-orch")' | grep -c . || true)" "1"
   rm -rf "$T"
 }
 
@@ -248,7 +247,6 @@ test_concurrent_answers_resolve_once() {
 # write. While decide holds it, the Rust writers wait; then the question
 # closes once, whoever goes first.
 test_inbox_resolve_and_owner_mail_wait_for_the_decide_lock() {
-  rt_mail_cannot_switch "counts resolutions in the mailbox file with jq" && return 0
   _decide_fixture
   local id rc i
   id="$(_ask_as alpha-orch alpha --title "held" --option "a::x")"
@@ -258,13 +256,13 @@ test_inbox_resolve_and_owner_mail_wait_for_the_decide_lock() {
   rc=0; timeout 2 "$CEL_ROOT/bin/cel" inbox send owner "a note" --from robot --workspace alpha >/dev/null 2>&1 || rc=$?
   assert_eq "$rc" "124" || { exec 5>&-; rm -rf "$T"; return 1; }
   exec 5>&-
-  assert_eq "$(jq -c 'select(.kind == "resolution" or .message == "a note")' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "0" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution" or .message == "a note")' | grep -c . || true)" "0" || { rm -rf "$T"; return 1; }
   for i in 1 2 3; do
     ( cmd_decide answer "$id" 1 --by ana >/dev/null 2>&1 ) &
     ( "$CEL_ROOT/bin/cel" inbox resolve "$id" --by robot --workspace alpha >/dev/null 2>&1 ) &
   done
   wait
-  assert_eq "$(jq -c --arg id "$id" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "1" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c --arg id "$id" 'select(.kind == "resolution" and .ref == $id)' | grep -c . || true)" "1" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -379,12 +377,11 @@ test_answer_if_recommended_must_be_the_option_answered() {
 # A question settled in chat, made moot by a merge, or replaced by a newer one
 # can be closed by the orchestrator that asked it, not only by the owner.
 test_withdraw_by_the_asker_resolves_it() {
-  rt_mail_cannot_switch "reads the withdrawal from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "still needed?")"
   CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$id" --why "settled in chat" >/dev/null 2>&1
   assert_eq "$(cmd_decide list --json 2>/dev/null)" ""
-  local r; r="$(jq -c --arg id "$id" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/alpha.jsonl")"
+  local r; r="$(rt_mail_filed alpha | jq -c --arg id "$id" 'select(.kind == "resolution" and .ref == $id)')"
   assert_contains "$r" '"withdrawn":"settled in chat"'
   assert_contains "$r" '"by":"alpha-orch"'
   rm -rf "$T"
@@ -402,13 +399,12 @@ test_withdraw_by_anyone_else_is_refused() {
 }
 
 test_ask_supersedes_closes_the_old_one_and_links_it() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local old new; old="$(_ask_as alpha-orch alpha --title "old shape")"
   new="$(_ask_as alpha-orch alpha --title "new shape" --supersedes "$old")"
   [ -n "$new" ] && [ "$new" != "$old" ] || { echo "no new id"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .title)" "new shape"
-  local r; r="$(jq -c --arg id "$old" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/alpha.jsonl")"
+  local r; r="$(rt_mail_filed alpha | jq -c --arg id "$old" 'select(.kind == "resolution" and .ref == $id)')"
   assert_eq "$(printf '%s' "$r" | jq -r .superseded_by)" "$new"
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .supersedes)" "$old"
   # another asker's question cannot be superseded
@@ -424,21 +420,20 @@ test_supersedes_with_a_same_title_reask_is_refused() {
   _decide_fixture
   local a b; a="$(_ask_as alpha-orch alpha --title "first")"
   b="$(_ask_as alpha-orch alpha --title "second")"
-  local before; before="$(wc -l < "$CEL_INBOX_DIR/alpha.jsonl")"
+  local before; before="$(rt_mail_filed alpha | wc -l)"
   assert_fails eval "( _ask_as alpha-orch alpha --title second --supersedes '$a' )"
   assert_fails eval "( _ask_as alpha-orch alpha --title first --supersedes '$a' )"
-  assert_eq "$(wc -l < "$CEL_INBOX_DIR/alpha.jsonl")" "$before"
+  assert_eq "$(rt_mail_filed alpha | wc -l)" "$before"
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .title | sort | tr '\n' ,)" "first,second,"
   rm -rf "$T"
 }
 
 # The owner's history shows why a question went away.
 test_withdraw_reason_is_in_the_resolution_message() {
-  rt_mail_cannot_switch "reads the resolution from the mailbox file with jq" && return 0
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "why gone?")"
   CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$id" --why "merged in another PR" >/dev/null 2>&1
-  assert_contains "$(jq -r 'select(.kind == "resolution") | .message' "$CEL_INBOX_DIR/alpha.jsonl")" "merged in another PR"
+  assert_contains "$(rt_mail_filed alpha | jq -r 'select(.kind == "resolution") | .message')" "merged in another PR"
   rm -rf "$T"
 }
 
@@ -621,11 +616,10 @@ _decide_me() { # <id|""> - this login's person in alpha
   else rm -f "$T/alpha/workspace.local.yaml"; fi
 }
 _decide_rec() { # <id> -> the decision record as filed in alpha
-  jq -c --arg id "$1" 'select(.id == $id and .kind == "decision")' "$CEL_INBOX_DIR/alpha.jsonl"
+  rt_mail_filed alpha | jq -c --arg id "$1" 'select(.id == $id and .kind == "decision")'
 }
 
 test_route_goes_to_the_role_holders_of_the_askers_product() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_people_fixture
   local id r; id="$(_ask_as atlas-orch alpha --title "ship the qa build?" --topic qa)"
   r="$(_decide_rec "$id")"
@@ -642,7 +636,6 @@ test_route_goes_to_the_role_holders_of_the_askers_product() {
 }
 
 test_route_falls_back_to_the_owners_and_defaults_to_topic_owner() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_people_fixture
   local id; id="$(_ask_as atlas-orch alpha --title "cut a release?" --topic release)"
   assert_eq "$(_decide_rec "$id" | jq -c .route)" '{"role":"release","product":"atlas","people":["sam"]}' || { rm -rf "$T"; return 1; }
@@ -663,23 +656,22 @@ test_route_falls_back_to_the_owners_and_defaults_to_topic_owner() {
 test_without_people_nothing_is_routed_and_answering_is_unchanged() {
   _decide_fixture
   local id r; id="$(_ask_as bundle-orch bundle --title "unrouted" --topic qa --option "a::x")"
-  r="$(jq -c --arg id "$id" 'select(.id == $id)' "$CEL_INBOX_DIR/bundle.jsonl")"
+  r="$(rt_mail_filed bundle | jq -c --arg id "$id" 'select(.id == $id)')"
   assert_eq "$(jq -r 'has("route")' <<< "$r")" "false" || { rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -c '[.me, .mine, .answerable]')" '[null,true,true]' || { rm -rf "$T"; return 1; }
   cmd_decide answer "$id" 1 --by dashboard >/dev/null 2>&1 || { echo "the dashboard's answer was refused"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/bundle.jsonl")" '"by":"dashboard"' || { rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_filed bundle | jq -c 'select(.kind == "resolution")')" '"by":"dashboard"' || { rm -rf "$T"; return 1; }
   id="$(_ask_as bundle-orch bundle --title "drop me")"
   cmd_decide drop "$id" --why moot --by dashboard >/dev/null 2>&1 || { echo "drop was refused"; rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
   # the same with people: declared but nobody holding the role, nor an owner
   printf 'name: bundle\npeople:\n  - {id: kim, roles: [design]}\n' > "$T/bundle/workspace.yaml"
   id="$(_ask_as bundle-orch bundle --title "still unrouted" --topic qa)"
-  assert_eq "$(jq -c --arg id "$id" 'select(.id == $id) | has("route")' "$CEL_INBOX_DIR/bundle.jsonl")" "false" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed bundle | jq -c --arg id "$id" 'select(.id == $id) | has("route")')" "false" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
 test_answer_by_must_be_this_logins_person() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_people_fixture
   local id out; id="$(_ask_as atlas-orch alpha --title "qa q" --topic qa --option "a::x")"
   _decide_me jo
@@ -689,12 +681,11 @@ test_answer_by_must_be_this_logins_person() {
   assert_contains "$out" "cel decide drop: --by bob is not this login's person (me: jo)" || { rm -rf "$T"; return 1; }
   # a holder answers, as itself, with or without --by
   cmd_decide answer "$id" 1 --by jo >/dev/null 2>&1 || { echo "the holder was refused"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" '"by":"jo"' || { rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" '"by":"jo"' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
 test_a_non_holder_is_refused_and_an_owner_override_is_recorded() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_people_fixture
   local id out; id="$(_ask_as atlas-orch alpha --title "qa q" --topic qa --option "a::x")"
   _decide_me ann
@@ -709,7 +700,7 @@ test_a_non_holder_is_refused_and_an_owner_override_is_recorded() {
   # an owner may answer anyone's question; the record says it was an override
   _decide_me sam
   cmd_decide answer "$id" 1 >/dev/null 2>&1 || { echo "the owner was refused"; rm -rf "$T"; return 1; }
-  assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" '"by":"sam (owner)"' || { rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" '"by":"sam (owner)"' || { rm -rf "$T"; return 1; }
   assert_contains "$(cmd_inbox read --for atlas-orch --workspace alpha --all 2>/dev/null)" 'from sam (owner)' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -735,7 +726,7 @@ test_an_agent_is_refused_and_core_relays_only_unrouted() {
   # core relays the owner's word on an unrouted question, as today
   local u; u="$(_ask_as bundle-orch bundle --title "unrouted" --option "a::x")"
   CEL_ROLE=core cmd_decide answer "$u" 1 >/dev/null 2>&1 || { echo "core could not relay an unrouted answer"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r --arg id "$u" 'select(.kind == "resolution" and .ref == $id) | .via' "$CEL_INBOX_DIR/bundle.jsonl")" core || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed bundle | jq -r --arg id "$u" 'select(.kind == "resolution" and .ref == $id) | .via')" core || { rm -rf "$T"; return 1; }
   # the asking agent still withdraws its own routed question
   CEL_ROLE=solo CEL_INBOX_ME=atlas-orch cmd_decide withdraw "$id" --why "settled" >/dev/null 2>&1 || { echo "the asker could not withdraw"; rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
@@ -760,7 +751,7 @@ test_a_detached_agent_with_leftover_identity_cannot_answer_or_drop() {
   setsid env -u CEL_ROLE CEL_PRODUCT=alpha "$CEL_ROOT/bin/cel" decide answer "$id" 1 </dev/null >"$T/orphan.out" 2>&1 \
     && { echo "a detached orphan answered"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$T/orphan.out")" "carries CEL_PRODUCT=alpha but no agent role" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" "" || { rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .title)" "ship it?" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -771,7 +762,6 @@ test_a_detached_agent_with_leftover_identity_cannot_answer_or_drop() {
 # resolution records how it was given: shell here (the dashboard and Focus
 # Flow have their own tests).
 test_a_shell_answer_needs_a_terminal_and_records_how_it_was_given() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id d out
   id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
@@ -782,13 +772,13 @@ test_a_shell_answer_needs_a_terminal_and_records_how_it_was_given() {
   # without the suite's stand-in the real stdin decides: a pipe is none
   out="$(unset CEL_DECIDE_TTY; echo | cmd_decide answer "$id" 1 2>&1)" && { echo "a piped answer was taken"; rm -rf "$T"; return 1; }
   assert_contains "$out" "no terminal on stdin" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" "" || { rm -rf "$T"; return 1; }
   # at a terminal: answered, and the record says it came from a shell
   cmd_decide answer "$id" 1 --by ana >/dev/null 2>&1 || { echo "a person at a terminal was refused"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r 'select(.kind == "resolution") | [.by, .via] | join(" ")' "$CEL_INBOX_DIR/alpha.jsonl")" "ana shell" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -r 'select(.kind == "resolution") | [.by, .via] | join(" ")')" "ana shell" || { rm -rf "$T"; return 1; }
   d="$(_ask_as alpha-orch alpha --title "drop me")"
   cmd_decide drop "$d" --why moot --by ana >/dev/null 2>&1 || { echo "a drop at a terminal was refused"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r --arg id "$d" 'select(.kind == "resolution" and .ref == $id) | .via' "$CEL_INBOX_DIR/alpha.jsonl")" shell || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -r --arg id "$d" 'select(.kind == "resolution" and .ref == $id) | .via')" shell || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -821,7 +811,6 @@ _dp_rex_pane() { # <REX_BLOCK> <REX_SESSION> - this cel in a shell in a Rex pane
   _dp 1305 systemd 1 "$_DP_USER/init.scope"
 }
 test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id out agent="$_DP_USER/cel.slice/cel-agents.slice/cel-agent-alpha-orch-1-2.scope"
   export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
@@ -852,11 +841,11 @@ test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
   _dp_rex_pane block:other session:orch
   out="$(_da)" && { echo "a pane in an agent's session answered"; rm -rf "$T"; return 1; }
   assert_contains "$out" "alpha-orch's, an agent's" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" "" || { rm -rf "$T"; return 1; }
   # a person's own Rex pane: answered, from a shell
   _dp_rex_pane block:mine session:mine
   out="$(_da)" || { echo "a person's Rex pane was refused: $out"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r 'select(.kind == "resolution") | .via' "$CEL_INBOX_DIR/alpha.jsonl")" shell || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -r 'select(.kind == "resolution") | .via')" shell || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -864,7 +853,6 @@ test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
 # is an agent's own or a service another agent started, so the refusal says that
 # and names no agent.
 test_a_daemon_child_is_refused_as_omp_s_shared_services_not_its_scopes_agent() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id out agent="$_DP_USER/cel.slice/cel-agents.slice/cel-agent-widget-orch-1796905532-55684.scope"
   id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
@@ -882,7 +870,6 @@ test_a_daemon_child_is_refused_as_omp_s_shared_services_not_its_scopes_agent() {
 # names a session no receipt is left in: a person's shell in either is an agent's
 # pane, so its answer is refused. A person's own pane is still answered.
 test_decide_counts_a_shell_in_a_product_session_as_an_agents() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local id out
   export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
@@ -896,10 +883,10 @@ test_decide_counts_a_shell_in_a_product_session_as_an_agents() {
   rm -rf "$T/proc"; _dp_rex_pane block:owner session:recorded
   out="$(_da)" && { echo "a shell in a recorded product session answered"; rm -rf "$T"; return 1; }
   assert_contains "$out" "the Rex pane it runs in is in a product's session, an agent's" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" "" || { rm -rf "$T"; return 1; }
   rm -rf "$T/proc"; _dp_rex_pane block:mine session:mine
   out="$(_da)" || { echo "a person's Rex pane was refused: $out"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r 'select(.kind == "resolution") | .via' "$CEL_INBOX_DIR/alpha.jsonl")" shell || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -r 'select(.kind == "resolution") | .via')" shell || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -917,7 +904,7 @@ test_decide_test_seams_count_only_under_the_suite() {
   run_outside_suite "$T/out" env CEL_DECIDE_TTY=1 CEL_PROC_DIR="$T/proc" "$CEL_ROOT/bin/cel" decide answer "$id" 1 --by ana || { rm -rf "$T"; return 1; }
   assert_eq "$(cat "$T/out.rc")" 1 || { echo "answered outside the suite: $(cat "$T/out")"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$T/out")" "no terminal on stdin" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" "" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -1117,14 +1104,13 @@ test_a_todo_and_a_question_or_notice_never_share_an_open_title() {
 }
 
 _todo_res() { # <id> - its resolution in alpha, the to-do fields
-  jq -c --arg id "$1" 'select(.kind == "resolution" and .ref == $id) | {by, via, answer, outcome, task, reason, text}' "$CEL_INBOX_DIR/alpha.jsonl"
+  rt_mail_filed alpha | jq -c --arg id "$1" 'select(.kind == "resolution" and .ref == $id) | {by, via, answer, outcome, task, reason, text}'
 }
 # HIS THREE ANSWERS, from a shell: task (made a task of it), not_for_me
 # (with his reason), done. Each closes it, is kept on the resolution, and is
 # mailed to the asker as `TO-DO "<title>": ...`. A question's answer is no
 # answer to a to-do.
 test_a_todo_is_answered_task_not_for_me_or_done_and_the_asker_is_told() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _decide_fixture
   local a b c out mail
   a="$(_todo_as alpha-orch alpha --title "Add the production payments key" --happened "$TODO_HAPPENED" --action "Paste the key into the secrets store")"
@@ -1137,7 +1123,7 @@ test_a_todo_is_answered_task_not_for_me_or_done_and_the_asker_is_told() {
   out="$( ( cmd_decide answer "$b" not_for_me --by ana ) 2>&1)" && { echo "not_for_me without a reason"; rm -rf "$T"; return 1; }
   assert_contains "$out" "needs --reason" || { rm -rf "$T"; return 1; }
   ( cmd_decide answer "$a" task --task-id 9 --by ana >/dev/null 2>&1 ) && { echo "a task id was taken from a shell"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" "" || { rm -rf "$T"; return 1; }
   cmd_decide answer "$a" task --by ana >/dev/null 2>&1 || { echo "task was refused"; rm -rf "$T"; return 1; }
   cmd_decide answer "$b" not_for_me --reason "the lead signs those" --text "ask sam" --by ana >/dev/null 2>&1 || { echo "not_for_me was refused"; rm -rf "$T"; return 1; }
   cmd_decide answer "$c" done --by ana >/dev/null 2>&1 || { echo "done was refused"; rm -rf "$T"; return 1; }
@@ -1175,7 +1161,7 @@ test_only_a_person_answers_a_todo_never_an_agent() {
   assert_contains "$out" "no terminal on stdin" || { rm -rf "$T"; return 1; }
   setsid env -u CEL_ROLE CEL_PRODUCT=alpha "$CEL_ROOT/bin/cel" decide answer "$id" done </dev/null >"$T/orphan.out" 2>&1 \
     && { echo "a detached orphan marked it done"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")')" "" || { rm -rf "$T"; return 1; }
   # its asker still withdraws its own
   CEL_ROLE=solo CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$id" --why "topped up by the card" >/dev/null 2>&1 || { echo "the asker could not withdraw"; rm -rf "$T"; return 1; }
   # and a person at a terminal answers
@@ -1220,10 +1206,38 @@ test_decide_list_on_a_mixed_box_shows_each_card_once_and_in_order() {
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r '.ts' | sort -c && echo ordered)" "ordered" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# What the owner answers reaches an asker whose workspace is switched: the card was filed on files, the answer goes to the
+# store, and it wakes the asker's waiter. A second card is asked, answered and told there from end to end.
+test_an_answer_to_a_card_of_a_switched_workspace_reaches_the_asker_and_wakes_it() {
+  _decide_fixture
+  rt_mail_on_files bundle || { rm -rf "$T"; return 1; }
+  local id how out w i sealed
+  for how in before after; do
+    [ "$how" = after ] || id="$(_ask_as bundle-orch bundle --title "asked $how" --option "ship::now" --option "wait::a day")"
+    [ "$how" = after ] || CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch bundle >/dev/null || { rm -rf "$T"; return 1; }
+    [ "$how" = after ] || sealed="$(cksum < "$CEL_INBOX_DIR/bundle.jsonl")"
+    [ "$how" = before ] || id="$(_ask_as bundle-orch bundle --title "asked $how" --option "ship::now" --option "wait::a day")"
+    cmd_inbox read --for bundle-orch --workspace bundle >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" inbox wait --for bundle-orch --workspace bundle --parent $$ > "$T/woken" 2>&1 & w=$!
+    for i in $(seq 1 100); do
+      "$CEL_ROOT/bin/cel" inbox wait --for bundle-orch --workspace bundle --check >/dev/null 2>&1 && break; sleep 0.1
+    done
+    kill -0 "$w" 2>/dev/null || { echo "$how: the waiter had ended: $(cat "$T/woken")"; rm -rf "$T"; return 1; }
+    cmd_decide answer "$id" 1 --by ana >/dev/null 2>&1 || { echo "$how: the answer was refused"; kill "$w"; rm -rf "$T"; return 1; }
+    for i in $(seq 1 100); do kill -0 "$w" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$w" 2>/dev/null; then echo "$how: nobody was woken"; kill "$w"; rm -rf "$T"; return 1; fi
+    wait "$w" || { echo "$how: the waiter failed: $(cat "$T/woken")"; rm -rf "$T"; return 1; }
+    out="$(cmd_inbox read --for bundle-orch --workspace bundle 2>/dev/null)"
+    assert_contains "$out" "ANSWER to \"asked $how\": ship" || { rm -rf "$T"; return 1; }
+    assert_eq "$(_listed)" "" || { rm -rf "$T"; return 1; }
+    assert_eq "$(rt_mail_filed bundle | jq -r --arg id "$id" 'select(.kind == "resolution" and .ref == $id) | .by')" ana || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(cksum < "$CEL_INBOX_DIR/bundle.jsonl")" "$sealed" || { echo "the sealed file was written"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 _listed() { cmd_decide list --json "$@" 2>/dev/null | jq -r '.id' | tr '\n' ' '; }
 
 test_defer_takes_a_card_out_of_the_queue_and_the_tick_brings_it_back_and_the_asker_is_told() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _defer_fixture
   local id keep; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x" --option "b::y" --recommend 2)"
   keep="$(_ask_as alpha-orch alpha --title "other" --option "a::x")"
@@ -1248,14 +1262,13 @@ test_defer_takes_a_card_out_of_the_queue_and_the_tick_brings_it_back_and_the_ask
   assert_eq "$(_listed | tr ' ' '\n' | sort | tr '\n' ' ')" "$(printf '%s\n' "$id" "$keep" | sort | tr '\n' ' ')" || { rm -rf "$T"; return 1; }
   assert_eq "$(_listed --deferred)" ""
   assert_eq "$(_mail_for alpha-orch | grep -c "BACK \"pick a style\" (decision $id)" || true)" 1 || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "return") | .ref' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l | tr -d ' ')" 1
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "return") | .ref' | wc -l | tr -d ' ')" 1
   rm -rf "$T"
 }
 
 # A person brings a deferred card back early: back in the queue now, its asker
 # told who did it; a card in the queue is refused, and a second return finds nothing.
 test_return_brings_a_deferred_card_back_now_and_says_who() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _defer_fixture
   local id keep; id="$(_ask_as alpha-orch alpha --title "pick a style" --option "a::x")"
   keep="$(_ask_as alpha-orch alpha --title "other" --option "a::x")"
@@ -1267,7 +1280,7 @@ test_return_brings_a_deferred_card_back_now_and_says_who() {
   assert_eq "$(_listed | tr ' ' '\n' | sort | tr '\n' ' ')" "$(printf '%s\n' "$id" "$keep" | sort | tr '\n' ' ')" || { rm -rf "$T"; return 1; }
   assert_contains "$(_mail_for alpha-orch)" "BACK \"pick a style\" (decision $id): it is back in the owner's queue as a new card - brought back by" || { rm -rf "$T"; return 1; }
   assert_contains "$(_mail_for alpha-orch)" "the release moved up" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "return") | .by != "steward"' "$CEL_INBOX_DIR/alpha.jsonl")" true || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "return") | .by != "steward"')" true || { rm -rf "$T"; return 1; }
   ( cmd_decide return "$id" ) >/dev/null 2>&1 && { echo "returned twice"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -1315,7 +1328,7 @@ test_defer_until_a_pr_lands_is_checked_at_defer_time_and_by_the_tick() {
   _PR_STATE=closed
   out="$(cmd_decide defer "$id" --until "landed:widget#7" 2>&1)" && { echo "a closed PR was accepted"; rm -rf "$T"; return 1; }
   assert_contains "$out" "closed without landing" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "defer")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "defer")')" "" || { rm -rf "$T"; return 1; }
   # accepted while it is open; the record says what it waits for
   _PR_STATE=open
   cmd_decide defer "$id" --until "landed:widget#7" >/dev/null 2>&1 || { echo "refused an open PR"; rm -rf "$T"; return 1; }
@@ -1391,7 +1404,6 @@ test_a_deferred_card_can_still_be_answered_dropped_and_withdrawn_and_a_reask_kee
 }
 
 test_only_a_person_defers_an_agent_never_does_not_even_for_its_own_card() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _defer_fixture
   local id out role; id="$(_ask_as alpha-orch alpha --title "mine" --option "x::1")"
   for role in solo lead member; do
@@ -1413,18 +1425,17 @@ test_only_a_person_defers_an_agent_never_does_not_even_for_its_own_card() {
   assert_contains "$out" "only they or an owner" || { rm -rf "$T"; return 1; }
   _decide_me jo
   cmd_decide defer "$id" --until later >/dev/null 2>&1 || { echo "the role holder was refused"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r 'select(.kind == "defer") | .by' "$CEL_INBOX_DIR/alpha.jsonl")" jo || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -r 'select(.kind == "defer") | .by')" jo || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
 test_answer_recommended_takes_the_recommended_option_and_refuses_a_card_with_none() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file (_decide_rec)" && return 0
   _defer_fixture
   local id none out
   id="$(_ask_as alpha-orch alpha --title "pick" --option "flat::quick" --option "glossy::slow" --recommend 2)"
   none="$(_ask_as alpha-orch alpha --title "no view" --option "a::x" --option "b::y")"
   cmd_decide answer "$id" --recommended --by ana >/dev/null 2>&1 || { echo "refused"; rm -rf "$T"; return 1; }
-  local r; r="$(jq -c --arg id "$id" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/alpha.jsonl")"
+  local r; r="$(rt_mail_filed alpha | jq -c --arg id "$id" 'select(.kind == "resolution" and .ref == $id)')"
   assert_eq "$(jq -r .answer <<< "$r")" glossy || { echo "$r"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r .recommended <<< "$r")" true
   assert_eq "$(jq -r .by <<< "$r")" ana
@@ -1433,7 +1444,7 @@ test_answer_recommended_takes_the_recommended_option_and_refuses_a_card_with_non
   assert_contains "$(_mail_for alpha-orch)" "taking your recommendation" || { rm -rf "$T"; return 1; }
   out="$(cmd_decide answer "$none" --recommended --by ana 2>&1)" && { echo "answered a card with no recommendation"; rm -rf "$T"; return 1; }
   assert_contains "$out" "has no recommendation" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c --arg id "$none" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c --arg id "$none" 'select(.kind == "resolution" and .ref == $id)')" "" || { rm -rf "$T"; return 1; }
   # not with words or an option beside it; an agent is refused as for any answer
   out="$(cmd_decide answer "$none" 1 --recommended 2>&1)" && { echo "mixed --recommended with an option"; rm -rf "$T"; return 1; }
   id="$(_ask_as alpha-orch alpha --title "again" --option "a::x" --option "b::y" --recommend 1)"
@@ -1446,7 +1457,6 @@ test_answer_recommended_takes_the_recommended_option_and_refuses_a_card_with_non
 }
 
 test_several_cards_are_each_handled_on_their_own_and_reported_one_line_apiece() {
-  rt_mail_cannot_switch "reads the decision record from the mailbox file with jq" && return 0
   _defer_fixture
   local a b c out rc ids
   a="$(_ask_as alpha-orch alpha --title "A" --option "x::1" --option "y::2" --recommend 2)"
@@ -1460,7 +1470,7 @@ test_several_cards_are_each_handled_on_their_own_and_reported_one_line_apiece() 
   assert_contains "$(grep "^$b" <<< "$out")" "refused - cel decide answer: $b has no recommendation" || assert_contains "$(grep "^$b" <<< "$out")" "refused - $b has no recommendation" || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$(grep "^999" <<< "$out")" "refused - no open owner decision with id 999" || { echo "$out"; rm -rf "$T"; return 1; }
   assert_eq "$(_listed)" "$b " || { echo "the others should be answered: $(_listed)"; rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r --arg id "$c" 'select(.kind == "resolution" and .ref == $id) | .answer' "$CEL_INBOX_DIR/alpha.jsonl")" x || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -r --arg id "$c" 'select(.kind == "resolution" and .ref == $id) | .answer')" x || { rm -rf "$T"; return 1; }
   # defer several; one bad id; all good ones are deferred, exit 1
   local d e; d="$(_ask_as alpha-orch alpha --title "D" --option "x::1")"; e="$(_ask_as alpha-orch alpha --title "E" --option "x::1")"
   rc=0; out="$(cmd_decide defer "$d" "nope" "$e" --until tomorrow 2>/dev/null)" || rc=$?
@@ -1475,7 +1485,7 @@ test_several_cards_are_each_handled_on_their_own_and_reported_one_line_apiece() 
   assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
   assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 3 || { rm -rf "$T"; return 1; }
   assert_eq "$(_listed)" "" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -c 'select(.kind == "resolution" and .dropped != null)' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l | tr -d ' ')" 3
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "resolution" and .dropped != null)' | wc -l | tr -d ' ')" 3
   # an agent is refused for every id and nothing is written
   ids="$(_ask_as alpha-orch alpha --title "F" --option "x::1")"
   local g; g="$(_ask_as alpha-orch alpha --title "G" --option "x::1")"
@@ -1486,7 +1496,6 @@ test_several_cards_are_each_handled_on_their_own_and_reported_one_line_apiece() 
 }
 
 test_several_cards_deferred_together_leave_each_the_lock_and_each_a_record() {
-  rt_mail_cannot_switch "reads the decision records from the mailbox file" && return 0
   _defer_fixture
   local i ids=()
   for i in 1 2 3 4; do ids+=("$(_ask_as alpha-orch alpha --title "card $i" --option "x::1")"); done
@@ -1494,8 +1503,8 @@ test_several_cards_deferred_together_leave_each_the_lock_and_each_a_record() {
   cmd_decide answer "${ids[0]}" 1 --by ana >/dev/null 2>&1
   wait
   # every card is closed or deferred, none lost and none twice
-  assert_eq "$(jq -c 'select(.kind == "defer") | .ref' "$CEL_INBOX_DIR/alpha.jsonl" | sort -u | wc -l | tr -d ' ')" "$(jq -c 'select(.kind == "defer") | .ref' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l | tr -d ' ')" || { rm -rf "$T"; return 1; }
-  assert_eq "$(( $(_listed --deferred | wc -w) + $(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl" | wc -l) ))" 4 || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha | jq -c 'select(.kind == "defer") | .ref' | sort -u | wc -l | tr -d ' ')" "$(rt_mail_filed alpha | jq -c 'select(.kind == "defer") | .ref' | wc -l | tr -d ' ')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(( $(_listed --deferred | wc -w) + $(rt_mail_filed alpha | jq -c 'select(.kind == "resolution")' | wc -l) ))" 4 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -1507,7 +1516,7 @@ test_an_unreadable_mailbox_hides_no_other_and_is_not_no_decision() {
   local id out rc=0
   id="$(_ask_as alpha-orch alpha --title "alpha's question" --option "a::x")"
   _ask_as bundle-orch bundle --title "bundle's question" --option "a::x" >/dev/null
-  chmod 000 "$CEL_INBOX_DIR/bundle.jsonl"
+  chmod 000 "$CEL_INBOX_DIR"/bundle.{jsonl,db} 2>/dev/null || true # its store too, when it is switched
   out="$(cmd_decide list --json 2>"$T/err")" || rc=$?
   assert_eq "$rc $(jq -r .id <<< "$out")" "1 $id" || { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$T/err")" "bundle: " || { rm -rf "$T"; return 1; }
@@ -1547,7 +1556,7 @@ test_a_card_asked_again_is_not_filed_twice_when_the_open_cards_cannot_be_read() 
     esac
   }
   (_filing ask && _filing todo) >/dev/null 2>&1 || { echo "the first cards were not filed"; rm -rf "$T"; return 1; }
-  before="$(cat "$CEL_INBOX_DIR/alpha.jsonl")"
+  before="$(rt_mail_filed alpha)"
   (
     eval "$(declare -f cmd_inbox | sed '1s/^cmd_inbox /_real_cmd_inbox /')"
     cmd_inbox() { case "$1" in export|workspaces) echo "cel inbox $1: refused by an older runtime"; return 1 ;; esac; _real_cmd_inbox "$@"; }
@@ -1564,7 +1573,7 @@ test_a_card_asked_again_is_not_filed_twice_when_the_open_cards_cannot_be_read() 
     assert_eq "$rc" 1 || exit 1
     assert_contains "$out" "workspaces with mail cannot be read" || exit 1
   ) || { rm -rf "$T"; return 1; }
-  assert_eq "$(cat "$CEL_INBOX_DIR/alpha.jsonl")" "$before" || { echo "a second card was filed"; rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed alpha)" "$before" || { echo "a second card was filed"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
