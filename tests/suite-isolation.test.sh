@@ -133,6 +133,17 @@ test_b_home_is_a_scratch_directory_with_no_logins() {
   done
 }
 
+# What the caller has every node and python load first (omp's helper shells set both) reaches no test: it lies in the
+# caller's home, which the fence hides, so every node a test started died of it.
+test_b_a_callers_node_and_python_preloads_reach_no_test() {
+  local clear left
+  clear="$(sed -n '/^_suite_clear_caller_env() {/,/^}/p' "$CEL_ROOT/tests/run.sh")"
+  [ -n "$clear" ] || { echo "the runner has no _suite_clear_caller_env"; return 1; }
+  left="$(NODE_OPTIONS='--require /gone/preload.cjs' NODE_PATH=/gone PYTHONPATH=/gone PYTHONSTARTUP=/gone/x.py PYTHONHOME=/gone CEL_TEST_JOBS=3 \
+    /bin/bash -c "$clear"$'\n''_suite_clear_caller_env; env | grep -E "^(NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|CEL_TEST_JOBS)="')"
+  assert_eq "$left" CEL_TEST_JOBS=3
+}
+
 # (c) No provider or forge credential is in the environment, by name, and no
 # name shaped like one.
 test_c_no_provider_key_reaches_a_test() {

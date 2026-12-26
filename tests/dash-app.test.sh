@@ -602,7 +602,7 @@ test_dash_app_backlog_first_answer_is_the_same_size_with_300_finished_as_with_20
   printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
   mkdir -p "$T/alpha/.cel/products/widget"
   # the fake cel: the working list (open and finished) and the archive, as cel's own lists are, from files written per run
-  cat > "$T/bin/cel" <<'SH'
+  _dash_stub cel <<'SH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "backlog list" ]; then
   case " $* " in *" --archived "*) cat "${0%/*}/archive.json" ;; *) cat "${0%/*}/working.json" ;; esac
@@ -654,7 +654,7 @@ test_dash_app_backlog_moved_during_a_failing_refresh() {
   _da_boot
   local url="http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha" i
   printf 'name: alpha\nproducts:\n  - {name: widget}\n  - {name: gadget}\n' > "$T/alpha/workspace.yaml"
-  cat > "$T/bin/cel" <<'SH'
+  _dash_stub cel <<'SH'
 #!/usr/bin/env bash
 if [ "$1 $2" = 'backlog list' ] && [ -f "${0%/*}/fail" ]; then
   # Only the working list signals: an archive failure alone is not a
@@ -699,7 +699,7 @@ test_dash_app_backlog_feed_reads_items_reviews_and_says_what_failed() {
   printf 'name: alpha\nproducts:\n  - {name: widget}\n  - {name: gadget}\n' > "$T/alpha/workspace.yaml"
   mkdir -p "$T/alpha/.cel"
   printf '{"widget#7":{"verdict":"changes","by":"widget-pr-7-review","head":"%040d","note":"no test"},"widget#7/review-security":{"verdict":"approved","head":"%040d"}}' 0 0 > "$T/alpha/.cel/solo-reviews.json"
-  cat > "$T/bin/cel" <<'SH'
+  _dash_stub cel <<'SH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "backlog list" ]; then
   [ -f "${0%/*}/backlog-fails" ] && exit 1
@@ -756,7 +756,7 @@ test_dash_app_shell_feed_counts_what_the_screens_show_and_keeps_the_last_read_wi
   _da_boot
   local out i
   printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
-  cat > "$T/bin/cel" <<'SH'
+  _dash_stub cel <<'SH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "backlog list" ]; then
   [ -f "${0%/*}/backlog-fails" ] && exit 1
@@ -791,7 +791,7 @@ test_dash_app_shell_feed_runs_count_is_the_runs_not_done_and_null_when_unread() 
   _da_boot
   local out i
   printf 'name: alpha\nproducts:\n  - {name: widget}\n' > "$T/alpha/workspace.yaml"
-  cat > "$T/bin/cel" <<'SH'
+  _dash_stub cel <<'SH'
 #!/usr/bin/env bash
 case "$1 $2 $3" in
   "pipeline run list")

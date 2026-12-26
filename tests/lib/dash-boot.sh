@@ -34,7 +34,7 @@ _dash_stop_group() { # <pid>   (the pid is also the process-group id: see _dash_
 }
 
 # A stand-in program swapped while the dashboard runs it: written beside and renamed over. Written in place, a start in that
-# moment fails ("Text file busy") or reads half a script.
-_dash_stub() { # <name>, the script on stdin
-  cat > "$T/bin/.$1.new" && chmod +x "$T/bin/.$1.new" && mv -f "$T/bin/.$1.new" "$T/bin/$1"
-}
+# moment fails ("Text file busy") or reads half a script; moved away first, a start in that moment finds none. A stand-in the
+# new one calls is copied (cp -p), not moved.
+_dash_swap() { cat > "$1.new" && chmod +x "$1.new" && mv -f "$1.new" "$1"; } # <file>, the script on stdin
+_dash_stub() { _dash_swap "$T/bin/$1"; } # <name>, the script on stdin
