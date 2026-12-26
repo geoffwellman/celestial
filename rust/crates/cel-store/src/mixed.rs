@@ -8,7 +8,7 @@
 
 use crate::db::{self, IoExt, Store};
 use crate::holder::{holder, holder_by, Holder};
-use cel_format::follow::{file_after, file_all, file_mark, lines_with_last, merge, Line, Track};
+use cel_format::follow::{file_after, file_all, lines_with_last, merge, Line, Track};
 use cel_format::mailboxes::{Files, Follow, Held, Mailboxes, RawLine, Stamp};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -41,11 +41,13 @@ pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
 }
 
 /// What a look reads the state of: the mailbox file, the store's file, its
-/// log and the archive file, each as (inode, size, mode, mtime, ctime), or None
-/// when absent. A look asks who holds the mail, and reads, only when one of them
-/// changed: a switch seals the mailbox, a back writes the store's log, a line
-/// grows the mailbox, a prune writes the archive.
-type Mark = (u64, u64, u32, i64, i64, i64, i64);
+/// log and the archive file, each as (inode, size, mode, mtime), or None when
+/// absent. The change time is left out: reading a closed file through its read
+/// window (see `modes`) moves it, and that is not a change of the mail. A look asks
+/// who holds the mail, and reads, only when one of them changed: a switch seals the
+/// mailbox, a back writes the store's log, a line grows the mailbox, a prune writes
+/// the archive.
+type Mark = (u64, u64, u32, i64, i64);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Marks([Option<Mark>; 4]);
@@ -58,8 +60,18 @@ fn mark(p: &Path) -> Option<Mark> {
         m.mode() & 0o7777,
         m.mtime(),
         m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
+    ))
+}
+
+/// The archive's mark as a look compares it, the same as `mark` without the mode.
+fn archive_file_mark(p: &Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?;
+    Some(format!(
+        "{}:{}:{}:{}",
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec()
     ))
 }
 
@@ -168,7 +180,7 @@ impl MixedFollow {
                 Ok((
                     lines_of(&self.dir.join(format!("{}.jsonl", self.ws)))?,
                     archive_of(&arc)?,
-                    file_mark(&arc),
+                    archive_file_mark(&arc),
                 ))
             }
             Holder::Store => {
@@ -254,7 +266,7 @@ impl MixedFollow {
         };
         let arch_now = match &conn {
             Some(c) => Some(db::archive_mark(c)?),
-            None => file_mark(&self.dir.join(format!("{}.archive.jsonl", self.ws))),
+            None => archive_file_mark(&self.dir.join(format!("{}.archive.jsonl", self.ws))),
         };
         let archived = if changed || resynced || self.arch != arch_now {
             match &conn {
