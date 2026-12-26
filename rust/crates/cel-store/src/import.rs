@@ -396,6 +396,7 @@ pub(crate) fn import_locked(
     match done {
         Ok(line) => {
             conn.execute_batch("COMMIT").io()?;
+            db::into_file(&conn);
             Ok(Ok(line))
         }
         Err(e) => {

@@ -267,6 +267,7 @@ test_store_damaged_file_refuses_its_workspace_alone_and_names_it() {
   _store_fixture
   local S E out rc=0; S="$(mktemp -d)"; E="$(mktemp -d)"
   _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S" "$E"; return 1; }
+  rm -f "$S"/alpha.db-*   # its log still holds every page: with it, the mail would be read whole
   printf 'this is text, not a store\n' >"$S/alpha.db"
   out="$(_store verify --from "$F" --to "$S" --workspace widget 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { rm -rf "$F" "$S" "$E"; return 1; }
@@ -439,6 +440,38 @@ test_store_mixed_box_readers_give_one_answer_across_files_and_store() {
   n="$(grep -c 'a four' "$I/watch.out")"; assert_eq "$n" 1 || { cat "$I/watch.out"; return 1; }
   n="$(grep -c 'd four' "$I/watch.out")"; assert_eq "$n" 1 || { cat "$I/watch.out"; return 1; }
   rm -rf "$I"
+}
+
+# A WRITER THAT IS FROZEN with the store's write lock takes reading from nobody: a count and an export answer in a few
+# seconds with the mail as it is shown, and say on stderr that they were early. A wait never settles on such a count.
+test_store_a_frozen_writer_holds_up_no_single_read_and_settles_no_wait() {
+  local I frozen waiter t out i; I="$(_store_box)"
+  printf '%s\n' '{"id":"1700000000000000001","ts":"2026-12-01T10:00:00+11:00","to":"ana","from":"steward","kind":"status","message":"shown"}' >"$I/widget.jsonl"
+  _store_core switch widget >/dev/null || return 1
+  python3 - "$I/widget.db" "$I/../go" <<'PY' &
+import os, sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("BEGIN IMMEDIATE")
+open(sys.argv[2] + ".frozen", "w").close()
+while not os.path.exists(sys.argv[2]):
+    time.sleep(0.05)
+c.execute("ROLLBACK")
+PY
+  frozen=$!
+  for i in {1..100}; do [ -e "$I/../go.frozen" ] && break; sleep 0.1; done
+  CEL_INBOX_WAIT_POLL=60 "$CEL_ROOT/bin/cel" inbox wait --for bob --workspace widget >"$I/../wait.out" 2>&1 & waiter=$!
+  t=$SECONDS
+  assert_eq "$("$CEL_ROOT/bin/cel" inbox count --for ana --workspace widget 2>"$I/../count.err")" 1 || return 1
+  out="$("$CEL_ROOT/bin/cel" inbox export --workspace widget 2>"$I/../export.err")" || { cat "$I/../export.err"; return 1; }
+  [ $((SECONDS - t)) -le 12 ] || { echo "two reads took $((SECONDS - t)) s"; return 1; }
+  assert_contains "$out" '"message":"shown"' || return 1
+  for i in count export; do assert_contains "$(cat "$I/../$i.err")" "a newer message may be on its way" || return 1; done
+  kill -0 "$waiter" 2>/dev/null || { echo "the wait ended: $(cat "$I/../wait.out")"; return 1; }
+  : >"$I/../go"; wait "$frozen" || return 1
+  assert_eq "$("$CEL_ROOT/bin/cel" inbox count --for ana --workspace widget 2>&1)" 1 || return 1
+  "$CEL_ROOT/bin/cel" inbox send bob "after the thaw" --from steward --workspace widget >/dev/null 2>&1 || return 1
+  for i in {1..100}; do kill -0 "$waiter" 2>/dev/null || break; sleep 0.1; done
+  assert_contains "$(cat "$I/../wait.out")" "after the thaw" || { kill "$waiter" 2>/dev/null; return 1; }
 }
 
 # A mixed box: one workspace on files and one in the store give one list, ids unique and in order across both.

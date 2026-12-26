@@ -308,6 +308,7 @@ fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
         Ok(())
     })();
     commit_or_roll_back(&conn, done, "store in charge")?;
+    db::into_file(&conn);
     if fails("in-charge") {
         return Err(io::Error::other("the commit reported an I/O error"));
     }
@@ -906,6 +907,7 @@ fn reconcile_held(
     let mail_exists = mail_path.exists();
     let arc_exists = arc_path.exists();
     conn.execute_batch("BEGIN IMMEDIATE").io()?;
+    let began = Instant::now();
     let done = (|| -> io::Result<()> {
         if !mail_late.is_empty() {
             import::insert_lines(&conn, &mail_late)?;
@@ -960,6 +962,7 @@ fn reconcile_held(
         Ok(())
     })();
     commit_or_roll_back(&conn, done, "late lines")?;
+    db::shown_late(&Store::at(dir).file(ws), began);
     let mut said = Vec::new();
     if !mail_late.is_empty() {
         said.push(format!(

@@ -33,17 +33,6 @@ fn sending(name: &str) -> (std::path::PathBuf, impl FnOnce() -> Child) {
     (d, start)
 }
 
-/// Returns while the send is in the store's log and not shown yet: the log was
-/// empty, and its flush has only begun.
-fn reached_the_log(d: &std::path::Path) {
-    let log = d.join(format!("{WS}.db-wal"));
-    let end = Instant::now() + Duration::from_secs(20);
-    while std::fs::metadata(&log).map_or(0, |m| m.len()) == 0 {
-        assert!(Instant::now() < end, "the send never reached the log");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 fn text(lines: Vec<Vec<u8>>) -> Vec<String> {
     lines
         .into_iter()
@@ -79,9 +68,9 @@ fn a_read_begun_once_the_mark_moved_holds_the_message_that_moved_it() {
     let (d, start) = sending("under-way-read");
     let mb = mixed::open(&d);
     let _keep = mb.keep_open(WS);
-    let before = mb.mark(WS);
+    let (before, log) = (mb.mark(WS), log_of(&d));
     let mut child = start();
-    reached_the_log(&d);
+    reached_the_log(&d, &log);
     assert_ne!(mb.mark(WS), before);
     let mail = String::from_utf8(mb.bytes(WS).unwrap()).unwrap();
     assert!(mail.contains(ID), "read without the message: {mail}");
@@ -97,8 +86,9 @@ fn a_sender_killed_while_its_commit_is_flushed_holds_nothing_up() {
     let mb = mixed::open(&d);
     let mut f = mb.follow(WS);
     assert!(f.new_lines().is_empty());
+    let log = log_of(&d);
     let mut child = start();
-    reached_the_log(&d);
+    reached_the_log(&d, &log);
     child.kill().unwrap();
     child.wait().unwrap();
     let begun = Instant::now();

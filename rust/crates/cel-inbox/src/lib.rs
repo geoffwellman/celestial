@@ -180,6 +180,14 @@ pub fn main(args: &[String]) -> i32 {
             2
         }
     };
+    for ws in ctx.mail.early() {
+        sys::err(
+            warn_line(&format!(
+                "cel inbox {sub}: a change to {ws}'s mail has been under way for over 2 seconds (its writer is frozen, or the disk is not answering), so this is the mail as it was before it - a newer message may be on its way"
+            ))
+            .as_bytes(),
+        );
+    }
     r
 }
 

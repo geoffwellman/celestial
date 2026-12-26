@@ -15,12 +15,14 @@ use cel_format::follow::{Line, Place};
 use cel_format::json::Value;
 use cel_format::mailbox::{parse_line, Entry, Scan};
 use cel_format::mailboxes::Stamp;
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The extension of a workspace's store file: `<folder>/<ws>.db`.
@@ -35,6 +37,18 @@ const SCHEMA_VERSION: i64 = 2;
 /// is the longest), or for a file another opener is making a WAL one, before
 /// it gives up.
 const BUSY: Duration = Duration::from_secs(30);
+
+/// How long a single read waits for a change under way before it answers with the
+/// mail as it is shown (see [`Store::for_single_reads`]).
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// How long after giving up on a workspace the next single reads of it do not wait
+/// at all: a command makes several, and waits once.
+const GAVE_UP: Duration = Duration::from_secs(10);
+
+/// A writer that held the store this long says so once its change is shown
+/// ([`shown_late`]): only one that did can have been given up on.
+const LONG: Duration = Duration::from_secs(1);
 
 const SCHEMA: &str = r#"
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -102,13 +116,71 @@ pub(crate) fn naming<T>(path: &Path, r: io::Result<T>) -> io::Result<T> {
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
+    /// Some for single reads: the workspaces given up on, each with when, and
+    /// whether that was told.
+    early: Option<Early>,
 }
 
+type Early = Arc<Mutex<BTreeMap<String, (Instant, bool)>>>;
+
 impl Store {
-    /// The store of the inbox folder `dir`.
+    /// The store of the inbox folder `dir`. A read of it holds every change that was
+    /// under way, however long that takes ([`BUSY`]), or fails: what a watch, a
+    /// writer and a switch need.
     pub fn at(dir: &Path) -> Store {
         Store {
             dir: dir.to_path_buf(),
+            early: None,
+        }
+    }
+
+    /// The same store for reads that are answered once and not asked again, by a
+    /// person or a page. One waits [`PATIENCE`] for a change under way, then answers
+    /// with the mail as it is shown and is told of by [`Store::take_early`]: a writer
+    /// that is frozen, or whose flush hangs, must not take reading from everybody.
+    pub fn for_single_reads(dir: &Path) -> Store {
+        Store {
+            dir: dir.to_path_buf(),
+            early: Some(Early::default()),
+        }
+    }
+
+    /// The workspaces a single read gave up waiting on since this was last asked.
+    pub(crate) fn take_early(&self) -> Vec<String> {
+        let Some(early) = &self.early else {
+            return Vec::new();
+        };
+        let mut told = Vec::new();
+        for (ws, e) in early.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
+            if !std::mem::replace(&mut e.1, true) {
+                told.push(ws.clone());
+            }
+        }
+        told
+    }
+
+    /// Waits until `conn` shows every change under way (see [`wait_shown`]), or, for a
+    /// single read, until it gives up and notes that.
+    fn settle(&self, conn: &Connection, ws: &str) -> rusqlite::Result<()> {
+        let Some(early) = &self.early else {
+            return wait_shown(conn);
+        };
+        let at = || early.lock().unwrap_or_else(|p| p.into_inner());
+        let gave_up = at().get(ws).map(|e| e.0);
+        let gave_up = gave_up.filter(|t| t.elapsed() < GAVE_UP);
+        conn.busy_timeout(match gave_up {
+            Some(_) => Duration::ZERO,
+            None => PATIENCE,
+        })?;
+        let shown = wait_shown(conn);
+        conn.busy_timeout(BUSY)?;
+        match shown {
+            Err(e) if is_busy(&e) => {
+                let when = gave_up.unwrap_or_else(Instant::now);
+                at().insert(ws.to_string(), (when, false));
+                Ok(())
+            }
+            r => r,
         }
     }
 
@@ -187,7 +259,8 @@ impl Store {
 
     /// The store of `ws` for reading: None when there is no file, or none with
     /// a schema yet (an empty file). Creates nothing. What is read holds every
-    /// commit that had reached the store's log by now (see [`wait_shown`]).
+    /// commit that had reached the store's log by now (see [`wait_shown`]), unless
+    /// this is a store for single reads and it gave up waiting.
     pub(crate) fn open_read(&self, ws: &str) -> io::Result<Option<Connection>> {
         let path = self.file(ws);
         // Only a file that is not there is no mail: one that cannot be looked
@@ -199,7 +272,8 @@ impl Store {
         }
         let conn = named(&path, Connection::open_with_flags(&path, rw_flags()))?;
         named(&path, conn.busy_timeout(BUSY))?;
-        named(&path, wait_shown(&conn))?;
+        named(&path, keep_log(&conn))?;
+        named(&path, self.settle(&conn, ws))?;
         let v = named(
             &path,
             conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)),
@@ -276,6 +350,39 @@ pub(crate) fn wait_shown(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK")
 }
 
+/// Leaves the store's log when `conn` is the last to close. SQLite would move the log
+/// into the database there, with two flushes under a lock that keeps every reader out:
+/// a flush that hangs would take the mail from everybody. A writer still moves it once
+/// it has grown, after its commit is shown and with nobody kept out. The mail is
+/// `<ws>.db` and `<ws>.db-wal` together, so a copy needs both.
+fn keep_log(conn: &Connection) -> rusqlite::Result<()> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map(drop)
+}
+
+/// Moves what the store's log holds into the database, keeping nobody out while it
+/// does: an import and a switch end with it, so what they leave is one whole file. The
+/// changes are committed, so one it cannot move yet is not a failure.
+pub(crate) fn into_file(conn: &Connection) {
+    let _ = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+}
+
+/// Changes the stamp of the store's log, after a change that took [`LONG`] or more is
+/// shown. The log's last write was before its flush, so a reader that gave up in
+/// between and keeps its answer by the stamps would otherwise never look again.
+pub(crate) fn shown_late(path: &Path, began: Instant) {
+    if began.elapsed() < LONG {
+        return;
+    }
+    // The log and not the database: closing a file of the database's would drop the
+    // locks SQLite holds on it. A stamp that cannot be set is no reason to call mail
+    // that is kept a failure.
+    let _ = OpenOptions::new()
+        .append(true)
+        .open(PathBuf::from(format!("{}-wal", path.display())))
+        .and_then(|log| log.set_modified(SystemTime::now()));
+}
+
 fn rw_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
 }
@@ -284,6 +391,7 @@ fn rw_flags() -> OpenFlags {
 fn open_wal(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open_with_flags(path, rw_flags())?;
     conn.busy_timeout(BUSY)?;
+    keep_log(&conn)?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
     Ok(conn)
 }

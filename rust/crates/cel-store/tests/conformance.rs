@@ -664,6 +664,11 @@ fn a_file_that_cannot_be_read_is_an_error_that_names_it_never_no_mail() {
         .collect();
     s.hold("alpha").unwrap().append(&many.join("\n")).unwrap();
     let file = dir.join("alpha.db");
+    // everything in the file and nothing in its log, which would be read instead
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
     let mut b = std::fs::read(&file).unwrap();
     assert!(b.len() > 200_000, "the mail is well past the first pages");
     let n = b.len();
@@ -699,6 +704,11 @@ fn a_mailbox_behind_a_link_is_read_and_listed() {
         let away = dir.join("away");
         std::fs::create_dir(&away).unwrap();
         std::fs::rename(dir.join(name), away.join(name)).unwrap();
+        if kind == STORE {
+            // a store's newest mail can be in its log, which is found beside the file
+            // itself and not beside the link
+            std::fs::rename(dir.join("w.db-wal"), away.join("w.db-wal")).unwrap();
+        }
         std::os::unix::fs::symlink(away.join(name), dir.join(name)).unwrap();
         assert_eq!(mb.workspaces().unwrap(), ["w"]);
         assert_eq!(mb.look("w").unwrap().unwrap().entries.len(), 1);
@@ -748,6 +758,7 @@ fn a_file_copied_by_hand_is_refused_naming_both() {
         .append(&rec("1", "status", "ana", ""))
         .unwrap();
     std::fs::copy(dir.join("alpha.db"), dir.join("delta.db")).unwrap();
+    std::fs::copy(dir.join("alpha.db-wal"), dir.join("delta.db-wal")).unwrap();
     let err = s.look("delta").unwrap_err().to_string();
     assert!(
         err.contains("delta") && err.contains("alpha"),

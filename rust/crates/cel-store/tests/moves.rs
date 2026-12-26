@@ -276,6 +276,10 @@ fn a_damaged_store_file_is_refused_alone() {
     b.put("alpha.jsonl", &rec("1"));
     b.put("beta.jsonl", &rec("2"));
     assert_eq!(b.cel("import", "files", "store", &[]), 0);
+    // its log still holds every page: with it, the mail would be read whole
+    for f in ["alpha.db-wal", "alpha.db-shm"] {
+        std::fs::remove_file(b.at("store").join(f)).unwrap();
+    }
     std::fs::write(b.at("store").join("alpha.db"), b"not a store\n").unwrap();
     assert_eq!(
         b.cel("verify", "files", "store", &["--workspace", "beta"]),

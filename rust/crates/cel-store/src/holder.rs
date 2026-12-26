@@ -43,7 +43,13 @@ pub(crate) fn sealed(dir: &Path, ws: &str) -> io::Result<bool> {
 /// Who holds `ws`'s mail in the inbox folder `dir` (the states in the module
 /// comment). Nothing is read or written beyond the store's header.
 pub fn holder(dir: &Path, ws: &str) -> io::Result<Holder> {
-    let store = Store::at(dir);
+    holder_by(&Store::at(dir), ws)
+}
+
+/// The same question asked through `store`, which says how long a change under way
+/// is waited for.
+pub(crate) fn holder_by(store: &Store, ws: &str) -> io::Result<Holder> {
+    let dir = store.dir();
     let sealed = sealed(dir, ws)?;
     match std::fs::symlink_metadata(store.file(ws)) {
         Ok(_) => {}
@@ -205,6 +211,7 @@ mod tests {
         let d = tmp("other-ws");
         drop(Store::at(&d).open_write("x").unwrap());
         std::fs::copy(d.join("x.db"), d.join("w.db")).unwrap();
+        std::fs::copy(d.join("x.db-wal"), d.join("w.db-wal")).unwrap();
         let e = holder(&d, "w").unwrap_err().to_string();
         assert!(e.contains("w.db"), "{e}");
         std::fs::remove_dir_all(d).unwrap();

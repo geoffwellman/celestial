@@ -7,7 +7,7 @@
 //! writer holds one. A writer that finds the answer moved lets go and tries again.
 
 use crate::db::{self, IoExt, Store};
-use crate::holder::{holder, Holder};
+use crate::holder::{holder, holder_by, Holder};
 use cel_format::follow::{file_after, file_all, file_mark, merge, read_lines, Line, Track};
 use cel_format::mailboxes::{Files, Follow, Held, Mailboxes, RawLine, Stamp};
 use rusqlite::Connection;
@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 /// How many times a writer asks again when the answer moves while it opens.
 const HOLD_TRIES: usize = 16;
 
-/// The mailboxes of one inbox folder, each workspace answered by [`holder`].
+/// The mailboxes of one inbox folder, each workspace answered by [`holder`]. Its reads
+/// are single reads (see [`Store::for_single_reads`]); a hold and a follow ask, and
+/// read, with the full wait.
 pub struct Mixed {
     dir: PathBuf,
     files: Box<dyn Mailboxes>,
@@ -35,7 +37,7 @@ pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
     Box::new(Mixed {
         dir: dir.to_path_buf(),
         files: Files::open(dir),
-        store: Store::at(dir),
+        store: Store::for_single_reads(dir),
     })
 }
 
@@ -369,6 +371,11 @@ pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
 }
 
 impl Mixed {
+    /// Who holds `ws`, for a single read.
+    fn who(&self, ws: &str) -> io::Result<Holder> {
+        holder_by(&self.store, ws)
+    }
+
     /// Opens `ws` for writing wherever it is kept, under the lock its holder
     /// writes under.
     fn hold_with(&self, ws: &str, left: bool) -> io::Result<Box<dyn Held + '_>> {
@@ -412,14 +419,14 @@ impl Mixed {
 
 impl Mailboxes for Mixed {
     fn path(&self, ws: &str) -> PathBuf {
-        match holder(&self.dir, ws) {
+        match self.who(ws) {
             Ok(Holder::Store) => self.store.file(ws),
             _ => self.files.path(ws),
         }
     }
 
     fn exists(&self, ws: &str) -> bool {
-        match holder(&self.dir, ws) {
+        match self.who(ws) {
             Ok(Holder::Store) => self.store.exists(ws),
             Ok(Holder::Files) => self.files.exists(ws),
             // A refused workspace counts as there, so the command that reads it
@@ -429,7 +436,7 @@ impl Mailboxes for Mixed {
     }
 
     fn has_mail(&self, ws: &str) -> bool {
-        match holder(&self.dir, ws) {
+        match self.who(ws) {
             Ok(Holder::Store) => self.store.has_mail(ws),
             Ok(Holder::Files) => self.files.has_mail(ws),
             Err(_) => true,
@@ -444,53 +451,53 @@ impl Mailboxes for Mixed {
     }
 
     fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>> {
-        match holder(&self.dir, ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.raw_lines(ws, after),
             Holder::Files => self.files.raw_lines(ws, after),
         }
     }
 
     fn usable(&self, ws: &str) -> io::Result<()> {
-        holder(&self.dir, ws).map(drop)
+        self.who(ws).map(drop)
     }
 
     fn changed(&self, ws: &str) -> Option<SystemTime> {
-        match holder(&self.dir, ws).ok()? {
+        match self.who(ws).ok()? {
             Holder::Store => self.store.changed(ws),
             Holder::Files => self.files.changed(ws),
         }
     }
 
     fn stamp(&self, ws: &str) -> Option<Stamp> {
-        match holder(&self.dir, ws).ok()? {
+        match self.who(ws).ok()? {
             Holder::Store => self.store.stamp(ws),
             Holder::Files => self.files.stamp(ws),
         }
     }
 
     fn look(&self, ws: &str) -> io::Result<Option<cel_format::mailbox::Scan>> {
-        match holder(&self.dir, ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.look(ws),
             Holder::Files => self.files.look(ws),
         }
     }
 
     fn bytes(&self, ws: &str) -> io::Result<Vec<u8>> {
-        match holder(&self.dir, ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.bytes(ws),
             Holder::Files => self.files.bytes(ws),
         }
     }
 
     fn unread_index(&self, ws: &str) -> io::Result<Option<cel_format::index::Index>> {
-        match holder(&self.dir, ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.unread_index(ws),
             Holder::Files => self.files.unread_index(ws),
         }
     }
 
     fn record(&self, ws: &str, seq: u64) -> Option<cel_format::json::Value> {
-        match holder(&self.dir, ws).ok()? {
+        match self.who(ws).ok()? {
             Holder::Store => self.store.record(ws, seq),
             Holder::Files => self.files.record(ws, seq),
         }
@@ -502,28 +509,28 @@ impl Mailboxes for Mixed {
         recipient: &str,
         reader: Option<&str>,
     ) -> io::Result<Option<cel_format::cursor::Cursor>> {
-        match holder(&self.dir, ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.cursor(ws, recipient, reader),
             Holder::Files => self.files.cursor(ws, recipient, reader),
         }
     }
 
     fn cursors(&self, ws: &str) -> io::Result<Vec<String>> {
-        match holder(&self.dir, ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.cursors(ws),
             Holder::Files => self.files.cursors(ws),
         }
     }
 
     fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<cel_format::cursor::Cursor>> {
-        match holder(&self.dir, ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.cursor_named(ws, name),
             Holder::Files => self.files.cursor_named(ws, name),
         }
     }
 
     fn interrupted(&self, ws: &str) -> bool {
-        match holder(&self.dir, ws) {
+        match self.who(ws) {
             Ok(Holder::Files) => self.files.interrupted(ws),
             _ => false,
         }
@@ -549,9 +556,14 @@ impl Mailboxes for Mixed {
         Some(format!("{:?}", Marks::of(&self.dir, ws)))
     }
 
+    fn early(&self) -> Vec<String> {
+        self.store.take_early()
+    }
+
     fn keep_open(&self, ws: &str) -> Option<Box<dyn std::any::Any + Send>> {
-        match holder(&self.dir, ws).ok()? {
-            Holder::Store => Store::at(&self.dir)
+        match self.who(ws).ok()? {
+            Holder::Store => self
+                .store
                 .open_read(ws)
                 .ok()
                 .flatten()

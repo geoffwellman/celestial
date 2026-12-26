@@ -14,6 +14,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The exit status a kill seam leaves (see `CEL_STORE_KILL`).
 pub const KILLED: i32 = 99;
@@ -44,6 +45,7 @@ pub fn child_main() {
         "back" => back(&dir, &ws),
         "cursor" => cursor_write(&dir, &ws),
         "send-slowly" => slow_flush::set().and_then(|()| send_one(&dir, &ws)),
+        "reconcile-slowly" => slow_flush::set().and_then(|()| reconcile(&dir, &ws)),
         _ => reconcile(&dir, &ws),
     };
     match r {
@@ -108,9 +110,10 @@ fn send_one(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     Ok(Ok("sent".to_string()))
 }
 
-/// A process whose flush of a store's log takes a while, as on a busy disk. SQLite
-/// writes a commit to the log, flushes it, and shows it to readers after that, so
-/// here a commit is in the log for a while before any reader can see it.
+/// A process whose flush of a store's log takes a while (`FLUSH_MS`, 400 ms unless
+/// set), as on a busy disk. SQLite writes a commit to the log, flushes it, and shows
+/// it to readers after that, so here a commit is in the log for a while before any
+/// reader can see it. `FLUSH_OF=db` makes the flush of the database the slow one.
 pub mod slow_flush {
     use rusqlite::ffi::*;
     use std::ffi::{c_char, c_int};
@@ -119,7 +122,10 @@ pub mod slow_flush {
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    pub const TAKES: Duration = Duration::from_millis(400);
+    fn takes() -> Duration {
+        let ms = std::env::var("FLUSH_MS").ok().and_then(|v| v.parse().ok());
+        Duration::from_millis(ms.unwrap_or(400))
+    }
 
     static VFS: OnceLock<usize> = OnceLock::new();
     static METHODS: OnceLock<usize> = OnceLock::new();
@@ -149,7 +155,11 @@ pub mod slow_flush {
     ) -> c_int {
         let own = *VFS.get().unwrap() as *mut sqlite3_vfs;
         let rc = ((*own).xOpen.unwrap())(own, name, file, flags, out);
-        if rc == SQLITE_OK && flags & SQLITE_OPEN_WAL != 0 {
+        let slow_one = match std::env::var("FLUSH_OF").as_deref() {
+            Ok("db") => SQLITE_OPEN_MAIN_DB,
+            _ => SQLITE_OPEN_WAL,
+        };
+        if rc == SQLITE_OK && flags & slow_one != 0 {
             let methods = (*file).pMethods;
             METHODS.get_or_init(|| methods as usize);
             let mut slow = *methods;
@@ -160,7 +170,7 @@ pub mod slow_flush {
     }
 
     unsafe extern "C" fn sync(file: *mut sqlite3_file, flags: c_int) -> c_int {
-        std::thread::sleep(TAKES);
+        std::thread::sleep(takes());
         let methods = *METHODS.get().unwrap() as *const sqlite3_io_methods;
         ((*methods).xSync.unwrap())(file, flags)
     }
@@ -314,4 +324,24 @@ pub fn switch_it(dir: &Path, ws: &str) -> String {
 
 pub fn back_it(dir: &Path, ws: &str) -> String {
     done(back(dir, ws), "back")
+}
+
+/// The store's log as it is: its size, and when it was last written.
+pub fn log_of(dir: &Path) -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(dir.join(format!("{WS}.db-wal"))).ok()?;
+    Some((m.len(), m.modified().unwrap()))
+}
+
+/// Returns while a slow send is in the store's log and not shown yet: the log has
+/// been written since it was `before`, and its flush has only begun.
+pub fn reached_the_log(dir: &Path, before: &Option<(u64, SystemTime)>) {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let now = log_of(dir);
+        if now != *before && now.is_some_and(|(len, _)| len > 0) {
+            return;
+        }
+        assert!(Instant::now() < end, "the send never reached the log");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
