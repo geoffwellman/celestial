@@ -17,14 +17,17 @@ A workspace's mail is held either by its files (`<ws>.jsonl`, its archive and
 its cursors, as protocol 1 kept them) or by its store (`<ws>.db`, in
 inbox.md). One answer says which, and every program asks it on each open: the
 store is in charge when `<ws>.db` says so, otherwise the files are. Where the
-store holds the mail, the files are its sealed copy: read-only (0444), and a
-reader of the files sees the mail as it was at the switch, so a program must
-read the workspace through `cel inbox`, never the file.
+store holds the mail, the files are its sealed copy, and a reader of the files
+sees the mail as it was at the switch, so a program must read the workspace
+through `cel inbox`, never the file. A switch seals the files read-only (0444)
+and then, once the store is in charge, closes them (mode 000): nothing can open
+a closed file to read, so a script that does is refused ("Permission denied").
 
 `cel store switch <ws>` moves a workspace to the store, `cel store back <ws>`
 moves it to the files, and `cel store reconcile <ws>` takes a line a writer
-appended to a sealed file after the seal, once. Only core and the owner run
-them. Every interrupted step leaves one of the two in charge, whole, and the
+appended to a sealed file after the seal, once, and closes any of its files
+that is still open. Only core and the owner run them. Every interrupted step
+leaves one of the two in charge, whole, and the
 next run finishes it. A switch that stopped after its seal leaves the files in
 charge and sealed: a second switch goes on, and a back makes them writable
 again. That holds when the machine stops too, not only the
@@ -37,8 +40,13 @@ files in its place. `cel store restore <ws>` puts the store's last copy there
 A writer that opened the mailbox before its seal can still append a line to
 it, and the store does not hold that line until a reconcile takes it. The
 steward's `stores` step looks at the sealed files each tick, and runs one when
-they changed or the store is another file; core can run it sooner, and a back
-and a restore run it themselves.
+they changed, when the store is another file, or when one of them is still open
+(a kill left it at 0400, or an older build's switch left it read-only): that run
+closes it. Core can run it sooner, and a back and a restore run it themselves.
+A closed file is opened by a reader for a moment, with its owner's read bit
+added, under a lock on the inbox folder itself (`flock` on the folder, taken for
+a chmod and an open only). Every change of a mailbox, archive or cursor mode
+takes that lock too.
 A reconcile during a back takes the line and leaves the back open: the store
 stays in charge until `cel store back <ws>` finishes it.
 
