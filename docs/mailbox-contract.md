@@ -46,7 +46,9 @@ closes it. Core can run it sooner, and a back and a restore run it themselves.
 A closed file is opened by a reader for a moment, with its owner's read bit
 added, under a lock on the inbox folder itself (`flock` on the folder, taken for
 a chmod and an open only). Every change of a mailbox, archive or cursor mode
-takes that lock too.
+takes that lock too. `cel store verify` is the one reader that keeps the read bit
+on for longer: it adds it to a switched workspace's files while it compares them
+with the store, and puts each file's mode back when it has done.
 A reconcile during a back takes the line and leaves the back open: the store
 stays in charge until `cel store back <ws>` finishes it.
 
