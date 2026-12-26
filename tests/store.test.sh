@@ -321,15 +321,16 @@ test_store_watch_and_wait_create_nothing_for_an_unknown_name() {
   assert_eq "$(ls -A "$I")" "" || return 1
 }
 
-# A sealed mailbox with no store is refused: watch says so once, waits, prints none of the old mail, and makes no store.
-test_store_watch_of_a_refused_workspace_says_it_waits_and_prints_no_old_mail() {
-  local I err errf; I="$(_store_box)"; errf="$(mktemp)"
+# A sealed mailbox with no store is refused: watch prints nothing for its first second, prints none of the old mail,
+# and makes no store. (b279: a trouble is said only once it has lasted a minute,
+# see inbox.test.sh), prints no old mail, and writes nothing into the folder.
+test_store_watch_of_a_refused_workspace_is_silent_until_its_trouble_lasts_and_prints_no_old_mail() {
+  local I out outf; I="$(_store_box)"; outf="$(mktemp)"
   printf '%s\n' '{"id":"1700000000000000001","ts":"2026-12-01T10:00:00+11:00","to":"ana","from":"steward","kind":"blocked","message":"old mail"}' >"$I/nope.jsonl"
   chmod 0444 "$I/nope.jsonl"
-  /usr/bin/timeout 1 "$CEL_ROOT/bin/cel" inbox watch --for ana --workspace nope >/dev/null 2>"$errf" || true
-  err="$(cat "$errf")"; rm -f "$errf"
-  assert_contains "$err" "waiting until it can be read" || return 1
-  assert_eq "$(grep -c 'waiting until it can be read' <<<"$err")" 1 || return 1
+  /usr/bin/timeout 1 "$CEL_ROOT/bin/cel" inbox watch --for ana --workspace nope >"$outf" 2>&1 || true
+  out="$(cat "$outf")"; rm -f "$outf"
+  assert_eq "$out" "" || return 1
   assert_eq "$(ls -A "$I")" "nope.jsonl" || return 1
 }
 
