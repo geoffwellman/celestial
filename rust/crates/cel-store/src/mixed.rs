@@ -8,11 +8,10 @@
 
 use crate::db::{self, IoExt, Store};
 use crate::holder::{holder, holder_by, Holder};
-use cel_format::follow::{file_after, file_all, file_mark, merge, read_lines, Line, Track};
+use cel_format::follow::{file_after, file_all, file_mark, lines_with_last, merge, Line, Track};
 use cel_format::mailboxes::{Files, Follow, Held, Mailboxes, RawLine, Stamp};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -167,8 +166,8 @@ impl MixedFollow {
             Holder::Files => {
                 let arc = self.dir.join(format!("{}.archive.jsonl", self.ws));
                 Ok((
-                    read_lines(&self.dir.join(format!("{}.jsonl", self.ws)))?,
-                    cel_format::follow::read_archive(&arc)?,
+                    lines_of(&self.dir.join(format!("{}.jsonl", self.ws)))?,
+                    archive_of(&arc)?,
                     file_mark(&arc),
                 ))
             }
@@ -195,7 +194,7 @@ impl MixedFollow {
     }
 
     fn look(&mut self, now: Marks) -> io::Result<Look> {
-        let Ok(who) = holder(&self.dir, &self.ws) else {
+        let Ok(who) = settle_by(&Store::at(&self.dir), &self.dir, &self.ws) else {
             return Ok(Look::Refused);
         };
         if self.unknown {
@@ -238,7 +237,7 @@ impl MixedFollow {
                     .take(|p| db::store_after(c, p), || db::store_all(c))?;
                 (t.lines, t.place, t.resynced)
             }
-            None => match File::open(self.dir.join(format!("{}.jsonl", self.ws))) {
+            None => match crate::modes::open_read(&self.dir.join(format!("{}.jsonl", self.ws))) {
                 Ok(f) => {
                     let len = f.metadata()?.len();
                     let t = self
@@ -260,7 +259,7 @@ impl MixedFollow {
         let archived = if changed || resynced || self.arch != arch_now {
             match &conn {
                 Some(c) => self.track.fresh(db::store_archive(c)?),
-                None => self.track.fresh(read_lines(
+                None => self.track.fresh(lines_of(
                     &self.dir.join(format!("{}.archive.jsonl", self.ws)),
                 )?),
             }
@@ -334,12 +333,48 @@ impl Follow for MixedFollow {
     }
 }
 
+/// Who holds `ws` for a read that is served by the files or the store. A workspace the
+/// files hold, with a file of it sealed and open (a stopped switch's, or a store lost
+/// while its mailbox was made writable again), has its files put back as a write puts
+/// them back; a switch that is running is waited for, and the answer is asked again.
+pub(crate) fn settle_by(store: &Store, dir: &Path, ws: &str) -> io::Result<Holder> {
+    let who = holder_by(store, ws)?;
+    if who == Holder::Files && crate::switch::any_sealed(dir, ws)? {
+        unseal_if_files(dir, ws)?;
+        return holder_by(store, ws);
+    }
+    Ok(who)
+}
+
+/// The lines of a file, as cel-format's `read_lines` gives them, read through the
+/// opener: a file a switch closed is read too, and a missing one has none.
+fn lines_of(path: &Path) -> io::Result<Vec<Line>> {
+    match crate::modes::open_read(path) {
+        Ok(f) => {
+            let len = f.metadata()?.len();
+            file_all(&f, len)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The lines of an archive, as cel-format's `read_archive` gives them, read through
+/// the opener (see [`lines_of`]).
+fn archive_of(path: &Path) -> io::Result<Vec<Line>> {
+    match crate::modes::read(path) {
+        Ok(bytes) => Ok(lines_with_last(&bytes, 0)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Puts back the modes an unfinished switch sealed, when the files are in
 /// charge. Taken under the mailbox's lock, so no switch is running with it.
 /// Says whether it changed a mode.
 pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
     let mail = dir.join(format!("{ws}.jsonl"));
-    let lock = match std::fs::File::open(&mail) {
+    let lock = match crate::modes::open_read(&mail) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
@@ -362,7 +397,7 @@ pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
             continue;
         }
         let mode = crate::switch::recorded_mode(dir, ws, &file)?;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode))?;
+        crate::modes::set_mode(&file, mode)?;
         crate::durable::changed(&file);
         changed = true;
         crate::switch::kill_at("unseal-step");
@@ -374,6 +409,11 @@ impl Mixed {
     /// Who holds `ws`, for a single read.
     fn who(&self, ws: &str) -> io::Result<Holder> {
         holder_by(&self.store, ws)
+    }
+
+    /// Who holds `ws`, for a read of its contents (see [`settle_by`]).
+    fn settle(&self, ws: &str) -> io::Result<Holder> {
+        settle_by(&self.store, &self.dir, ws)
     }
 
     /// Opens `ws` for writing wherever it is kept, under the lock its holder
@@ -451,7 +491,7 @@ impl Mailboxes for Mixed {
     }
 
     fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>> {
-        match self.who(ws)? {
+        match self.settle(ws)? {
             Holder::Store => self.store.raw_lines(ws, after),
             Holder::Files => self.files.raw_lines(ws, after),
         }
@@ -509,7 +549,7 @@ impl Mailboxes for Mixed {
         recipient: &str,
         reader: Option<&str>,
     ) -> io::Result<Option<cel_format::cursor::Cursor>> {
-        match self.who(ws)? {
+        match self.settle(ws)? {
             Holder::Store => self.store.cursor(ws, recipient, reader),
             Holder::Files => self.files.cursor(ws, recipient, reader),
         }
@@ -523,7 +563,7 @@ impl Mailboxes for Mixed {
     }
 
     fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<cel_format::cursor::Cursor>> {
-        match self.who(ws)? {
+        match self.settle(ws)? {
             Holder::Store => self.store.cursor_named(ws, name),
             Holder::Files => self.files.cursor_named(ws, name),
         }

@@ -105,7 +105,7 @@ pub fn import(
 /// A source's lock, taken on a descriptor opened for reading. None when the
 /// file does not exist.
 fn hold_source(p: &Path) -> io::Result<Option<File>> {
-    match File::open(p) {
+    match crate::modes::open_read(p) {
         Ok(f) => {
             cel_format::lock::lock(&f)?;
             Ok(Some(f))
@@ -116,7 +116,7 @@ fn hold_source(p: &Path) -> io::Result<Option<File>> {
 }
 
 fn read_opt(p: &Path) -> io::Result<Option<Vec<u8>>> {
-    match std::fs::read(p) {
+    match crate::modes::read(p) {
         Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -367,7 +367,7 @@ pub(crate) fn import_locked(
     };
     let mut cursor_bodies = Vec::new();
     for (name, path) in &cursors {
-        let bytes = std::fs::read(path)?;
+        let bytes = crate::modes::read(path)?;
         match String::from_utf8(bytes) {
             Ok(body) => cursor_bodies.push((name.clone(), body)),
             Err(_) => {

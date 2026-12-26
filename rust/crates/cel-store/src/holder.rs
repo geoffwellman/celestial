@@ -2,8 +2,8 @@
 //! open. The answer comes from `<ws>.db` and the mailbox file's mode; the
 //! archive and cursor files are never asked. [`crate::mixed`] acts on it.
 //!
-//! A mailbox is sealed when `<ws>.jsonl` has no owner write bit (0444), which
-//! is how a switch seals it. The states, and their answer:
+//! A mailbox is sealed when `<ws>.jsonl` has no owner write bit: 0444 as a switch
+//! seals it, or 000 once the store has it closed. The states, and their answer:
 //!   1. no `<ws>.db`, not sealed: the files.
 //!   2. no `<ws>.db`, sealed: REFUSED - its mail is not known, and is not empty.
 //!   3. `<ws>.db` a link to nothing, or unreadable or of another workspace:
