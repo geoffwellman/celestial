@@ -379,9 +379,11 @@ impl Mixed {
     /// Opens `ws` for writing wherever it is kept, under the lock its holder
     /// writes under.
     fn hold_with(&self, ws: &str, left: bool) -> io::Result<Box<dyn Held + '_>> {
+        let mut refused = false;
         for _ in 0..HOLD_TRIES {
             match holder(&self.dir, ws)? {
                 Holder::Store => {
+                    refused = false;
                     let h = self.store.hold(ws)?;
                     if holder(&self.dir, ws)? == Holder::Store {
                         return Ok(h);
@@ -399,10 +401,17 @@ impl Mixed {
                                 return Ok(h);
                             }
                         }
-                        // A sealed file: an unfinished switch left it so. Put its
-                        // modes back, then ask again; anything else is the error.
+                        // A sealed file. The unseal waits for a switch that is
+                        // running, and puts back the modes one that stopped left.
+                        // Then who holds the mail is asked again, also when there
+                        // was nothing to put back: the switch is over and the store
+                        // has the mail, or another writer unsealed it first. A file
+                        // that refuses twice with nothing to put back, the files in
+                        // charge both times, is not ours to write: that is the error.
                         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                            if !unseal_if_files(&self.dir, ws)? {
+                            if !unseal_if_files(&self.dir, ws)?
+                                && std::mem::replace(&mut refused, true)
+                            {
                                 return Err(e);
                             }
                         }
