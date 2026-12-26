@@ -54,6 +54,7 @@ pub fn child_main() {
         "reconcile-slowly" => slow_flush::set().and_then(|()| reconcile(&dir, &ws)),
         "read-full" => no_room::set().and_then(|()| read_all(&dir, &ws)),
         "send-full" => no_room::set().and_then(|()| send_one(&dir, &ws)),
+        "wait-full" => no_room::set().and_then(|()| wait_for_room(&dir, &ws)),
         "switch-full" => no_room::set().and_then(|()| switch(&dir, &ws)),
         _ => reconcile(&dir, &ws),
     };
@@ -132,6 +133,17 @@ fn read_all(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     )))
 }
 
+/// A waiter that starts on a full disk, and what it reads and sends when there is room
+/// again.
+fn wait_for_room(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
+    let mb = mixed::open(dir);
+    let _keep = mb.keep_open(ws);
+    let full = ids(&*mb, ws).join(",");
+    no_room::room_again();
+    send_one(dir, ws)?.map_err(io::Error::other)?;
+    Ok(Ok(format!("{full} then {}", ids(&*mb, ws).join(","))))
+}
+
 /// A process on a disk with no room: SQLite can write to no file, nor make a store's
 /// shared memory. (The real thing was swept with every verb on a small file system.)
 pub mod no_room {
@@ -139,9 +151,15 @@ pub mod no_room {
     use std::ffi::{c_char, c_int, c_void};
     use std::io;
     use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
 
     static VFS: OnceLock<usize> = OnceLock::new();
+    static ROOM: AtomicBool = AtomicBool::new(false);
+
+    pub fn room_again() {
+        ROOM.store(true, Ordering::SeqCst);
+    }
 
     /// Makes the box's own file layer, with that difference, this process's default.
     pub fn set() -> io::Result<()> {
@@ -171,6 +189,7 @@ pub mod no_room {
         if rc == SQLITE_OK {
             let methods = (*file).pMethods;
             let mut full = *methods;
+            WRITE.get_or_init(|| (*methods).xWrite.unwrap());
             full.xWrite = Some(write);
             if flags & SQLITE_OPEN_MAIN_DB != 0 {
                 SHM_MAP.get_or_init(|| (*methods).xShmMap.unwrap());
@@ -184,6 +203,9 @@ pub mod no_room {
     type ShmMap =
         unsafe extern "C" fn(*mut sqlite3_file, c_int, c_int, c_int, *mut *mut c_void) -> c_int;
     static SHM_MAP: OnceLock<ShmMap> = OnceLock::new();
+    type Write =
+        unsafe extern "C" fn(*mut sqlite3_file, *const c_void, c_int, sqlite3_int64) -> c_int;
+    static WRITE: OnceLock<Write> = OnceLock::new();
 
     unsafe extern "C" fn shm_map(
         file: *mut sqlite3_file,
@@ -192,18 +214,21 @@ pub mod no_room {
         extend: c_int,
         out: *mut *mut c_void,
     ) -> c_int {
-        if extend != 0 {
+        if extend != 0 && !ROOM.load(Ordering::SeqCst) {
             return SQLITE_IOERR_SHMSIZE;
         }
         SHM_MAP.get().unwrap()(file, region, size, extend, out)
     }
 
     unsafe extern "C" fn write(
-        _: *mut sqlite3_file,
-        _: *const c_void,
-        _: c_int,
-        _: sqlite3_int64,
+        file: *mut sqlite3_file,
+        bytes: *const c_void,
+        n: c_int,
+        at: sqlite3_int64,
     ) -> c_int {
+        if ROOM.load(Ordering::SeqCst) {
+            return WRITE.get().unwrap()(file, bytes, n, at);
+        }
         SQLITE_FULL
     }
 }

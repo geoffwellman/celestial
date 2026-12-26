@@ -475,9 +475,23 @@ test_update_rt_rollback_stops_before_a_build_that_cannot_read_a_switched_workspa
   printf '%s\n' "$old" >"$CEL_UPDATE_DIR/previous"
   rc=0; out="$(cmd_update --rollback 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "rolled back: $out"; _urt_cleanup; return 1; }
-  assert_contains "$out" "the mail of widget is in its store" || { _urt_cleanup; return 1; }
+  assert_contains "$out" "the mail files of widget are sealed" || { _urt_cleanup; return 1; }
   assert_contains "$out" "cel store back widget; then roll back" || { _urt_cleanup; return 1; }
   assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$new" || { _urt_cleanup; return 1; }
+  # in the box's own folder while the caller names another; through a link; and with this build's protocol unreadable
+  local own="${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox" how
+  chmod 0644 "$I/widget.jsonl"; mkdir -p "$own"
+  printf '{}\n' >"$T/kept.jsonl"; chmod 0444 "$T/kept.jsonl"
+  for how in own link unread; do
+    case "$how" in
+      own) cp -p "$T/kept.jsonl" "$own/gadget.jsonl" ;;
+      link) ln -s "$T/kept.jsonl" "$I/gadget.jsonl" ;;
+      unread) cp -p "$T/kept.jsonl" "$I/gadget.jsonl"; : >"$f" ;;
+    esac
+    out="$(_update_mail_before_rollback "$old" 2>&1)" && { echo "$how: went on"; _urt_cleanup; return 1; }
+    assert_contains "$out" "cel store back gadget; then roll back" || { _urt_cleanup; return 1; }
+    rm -f "$own/gadget.jsonl" "$I/gadget.jsonl"; git -C "$ROOT" checkout -q -- "$f"
+  done
   chmod 0644 "$I/widget.jsonl" "$I/widget.archive.jsonl"
   out="$(cmd_update --rollback 2>&1)" || { echo "$out"; _urt_cleanup; return 1; }
   assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$old" || { _urt_cleanup; return 1; }

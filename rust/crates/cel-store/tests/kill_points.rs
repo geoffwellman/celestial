@@ -156,6 +156,31 @@ fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled(
     }
 }
 
+/// A switch that stopped after its seal leaves the files in charge, and nobody can
+/// write to them. A bring-back unseals them as they were, and then leaves them alone.
+#[test]
+fn a_back_unseals_what_a_stopped_switch_sealed() {
+    let d = folder("back-stopped-switch");
+    seed(&d, WS);
+    let before = std::fs::read(d.join("w.jsonl")).unwrap();
+    killed_at(&d, "switch", "sealed");
+    assert_eq!(holder(&d, WS).unwrap(), Holder::Files);
+    assert_eq!(mode(&d.join("w.jsonl")) & 0o777, 0o444);
+    let said = back_it(&d, WS);
+    assert!(said.contains("writable again"), "{said}");
+    assert_modes_as_seeded(&d);
+    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), before);
+    assert!(back_it(&d, WS).contains("left alone"));
+    let mb = mixed::open(&d);
+    mb.hold(WS)
+        .unwrap()
+        .append(&line("7000", "status", "ana", "root", "to the files"))
+        .unwrap();
+    switch_it(&d, WS);
+    assert_eq!(ids(&*mixed::open(&d), WS).last().unwrap(), "7000");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn a_reconcile_after_a_kill_takes_the_late_line_and_the_bring_back_then_writes_it_whole() {
     let d = folder("reconcile-after-kill");

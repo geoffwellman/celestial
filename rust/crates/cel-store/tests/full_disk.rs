@@ -48,6 +48,24 @@ fn a_store_nobody_has_open_reads_with_the_mail_in_its_log_and_a_send_keeps_nothi
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// `cel inbox wait` keeps the store open while it waits. It must not keep what a full
+/// disk made it open: nothing in that process could read the store once there is room.
+#[test]
+fn a_waiter_that_started_on_a_full_disk_reads_once_there_is_room() {
+    let d = folder("full-wait");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let want = ids(&*mixed::open(&d), WS).join(",");
+    nobody_has_it_open(&d);
+    let waited = child_cmd(&d, "wait-full", &[], &[("KILL_ID", "5000")]);
+    let said = ran({ waited }.output().unwrap()).said;
+    assert!(
+        said.contains(&format!("said {want} then {want},5000")),
+        "{said}"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// A switch that a full disk stopped leaves a store that holds nothing yet beside
 /// files that hold everything: they read, on the full disk too.
 #[test]

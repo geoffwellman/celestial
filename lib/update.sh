@@ -264,18 +264,21 @@ _update_disk_before_rollback() { # <commit>
 
 # A build of an older mailbox protocol reads a workspace's files alone. Those of a workspace whose mail is in its store
 # are sealed, as they were at the switch: that build would show their old mail as new, and lose what is sent. So its mail
-# comes back to the files first (docs/mailbox-contract.md).
+# comes back to the files first (docs/mailbox-contract.md). A switch that stopped can leave the files sealed too, and the
+# same command unseals them. This box's own folder is looked at as well as the one a caller names.
 _update_mail_before_rollback() { # <commit>
-  local own to f ws in_store=()
-  own="$(rt_checkout_mailbox_protocol)" || own=0
+  local own to d f ws sealed=()
+  own="$(rt_checkout_mailbox_protocol)" || own=""
   to="$(rt_checkout_mailbox_protocol "$1")" || to=0
-  [ "$to" -lt "$own" ] || return 0
-  for f in "${CEL_INBOX_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox}"/*.jsonl; do
-    ws="${f##*/}"; ws="${ws%.jsonl}"
-    [[ "$ws" == *.* ]] || [ ! -f "$f" ] || (( 8#$(stat -c %a "$f") & 0200 )) || in_store+=("$ws")
+  [ -z "$own" ] || [ "$to" -lt "$own" ] || return 0
+  for d in "${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox" ${CEL_INBOX_DIR:+"$CEL_INBOX_DIR"}; do
+    for f in "$d"/*.jsonl; do
+      ws="${f##*/}"; ws="${ws%.jsonl}"
+      [[ "$ws" == *.* || " ${sealed[*]} " == *" $ws "* ]] || [ ! -f "$f" ] || (( 8#$(stat -Lc %a "$f") & 0200 )) || sealed+=("$ws")
+    done
   done
-  [ "${#in_store[@]}" -gt 0 ] || return 0
-  c_err "rollback stopped, and nothing was changed: the mail of ${in_store[*]} is in its store, and the build at ${1:0:12} cannot read one (mailbox protocol $to, this build's is $own). Bring it back to the files first: $(printf 'cel store back %s; ' "${in_store[@]}")then roll back"
+  [ "${#sealed[@]}" -gt 0 ] || return 0
+  c_err "rollback stopped, and nothing was changed: the mail files of ${sealed[*]} are sealed, because the mail is in a store, and the build at ${1:0:12} cannot read one (mailbox protocol $to, this build's is ${own:-not known}). Bring it back to the files first: $(printf 'cel store back %s; ' "${sealed[@]}")then roll back"
   return 1
 }
 

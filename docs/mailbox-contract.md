@@ -25,7 +25,9 @@ read the workspace through `cel inbox`, never the file.
 moves it to the files, and `cel store reconcile <ws>` takes a line a writer
 appended to a sealed file after the seal, once. Only core and the owner run
 them. Every interrupted step leaves one of the two in charge, whole, and the
-next run finishes it. That holds when the machine stops too, not only the
+next run finishes it. A switch that stopped after its seal leaves the files in
+charge and sealed: a second switch goes on, and a back makes them writable
+again. That holds when the machine stops too, not only the
 process: the files and their folder are synced before the store commits anything
 about them (a length, a hash, or that they are in charge). A `<ws>.db` that is damaged, or a sealed mailbox whose
 store is missing or unrecorded, is refused by name: nothing is read from the
@@ -44,8 +46,14 @@ Protocol 2 exists because a protocol-1 reader would read a switched workspace's
 sealed files and show their old mail. The runtime's own window (lib/rt.sh)
 refuses a runtime whose protocol differs from the checkout's, and says to run
 `cel update`. `cel update --rollback` stops before a build of an older protocol
-while any workspace is switched, and names the `cel store back <ws>` to run
-first.
+while any workspace's files are sealed, and names the `cel store back <ws>` to
+run first.
+
+A build reads one version of the store's schema and refuses every other by
+name. So a build with a later schema must also upgrade a store in use, or that
+workspace's mail stops at the update:
+`rust/crates/cel-store/tests/fixtures/store-v2.sql` is a store of version 2 as it
+is in use, and every build must go on reading and sending with it.
 
 ## Files
 
