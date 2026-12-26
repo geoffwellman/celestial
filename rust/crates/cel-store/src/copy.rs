@@ -241,6 +241,9 @@ pub(crate) fn copy_held(store: &Store, ws: &str) -> io::Result<String> {
     kill_at("copy-made");
     fs::rename(&new, &path).map_err(|e| at(&path, e))?;
     sync_folder(&folder)?;
+    // The store is whole: a restore that was stopped is not to be gone on with, and
+    // the name in what it left is of a store that was there before this one.
+    remove(&beside_new(store.dir(), ws))?;
     Ok(format!("{ws}: copied, {lines} lines"))
 }
 
@@ -285,6 +288,8 @@ fn pages(src: &Connection, dst: &mut Connection) -> io::Result<Holds> {
 /// A copy keeps no log, so that it is one file, and says what it is a copy of.
 fn sign(dst: &Connection, of: &str) -> io::Result<()> {
     dst.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; BEGIN")
+        .io()?;
+    dst.execute("DELETE FROM meta WHERE key = 'restore:kept'", [])
         .io()?;
     db::meta_put(dst, "copy:of", of)?;
     db::meta_put(dst, "copy:at", &iso_now())?;
@@ -441,7 +446,7 @@ pub fn restore(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         Ok(c) => c,
         Err(e) => return Ok(Err(format!("{e} - nothing was changed"))),
     };
-    let new = dir.join(format!(".{ws}.restore"));
+    let new = beside_new(dir, ws);
     let old = kept_as(dir, ws, &path, &new);
     let made = ready(&copy, &new, &old);
     let lines = match made {
@@ -483,6 +488,11 @@ pub fn restore(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
         newer(&old, &copy, &taken.when),
         when = taken.when
     )))
+}
+
+/// Where a restore makes the new store of `ws`, beside the one it takes the place of.
+fn beside_new(dir: &Path, ws: &str) -> PathBuf {
+    dir.join(format!(".{ws}.restore"))
 }
 
 /// How many of the messages a restore loses it names one by one.
@@ -542,6 +552,7 @@ fn ready(copy: &Path, new: &Path, old: &Path) -> io::Result<i64> {
     remove(new)?;
     let mut from = File::open(copy).map_err(|e| at(copy, e))?;
     io::copy(&mut from, &mut make(new)?).map_err(|e| at(new, e))?;
+    kill_at("restore-begun");
     let c = Connection::open_with_flags(new, db::rw_flags()).io()?;
     c.execute_batch("PRAGMA synchronous = FULL").io()?;
     c.execute("DELETE FROM meta WHERE key IN ('copy:of', 'copy:at')", [])
