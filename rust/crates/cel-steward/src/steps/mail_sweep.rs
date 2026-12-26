@@ -106,6 +106,29 @@ fn carries(s: &Mailbox) -> bool {
     matches!(s, Mailbox::Read | Mailbox::Absent)
 }
 
+/// Takes back the word told to core about `ws`'s mailbox, now that its trouble has ended
+/// in the way `said` names. The word sits in another workspace's root mailbox (see
+/// `trouble_sweep`): it is taken back there, and its record forgotten, only when that
+/// workspace can take a write and its open word can be read. Otherwise the next tick
+/// tries again.
+fn take_back(t: &mut Tick, states: &[(String, Mailbox)], ws: &str, said: &str) {
+    let told_key = format!("mailbox-unreadable-told-{ws}");
+    let fp = format!("mailbox-unreadable-{ws}");
+    let Some(target) = t.state.value(&told_key) else {
+        return;
+    };
+    let target_carries = states.iter().any(|(w, s)| *w == target && carries(s));
+    if target_carries
+        && t.inbox
+            .open_fp_ids(&target, &fp, "steward", "root")
+            .is_some()
+    {
+        t.inbox
+            .clear(&target, &fp, &format!("the mailbox of {ws} {said}"), "root");
+        t.state.forget(&told_key);
+    }
+}
+
 /// Tells core, once, that a mailbox has not been readable for ten minutes. Core reads
 /// root's mail in every workspace, so the word goes into the root mailbox of one that
 /// reads (the broken one is not written to). It is taken back when the mailbox reads
@@ -142,25 +165,17 @@ fn trouble_sweep(t: &mut Tick, states: &[(String, Mailbox)]) -> Step<()> {
                 }
             }
             Mailbox::Read => {
-                if let Some(target) = t.state.value(&told_key) {
-                    let target_reads = states.iter().any(|(w, s)| *w == target && carries(s));
-                    if target_reads
-                        && t.inbox
-                            .open_fp_ids(&target, &fp, "steward", "root")
-                            .is_some()
-                    {
-                        t.inbox.clear(
-                            &target,
-                            &fp,
-                            &format!("the mailbox of {ws} can be read again"),
-                            "root",
-                        );
-                        t.state.forget(&told_key);
-                    }
-                }
+                take_back(t, states, ws, "can be read again");
                 t.state.forget(&since_key);
             }
-            Mailbox::Absent | Mailbox::Corrupt => {}
+            Mailbox::Absent => {
+                take_back(t, states, ws, "is not there any more");
+                t.state.forget(&since_key);
+            }
+            Mailbox::Corrupt => {
+                take_back(t, states, ws, "can be opened again, but it does not parse");
+                t.state.forget(&since_key);
+            }
         }
     }
     Ok(())

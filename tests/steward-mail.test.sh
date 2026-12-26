@@ -565,3 +565,43 @@ test_mail_says_no_readable_mailbox_is_left_to_tell_core_through() {
   sp_teardown
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
+
+# A trouble that ends with the mailbox NOT THERE ANY MORE takes the word back too, saying so, and forgets the
+# word's record and the trouble's first sight. Red on the code that left the word open (Absent => nothing).
+test_mail_takes_back_the_word_when_the_mailbox_is_not_there_any_more() {
+  _mail_box || { sp_teardown; return 1; }
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 700
+  _mail >/dev/null 2>&1
+  rm -f "$F"
+  _mail >/dev/null 2>&1
+  local bad="" taken
+  taken="$(jq -c 'select(.from == "steward" and .to == "root" and .message == "cleared: the mailbox of alpha is not there any more")' "$CEL_INBOX_DIR/beta.jsonl" | grep -c . || true)"
+  [ "$taken" = 1 ] || bad="the word is taken back in beta once, saying it is not there any more: $taken"
+  grep -q '^mailbox-unreadable-told-alpha ' "$CEL_STEWARD_STATE" && bad="${bad:-the word's record is forgotten}"
+  grep -q '^mailbox-unreadable-since-alpha ' "$CEL_STEWARD_STATE" && bad="${bad:-the trouble's first sight is forgotten}"
+  sp_teardown
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A trouble that ends with the mailbox READ BUT NOT PARSING takes the word back, saying that it can be opened but
+# does not parse; the corrupt mailbox keeps its own warning. Red on the code that left the word open (Corrupt => nothing).
+test_mail_takes_back_the_word_when_the_mailbox_reads_but_does_not_parse() {
+  _mail_box || { sp_teardown; return 1; }
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 700
+  _mail >/dev/null 2>&1
+  chmod 644 "$F"
+  printf '{"id":"0","ts":\n' > "$F"
+  local out bad="" taken
+  out="$(_mail 2>&1)"
+  case "$out" in *"is corrupt"*) ;; *) bad="the corrupt mailbox keeps its own warning: $out" ;; esac
+  taken="$(jq -c 'select(.from == "steward" and .to == "root" and .message == "cleared: the mailbox of alpha can be opened again, but it does not parse")' "$CEL_INBOX_DIR/beta.jsonl" | grep -c . || true)"
+  [ "$taken" = 1 ] || bad="${bad:-the word is taken back in beta once, saying it does not parse: $taken}"
+  grep -q '^mailbox-unreadable-told-alpha ' "$CEL_STEWARD_STATE" && bad="${bad:-the word's record is forgotten}"
+  grep -q '^mailbox-unreadable-since-alpha ' "$CEL_STEWARD_STATE" && bad="${bad:-the trouble's first sight is forgotten}"
+  sp_teardown
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
