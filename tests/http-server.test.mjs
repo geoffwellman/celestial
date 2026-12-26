@@ -379,7 +379,10 @@ test('dashboard: the client log writes only the allowed fields, each cut, with n
   assert.equal(res.status, 204);
   // an old caller's shape still answers 204, and is logged as its event
   assert.equal((await post(s, '/api/client-log', token, { event: 'fixture' }, headers)).status, 204);
-  const lines = s.logs().split('\n').filter((l) => l.includes(' CLIENT '));
+  // the log comes through a pipe of its own, so the answer can be here before the line is
+  const clientLines = () => s.logs().split('\n').filter((l) => l.includes(' CLIENT '));
+  for (let i = 0; i < 100 && !clientLines().some((l) => l.endsWith('event=fixture')); i++) await new Promise((r) => setTimeout(r, 50));
+  const lines = clientLines();
   const report = lines.find((l) => l.includes('event=break'));
   assert.ok(report, 'the break is logged');
   assert.ok(report.includes(' page=/risk ') && report.endsWith(' type=TypeError place=a row'), report);

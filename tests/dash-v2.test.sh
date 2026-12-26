@@ -42,7 +42,7 @@ test_v2_news_lists_what_happened_newest_first_and_counts_what_is_new() {
 test_v2_act_message_goes_to_the_inbox_never_a_pane() {
   _v2_boot
   : > "$T/herdr.argv"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %s/herdr.argv\nprintf "{}"\n' "$T" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %s/herdr.argv\nprintf "{}"\n' "$T" | _dash_stub herdr
   assert_eq "$(_v2_act '{"action":"message","target":"widget-orch","args":{"ws":"alpha","text":"hello widget","urgent":true,"kind":"ask"}}' -H "x-cel-csrf: $TOKEN")" "200"
   assert_contains "$(jq -r 'select(.to == "widget-orch" and .from == "dashboard") | .message' "$T/inbox/alpha.jsonl")" "[ask] hello widget"
   assert_eq "$(jq -r 'select(.to == "widget-orch" and .from == "dashboard") | .kind' "$T/inbox/alpha.jsonl")" "escalation"
@@ -92,7 +92,7 @@ test_v2_act_refuses_phantom_targets_and_repos() {
 test_v2_orchestrators_are_known_by_their_canonical_alias() {
   _v2_boot
   printf 'name: bundle\nrepos:\n  - name: Gadget.App\n    url: git@github.com:bundle/gadget.git\nproducts:\n  - name: Thor Games\n    mode: solo\n    repos: [Gadget.App]\n' > "$T/bundle/workspace.yaml"
-  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"gadget-app-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/bundle\",\"pane_id\":\"w0:p1\"},{\"name\":\"thor-games-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/bundle\",\"pane_id\":\"w0:p2\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"gadget-app-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/bundle\",\"pane_id\":\"w0:p1\"},{\"name\":\"thor-games-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/bundle\",\"pane_id\":\"w0:p2\"}],\"workspaces\":[]}}'" | _dash_stub herdr
   local f; f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
   assert_eq "$(printf '%s' "$f" | jq -r '[.orchestrators[] | .name + ":" + .mode] | sort | join(",")')" "gadget-app-orch:fleet,thor-games-orch:solo"
   local who
@@ -252,7 +252,7 @@ test_v2_gh_pass_is_shared_in_flight_and_failures_are_not_cached() {
   # boot with a failing gh (the warm-up fails too), then heal it and ask again
   _v2_boot_failing_gh
   assert_eq "$(curl -sf -m 20 "$(_v2_url merges)" | jq '[.days[].counts.widget // 0] | add')" "0"
-  cp "$T/bin/gh.ok" "$T/bin/gh"
+  _dash_stub gh < "$T/bin/gh.ok"
   assert_eq "$(curl -sf -m 20 "$(_v2_url merges)" | jq '[.days[].counts.widget // 0] | add')" "2"
   _v2_down
 }
@@ -261,7 +261,7 @@ test_v2_gh_pass_is_shared_in_flight_and_failures_are_not_cached() {
 # is no agent the dashboard lists (the fan-out workers it named are retired).
 test_v2_fleet_lists_orchestrators_and_prs_across_workspaces() {
   _v2_boot
-  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"alpha-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"bundle-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/bundle\",\"pane_id\":\"w0:p2\"},{\"name\":\"widget-abc-1\",\"agent\":\"pi\",\"agent_status\":\"blocked\",\"cwd\":\"$T/wt/widget-ok\",\"pane_id\":\"w1:p1\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"alpha-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"bundle-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/bundle\",\"pane_id\":\"w0:p2\"},{\"name\":\"widget-abc-1\",\"agent\":\"pi\",\"agent_status\":\"blocked\",\"cwd\":\"$T/wt/widget-ok\",\"pane_id\":\"w1:p1\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" | _dash_stub herdr
   local f; f="$(_v2_get "$(_v2_url 'fleet?ws=all')")"
   assert_eq "$(printf '%s' "$f" | jq -r '[.orchestrators[] | .name + "@" + .ws + ":" + .status] | sort | join(",")')" "alpha-orch@alpha:working,bundle-orch@bundle:idle"
   assert_eq "$(printf '%s' "$f" | jq 'has("workers")')" "false"
@@ -351,7 +351,7 @@ test_v2_one_hung_repo_does_not_hold_the_others() {
 test_v2_rex_agents_are_orchestrators_lanes_reviewers_and_workspaces() {
   _v2_boot
   mkdir -p "$T/alpha/.cel/solo/widget/lane-ui" "$T/reviews/widget-pr-9" "$T/core" "$T/alpha/.cel/teams/feat"
-  cat > "$T/bin/herdr" <<EOF
+  _dash_stub herdr <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/herdr.argv"
 printf '%s\n' '{"result":{"agents":[{"name":"alpha-orch","agent":"omp","agent_status":"working","cwd":"$T/alpha","pane_id":"w0:p1","workspace_id":"w0"}],"workspaces":[]}}'
@@ -519,7 +519,7 @@ test_v2_saved_shared_read_that_fails_after_a_copy_says_so_with_its_time() {
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
   mv "$T/bin/cel" "$T/bin/cel.real"
-  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then echo "cel shared: the box registry is unreadable" >&2; exit 1; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then echo "cel shared: the box registry is unreadable" >&2; exit 1; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url shared)' | jq -e '(.error | type) == \"string\" and (.last_good_as_of | type) == \"string\" and (.agents | type) == \"array\"' >/dev/null" \
     || { echo "a failed shared read was not said with its time"; _v2_down; return 1; }
@@ -529,12 +529,11 @@ test_v2_saved_shared_read_that_fails_after_a_copy_says_so_with_its_time() {
 test_v2_saved_copy_keeps_no_secret_field() {
   _v2_boot
   mv "$T/bin/cel" "$T/bin/cel.real"
-  cat > "$T/bin/cel" <<EOF
+  _dash_stub cel <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "shared list" ]; then printf '%s' '{"file":null,"agents":[{"name":"scout-1","status":"idle","token":"zebra-token-value","session_id":"zebra-session-value","access_token":"zebra-access-value","deep":[{"refreshToken":"zebra-refresh-value"}]}]}'; exit 0; fi
 exec "$T/bin/cel.real" "\$@"
 EOF
-  chmod +x "$T/bin/cel"
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
   grep -q 'scout-1' "$(_v2_saved_file shared box)" || { echo "the copy holds no agent"; _v2_down; return 1; }
@@ -585,7 +584,7 @@ test_v2_saved_accounts_with_usage_still_read_are_live_for_the_gateway() {
   _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
   _v2_wait_for 60 bash -c "jq -e '.v.usage != null' '$(_v2_saved_file accounts box)' >/dev/null" || { echo "the copy has no usage to keep"; _v2_down; return 1; }
   mv "$T/bin/cel" "$T/bin/cel.real"
-  printf '#!/usr/bin/env bash\nif [ "$1" = quota ]; then sleep 60; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  printf '#!/usr/bin/env bash\nif [ "$1" = quota ]; then sleep 60; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
   _v2_wait_for 20 bash -c "curl -sf -m 20 '$(_v2_url accounts)' | jq -e '(.saved != true) and (.from_copy == [\"usage\"]) and (.usage != null) and ((.pools | length) == 1) and (.loading | index(\"usage\") != null)' >/dev/null" \
@@ -599,7 +598,7 @@ test_v2_saved_gateway_pools_are_named_as_the_copy_until_the_box_is_read_again() 
   _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
   mv "$T/bin/cel" "$T/bin/cel.real"
-  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "gateway pools" ]; then sleep 8; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "gateway pools" ]; then sleep 8; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
   sleep 2
@@ -614,7 +613,7 @@ test_v2_saved_shared_read_that_lands_after_a_copy_answers_live_at_the_next_ask()
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
   mv "$T/bin/cel" "$T/bin/cel.real"
-  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then sleep 4; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then sleep 4; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   assert_eq "$(_v2_get "$(_v2_url shared)" | jq -c '[.saved, .loading]')" '[true,["shared"]]' || { _v2_down; return 1; }
   sleep 6
@@ -635,7 +634,7 @@ test_v2_a_live_read_behind_a_copy_is_said_to_its_open_page_at_once() {
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
   mv "$T/bin/cel" "$T/bin/cel.real"
-  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then sleep 3; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "shared list" ]; then sleep 3; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   curl -sN -m 12 "http://127.0.0.1:$DASH_PORT/api/v2/live?w=/api/v2/shared" > "$T/live.log" 2>/dev/null &
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
@@ -650,7 +649,7 @@ test_v2_saved_inbox_read_that_fails_after_a_copy_is_not_offered_as_reading_again
   _v2_saved_ready decisions all || { echo "no saved decisions copy"; _v2_down; return 1; }
   local items; items="$(jq '.v.items | length' "$(_v2_saved_file decisions all)")"
   # the dashboard runs its own checkout's bin/cel for the list, so the shell that runs it is what fails (as dash-live's does)
-  printf '#!/bin/bash\ncase "$*" in *"/bin/cel decide list "*) echo asked >> "%s/decide.asked"; sleep 1; echo "cel decide: the inbox is unreadable" >&2; exit 1 ;; esac\nexec /bin/bash "$@"\n' "$T" > "$T/bin/bash"; chmod +x "$T/bin/bash"
+  printf '#!/bin/bash\ncase "$*" in *"/bin/cel decide list "*) echo asked >> "%s/decide.asked"; sleep 1; echo "cel decide: the inbox is unreadable" >&2; exit 1 ;; esac\nexec /bin/bash "$@"\n' "$T" | _dash_stub bash
   _v2_relaunch || { _v2_down; return 1; }
   _v2_get "$(_v2_url 'decisions?ws=all')" >/dev/null || { _v2_down; return 1; }
   sleep 5
@@ -668,7 +667,7 @@ test_v2_shell_runs_count_from_a_copy_carries_its_age() {
   _v2_get "$(_v2_url 'runs?ws=alpha')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready runs alpha || { echo "no saved runs copy"; _v2_down; return 1; }
   mv "$T/bin/cel" "$T/bin/cel.real"
-  printf '#!/usr/bin/env bash\nif [ "$1 $2 $3" = "pipeline run list" ]; then sleep 3; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2 $3" = "pipeline run list" ]; then sleep 3; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_relaunch || { _v2_down; return 1; }
   local sh; sh="$(_v2_get "http://127.0.0.1:$DASH_PORT/api/v2/shell?ws=alpha")" || { _v2_down; return 1; }
   assert_eq "$(jq -c '[(.counts.runs | type), (.ages.runs | type)]' <<<"$sh")" '["number","number"]' || { echo "the rail: $(jq -c '{counts, ages, loading}' <<<"$sh")"; _v2_down; return 1; }
@@ -712,7 +711,7 @@ test_v2_saved_pulls_repo_that_fails_after_a_copy_is_unread_with_no_last_good_tim
   _v2_get "$(_v2_url 'pulls?ws=alpha')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready pulls alpha || { echo "no saved pulls copy"; _v2_down; return 1; }
   [ "$(jq '.v.prs | length' "$(_v2_saved_file pulls alpha)")" -gt 0 ] || { echo "the copy holds no PR"; _v2_down; return 1; }
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  printf '#!/usr/bin/env bash\nexit 1\n' | _dash_stub gh
   _v2_relaunch || { _v2_down; return 1; }
   _v2_failed_now() { _v2_get "$(_v2_url 'pulls?ws=alpha')" > "$T/last.json" && jq -e '(.saved != true) and (.loading == []) and ([.unavailable[] | select(startswith("prs"))] | length > 0)' "$T/last.json" >/dev/null; }
   _v2_wait_for 40 _v2_failed_now || { echo "the failed list was not named: $(jq -c '{saved, loading, unavailable}' "$T/last.json")"; _v2_down; return 1; }
@@ -745,7 +744,7 @@ test_v2_saved_accounts_give_a_last_good_time_only_for_pools_they_show() {
     _v2_get "$(_v2_url accounts)" >/dev/null || { _v2_down; return 1; }
     _v2_saved_ready accounts box || { echo "no saved accounts copy"; _v2_down; return 1; }
     mv "$T/bin/cel" "$T/bin/cel.real"
-    printf '#!/usr/bin/env bash\ncase "$1 $2" in "%s"*) echo "cel: no answer" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$part" "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+    printf '#!/usr/bin/env bash\ncase "$1 $2" in "%s"*) echo "cel: no answer" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$part" "$T/bin/cel.real" | _dash_stub cel
     _v2_relaunch || { _v2_down; return 1; }
     local want=usage; [ "$part" = quota ] || want=gateway
     _v2_failed_now() { _v2_get "$(_v2_url accounts)" > "$T/last.json" && jq -e --arg w "$want" '(.saved != true) and (.loading == []) and (.unavailable | index($w) != null)' "$T/last.json" >/dev/null; }
@@ -838,12 +837,11 @@ test_v2_saved_checkpoint_copy_names_no_withheld_repo_in_its_file_or_its_answer()
 test_v2_saved_shared_copy_names_no_withheld_repo_in_its_file_or_its_answer() {
   _v2_boot
   mv "$T/bin/cel" "$T/bin/cel.real"
-  cat > "$T/bin/cel" <<EOF
+  _dash_stub cel <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "shared list" ]; then printf '%s' '{"file":null,"agents":[{"name":"scout-1","kind":"reviewer","state":"idle","focus":"reviewing widget#9"},{"name":"scout-2","kind":"reviewer","state":"idle","focus":"reviewing gadget docs"}]}'; exit 0; fi
 exec "$T/bin/cel.real" "\$@"
 EOF
-  chmod +x "$T/bin/cel"
   _v2_relaunch || { _v2_down; return 1; }
   _v2_get "$(_v2_url shared)" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready shared box || { echo "no saved shared copy"; _v2_down; return 1; }
@@ -1042,7 +1040,7 @@ test_v2_one_slow_source_after_a_restart_holds_back_only_itself() {
   local at asks prs; at="$(jq -r .at "$(_v2_saved_file home all)")"; asks="$(jq '.v.needsYou.total' "$(_v2_saved_file home all)")"
   local shown='[([.prs[] | "\(.ws)/\(.repo)#\(.number)"] | sort), ([.products[] | select(.name == "widget") | .prs.open] | add)]'
   prs="$(jq -c ".v | $shown" "$(_v2_saved_file home all)")"
-  mv "$T/bin/gh" "$T/bin/gh.fast"; printf '#!/usr/bin/env bash\nsleep 60\nexec "%s" "$@"\n' "$T/bin/gh.fast" > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  mv "$T/bin/gh" "$T/bin/gh.fast"; printf '#!/usr/bin/env bash\nsleep 60\nexec "%s" "$@"\n' "$T/bin/gh.fast" | _dash_stub gh
   _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
   CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --title "pick a colour" --option "red::quick" --option "blue::pretty" --recommend 2 \
     --context "The widget colour is needed before the beta build can ship. Option one, red, ships today with a known gap in the hover state and costs nothing more. Option two, blue, waits a day for the new shading and breaks nothing. I recommend option two because the beta build is public; if nobody answers, the build waits." >/dev/null 2>&1 || { echo "no card made"; _v2_down; return 1; }
@@ -1125,7 +1123,7 @@ test_v2_saved_copy_says_a_failed_live_read_with_its_age() {
   _v2_get "$(_v2_url 'home?ws=all')" >/dev/null || { _v2_down; return 1; }
   _v2_saved_ready home all || { echo "no saved home copy"; _v2_down; return 1; }
   local at; at="$(jq -r .at "$(_v2_saved_file home all)")"
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  printf '#!/usr/bin/env bash\nexit 1\n' | _dash_stub gh
   _v2_relaunch || { _v2_down; return 1; }
   _v2_wait_for 40 bash -c "curl -sf -m 20 '$(_v2_url 'home?ws=all')' | jq -e '(.saved != true) and (.unavailable | length > 0)' >/dev/null" \
     || { echo "the failed live read was not named"; _v2_down; return 1; }
@@ -1170,9 +1168,9 @@ test_v2_a_pr_landed_while_down_shows_from_the_copy_and_a_land_is_refused_by_the_
   _v2_saved_ready home all || { echo "no saved home copy"; _v2_down; return 1; }
   assert_eq "$(jq -c '[.v.prs[]? | .number] | index(9) != null' "$(_v2_saved_file home all)")" true || { _v2_down; return 1; }
   # while it was down the PR landed: gh no longer lists it open, and cel refuses a land of a PR that is not open
-  printf '#!/usr/bin/env bash\nprintf "[]"\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  printf '#!/usr/bin/env bash\nprintf "[]"\n' | _dash_stub gh
   mv "$T/bin/cel" "$T/bin/cel.real"
-  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "pr land" ]; then echo "PR widget#9 is not open" >&2; exit 1; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" > "$T/bin/cel"; chmod +x "$T/bin/cel"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "pr land" ]; then echo "PR widget#9 is not open" >&2; exit 1; fi\nexec "%s" "$@"\n' "$T/bin/cel.real" | _dash_stub cel
   _v2_restart_held 3 || { _v2_down; return 1; }
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
   # the copy answers first, and it still holds the PR, marked as a copy
@@ -1345,7 +1343,7 @@ test_v2_backlog_search_agrees_with_cel_on_the_shared_fixture() {
 # THE HOSTS FEED AFTER A RESTART. The sandbox list and the pipeline runs are answered from fixtures, and held while $T/hosts-held
 # exists, so a restarted dashboard can only answer from its saved copies.
 _v2_hosts_stub() {
-  cat >"$T/bin/cel" <<EOF
+  _dash_stub cel <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/cel.log"
 while [ -f "$T/hosts-held" ] && { [ "\$1 \$2" = "sandbox list" ] || [ "\$1 \$2" = "pipeline run" ]; }; do sleep 0.2; done
@@ -1355,7 +1353,6 @@ case "\$1 \$2" in
 esac
 exec "$CEL_ROOT/bin/cel" "\$@"
 EOF
-  chmod +x "$T/bin/cel"
 }
 _v2_hosts_whole() { _v2_get "$(_v2_url hosts)" | jq -e '.sandboxes != null and .week != null and (.loading | length) == 0' >/dev/null; }
 
@@ -1556,7 +1553,7 @@ test_v2_drive_tail_answers_for_a_lead_and_a_lane() {
   cp "$SESS" "$T/sess/alpha-lead.jsonl"
   cp "$SESS" "$T/sess/alpha-lane.jsonl"
   local lead="$T/sess/alpha-lead.jsonl" lane="$T/sess/alpha-lane.jsonl" n code
-  cat >"$T/bin/herdr" <<EOF4
+  _dash_stub herdr <<EOF4
 #!/usr/bin/env bash
 case "\$*" in
   "agent list") printf '%s\n' '{"result":{"agents":[{"name":"alpha-orch","agent":"omp","agent_status":"working","cwd":"$T/alpha","pane_id":"w1:p9","agent_session":{"kind":"path","value":"$SESS"}},{"name":"alpha-lead","agent":"omp","agent_status":"idle","cwd":"$T/alpha","pane_id":"w1:p10","agent_session":{"kind":"path","value":"$lead"}},{"name":"alpha-lane","agent":"omp","agent_status":"working","cwd":"$T/alpha","pane_id":"w1:p11","agent_session":{"kind":"path","value":"$lane"}}]}}' ;;
@@ -1564,7 +1561,6 @@ case "\$*" in
   *) printf '%s\n' '{"result":{"agents":[],"workspaces":[],"panes":[]}}' ;;
 esac
 EOF4
-  chmod +x "$T/bin/herdr"
   for n in alpha-lead alpha-lane; do
     code="$(curl -s -m 30 -o "$T/tail-$n.json" -w '%{http_code}' "$(_v2_url "drive/tail?orch=$n")")"
     assert_eq "$code" 200 || { _v2_down; return 1; }

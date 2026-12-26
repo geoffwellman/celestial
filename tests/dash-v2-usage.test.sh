@@ -144,7 +144,7 @@ test_v2_activity_log_is_bounded() {
 
 test_v2_home_joins_products_agents_prs_needs_and_usage() {
   _v2_boot
-  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" | _dash_stub herdr
   local h
   h="$(_v2_home 'ws=all')" || { _v2_down; return 1; }
   assert_eq "$(printf '%s' "$h" | jq -c '.workspaces, .registry')" "$(printf '["alpha","bundle"]\n["alpha","bundle"]')"
@@ -171,7 +171,7 @@ test_v2_home_joins_products_agents_prs_needs_and_usage() {
 # placed agent says what cel says it runs in and bills (host, memory, pool). A row with no role is still no agent of the box.
 test_v2_home_roster_places_leads_and_core_with_their_host_memory_and_pool() {
   _v2_boot
-  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"widget-lead\",\"role\":\"lead\",\"product\":\"widget\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/alpha/.cel/leads/widget\",\"pane_id\":\"w0:p3\"},{\"name\":\"core\",\"role\":\"core\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"$T/core\",\"pane_id\":\"w0:p4\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"widget-lead\",\"role\":\"lead\",\"product\":\"widget\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/alpha/.cel/leads/widget\",\"pane_id\":\"w0:p3\"},{\"name\":\"core\",\"role\":\"core\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"$T/core\",\"pane_id\":\"w0:p4\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" | _dash_stub herdr
   local h
   h="$(_v2_home 'ws=all')" || { _v2_down; return 1; }
   assert_eq "$(printf '%s' "$h" | jq -c '[.agents[] | {name, ws, product, role, host}] | sort_by(.name)')" \
@@ -243,8 +243,7 @@ test_v2_prs_say_the_declared_account_is_not_logged_in() {
 test_v2_prs_without_a_declared_account_read_as_the_box_login() {
   _v2_boot
   mv "$T/bin/gh" "$T/bin/gh.base"
-  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "${GH_TOKEN:-none}" "$*" >> "%s/gh-token.log"\ncase "$*" in *alpha/widget*) echo "GraphQL: Could not resolve to a Repository" >&2; exit 1;; esac\nexec "%s/bin/gh.base" "$@"\n' "$T" "$T" > "$T/bin/gh"
-  chmod +x "$T/bin/gh"
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "${GH_TOKEN:-none}" "$*" >> "%s/gh-token.log"\ncase "$*" in *alpha/widget*) echo "GraphQL: Could not resolve to a Repository" >&2; exit 1;; esac\nexec "%s/bin/gh.base" "$@"\n' "$T" "$T" | _dash_stub gh
   local f
   f="$(_v2_get "$(_v2_url 'fleet?ws=alpha')")"
   assert_eq "$(printf '%s' "$f" | jq -r '.unreadable[0].reason')" "no account with access: the box's gh login (no github.user declared) cannot read it"
@@ -626,7 +625,9 @@ test_v2_state_asks_racing_inbox_changes_never_fail() {
   done
   wait "${pids[@]}"
   assert_eq "$(sort -u "$T/codes" | tr -d '\n')" "200"
-  assert_contains "$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/state")" "widget 6"
+  # while a slow read runs, an answer can be the one held from before it: the newest line is in one soon after
+  _v2_newest_in() { curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/state" | grep "widget 6" >/dev/null; }
+  _v2_wait_for 20 _v2_newest_in || { echo "the last message never reached the state"; _v2_down; return 1; }
   _v2_down
 }
 
@@ -646,7 +647,7 @@ test_v2_merges_buckets_by_local_midnight() {
   a="$(date -u -d "TZ=\"$tz\" $y 00:30" +%Y-%m-%dT%H:%M:%SZ)"; b="$(date -u -d "TZ=\"$tz\" $d2 23:30" +%Y-%m-%dT%H:%M:%SZ)"
   TZ=$tz _v2_boot
   printf '#!/usr/bin/env bash\ncase "$*" in *--state\\ merged*) printf %%s %s ;; *) printf %%s "[]" ;; esac\n' \
-    "'[{\"number\":1,\"title\":\"a\",\"url\":\"u\",\"headRefName\":\"x\",\"createdAt\":\"$b\",\"mergedAt\":\"$a\"},{\"number\":2,\"title\":\"b\",\"url\":\"u\",\"headRefName\":\"y\",\"createdAt\":\"$b\",\"mergedAt\":\"$b\"}]'" > "$T/bin/gh"
+    "'[{\"number\":1,\"title\":\"a\",\"url\":\"u\",\"headRefName\":\"x\",\"createdAt\":\"$b\",\"mergedAt\":\"$a\"},{\"number\":2,\"title\":\"b\",\"url\":\"u\",\"headRefName\":\"y\",\"createdAt\":\"$b\",\"mergedAt\":\"$b\"}]'" | _dash_stub gh
   sleep 1; kill -USR2 "$DASH_PID"; sleep 0.3
   local m; m="$(_v2_get "$(_v2_url 'merges?days=14')")"
   assert_eq "$(printf '%s' "$m" | jq --arg d "$y" '.days[] | select(.day==$d) | .counts.widget')" "1"
@@ -660,7 +661,7 @@ test_v2_merges_buckets_by_local_midnight() {
 # "no merges" has to be checked against the repo itself.
 test_v2_merges_flags_an_unreadable_repo() {
   _v2_boot
-  cat >"$T/bin/gh" <<'EOF2'
+  _dash_stub gh <<'EOF2'
 #!/usr/bin/env bash
 case "$*" in
   *--search*) printf '[]' ;;
@@ -675,7 +676,7 @@ EOF2
 # A rate limit or a network blip is not "no access".
 test_v2_merges_does_not_call_a_transient_failure_no_access() {
   _v2_boot
-  printf '#!/usr/bin/env bash\necho "API rate limit exceeded" >&2\nexit 1\n' > "$T/bin/gh"
+  printf '#!/usr/bin/env bash\necho "API rate limit exceeded" >&2\nexit 1\n' | _dash_stub gh
   sleep 1; kill -USR2 "$DASH_PID"; sleep 0.3
   local m; m="$(_v2_get "$(_v2_url 'merges?days=14')")"
   assert_eq "$(printf '%s' "$m" | jq -c '.no_access')" '[]'
@@ -687,7 +688,7 @@ test_v2_merges_does_not_call_a_transient_failure_no_access() {
 # gh), so none is still writing under $T when the fixture is removed.
 test_v2_teardown_stops_and_joins_a_child_the_server_spawned() {
   _v2_boot
-  cat >"$T/bin/cel" <<EOS
+  _dash_stub cel <<EOS
 #!/usr/bin/env bash
 if [ "\$1" = quota ]; then
   echo \$\$ > "$T/child.pid"
@@ -696,7 +697,6 @@ if [ "\$1" = quota ]; then
 fi
 exit 0
 EOS
-  chmod +x "$T/bin/cel"
   curl -s -m 5 "$(_v2_url 'usage?ws=all')" >/dev/null 2>&1 &
   local i; for i in $(seq 1 50); do [ -s "$T/child.pid" ] && break; sleep 0.1; done
   [ -s "$T/child.pid" ] || { echo "the server never ran the child"; _v2_down; return 1; }
@@ -737,7 +737,7 @@ test_v2_homes_fleet_and_agent_resources_are_read_again_only_when_the_roster_move
   export CEL_SPAWN_LOG="$(mktemp)" NODE_OPTIONS="--import=$CEL_ROOT/tests/lib/spawn-count.mjs" CEL_DASH_REREAD_FLOOR_MS=200 CEL_DASH_HELD_STAMP_MS=700
   _v2_boot || return 1
   mv "$T/bin/cel" "$T/bin/cel.base"
-  cat > "$T/bin/cel" <<EOF
+  _dash_stub cel <<EOF
 #!/usr/bin/env bash
 case "\$*" in
   "fleet --json") cat "$T/fleet.json"; exit 0 ;;
@@ -745,7 +745,6 @@ case "\$*" in
 esac
 exec "$T/bin/cel.base" "\$@"
 EOF
-  chmod +x "$T/bin/cel"
   _fleet() { # <worktrees> <generated_at>
     printf '{"generated_at":"%s","workspaces":[{"name":"alpha","units":[{"name":"widget","mode":"solo","repos":["widget"],"solo_worktrees":%s}],"orchestrators":[]}]}' "$2" "$1" > "$T/fleet.n" && mv "$T/fleet.n" "$T/fleet.json"
   }
@@ -790,7 +789,7 @@ test_v2_home_keeps_its_agents_while_a_changed_roster_is_read() {
   local i body shown=0 named=0
   # the roster is the real cel's, which asks this herdr: slower than the page's 300 ms wait
   mv "$T/bin/herdr" "$T/bin/herdr.base"
-  printf '#!/usr/bin/env bash\necho "$*" >> "%s/slow.log"\nsleep 2\nexec "%s/bin/herdr.base" "$@"\n' "$T" "$T" > "$T/bin/herdr"; chmod +x "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s/slow.log"\nsleep 2\nexec "%s/bin/herdr.base" "$@"\n' "$T" "$T" | _dash_stub herdr
   _v2_rex widget-api claude working "$T/alpha/.cel/solo/widget/lane-api" "$T/alpha" solo
   for i in $(seq 1 120); do
     body="$(_v2_get "$(_v2_url 'home?ws=alpha')")"

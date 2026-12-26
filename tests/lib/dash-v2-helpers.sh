@@ -152,7 +152,7 @@ _v2_solo_fixture() {
     {name: "thor-games-old", agent: "pi", agent_status: "working", cwd: ($s + "/lane-old (deleted)"), pane_id: "w2:p6"},
     {name: "gadget-pr-9-review", agent: "pi", agent_status: "working", cwd: ($b + "/../elsewhere/gadget-pr-9"), pane_id: "w2:p7"}],
     workspaces: [], panes: []}}' > "$T/agents.json"
-  printf '#!/usr/bin/env bash\ncat %q\n' "$T/agents.json" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\ncat %q\n' "$T/agents.json" | _dash_stub herdr
 }
 
 
@@ -185,7 +185,7 @@ _v2_standing_fixture() {
     {name: "widget-lead", role: "lead", agent: "omp", agent_status: "idle", cwd: ($a + "/.cel/products/widget/lead"), pane_id: "w2:p10"},
     {name: "core", role: "core", agent: "pi", agent_status: "idle", cwd: "/core-home", pane_id: "w2:p9"}]' "$T/agents.json" > "$T/agents.json.n" && mv "$T/agents.json.n" "$T/agents.json"
   # herdr says who it was asked to focus
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\ncat %q\n' "$T/herdr.argv" "$T/agents.json" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\ncat %q\n' "$T/herdr.argv" "$T/agents.json" | _dash_stub herdr
 }
 
 
@@ -196,7 +196,7 @@ _v2_standing_fixture() {
 _v2_bundle_forges() {
   printf 'name: bundle\ngithub: {user: bot}\nrepos:\n  - {name: fine, url: "git@github.com:bundle/fine.git"}\n  - {name: secret, url: "git@github.com:bundle/secret.git"}\n  - {name: tool, url: "git@forge.example.invalid:team/tool.git", forge: forgejo, host: forge.example.invalid}\n  - {name: locked, url: "git@forge.example.invalid:team/locked.git", forge: forgejo, host: forge.example.invalid}\n' > "$T/bundle/workspace.yaml"
   mv "$T/bin/gh" "$T/bin/gh.base"
-  cat >"$T/bin/gh" <<EOF
+  _dash_stub gh <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2 \$3" = "auth token --user" ]; then [ -e "$T/bot-out" ] && exit 1; printf 'tok-%s\n' "\$4"; exit 0; fi
 printf '%s %s\n' "\${GH_TOKEN:-none}" "\$*" >> "$T/gh-token.log"
@@ -208,7 +208,7 @@ case "\$*" in
 esac
 EOF
   mv "$T/bin/cel" "$T/bin/cel.base"
-  cat >"$T/bin/cel" <<EOF
+  _dash_stub cel <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "pr list" ]; then
   printf '%s\n' "\$*" >> "$T/cel-pr.log"
@@ -222,7 +222,6 @@ if [ "\$1 \$2" = "pr list" ]; then
 fi
 exec "$T/bin/cel.base" "\$@"
 EOF
-  chmod +x "$T/bin/gh" "$T/bin/cel"
 }
 
 
@@ -346,7 +345,7 @@ _v2_team_fixture() {
     repo: "widget", branch: "team/gadget-api/builder", worktree: $wt, state: "ready", created: $c}]}' > "$g/team.json"
   printf 'gitdir: /nowhere\n' > "$g/wt/alpha-gadget-api-builder/.git"
   printf '{"feature": "broken", "members": [' > "$T/alpha/.cel/teams/broken/team.json"
-  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-checkout-v2-builder\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$d\",\"pane_id\":\"w5:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-checkout-v2-builder\",\"agent\":\"pi\",\"agent_status\":\"working\",\"cwd\":\"$d\",\"pane_id\":\"w5:p1\"}],\"workspaces\":[]}}'" | _dash_stub herdr
 }
 
 
@@ -357,14 +356,13 @@ _v2_team_fixture() {
 # merges are never dropped.
 _v2_gh_merges() { # <count>: a gh that answers <count> merges only to a dated search, 200 otherwise
   local m; m="$(_v2_ago 7200)"
-  cat >"$T/bin/gh" <<EOF
+  _dash_stub gh <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/gh.log"
 case "\$*" in *--state\ merged*) ;; *) printf '[]'; exit 0 ;; esac
 n=$1; case "\$*" in *merged:\>=*) ;; *) n=200 ;; esac
 printf '['; for i in \$(seq 1 \$n); do [ \$i -gt 1 ] && printf ','; printf '{"number":%d,"title":"t","url":"u","headRefName":"b","createdAt":"$m","mergedAt":"$m"}' \$i; done; printf ']'
 EOF
-  chmod +x "$T/bin/gh"
 }
 
 
@@ -377,7 +375,7 @@ EOF
 _v2_drive_fixture() {
   mkdir -p "$T/sess"
   SESS="$T/sess/alpha-orch.jsonl"
-  cat >"$T/bin/herdr" <<EOF2
+  _dash_stub herdr <<EOF2
 #!/usr/bin/env bash
 case "\$*" in
   "agent list") printf '%s\n' '{"result":{"agents":[{"name":"alpha-orch","agent":"omp","agent_status":"working","cwd":"$T/alpha","pane_id":"w1:p9","agent_session":{"kind":"path","value":"$SESS"}}]}}' ;;
@@ -385,7 +383,6 @@ case "\$*" in
   *) printf '%s\n' '{"result":{"agents":[],"workspaces":[],"panes":[]}}' ;;
 esac
 EOF2
-  chmod +x "$T/bin/herdr"
   # a credential-shaped string, assembled here so no literal is ever committed
   FAKE_SECRET="sk-$(printf 'q%.0s' $(seq 1 24))"
   {
