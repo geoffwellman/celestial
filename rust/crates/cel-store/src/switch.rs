@@ -72,7 +72,7 @@ pub(crate) fn fails(step: &str) -> bool {
 /// A synchronisation point a race test uses: the process writes its mark (the
 /// step's name) to `CEL_STORE_MARK`, then waits until `CEL_STORE_GO` exists.
 /// It holds whatever locks it holds meanwhile, which is what the test needs.
-fn pause_at(step: &str) {
+pub(crate) fn pause_at(step: &str) {
     if !seam("CEL_STORE_PAUSE", step) {
         return;
     }

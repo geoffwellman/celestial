@@ -51,6 +51,7 @@ pub fn child_main() {
         "restore" => restore(&dir, &ws),
         "verify" => verify_it(&dir, &ws),
         "cursor" => cursor_write(&dir, &ws),
+        "send" => send_one(&dir, &ws),
         "send-slowly" => slow_flush::set().and_then(|()| send_one(&dir, &ws)),
         "reconcile-slowly" => slow_flush::set().and_then(|()| reconcile(&dir, &ws)),
         "read-full" => no_room::set().and_then(|()| read_all(&dir, &ws)),
