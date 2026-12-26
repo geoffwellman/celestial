@@ -378,7 +378,7 @@ pub fn is_root() -> bool {
 }
 
 pub fn sha(p: &Path) -> String {
-    Sha256::digest(std::fs::read(p).unwrap())
+    Sha256::digest(read_as_cel(p).unwrap())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()

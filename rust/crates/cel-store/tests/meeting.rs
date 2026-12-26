@@ -123,7 +123,7 @@ fn ids_in(text: &str) -> Vec<String> {
 fn an_old_writer_and_the_new_one_meet_at_each_seal_and_no_record_is_lost_or_doubled() {
     let d = folder("meeting");
     seed(&d, WS);
-    let seeded = ids_in(&std::fs::read_to_string(d.join("w.jsonl")).unwrap());
+    let seeded = ids_in(&String::from_utf8(read_as_cel(&d.join("w.jsonl")).unwrap()).unwrap());
     let (mut children, rx): (Vec<Child>, Vec<Receiver<Said>>) =
         (0..WRITERS).map(|k| spawn_writer(&d, k)).unzip();
     let mut kept = Vec::new();
@@ -161,7 +161,7 @@ fn an_old_writer_and_the_new_one_meet_at_each_seal_and_no_record_is_lost_or_doub
             }
         }
     }
-    let text = std::fs::read_to_string(d.join("w.jsonl")).unwrap();
+    let text = String::from_utf8(read_as_cel(&d.join("w.jsonl")).unwrap()).unwrap();
     let mut count: HashMap<String, usize> = HashMap::new();
     for id in ids_in(&text) {
         *count.entry(id).or_default() += 1;

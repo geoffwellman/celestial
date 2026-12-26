@@ -61,7 +61,7 @@ _golden_write() { # <out dir>
     "$cel" inbox send widget-orch "the same blocker again" --from widget-pr-7-review --workspace demo --kind escalation --fp golden-key >/dev/null
     "$cel" inbox send root "for root" --from widget-orch --workspace demo >/dev/null
     "$cel" inbox read --for widget-orch --workspace demo >/dev/null
-    id="$(sed -n 2p "$CEL_INBOX_DIR/demo.jsonl" | jq -r .id)"
+    id="$("$cel" inbox export --workspace demo | sed -n 2p | jq -r .id)"
     "$cel" inbox resolve "$id" --by widget-orch --workspace demo >/dev/null
     CEL_INBOX_ME=console "$cel" inbox read --for root --workspace demo >/dev/null
     if [ "$p" -ge 2 ]; then

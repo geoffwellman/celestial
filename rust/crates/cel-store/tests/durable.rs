@@ -66,9 +66,12 @@ fn recorded(dir: &Path, verb: &str) -> Vec<(String, String)> {
 }
 
 fn lines_of(t: &Path) -> Vec<(String, String)> {
-    std::fs::read_to_string(t)
-        .unwrap_or_default()
-        .lines()
+    let text = match read_as_cel(t) {
+        Ok(b) => String::from_utf8(b).unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => panic!("{}: {e}", t.display()),
+    };
+    text.lines()
         .filter_map(|l| l.split_once(' '))
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect()
@@ -278,11 +281,11 @@ fn a_sync_that_fails_leaves_the_same_side_in_charge() {
     let d = folder("sync-fails-switch");
     seed(&d, WS);
     let modes = |d: &Path| -> Vec<u32> { named(d).values().map(|p| mode(p)).collect() };
-    let (all, was) = (std::fs::read(d.join("w.jsonl")).unwrap(), modes(&d));
+    let (all, was) = (read_as_cel(&d.join("w.jsonl")).unwrap(), modes(&d));
     failed(&d, "switch", 1);
     assert_eq!(holder(&d, WS).unwrap(), Holder::Files);
     assert_eq!(modes(&d), was, "unsealed as they were");
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), all);
+    assert_eq!(read_as_cel(&d.join("w.jsonl")).unwrap(), all);
     switch_it(&d, WS);
     std::fs::remove_dir_all(d).unwrap();
     for n in 1..=3 {
@@ -293,7 +296,7 @@ fn a_sync_that_fails_leaves_the_same_side_in_charge() {
         back_it(&d, WS);
         want.push("2000".into());
         assert_eq!(
-            ids_of(&std::fs::read(d.join("w.jsonl")).unwrap()),
+            ids_of(&read_as_cel(&d.join("w.jsonl")).unwrap()),
             want,
             "sync {n}"
         );
@@ -488,7 +491,7 @@ fn a_machine_that_stops_during_a_bring_back_gets_its_mail_back_whole() {
                 Ok(Ok(_)) => {}
                 r => panic!("{shape}: {at}: the next back: {r:?}"),
             }
-            let mut got = ids_of(&std::fs::read(cut.join("w.jsonl")).unwrap());
+            let mut got = ids_of(&read_as_cel(&cut.join("w.jsonl")).unwrap());
             // the late line may be lost with the machine until a commit takes it
             let taken = lines
                 .iter()
@@ -504,12 +507,14 @@ fn a_machine_that_stops_during_a_bring_back_gets_its_mail_back_whole() {
             }
             assert_eq!(got, want, "{shape}: {at}: the mail");
             assert_eq!(
-                ids_of(&std::fs::read(cut.join("w.archive.jsonl")).unwrap()),
+                ids_of(&read_as_cel(&cut.join("w.archive.jsonl")).unwrap()),
                 archive,
                 "{shape}: {at}: the archive"
             );
             for (who, mark) in [("ana", "1100"), ("root.ana", "1000"), ("bob", "1050")] {
-                let c = std::fs::read_to_string(cut.join(format!("w.{who}.cursor"))).unwrap();
+                let c =
+                    String::from_utf8(read_as_cel(&cut.join(format!("w.{who}.cursor"))).unwrap())
+                        .unwrap();
                 assert_eq!(c.trim(), mark, "{shape}: {at}: {who}'s cursor");
             }
         });
@@ -521,7 +526,7 @@ fn a_machine_that_stops_during_a_bring_back_gets_its_mail_back_whole() {
 fn a_machine_that_stops_during_a_switch_loses_nothing_the_store_answers_for() {
     let d = folder("cut-switch");
     seed(&d, WS);
-    let all = ids_of(&std::fs::read(d.join("w.jsonl")).unwrap());
+    let all = ids_of(&read_as_cel(&d.join("w.jsonl")).unwrap());
     // the last line was sent a moment ago and never synced
     let disk = Disk::of(&d, |n, b| {
         if n == "w.jsonl" {
@@ -543,7 +548,7 @@ fn a_machine_that_stops_during_a_switch_loses_nothing_the_store_answers_for() {
             Ok(Ok(_)) => {}
             r => panic!("{at}: a back from there: {r:?}"),
         }
-        let got = ids_of(&std::fs::read(cut.join("w.jsonl")).unwrap());
+        let got = ids_of(&read_as_cel(&cut.join("w.jsonl")).unwrap());
         assert!(got == all || got == all[..all.len() - 1], "{at}: {got:?}");
     });
     std::fs::remove_dir_all(d).unwrap();

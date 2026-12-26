@@ -155,7 +155,11 @@ fn ids_of(bytes: &[u8]) -> Vec<String> {
 }
 
 fn read_or_empty(p: &Path) -> Vec<u8> {
-    std::fs::read(p).unwrap_or_default()
+    match read_as_cel(p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{}: {e}", p.display()),
+    }
 }
 
 fn count(ids: &[String]) -> BTreeMap<&str, usize> {
