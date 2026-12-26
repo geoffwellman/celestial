@@ -755,7 +755,7 @@ fn a_send_that_meets_the_seal_waits_for_the_switch_and_the_store_keeps_it_once()
     let kept = ids(&*mixed::open(&d), WS);
     assert_eq!(kept.iter().filter(|i| *i == "9001").count(), 1, "{kept:?}");
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         sealed,
         "nothing was written to the sealed file"
     );
