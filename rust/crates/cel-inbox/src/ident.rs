@@ -13,6 +13,14 @@ pub fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
 }
 
+/// cel's state folder: `${XDG_STATE_HOME:-$HOME/.local/state}/cel` (what lib/ writes
+/// its records to). Nothing here is mail.
+pub fn state_dir() -> PathBuf {
+    let base = env("XDG_STATE_HOME")
+        .unwrap_or_else(|| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()));
+    PathBuf::from(base).join("cel")
+}
+
 pub fn data_home() -> String {
     env("XDG_DATA_HOME")
         .unwrap_or_else(|| format!("{}/.local/share", std::env::var("HOME").unwrap_or_default()))

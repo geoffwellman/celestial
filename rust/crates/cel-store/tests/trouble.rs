@@ -57,7 +57,11 @@ fn files_no_permission_is_trouble_until_it_reads_again() {
     );
     chmod(&mail, 0o644);
     send(&*mb, "2002");
-    assert_eq!(look(&mut *f), [msg("2002")], "the mail that came meanwhile, once");
+    assert_eq!(
+        look(&mut *f),
+        [msg("2002")],
+        "the mail that came meanwhile, once"
+    );
     assert!(f.trouble().is_none(), "cleared by the look that reads");
     assert!(look(&mut *f).is_empty(), "nothing old is told again");
     std::fs::remove_dir_all(d).unwrap();
@@ -249,6 +253,9 @@ fn a_writer_holding_the_store_lock_for_a_moment_is_not_trouble() {
     let mut f = mb.follow(WS);
     let _ = look(&mut *f);
     writer.join().unwrap();
-    assert!(f.trouble().is_none(), "a lock held for a moment is no trouble");
+    assert!(
+        f.trouble().is_none(),
+        "a lock held for a moment is no trouble"
+    );
     std::fs::remove_dir_all(d).unwrap();
 }
