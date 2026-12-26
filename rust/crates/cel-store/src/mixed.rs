@@ -567,6 +567,9 @@ impl Mailboxes for Mixed {
                 .open_read(ws)
                 .ok()
                 .flatten()
+                // One opened without shared memory (a full disk) is not kept: while it
+                // is open, no other in this process can make that memory.
+                .filter(|c| c.is_readonly("main").is_ok_and(|only| !only))
                 .map(|c| Box::new(c) as Box<dyn std::any::Any + Send>),
             Holder::Files => None,
         }

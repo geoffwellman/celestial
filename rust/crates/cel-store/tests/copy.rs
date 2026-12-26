@@ -373,6 +373,37 @@ fn a_restore_names_the_mail_that_is_newer_than_the_copy() {
     fs::remove_dir_all(d).unwrap();
 }
 
+/// The name that a restore keeps the old store under goes with that restore alone. One
+/// that comes after it, of a store that is gone, has nothing to read what is lost from.
+#[test]
+fn a_restore_does_not_take_an_earlier_ones_store_for_its_own() {
+    for repaired in [false, true] {
+        let d = in_use(&format!("restore-earlier-{repaired}"));
+        copy(&d);
+        lose_page(&d, "cursor");
+        if repaired {
+            // stopped, and then a person put a whole store there
+            killed_at(&d, "restore", "restore-kept");
+            fs::remove_file(beside(&d, "")).unwrap();
+            fs::copy(copy_file(&d, WS), beside(&d, "")).unwrap();
+        } else {
+            done(restore(&d, WS), "restore");
+        }
+        send(&d, "3700");
+        copy(&d);
+        send(&d, "3800");
+        lose(&d, "gone");
+        if !repaired {
+            killed_at(&d, "restore", "restore-begun");
+        }
+        let said = done(restore(&d, WS), "restore");
+        assert!(said.contains("can no longer be read: ask"), "{said}");
+        assert!(!said.contains("Kept, as it was: "), "{said}");
+        assert_eq!(mail(&d).last().unwrap(), "3700");
+        fs::remove_dir_all(d).unwrap();
+    }
+}
+
 #[test]
 fn a_restore_leaves_alone_what_is_not_shown_to_be_damaged() {
     let d = in_use("restore-refused");

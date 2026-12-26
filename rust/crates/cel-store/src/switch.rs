@@ -448,21 +448,49 @@ pub(crate) fn late_start(x: &[u8], g: &Begun, wb: bool) -> Result<usize, &'stati
     }
 }
 
+/// The files of `ws` that a switch sealed and that can be unsealed, each with the mode
+/// it had: those that nobody may write now and whose mode the store recorded.
+fn sealed_files(store: &Store, dir: &Path, ws: &str) -> io::Result<Vec<(PathBuf, u32)>> {
+    let Some(conn) = store.open_read(ws)? else {
+        return Ok(Vec::new());
+    };
+    let mut v = Vec::new();
+    for p in sealable_files(dir, ws)? {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if fs::metadata(&p)?.permissions().mode() & 0o200 != 0 {
+            continue;
+        }
+        if let Some(m) = mode_record(&conn, &mode_key(ws, name))?.filter(|m| m & 0o200 != 0) {
+            v.push((p, m));
+        }
+    }
+    Ok(v)
+}
+
 /// `cel store back <ws>`: the files take the workspace's mail back from the
-/// store, byte for byte, and are unsealed as they were.
+/// store, byte for byte, and are unsealed as they were. Of a switch that stopped after
+/// its seal, the files are in charge and nobody can write to them: they are unsealed.
 pub fn back(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     let store = Store::at(dir);
-    if holder(dir, ws)? == Holder::Files {
-        return Ok(Ok(format!(
-            "{ws}: not switched - the files are in charge of its mail; left alone"
-        )));
+    let alone = || format!("{ws}: not switched - the files are in charge of its mail; left alone");
+    if holder(dir, ws)? == Holder::Files && sealed_files(&store, dir, ws)?.is_empty() {
+        return Ok(Ok(alone()));
     }
     pause_at("checked");
     let _locks = Locks::take(&store, dir, ws)?;
     // Asked again under the locks, as the switch asks.
     if holder(dir, ws)? == Holder::Files {
+        let files = sealed_files(&store, dir, ws)?;
+        if files.is_empty() {
+            return Ok(Ok(alone()));
+        }
+        for (p, m) in &files {
+            fs::set_permissions(p, Permissions::from_mode(*m))?;
+            durable::changed(p);
+        }
+        durable::sync(dir, ws)?;
         return Ok(Ok(format!(
-            "{ws}: not switched - the files are in charge of its mail; left alone"
+            "{ws}: a switch of it had stopped after it sealed the files. They are in charge of its mail, and writable again as they were"
         )));
     }
     let started = Instant::now();

@@ -262,6 +262,26 @@ _update_disk_before_rollback() { # <commit>
   return 1
 }
 
+# A build of an older mailbox protocol reads a workspace's files alone. Those of a workspace whose mail is in its store
+# are sealed, as they were at the switch: that build would show their old mail as new, and lose what is sent. So its mail
+# comes back to the files first (docs/mailbox-contract.md). A switch that stopped can leave the files sealed too, and the
+# same command unseals them. This box's own folder is looked at as well as the one a caller names.
+_update_mail_before_rollback() { # <commit>
+  local own to d f ws sealed=()
+  own="$(rt_checkout_mailbox_protocol)" || own=""
+  to="$(rt_checkout_mailbox_protocol "$1")" || to=0
+  [ -z "$own" ] || [ "$to" -lt "$own" ] || return 0
+  for d in "${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox" ${CEL_INBOX_DIR:+"$CEL_INBOX_DIR"}; do
+    for f in "$d"/*.jsonl; do
+      ws="${f##*/}"; ws="${ws%.jsonl}"
+      [[ "$ws" == *.* || " ${sealed[*]} " == *" $ws "* ]] || [ ! -f "$f" ] || (( 8#$(stat -Lc %a "$f") & 0200 )) || sealed+=("$ws")
+    done
+  done
+  [ "${#sealed[@]}" -gt 0 ] || return 0
+  c_err "rollback stopped, and nothing was changed: the mail files of ${sealed[*]} are sealed, because the mail is in a store, and the build at ${1:0:12} cannot read one (mailbox protocol $to, this build's is ${own:-not known}). Bring it back to the files first: $(printf 'cel store back %s; ' "${sealed[@]}")then roll back"
+  return 1
+}
+
 _update_dir() { printf '%s' "${CEL_UPDATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/update}"; }
 
 # WHICH STREAM THIS BOX FOLLOWS. A box on the `main` channel is told about
@@ -1113,6 +1133,7 @@ _update_rollback() {
   if [ -z "$prev" ] && [ ! -s "$(_update_dir)/agents-previous.json" ]; then die "no previous build recorded in $(_update_dir)/previous - nothing to roll back to"; fi
   if [ -n "$prev" ]; then
     _update_require_pristine
+    _update_mail_before_rollback "$prev" || return 1
     _update_disk_before_rollback "$prev" || return 1
     # The kept folder for that commit is switched to with the checkout, in
     # one step: no network, no rebuild unless the folder was pruned (then it
