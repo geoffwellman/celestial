@@ -329,6 +329,10 @@ _live_items() { # <title>...: the product's whole backlog
     acceptance:[], prs:[], created_at:"2026-12-01T00:00:00Z", updated_at:"2026-12-07T00:00:00Z"}]}' --args "$@" > "$T/next"
   mv "$T/next" "$T/alpha/.cel/products/widget/backlog.yaml"
 }
+# the whole backlog as the page reads it (b275): the first answer's open items, then the finished and the archived parts
+_live_all() {
+  { curl -fsS "$base/backlog?ws=alpha"; curl -fsS "$base/backlog/list?ws=alpha&part=done"; curl -fsS "$base/backlog/list?ws=alpha&part=archived"; } | jq -s '[.[0].items[], .[1].items[], .[2].items[]]'
+}
 _live_two_changes() { # <url path> <jq test of the first> <jq test of the second> <the second change...>
   local path="$1" one="$2" two="$3" start seen; shift 3
   _live_follow "$path" "$one" 8000 "$(date +%s%3N)" || { echo "the first change never showed: $(curl -fsS "$base/$path" | cut -c1-600)" >&2; return 1; }
@@ -462,13 +466,13 @@ test_live_an_item_archived_while_the_page_asks_is_not_lost() {
   _live_boot
   local d="$T/alpha/.cel/products/widget" i; mkdir -p "$d"; _live_items 'A small widget' 'A red widget'
   jq -c '.items |= map(.status = "accepted")' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
-  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '.items | length == 2 and all(.status == "accepted")' >/dev/null && break; sleep 0.2; done
+  for i in {1..40}; do _live_all | jq -e 'length == 2 and all(.status == "accepted")' >/dev/null && break; sleep 0.2; done
   sleep 3.2
   jq -c '.items |= map(select(.id == "b2") | .rank = null)' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.archive.yaml"
   for i in {1..12}; do curl -fsS "$base/backlog?ws=alpha" >/dev/null; sleep 0.3; done
   jq -c '.items |= map(select(.id == "b1"))' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
-  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '[.items[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
-  echo "after the move: $(curl -fsS "$base/backlog?ws=alpha" | jq -c '[.items[] | [.id, .archived]]')"; return 1
+  for i in {1..40}; do _live_all | jq -e '[.[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
+  echo "after the move: $(_live_all | jq -c '[.[] | [.id, .archived]]')"; return 1
 }
 # the same move while one read runs: `--archived` is quick and `--status` slow here, and the working file is written
 # between them, so lists made side by side would each miss the item
@@ -483,7 +487,7 @@ EOF
   _live_boot "$W/cel"
   local d="$T/alpha/.cel/products/widget"; mkdir -p "$d"; _live_items 'A small widget' 'A red widget'
   jq -c '.items |= map(.status = "accepted")' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
-  for i in {1..40}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '.items | length == 2 and all(.status == "accepted")' >/dev/null && break; sleep 0.2; done
+  for i in {1..40}; do _live_all | jq -e 'length == 2 and all(.status == "accepted")' >/dev/null && break; sleep 0.2; done
   sleep 3.2
   touch "$W/slow"
   jq -c '.items |= map(select(.id == "b2") | .rank = null)' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.archive.yaml"
@@ -492,8 +496,8 @@ EOF
   sleep 1.2 # --archived, had it been started too, has read the old working file by now
   jq -c '.items |= map(select(.id == "b1"))' "$d/backlog.yaml" > "$T/next"; mv "$T/next" "$d/backlog.yaml"
   rm -f "$W/slow"
-  for i in {1..50}; do curl -fsS "$base/backlog?ws=alpha" | jq -e '[.items[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
-  echo "after the move: $(curl -fsS "$base/backlog?ws=alpha" | jq -c '[.items[] | [.id, .archived]]')"; return 1
+  for i in {1..50}; do _live_all | jq -e '[.[] | [.id, .archived == true]] | sort == [["b1", false], ["b2", true]]' >/dev/null && return 0; sleep 0.2; done
+  echo "after the move: $(_live_all | jq -c '[.[] | [.id, .archived]]')"; return 1
 }
 # A PAGE KEEPS ITS LIST WHILE THE NEW ONE LOADS (b238). Each feed holds two rows; its read then takes 3 s, past the page's
 # wait of 1 s, and one change is made. Every ask until the new list is in answers two rows or more and names what it is

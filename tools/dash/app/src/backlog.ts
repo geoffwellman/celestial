@@ -2,6 +2,10 @@ import { useCallback, useEffect, useState } from "react"
 import { onTalkLive, refreshMs } from "./liveTalk"
 import { useLive } from "./live"
 
+// The Backlog feed (tools/dash/backlog.mjs). Its first answer, GET /api/v2/backlog?ws, holds the OPEN items as rows, each
+// product's counts and the workspaces' read state. The finished items, the archive, one item whole (its why, criteria, linked
+// PRs, verdict and history) and the search are asked for when they are wanted, as parts of the same read: see backlogPath.
+
 export const STATUSES = ["proposed", "ready", "building", "built", "accepted", "rejected", "landed", "dropped"] as const
 export type Status = (typeof STATUSES)[number]
 
@@ -30,15 +34,22 @@ export interface Verdict {
   evidence: { path: string; sha256: string | null }[]
 }
 
-export interface Item {
+// a row: what the list draws, and every filter, sort and count reads
+export interface Row {
   ws: string
   product: string
   id: string
   title: string
+  status: string
+  rank: number | null
+  verdict: { result: "accepted" | "rejected"; by: string | null } | null
+  archived?: boolean
+}
+
+// one item whole: its row's fields and what the Details draw
+export interface Item extends Omit<Row, "verdict"> {
   why: string | null
   acceptance: { id: string | null; text: string; evidence: string | null }[]
-  rank: number | null
-  status: string
   ready: { by: string | null; at: string | null } | null
   assignee: string | null
   builder: string | null
@@ -47,7 +58,6 @@ export interface Item {
   created_at: string | null
   updated_at: string | null
   url: string | null
-  archived?: boolean
 }
 
 export interface BacklogProduct {
@@ -59,15 +69,45 @@ export interface BacklogProduct {
   done: number
   // the done items that moved to the archive
   archived?: number
+  // the highest rank in the product: the most a rank can move to (the first answer's; a missing one is no rank)
+  top_rank?: number
 }
 
 export interface BacklogFeed {
   at: string
+  // a short hash of the whole feed's items, which every part is cut from: a part is read again when it moves (not for each `at`)
+  stamp: string
   workspaces: string[]
   products: BacklogProduct[]
-  items: Item[]
+  items: Row[]
   loading: string[]
   unavailable: string[]
+}
+
+// a list part: the finished items (done), the archive (archived), or every item (all, the palette's)
+export interface ListPart {
+  at: string
+  part: "done" | "archived" | "all"
+  items: Row[]
+}
+
+// the verdicts of the seven days before the read: the Product page's This week
+export interface WeekRow {
+  ws: string
+  product: string
+  id: string
+  status: string
+  verdict: { result: "accepted" | "rejected"; at: string }
+}
+export interface WeekPart {
+  at: string
+  part: "week"
+  items: WeekRow[]
+}
+
+export interface ItemPart {
+  at: string
+  item: Item
 }
 
 const REFRESH_MS = 8000
@@ -124,6 +164,10 @@ export function useBacklog(ws: string): BacklogState {
   return state.ws === ws ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
 }
 
+// The address of a part of the Backlog feed for one workspace (or all): list (with its part), item (with its product and id),
+// search (with its words). Each part is read again when the first answer moves (usePart's version).
+export const backlogPath = (part: "list" | "item" | "search", query: Record<string, string>) => `/api/v2/backlog/${part}?${new URLSearchParams(query)}`
+
 // What the owner can do to an item from the screen: rank it, sign its criteria off, drop it. Each is one
 // `cel backlog` verb (POST /api/v2/backlog/act), and cel says who may: a refusal comes back in its words.
 export type BacklogAct =
@@ -154,34 +198,54 @@ export function historyOf(item: Item): Happening[] {
 }
 
 export const productKey = (p: { ws: string; name?: string; product?: string }) => `${p.ws}/${p.name ?? p.product}`
-export const itemKey = (i: Item) => `${i.ws}/${i.product}/${i.id}`
+export const itemKey = (i: { ws: string; product: string; id: string }) => `${i.ws}/${i.product}/${i.id}`
+
+// the row of an item whole (the Details' header while the page has no row for it)
+export const rowOfItem = (i: Item): Row => ({
+  ws: i.ws,
+  product: i.product,
+  id: i.id,
+  title: i.title,
+  status: i.status,
+  rank: i.rank,
+  verdict: i.verdict ? { result: i.verdict.result, by: i.verdict.by } : null,
+  ...(i.archived ? { archived: true } : {}),
+})
 
 export interface SearchFeed {
   at: string
   words: string[]
-  items: Item[]
+  // the matches over every item the server holds: open, finished and archived, as rows
+  items: Row[]
   // the parts that could not be searched: backlog:<ws> (no read) and archive:<ws> (its archive unread)
   unavailable: string[]
   // backlog:<ws> parts still being read: the search is asked again
   loading?: string[]
 }
 
-// THE SEARCH RULE. cel's `backlog search` (lib/backlog.sh _backlog_do_search) and the dashboard's own search
-// (v2.mjs backlogSearch) are this rule: the words are the query split on spaces, each one must hold, ignoring ASCII case,
-// in the item's id, title, why, each criterion's text and evidence, and its verdict's note; one word that is a
-// backlog id (b<n>) names that item instead. The order is the one backlogSearch gives: the working items before the
-// archive, each group by workspace, product, then rank (unranked last) or id.
+// THE SEARCH RULE. cel's `backlog search` (lib/backlog.sh _backlog_do_search) and the dashboard's own search (tools/dash/backlog.mjs
+// searchHit) are this rule: the words are the query split on spaces, each one must hold, ignoring ASCII case, in the item's id,
+// title, why, each criterion's text and evidence, and its verdict's note; one word that is a backlog id (b<n>) names that item
+// instead. A row holds only its id and title, so a row the page holds is matched on those alone; the server matches the rest.
+// The order is the one backlogSearch gives: the working items before the archive, each group by workspace, product, then rank
+// (unranked last) or id.
 export const SEARCH_WORD_MAX = 200
 export const searchWords = (query: string): string[] => query.slice(0, SEARCH_WORD_MAX).split(/\s+/).filter(Boolean)
 
 // lower case for ASCII letters only, as jq's ascii_downcase and the server's rule do
 const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase())
 
-export function searchHit(item: Item, words: string[]): boolean {
+type Searchable = Pick<Row, "id" | "title"> & {
+  why?: string | null
+  acceptance?: { text: string; evidence: string | null }[]
+  verdict?: { result?: string; note?: string | null } | null
+}
+
+export function searchHit(item: Searchable, words: string[]): boolean {
   const w = words.map(asciiLower)
   if (w.length === 1 && /^b[1-9][0-9]*$/.test(w[0])) return item.id === w[0]
   const text = asciiLower(
-    [item.id, item.title, item.why ?? "", ...item.acceptance.flatMap((a) => [a.text, a.evidence ?? ""]), item.verdict?.note ?? ""].join("\n"),
+    [item.id, item.title, item.why ?? "", ...(item.acceptance ?? []).flatMap((a) => [a.text, a.evidence ?? ""]), item.verdict?.note ?? ""].join("\n"),
   )
   return w.every((x) => text.includes(x))
 }
@@ -191,8 +255,8 @@ export interface SearchOrder {
   products: { ws: string; name: string }[]
 }
 
-export function searchSort(items: Item[], order: SearchOrder): Item[] {
-  const num = (i: Item) => Number(i.id.slice(1))
+export function searchSort<T extends Row>(items: T[], order: SearchOrder): T[] {
+  const num = (i: Row) => Number(i.id.slice(1))
   return [...items].sort(
     (a, b) =>
       Number(a.archived === true) - Number(b.archived === true) ||
@@ -205,7 +269,7 @@ export function searchSort(items: Item[], order: SearchOrder): Item[] {
 
 // The rows already on screen keep their order; a row new to the list follows them, in the search's order. So a late answer
 // adds rows after the ones shown and never moves one.
-export function keepOrder(shown: string[], rows: Item[]): string[] {
+export function keepOrder(shown: string[], rows: Row[]): string[] {
   const have = new Set(rows.map(itemKey))
   const kept = shown.filter((k) => have.has(k))
   const seen = new Set(kept)
@@ -218,23 +282,25 @@ export interface SearchState {
   // the archive part: pending until the server has answered for every workspace in scope
   archive: ArchiveSearch
   // the server's matches (working items and archive), in its order; empty until it answers
-  items: Item[]
+  items: Row[]
   // the parts the server could not search, named as the feed names them
   unavailable: string[]
   // what the server refused or could not be reached for, in its words
   error: string | null
 }
 
-const SEARCH_DEBOUNCE_MS = 250
+// the server is asked this long after the words last changed: the page's own open matches show before it, so the wait only
+// delays what the server adds (the finished items and the archive)
+const SEARCH_DEBOUNCE_MS = 100
 
-// The archive's half of a search: asked of the server once the words stop changing for a moment, never per keystroke. The
+// The server's half of a search: asked of the server once the words stop changing for a moment, never per keystroke. The
 // answer for an older query is dropped the moment the words change (the request is aborted and its result ignored), and a
-// server still reading a workspace's backlog is asked again. The page's own matches are computed by the screen from its feed.
+// server still reading a workspace's backlog is asked again. The page's own matches are computed by the screen from its rows.
 export function useBacklogSearch(ws: string, query: string, pageStamp: string): SearchState {
   const words = searchWords(query)
   const key = `${ws} ${words.join(" ")}`
   // The state is the answer to one query (its key). A new query, or an empty one, starts pending: an answer from an earlier
-  // query is never read as this one's. A change of the page's own feed (pageStamp) asks again quietly: the last answer for the
+  // query is never read as this one's. A change of the page's own rows (pageStamp) asks again quietly: the last answer for the
   // same query stays on screen until the new one comes.
   const [state, setState] = useState<{ key: string; data: SearchFeed | null; error: string | null }>({ key: "", data: null, error: null })
   useEffect(() => {
@@ -247,7 +313,7 @@ export function useBacklogSearch(ws: string, query: string, pageStamp: string): 
     let timer: ReturnType<typeof setTimeout> | undefined
     const controller = new AbortController()
     const ask = () => {
-      fetch(`/api/v2/backlog/search?ws=${encodeURIComponent(ws)}&q=${encodeURIComponent(words.join(" "))}`, {
+      fetch(backlogPath("search", { ws, q: words.join(" ") }), {
         signal: controller.signal,
         headers: { accept: "application/json" },
       })

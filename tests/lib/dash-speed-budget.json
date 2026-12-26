@@ -1,5 +1,5 @@
 {
-  "_how": "Budgets for tests/lib/dash-speed.mjs, checked by the CI check. Screens: the worst of three suite runs (first-load samples, laptop) plus 15% for bytes and requests before first content, bytes rounded up to 1000; requests never get less than one more than their worst run, so a worst run of 0 is not a zero budget. Long tasks are reported in the table and not held here: the browser counts them by wall clock, so a CI runner has more of them than the box. time: 3 times b108's budgets (first content 1000 ms; a button 200 ms visible, 3000 ms confirmed). To change one: run the screens check (tests/dash-speed.test.sh, screens_hold) three times with DASH_SPEED_JSON set, take the worst numbers, apply the margins here in the same way, and say why in the PR. A screen added to ROUTES needs its entry here. Backlog's 560000 is what its first load weighs at the owner's real size (486813, plus 15%): b275 sends the open items first and must bring it to 438000 or lower.",
+  "_how": "Budgets for tests/lib/dash-speed.mjs, checked by the CI check. Screens: the worst of three suite runs (first-load samples, laptop) plus 15% for bytes and requests before first content, bytes rounded up to 1000; requests never get less than one more than their worst run, so a worst run of 0 is not a zero budget. Long tasks are reported in the table and not held here: the browser counts them by wall clock, so a CI runner has more of them than the box. time: 3 times b108's budgets (first content 1000 ms; a button 200 ms visible, 3000 ms confirmed). To change one: run the screens check (tests/dash-speed.test.sh, screens_hold) three times with DASH_SPEED_JSON set, take the worst numbers, apply the margins here in the same way, and say why in the PR. A screen added to ROUTES needs its entry here. Backlog's first load is 434000 bytes and 9 requests: the worst of three runs (377145 bytes, 7 requests) plus 15%, bytes rounded up to 1000 (b275: the open items are sent first, the rest read on demand).",
   "time": {
     "first_ms": 3000,
     "visible_ms": 600,
@@ -35,8 +35,8 @@
       "requests": 4
     },
     "backlog": {
-      "bytes": 560000,
-      "requests": 7
+      "bytes": 434000,
+      "requests": 9
     },
     "risk": {
       "bytes": 421000,

@@ -13,8 +13,8 @@ import { fuzzyScore } from "@ui-sdk/core/text-match"
 import { Dialog, DialogBackdrop, DialogContent, DialogShortcut, DialogTitle, DialogTrigger } from "@ui-sdk/react/dialog"
 import { useMemo, useState } from "react"
 import type { Home } from "./api"
-import type { BacklogFeed } from "./backlog"
-import { DONE_STATUSES, itemKey } from "./backlog"
+import type { ListPart } from "./backlog"
+import { DONE_STATUSES, backlogPath, itemKey } from "./backlog"
 import { PRODUCT_PATH, PR_PATH, SCREENS, hrefFor, navigate } from "./router"
 import { usePoll } from "./runs"
 
@@ -117,7 +117,8 @@ export function Palette({
     setQuery("")
     queueMicrotask(() => setOpen(false))
   }
-  const backlog = usePoll<BacklogFeed>(open ? `/api/v2/backlog?${new URLSearchParams({ ws })}` : null, 60000)
+  // every item, as rows: the palette finds finished and archived items too (the Backlog screen's own first answer holds the open ones)
+  const backlog = usePoll<ListPart>(open ? backlogPath("list", { ws, part: "all" }) : null, 60000)
 
   const closed = useMemo(
     () => new Set((backlog.data?.items ?? []).filter((i) => DONE_STATUSES.includes(i.status)).map((i) => `item:${itemKey(i)}`)),

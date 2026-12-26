@@ -19,7 +19,17 @@ gate`'s), Backlog `/api/v2/backlog`
 (each workspace's `cel backlog list --all --json` with each linked PR's
 recorded reviews, plain and extra slots, from `.cel/solo-reviews.json`, read
 only; a failed refresh keeps the last good read for at most 5 minutes, marked
-stale), Accounts `/api/v2/accounts` (the box's gateway accounts and pools as
+stale). The first answer holds only the open items, as rows (the fields the list,
+filters, sorting and counts draw), each product's counts of its done and archived
+items, the workspaces' read state, and a `stamp`: a short hash of the whole feed's items (everything the parts are cut from),
+computed once per feed. A part is asked again only when the stamp moves or after a failure, so an unchanged backlog is not read
+again for every new first answer. Its parts are asked for when wanted:
+`/api/v2/backlog/list?ws&part=done|archived|all|week` (the finished items, the
+archive, every item for the palette, the week's verdicts), `/api/v2/backlog/item?ws&product&id`
+(one item whole, with its why, criteria, linked PRs, verdict and history: 200; 404 only once that workspace's backlog and archive
+are read and hold no such item, or the first answer does not name the workspace; 503 with words while either is still being read
+or could not be read) and
+`/api/v2/backlog/search?ws&q` (the search over every item, as rows). Accounts `/api/v2/accounts` (the box's gateway accounts and pools as
 `cel gateway pools --json` gives them, each pool's usage as `cel quota --json`
 gives its `pools`; the server passes on only the fields the screen names, so no
 token, key or vault path reaches the page; Save and Apply post the pool settings

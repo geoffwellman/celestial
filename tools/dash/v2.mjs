@@ -26,6 +26,7 @@ import { createAgentCount, createHosts } from './hosts.mjs';
 import { createPulls, realBranch, sendMedia, summaryOf, uiOf } from './pulls.mjs';
 import { reviewOf } from './review.mjs';
 import { callOfCard, cardProduct, isRiskCard, riskFirst, riskPart } from './risk.mjs';
+import { DONE_STATUS, PARTS, backlogFirst, backlogItemAnswer, backlogList, backlogSearch as searchRows } from './backlog.mjs';
 import { liveTtl } from './livetalk.mjs';
 import { botsDir, stateDir } from '../bots/dirs.mjs';
 import { dayOf, readStore } from '../bots/store.mjs';
@@ -1731,7 +1732,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     created_at: iso(it.created_at), updated_at: iso(it.updated_at), url: isStr(it.url) ? it.url : null,
   });
   // the unfinished items of one read, each once: the working list and its archive as the Backlog lists them (the rail's count)
-  const DONE_STATUS = new Set(['accepted', 'landed', 'dropped']);
   const openCount = (read) => {
     const seen = new Set();
     let n = 0;
@@ -1828,37 +1828,18 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     logAct(ws.name, `dashboard: ${b.product} ${b.id} ${b.action}`);
     return [200, 'ok'];
   };
-  // THE BACKLOG SEARCH, over the backlog the page holds: the same read the Backlog screen draws (working items and the archive,
-  // each read as the backlog feed reads them), so no cel process runs per search. THE RULE is cel's `backlog search`
-  // (lib/backlog.sh _backlog_do_search), mirrored in tools/dash/app/src/backlog.ts (searchHit, searchSort): each word must hold,
-  // ignoring ASCII case, in an item's id, title, why, criteria text and evidence, or verdict note; one word b<n> names one item.
-  // The order: working items before the archive, each group by workspace, product, then rank (unranked last) or id.
-  const asciiLower = (s) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
-  const searchHit = (it, words) => {
-    const w = words.map(asciiLower);
-    if (w.length === 1 && /^b[1-9][0-9]*$/.test(w[0])) return it.id === w[0];
-    const text = asciiLower([it.id, it.title, it.why ?? '', ...(it.acceptance || []).flatMap((a) => [a.text, a.evidence ?? '']), it.verdict?.note ?? ''].join('\n'));
-    return w.every((x) => text.includes(x));
-  };
-  const searchSort = (items, order) => {
-    const num = (i) => Number(i.id.slice(1));
-    return [...items].sort((a, b) =>
-      Number(a.archived === true) - Number(b.archived === true) ||
-      order.workspaces.indexOf(a.ws) - order.workspaces.indexOf(b.ws) ||
-      order.products.findIndex((p) => p.ws === a.ws && p.name === a.product) - order.products.findIndex((p) => p.ws === b.ws && p.name === b.product) ||
-      (a.archived === true ? 0 : Number(a.rank === null) - Number(b.rank === null) || (a.rank ?? 0) - (b.rank ?? 0)) ||
-      num(a) - num(b));
-  };
+  // THE BACKLOG SEARCH, over the backlog the page holds, every item of it (open, finished and archived), as rows (backlog.mjs):
+  // the same read the Backlog screen draws, so no cel process runs per search. The page's own matches are its own; this is the
+  // part of the rule it cannot see (why, criteria, notes), and the archive it has not read.
   const backlogSearch = async (wss, words) => {
     const got = await answer('backlog', null, new URL('http://localhost/'), wss);
     const b = got && got.v;
     const at = new Date().toISOString();
     if (!b) return { at, words, items: [], unavailable: wss.map((w) => `backlog:${w.name}`), loading: [] };
-    const hits = (b.items || []).filter((it) => isObj(it) && isStr(it.id) && isStr(it.product) && searchHit(it, words));
     return {
       at,
       words,
-      items: searchSort(hits, { workspaces: b.workspaces || [], products: b.products || [] }),
+      items: searchRows(b, words),
       unavailable: (b.unavailable || []).filter((u) => /^(backlog|archive):/.test(u)),
       loading: (b.loading || []).filter((u) => u.startsWith('backlog:')),
     };
@@ -4718,6 +4699,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     // the screen feeds that have a copy from before a restart answer at once from it (SAVED FIRST), before any read of the
     // workspaces: a cold start does not wait on the registry, the workspace files or the reads behind them
     if (savedFor(name, url)) { sendSaved(res, await savedRoute(name, req, url)); return true; }
+    // one item whole (the Backlog screen's link, b275): 200 with it; 404 only once its workspace's backlog and archive are read
+    // and hold no such item, or the first answer does not name the workspace; 503 with words while either is still read
+    if (name === 'backlog/item') {
+      const product = url.searchParams.get('product') || '';
+      const id = url.searchParams.get('id') || '';
+      const ws = url.searchParams.get('ws') || '';
+      if (!WORD.test(product) || !BL_ID.test(id)) { res.writeHead(400).end('an item is named by its workspace, product and id'); return true; }
+      if (!(await workspaces()).some((w) => w.name === ws)) { res.writeHead(404, { 'cache-control': 'no-store' }).end('no such workspace in this backlog'); return true; }
+      const wss = await scope(url);
+      const got = backlogItemAnswer((await answer('backlog', null, url, wss)).v, { ws, product, id });
+      if (got.code === 200) { json(res, 200, got.body); return true; }
+      res.writeHead(got.code, { 'cache-control': 'no-store' }).end(got.words);
+      return true;
+    }
     const wss = await scope(url);
     if (!wss) { res.writeHead(400).end('unknown workspace'); return true; }
     // what the Risk page asks for after its first answer
@@ -4728,6 +4723,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       if (!v) { res.writeHead(404).end('not in the checkpoint record'); return true; }
       json(res, 200, v); return true;
     }
+    // The Backlog screen's parts, asked after its first answer (backlog.mjs): the finished items, the archive or every item as
+    // rows, the week's verdicts, and one item whole. Each is cut from the read the first answer is cut from.
+    if (name === 'backlog/list') {
+      const part = url.searchParams.get('part') || '';
+      if (!PARTS.includes(part)) { res.writeHead(400).end('a backlog list is done, archived, all or week'); return true; }
+      json(res, 200, backlogList((await answer('backlog', null, url, wss)).v, part)); return true;
+    }
     if (name === 'backlog/search') {
       const words = (url.searchParams.get('q') || '').slice(0, 200).split(/\s+/).filter(Boolean);
       if (!words.length || words.some((w) => w.startsWith('-'))) { res.writeHead(400).end('a search is words, none starting with -'); return true; }
@@ -4737,7 +4739,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     if (snapAsk.has(filterOf(url))) snapAsk.set(filterOf(url), Date.now());
     const r = await answer(name, req, url, wss);
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-cel-computed-at': new Date(r.at).toISOString() })
-      .end(JSON.stringify(r.v));
+      .end(JSON.stringify(name === 'backlog' ? backlogFirst(r.v) : r.v));
     return true;
   };
   // keep the slow passes warm so a request never waits on gh or quota. Not services: its runs are kept for 8 s (once), so

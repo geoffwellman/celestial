@@ -317,7 +317,7 @@ test_v2_a_young_saved_backlog_is_read_while_its_refresh_runs_and_stale_once_it_f
 test_v2_a_linked_pr_with_no_url_from_cel_gets_its_forge_address() {
   _v2_boot; _v2_links_fixture
   _v2_wait_for 10 _v2_links_ready || { echo "no forge links"; _v2_down; return 1; }
-  assert_eq "$(_v2_get "$(_v2_url 'backlog?ws=all')" | jq -c '[.items[] | [.ws, .prs[0].url]] | sort')" \
+  assert_eq "$(_v2_item_urls)" \
     '[["alpha","https://github.com/alpha/widget/pull/7"],["bundle","https://forge.example.invalid/team/tool/pulls/7"]]' || { _v2_down; return 1; }
   _v2_down
 }
