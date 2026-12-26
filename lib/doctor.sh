@@ -683,8 +683,15 @@ check_workspaces() {
     # A MAILBOX WITH NO READER IS A FAULT, NOT SILENCE. `root` is a name - the
     # top, whoever is listening - and a core that is not running listens to
     # nothing.
+    # A root mailbox that cannot be read is red and fails the pass: root is then the only
+    # reader left, and the steward cannot tell core through it. A corrupt one and an unread
+    # count stay warnings (fleet_mail_doctor_line says which by its words).
     local mailline; mailline="$(fleet_mail_doctor_line "$n" 2>/dev/null || true)"
-    [ -z "$mailline" ] || c_warn "${mailline#  }"
+    case "$mailline" in
+      "") ;;
+      *"cannot be read - "*) c_err "${mailline#  }"; fail=1 ;;
+      *) c_warn "${mailline#  }" ;;
+    esac
 
     local pi_authline
     pi_authline="$(doctor_pi_anthropic_lines "$path" "$n")"
