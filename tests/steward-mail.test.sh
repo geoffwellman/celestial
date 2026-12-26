@@ -506,7 +506,7 @@ test_mail_tells_core_once_through_another_workspace_after_ten_minutes_unreadable
   [ "$n" = 1 ] || bad="core is told once through beta, got $n"
   chmod 644 "$F"
   n="$(jq -c 'select(.from == "steward")' "$F" | grep -c . || true)"
-  [ "$n" = 0 ] || bad="${bad:-nothing is written into alpha's mailbox by the steward: $n}"
+  [ "$n" = 0 ] || bad="${bad:-nothing is written into the alpha mailbox by the steward: $n}"
   sp_teardown
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
