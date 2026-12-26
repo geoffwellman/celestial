@@ -9,6 +9,11 @@
 //! its last good copy. A store that has not changed since its copy is not copied
 //! again.
 //!
+//! A COPY OF EACH DAY, `<inbox>/copies/<date>/<ws>.db`, is kept for a week: the first
+//! of that day. The last copy guards against a damaged file, not against a fault of
+//! cel's that loses mail and leaves the store whole. No restore uses these: a person
+//! reads the mail out of one with `cel store export --from <inbox>/copies/<date>`.
+//!
 //! A COPY IS OF THIS SWITCH, never of an earlier one: a switch removes whatever
 //! copy there is before the store takes charge ([`forget`]), and takes the first
 //! one itself. Otherwise a restore could put back mail from before a bring-back.
@@ -25,7 +30,7 @@
 use crate::db::{self, IoExt, Store};
 use crate::holder::{holder_by, sealed, Holder};
 use crate::switch::{fails, kill_at, reconcile_held, Locks};
-use cel_format::time::{epoch_secs, iso_now, iso_utc};
+use cel_format::time::{epoch_secs, iso_local, iso_now, iso_utc};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -41,6 +46,73 @@ const TURN: Duration = Duration::from_secs(10);
 /// The copy of `ws`'s store.
 pub fn copy_file(dir: &Path, ws: &str) -> PathBuf {
     dir.join("copies").join(format!("{ws}.db"))
+}
+
+/// How many days before today keep their copy.
+const DAYS: i64 = 7;
+
+/// The day that was `ago` days ago on this box, `2026-12-26`.
+fn day(ago: i64) -> String {
+    iso_local(epoch_secs() - ago * 86_400)[..10].to_string()
+}
+
+/// Keeps the copy of `ws` as today's, unless today has one. The next copy takes the
+/// place of `<ws>.db` and never writes into it, so a second name is all it needs.
+fn keep_for_today(dir: &Path, ws: &str) -> io::Result<()> {
+    let copies = dir.join("copies");
+    let folder = copies.join(day(0));
+    let to = folder.join(format!("{ws}.db"));
+    if to.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    make_folder(&folder)?;
+    fs::hard_link(copy_file(dir, ws), &to).map_err(|e| at(&to, e))?;
+    sync_folder(&folder)?;
+    sync_folder(&copies)
+}
+
+/// Removes the copies of the days before those kept, of every workspace. Only a
+/// `.db` in a folder that is named as a day is one: what a restore kept is not.
+fn drop_old_days(dir: &Path) -> io::Result<()> {
+    let oldest = day(DAYS);
+    let copies = dir.join("copies");
+    let entries = match fs::read_dir(&copies) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        r => r.map_err(|e| at(&copies, e))?,
+    };
+    for e in entries {
+        let e = e?;
+        let name = e.file_name();
+        let old = name.to_str().is_some_and(|n| is_day(n) && *n < *oldest);
+        if !old || !e.file_type()?.is_dir() {
+            continue;
+        }
+        for f in fs::read_dir(e.path())? {
+            let p = f?.path();
+            if p.extension().is_some_and(|x| x == "db") {
+                remove(&p)?;
+            }
+        }
+        // It stays when a person put something else there.
+        let _ = fs::remove_dir(e.path());
+    }
+    Ok(())
+}
+
+fn is_day(name: &str) -> bool {
+    name.len() == 10
+        && name.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+fn make_folder(p: &Path) -> io::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(p)
+        .map_err(|e| at(p, e))
 }
 
 /// What a store file has beside it: SQLite's log and shared memory, and the
@@ -188,6 +260,10 @@ pub fn copy_all(dir: &Path, only: &[String]) -> io::Result<Copied> {
             }
         }
     }
+    if let Err(e) = drop_old_days(dir) {
+        out.failed
+            .push(format!("the copies of past days were not cleared: {e}"));
+    }
     Ok(out)
 }
 
@@ -220,15 +296,13 @@ pub(crate) fn copy_held(store: &Store, ws: &str) -> io::Result<String> {
     let of = stamp(store, ws);
     if let Ok(c) = read_copy(&path, ws) {
         if c.of == of {
+            // Today's too, or a store that nobody changes would have none left.
+            keep_for_today(store.dir(), ws)?;
             return Ok(format!("{ws}: not changed since its copy of {}", c.when));
         }
     }
     let folder = store.dir().join("copies");
-    let made = DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder);
-    made.map_err(|e| at(&folder, e))?;
+    make_folder(&folder)?;
     let new = folder.join(format!(".{ws}.new"));
     let done = take(store, ws, &new, &of);
     let lines = match done {
@@ -244,6 +318,7 @@ pub(crate) fn copy_held(store: &Store, ws: &str) -> io::Result<String> {
     // The store is whole: a restore that was stopped is not to be gone on with, and
     // the name in what it left is of a store that was there before this one.
     remove(&beside_new(store.dir(), ws))?;
+    keep_for_today(store.dir(), ws)?;
     Ok(format!("{ws}: copied, {lines} lines"))
 }
 

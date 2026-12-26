@@ -5,6 +5,7 @@
 
 mod common;
 
+use cel_format::time::{epoch_secs, iso_local};
 use cel_store::copy::{copy_all, copy_file, restore};
 use cel_store::holder::{holder, Holder};
 use cel_store::mixed;
@@ -171,7 +172,9 @@ fn a_copy_holds_the_mail_that_is_still_in_the_log_and_is_one_file_of_the_owners(
     assert_eq!(mode(&d.join("copies")) & 0o777, 0o700);
     let there: Vec<_> = fs::read_dir(d.join("copies"))
         .unwrap()
-        .map(|e| e.unwrap().file_name())
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().unwrap().is_file())
+        .map(|e| e.file_name())
         .collect();
     assert_eq!(there, ["w.db"], "one file, and nothing beside it");
     let c = Connection::open(&p).unwrap();
@@ -204,6 +207,73 @@ fn a_store_is_copied_again_only_when_its_mail_or_a_place_changed() {
     // a copy that went bad is not kept because the store is the same
     fs::write(copy_file(&d, WS), "damaged").unwrap();
     assert!(copy(&d).contains("copied, 8 lines"));
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// The folders of the days that have a copy of the workspace, oldest first.
+fn days(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(d.join("copies"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().join("w.db").is_file())
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    v.sort();
+    v
+}
+
+/// A fault of cel's could lose mail and leave the store whole: the next copy lacks
+/// it too, and only the copy of an earlier day still has it.
+#[test]
+fn the_first_copy_of_a_day_is_kept_for_a_week() {
+    let d = in_use("copy-days");
+    copy(&d);
+    let copies = d.join("copies");
+    let today = days(&d);
+    assert_eq!(today.len(), 1);
+    let first = copies.join(&today[0]);
+    // the switch took that one, before the newest message was sent
+    assert_eq!(mail(&first).last().unwrap(), "1050");
+    fs::remove_dir_all(&first).unwrap();
+    copy(&d);
+    assert_eq!(mode(&first) & 0o777, 0o700);
+    assert_eq!(mode(&first.join("w.db")) & 0o777, 0o600);
+    let c = Connection::open(beside(&d, "")).unwrap();
+    c.execute("DELETE FROM mail WHERE id = '3000'", []).unwrap();
+    drop(c);
+    assert!(copy(&d).contains("copied, 6 lines"));
+    assert_eq!(days(&d), today, "one a day");
+    assert_eq!(mail(&first).last().unwrap(), "3000");
+    assert!(!mail(&d).contains(&"3000".to_string()));
+
+    // Days pass, and nobody writes to the store: it has today's copy all the same.
+    // What is older than a week goes, and nothing else does.
+    let ago = |n: i64| iso_local(epoch_secs() - n * 86_400)[..10].to_string();
+    fs::rename(&first, copies.join(ago(6))).unwrap();
+    for (folder, file) in [
+        (ago(9).as_str(), "w.db"),
+        (ago(9).as_str(), "gone-since.db"),
+        ("2020-01-01", "w.db"),
+        ("2020-01-01", "a note of his"),
+        ("2020-01-0x", "w.db"),
+        (".", "w.damaged-20200101T000000Z-0.db"),
+    ] {
+        fs::create_dir_all(copies.join(folder)).unwrap();
+        fs::write(copies.join(folder).join(file), "old").unwrap();
+    }
+    assert!(copy(&d).contains("not changed since"));
+    let kept = days(&d);
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    assert_eq!(kept[0], "2020-01-0x", "not a day's name");
+    assert_eq!(kept[1], ago(6));
+    assert!(!copies.join(ago(9)).exists());
+    assert!(copies.join("2020-01-01/a note of his").is_file());
+    assert!(copies.join("w.damaged-20200101T000000Z-0.db").is_file());
+
+    // A bring-back removes the copy a restore would use, and not the days'.
+    back_it(&d, WS);
+    assert!(!copy_file(&d, WS).exists());
+    assert_eq!(days(&d), kept);
     fs::remove_dir_all(d).unwrap();
 }
 
