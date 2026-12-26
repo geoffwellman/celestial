@@ -23,9 +23,11 @@ const USAGE: &str = "cel store - the inbox's mailboxes, one SQLite file per work
   cel store export [--from DIR] --to DIR [--workspace WS]...
                                 write the store back as files, byte for byte
   cel store switch <ws>         the store takes one workspace's mail in charge: import, verify, seal the
-                                files read-only, then set the store in charge; a failed verify leaves the files
+                                files, set the store in charge, then close the files (mode 000: a script that
+                                opens one is refused; cel inbox export reads the mail); a failed verify leaves the files
   cel store back <ws>           the files take the mail back from the store, byte for byte, unsealed as they were
-  cel store reconcile <ws>      takes what a late writer put in the sealed files, once
+  cel store reconcile <ws>      takes what a late writer put in the sealed files, once, and closes any file the
+                                store has in charge that is still open
   cel store copy [<ws>]...      copies each store that is in charge to <folder>/copies/<ws>.db, checked; one that
                                 has not changed since its copy is left. The steward runs it every hour
   cel store restore <ws>        puts the last copy in the place of a store that is damaged or gone, and keeps
