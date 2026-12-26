@@ -1210,6 +1210,7 @@ test_decide_list_on_a_mixed_box_shows_each_card_once_and_in_order() {
 # store, and it wakes the asker's waiter. A second card is asked, answered and told there from end to end.
 test_an_answer_to_a_card_of_a_switched_workspace_reaches_the_asker_and_wakes_it() {
   _decide_fixture
+  rt_mail_on_files bundle || { rm -rf "$T"; return 1; }
   local id how out w i sealed
   for how in before after; do
     [ "$how" = after ] || id="$(_ask_as bundle-orch bundle --title "asked $how" --option "ship::now" --option "wait::a day")"

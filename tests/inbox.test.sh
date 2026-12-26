@@ -86,7 +86,8 @@ test_inbox_count_is_the_recipients_backlog() {
 }
 
 # No reader of demo has a place in it yet: no cursor file, and none that cel tells of.
-_no_cursor_moved() { [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] && [ -z "$(_cel_inbox cursors --workspace demo --json)" ]; }
+_no_cursor_moved() { [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] && _no_places; }
+_no_places() { local c; c="$(_cel_inbox cursors --workspace demo --json)" && [ -z "$c" ]; }
 
 # AN AGENT READS ITS OWN MAIL. `read --for` someone else moves their cursor
 # (their mail is gone before they see it), watch prints it, wait holds their
@@ -1802,7 +1803,7 @@ test_inbox_path_says_where_a_mailbox_is_and_whether_it_is_known() {
 # All a look could change of demo: its files, or in the store its mail and every reader's place.
 _mail_state() {
   [ -e "$CEL_INBOX_DIR/demo.db" ] || { ( cd "$CEL_INBOX_DIR" && cksum ./* ); return; }
-  rt_mail_filed demo | cksum; _cel_inbox cursors --workspace demo --json
+  rt_mail_filed demo | cksum; _cel_inbox cursors --workspace demo --json || kill "$$"
 }
 # MAIL gives each recipient's counts by the inbox's own rules, in one look:
 # unread by its own cursor, count as `cel inbox count` says it to the caller

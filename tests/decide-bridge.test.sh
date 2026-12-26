@@ -179,7 +179,7 @@ test_bridge_mirrors_a_hostile_pr_title_as_plain_words() {
 # A workspace moves to the mail store and back again: each card reaches Focus Flow once whichever side it was filed on,
 # none is sent or withdrawn again by the move, and an answer from there reaches the asker on either side.
 test_bridge_sends_nothing_twice_across_a_switch_and_a_switch_back() {
-  _fb || { _fb_done; return 1; }
+  _fb && rt_mail_on_files bundle || { _fb_done; return 1; }
   local a b c want step
   _once() { # <step> <refs...>: every card so far posted once, none withdrawn, over two passes
     step="$1"; shift

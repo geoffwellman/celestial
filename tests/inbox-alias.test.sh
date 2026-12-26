@@ -95,7 +95,10 @@ test_reading_for_the_full_name_finds_the_canonical_mailbox() {
   assert_eq "$(_ia_cel inbox count --for "$FULL" --workspace demo 2>/dev/null)" "1"
   assert_contains "$(_ia_cel inbox read --for "$FULL" --workspace demo 2>/dev/null)" "hello"
   assert_eq "$(_ia_tos)" "$CANON " || return 1
-  ls "$CEL_INBOX_DIR" | grep -q "^demo\.$PHANTOM\." && { echo "phantom cursor created"; return 1; }
+  # the whole key: the canonical name begins with the other one
+  local cur; cur="$(_ia_cel inbox cursors --workspace demo --json)" || return 1
+  assert_contains "$cur" "\"cursor\":\"$CANON." || return 1
+  case "$cur" in *"\"cursor\":\"$PHANTOM."*) echo "phantom cursor created: $cur"; return 1 ;; esac
   rm -rf "$IA"
 }
 

@@ -43,13 +43,18 @@ rt_mail_switch() { # <inbox dir>
   done
 }
 # The mail of a workspace, one record a line, wherever it is kept: what a test reads in place of the mailbox file.
-rt_mail_filed() { "$CEL_ROOT/bin/cel" inbox export --workspace "$1" --if-exists 2>/dev/null; } # <ws>
+# Mail that cannot be read ends the test there and then: read as nothing, it would pass every check that something is
+# absent or unchanged. Each test is its own process, $$, whatever subshell this runs in.
+rt_mail_filed() { "$CEL_ROOT/bin/cel" inbox export --workspace "$1" --if-exists || _rt_mail_unread "$1"; } # <ws>
+_rt_mail_unread() { echo "the test cannot read the mail of $1" >&2; kill "$$"; }
+# Puts a workspace on files whichever way the suite runs: for a test that crosses the switch itself.
+rt_mail_on_files() { [ ! -e "$CEL_INBOX_DIR/$1.db" ] || CEL_ROLE=core "$CEL_ROOT/bin/cel" store back "$1" >/dev/null; } # <ws>
 # Its archive, the same way: the store writes it out, the files have it beside the mailbox. Nothing when there is none.
 rt_mail_archived() { # <ws>
   local d
   [ -e "$CEL_INBOX_DIR/$1.db" ] || { cat "$CEL_INBOX_DIR/$1.archive.jsonl" 2>/dev/null; return 0; }
-  d="$(mktemp -d)" || return 1
-  CEL_ROLE=core "$CEL_ROOT/bin/cel" store export --from "$CEL_INBOX_DIR" --to "$d" --workspace "$1" >/dev/null || { rm -rf "$d"; return 1; }
+  d="$(mktemp -d)" || _rt_mail_unread "$1"
+  CEL_ROLE=core "$CEL_ROOT/bin/cel" store export --from "$CEL_INBOX_DIR" --to "$d" --workspace "$1" >/dev/null || _rt_mail_unread "$1"
   cat "$d/$1.archive.jsonl" 2>/dev/null
   rm -rf "$d"
 }
