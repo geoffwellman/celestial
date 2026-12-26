@@ -194,7 +194,7 @@ impl MixedFollow {
     }
 
     fn look(&mut self, now: Marks) -> io::Result<Look> {
-        let Ok(who) = settle_by(&Store::at(&self.dir), &self.dir, &self.ws) else {
+        let Ok(who) = holder(&self.dir, &self.ws) else {
             return Ok(Look::Refused);
         };
         if self.unknown {
@@ -333,19 +333,6 @@ impl Follow for MixedFollow {
     }
 }
 
-/// Who holds `ws` for a read that is served by the files or the store. A workspace the
-/// files hold, with a file of it sealed and open (a stopped switch's, or a store lost
-/// while its mailbox was made writable again), has its files put back as a write puts
-/// them back; a switch that is running is waited for, and the answer is asked again.
-pub(crate) fn settle_by(store: &Store, dir: &Path, ws: &str) -> io::Result<Holder> {
-    let who = holder_by(store, ws)?;
-    if who == Holder::Files && crate::switch::any_sealed(dir, ws)? {
-        unseal_if_files(dir, ws)?;
-        return holder_by(store, ws);
-    }
-    Ok(who)
-}
-
 /// The lines of a file, as cel-format's `read_lines` gives them, read through the
 /// opener: a file a switch closed is read too, and a missing one has none.
 fn lines_of(path: &Path) -> io::Result<Vec<Line>> {
@@ -409,11 +396,6 @@ impl Mixed {
     /// Who holds `ws`, for a single read.
     fn who(&self, ws: &str) -> io::Result<Holder> {
         holder_by(&self.store, ws)
-    }
-
-    /// Who holds `ws`, for a read of its contents (see [`settle_by`]).
-    fn settle(&self, ws: &str) -> io::Result<Holder> {
-        settle_by(&self.store, &self.dir, ws)
     }
 
     /// Opens `ws` for writing wherever it is kept, under the lock its holder
@@ -491,7 +473,7 @@ impl Mailboxes for Mixed {
     }
 
     fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>> {
-        match self.settle(ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.raw_lines(ws, after),
             Holder::Files => self.files.raw_lines(ws, after),
         }
@@ -549,7 +531,7 @@ impl Mailboxes for Mixed {
         recipient: &str,
         reader: Option<&str>,
     ) -> io::Result<Option<cel_format::cursor::Cursor>> {
-        match self.settle(ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.cursor(ws, recipient, reader),
             Holder::Files => self.files.cursor(ws, recipient, reader),
         }
@@ -563,7 +545,7 @@ impl Mailboxes for Mixed {
     }
 
     fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<cel_format::cursor::Cursor>> {
-        match self.settle(ws)? {
+        match self.who(ws)? {
             Holder::Store => self.store.cursor_named(ws, name),
             Holder::Files => self.files.cursor_named(ws, name),
         }

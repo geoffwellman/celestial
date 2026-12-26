@@ -316,19 +316,6 @@ pub(crate) fn needs_closing(m: u32) -> bool {
     m & 0o200 == 0 && m & 0o777 != 0
 }
 
-/// Whether one of `ws`'s files has no owner write bit, closed (000) or not. The files
-/// a workspace the files hold are writable: one that is not is left sealed by a
-/// stopped switch, or its archive and cursors are closed by a store that was lost
-/// while its mailbox was made writable again.
-pub(crate) fn any_sealed(dir: &Path, ws: &str) -> io::Result<bool> {
-    for p in sealable_files(dir, ws)? {
-        if fs::metadata(&p)?.permissions().mode() & 0o200 == 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn undo_seal(undo: &[(PathBuf, u32)]) {
     for (p, mode) in undo {
         let _ = modes::set_mode(p, *mode);
