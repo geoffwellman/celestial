@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 const celPath = fileURLToPath(new URL('../../bin/cel', import.meta.url));
 const send = (bot, args) => execFileSync(celPath, [...args, '--workspace', bot.scope.workspace], {
-  encoding: 'utf8', stdio: 'pipe', timeout: 30000,
+  // cel's own mail for the bot, whoever started this pass (cel-inbox ident.rs `signer`)
+  encoding: 'utf8', stdio: 'pipe', timeout: 30000, env: { ...process.env, CEL_SENT_BY_CEL: '1' },
 }).trim();
 
 export const liveSinks = ({ store }) => ({

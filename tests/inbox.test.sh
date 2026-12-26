@@ -129,6 +129,102 @@ test_inbox_for_is_an_agents_own_mailbox_only() {
   rm -rf "$CEL_INBOX_DIR"
 }
 
+# WHO SIGNS (b278). An agent's mail, notices and resolutions carry the name its LAUNCH gave it, whatever the shell they are
+# sent from still carries: a helper shell of a runtime can have none of it, and its mail went out as core's.
+# _launched <environ of the launch>... -- <cel inbox words>: run by a child of that launch whose own environment names nobody
+# (or _LAUNCHED_ME)
+_launched() {
+  local P rc=0; local -a launch=()
+  while [ "$1" != -- ]; do launch+=("$1"); shift; done; shift
+  P="$(mktemp -d)"
+  ( mkdir -p "$P/$BASHPID" "$P/4242"
+    if [ "${#launch[@]}" -gt 0 ]; then printf '%s\0' "${launch[@]}"; else printf 'HOME=/h\0'; fi > "$P/4242/environ"
+    printf '4242 (omp) S 1 1 1' > "$P/4242/stat"
+    printf 'HOME=/h\0' > "$P/$BASHPID/environ"; printf '%s (bash) S 4242 1 1' "$BASHPID" > "$P/$BASHPID/stat"
+    unset CEL_INBOX_ME CEL_ROLE CEL_ROLE_FILE; export CEL_PROC_DIR="$P"; cd "$CEL_INBOX_DIR"
+    [ -z "${_LAUNCHED_ME:-}" ] || export CEL_INBOX_ME="$_LAUNCHED_ME"
+    "$CEL_ROOT/bin/cel" inbox "$@" 2>&1 ) || rc=$?
+  rm -rf "$P"; return "$rc"
+}
+_signer_fixture() { _inbox_sandbox; _cel_inbox send w1 "a first item" --kind blocked --workspace demo >/dev/null 2>&1; }
+_mail_from() { jq -rs 'map(select(.message == $m) | .from) | join(",")' --arg m "$1" "$CEL_INBOX_DIR/demo.jsonl"; }
+
+test_mail_from_an_agents_bare_child_carries_the_agents_name() {
+  _signer_fixture
+  local id out
+  out="$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- send bob "from a helper" --workspace demo)" || { echo "$out"; return 1; }
+  assert_eq "$(_mail_from 'from a helper')" w1 || return 1
+  assert_eq "$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- whoami)" w1 || return 1
+  out="$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- notice landed --title "a thing landed" --workspace demo)" || { echo "$out"; return 1; }
+  assert_eq "$(jq -rs 'map(select(.title == "a thing landed") | .asker) | join(",")' "$CEL_INBOX_DIR/demo.jsonl")" w1 || return 1
+  id="$(jq -rs 'map(select(.message == "a first item")) | .[0].id' "$CEL_INBOX_DIR/demo.jsonl")"
+  out="$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- resolve "$id" --workspace demo)" || { echo "$out"; return 1; }
+  assert_eq "$(jq -rs --arg id "$id" 'map(select(.ref == $id) | .by) | join(",")' "$CEL_INBOX_DIR/demo.jsonl")" w1 || return 1
+  # core is an agent as well, and its name is root
+  out="$(_launched CEL_ROLE=core -- send bob "from core" --workspace demo)" || { echo "$out"; return 1; }
+  assert_eq "$(_mail_from 'from core')" root || return 1
+  rm -rf "$CEL_INBOX_DIR"
+}
+
+test_mail_an_agent_cannot_sign_is_refused_and_never_roots() {
+  _signer_fixture
+  local before out rc
+  before="$(wc -c < "$CEL_INBOX_DIR/demo.jsonl")"
+  for words in "send bob hello --workspace demo" "notice landed --title x --workspace demo" "whoami"; do
+    rc=0; out="$(_launched CEL_ROLE=solo -- $words)" || rc=$?
+    assert_eq "$rc" 1 || { echo "$words: $out"; return 1; }
+    assert_contains "$out" "its launch names no mailbox" || return 1
+  done
+  # and the name its shell gives itself does not stand in for the launch's
+  rc=0; out="$(_LAUNCHED_ME=owner _launched CEL_ROLE=solo -- send bob hello --workspace demo)" || rc=$?
+  assert_eq "$rc" 1 || { echo "CEL_INBOX_ME=owner: $out"; return 1; }
+  assert_contains "$out" "its launch names no mailbox" || return 1
+  assert_eq "$(wc -c < "$CEL_INBOX_DIR/demo.jsonl")" "$before" || { echo "a refused send was written"; return 1; }
+  rm -rf "$CEL_INBOX_DIR"
+}
+
+test_an_agent_signs_with_no_name_but_its_own() {
+  _signer_fixture
+  local before out rc name id
+  id="$(jq -rs '.[0].id' "$CEL_INBOX_DIR/demo.jsonl")"; before="$(wc -c < "$CEL_INBOX_DIR/demo.jsonl")"
+  for name in root owner steward w2; do
+    rc=0; out="$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- send bob hello --from "$name" --workspace demo)" || rc=$?
+    assert_eq "$rc" 1 || { echo "--from $name: $out"; return 1; }
+    assert_contains "$out" "this is w1's process" || return 1
+    rc=0; out="$(_launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- resolve "$id" --by "$name" --workspace demo)" || rc=$?
+    assert_eq "$rc" 1 || { echo "--by $name: $out"; return 1; }
+  done
+  rc=0; out="$(printf '{"id":"1","from":"root"}\n' | _launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- append --workspace demo)" || rc=$?
+  assert_eq "$rc" 1 || { echo "append: $out"; return 1; }
+  assert_eq "$(wc -c < "$CEL_INBOX_DIR/demo.jsonl")" "$before" || { echo "a refused word was written"; return 1; }
+  # its own name is its own to give, and a person or a service names whom it likes
+  _launched CEL_ROLE=solo CEL_INBOX_ME=w1 -- send bob "own name" --from W1 --workspace demo >/dev/null || return 1
+  assert_eq "$(_mail_from 'own name')" w1 || return 1
+  _launched -- send bob "a service" --from steward --workspace demo >/dev/null || return 1
+  assert_eq "$(_mail_from 'a service')" steward || return 1
+  # Hermes passes the owner's words on from another box: a login over ssh, with no agent's launch above it
+  _launched SSH_CONNECTION="192.0.2.4 50000 192.0.2.9 22" USER=owner -- \
+    send bob "his words" --from owner --workspace demo >/dev/null || return 1
+  assert_eq "$(_mail_from 'his words')" owner || return 1
+  rm -rf "$CEL_INBOX_DIR"
+}
+
+# cel's own commands send for others whoever runs them: a decision for the person who made it, the steward for itself.
+test_cels_own_commands_still_send_for_others_from_an_agents_shell() {
+  _signer_fixture
+  ( export CEL_ROLE=solo CEL_INBOX_ME=w1; . "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/rt.sh"
+    cmd_inbox send bob "for the steward" --from steward --workspace demo >/dev/null 2>&1 ) || return 1
+  assert_eq "$(_mail_from 'for the steward')" steward || return 1
+  # and one that acts for somebody by name (the pipeline's cards) signs as them where no flag names anyone
+  assert_eq "$( export CEL_ROLE=solo CEL_INBOX_ME=w1 CEL_SENT_BY_CEL=asker-orch; . "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/rt.sh"
+    cmd_inbox whoami 2>&1 )" asker-orch || return 1
+  # the mark is cmd_inbox's own: what runs after it does not have it
+  ( export CEL_ROLE=solo CEL_INBOX_ME=w1; . "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/rt.sh"
+    cmd_inbox count --for w1 --workspace demo >/dev/null 2>&1
+    ! "$CEL_ROOT/bin/cel" inbox send bob "after it" --from steward --workspace demo >/dev/null 2>&1 ) || { echo "the mark was left behind"; return 1; }
+  rm -rf "$CEL_INBOX_DIR"
+}
+
 # THE ONE EXCEPTION: a reviewer's mail COUNT is the business of the agent
 # owning its pull request. Retiring a reviewer (`cel pr land`, `cel agent
 # stop reviewer`, run as the product's agent) proves its mail is read, so

@@ -2846,11 +2846,11 @@ _rex_restore_reviewers() { # <names, one per line>
     from="$(ws_product_of_repo "$ws" "$repo" 2>/dev/null)" || from=""
     if [ -n "$from" ]; then from="$(cel_alias_norm "$from-orch")"; else from=root; fi   # no product owns the repo: the owner
     brief="$from: the Rex server restarted and ended your earlier review of $repo#$pr, so you were started again in a new session that remembers none of it. Re-read the PR from the start - its description, its whole diff, and the review comments and verdicts already on it (cel pr view $repo#$pr, cel pr reviews $repo#$pr) - then continue the review at the current head, $head, and record your verdict for that head as usual."
-    rc=0; out="$(_rex_cel inbox send "$name" "$brief" --from "$from" --workspace "$wsname" 2>&1)" || rc=$?
+    rc=0; out="$(CEL_SENT_BY_CEL=1 _rex_cel inbox send "$name" "$brief" --from "$from" --workspace "$wsname" 2>&1)" || rc=$?
     if [ "$rc" != 0 ]; then
       out="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | _rex_one_line)"
-      printf 'failed\t%s\t%s\tthe fresh reviewer for open %s#%s started, but its resume brief was not sent (%s) - tell it to re-read the PR and continue at %s: cel inbox send %s "..." --from %s --workspace %s\n' \
-        "$name" "$ws" "$repo" "$pr" "${out:-exit $rc}" "${head:0:12}" "$name" "$from" "$wsname"
+      printf 'failed\t%s\t%s\tthe fresh reviewer for open %s#%s started, but its resume brief was not sent (%s) - tell it to re-read the PR and continue at %s: cel inbox send %s "..." --workspace %s\n' \
+        "$name" "$ws" "$repo" "$pr" "${out:-exit $rc}" "${head:0:12}" "$name" "$wsname"
       continue
     fi
     printf 'relaunched\t%s\t%s\t%s#%s is open: started fresh, briefed by %s to re-read the PR and continue at %s\n' \

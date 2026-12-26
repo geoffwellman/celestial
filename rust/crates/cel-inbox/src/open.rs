@@ -275,9 +275,10 @@ pub fn resolve(ctx: &Ctx, args: &[String]) -> i32 {
         }
     }
     let ws = ctx.ws(ws);
-    if by.is_empty() {
-        by = ctx.me().to_string();
-    }
+    by = match ctx.signer("resolve", &by) {
+        Ok(b) => b,
+        Err(e) => return die(&e),
+    };
     let f = ctx.mail.path(&ws);
     match resolve_id(&ctx.dir, &ws, id, &by) {
         Ok(()) => {
@@ -414,9 +415,10 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
     if let Some(e) = ctx.for_refused("resolve", &who) {
         return die(&e);
     }
-    if by.is_empty() {
-        by = ctx.me().to_string();
-    }
+    by = match ctx.signer("resolve", &by) {
+        Ok(b) => b,
+        Err(e) => return die(&e),
+    };
     let f = ctx.mail.path(&ws);
     if !ctx.mail.exists(&ws) {
         sys::out(ok_line(&format!("resolved 0 (by {by})")).as_bytes());

@@ -1,0 +1,3 @@
+### Fixed
+- **Mail an agent sends always carries that agent's name.** `cel inbox send`, `notice` and `resolve` took the sender from the shell they ran in, so mail sent from a runtime's helper shell, which can lack its agent's marks, went out as core's. They now use the name the agent was launched with, and write nothing where there is none.
+- An agent can no longer sign as somebody else: `--from` and `--by` with another name, `cel inbox append`, and `cel agent send` (which speaks as the owner) are refused to an agent. People, services and cel's own mail for the steward or a decision are unchanged.

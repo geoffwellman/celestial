@@ -256,7 +256,10 @@ pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
             "cel inbox notice: no workspace named '{ws}' is registered here (cel ws list)"
         ));
     }
-    let from = ctx.me().to_string();
+    let from = match ctx.signer("notice", "") {
+        Ok(f) => f,
+        Err(e) => return die(&e),
+    };
     let n = Notice {
         asker: &from,
         kind,

@@ -1749,6 +1749,7 @@ fn inbox_send(to: &str, msg: &str) -> Result<()> {
         .ok_or_else(|| Error::new("CEL_ROOT is not set: run through bin/cel"))?;
     let o = std::process::Command::new(PathBuf::from(root).join("bin/cel"))
         .args(["inbox", "send", to, msg, "--from", "cel-sandbox"])
+        .env(cel_inbox::SENT_BY_CEL, "1")
         .output()?;
     if !o.status.success() {
         bail!(

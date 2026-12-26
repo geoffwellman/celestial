@@ -106,6 +106,27 @@ same-user boundary as the rest of the guard: an agent that sheds every
 marker and detaches from its launch (a double fork, `systemd-run`) looks like
 a person.
 
+## An agent signs with its own name
+
+Agents act on what core and the owner say, so whose name mail carries matters.
+What an agent's `cel inbox send`, `notice` and `resolve` write is signed with the
+mailbox its launch named, found the same way as above, and not with what the
+sending shell's environment or folder suggests: a runtime's helper shell can lack
+its agent's marks, and mail sent from one used to go out as `root`. `--from` and
+`--by` with any other name are refused, and so are `append`'s ready-made records.
+Where the launch names no mailbox, nothing is written. `cel agent send` speaks as
+the owner, so an agent is refused it too. Inside a sandbox `--from` is passed
+over instead: the relay stamps the agent's own name on its mail
+([sandboxes.md](sandboxes.md)).
+
+A person's shell and a service sign as they like. cel's own commands do as well,
+whoever ran them - a decision's answer goes out as the person who gave it, the
+steward's mail as the steward's - and mark the one `cel inbox` they start with
+`CEL_SENT_BY_CEL`; the guard refuses that variable on a line an agent types. The
+same best effort: an agent that gets round the guard to set it, or to start a
+process with another agent's `CEL_ROLE` or `CEL_INBOX_ME` in a script of its own,
+signs as it likes.
+
 ## The command is Rust
 
 `cel inbox` runs in the Rust `cel` ([runtime.md](runtime.md)); its output and

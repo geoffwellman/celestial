@@ -4,6 +4,8 @@ cel inbox - messages between agents that never type into a pane
       --fp is a CONDITION KEY. While an item with that key is still open, a
       repeat is recorded as an update on it instead of a second item - the
       same sentence said twenty-four times is one condition, not twenty-four.
+      An agent's mail is signed with the name its launch gave it: --from is for
+      a person or a service, and an agent that names anyone else is refused.
   cel inbox notice <landed|rebased|restart|session|spend|talk|choice> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
       a ROUTINE NOTICE for the owner (also `cel decide notice`): a `cel decide`
       record with routine: true and notice: <kind> and no options - he is
@@ -80,7 +82,8 @@ cel inbox - messages between agents that never type into a pane
       A mailbox that does not parse fails
       naming the file, as `open` does.
   cel inbox resolve <id> [--by <who>] [--workspace w]  close a decision/blocker
-      an id that is already resolved is refused, naming who closed it.
+      an id that is already resolved is refused, naming who closed it. --by is
+      a person's or a service's, as --from is.
   cel inbox resolve --all [--from <who>] [--matching <substr>] [--kind k]
                     [--older-than <hours>] [--by <who>] [--workspace w]
       close every open item that matches every filter given. No filter means

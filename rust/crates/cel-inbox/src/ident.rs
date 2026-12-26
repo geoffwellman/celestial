@@ -493,21 +493,97 @@ impl Ctx {
     /// person's shell or a service. `cel pipeline key` gives an agent its
     /// own step's key alone by the same rule.
     pub fn agent_mailbox(&self) -> Option<String> {
+        match self.process_of() {
+            ProcessOf::NoAgent => None,
+            ProcessOf::Agent(own) => Some(own),
+            ProcessOf::Untold => Some(self.me().to_string()),
+        }
+    }
+
+    /// Whose process this is, by its launch.
+    fn process_of(&self) -> ProcessOf {
         if self.sandbox.is_some() {
-            return Some(self.me().to_string());
+            return ProcessOf::Agent(self.me().to_string());
         }
         let (launch, marked) = launch_scan();
         if !marked && !OWN_MARKERS.iter().any(|k| env(k).is_some()) {
-            return None;
+            return ProcessOf::NoAgent;
         }
-        let own = launch
-            .as_deref()
-            .and_then(|e| environ_value(e, "CEL_INBOX_ME"))
-            .map(|m| alias_norm(&m))
-            .filter(|m| !m.is_empty());
-        Some(own.unwrap_or_else(|| self.me().to_string()))
+        // A word is a mailbox, or core's role, whose mailbox is root.
+        let named = |get: &dyn Fn(&str) -> Option<String>| {
+            get("CEL_INBOX_ME")
+                .map(|m| alias_norm(&m))
+                .filter(|m| !m.is_empty())
+                .or_else(|| (get("CEL_ROLE")? == "core").then(|| "root".to_string()))
+        };
+        match launch {
+            // what this process says of itself does not stand in for its launch
+            Some(e) => named(&|k| environ_value(&e, k)),
+            None => named(&|k| env(k)),
+        }
+        .map_or(ProcessOf::Untold, ProcessOf::Agent)
+    }
+
+    /// WHO SIGNS what `cel inbox <sub>` writes: a message's sender, a notice's
+    /// asker, a resolution's `by`. An agent acts on what root and the owner say,
+    /// so an agent's process signs with the name its launch gave it: never with
+    /// what its shell's environment or folder suggests (a runtime's helper shell
+    /// can lack the launch's marks, and its mail went out as root's), and with no
+    /// other name it is given (`named`, from --from or --by). When its launch names
+    /// no mailbox nothing is written. A person and a service sign as they like.
+    /// cel's own commands name whoever they send for ([`SENT_BY_CEL`]).
+    pub fn signer(&self, sub: &str, named: &str) -> Result<String, String> {
+        // Inside a sandbox a name given is passed over, not refused: the host's relay
+        // stamps this agent's own on all it carries up.
+        if self.sandbox.is_some() {
+            return Ok(self.me().to_string());
+        }
+        if let Some(for_whom) = env(SENT_BY_CEL) {
+            if !named.is_empty() {
+                return Ok(named.into());
+            }
+            if for_whom != "1" {
+                return Ok(alias_norm(&for_whom));
+            }
+        }
+        match self.process_of() {
+            ProcessOf::NoAgent if named.is_empty() => Ok(self.me().to_string()),
+            ProcessOf::NoAgent => Ok(named.into()),
+            ProcessOf::Agent(own) if named.is_empty() || alias_norm(named) == own => Ok(own),
+            ProcessOf::Agent(own) => Err(format!(
+                "cel inbox {sub}: this is {own}'s process, and what it writes is signed {own}, never {named} - nothing was written. Leave the name out"
+            )),
+            ProcessOf::Untold => Err(format!(
+                "cel inbox {sub}: this is an agent's process, but its launch names no mailbox, so nothing it writes can be signed - nothing was written. Run it from the agent's own shell"
+            )),
+        }
+    }
+
+    /// Records a caller formed itself name their own senders, so an agent hands
+    /// them in through cel's own commands alone.
+    pub fn records_refused(&self) -> Option<String> {
+        let agent = !matches!(self.process_of(), ProcessOf::NoAgent);
+        (agent && env(SENT_BY_CEL).is_none()).then(|| {
+            "cel inbox append: these records name their own senders, so an agent files them through cel's commands (cel inbox send, cel decide) - nothing was written".to_string()
+        })
     }
 }
+
+/// Whose process one is.
+enum ProcessOf {
+    /// A person's shell or a service.
+    NoAgent,
+    /// The agent with this mailbox.
+    Agent(String),
+    /// An agent's, whose launch names no mailbox.
+    Untold,
+}
+
+/// Set for `cel inbox` by cel's own commands, on the one process they run (lib/rt.sh
+/// `cmd_inbox`): mail for the steward, a decision, a team or a talk, sent
+/// by whoever ran the command. Its value is the name cel acts for, or 1 where the
+/// words name it. The guard refuses it, as every CEL_ variable, on a line an agent types.
+pub const SENT_BY_CEL: &str = "CEL_SENT_BY_CEL";
 
 fn refusal(sub: &str, who: &str, own: &str) -> String {
     format!(

@@ -1431,7 +1431,7 @@ pub(crate) fn tell(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
 pub(crate) fn tell_kind(to: &str, ws: &str, msg: &str, fp: &str, kind: &str) -> Result<()> {
     let me = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(me);
-    cmd.args([
+    cmd.env(cel_inbox::SENT_BY_CEL, "1").args([
         "inbox",
         "send",
         to,

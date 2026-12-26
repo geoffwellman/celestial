@@ -327,17 +327,18 @@ fn bounded(c: &mut Command, limit: Duration) -> Result<Output> {
 
 fn send_to(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
     let mut c = Command::new(std::env::current_exe()?);
-    c.args([
-        "inbox",
-        "send",
-        to,
-        msg,
-        "--from",
-        "cel-sandbox",
-        "--kind",
-        "escalation",
-    ])
-    .args(["--workspace", ws, "--fp", fp]);
+    c.env(cel_inbox::SENT_BY_CEL, "1")
+        .args([
+            "inbox",
+            "send",
+            to,
+            msg,
+            "--from",
+            "cel-sandbox",
+            "--kind",
+            "escalation",
+        ])
+        .args(["--workspace", ws, "--fp", fp]);
     let o = bounded(&mut c, SEND_LIMIT).map_err(|e| Error(format!("cel inbox send {to}: {e}")))?;
     if !o.status.success() {
         bail!(

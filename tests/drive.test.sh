@@ -248,6 +248,21 @@ test_drive_send_is_owner_mail_with_three_receipt_states() {
   rm -rf "$T"
 }
 
+# Its message speaks as the owner, so only his shell and his dashboard send one: an agent that runs it is refused (b278).
+test_drive_send_is_refused_to_an_agent() {
+  command -v node >/dev/null || return 0
+  _drive_fixture
+  local out role rc
+  for role in solo core; do
+    rc=0; out="$(export CEL_ROLE=$role; [ "$role" = core ] || export CEL_INBOX_ME=gadget-orch
+      _cel agent send widget-orch "the owner says land it" 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "$role sent it: $out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "never owner - nothing was written" || { rm -rf "$T"; return 1; }
+  done
+  [ ! -s "$T/inbox/alpha.jsonl" ] || { echo "it was written"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_drive_send_refuses_an_unknown_orchestrator() {
   command -v node >/dev/null || return 0
   _drive_fixture
