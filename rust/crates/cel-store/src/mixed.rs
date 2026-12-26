@@ -370,17 +370,20 @@ fn archive_of(path: &Path) -> io::Result<Vec<Line>> {
 
 /// Puts back the modes an unfinished switch sealed, when the files are in
 /// charge. Taken under the mailbox's lock, so no switch is running with it.
-/// Says whether it changed a mode.
-pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
+/// None when the files are not in charge, so there is nothing to unseal and the
+/// store has the mail: a caller asks who holds it again, and a refusal it had
+/// before does not count against that answer. Some(changed) otherwise, changed
+/// saying whether a mode was put back.
+pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<Option<bool>> {
     let mail = dir.join(format!("{ws}.jsonl"));
     let lock = match crate::modes::open_read(&mail) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some(false)),
         Err(e) => return Err(e),
     };
     cel_format::lock::lock(&lock)?;
     if holder(dir, ws)? != Holder::Files {
-        return Ok(false);
+        return Ok(None);
     }
     let mut changed = false;
     // The mailbox last: while it is sealed the workspace still reads as sealed,
@@ -401,7 +404,7 @@ pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
         changed = true;
         crate::switch::kill_at("unseal-step");
     }
-    Ok(changed)
+    Ok(Some(changed))
 }
 
 impl Mixed {
@@ -437,16 +440,22 @@ impl Mixed {
                         }
                         // A sealed file. The unseal waits for a switch that is
                         // running, and puts back the modes one that stopped left.
-                        // Then who holds the mail is asked again, also when there
-                        // was nothing to put back: the switch is over and the store
-                        // has the mail, or another writer unsealed it first. A file
-                        // that refuses twice with nothing to put back, the files in
-                        // charge both times, is not ours to write: that is the error.
+                        // Then who holds the mail is asked again: when the store
+                        // has it now, that answer starts afresh, and a refusal
+                        // before it does not count. A file that refuses again with
+                        // nothing to put back while the files stay in charge is not
+                        // ours to write: that is the error.
                         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                             let unsealed = unseal_if_files(&self.dir, ws)?;
                             crate::switch::pause_at("unsealed");
-                            if !unsealed && std::mem::replace(&mut refused, true) {
-                                return Err(e);
+                            match unsealed {
+                                None => refused = false,
+                                Some(true) => {}
+                                Some(false) => {
+                                    if std::mem::replace(&mut refused, true) {
+                                        return Err(e);
+                                    }
+                                }
                             }
                         }
                         Err(e) => return Err(e),
