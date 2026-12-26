@@ -677,6 +677,32 @@ fn a_switch_that_waited_for_the_locks_finds_the_store_already_in_charge() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// Returns once a thread of this process is queued for the flock on `p`, as
+/// /proc/locks lists it: `5: -> FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
+fn waits_for_the_lock_of(p: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let inode = format!(":{}", std::fs::metadata(p).unwrap().ino());
+    let pid = std::process::id().to_string();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !std::fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .any(|w| {
+            w.get(1) == Some(&"->")
+                && w.get(5) == Some(&pid.as_str())
+                && w.get(6).is_some_and(|f| f.ends_with(&inode))
+        })
+    {
+        assert!(
+            Instant::now() < end,
+            "nobody waits for the lock of {}",
+            p.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Writes one line as every program does: whoever holds the mail takes it.
 fn send(d: &Path, id: &str) -> std::io::Result<()> {
     mixed::open(d)
@@ -709,7 +735,9 @@ fn a_send_that_meets_the_seal_waits_for_the_switch_and_the_store_keeps_it_once()
         let d = d.clone();
         std::thread::spawn(move || send(&d, "9001"))
     };
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Seen by the kernel in the queue for that lock: a send that only started later
+    // would write straight to the store and show nothing.
+    waits_for_the_lock_of(&d.join("w.jsonl"));
     assert!(!sending.is_finished(), "the send waits for the switch");
     touch(&g);
     assert_eq!(ran(switching.wait_with_output().unwrap()).code, 0);

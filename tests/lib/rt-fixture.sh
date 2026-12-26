@@ -48,11 +48,14 @@ rt_mail_switch() { # <inbox dir>
 rt_mail_filed() { "$CEL_ROOT/bin/cel" inbox export --workspace "$1" --if-exists || _rt_mail_unread "$1"; } # <ws>
 _rt_mail_unread() { echo "the test cannot read the mail of $1" >&2; kill "$$"; }
 # Puts a workspace on files whichever way the suite runs: for a test that crosses the switch itself.
-rt_mail_on_files() { [ ! -e "$CEL_INBOX_DIR/$1.db" ] || CEL_ROLE=core "$CEL_ROOT/bin/cel" store back "$1" >/dev/null; } # <ws>
+rt_mail_on_files() { ! rt_mail_in_store "$1" || CEL_ROLE=core "$CEL_ROOT/bin/cel" store back "$1" >/dev/null; } # <ws>
+# Whether the store has a workspace's mail: its mailbox file is sealed then (no write bit for its owner). The .db alone
+# does not say so: it stays after a bring-back.
+rt_mail_in_store() { [ -f "$CEL_INBOX_DIR/$1.jsonl" ] && (( ! (8#$(stat -c %a "$CEL_INBOX_DIR/$1.jsonl") & 0200) )); } # <ws>
 # Its archive, the same way: the store writes it out, the files have it beside the mailbox. Nothing when there is none.
 rt_mail_archived() { # <ws>
   local d
-  [ -e "$CEL_INBOX_DIR/$1.db" ] || { cat "$CEL_INBOX_DIR/$1.archive.jsonl" 2>/dev/null; return 0; }
+  rt_mail_in_store "$1" || { cat "$CEL_INBOX_DIR/$1.archive.jsonl" 2>/dev/null; return 0; }
   d="$(mktemp -d)" || _rt_mail_unread "$1"
   CEL_ROLE=core "$CEL_ROOT/bin/cel" store export --from "$CEL_INBOX_DIR" --to "$d" --workspace "$1" >/dev/null || _rt_mail_unread "$1"
   cat "$d/$1.archive.jsonl" 2>/dev/null

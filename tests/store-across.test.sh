@@ -285,13 +285,6 @@ _across_append() { # <switch|back>
   assert_eq "$(_across_sums)" "$sib" || return 1
 }
 
-# The archive of <ws> once the moment is over. A switch leaves the store in charge, and its archive in the store, which
-# rt_mail_archived reads. A back leaves the files in charge, and their archive beside the mailbox: rt_mail_archived is not
-# used there, since the store's file outlives a back and holds the archive of an earlier switch.
-_across_archive() { # <switch|back> <ws>
-  if [ "$1" = switch ]; then rt_mail_archived "$2"; else cat "$I/$2.archive.jsonl" 2>/dev/null; fi
-}
-
 # --- prune: the dead worker's mail is archived once, the rest stays -------------------------
 test_prune_across_a_switch_archives_the_dead_workers_mail_once() { _across_prune switch; }
 test_prune_across_a_back_archives_the_dead_workers_mail_once() { _across_prune back; }
@@ -319,7 +312,7 @@ SH
   assert_eq "$(_across_count w '.message == "to the living"')" 1 || return 1
   assert_eq "$(_across_count w '.message == "to root"')" 1 || return 1
   assert_eq "$(_across_count w '.message == "to the orchestrator"')" 1 || return 1
-  assert_eq "$(_across_archive "$1" w | grep -c 'to the departed')" 1 || return 1
+  assert_eq "$(rt_mail_archived w | grep -c 'to the departed')" 1 || return 1
   assert_eq "$(_across_sums)" "$sib" || return 1
 }
 

@@ -643,11 +643,11 @@ test_talk_spend_is_counted_at_grant_and_refused_past_the_cap() {
 test_talk_grants_at_once_pass_a_cap_that_fits_one_and_a_failed_mint_is_refunded() {
   TK_CONFIG='  monthly_cap_usd: 0.3
 ' _tk_boot
-  local ledger="$T/state/talk/spend.jsonl" used="http://127.0.0.1:$DASH_PORT/api/talk/status"
+  local ledger="$T/state/talk/spend.jsonl"
   echo deny > "$T/google.mode"
   assert_eq "$(_tk_post grant "$TK_OWNER")" "502"
   assert_eq "$(jq -sc 'map([.kind, .usd])' "$ledger")" '[["grant",0.23],["refund",-0.23]]'
-  assert_eq "$(curl -sf "$used" | jq -r .budget.used)" "0"
+  assert_eq "$(_dash_talk_status | jq -r .budget.used)" "0"
   [ ! -e "$T/state/talk/sessions" ] || assert_eq "$(ls "$T/state/talk/sessions" | grep -c '\.json$' || true)" "0"
   echo slow > "$T/google.mode"
   local i
@@ -661,7 +661,7 @@ test_talk_grants_at_once_pass_a_cap_that_fits_one_and_a_failed_mint_is_refunded(
   done
   # Google was asked for the refused one and the one that passed, no more
   assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "2"
-  assert_eq "$(curl -sf "$used" | jq -r .budget.used)" "0.23"
+  assert_eq "$(_dash_talk_status | jq -r .budget.used)" "0.23"
   _tk_down
 }
 
