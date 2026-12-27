@@ -654,6 +654,7 @@ test_settings_json_of_reads_the_file_when_gc_removes_its_entry_in_the_window() {
     _yaml_json() {
       local p; p="$(_yaml_json_real "$@")" || return 1
       if [ ! -e "$SETT_T/removed-once" ]; then : >"$SETT_T/removed-once"; rm -f -- "$p"; fi
+      _YAML_JSON_PATH="$p"   # as _yaml_json leaves it
       printf "%s" "$p"
     }
     _settings_json_of "$SETT_T/config.yaml"' 2>&1)"

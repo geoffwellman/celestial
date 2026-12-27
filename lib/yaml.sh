@@ -94,8 +94,10 @@ _yaml_pin() { # <producer> <file>
   local try
   for try in 1 2; do
     # _yaml_json runs in this shell, so a memo hit or a miss starts no subshell; its answer is in
-    # _YAML_JSON_PATH. Any other producer is a command substitution, as before.
+    # _YAML_JSON_PATH, emptied first so that a path left by another file's read is never opened for this one.
+    # Any other producer is a command substitution, as before.
     if [ "$1" = _yaml_json ]; then
+      _YAML_JSON_PATH=""
       "$1" "$2" >/dev/null || return 1
       _YAML_PIN_PATH="$_YAML_JSON_PATH"
     else
