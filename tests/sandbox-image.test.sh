@@ -393,7 +393,7 @@ test_sandbox_image_has_what_the_suite_and_cel_need() {
   sandbox_image_build "$d/build.log" || { echo "image build failed:"; tail -20 "$d/build.log"; return 1; }
   node="$(sed -n 's/^ *node-version: *\([0-9]*\)\..*/\1/p' "$CEL_ROOT/.github/workflows/ci.yml" | sort -u)"
   [[ "$node" =~ ^[0-9]+$ ]] || { echo "CI's Node major could not be read: '$node'"; return 1; }
-  cp "$CEL_ROOT/tests/lib/sandbox-image-needs.sh" "$d/needs.sh"; chmod -R a+rX "$d"
+  cp "$CEL_ROOT/tests/fixtures/sandbox-image-needs.sh" "$d/needs.sh"; chmod -R a+rX "$d"
   local -a run=(docker run --rm --network none --security-opt no-new-privileges --cap-drop ALL -v "$d:/w:ro")
   rc=0; out="$("${run[@]}" "$tag" sh /w/needs.sh "$JQ_MIN" "$node" 2>&1)" || rc=$?
   assert_eq "$rc:$out" "0:" || { rm -rf "$d"; return 1; }

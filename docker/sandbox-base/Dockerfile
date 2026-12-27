@@ -3,7 +3,7 @@
 # agent runtimes build on, Python with pip and venv, a C toolchain, jq and yq,
 # gh, Node, Rust at rust/rust-toolchain.toml's version, and the agent CLIs
 # (claude, pi): enough to build and test Celestial itself, with the results
-# CI gives (tests/lib/sandbox-image-needs.sh, run in CI). No Celestial code
+# CI gives (tests/fixtures/sandbox-image-needs.sh, run in CI). No Celestial code
 # - cel-agent and the checkout are put in when a sandbox is created, and
 # cel-agent carries the agent's model requests to the host. It is built by
 # cel setup and cel update (lib/install.sh) and by the tests and CI

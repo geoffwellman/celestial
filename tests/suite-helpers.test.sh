@@ -46,6 +46,15 @@ test_a1_each_helper_refuses_when_sourced_outside_the_runner() {
   rm -rf "$T"
 }
 
+# git prints its usage only inside a repo: asked from a folder that is none, the question gets the answer it gets in the checkout.
+test_a1c_whether_git_writes_relative_worktrees_does_not_hang_on_the_folder() {
+  source "$CEL_ROOT/tests/lib/needs.sh"
+  local here=0 there=0
+  (cd "$CEL_ROOT" && needs_git_relative_worktrees) > /dev/null || here=$?
+  (cd / && needs_git_relative_worktrees) > /dev/null || there=$?
+  assert_eq "$there" "$here"
+}
+
 # Under the suite a helper sourced by a test loads, as it always did.
 test_a1b_a_helper_sourced_under_the_suite_still_loads() {
   source "$CEL_ROOT/tests/lib/assert.sh"
