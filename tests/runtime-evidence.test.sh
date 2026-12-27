@@ -9,7 +9,8 @@ _rte_setup() {
   mkdir -p "$RTE/widget" "$CEL_PROC_ROOT" "$CEL_REX_STATE"
   # Keep the real receipt validator/liveness check; only redirect its kernel
   # start-identity reader to the isolated proc fixture. No live process probes.
-  _rex_pid_start() { _run_evidence_start "$CEL_PROC_ROOT" "$1"; }
+  # the one reader of a process's start (lib/rex.sh): _rex_pid_start and _rex_live_is both ask it
+  _rex_pid_start_into() { local at; at="$(_run_evidence_start "$CEL_PROC_ROOT" "$2")" || return 1; printf -v "$1" '%s' "$at"; }
   agent_inbox_hook() {
     case "$1:$2" in
       pi:flag) printf -- '--extension' ;;
