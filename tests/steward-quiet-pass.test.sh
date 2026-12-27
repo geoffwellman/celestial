@@ -180,6 +180,20 @@ _qp_tick() {
         printf '@%s\n' "$(printf '%s' "$line" | awk '{ print $3 }')" >> "$QP_LOG" ;;
       esac
     done
+  _qp_settle
+}
+
+# THE STEWARD'S QUOTA STEP STARTS ITS USAGE REFRESH DETACHED (lib/quota.sh
+# quota_refresh_behind): it can outlive the tick, log its starts after the
+# tick's last step line and write into the fixture while it is torn down. A
+# tick is settled once no such refresh is left, so every start is counted and
+# nothing is written during the teardown. Bounded: 60 seconds.
+_qp_settle() {
+  local i
+  for i in $(seq 1 600); do
+    pgrep -f 'cel quota --refresh-if-due' >/dev/null || return 0
+    sleep 0.1
+  done
 }
 
 # Per step: forks (starts that were forks), execs (programs), bare forks (forks
