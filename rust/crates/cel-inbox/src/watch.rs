@@ -2,7 +2,7 @@
 //! kernel until the mailbox is written (inotify), the parent exits (pidfd)
 //! or INT/TERM arrives (signalfd). Neither polls nor starts processes.
 
-use crate::ident::{alias_norm, env, state_dir, Ctx};
+use crate::ident::{alias_norm, env, registry_file, state_dir, with_extra, Ctx};
 use crate::mail;
 use crate::sys::{self, Fd, Parent};
 use crate::{die, Arg, Args};
@@ -70,34 +70,144 @@ fn trouble_text(ws: &str, t: &Trouble) -> String {
     )
 }
 
-/// What a readable mailbox says once a trouble was told.
-fn again_text(ws: &str, since: SystemTime) -> String {
-    format!(
-        "the mailbox of {ws} can be read again (it could not be read since {})",
-        since_text(since)
-    )
+/// What the end of a told trouble says: the mailbox reads again, or it is no longer
+/// there. A missing mailbox reads as one with no mail, and must not be called readable.
+fn over_text(ctx: &Ctx, ws: &str, since: SystemTime) -> (bool, String) {
+    let there = ctx.mail.exists(ws);
+    let now = if there {
+        "can be read again"
+    } else {
+        "is gone"
+    };
+    let since = since_text(since);
+    let text = format!("the mailbox of {ws} {now} (it could not be read since {since})");
+    (there, text)
 }
 
 /// Says a mailbox's trouble once it has lasted `limit`, and that it can be read again
 /// once it was said. Called before the follow's own lines are written, so the again
 /// line comes before the mail that came meanwhile.
-fn tell(f: &mut Followed, limit: Duration) {
+fn tell(ctx: &Ctx, f: &mut Followed, limit: Duration) {
     match (f.follow.trouble(), f.said) {
         (Some(t), None) if elapsed(t.since) >= limit => {
             sys::out(format!("cel inbox watch: {}.\n", trouble_text(&f.ws, &t)).as_bytes());
             f.said = Some(t.wall);
         }
         (None, Some(since)) => {
-            sys::out(
-                format!(
-                    "cel inbox watch: {}. What came meanwhile follows.\n",
-                    again_text(&f.ws, since)
-                )
-                .as_bytes(),
-            );
+            let (there, over) = over_text(ctx, &f.ws, since);
+            let then = if there {
+                " What came meanwhile follows."
+            } else {
+                ""
+            };
+            sys::out(format!("cel inbox watch: {over}.{then}\n").as_bytes());
             f.said = None;
         }
         _ => {}
+    }
+}
+
+/// How long a registry that could not be read is left before it is read again: a second
+/// at first, and at most this.
+const REGISTRY_PAUSE: Duration = Duration::from_secs(60);
+
+/// The registry under a watch of every workspace, so that one added is followed and one
+/// removed is let go while the watch runs. Its file is asked for its times on each wake,
+/// one stat, and read again only when they moved. No wake is made for it: all mailboxes
+/// are in the one folder the watch sleeps on, so the first message to a new workspace
+/// wakes the watch, which finds the workspace before it looks for mail.
+struct Listed {
+    file: PathBuf,
+    mark: Option<[i64; 6]>,
+    unread: Option<Unread>,
+}
+
+/// A change of the registry that could not be read yet.
+struct Unread {
+    since: String,
+    at: Instant,
+    pause: Duration,
+}
+
+impl Listed {
+    /// The registry as it is now. Taken before its names are read, so a change between
+    /// the two is seen on the first look.
+    fn new() -> Listed {
+        let file = registry_file();
+        let mark = Listed::mark(&file);
+        Listed {
+            file,
+            mark,
+            unread: None,
+        }
+    }
+
+    fn mark(file: &Path) -> Option<[i64; 6]> {
+        let m = std::fs::metadata(file).ok()?;
+        Some([
+            m.ino() as i64,
+            m.len() as i64,
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        ])
+    }
+
+    /// The names the registry lists since it changed, and the moment of the change as a
+    /// message id; None when it did not change, or cannot be read. A registry that cannot
+    /// be read changes nothing: it is read again in a while, from the moment it changed.
+    fn changed(&mut self, ctx: &Ctx) -> Option<(Vec<String>, String)> {
+        let mark = Listed::mark(&self.file);
+        let due = self.unread.as_ref().is_some_and(|u| u.at <= Instant::now());
+        if mark == self.mark && !due {
+            return None;
+        }
+        self.mark = mark;
+        let last = self.unread.take();
+        // The change time, which nobody can set back as `cp -p` sets the other one.
+        let since = match (&last, mark) {
+            (Some(u), _) => u.since.clone(),
+            (None, Some(m)) => format!("{}{:09}", m[4], m[5]),
+            (None, None) => cel_format::follow::id_now(),
+        };
+        if let Some(names) = ctx.registry_now() {
+            return Some((names, since));
+        }
+        let pause = last.map_or(Duration::from_secs(1), |u| {
+            (u.pause * 2).min(REGISTRY_PAUSE)
+        });
+        self.unread = Some(Unread {
+            since,
+            at: Instant::now() + pause,
+            pause,
+        });
+        None
+    }
+
+    /// How long until an unread change is read again.
+    fn again_in(&self) -> Option<Duration> {
+        let at = self.unread.as_ref()?.at;
+        Some(at.saturating_duration_since(Instant::now()))
+    }
+}
+
+/// Follows `names` and nothing else. One that is new is followed from `since`: what was
+/// sent to it from then on is announced, and nothing from before. One that is gone is let
+/// go without a word, whatever its mailbox had last said.
+fn refollow(ctx: &Ctx, followed: &mut Vec<Followed>, names: Vec<String>, since: &str) {
+    followed.retain(|f| names.contains(&f.ws));
+    for ws in names {
+        if followed.iter().any(|f| f.ws == ws) {
+            continue;
+        }
+        let mut follow = ctx.mail.follow(&ws);
+        follow.begin_at(since);
+        followed.push(Followed {
+            ws,
+            follow,
+            said: None,
+        });
     }
 }
 
@@ -447,6 +557,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             Err(_) => None,
         }
     };
+    let mut listed = (every && ctx.sandbox_ws().is_none()).then(Listed::new);
     let (names, single) = if every {
         (ctx.every_ws(ws), false)
     } else {
@@ -496,6 +607,9 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         return 1;
     };
     loop {
+        if let Some((names, since)) = listed.as_mut().and_then(|l| l.changed(ctx)) {
+            refollow(ctx, &mut followed, with_extra(names, ws), &since);
+        }
         for f in followed.iter_mut() {
             let mut raws = f.follow.new_lines();
             // It could not tell where it was: what is still unread for its
@@ -503,7 +617,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             if f.follow.lost() {
                 unread_added(f.follow.as_mut(), &mut raws, unread_raws(ctx, &f.ws, &who));
             }
-            tell(f, limit);
+            tell(ctx, f, limit);
             for raw in raws {
                 if let Some((line, [kind, from, ws, msg, route])) =
                     render(&raw, &who, &f.ws, single)
@@ -532,6 +646,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
                             .map(|t| limit.saturating_sub(elapsed(t.since)))
                     }),
             )
+            .chain(listed.as_ref().and_then(Listed::again_in))
             .fold(notices.next(), Duration::min);
         match sleep_for(Some(&ino), &sig, &parent, wait) {
             Woke::Signal => return 130,
@@ -772,22 +887,19 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
                     // A trouble an earlier wait told of has ended: say so, and forget it.
                     if let Some(since) = told.take() {
                         let _ = std::fs::remove_file(&record);
+                        let (_, over) = over_text(ctx, &ws, since);
                         if n == 0 {
                             sys::out(
                                 format!(
-                                    "cel inbox wait: {}. Nothing new for {who}; if you are still running, start cel inbox wait again.\n",
-                                    again_text(&ws, since)
+                                    "cel inbox wait: {over}. Nothing new for {who}; if you are still running, start cel inbox wait again.\n"
                                 )
                                 .as_bytes(),
                             );
                             return 0;
                         }
                         sys::out(
-                            format!(
-                                "cel inbox wait: {}. What came meanwhile follows.\n",
-                                again_text(&ws, since)
-                            )
-                            .as_bytes(),
+                            format!("cel inbox wait: {over}. What came meanwhile follows.\n")
+                                .as_bytes(),
                         );
                     }
                     // A count made without a change that is stuck (its writer frozen, its

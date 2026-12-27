@@ -1978,6 +1978,116 @@ test_watch_says_a_damaged_store_once_and_again_when_it_reads() {
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
 
+# --- b282: a watch of every workspace keeps to the registry while it runs.
+_registry_of() { # <ws>... - the registry now lists these, replaced whole as cel does
+  { echo 'workspaces:'; for w in "$@"; do mkdir -p "$REG/$w"; printf '  %s:\n    path: %s\n' "$w" "$REG/$w"; done; } > "$REG/next" && mv -f "$REG/next" "$CEL_REGISTRY"
+}
+_every_watch_start() { # <out> - a watch for root on every workspace, its trouble limit in one second
+  EP="$(mktemp -d)"
+  CEL_PROC_DIR="$EP" CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$1" 2>/dev/null &
+  EW=$!
+}
+_every_watch_end() { kill "$EW" 2>/dev/null; wait "$EW" 2>/dev/null || true; rm -rf "$EP" "$REG" "$CEL_INBOX_DIR"; }
+_say() { ( CEL_INBOX_ME=t _cel_inbox send root "$2" --workspace "$1" ) >/dev/null 2>&1; }
+_told() { grep -c "$2" "$1" || true; } # <out> <pattern>
+
+# A workspace added while the watch runs: its next message is announced, once, and nothing
+# from before it was added. On files, and with its mail in a store.
+_watch_follows_an_added_workspace() { # <files|store>
+  _inbox_registry_fixture
+  local out bad=""; out="$(mktemp)"
+  _say gamma "before it was added"
+  if [ "$1" = store ]; then
+    CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch gamma >/dev/null 2>&1 || { echo "could not switch gamma"; rm -rf "$REG" "$CEL_INBOX_DIR"; return 1; }
+  fi
+  _every_watch_start "$out"
+  sleep 1.5; _say alpha "to alpha"; _say gamma "not registered yet"
+  sleep 1; _registry_of alpha beta gamma
+  sleep 0.2; _say gamma "the first one"
+  sleep 1.5; _say gamma "the second one"; _say beta "to beta"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" '^\[gamma\] INBOX.*the first one')" = 1 ] || bad="the first message to an added workspace, once: $(cat "$out")"
+  [ "$(_told "$out" '^\[gamma\] INBOX.*the second one')" = 1 ] || bad="${bad:-the second one, once: $(cat "$out")}"
+  [ "$(_told "$out" 'before it was added\|not registered yet')" = 0 ] || bad="${bad:-old mail told as new: $(cat "$out")}"
+  [ "$(_told "$out" 'to alpha\|to beta')" = 2 ] || bad="${bad:-the others, once each: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+test_watch_follows_a_workspace_added_while_it_runs() { _watch_follows_an_added_workspace files; }
+test_watch_follows_a_workspace_with_a_store_added_while_it_runs() {
+  rt_mail_cannot_switch "switches the mailbox itself" && return 0
+  _watch_follows_an_added_workspace store
+}
+
+# A workspace removed is let go without a word, though its mailbox had been said unreadable
+# and is then deleted; one added again is followed again, from then on.
+test_watch_lets_go_of_a_workspace_removed_while_it_runs() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_registry_fixture
+  local out bad=""; out="$(mktemp)"
+  _say beta "old"
+  _every_watch_start "$out"
+  sleep 1.5; chmod 000 "$CEL_INBOX_DIR/beta.jsonl"; _say alpha "wake"
+  sleep 2.5
+  [ "$(_told "$out" 'the mailbox of beta cannot be read')" = 1 ] || bad="want one trouble line: $(cat "$out")"
+  _registry_of alpha; rm -f "$CEL_INBOX_DIR/beta.jsonl"
+  sleep 1.5; _say beta "to a removed workspace"; _say alpha "still here"
+  sleep 1.5; _registry_of alpha beta
+  sleep 0.2; _say beta "added again"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" 'the mailbox of beta')" = 1 ] || bad="${bad:-a word on a removed workspace: $(cat "$out")}"
+  [ "$(_told "$out" 'to a removed workspace')" = 0 ] || bad="${bad:-a removed workspace is still followed: $(cat "$out")}"
+  [ "$(_told "$out" 'still here')" = 1 ] || bad="${bad:-the other one is lost: $(cat "$out")}"
+  [ "$(_told "$out" '^\[beta\] INBOX.*added again')" = 1 ] || bad="${bad:-one added again: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A mailbox that was said unreadable and is then deleted is gone, not readable: a watch and
+# a wait say so. Mail sent to it later is announced.
+test_a_deleted_mailbox_is_never_called_readable() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  local out bad=""; out="$(mktemp)"
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  _trouble_watch_start "$out"
+  sleep 0.5; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out.wait" 1 60
+  [ "$WRC" = 4 ] || bad="the wait did not tell the trouble: rc $WRC $(cat "$out.wait")"
+  sleep 1.5; rm -f "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out.wait" 1 60
+  [ "$WRC" = 0 ] || bad="${bad:-the next wait: rc $WRC $(cat "$out.wait")}"
+  sleep 1; _cel_inbox send root "a new mailbox" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1.5; kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
+  grep -q 'the mailbox of demo is gone' "$out" || bad="${bad:-the watch: $(cat "$out")}"
+  grep -q 'the mailbox of demo is gone' "$out.wait" || bad="${bad:-the wait: $(cat "$out.wait")}"
+  [ "$(cat "$out" "$out.wait" | grep -c 'can be read again')" = 0 ] || bad="${bad:-a deleted mailbox called readable: $(cat "$out" "$out.wait")}"
+  [ "$(_told "$out" 'INBOX.*a new mailbox')" = 1 ] || bad="${bad:-the mail sent after: $(cat "$out")}"
+  rm -f "$out" "$out.wait"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A registry that cannot be read changes nothing: the watch keeps what it follows, and takes
+# up the change once it can be read - with the mail sent from the change on.
+test_watch_keeps_what_it_follows_while_the_registry_cannot_be_read() {
+  _inbox_registry_fixture
+  local out bad=""; out="$(mktemp)"
+  _every_watch_start "$out"
+  sleep 1.5; printf 'workspaces: [not, a, registry\n' > "$CEL_REGISTRY"
+  sleep 0.2; _say alpha "with a torn registry"; _say gamma "sent before the mend"
+  sleep 1; rm -f "$CEL_REGISTRY"; _say beta "with none"
+  sleep 1; _registry_of alpha beta gamma
+  # nothing more is sent: the watch comes back to the registry by itself
+  sleep 5; _say gamma "after"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" 'with a torn registry\|with none')" = 2 ] || bad="it let go of what it followed: $(cat "$out")"
+  [ "$(_told "$out" 'sent before the mend')" = 1 ] || bad="${bad:-mail sent since the change, once: $(cat "$out")}"
+  [ "$(_told "$out" '^\[gamma\] INBOX.*after')" = 1 ] || bad="${bad:-the added workspace: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
 # One wait for root on demo, run to its end (limit <1> secs, max <2> secs); its status in WRC.
 _trouble_wait_run() { # <out> <limit> <max>
   # A wait that stops exits 4: its status is kept here, not taken for a failure under set -e.

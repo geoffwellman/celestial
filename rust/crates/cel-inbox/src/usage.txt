@@ -56,6 +56,8 @@ cel inbox - messages between agents that never type into a pane
       A mailbox that cannot be read for a minute (CEL_INBOX_TROUBLE_SECS) is
       said of once, on stdout; when it reads again that is said once, and the
       mail that came meanwhile follows.
+      --all-workspaces keeps to the registry while it runs: a workspace added
+      is followed from the moment it was added, and one removed is let go.
       The command itself does not wake an agent. Decisions/blockers also raise
       a desktop notification via herdr; set CEL_INBOX_NOTIFY=0 to silence it.
   cel inbox wait [--for <who>] [--workspace w] [--parent <pid>] [--check]

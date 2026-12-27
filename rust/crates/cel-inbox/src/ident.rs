@@ -26,6 +26,14 @@ pub fn data_home() -> String {
         .unwrap_or_else(|| format!("{}/.local/share", std::env::var("HOME").unwrap_or_default()))
 }
 
+/// The registry's file, the box's list of workspaces (`CEL_REGISTRY` in lib/registry.sh).
+pub fn registry_file() -> PathBuf {
+    env("CEL_REGISTRY").map_or_else(
+        || Path::new(&data_home()).join("cel/registry.yaml"),
+        PathBuf::from,
+    )
+}
+
 /// `cel_alias_norm` (lib/common.sh): lowercase, `[a-z0-9_-]` with every
 /// other run squeezed to one dash, from the first letter on, at most 32
 /// characters, trailing dashes trimmed when shorter. Idempotent.
@@ -285,6 +293,14 @@ pub struct Ctx {
     registry: OnceCell<Vec<String>>,
 }
 
+/// `names`, and `extra` too when it is set and not among them.
+pub fn with_extra(mut names: Vec<String>, extra: &str) -> Vec<String> {
+    if !extra.is_empty() && !names.iter().any(|n| n == extra) {
+        names.push(extra.into());
+    }
+    names
+}
+
 impl Ctx {
     pub fn new() -> Ctx {
         let dir = cel_format::mailbox::inbox_dir();
@@ -396,29 +412,31 @@ impl Ctx {
     /// The registered workspaces (`registry_names`), empty when unreadable;
     /// inside a sandbox, its own workspace alone.
     pub fn registry(&self) -> &[String] {
-        self.registry.get_or_init(|| {
-            if let Some(w) = &self.sandbox {
-                return vec![w.clone()];
-            }
-            let (_, out) = bash(
-                ". \"$L/registry.sh\"; registry_names 2>/dev/null || true",
-                &[],
-                false,
-            );
+        self.registry
+            .get_or_init(|| self.registry_now().unwrap_or_default())
+    }
+
+    /// The registered workspaces as the registry has them at this moment; None when it
+    /// is not there or cannot be read, which is not the same as an empty one.
+    pub fn registry_now(&self) -> Option<Vec<String>> {
+        if let Some(w) = &self.sandbox {
+            return Some(vec![w.clone()]);
+        }
+        let script = ". \"$L/registry.sh\"; [ -f \"$CEL_REGISTRY\" ] && registry_names 2>/dev/null";
+        let (true, out) = bash(script, &[], false) else {
+            return None;
+        };
+        Some(
             out.lines()
                 .filter(|l| !l.is_empty())
                 .map(str::to_string)
-                .collect()
-        })
+                .collect(),
+        )
     }
 
     /// The mailboxes a sweep reads: the registry, plus `extra` when it lists it not.
     pub fn every_ws(&self, extra: &str) -> Vec<String> {
-        let mut v = self.registry().to_vec();
-        if !extra.is_empty() && !v.iter().any(|n| n == extra) {
-            v.push(extra.into());
-        }
-        v
+        with_extra(self.registry().to_vec(), extra)
     }
 
     /// The executables of the agent runtimes (`agent_get <a> bin` for every

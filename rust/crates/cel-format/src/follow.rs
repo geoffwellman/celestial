@@ -43,7 +43,7 @@ fn is_moment(id: &str) -> bool {
 }
 
 /// The id a message sent now would have.
-fn id_now() -> String {
+pub fn id_now() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
