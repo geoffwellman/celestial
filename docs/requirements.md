@@ -1,7 +1,10 @@
 # Requirements
 
-GNU/Linux with Bash, GNU coreutils, `/proc`, Git, jq, Python 3 and
-curl **7.55.0 or newer**. CI runs the tests and Node services on Node
+GNU/Linux with Bash, GNU coreutils, `/proc`, Git, jq **1.7 or newer**,
+Python 3 and curl **7.55.0 or newer**. jq 1.6 (Debian 12's) gives some of
+cel's filters a wrong answer without an error: `cel setup` leaves it in place
+and puts the pinned jq in `~/.local/bin`, and `cel doctor` is red until a
+newer one comes first on PATH. CI runs the tests and Node services on Node
 **24.x**; YAML processing uses Python `yq` (the jq wrapper), not the Go
 program of the same name. [herdr](https://herdr.dev) supplies panes (Rex is
 optional, installed from its own apt source). A systemd user session is

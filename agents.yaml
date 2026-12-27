@@ -500,6 +500,15 @@ defaults:
 # Package-manager transitive dependencies and later upstream self-updates are
 # outside this bootstrap's reproducibility guarantee.
 base_tools:
+  jq:
+    # Installed only over a missing jq or one older than JQ_MIN
+    # (lib/common.sh); the sandbox image carries this one
+    # (docker/sandbox-base/Dockerfile). Digests from the release's sha256sum.txt.
+    version: 1.8.1
+    install: "install_pinned_binary base_tools jq"
+    assets:
+      x64: { url: "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64", sha256: 020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d }
+      arm64: { url: "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-arm64", sha256: 6bc62f25981328edd3cfcfe6fe51b073f2d7e7710d7ef7fcdac28d4e384fc3d4 }
   mise:
     version: 2026.9.9
     install: "install_pinned_binary base_tools mise"

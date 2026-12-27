@@ -17,7 +17,7 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git tmux procps iproute2 \
-      python3 python3-pip python3-venv build-essential musl-tools unzip jq yq openssh-client ncurses-term \
+      python3 python3-pip python3-venv build-essential musl-tools unzip yq openssh-client ncurses-term \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /bin/bash agent \
  && mkdir -p /cel \
@@ -26,6 +26,17 @@ RUN apt-get update \
  && git config --system user.email 'agent@sandbox.invalid' \
  && git config --system init.defaultBranch main \
  && git config --system --add safe.directory '*'
+
+# jq as agents.yaml pins it (base_tools), not the 1.6 Debian 12 has, which yq
+# brings with it: cel needs 1.7 or newer (lib/common.sh JQ_MIN). It stands in
+# for Debian's too, so a command run with /usr/bin alone on PATH gets it.
+ARG JQ_VERSION=1.8.1
+ARG JQ_SHA256=020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d
+RUN curl -fsSLo /tmp/jq "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-amd64" \
+ && echo "${JQ_SHA256}  /tmp/jq" | sha256sum -c - \
+ && install -m 0755 /tmp/jq /usr/local/bin/jq && rm -f /tmp/jq \
+ && ln -sf /usr/local/bin/jq /usr/bin/jq \
+ && [ "$(/usr/bin/jq --version)" = "jq-${JQ_VERSION}" ]
 
 # Node and npm from the official image, not Debian's node stack.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

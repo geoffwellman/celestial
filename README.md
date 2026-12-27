@@ -253,11 +253,12 @@ stderr (the table is `lib/renames.sh`):
 
 ## Requirements
 
-GNU/Linux with Bash, GNU coreutils, Git, jq, Python 3, curl 7.55.0 or newer,
-Node (mise's `lts`; CI uses 24.x) and [herdr](https://herdr.dev); Rex and a
-systemd user session are optional. `cel setup` installs what is missing
-through apt where it can. The full list, the pinned agent versions and what
-setup does and does not lock: [docs/requirements.md](docs/requirements.md).
+GNU/Linux with Bash, GNU coreutils, Git, jq 1.7 or newer, Python 3, curl
+7.55.0 or newer, Node (mise's `lts`; CI uses 24.x) and
+[herdr](https://herdr.dev); Rex and a systemd user session are optional.
+`cel setup` installs what is missing through apt where it can. The full list,
+the pinned agent versions and what setup does and does not lock:
+[docs/requirements.md](docs/requirements.md).
 
 ## Development and security
 

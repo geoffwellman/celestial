@@ -594,6 +594,32 @@ yq_ok() {
   return 0
 }
 
+# The oldest jq cel's filters run on. jq 1.6 answers `jq -e` over several
+# records for the last one alone, and reads the word `label` as a keyword: a
+# question still open is "already answered" to cel decide withdraw, a risk
+# label is not filed, and neither says why.
+JQ_MIN=1.7
+jq_version() { # -> 1.8.1, or 1 when the jq on PATH names no version
+  local v
+  v="$(jq --version 2>/dev/null)" || return 1
+  [[ "$v" =~ ^jq-([0-9]+\.[0-9]+(\.[0-9]+)*) ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+jq_ok() {
+  local v major minor
+  v="$(jq_version)" || return 1
+  IFS=. read -r major minor _ <<<"$v"
+  (( 10#$major > ${JQ_MIN%.*} || (10#$major == ${JQ_MIN%.*} && 10#$minor >= ${JQ_MIN#*.}) ))
+}
+jq_trouble() { # -> why jq_ok said no, in one line
+  local v at; at="$(type -P jq || true)"
+  if v="$(jq_version)"; then
+    printf 'jq %s (%s) is too old: cel needs %s or newer' "$v" "$at" "$JQ_MIN"
+  else
+    printf 'jq (%s) names no version cel can read: cel needs jq %s or newer' "$at" "$JQ_MIN"
+  fi
+}
+
 # Resolve the locally known origin default; never guess past a broken
 # authoritative origin/HEAD. Reuse main/master only when that symbolic ref
 # is absent, and require a real commit before returning any answer.
