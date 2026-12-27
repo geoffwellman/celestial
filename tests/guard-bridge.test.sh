@@ -315,7 +315,7 @@ test_a_quoted_group_that_a_shell_could_read_later_stays_refused() {
   local home G H c bare rc=0 nl=$'\n'
   _quoted_groups
   local P="sed 's/^/cat sp\\/@(a b|zz)\\/token/' f" V="sed 's/^/sp\\/@(a b|zz)\\/token/' f" S='cat sp/@(a b|zz)/token'
-  local U='cat sp/*(a b)/token' # has none of the signs an awk program is refused for
+  local U='cat sp/+(a b)/token' # no sign an awk program is refused for, and read as pieces it is no glob another rule would refuse
   local -a back=(
     # by a pipe
     "sed -n p <<<'cat $G' | bash -O extglob" "grep . <<<'cat $G' | bash -O extglob" "jq -rn '\"$S\"' | bash -O extglob"
