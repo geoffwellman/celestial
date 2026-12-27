@@ -365,7 +365,7 @@ mod tests {
     }
 
     fn tos(d: &Path) -> Vec<String> {
-        load(d, "w")
+        load(d, "w", |p| std::fs::File::open(p))
             .unwrap()
             .unwrap()
             .items
@@ -451,7 +451,7 @@ mod tests {
         let f = d.join("w.jsonl");
         let last = "{\"id\":\"3\",\"to\":\"z\"}\n";
         std::fs::write(&f, format!("{{\"id\":\"1\",\"to\":\"a\"}}\n{last}")).unwrap();
-        let i = load(&d, "w").unwrap().unwrap();
+        let i = load(&d, "w", |p| std::fs::File::open(p)).unwrap().unwrap();
         assert_eq!(i.items[0].to, "a");
         // an edit by hand moves no generation, only the times, and those are
         // coarse: the clock moves on before a person's edit lands
@@ -466,7 +466,7 @@ mod tests {
             std::fs::read_to_string(&f).unwrap(),
             format!("{{\"id\":\"1\",\"to\":\"b\"}}\n{last}")
         );
-        let i = load(&d, "w").unwrap().unwrap();
+        let i = load(&d, "w", |p| std::fs::File::open(p)).unwrap().unwrap();
         assert_eq!(
             i.items[0].to, "b",
             "a same-size rewrite was served from the stale index"
@@ -486,7 +486,7 @@ mod tests {
             "{\"id\":\"1\",\"to\":\"a\"}\n{\"id\":\"2\",\"kind\":\"resolution\",\"to\":\"a\"}\n",
         )
         .unwrap();
-        let i = load(&d, "w").unwrap().unwrap();
+        let i = load(&d, "w", |p| std::fs::File::open(p)).unwrap().unwrap();
         assert_eq!(i.items.len(), 1);
         std::fs::OpenOptions::new()
             .append(true)
@@ -494,7 +494,7 @@ mod tests {
             .unwrap()
             .write_all(b"{\"id\":\"3\",\"to\":\"b\"}\n")
             .unwrap();
-        let i = load(&d, "w").unwrap().unwrap();
+        let i = load(&d, "w", |p| std::fs::File::open(p)).unwrap().unwrap();
         assert_eq!(
             i.items.iter().map(|x| x.to.as_str()).collect::<Vec<_>>(),
             ["a", "b"]
@@ -512,7 +512,7 @@ mod tests {
             .unwrap()
             .write_all_at(b"{\"id\":\"1\",\"to\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n{\"id\":\"3\",\"to\":\"b\"}\n{\"id\":\"4\",\"to\":\"c\"}\n", 0)
             .unwrap();
-        let i = load(&d, "w").unwrap().unwrap();
+        let i = load(&d, "w", |p| std::fs::File::open(p)).unwrap().unwrap();
         assert_eq!(
             i.items.iter().map(|x| x.to.as_str()).collect::<Vec<_>>(),
             ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "b", "c"]
@@ -524,7 +524,7 @@ mod tests {
             .unwrap()
             .write_all(b"{\"id\":\"9")
             .unwrap();
-        let i = load(&d, "w").unwrap().unwrap();
+        let i = load(&d, "w", |p| std::fs::File::open(p)).unwrap().unwrap();
         assert_eq!(i.corrupt.unwrap().line, 4);
         assert_eq!(i.items.len(), 3);
         std::fs::remove_dir_all(d).unwrap();
