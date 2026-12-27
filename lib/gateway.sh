@@ -288,7 +288,10 @@ _gateway_file_account() { # <file> -> "<ok true|false> <disabled true|false> <ac
   [ -z "$uuid" ] || uuid="$(printf '%s' "$uuid" | sha256sum | cut -c1-6)"
   printf '%s %s %s' "${ok:-false}" "${disabled:-false}" "$uuid"
 }
-gateway_accounts_json() { _gateway_accounts_read || printf '[]'; }
+gateway_accounts_json() {
+  command -v _gateway_accounts_memo >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"
+  _gateway_accounts_memo || printf '[]'
+}
 
 # THE ACCOUNT LIST, OR A FAILURE to make it (rc 1): gateway_accounts_json answers [] for that, which reads as "no account",
 # so a caller that must tell "none" from "could not be read" (quota_sign_in) calls this one.

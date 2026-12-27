@@ -115,6 +115,17 @@ fn names_the_cache_makes_are_the_only_ones_looked_at() {
         Some(Kind::Entry)
     );
     assert_eq!(kind(&format!("{md5}-42.json.tmp.Ab3dE9")), Some(Kind::Temp));
+    // a memo of a path, which may itself end in .json, and its write's temp
+    assert_eq!(kind("memo-%home%ws%w1%workspace.yaml"), Some(Kind::Entry));
+    assert_eq!(kind("memo-%home%ws%w1%a.json"), Some(Kind::Entry));
+    assert_eq!(
+        kind("memo-%home%ws%w1%workspace.yaml.tmp.Ab3dE9"),
+        Some(Kind::Temp)
+    );
+    assert_eq!(
+        kind("memo-%home%ws%w1%workspace.yaml.tmp.Ab3d"),
+        Some(Kind::Entry)
+    );
     for not in [
         "notes.json",
         "readme.txt",

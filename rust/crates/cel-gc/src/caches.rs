@@ -4,7 +4,8 @@
 //!   needs it, so an entry no read has used for [`UNUSED`] goes. A pass examines at most
 //!   [`MAX_ENTRIES`] entries and runs for at most [`BUDGET`], and the next pass resumes where it
 //!   stopped (a cursor in the gc state), so successive passes cover the whole folder. A temp file a
-//!   killed writer left goes once it is a day old ([`scratch::MIN_AGE`]).
+//!   killed writer left goes once it is a day old ([`scratch::MIN_AGE`]). The memo of a yaml file's text,
+//!   `memo-<path>` beside the entries, goes with them: a memo is an entry, and its write's temp a temp.
 //! - a reviewer's cargo build folder, `target-review-<repo>` (lib/run.sh). It goes once its repo has
 //!   no open review in the reviewer registry and nothing in it was written for a day, and never
 //!   while a build holds its lock, a process holds a file or a directory in it, or a review that
@@ -83,7 +84,7 @@ impl Places {
 /// The kind of name the yaml-json cache makes (lib/yaml.sh's `_yaml_json` and `_ws_effective_json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// `<md5>-<cksum>.json`, `nohash-<cksum>.json` or `merged-v5-<key>-<key>.json`
+    /// `<md5>-<cksum>.json`, `nohash-<cksum>.json`, `merged-v5-<key>-<key>.json`, or a memo `memo-<path>`
     Entry,
     /// one of those, with a writer's `.tmp.XXXXXX` beside it while it is written
     Temp,
@@ -137,9 +138,24 @@ fn stem(s: &str) -> bool {
     }
 }
 
+/// A mktemp suffix: `.tmp.` and six letters and digits at the end of a name.
+fn mktemp_suffix(name: &str) -> bool {
+    name.rsplit_once(".tmp.")
+        .is_some_and(|(_, t)| t.len() == 6 && t.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// The kind of a folder name, or None when the cache does not make it. A temp file ends in a
 /// mktemp suffix of six letters and digits, or (before #231) the writer's pid.
 pub fn kind(name: &str) -> Option<Kind> {
+    // a memo (lib/yaml.sh) of one yaml file's text, `memo-<path>`, and its write's temp `memo-<path>.tmp.XXXXXX`: a path
+    // may itself end in .json, so this is checked before the suffix below
+    if let Some(path) = name.strip_prefix("memo-") {
+        return Some(if mktemp_suffix(path) {
+            Kind::Temp
+        } else {
+            Kind::Entry
+        });
+    }
     if let Some(s) = name.strip_suffix(".json") {
         return stem(s).then_some(Kind::Entry);
     }

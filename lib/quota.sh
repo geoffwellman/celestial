@@ -456,11 +456,70 @@ _cpa_auth_dir() {
   expand "$d"
 }
 
+# THE VAULT LISTINGS, READ ONCE WHILE THE VAULT STANDS (b281). The sign-in listing (_cpa_accounts) and the gateway's
+# account list (gateway_accounts_json) each read every sign-in file, several processes a file, and a steward pass asks
+# them six and seven times, each through a command substitution. A reading is kept under the STAMP it was read under,
+# in the cache directory (a file, so a read in one subshell serves the next): the name and the change time to the
+# nanosecond of each sign-in file, of the config file the pools are read from, and of the two library files that make the
+# text, so an update of cel starts afresh. An edit, an add, a removal or a rename changes the stamp, so a reading under
+# another stamp is never served, and a reading that failed is never kept. The uncached readers (_cpa_accounts_read,
+# _gateway_accounts_read) stay callable: the test compares each memo with its reader after each such change.
+_vault_stamp() { # <vault dir> [<config file>] -> the stamp, one line
+  # -L: an edit behind a linked sign-in file or config changes the file's time, not the link's
+  local lib="${BASH_SOURCE[0]%/*}"
+  stat -L --printf='%n %z;' -- "$1"/*.json "${2:-}" "$lib/quota.sh" "$lib/gateway.sh" 2>/dev/null || true
+}
+
+# The reading kept under <name> when <stamp> is the one it was read under: REPLY holds it, status 0; else status 1.
+_vault_memo_get() { # <name> <stamp>
+  local f s=""
+  REPLY=""
+  [ -n "$2" ] || return 1
+  f="$(_sub_cache_dir)/vault-$1.memo"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  { IFS= read -r s; IFS= read -r -d '' REPLY; } < "$f" || true
+  [ "$s" = "$2" ] && return 0
+  REPLY=""; return 1
+}
+
+# Keeps <text> under <name> for <stamp>, when there is a stamp to keep it under.
+_vault_memo_put() { # <name> <stamp> <text>
+  [ -n "$2" ] || return 0
+  _sub_cache_put "$(_sub_cache_dir)/vault-$1.memo" "$2"$'\n'"$3" || true
+}
+
+# THE GATEWAY'S ACCOUNT LIST, from its memo while its vault and the config its pools are read from stand (gateway.sh
+# gateway_accounts_json). A failed read answers its failure, and keeps nothing.
+_gateway_accounts_memo() {
+  local d stamp out text rc
+  d="$(gateway_auth_dir)"
+  stamp="$(_vault_stamp "$d" "$(cel_config_file)")"
+  if _vault_memo_get gateway-accounts "$stamp"; then printf '%s' "$REPLY"; return 0; fi
+  # the reader's text with its final newline, and its status after a final x that the text cannot reach (the last x is ours)
+  out="$(_gateway_accounts_read; s=$?; printf 'x%s' "$s")"
+  rc="${out##*x}"; text="${out%x*}"
+  [ "$rc" = 0 ] || return "$rc"
+  _vault_memo_put gateway-accounts "$stamp" "$text"
+  printf '%s' "$text"
+}
+
+# The sign-in listing, from its memo while the vault stands (see above). Its text keeps its final newline: callers read it
+# line by line.
+_cpa_accounts() {
+  local d stamp text
+  d="$(_cpa_auth_dir)"
+  stamp="$(_vault_stamp "$d")"
+  if _vault_memo_get cpa-accounts "$stamp"; then printf '%s' "$REPLY"; return 0; fi
+  text="$(_cpa_accounts_read; printf x)"; text="${text%x}"
+  _vault_memo_put cpa-accounts "$stamp" "$text"
+  printf '%s' "$text"
+}
+
 # provider<TAB>account<TAB>label<TAB>file, one line per credential file in the
 # vault. The identity comes out of the FILE (`account.uuid`,
 # `account.email_address`), never the filename: CLIProxyAPI names the file
 # `claude-<hash>-<email>.json` and the hash is not an account.
-_cpa_accounts() {
+_cpa_accounts_read() {
   local d; d="$(_cpa_auth_dir)"
   [ -d "$d" ] || return 0
   local f base p acct label
@@ -1652,7 +1711,7 @@ quota_sign_in() {
   command -v _gateway_accounts_read >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
   local accts cdir cstate vp va vf id file acct f fs rs mt since state why line lines=""
   local -A vacct=()
-  accts="$(_gateway_accounts_read)" \
+  accts="$(_gateway_accounts_memo)" \
     || { jq -nc '{readable: false, why: "the gateway account list cannot be read", accounts: {}}'; return 0; }
   cdir="$(_sub_cache_dir)"
   cstate="$(_sign_path_state "$cdir")"

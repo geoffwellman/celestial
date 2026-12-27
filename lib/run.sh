@@ -5598,7 +5598,7 @@ _run_ppid() { # <pid> -> sets _RUN_PPID
   _RUN_PPID=""
   while IFS=$':\t ' read -r k v; do
     if [ "$k" = PPid ]; then _RUN_PPID="${v//[!0-9]/}"; return 0; fi
-  done < "$(_run_proc_root)/$1/status" 2>/dev/null || true
+  done < "${CEL_PROC_ROOT:-/proc}/$1/status" 2>/dev/null || true
 }
 
 _run_descends() { # <pid> <ancestor> -> sets _RUN_DEPTH (hops up to it)
@@ -5632,7 +5632,8 @@ _run_pane_pid() { # <pane> <cwd> <runtime>
   info="$(herdr pane process-info --pane "$1" 2>/dev/null)" || info=""
   if [[ "$info" =~ \"shell_pid\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then shell="${BASH_REMATCH[1]}"; else shell=""; fi
   if [ -z "$shell" ]; then _RUN_WHY="herdr gives no shell pid for pane $1"; return 1; fi
-  for d in "$(_run_proc_root)"/[0-9]*; do
+  # the proc root `_run_proc_root` names, read inline: `_run_proc_root` is a subshell, a start per pane looked up
+  for d in "${CEL_PROC_ROOT:-/proc}"/[0-9]*; do
     pid="${d##*/}"
     [ "$pid" != "$shell" ] || continue
     [ -r "$d/cmdline" ] || continue
