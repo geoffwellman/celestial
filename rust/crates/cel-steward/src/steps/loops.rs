@@ -389,11 +389,19 @@ pub(crate) fn settle(
         return false;
     }
     let mut refused = false;
+    let mut lost = 0;
     for f in findings {
         if !send(f) {
-            judge::unsend(st, before, f);
+            if !judge::unsend(st, before, f) {
+                lost += 1;
+            }
             refused = true;
         }
+    }
+    if lost > 0 {
+        crate::say::warn(&format!(
+            "steward: {lost} loop end(s) were refused and could not be held for the next pass, so they are lost"
+        ));
     }
     if refused && !save(path, st) {
         crate::say::warn(

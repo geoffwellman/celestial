@@ -265,6 +265,8 @@ pub struct Sess {
     pub burst: Option<i64>,
     pub burst_n: usize,
     pub lp: Option<Lp>,
+    /// An ended loop whose end is not said yet, held while a newer loop replaces it (see [`apply_row`]).
+    pub prev: Option<Lp>,
     pub alarm: Option<Alarm>,
     /// The session file the reader last read, and the byte it read to.
     pub file: String,
@@ -356,28 +358,41 @@ pub fn session_of(f: &Finding) -> &str {
 }
 
 /// A finding whose send was refused: the flags it set go back to what `before` held, so the next pass decides it again.
-/// Only flags come back (the alarm, the loop's word and its notices); the counts, the rows and the reader's place stay
-/// as read. A loop that began in this pass had no flags before it, so its flags go back to unset.
-pub fn unsend(st: &mut State, before: &State, f: &Finding) {
+/// The alarm, the loop's word and its notices come back; the counts, the rows and the reader's place stay as read. A loop
+/// is matched by its start, not its row: the same text typed again keeps its row. The end of a loop that is no longer the
+/// session's current one goes back to `prev`. False when it cannot go back, because a newer loop's end holds that slot:
+/// the end is lost, and the caller counts it.
+pub fn unsend(st: &mut State, before: &State, f: &Finding) -> bool {
     let sid = session_of(f);
     let Some(e) = st.sessions.get_mut(sid) else {
-        return;
+        return true;
     };
-    e.alarm = before.sessions.get(sid).and_then(|w| w.alarm);
+    let was = before.sessions.get(sid);
+    e.alarm = was.and_then(|w| w.alarm);
+    if let Finding::Notice(n) = f {
+        if !n.start && e.lp.as_ref().is_none_or(|l| l.started != n.lp.started) {
+            if e.prev.is_some() {
+                return false;
+            }
+            let mut back = n.lp.clone();
+            back.said_end = false;
+            e.prev = Some(back);
+            return true;
+        }
+    }
     let Some(l) = e.lp.as_mut() else {
-        return;
+        return true;
     };
-    let w = before
-        .sessions
-        .get(sid)
+    let w = was
         .and_then(|w| w.lp.as_ref())
-        .filter(|w| w.row == l.row);
+        .filter(|w| w.started == l.started);
     match f {
         Finding::Told(_) => l.told = w.is_some_and(|w| w.told),
         Finding::Notice(n) if n.start => l.said_start = w.is_some_and(|w| w.said_start),
         Finding::Notice(_) => l.said_end = w.is_some_and(|w| w.said_end),
         Finding::Taken(_) => {}
     }
+    true
 }
 
 /// The fingerprint a session's word to core is filed under.
@@ -488,16 +503,18 @@ pub fn judge(
     // at the same second a /loop comes before the message it sends, and a message before the turn it prompted: the
     // order they were pushed in (rows, then messages, then turns), which a stable sort keeps
     evs.sort_by_key(|t| t.at);
+    // the ends that a third loop in a pass must say first (see apply_row), before the notices of this pass
+    let mut early: Vec<Finding> = Vec::new();
     for t in evs {
         let e = session(st, &t.sid, live);
         match t.ev {
-            Ev::Row(id, cmd) => apply_row(e, t.at, id, cmd),
+            Ev::Row(id, cmd) => apply_row(e, &t.sid, t.at, id, cmd, &mut early),
             Ev::Msg(key) => apply_msg(e, t.at, key),
             Ev::Hint(key) => apply_hint(e, key),
             Ev::Spend(usd) => apply_spend(e, t.at, usd),
         }
     }
-    let mut out = Vec::new();
+    let mut out = early;
     let firsts: Vec<&str> = seen
         .iter()
         .filter(|s| s.first)
@@ -557,7 +574,7 @@ fn apply_hint(e: &mut Sess, key: u64) {
     }
 }
 
-fn apply_row(e: &mut Sess, at: i64, row: i64, cmd: Cmd) {
+fn apply_row(e: &mut Sess, sid: &str, at: i64, row: i64, cmd: Cmd, early: &mut Vec<Finding>) {
     let active = e.lp.as_ref().is_some_and(|l| l.end.is_none());
     match cmd {
         Cmd::Off => {
@@ -587,6 +604,22 @@ fn apply_row(e: &mut Sess, at: i64, row: i64, cmd: Cmd) {
                     l.last_act = at;
                 }
             } else {
+                // The loop it replaces has ended. Its end is not said yet when its start was said and its end is not: that
+                // end is held in `prev` until notice_checks says it, so the owner hears the loops in the order they ended.
+                // A third loop in the same pass finds `prev` held already: that older end is said now, into this pass's
+                // findings and before the newer loop's start, so it is never dropped. A loop whose start was never said
+                // has no end the owner was told of, so nothing is held for it.
+                if let Some(old) = e.lp.take() {
+                    if old.kind != Kind::Accident
+                        && old.end.is_some()
+                        && old.said_start
+                        && !old.said_end
+                    {
+                        if let Some(held) = e.prev.replace(old) {
+                            early.push(ended_notice(sid, e, held));
+                        }
+                    }
+                }
                 e.lp = Some(Lp {
                     kind,
                     bound,
@@ -797,6 +830,20 @@ fn alarm_checks(
     }
 }
 
+/// The owner's end notice for a loop that is no longer the session's current one: its own runs and cost.
+fn ended_notice(sid: &str, e: &Sess, mut l: Lp) -> Finding {
+    l.said_end = true;
+    Finding::Notice(Notice {
+        start: false,
+        sid: sid.to_string(),
+        ws: e.ws.clone(),
+        label: e.label.clone(),
+        version: e.version.clone(),
+        partial: e.covered_from.is_some_and(|c| l.started < c),
+        lp: l,
+    })
+}
+
 /// The owner hears of a loop with its request (or a gated one) once when it starts and once when it ends.
 fn notice_checks(
     now: i64,
@@ -816,6 +863,13 @@ fn notice_checks(
     if e.label.is_empty() {
         return;
     }
+    if e.open_first && !complete {
+        return;
+    }
+    // the held end of a loop that a newer one replaced, said before the newer one's start (see apply_row)
+    if let Some(p) = e.prev.take() {
+        out.push(ended_notice(sid, e, p));
+    }
     let Some(l) = e.lp.as_mut() else { return };
     if l.kind == Kind::Accident {
         return;
@@ -825,9 +879,6 @@ fn notice_checks(
     // start nor its end is said. A loop still on whose last send is older than RECENT gets no start, and its end is said.
     // (The history keeps one row per text, so a bare /loop typed later in another session can hide this loop's end; a
     // start is then not said.)
-    if e.open_first && !complete {
-        return;
-    }
     if first && l.end.is_some() {
         l.said_start = true;
         l.said_end = true;
@@ -1160,6 +1211,7 @@ fn sess_value(e: &Sess) -> Value {
         ("burst", opt_int(e.burst)),
         ("burst_n", int(e.burst_n as i64)),
         ("lp", e.lp.as_ref().map_or(Value::Null, lp_value)),
+        ("prev", e.prev.as_ref().map_or(Value::Null, lp_value)),
         ("alarm", e.alarm.as_ref().map_or(Value::Null, alarm_value)),
         ("file", Value::str(e.file.clone())),
         ("offset", int(e.offset as i64)),
@@ -1203,6 +1255,10 @@ fn sess_of(v: &Value) -> Sess {
         burst: get_i(v, "burst"),
         burst_n: get_i(v, "burst_n").unwrap_or(0).max(0) as usize,
         lp: match v.get("lp") {
+            Some(l) if matches!(l, Value::Obj(_)) => Some(lp_of(l)),
+            _ => None,
+        },
+        prev: match v.get("prev") {
             Some(l) if matches!(l, Value::Obj(_)) => Some(lp_of(l)),
             _ => None,
         },
@@ -2640,6 +2696,256 @@ mod tests {
         assert!(
             matches!(n.as_slice(), [e] if e.start),
             "its sends are recent at the last pass, so its start is said: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_loop_replaced_in_one_pass_says_its_end_with_its_own_runs_and_then_the_new_start() {
+        let mut st = State::default();
+        let r1 = [row(30, T0, 1, Cmd::Request(Bound::Open))];
+        let fs = tick(
+            &mut st,
+            T0 + 5,
+            &r1,
+            &[seen("alpha-orch", &[(T0 + 10, WISH), (T0 + 20, WISH)], &[])],
+        );
+        assert_eq!(
+            notices(&fs).len(),
+            1,
+            "pass 1: the first loop's start: {fs:?}"
+        );
+        // pass 2: a bare /loop ends it, and a new request follows inside the same tick
+        let rows = [
+            row(31, T0 + 100, 2, Cmd::Bare),
+            row(32, T0 + 101, 3, Cmd::Request(Bound::Open)),
+        ];
+        let fs = tick(
+            &mut st,
+            T0 + 110,
+            &rows,
+            &[seen("alpha-orch", &[], &[(T0 + 30, 0.5)])],
+        );
+        let n = notices(&fs);
+        assert_eq!(
+            n.len(),
+            2,
+            "the first loop's end, then the second loop's start: {fs:?}"
+        );
+        assert!(!n[0].start && n[0].lp.started == T0, "{fs:?}");
+        let (_, happened) = notice_text(n[0], &|t| t.to_string());
+        assert!(
+            happened.contains("cost $0.50") && happened.contains("runs from"),
+            "its own runs and cost: {happened}"
+        );
+        assert!(n[1].start && n[1].lp.started == T0 + 101, "{fs:?}");
+    }
+
+    #[test]
+    fn a_refused_end_is_said_once_when_a_new_loop_comes_before_its_retry() {
+        let mut st = State::default();
+        let r1 = [row(40, T0, 1, Cmd::Request(Bound::Open))];
+        let fs = tick(
+            &mut st,
+            T0 + 5,
+            &r1,
+            &[seen("alpha-orch", &[(T0 + 10, WISH)], &[])],
+        );
+        assert_eq!(notices(&fs).len(), 1);
+        let before = st.clone();
+        let fs = tick(
+            &mut st,
+            T0 + 100,
+            &[row(41, T0 + 100, 2, Cmd::Bare)],
+            &[seen("alpha-orch", &[], &[])],
+        );
+        assert!(
+            matches!(notices(&fs).as_slice(), [e] if !e.start),
+            "the end is said: {fs:?}"
+        );
+        assert!(
+            unsend(&mut st, &before, &fs[0]),
+            "the refused end goes back"
+        );
+        let fs = tick(
+            &mut st,
+            T0 + 200,
+            &[row(42, T0 + 200, 3, Cmd::Request(Bound::Open))],
+            &[seen("alpha-orch", &[], &[])],
+        );
+        let n = notices(&fs);
+        assert!(
+            n.len() == 2 && !n[0].start && n[0].lp.started == T0 && n[1].start,
+            "the held end, then the new start: {fs:?}"
+        );
+        let fs = tick(&mut st, T0 + 210, &[], &[seen("alpha-orch", &[], &[])]);
+        assert!(
+            notices(&fs).is_empty(),
+            "the end is said once, not again: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn the_same_text_typed_again_is_not_taken_for_the_loop_it_replaces() {
+        let mut st = State::default();
+        let r1 = [row(50, T0, 1, Cmd::Request(Bound::Open))];
+        tick(
+            &mut st,
+            T0 + 5,
+            &r1,
+            &[seen("alpha-orch", &[(T0 + 10, WISH)], &[])],
+        );
+        let before = st.clone();
+        // the same request is typed again after a bare /loop, and keeps its row
+        let rows = [
+            row(51, T0 + 100, 2, Cmd::Bare),
+            row(50, T0 + 101, 3, Cmd::Request(Bound::Open)),
+        ];
+        let fs = tick(&mut st, T0 + 110, &rows, &[seen("alpha-orch", &[], &[])]);
+        let at = fs
+            .iter()
+            .position(|f| matches!(f, Finding::Notice(n) if n.start))
+            .expect("the second loop's start");
+        assert!(
+            unsend(&mut st, &before, &fs[at]),
+            "the refused start goes back"
+        );
+        let fs = tick(&mut st, T0 + 120, &[], &[seen("alpha-orch", &[], &[])]);
+        assert!(
+            matches!(notices(&fs).as_slice(), [e] if e.start && e.lp.started == T0 + 101),
+            "its start is said again, once: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_state_file_without_the_held_end_field_still_reads() {
+        let mut st = State::default();
+        let r1 = [row(60, T0, 1, Cmd::Request(Bound::Open))];
+        tick(
+            &mut st,
+            T0 + 5,
+            &r1,
+            &[seen("alpha-orch", &[(T0 + 10, WISH)], &[])],
+        );
+        let text = st.to_json();
+        assert!(
+            text.contains("\"prev\":null"),
+            "the field is written as null: {text}"
+        );
+        let old = text.replacen(",\"prev\":null", "", 1);
+        let back = State::from_json(&old);
+        assert!(back.sessions[SID].prev.is_none());
+        assert_eq!(back.sessions[SID].lp.as_ref().map(|l| l.started), Some(T0));
+    }
+
+    #[test]
+    fn a_held_end_survives_the_state_file() {
+        let mut st = State::default();
+        let r1 = [row(61, T0, 1, Cmd::Request(Bound::Open))];
+        tick(
+            &mut st,
+            T0 + 5,
+            &r1,
+            &[seen("alpha-orch", &[(T0 + 10, WISH)], &[])],
+        );
+        let before = st.clone();
+        let rows = [
+            row(62, T0 + 100, 2, Cmd::Bare),
+            row(63, T0 + 101, 3, Cmd::Request(Bound::Open)),
+        ];
+        let fs = tick(&mut st, T0 + 110, &rows, &[seen("alpha-orch", &[], &[])]);
+        assert!(unsend(&mut st, &before, &fs[0]), "the first end is refused");
+        let back = State::from_json(&st.to_json());
+        let held = back.sessions[SID]
+            .prev
+            .as_ref()
+            .map(|l| (l.started, l.said_end));
+        assert_eq!(held, Some((T0, false)), "the held end is still held");
+    }
+
+    #[test]
+    fn a_third_loop_in_one_pass_says_the_held_end_first_and_a_second_refused_end_is_lost() {
+        let mut st = State::default();
+        let r1 = [row(70, T0, 1, Cmd::Request(Bound::Open))];
+        tick(
+            &mut st,
+            T0 + 5,
+            &r1,
+            &[seen("alpha-orch", &[(T0 + 10, WISH)], &[])],
+        );
+        let before = st.clone();
+        let rows = [
+            row(71, T0 + 100, 2, Cmd::Bare),
+            row(72, T0 + 101, 3, Cmd::Request(Bound::Open)),
+        ];
+        let fs = tick(&mut st, T0 + 110, &rows, &[seen("alpha-orch", &[], &[])]);
+        assert_eq!(
+            notices(&fs).len(),
+            2,
+            "pass 2: the first end, the second start: {fs:?}"
+        );
+        // the first end is refused: it is held again for the next pass
+        assert!(unsend(&mut st, &before, &fs[0]));
+        let before = st.clone();
+        // pass 3: the second loop ends and a third begins: the held first end is said first, then the second's end
+        let rows = [
+            row(73, T0 + 200, 4, Cmd::Bare),
+            row(74, T0 + 201, 5, Cmd::Request(Bound::Open)),
+        ];
+        let fs = tick(&mut st, T0 + 210, &rows, &[seen("alpha-orch", &[], &[])]);
+        let n = notices(&fs);
+        assert!(
+            n.len() == 3
+                && !n[0].start
+                && n[0].lp.started == T0
+                && !n[1].start
+                && n[1].lp.started == T0 + 101
+                && n[2].start,
+            "the held end first, then the second end, then the third start: {fs:?}"
+        );
+        // both ends are refused: the first goes back to the held slot, the second cannot, and that loss is reported
+        assert!(
+            unsend(&mut st, &before, &fs[0]),
+            "the first end goes back to the held slot"
+        );
+        assert!(
+            !unsend(&mut st, &before, &fs[1]),
+            "the second end cannot go back: it is lost"
+        );
+        let fs = tick(&mut st, T0 + 220, &[], &[seen("alpha-orch", &[], &[])]);
+        assert!(
+            matches!(notices(&fs).as_slice(), [e] if !e.start && e.lp.started == T0),
+            "the held first end is said on the next pass: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn an_end_already_said_is_not_said_again_when_a_new_loop_comes() {
+        let mut st = State::default();
+        tick(
+            &mut st,
+            T0 + 5,
+            &[row(80, T0, 1, Cmd::Request(Bound::Open))],
+            &[seen("alpha-orch", &[(T0 + 10, WISH)], &[])],
+        );
+        let fs = tick(
+            &mut st,
+            T0 + 100,
+            &[row(81, T0 + 100, 2, Cmd::Bare)],
+            &[seen("alpha-orch", &[], &[])],
+        );
+        assert!(
+            matches!(notices(&fs).as_slice(), [e] if !e.start),
+            "the end is said: {fs:?}"
+        );
+        let fs = tick(
+            &mut st,
+            T0 + 200,
+            &[row(82, T0 + 200, 3, Cmd::Request(Bound::Open))],
+            &[seen("alpha-orch", &[], &[])],
+        );
+        assert!(
+            matches!(notices(&fs).as_slice(), [e] if e.start),
+            "only the new start, not the old end again: {fs:?}"
         );
     }
 
