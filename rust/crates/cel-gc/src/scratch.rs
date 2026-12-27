@@ -81,6 +81,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-hooks-{}-{tag}",
     "cel-inbox-flock-{}",
     "cel-inbox-launch-{}",
+    "cel-inbox-print-{}",
     "cel-inbox-race-{}",
     "cel-index-cache-{}",
     "cel-index-same-{}",
