@@ -17,7 +17,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 /// The mailboxes of one inbox directory.
 pub trait Mailboxes: Send + Sync {
@@ -154,8 +154,27 @@ pub fn append_batch(held: &dyn Held, lines: &[String]) -> io::Result<Vec<(usize,
 pub struct Trouble {
     /// The file and what the system said of it.
     pub reason: String,
-    /// When the first look of this trouble failed, on the wall clock.
-    pub since: SystemTime,
+    /// When the first look of this trouble failed: the clock the limits are measured on.
+    pub since: Instant,
+    /// The same moment on the wall clock: for the words only, never for a limit.
+    pub wall: SystemTime,
+}
+
+impl Trouble {
+    /// A trouble that begins now.
+    pub fn begin(reason: String) -> Trouble {
+        let (since, wall) = clocks();
+        Trouble {
+            reason,
+            since,
+            wall,
+        }
+    }
+}
+
+/// Now, on the monotonic clock and on the wall clock (see [`Trouble`]).
+pub fn clocks() -> (Instant, SystemTime) {
+    (Instant::now(), SystemTime::now())
 }
 
 /// What a failed read of `path` says: the file, and what the system said. An error
@@ -547,7 +566,7 @@ struct Followed {
     /// What the last look failed on, and since when; None while the mail reads.
     trouble: Option<Trouble>,
     /// When the mail began to change under every look, and none read it.
-    moved: Option<SystemTime>,
+    moved: Option<(Instant, SystemTime)>,
 }
 
 impl Followed {
@@ -574,12 +593,7 @@ impl Followed {
     fn fail(&mut self, reason: String) {
         match &mut self.trouble {
             Some(t) => t.reason = reason,
-            None => {
-                self.trouble = Some(Trouble {
-                    reason,
-                    since: SystemTime::now(),
-                })
-            }
+            None => self.trouble = Some(Trouble::begin(reason)),
         }
     }
 
@@ -647,7 +661,7 @@ impl Followed {
         // bring-back sizes a file before it writes it. Otherwise the next look asks again.
         if self.marks() != now {
             self.seen = None;
-            self.moved.get_or_insert_with(SystemTime::now);
+            self.moved.get_or_insert_with(clocks);
             return Ok(Vec::new());
         }
         let merged = merge(archived, lines);
@@ -689,12 +703,13 @@ impl Follow for Followed {
 
     fn trouble(&self) -> Option<Trouble> {
         self.trouble.clone().or_else(|| {
-            self.moved.map(|since| Trouble {
+            self.moved.map(|(since, wall)| Trouble {
                 reason: format!(
                     "{}: its mail kept changing while it was read",
                     self.path.display()
                 ),
                 since,
+                wall,
             })
         })
     }

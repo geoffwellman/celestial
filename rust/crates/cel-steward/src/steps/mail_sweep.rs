@@ -106,27 +106,70 @@ fn carries(s: &Mailbox) -> bool {
     matches!(s, Mailbox::Read | Mailbox::Absent)
 }
 
-/// Takes back the word told to core about `ws`'s mailbox, now that its trouble has ended
-/// in the way `said` names. The word sits in another workspace's root mailbox (see
-/// `trouble_sweep`): it is taken back there, and its record forgotten, only when that
-/// workspace can take a write and its open word can be read. Otherwise the next tick
-/// tries again.
-fn take_back(t: &mut Tick, states: &[(String, Mailbox)], ws: &str, said: &str) {
-    let told_key = format!("mailbox-unreadable-told-{ws}");
+/// The workspaces the word about `ws` went through (its record lists them, see
+/// `trouble_sweep`) that are still registered. One no longer registered takes no word back,
+/// so it leaves the record here.
+fn told_through(t: &mut Tick, states: &[(String, Mailbox)], told_key: &str) -> Vec<String> {
+    let all = t.state.record(told_key);
+    let kept: Vec<String> = all
+        .iter()
+        .filter(|w| states.iter().any(|(x, _)| x == *w))
+        .cloned()
+        .collect();
+    if kept.len() != all.len() {
+        write_told(t, told_key, &kept);
+    }
+    kept
+}
+
+/// Records the workspaces a word went through; none left drops the record.
+fn write_told(t: &mut Tick, told_key: &str, targets: &[String]) {
+    if targets.is_empty() {
+        t.state.forget(told_key);
+    } else {
+        let v: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let _ = t.state.set(told_key, &v);
+    }
+}
+
+/// Clears the word about `ws` in each of `targets` whose mailbox reads now, saying `said`.
+/// Returns the targets that cannot take a write yet: their word stays open, and is taken
+/// back on a later tick, once they read.
+fn clear_in(
+    t: &mut Tick,
+    states: &[(String, Mailbox)],
+    targets: Vec<String>,
+    ws: &str,
+    said: &str,
+) -> Vec<String> {
     let fp = format!("mailbox-unreadable-{ws}");
-    let Some(target) = t.state.value(&told_key) else {
-        return;
-    };
-    let target_carries = states.iter().any(|(w, s)| *w == target && carries(s));
-    if target_carries
-        && t.inbox
+    let mut waiting = Vec::new();
+    for target in targets {
+        if !states.iter().any(|(w, s)| *w == target && carries(s)) {
+            waiting.push(target);
+        } else if t
+            .inbox
             .open_fp_ids(&target, &fp, "steward", "root")
             .is_some()
-    {
-        t.inbox
-            .clear(&target, &fp, &format!("the mailbox of {ws} {said}"), "root");
-        t.state.forget(&told_key);
+        {
+            t.inbox
+                .clear(&target, &fp, &format!("the mailbox of {ws} {said}"), "root");
+        }
     }
+    waiting
+}
+
+/// Takes back the word told to core about `ws`'s mailbox, now that its trouble has ended in
+/// the way `said` names: in each workspace it went through that can take a write, and its
+/// record forgotten once none is left waiting. Otherwise the next tick tries again.
+fn take_back(t: &mut Tick, states: &[(String, Mailbox)], ws: &str, said: &str) {
+    let told_key = format!("mailbox-unreadable-told-{ws}");
+    let targets = told_through(t, states, &told_key);
+    if targets.is_empty() {
+        return;
+    }
+    let waiting = clear_in(t, states, targets, ws, said);
+    write_told(t, &told_key, &waiting);
 }
 
 /// Tells core, once, that a mailbox has not been readable for ten minutes. Core reads
@@ -136,21 +179,57 @@ fn take_back(t: &mut Tick, states: &[(String, Mailbox)], ws: &str, said: &str) {
 fn trouble_sweep(t: &mut Tick, states: &[(String, Mailbox)]) -> Step<()> {
     let limit = trouble_secs();
     let now = epoch_secs();
-    let readable: Option<String> = states
-        .iter()
-        .find(|(_, s)| carries(s))
-        .map(|(ws, _)| ws.clone());
+    // A workspace gone from the registry: the word about it is taken back where its target
+    // reads, and its records are dropped once no word is left waiting.
+    let registered = |ws: &str| states.iter().any(|(w, _)| w == ws);
+    for key in t.state.keys("mailbox-unreadable-told-") {
+        let ws = key["mailbox-unreadable-told-".len()..].to_string();
+        if registered(&ws) {
+            continue;
+        }
+        let targets = told_through(t, states, &key);
+        let waiting = clear_in(t, states, targets, &ws, "is not registered any more");
+        write_told(t, &key, &waiting);
+        t.state.forget(&format!("mailbox-unreadable-since-{ws}"));
+    }
+    for key in t.state.keys("mailbox-unreadable-since-") {
+        if !registered(&key["mailbox-unreadable-since-".len()..]) {
+            t.state.forget(&key);
+        }
+    }
     for (ws, state) in states {
         let since_key = format!("mailbox-unreadable-since-{ws}");
         let told_key = format!("mailbox-unreadable-told-{ws}");
         let fp = format!("mailbox-unreadable-{ws}");
         match state {
             Mailbox::Unreadable(reason) => {
-                let since = t.state.first_seen(&since_key);
-                if now - since < limit || t.state.has(&told_key) {
+                let mut since = t.state.first_seen(&since_key);
+                // This clock is the wall clock, shared by every process that reads the record, so a
+                // jump moves it. A first sight ahead of now means the clock went back: its age is
+                // unknown, so the trouble is taken as having lasted the limit. The silence then
+                // never outlasts the jump (it ends at once), and a forward jump tells early by at
+                // most its own size.
+                if since > now {
+                    since = now - limit;
+                    let _ = t.state.set(&since_key, &[&since.to_string()]);
+                }
+                if now - since < limit {
                     continue;
                 }
-                let Some(target) = readable.as_deref() else {
+                // The word is told through a workspace whose mailbox reads. One that went through
+                // a workspace that no longer reads, or no longer exists, is told again, once.
+                let mut told = told_through(t, states, &told_key);
+                if told
+                    .iter()
+                    .any(|w| states.iter().any(|(x, s)| x == w && carries(s)))
+                {
+                    continue;
+                }
+                let Some(target) = states
+                    .iter()
+                    .find(|(w, s)| carries(s) && !told.contains(w))
+                    .map(|(w, _)| w.clone())
+                else {
                     warn(&format!(
                         "steward: the mailbox of {ws} cannot be read and no readable mailbox is left to tell core through"
                     ));
@@ -160,8 +239,9 @@ fn trouble_sweep(t: &mut Tick, states: &[(String, Mailbox)]) -> Step<()> {
                     "steward: the mailbox of {ws} cannot be read: {reason}; since {}, ten minutes or more. Mail for {ws} waits unseen until it can be read again, and the steward takes this back then. Core reads root's mail in every workspace, so this is in {target}'s root mailbox.",
                     iso_local(since)
                 );
-                if t.inbox.send(target, "root", "escalation", &fp, &msg) {
-                    let _ = t.state.set(&told_key, &[target]);
+                if t.inbox.send(&target, "root", "escalation", &fp, &msg) {
+                    told.push(target);
+                    write_told(t, &told_key, &told);
                 }
             }
             Mailbox::Read => {
