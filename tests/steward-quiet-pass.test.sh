@@ -86,7 +86,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # workspace.yaml once per workspace (rust steps/solo.rs, steps/wsyaml.rs). The registry is read once per pass, which the
 # orchestrators' step gains from too. solo_sweep 706 -> 9, team_sweep 75 -> 23, pipeline_runs 144 -> 35, orchestrators
 # 205 -> 153. The bound fell from 4420 to 3481: a cut.
-QP_BOUND=3481
+# THE LOOK FOR AN AGENT THAT RUNS TWICE starts no process per agent (b281 part 7): 3481 to 3476. The rest of that part is
+# about agents on Rex, and this box has none: a box with four of them went from 4957 to 4607.
+QP_BOUND=3476
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
