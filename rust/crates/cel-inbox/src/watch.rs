@@ -104,21 +104,38 @@ fn trouble_record(ws: &str, who: &str) -> PathBuf {
 /// How long a record of a told trouble may stand: a day (see `read_record`).
 const RECORD_DAY: Duration = Duration::from_secs(86_400);
 
-/// What the mailbox's file is, for a record of a told trouble: inode, mode, size and change
-/// time. A repair or a new break moves the change time, even a repair that puts the mode back.
-/// `absent` when there is no file.
+/// What the workspace's mail files are, for a record of a told trouble: a repair and a new break
+/// of the file at fault change it, even a repair that puts the old mode back. The store's file
+/// where the store holds the mail (its mailbox file is closed then, and a look by the steward
+/// moves that one's change time); else the mailbox file and the store's, since a store that says
+/// nothing leaves the mailbox file as the answer to where the mail is.
 fn mailbox_fp(ctx: &Ctx, ws: &str) -> String {
-    match std::fs::metadata(ctx.mail.path(ws)) {
-        Ok(m) => format!(
-            "{}:{:o}:{}:{}.{:09}",
-            m.ino(),
-            m.mode(),
-            m.size(),
-            m.ctime(),
-            m.ctime_nsec()
-        ),
-        Err(_) => "absent".to_string(),
+    let path = ctx.mail.path(ws);
+    let db = path.with_file_name(format!("{ws}.db"));
+    if path == db {
+        return file_fp(&db, true);
     }
+    format!("{},{}", file_fp(&path, false), file_fp(&db, true))
+}
+
+/// One file's inode, mode and change time; `-` when it is not there. Without `writes`, a change
+/// time that is the time of the last write is left out: a chmod moves the change time alone, and
+/// a line added moves both. New mail is no repair, and must not tell a cursor's trouble again.
+fn file_fp(p: &Path, writes: bool) -> String {
+    let Ok(m) = std::fs::metadata(p) else {
+        return "-".to_string();
+    };
+    let changed = (m.ctime(), m.ctime_nsec());
+    if !writes && changed == (m.mtime(), m.mtime_nsec()) {
+        return format!("{}:{:o}", m.ino(), m.mode());
+    }
+    format!("{}:{:o}:{}.{:09}", m.ino(), m.mode(), changed.0, changed.1)
+}
+
+/// `who` has read its mail in `ws`: a trouble a wait told it of is over, and the next one is new,
+/// whatever the files look like.
+pub(crate) fn trouble_over(ws: &str, who: &str) {
+    let _ = std::fs::remove_file(trouble_record(ws, who));
 }
 
 /// The moment a told trouble began, and the mailbox as it was when told, from a record less than a
@@ -917,6 +934,34 @@ impl Drop for StderrMute {
 
 #[cfg(test)]
 mod tests {
+    /// A line added leaves a mailbox's print as it was; a chmod there and back does not. A
+    /// store's print moves with a write too.
+    #[test]
+    fn a_print_of_a_file_tells_a_repair_from_new_mail() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("cel-inbox-print-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("w.jsonl");
+        std::fs::write(&p, "{}\n").unwrap();
+        // longer than a step of the clock the times are taken from
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(30));
+        let (mail, store) = (super::file_fp(&p, false), super::file_fp(&p, true));
+        pause();
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(b"{}\n").unwrap();
+        assert_eq!(super::file_fp(&p, false), mail, "new mail is no repair");
+        assert_ne!(super::file_fp(&p, true), store, "a store that was written");
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        pause();
+        for m in [0o000, mode] {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(m)).unwrap();
+        }
+        assert_ne!(super::file_fp(&p, false), mail, "a chmod there and back");
+        assert_eq!(super::file_fp(&d.join("none"), false), "-");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn a_deleted_file_in_the_watched_folder_wakes_the_watch() {
         let d = std::env::temp_dir().join(format!("cel-inotify-{}", std::process::id()));

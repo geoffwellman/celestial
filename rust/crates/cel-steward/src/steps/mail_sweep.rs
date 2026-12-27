@@ -178,7 +178,6 @@ fn take_back(t: &mut Tick, states: &[(String, Mailbox)], ws: &str, said: &str) {
 /// again. The first sight of each trouble is its own state record (`first_seen`).
 fn trouble_sweep(t: &mut Tick, states: &[(String, Mailbox)]) -> Step<()> {
     let limit = trouble_secs();
-    let now = epoch_secs();
     // A workspace gone from the registry: the word about it is taken back where its target
     // reads, and its records are dropped once no word is left waiting.
     let registered = |ws: &str| states.iter().any(|(w, _)| w == ws);
@@ -204,6 +203,9 @@ fn trouble_sweep(t: &mut Tick, states: &[(String, Mailbox)]) -> Step<()> {
         match state {
             Mailbox::Unreadable(reason) => {
                 let mut since = t.state.first_seen(&since_key);
+                // Read after it, for each workspace: a first sight is recorded by the clock of its
+                // own moment, seconds into a slow tick, and must not look ahead of now.
+                let now = epoch_secs();
                 // This clock is the wall clock, shared by every process that reads the record, so a
                 // jump moves it. A first sight ahead of now means the clock went back: its age is
                 // unknown, so the trouble is taken as having lasted the limit. The silence then
