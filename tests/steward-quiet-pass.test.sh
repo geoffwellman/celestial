@@ -31,7 +31,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # per PR is 40 more here, and fails. The state check's builtin read (no awk per verdict)
 # brought it from 5440 to 5420, and a climb to the workspace with no dirname per level to
 # 5406 - and to the same count wherever the checkout is (CI's is deeper than a sandbox's).
-QP_BOUND=5406
+# The review memo (b281: review_extra_entries answers a repo's entries from its kept read
+# while workspace.yaml reads the same) brought it from 5406 to 5166.
+QP_BOUND=5166
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
@@ -270,4 +272,48 @@ test_quiet_pass_on_a_made_up_box_starts_no_more_than_its_bound() {
   echo "warm pass total: $QP_PASS process starts (bound $QP_BOUND)" >&2
   sp_teardown
   [ "$QP_PASS" -le "$QP_BOUND" ]
+}
+
+# THE MEMO AND THE READER, ONE TABLE (b281): review_extra_entries answers from its memo while workspace.yaml
+# reads the same, and the uncached reader answers the same file. Each step runs both on the file as it reads
+# then, and the status and the output must agree. A failed read is said and never kept (step 2).
+_b281_memo_pair() { # <wsdir> <step>: the uncached reader's answer and the memo's, the same status and output
+  local a="$T/memo-reader.$2" b="$T/memo-memo.$2" ra rb
+  _review_extra_entries_read "$1" r1 > "$a" 2>/dev/null; ra=$?
+  review_extra_entries "$1" r1 > "$b" 2>/dev/null; rb=$?
+  [ "$ra" = "$rb" ] && cmp -s "$a" "$b"
+}
+test_b281_review_entries_memo_answers_what_the_reader_answers() {
+  sp_setup || return 1
+  local d="$T/memo-ws" ok=1 valid changed bad none
+  mkdir -p "$d"
+  valid='name: w
+review:
+  extra:
+    - kind: review
+      focus: security
+      paths: ["src/**"]
+repos:
+  - name: r1'
+  changed="${valid/src\/\*\*/docs/**}"
+  bad='name: w
+review:
+  bogus: 1
+repos:
+  - name: r1'
+  none='name: w
+repos:
+  - name: r1'
+  # 1: a policy read, read again (kept), then changed on disk
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 1a || ok=0
+  _b281_memo_pair "$d" 1b || ok=0
+  printf '%s\n' "$changed" > "$d/workspace.yaml"; _b281_memo_pair "$d" 1c || ok=0
+  # 2: a malformed policy is said and not kept; a fixed one is read at once
+  printf '%s\n' "$bad" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2a || ok=0
+  _b281_memo_pair "$d" 2b || ok=0
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2c || ok=0
+  # 3: no review policy at all answers []
+  printf '%s\n' "$none" > "$d/workspace.yaml"; _b281_memo_pair "$d" 3a || ok=0
+  sp_teardown
+  [ "$ok" = 1 ]
 }

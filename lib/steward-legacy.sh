@@ -128,7 +128,8 @@ _steward_solo_sweep() { # [agents-json]
       # subshell) reuse this tick's one listing per repo (solo_owned_prs_load)
       if [ "${_SOLO_OWNED_REUSE:-0}" = 1 ]; then
         while IFS= read -r repo; do
-          [ -z "$repo" ] || solo_owned_prs_load "$wsdir" "$repo" || true
+          # the repo's review policy too (review-policy.sh review_extra_entries): kept for this tick's subshells
+          [ -z "$repo" ] || { solo_owned_prs_load "$wsdir" "$repo" || true; review_extra_entries "$wsdir" "$repo" >/dev/null 2>&1 || true; }
         done < <(ws_product_repos "$wsdir" "$product")
       fi
       while IFS=$'\t' read -r repo pr head; do
