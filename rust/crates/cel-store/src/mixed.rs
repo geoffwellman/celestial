@@ -8,11 +8,10 @@
 
 use crate::db::{self, IoExt, Store};
 use crate::holder::{holder, holder_by, Holder};
-use cel_format::follow::{file_after, file_all, file_mark, merge, read_lines, Line, Track};
+use cel_format::follow::{file_after, file_all, lines_with_last, merge, Line, Track};
 use cel_format::mailboxes::{Files, Follow, Held, Mailboxes, RawLine, Stamp};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -36,17 +35,19 @@ pub struct Mixed {
 pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
     Box::new(Mixed {
         dir: dir.to_path_buf(),
-        files: Files::open(dir),
+        files: Files::open_with(dir, crate::modes::open_read),
         store: Store::for_single_reads(dir),
     })
 }
 
 /// What a look reads the state of: the mailbox file, the store's file, its
-/// log and the archive file, each as (inode, size, mode, mtime, ctime), or None
-/// when absent. A look asks who holds the mail, and reads, only when one of them
-/// changed: a switch seals the mailbox, a back writes the store's log, a line
-/// grows the mailbox, a prune writes the archive.
-type Mark = (u64, u64, u32, i64, i64, i64, i64);
+/// log and the archive file, each as (inode, size, mode, mtime), or None when
+/// absent. The change time is left out: reading a closed file through its read
+/// window (see `modes`) moves it, and that is not a change of the mail. A look asks
+/// who holds the mail, and reads, only when one of them changed: a switch seals the
+/// mailbox, a back writes the store's log, a line grows the mailbox, a prune writes
+/// the archive.
+type Mark = (u64, u64, u32, i64, i64);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Marks([Option<Mark>; 4]);
@@ -59,8 +60,18 @@ fn mark(p: &Path) -> Option<Mark> {
         m.mode() & 0o7777,
         m.mtime(),
         m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
+    ))
+}
+
+/// The archive's mark as a look compares it, the same as `mark` without the mode.
+fn archive_file_mark(p: &Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?;
+    Some(format!(
+        "{}:{}:{}:{}",
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec()
     ))
 }
 
@@ -167,9 +178,9 @@ impl MixedFollow {
             Holder::Files => {
                 let arc = self.dir.join(format!("{}.archive.jsonl", self.ws));
                 Ok((
-                    read_lines(&self.dir.join(format!("{}.jsonl", self.ws)))?,
-                    cel_format::follow::read_archive(&arc)?,
-                    file_mark(&arc),
+                    lines_of(&self.dir.join(format!("{}.jsonl", self.ws)))?,
+                    archive_of(&arc)?,
+                    archive_file_mark(&arc),
                 ))
             }
             Holder::Store => {
@@ -220,7 +231,12 @@ impl MixedFollow {
                     }
                 }
             }
-            Holder::Files => self.keep = None,
+            Holder::Files => {
+                if closed_mail(&self.dir, &self.ws)? {
+                    unseal_if_files(&self.dir, &self.ws)?;
+                }
+                self.keep = None
+            }
         }
         let conn = self.keep.as_ref();
         // Opening the mail can itself move its marks (a store's first open after
@@ -238,7 +254,7 @@ impl MixedFollow {
                     .take(|p| db::store_after(c, p), || db::store_all(c))?;
                 (t.lines, t.place, t.resynced)
             }
-            None => match File::open(self.dir.join(format!("{}.jsonl", self.ws))) {
+            None => match crate::modes::open_read(&self.dir.join(format!("{}.jsonl", self.ws))) {
                 Ok(f) => {
                     let len = f.metadata()?.len();
                     let t = self
@@ -255,12 +271,12 @@ impl MixedFollow {
         };
         let arch_now = match &conn {
             Some(c) => Some(db::archive_mark(c)?),
-            None => file_mark(&self.dir.join(format!("{}.archive.jsonl", self.ws))),
+            None => archive_file_mark(&self.dir.join(format!("{}.archive.jsonl", self.ws))),
         };
         let archived = if changed || resynced || self.arch != arch_now {
             match &conn {
                 Some(c) => self.track.fresh(db::store_archive(c)?),
-                None => self.track.fresh(read_lines(
+                None => self.track.fresh(lines_of(
                     &self.dir.join(format!("{}.archive.jsonl", self.ws)),
                 )?),
             }
@@ -334,19 +350,55 @@ impl Follow for MixedFollow {
     }
 }
 
+/// The lines of a file, as cel-format's `read_lines` gives them, read through the
+/// opener: a file a switch closed is read too, and a missing one has none.
+fn lines_of(path: &Path) -> io::Result<Vec<Line>> {
+    match crate::modes::open_read(path) {
+        Ok(f) => {
+            let len = f.metadata()?.len();
+            file_all(&f, len)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The lines of an archive, as cel-format's `read_archive` gives them, read through
+/// the opener (see [`lines_of`]).
+fn archive_of(path: &Path) -> io::Result<Vec<Line>> {
+    match crate::modes::read(path) {
+        Ok(bytes) => Ok(lines_with_last(&bytes, 0)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the mailbox of `ws` is closed (mode 000): one stat. A closed mailbox with
+/// the files in charge is what a look or a read opens again (see `read_who`).
+pub(crate) fn closed_mail(dir: &Path, ws: &str) -> io::Result<bool> {
+    match std::fs::metadata(dir.join(format!("{ws}.jsonl"))) {
+        Ok(m) => Ok(m.is_file() && m.permissions().mode() & 0o777 == 0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Puts back the modes an unfinished switch sealed, when the files are in
 /// charge. Taken under the mailbox's lock, so no switch is running with it.
-/// Says whether it changed a mode.
-pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
+/// None when the files are not in charge, so there is nothing to unseal and the
+/// store has the mail: a caller asks who holds it again, and a refusal it had
+/// before does not count against that answer. Some(changed) otherwise, changed
+/// saying whether a mode was put back.
+pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<Option<bool>> {
     let mail = dir.join(format!("{ws}.jsonl"));
-    let lock = match std::fs::File::open(&mail) {
+    let lock = match crate::modes::open_read(&mail) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some(false)),
         Err(e) => return Err(e),
     };
     cel_format::lock::lock(&lock)?;
     if holder(dir, ws)? != Holder::Files {
-        return Ok(false);
+        return Ok(None);
     }
     let mut changed = false;
     // The mailbox last: while it is sealed the workspace still reads as sealed,
@@ -362,18 +414,27 @@ pub(crate) fn unseal_if_files(dir: &Path, ws: &str) -> io::Result<bool> {
             continue;
         }
         let mode = crate::switch::recorded_mode(dir, ws, &file)?;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode))?;
+        crate::modes::set_mode(&file, mode)?;
         crate::durable::changed(&file);
         changed = true;
         crate::switch::kill_at("unseal-step");
     }
-    Ok(changed)
+    if changed {
+        eprintln!(
+            "cel: {ws}'s mail files were closed while the files hold its mail: opened them again, each with the mode the switch recorded"
+        );
+    }
+    Ok(Some(changed))
 }
 
 impl Mixed {
     /// Who holds `ws`, for a single read.
-    fn who(&self, ws: &str) -> io::Result<Holder> {
-        holder_by(&self.store, ws)
+    fn read_who(&self, ws: &str) -> io::Result<Holder> {
+        let who = holder_by(&self.store, ws)?;
+        if who == Holder::Files && closed_mail(&self.dir, ws)? {
+            unseal_if_files(&self.dir, ws)?;
+        }
+        Ok(who)
     }
 
     /// Opens `ws` for writing wherever it is kept, under the lock its holder
@@ -403,16 +464,22 @@ impl Mixed {
                         }
                         // A sealed file. The unseal waits for a switch that is
                         // running, and puts back the modes one that stopped left.
-                        // Then who holds the mail is asked again, also when there
-                        // was nothing to put back: the switch is over and the store
-                        // has the mail, or another writer unsealed it first. A file
-                        // that refuses twice with nothing to put back, the files in
-                        // charge both times, is not ours to write: that is the error.
+                        // Then who holds the mail is asked again: when the store
+                        // has it now, that answer starts afresh, and a refusal
+                        // before it does not count. A file that refuses again with
+                        // nothing to put back while the files stay in charge is not
+                        // ours to write: that is the error.
                         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                            if !unseal_if_files(&self.dir, ws)?
-                                && std::mem::replace(&mut refused, true)
-                            {
-                                return Err(e);
+                            let unsealed = unseal_if_files(&self.dir, ws)?;
+                            crate::switch::pause_at("unsealed");
+                            match unsealed {
+                                None => refused = false,
+                                Some(true) => {}
+                                Some(false) => {
+                                    if std::mem::replace(&mut refused, true) {
+                                        return Err(e);
+                                    }
+                                }
                             }
                         }
                         Err(e) => return Err(e),
@@ -428,14 +495,14 @@ impl Mixed {
 
 impl Mailboxes for Mixed {
     fn path(&self, ws: &str) -> PathBuf {
-        match self.who(ws) {
+        match self.read_who(ws) {
             Ok(Holder::Store) => self.store.file(ws),
             _ => self.files.path(ws),
         }
     }
 
     fn exists(&self, ws: &str) -> bool {
-        match self.who(ws) {
+        match self.read_who(ws) {
             Ok(Holder::Store) => self.store.exists(ws),
             Ok(Holder::Files) => self.files.exists(ws),
             // A refused workspace counts as there, so the command that reads it
@@ -445,7 +512,7 @@ impl Mailboxes for Mixed {
     }
 
     fn has_mail(&self, ws: &str) -> bool {
-        match self.who(ws) {
+        match self.read_who(ws) {
             Ok(Holder::Store) => self.store.has_mail(ws),
             Ok(Holder::Files) => self.files.has_mail(ws),
             Err(_) => true,
@@ -460,53 +527,53 @@ impl Mailboxes for Mixed {
     }
 
     fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>> {
-        match self.who(ws)? {
+        match self.read_who(ws)? {
             Holder::Store => self.store.raw_lines(ws, after),
             Holder::Files => self.files.raw_lines(ws, after),
         }
     }
 
     fn usable(&self, ws: &str) -> io::Result<()> {
-        self.who(ws).map(drop)
+        self.read_who(ws).map(drop)
     }
 
     fn changed(&self, ws: &str) -> Option<SystemTime> {
-        match self.who(ws).ok()? {
+        match self.read_who(ws).ok()? {
             Holder::Store => self.store.changed(ws),
             Holder::Files => self.files.changed(ws),
         }
     }
 
     fn stamp(&self, ws: &str) -> Option<Stamp> {
-        match self.who(ws).ok()? {
+        match self.read_who(ws).ok()? {
             Holder::Store => self.store.stamp(ws),
             Holder::Files => self.files.stamp(ws),
         }
     }
 
     fn look(&self, ws: &str) -> io::Result<Option<cel_format::mailbox::Scan>> {
-        match self.who(ws)? {
+        match self.read_who(ws)? {
             Holder::Store => self.store.look(ws),
             Holder::Files => self.files.look(ws),
         }
     }
 
     fn bytes(&self, ws: &str) -> io::Result<Vec<u8>> {
-        match self.who(ws)? {
+        match self.read_who(ws)? {
             Holder::Store => self.store.bytes(ws),
             Holder::Files => self.files.bytes(ws),
         }
     }
 
     fn unread_index(&self, ws: &str) -> io::Result<Option<cel_format::index::Index>> {
-        match self.who(ws)? {
+        match self.read_who(ws)? {
             Holder::Store => self.store.unread_index(ws),
             Holder::Files => self.files.unread_index(ws),
         }
     }
 
     fn record(&self, ws: &str, seq: u64) -> Option<cel_format::json::Value> {
-        match self.who(ws).ok()? {
+        match self.read_who(ws).ok()? {
             Holder::Store => self.store.record(ws, seq),
             Holder::Files => self.files.record(ws, seq),
         }
@@ -518,28 +585,28 @@ impl Mailboxes for Mixed {
         recipient: &str,
         reader: Option<&str>,
     ) -> io::Result<Option<cel_format::cursor::Cursor>> {
-        match self.who(ws)? {
+        match self.read_who(ws)? {
             Holder::Store => self.store.cursor(ws, recipient, reader),
             Holder::Files => self.files.cursor(ws, recipient, reader),
         }
     }
 
     fn cursors(&self, ws: &str) -> io::Result<Vec<String>> {
-        match self.who(ws)? {
+        match self.read_who(ws)? {
             Holder::Store => self.store.cursors(ws),
             Holder::Files => self.files.cursors(ws),
         }
     }
 
     fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<cel_format::cursor::Cursor>> {
-        match self.who(ws)? {
+        match self.read_who(ws)? {
             Holder::Store => self.store.cursor_named(ws, name),
             Holder::Files => self.files.cursor_named(ws, name),
         }
     }
 
     fn interrupted(&self, ws: &str) -> bool {
-        match self.who(ws) {
+        match self.read_who(ws) {
             Ok(Holder::Files) => self.files.interrupted(ws),
             _ => false,
         }
@@ -570,7 +637,7 @@ impl Mailboxes for Mixed {
     }
 
     fn keep_open(&self, ws: &str) -> Option<Box<dyn std::any::Any + Send>> {
-        match self.who(ws).ok()? {
+        match self.read_who(ws).ok()? {
             Holder::Store => self
                 .store
                 .open_read(ws)

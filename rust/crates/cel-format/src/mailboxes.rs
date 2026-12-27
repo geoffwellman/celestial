@@ -6,7 +6,7 @@
 //! its mailboxes are kept ([`keep`]); everything else asks [`open`].
 
 use crate::cursor::{self, Cursor};
-use crate::follow::{file_after, file_all, file_mark, merge, read_lines, Track};
+use crate::follow::{file_after, file_all, file_mark, merge, Track};
 use crate::index::{self, Index};
 pub use crate::journal::{fold_cursor, migrate_line, migration_groups, migration_pairs};
 use crate::json::Value;
@@ -237,15 +237,40 @@ pub fn keep_files_for_tests() {
     let _ = KEPT_BY.set(Files::open as Opener);
 }
 
+/// How a file of the mailboxes is opened to read: `File::open` unless the program
+/// keeps some files closed, in which case it passes its own (cel-store passes the
+/// opener that reads a closed file through its owner's read bit, for a moment).
+/// The opener holds nothing after it returns.
+pub type OpenFile = fn(&Path) -> io::Result<std::fs::File>;
+
+fn plain(p: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(p)
+}
+
+/// The whole of a file, opened by `open`.
+pub fn read_bytes(open: OpenFile, path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    open(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// The mailboxes as files in one directory (docs/mailbox-contract.md).
 pub struct Files {
     dir: PathBuf,
+    open: OpenFile,
 }
 
 impl Files {
     pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
+        Self::open_with(dir, plain)
+    }
+
+    /// The files of `dir`, read through `open` (see [`OpenFile`]).
+    pub fn open_with(dir: &Path, open: OpenFile) -> Box<dyn Mailboxes> {
         Box::new(Files {
             dir: dir.to_path_buf(),
+            open,
         })
     }
 
@@ -264,9 +289,7 @@ impl Mailboxes for Files {
     }
 
     fn has_mail(&self, ws: &str) -> bool {
-        std::fs::File::open(self.path(ws))
-            .and_then(|f| f.metadata())
-            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        std::fs::metadata(self.path(ws)).is_ok_and(|m| m.is_file() && m.len() > 0)
     }
 
     fn workspaces(&self) -> io::Result<Vec<String>> {
@@ -287,7 +310,7 @@ impl Mailboxes for Files {
     }
 
     fn raw_lines(&self, ws: &str, after: Option<u64>) -> io::Result<Vec<RawLine>> {
-        let bytes = std::fs::read(self.path(ws))?;
+        let bytes = read_bytes(self.open, &self.path(ws))?;
         let mut out = Vec::new();
         let mut pos = 0usize;
         while let Some(nl) = bytes[pos..].iter().position(|&b| b == b'\n') {
@@ -327,19 +350,19 @@ impl Mailboxes for Files {
     }
 
     fn look(&self, ws: &str) -> io::Result<Option<Scan>> {
-        mailbox::load(&self.path(ws), false)
+        mailbox::load(&self.path(ws), false, self.open)
     }
 
     fn bytes(&self, ws: &str) -> io::Result<Vec<u8>> {
-        std::fs::read(self.path(ws))
+        read_bytes(self.open, &self.path(ws))
     }
 
     fn unread_index(&self, ws: &str) -> io::Result<Option<Index>> {
-        index::load(&self.dir, ws)
+        index::load(&self.dir, ws, self.open)
     }
 
     fn record(&self, ws: &str, seq: u64) -> Option<Value> {
-        index::record_at(&self.path(ws), seq)
+        index::record_at(&self.path(ws), seq, self.open)
     }
 
     fn cursor(
@@ -348,11 +371,14 @@ impl Mailboxes for Files {
         recipient: &str,
         reader: Option<&str>,
     ) -> io::Result<Option<Cursor>> {
-        Cursor::read(&mailbox::cursor_path(&self.dir, ws, recipient, reader))
+        Cursor::read(
+            &mailbox::cursor_path(&self.dir, ws, recipient, reader),
+            self.open,
+        )
     }
 
     fn cursor_named(&self, ws: &str, name: &str) -> io::Result<Option<Cursor>> {
-        Cursor::read(&self.dir.join(format!("{ws}.{name}.cursor")))
+        Cursor::read(&self.dir.join(format!("{ws}.{name}.cursor")), self.open)
     }
 
     fn cursors(&self, ws: &str) -> io::Result<Vec<String>> {
@@ -367,20 +393,28 @@ impl Mailboxes for Files {
     }
 
     fn hold(&self, ws: &str) -> io::Result<Box<dyn Held + '_>> {
-        Ok(self.held(ws, mailbox::lock_mailbox(&self.dir, ws)?))
+        Ok(self.held(ws, mailbox::lock_mailbox(&self.dir, ws, self.open)?))
     }
 
     fn hold_as_left(&self, ws: &str) -> io::Result<Box<dyn Held + '_>> {
         let path = self.path(ws);
         let file = lock::open_append(&path)?;
         lock::lock(&file)?;
-        Ok(self.held(ws, Locked { file, path }))
+        Ok(self.held(
+            ws,
+            Locked {
+                file,
+                path,
+                open: self.open,
+            },
+        ))
     }
 
     fn follow(&self, ws: &str) -> Box<dyn Follow> {
         Box::new(Followed::begin(
             self.path(ws),
             self.dir.join(format!("{ws}.archive.jsonl")),
+            self.open,
         ))
     }
 
@@ -441,7 +475,7 @@ impl Held for FileHeld<'_> {
     }
 
     fn finish_interrupted(&self) -> io::Result<()> {
-        journal::finish_pending(self.dir, &self.ws)
+        journal::finish_pending(self.dir, &self.ws, self.locked.open)
     }
 
     fn migrate(&self, map: &Value) -> io::Result<PathBuf> {
@@ -458,7 +492,7 @@ impl Held for FileHeld<'_> {
         }
         journal::write_pending(dir, ws, map, &bak)?;
         journal::fail_point("pending");
-        journal::finish_pending(dir, ws)?;
+        journal::finish_pending(dir, ws, self.locked.open)?;
         Ok(bak)
     }
 }
@@ -469,6 +503,7 @@ impl Held for FileHeld<'_> {
 struct Followed {
     path: PathBuf,
     archive: PathBuf,
+    open: OpenFile,
     track: Track,
     /// The mailbox's and the archive's state as the last look read them.
     seen: Option<(Option<String>, Option<String>)>,
@@ -479,10 +514,11 @@ struct Followed {
 }
 
 impl Followed {
-    fn begin(path: PathBuf, archive: PathBuf) -> Followed {
+    fn begin(path: PathBuf, archive: PathBuf, open: OpenFile) -> Followed {
         let mut f = Followed {
             path,
             archive,
+            open,
             track: Track::default(),
             seen: None,
             unknown: false,
@@ -500,8 +536,8 @@ impl Followed {
 
     fn init(&mut self) -> io::Result<()> {
         let now = self.marks();
-        let mail = read_lines(&self.path)?;
-        let archive = crate::follow::read_archive(&self.archive)?;
+        let mail = crate::follow::read_lines_with(&self.path, self.open)?;
+        let archive = crate::follow::read_archive_with(&self.archive, self.open)?;
         self.track.begin(&mail, &archive);
         self.seen = Some(now);
         Ok(())
@@ -514,7 +550,7 @@ impl Followed {
             self.lost_flag = true;
             return Ok(Vec::new());
         }
-        let (lines, place, resynced) = match File::open(&self.path) {
+        let (lines, place, resynced) = match (self.open)(&self.path) {
             Ok(f) => {
                 let len = f.metadata()?.len();
                 let t = self
@@ -530,7 +566,8 @@ impl Followed {
         };
         let archive_moved = self.seen.as_ref().map(|s| &s.1) != Some(&now.1);
         let archived = if resynced || archive_moved {
-            self.track.fresh(read_lines(&self.archive)?)
+            self.track
+                .fresh(crate::follow::read_lines_with(&self.archive, self.open)?)
         } else {
             Vec::new()
         };

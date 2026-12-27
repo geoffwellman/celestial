@@ -25,12 +25,12 @@ fn a_switched_workspace_used_in_the_store_comes_back_as_the_store_held_it() {
     back_it(&d, WS);
 
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         held_mail,
         "the mailbox bytes"
     );
     assert_eq!(
-        std::fs::read(d.join("w.archive.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.archive.jsonl")).unwrap(),
         held_archive,
         "the archive bytes"
     );

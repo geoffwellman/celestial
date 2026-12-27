@@ -68,6 +68,8 @@ _update_move() { # <target commit> <ff|reset>
     c_err "the plane changed while the runtime for $short was built, so nothing moved - rerun cel update (the build is kept)"
     return 1
   fi
+  # a rollback: opened before the older build is in place, so one killed from here on leaves that build files it can read
+  [ "$2" != reset ] || _update_mail_reopen_for_rollback
   if ! ( exec {_RT_SWITCH_FD}>&-; git -C "$CEL_ROOT" "${move[@]}" ); then
     rt_switch_release
     c_err "could not move the plane to $short, so nothing moved - inspect above"
@@ -280,6 +282,34 @@ _update_mail_before_rollback() { # <commit>
   [ "${#sealed[@]}" -gt 0 ] || return 0
   c_err "rollback stopped, and nothing was changed: the mail files of ${sealed[*]} are sealed: the mail is in a store, or a switch to one stopped. The build at ${1:0:12} cannot read a store (mailbox protocol $to, this build's is ${own:-not known}). Bring it back to the files first: $(printf 'cel store back %s; ' "${sealed[@]}")then roll back"
   return 1
+}
+
+# A ROLLBACK OPENS THE CLOSED MAIL FILES of the folders _update_mail_before_rollback looks at: a mailbox, archive or cursor
+# closed by a switch is mode 000, and is given 0444 back. A build from before closed files opens its files with a plain
+# open, which a closed file refuses. It runs twice. Just before the plane moves (_update_move): the older build has no
+# code to do it, so a rollback killed after the move would leave the files closed for good. And again after the move, since
+# a tick of this build's steward that was already running can close them in between. A build that closes files closes them
+# again at its own next look, so a move that failed needs nothing undone. The store (.db) and folders are not touched. A
+# file that cannot be changed is named, with the command to run by hand, and the rollback goes on.
+_update_mail_reopen_for_rollback() {
+  local d f name ws names=()
+  for d in "${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox" ${CEL_INBOX_DIR:+"$CEL_INBOX_DIR"}; do
+    for f in "$d"/*.jsonl "$d"/*.cursor; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      [ "$(stat -c %a "$f")" = 0 ] || continue
+      # under the folder's lock, as every mode change is: a reader's moment (cel-store's modes.rs) puts back the mode it found
+      if flock -w 5 "$d" chmod 0444 "$f"; then
+        name="${f##*/}"; ws="${name%%.*}"
+        names+=("$ws")
+      else
+        c_warn "rollback: $f is closed and could not be given its 0444 mode back, so an older build cannot read it: run chmod 0444 '$f' by hand"
+      fi
+    done
+  done
+  [ "${#names[@]}" -gt 0 ] || return 0
+  local list
+  list="$(printf '%s\n' "${names[@]}" | sort -u | paste -sd, - | sed 's/,/, /g')"
+  c_ok "opened the closed mail files of $list: 0444 again, as an older build reads them"
 }
 
 _update_dir() { printf '%s' "${CEL_UPDATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/update}"; }
@@ -1141,6 +1171,7 @@ _update_rollback() {
     # THIS process: the code rolled back to may predate it, and it knows the
     # way back for the disk timers.
     _update_move "$prev" reset || return 1
+    _update_mail_reopen_for_rollback
     _update_reconcile || c_warn "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD), but its reconcile pass did not complete (see above) - finish with: cel setup"
     _update_reapply || die "rolled back to $prev but re-applying it failed - inspect above"
     c_ok "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD) (v$(cel_version))"

@@ -157,8 +157,12 @@ impl Scan {
 }
 
 /// The whole mailbox, read and scanned; None when there is no file.
-pub(crate) fn load(path: &Path, we_hold_the_lock: bool) -> io::Result<Option<Scan>> {
-    let bytes = match std::fs::read(path) {
+pub(crate) fn load(
+    path: &Path,
+    we_hold_the_lock: bool,
+    open: crate::mailboxes::OpenFile,
+) -> io::Result<Option<Scan>> {
+    let bytes = match crate::mailboxes::read_bytes(open, path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -237,16 +241,22 @@ pub fn resolution(id: &str, ts: &str, r: &str, by: &str, to: &str) -> Value {
 pub(crate) struct Locked {
     pub file: File,
     pub path: PathBuf,
+    /// How the mailbox is read back (see `mailboxes::OpenFile`).
+    pub open: crate::mailboxes::OpenFile,
 }
 
 /// Takes the lock on `<dir>/<ws>.jsonl` (creating it) and finishes a
-/// pending `migrate` journal first.
-pub(crate) fn lock_mailbox(dir: &Path, ws: &str) -> io::Result<Locked> {
+/// pending `migrate` journal first. `open` reads the mailbox back.
+pub(crate) fn lock_mailbox(
+    dir: &Path,
+    ws: &str,
+    open: crate::mailboxes::OpenFile,
+) -> io::Result<Locked> {
     let path = mailbox_path(dir, ws);
     let file = lock::open_append(&path)?;
     lock::lock(&file)?;
-    journal::finish_pending(dir, ws)?;
-    Ok(Locked { file, path })
+    journal::finish_pending(dir, ws, open)?;
+    Ok(Locked { file, path, open })
 }
 
 impl Locked {
@@ -259,7 +269,7 @@ impl Locked {
     }
 
     pub fn load(&self) -> io::Result<Scan> {
-        Ok(load(&self.path, true)?.unwrap_or_default())
+        Ok(load(&self.path, true, self.open)?.unwrap_or_default())
     }
 }
 
@@ -344,9 +354,21 @@ mod tests {
         std::fs::write(&p, "{\"id\":\"1\"}\n{\"id\":\"9").unwrap();
         let held = lock::open_append(&p).unwrap();
         lock::lock(&held).unwrap();
-        assert!(load(&p, false).unwrap().unwrap().corrupt.is_none());
+        assert!(load(&p, false, |p| std::fs::File::open(p))
+            .unwrap()
+            .unwrap()
+            .corrupt
+            .is_none());
         drop(held);
-        assert_eq!(load(&p, false).unwrap().unwrap().corrupt.unwrap().line, 2);
+        assert_eq!(
+            load(&p, false, |p| std::fs::File::open(p))
+                .unwrap()
+                .unwrap()
+                .corrupt
+                .unwrap()
+                .line,
+            2
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 

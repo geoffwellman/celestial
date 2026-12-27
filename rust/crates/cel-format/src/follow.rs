@@ -306,7 +306,15 @@ pub fn lines_with_last(buf: &[u8], base: u64) -> Vec<Line> {
 /// The lines of the archive at `p`, its unfinished last line included (see
 /// [`lines_with_last`]); none when it is absent.
 pub fn read_archive(p: &std::path::Path) -> io::Result<Vec<Line>> {
-    match std::fs::read(p) {
+    read_archive_with(p, |p| std::fs::File::open(p))
+}
+
+/// As [`read_archive`], opening the file with `open` (see `mailboxes::OpenFile`).
+pub fn read_archive_with(
+    p: &std::path::Path,
+    open: crate::mailboxes::OpenFile,
+) -> io::Result<Vec<Line>> {
+    match crate::mailboxes::read_bytes(open, p) {
         Ok(buf) => Ok(lines_with_last(&buf, 0)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
@@ -339,7 +347,15 @@ pub fn file_mark(p: &std::path::Path) -> Option<String> {
 
 /// The lines of the file at `p` (empty when it is absent), each complete.
 pub fn read_lines(p: &std::path::Path) -> io::Result<Vec<Line>> {
-    match std::fs::File::open(p) {
+    read_lines_with(p, |p| std::fs::File::open(p))
+}
+
+/// As [`read_lines`], opening the file with `open` (see `mailboxes::OpenFile`).
+pub fn read_lines_with(
+    p: &std::path::Path,
+    open: crate::mailboxes::OpenFile,
+) -> io::Result<Vec<Line>> {
+    match open(p) {
         Ok(f) => {
             let len = f.metadata()?.len();
             file_all(&f, len)

@@ -33,7 +33,7 @@ fn writer(dir: &Path) -> File {
 }
 
 fn text(dir: &Path, name: &str) -> String {
-    std::fs::read_to_string(dir.join(name)).unwrap()
+    String::from_utf8(read_as_cel(&dir.join(name)).unwrap()).unwrap()
 }
 
 /// Waits until `p` exists, or fails after ten seconds.
@@ -146,7 +146,7 @@ fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled(
             let mut want_bytes = held.clone();
             want_bytes.extend_from_slice(format!("{LATE}\n").as_bytes());
             assert_eq!(
-                std::fs::read(d.join("w.jsonl")).unwrap(),
+                read_as_cel(&d.join("w.jsonl")).unwrap(),
                 want_bytes,
                 "{shape} {step}: the store's lines and the late line, the late line once"
             );
@@ -162,14 +162,14 @@ fn a_back_killed_at_each_step_is_finished_by_the_next_back_with_no_line_doubled(
 fn a_back_unseals_what_a_stopped_switch_sealed() {
     let d = folder("back-stopped-switch");
     seed(&d, WS);
-    let before = std::fs::read(d.join("w.jsonl")).unwrap();
+    let before = read_as_cel(&d.join("w.jsonl")).unwrap();
     killed_at(&d, "switch", "sealed");
     assert_eq!(holder(&d, WS).unwrap(), Holder::Files);
     assert_eq!(mode(&d.join("w.jsonl")) & 0o777, 0o444);
     let said = back_it(&d, WS);
     assert!(said.contains("writable again"), "{said}");
     assert_modes_as_seeded(&d);
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), before);
+    assert_eq!(read_as_cel(&d.join("w.jsonl")).unwrap(), before);
     assert!(back_it(&d, WS).contains("left alone"));
     let mb = mixed::open(&d);
     mb.hold(WS)
@@ -204,7 +204,7 @@ fn a_reconcile_after_a_kill_takes_the_late_line_and_the_bring_back_then_writes_i
     back_it(&d, WS);
     let mut want = held;
     want.extend_from_slice(format!("{LATE}\n").as_bytes());
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), want);
+    assert_eq!(read_as_cel(&d.join("w.jsonl")).unwrap(), want);
     assert_modes_as_seeded(&d);
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -252,7 +252,7 @@ fn reconcile_then_back_after_a_kill(step: &str, late_too: bool) {
         want.extend_from_slice(format!("{LATE}\n").as_bytes());
     }
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         want,
         "{step}: the store's lines, the late line once"
     );
@@ -312,7 +312,7 @@ fn a_rerun_back_killed_at_reconciled_takes_the_late_line_once_and_the_next_back_
     back_it(&d, WS);
     let mut want = held;
     want.extend_from_slice(format!("{LATE}\n").as_bytes());
-    assert_eq!(std::fs::read(d.join("w.jsonl")).unwrap(), want);
+    assert_eq!(read_as_cel(&d.join("w.jsonl")).unwrap(), want);
     assert_eq!(
         Store::at(&d)
             .bytes(WS)
@@ -403,7 +403,7 @@ fn a_back_killed_twice_is_finished_by_the_third_with_and_without_a_late_line() {
             }
             back_it(&d, WS);
             assert_eq!(
-                std::fs::read(d.join("w.jsonl")).unwrap(),
+                read_as_cel(&d.join("w.jsonl")).unwrap(),
                 want,
                 "{shape} {first}"
             );
@@ -421,7 +421,7 @@ fn an_archive_that_ends_without_a_newline_can_be_brought_back() {
         let d = folder(&format!("archive-no-newline-{late_too}"));
         seed(&d, WS);
         let p = d.join("w.archive.jsonl");
-        let mut want = std::fs::read(&p).unwrap();
+        let mut want = read_as_cel(&p).unwrap();
         assert_eq!(want.pop(), Some(b'\n'));
         std::fs::write(&p, &want).unwrap();
         let mut fd = OpenOptions::new().append(true).open(&p).unwrap();
@@ -432,7 +432,7 @@ fn an_archive_that_ends_without_a_newline_can_be_brought_back() {
         }
         back_it(&d, WS);
         assert_eq!(
-            String::from_utf8(std::fs::read(&p).unwrap()).unwrap(),
+            String::from_utf8(read_as_cel(&p).unwrap()).unwrap(),
             String::from_utf8(want).unwrap()
         );
         std::fs::remove_dir_all(d).unwrap();
@@ -502,7 +502,7 @@ fn an_empty_store_beside_sealed_files_is_refused_and_the_files_are_not_read() {
     let d = folder("empty-store");
     seed(&d, WS);
     switch_it(&d, WS);
-    let sealed = std::fs::read(d.join("w.jsonl")).unwrap();
+    let sealed = read_as_cel(&d.join("w.jsonl")).unwrap();
     for f in ["w.db", "w.db-wal", "w.db-shm"] {
         let _ = std::fs::remove_file(d.join(f));
     }
@@ -517,11 +517,15 @@ fn an_empty_store_beside_sealed_files_is_refused_and_the_files_are_not_read() {
         "a read refuses it: not the files' old mail"
     );
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         sealed,
         "the files are not touched"
     );
-    assert_eq!(mode(&d.join("w.jsonl")), 0o444);
+    assert_eq!(
+        mode(&d.join("w.jsonl")),
+        0o000,
+        "closed by the switch, and not opened by the refusal"
+    );
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -623,14 +627,14 @@ fn a_back_that_waited_for_the_locks_asks_again_and_finds_the_files_in_charge() {
     .spawn()
     .unwrap();
     wait_for(&m2);
-    let before = std::fs::read(d.join("w.jsonl")).unwrap();
+    let before = read_as_cel(&d.join("w.jsonl")).unwrap();
     touch(&g1);
     assert_eq!(ran(first.wait_with_output().unwrap()).code, 0);
     touch(&g2);
     let second = ran(second.wait_with_output().unwrap());
     assert!(second.said.contains("not switched"), "{}", second.said);
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         before,
         "the second wrote nothing"
     );
@@ -680,9 +684,14 @@ fn a_switch_that_waited_for_the_locks_finds_the_store_already_in_charge() {
 /// Returns once a thread of this process is queued for the flock on `p`, as
 /// /proc/locks lists it: `5: -> FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
 fn waits_for_the_lock_of(p: &Path) {
+    waits_for_the_lock_of_pid(p, std::process::id());
+}
+
+/// As `waits_for_the_lock_of`, for a child process of this test.
+fn waits_for_the_lock_of_pid(p: &Path, process: u32) {
     use std::os::unix::fs::MetadataExt;
     let inode = format!(":{}", std::fs::metadata(p).unwrap().ino());
-    let pid = std::process::id().to_string();
+    let pid = process.to_string();
     let end = Instant::now() + Duration::from_secs(30);
     while !std::fs::read_to_string("/proc/locks")
         .unwrap()
@@ -730,7 +739,7 @@ fn a_send_that_meets_the_seal_waits_for_the_switch_and_the_store_keeps_it_once()
     wait_for(&m);
     // The files are sealed and still in charge: the send is refused by the file
     // and waits for the switch that holds the mailbox's lock.
-    let sealed = std::fs::read(d.join("w.jsonl")).unwrap();
+    let sealed = read_as_cel(&d.join("w.jsonl")).unwrap();
     let sending = {
         let d = d.clone();
         std::thread::spawn(move || send(&d, "9001"))
@@ -746,7 +755,7 @@ fn a_send_that_meets_the_seal_waits_for_the_switch_and_the_store_keeps_it_once()
     let kept = ids(&*mixed::open(&d), WS);
     assert_eq!(kept.iter().filter(|i| *i == "9001").count(), 1, "{kept:?}");
     assert_eq!(
-        std::fs::read(d.join("w.jsonl")).unwrap(),
+        read_as_cel(&d.join("w.jsonl")).unwrap(),
         sealed,
         "nothing was written to the sealed file"
     );
@@ -797,6 +806,81 @@ fn a_mailbox_this_user_may_never_write_is_still_refused() {
         let e = refused.expect_err("it cannot be written");
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
     } // else uid 0, which modes do not bind
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A writer refused by one seal, whose back and then a second seal come before its
+/// next open. It is paused at the `unsealed` step after its first refusal is answered
+/// and before it asks again, so the back and the new switch run in that order, with
+/// nothing timed: the writer is seen queued for each switch's lock before the next
+/// step. The store has the mail once the second switch is done, so the writer's second
+/// refusal is answered by the store and the send is kept once, not refused.
+#[test]
+fn a_writer_refused_again_by_a_second_seal_after_a_back_is_answered_by_the_store() {
+    let d = folder("refused-again");
+    seed(&d, WS);
+    let p = |n: &str| d.join(n);
+    let (m1, g1) = (p("mark1"), p("go1"));
+    let (m2, g2) = (p("mark2"), p("go2"));
+    let (mw, gw) = (p("markw"), p("gow"));
+    let mailbox = d.join(format!("{WS}.jsonl"));
+    // The first switch stops with its files sealed and the store not yet in charge.
+    let first = child_cmd(
+        &d,
+        "switch",
+        &[
+            ("CEL_STORE_PAUSE", Path::new("sealed")),
+            ("CEL_STORE_MARK", m1.as_path()),
+            ("CEL_STORE_GO", g1.as_path()),
+        ],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m1);
+    let writer = child_cmd(
+        &d,
+        "send",
+        &[
+            ("CEL_STORE_PAUSE", Path::new("unsealed")),
+            ("CEL_STORE_MARK", mw.as_path()),
+            ("CEL_STORE_GO", gw.as_path()),
+        ],
+        &[("KILL_ID", "9001")],
+    )
+    .spawn()
+    .unwrap();
+    // Refused by the seal, and queued for the lock the first switch holds.
+    waits_for_the_lock_of_pid(&mailbox, writer.id());
+    touch(&g1);
+    assert_eq!(ran(first.wait_with_output().unwrap()).code, 0);
+    // The writer has answered its first refusal and is paused before it asks again.
+    wait_for(&mw);
+    // A whole back, then a second switch that seals the files again before the open.
+    back_it(&d, WS);
+    let second = child_cmd(
+        &d,
+        "switch",
+        &[
+            ("CEL_STORE_PAUSE", Path::new("sealed")),
+            ("CEL_STORE_MARK", m2.as_path()),
+            ("CEL_STORE_GO", g2.as_path()),
+        ],
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    wait_for(&m2);
+    touch(&gw);
+    // Refused by the second seal, and queued for the lock the second switch holds.
+    waits_for_the_lock_of_pid(&mailbox, writer.id());
+    touch(&g2);
+    assert_eq!(ran(second.wait_with_output().unwrap()).code, 0);
+    let said = ran(writer.wait_with_output().unwrap()).said;
+    assert_eq!(said, "CHILD said sent", "the writer's send");
+    assert_eq!(holder(&d, WS).unwrap(), Holder::Store);
+    let kept = ids(&*mixed::open(&d), WS);
+    assert_eq!(kept.iter().filter(|i| *i == "9001").count(), 1, "{kept:?}");
     std::fs::remove_dir_all(d).unwrap();
 }
 

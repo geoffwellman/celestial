@@ -40,7 +40,8 @@ fn a_late_archive_line_taken_during_an_open_bring_back_is_taken_once() {
         "the second reconcile took the line again: {second}"
     );
     back_it(&d, WS);
-    let archive = std::fs::read_to_string(d.join(format!("{WS}.archive.jsonl"))).unwrap();
+    let archive =
+        String::from_utf8(read_as_cel(&d.join(format!("{WS}.archive.jsonl"))).unwrap()).unwrap();
     assert_eq!(
         archive.matches("\"id\":\"5000\"").count(),
         1,
@@ -73,7 +74,7 @@ fn a_file_archive_line_written_after_one_without_a_newline_starts_its_own_line()
     held.archive(b"second\n").unwrap();
     drop(held);
     assert_eq!(
-        std::fs::read(d.join(format!("{WS}.archive.jsonl"))).unwrap(),
+        read_as_cel(&d.join(format!("{WS}.archive.jsonl"))).unwrap(),
         b"first\nsecond\n"
     );
     std::fs::remove_dir_all(d).unwrap();
