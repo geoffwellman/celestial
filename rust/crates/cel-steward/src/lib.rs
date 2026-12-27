@@ -593,10 +593,22 @@ pub fn main(args: &[String]) -> i32 {
     if only.is_none() {
         tick.look = Some(steps::small::begin_look());
     }
+    // CEL_STEWARD_TEST_SKIP (suites only): the names of steps a test's fixture
+    // must not run, space-separated. Unset, the tick runs every step.
+    let skip: Vec<String> = std::env::var("CEL_STEWARD_TEST_SKIP")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let steps: Vec<Step> = STEPS
+        .iter()
+        .copied()
+        .filter(|s| !skip.iter().any(|k| k == s.name))
+        .collect();
     let code = match only {
         Some(s) => tick.one(s),
         None => tick.run(
-            STEPS,
+            &steps,
             std::env::var("CEL_STEWARD_SERIAL").is_ok_and(|v| v == "1"),
         ),
     };
@@ -620,6 +632,9 @@ pub(crate) struct Tick {
     samples: PathBuf,
     /// The look at the box's starts, begun at the tick's top, for the sample.
     look: Option<steps::small::LookHandle>,
+    /// The answers of the workspace readers (steps/mod.rs `ask`), by call: the
+    /// bytes of the workspace file each was asked of, then its status and output.
+    pub(crate) reads: std::collections::HashMap<String, (Vec<u8>, i32, String)>,
 }
 
 /// How a step ended.
@@ -759,6 +774,7 @@ impl Tick {
             inbox: say::Inbox::default(),
             samples: steps::small::samples_file(),
             look: None,
+            reads: std::collections::HashMap::new(),
         }
     }
 
