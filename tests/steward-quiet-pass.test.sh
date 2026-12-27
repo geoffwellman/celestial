@@ -23,12 +23,13 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # Steps that can signal a process, restart an agent or stop a server are not run
 # here: CEL_STEWARD_TEST_SKIP names them (QP_SKIP).
 #
-# The bound is QP_BOUND: the count this pass made at the head that last set it. It
-# counts qa_record as well (QP_SKIP no longer names it; its gate is open here), which
-# rose the count from 2507 to 3332 when that step came in, and the cut that reads each
-# PR's checked mark with no process brought it to 3172. Held exact: a step that starts
-# one more process per PR is 40 more here, and fails.
-QP_BOUND=3172
+# The bound is QP_BOUND: the count this pass made at the head that last set it. The
+# made-up box declares merge: self and a changes verdict on each repo's second PR (as
+# a box's solo reviews hold), so the solo sweep does its real work: the count rose from
+# 3172 to 5440 with that. Before that, qa_record came in (2507 -> 3332), and its
+# checked-mark cut brought it to 3172. Held exact: a step that starts one more process
+# per PR is 40 more here, and fails.
+QP_BOUND=5440
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
@@ -149,16 +150,17 @@ if [ "$1 $2" = "pr list" ] && [ "$author" = 0 ]; then
   if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi
   exit 0
 fi
-exec "$(dirname "$0")/../gh-fixture" "$@"
+exec "${0%/*}/../gh-fixture" "$@"
 SH
   chmod +x "$T/bin/gh"
-  local w p r n=0 roster="" pref i
+  local w p r n=0 roster="" pref i verd=""
   printf 'workspaces:\n' > "$CEL_REGISTRY"
   for w in $QP_WS; do
     mkdir -p "$SP_FX/$w"
+    verd=""
     printf '  %s: {path: "%s/%s"}\n' "$w" "$SP_FX" "$w" >> "$CEL_REGISTRY"
     {
-      printf 'name: %s\nproducts:\n' "$w"
+      printf 'name: %s\npolicy: {merge: self}\nproducts:\n' "$w"
       for p in p1 p2; do
         printf '  - {name: %s-%s, repos: [%s-%s-a, %s-%s-b], orchestrator: auto, mode: solo}\n' "$w" "$p" "$w" "$p" "$w" "$p"
       done
@@ -190,8 +192,11 @@ SH
         for i in 1 2; do
           printf '%040d\n' "$((n * 10 + i))" > "$SP_FX/$w/.cel/qa-record/$pref-$r-pr-$((n * 10 + i)).checked"
         done
+        # a changes verdict on each repo's second PR, at its head: the solo sweep nudges it once, then only checks it
+        verd="$verd${verd:+,}\"$pref-$r#$((n * 10 + 2))\":{\"verdict\":\"changes\",\"head\":\"$(printf '%040d' "$((n * 10 + 2))")\",\"by\":\"fixture-reviewer\",\"note\":\"fixture\"}"
       done
     done
+    printf '{%s}\n' "$verd" > "$SP_FX/$w/.cel/solo-reviews.json"
   done
   # fifteen agents: the ten product orchestrators above and five more, as a box
   # keeps (a core, and lanes the steward only counts)
