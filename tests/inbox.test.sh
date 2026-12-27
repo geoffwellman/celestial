@@ -1889,3 +1889,432 @@ EOS
   [ ! -e "$(cat "$TB/curl.hdrpath")" ] || { echo "the header file was left behind"; rm -rf "$TB" "$CEL_INBOX_DIR"; return 1; }
   rm -rf "$TB" "$CEL_INBOX_DIR"
 }
+
+# --- b279: a watch whose mailbox cannot be read says so once, when that has lasted CEL_INBOX_TROUBLE_SECS
+# (1 s here), keeps trying, and says once that it can be read again, then delivers the mail that came
+# meanwhile. Nothing before the trouble is told again.
+_trouble_watch_start() { # <out> - a watch for root on demo, its trouble limit in one second
+  CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_WAIT_POLL=0.2 CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --workspace demo > "$1" 2>/dev/null &
+  TW=$!
+}
+test_watch_says_once_when_its_mailbox_cannot_be_read_and_again_when_it_can() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  local out bad=""; out="$(mktemp)"
+  _trouble_watch_start "$out"
+  sleep 0.5; _cel_inbox send root "first" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 3
+  [ "$(grep -c 'cannot be read' "$out")" = 1 ] || bad="want one trouble line: $(cat "$out")"
+  grep -q 'cannot be read.*demo.jsonl' "$out" || bad="${bad:-the trouble line names the file: $(cat "$out")}"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"; sleep 1
+  _cel_inbox send root "meanwhile" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1.5
+  kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
+  [ "$(grep -c 'can be read again' "$out")" = 1 ] || bad="${bad:-want one again line: $(cat "$out")}"
+  [ "$(grep -c 'INBOX.*meanwhile' "$out")" = 1 ] || bad="${bad:-the mail that came meanwhile, once: $(cat "$out")}"
+  [ "$(grep -c 'INBOX.*first' "$out")" = 1 ] || bad="${bad:-nothing old told again: $(cat "$out")}"
+  [ "$(grep -n 'can be read again' "$out" | cut -d: -f1)" -lt "$(grep -n 'INBOX.*meanwhile' "$out" | cut -d: -f1)" ] || bad="${bad:-the again line comes before the mail: $(cat "$out")}"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A trouble shorter than the limit is not said: the watch is silent through a fault that is cleared in time.
+test_watch_says_nothing_for_a_trouble_cleared_within_its_limit() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  local out; out="$(mktemp)"
+  CEL_INBOX_TROUBLE_SECS=3 CEL_INBOX_WAIT_POLL=0.2 CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --workspace demo > "$out" 2>/dev/null &
+  local w=$!
+  sleep 0.5; _cel_inbox send root "first" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 0.5; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 1; chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 3
+  kill "$w" 2>/dev/null; wait "$w" 2>/dev/null || true
+  local bad=""
+  case "$(cat "$out")" in *"cannot be read"*|*"can be read again"*) bad="said a trouble that cleared in time: $(cat "$out")" ;; esac
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A mailbox that is not there yet is not trouble, whatever the limit.
+test_watch_says_nothing_for_a_mailbox_not_there_yet() {
+  _inbox_sandbox
+  local out; out="$(mktemp)"
+  _trouble_watch_start "$out"
+  sleep 2.5; kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
+  local bad=""
+  case "$(cat "$out")" in *"cannot be read"*) bad="said trouble for a mailbox not there: $(cat "$out")" ;; esac
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A store that is damaged while it keeps the mail: said once, by the store's file, and again when it is back.
+test_watch_says_a_damaged_store_once_and_again_when_it_reads() {
+  rt_mail_cannot_switch "writes the mailbox file itself, and switches it" && return 0
+  _inbox_sandbox
+  : > "$CEL_INBOX_DIR/demo.jsonl"
+  CEL_ROLE=core CEL_INBOX_DIR="$CEL_INBOX_DIR" "$CEL_ROOT/bin/cel" store switch demo >/dev/null 2>&1 \
+    || { echo "could not switch demo"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  local out kept bad=""; out="$(mktemp)"
+  _trouble_watch_start "$out"
+  sleep 0.5; _cel_inbox send root "stored" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1
+  kept="$(mktemp)"; cp "$CEL_INBOX_DIR/demo.db" "$kept"
+  rm -f "$CEL_INBOX_DIR/demo.db" "$CEL_INBOX_DIR/demo.db-wal" "$CEL_INBOX_DIR/demo.db-shm"
+  printf 'not a database at all, whatever its name says' > "$CEL_INBOX_DIR/demo.db"
+  sleep 3
+  [ "$(grep -c 'cannot be read' "$out")" = 1 ] || bad="want one trouble line: $(cat "$out")"
+  grep -q 'cannot be read.*demo.db' "$out" || bad="${bad:-the trouble line names the store file: $(cat "$out")}"
+  cp "$kept" "$CEL_INBOX_DIR/demo.db"; sleep 1
+  _cel_inbox send root "back" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1.5
+  kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
+  [ "$(grep -c 'can be read again' "$out")" = 1 ] || bad="${bad:-want one again line: $(cat "$out")}"
+  [ "$(grep -c 'INBOX.*back' "$out")" = 1 ] || bad="${bad:-the mail that came meanwhile, once: $(cat "$out")}"
+  rm -f "$out" "$kept"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# --- b282: a watch of every workspace keeps to the registry while it runs.
+_registry_of() { # <ws>... - the registry now lists these, replaced whole as cel does
+  { echo 'workspaces:'; for w in "$@"; do mkdir -p "$REG/$w"; printf '  %s:\n    path: %s\n' "$w" "$REG/$w"; done; } > "$REG/next" && mv -f "$REG/next" "$CEL_REGISTRY"
+}
+_every_watch_start() { # <out> - a watch for root on every workspace, its trouble limit in one second
+  EP="$(mktemp -d)"
+  CEL_PROC_DIR="$EP" CEL_INBOX_TROUBLE_SECS=1 CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$1" 2>/dev/null &
+  EW=$!
+}
+_every_watch_end() { kill "$EW" 2>/dev/null; wait "$EW" 2>/dev/null || true; rm -rf "$EP" "$REG" "$CEL_INBOX_DIR"; }
+_say() { ( CEL_INBOX_ME=t _cel_inbox send root "$2" --workspace "$1" ) >/dev/null 2>&1; }
+_told() { grep -c "$2" "$1" || true; } # <out> <pattern>
+
+# A workspace added while the watch runs: its next message is announced, once, and nothing
+# from before it was added. On files, and with its mail in a store.
+_watch_follows_an_added_workspace() { # <files|store>
+  _inbox_registry_fixture
+  local out bad=""; out="$(mktemp)"
+  _say gamma "before it was added"
+  if [ "$1" = store ]; then
+    CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch gamma >/dev/null 2>&1 || { echo "could not switch gamma"; rm -rf "$REG" "$CEL_INBOX_DIR"; return 1; }
+  fi
+  _every_watch_start "$out"
+  sleep 1.5; _say alpha "to alpha"; _say gamma "not registered yet"
+  sleep 1; _registry_of alpha beta gamma
+  sleep 0.2; _say gamma "the first one"
+  sleep 1.5; _say gamma "the second one"; _say beta "to beta"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" '^\[gamma\] INBOX.*the first one')" = 1 ] || bad="the first message to an added workspace, once: $(cat "$out")"
+  [ "$(_told "$out" '^\[gamma\] INBOX.*the second one')" = 1 ] || bad="${bad:-the second one, once: $(cat "$out")}"
+  [ "$(_told "$out" 'before it was added\|not registered yet')" = 0 ] || bad="${bad:-old mail told as new: $(cat "$out")}"
+  [ "$(_told "$out" 'to alpha\|to beta')" = 2 ] || bad="${bad:-the others, once each: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+test_watch_follows_a_workspace_added_while_it_runs() { _watch_follows_an_added_workspace files; }
+test_watch_follows_a_workspace_with_a_store_added_while_it_runs() {
+  rt_mail_cannot_switch "switches the mailbox itself" && return 0
+  _watch_follows_an_added_workspace store
+}
+
+# A workspace removed is let go without a word, though its mailbox had been said unreadable
+# and is then deleted; one added again is followed again, from then on.
+test_watch_lets_go_of_a_workspace_removed_while_it_runs() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_registry_fixture
+  local out bad=""; out="$(mktemp)"
+  _say beta "old"
+  _every_watch_start "$out"
+  sleep 1.5; chmod 000 "$CEL_INBOX_DIR/beta.jsonl"; _say alpha "wake"
+  sleep 2.5
+  [ "$(_told "$out" 'the mailbox of beta cannot be read')" = 1 ] || bad="want one trouble line: $(cat "$out")"
+  _registry_of alpha; rm -f "$CEL_INBOX_DIR/beta.jsonl"
+  sleep 1.5; _say beta "to a removed workspace"; _say alpha "still here"
+  sleep 1.5; _registry_of alpha beta
+  sleep 0.2; _say beta "added again"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" 'the mailbox of beta')" = 1 ] || bad="${bad:-a word on a removed workspace: $(cat "$out")}"
+  [ "$(_told "$out" 'to a removed workspace')" = 0 ] || bad="${bad:-a removed workspace is still followed: $(cat "$out")}"
+  [ "$(_told "$out" 'still here')" = 1 ] || bad="${bad:-the other one is lost: $(cat "$out")}"
+  [ "$(_told "$out" '^\[beta\] INBOX.*added again')" = 1 ] || bad="${bad:-one added again: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A mailbox that was said unreadable and is then deleted is gone, not readable: a watch and
+# a wait say so. Mail sent to it later is announced.
+test_a_deleted_mailbox_is_never_called_readable() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  local out bad=""; out="$(mktemp)"
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  _trouble_watch_start "$out"
+  sleep 0.5; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out.wait" 1 60
+  [ "$WRC" = 4 ] || bad="the wait did not tell the trouble: rc $WRC $(cat "$out.wait")"
+  sleep 1.5; rm -f "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out.wait" 1 60
+  [ "$WRC" = 0 ] || bad="${bad:-the next wait: rc $WRC $(cat "$out.wait")}"
+  sleep 1; _cel_inbox send root "a new mailbox" --from w1:p1 --workspace demo >/dev/null 2>&1
+  sleep 1.5; kill "$TW" 2>/dev/null; wait "$TW" 2>/dev/null || true
+  grep -q 'the mailbox of demo is gone' "$out" || bad="${bad:-the watch: $(cat "$out")}"
+  grep -q 'the mailbox of demo is gone' "$out.wait" || bad="${bad:-the wait: $(cat "$out.wait")}"
+  [ "$(cat "$out" "$out.wait" | grep -c 'can be read again')" = 0 ] || bad="${bad:-a deleted mailbox called readable: $(cat "$out" "$out.wait")}"
+  [ "$(_told "$out" 'INBOX.*a new mailbox')" = 1 ] || bad="${bad:-the mail sent after: $(cat "$out")}"
+  rm -f "$out" "$out.wait"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# `cel inbox open` with nothing open says so - on stderr, for the Stop hook counts its lines -
+# and never of a mailbox it could not read.
+test_open_says_nothing_is_open_and_never_of_a_mailbox_it_cannot_read() {
+  _inbox_registry_fixture
+  local d; d="$(mktemp -d)"
+  _cel_inbox send root "a status, not a decision" --from w1:p1 --workspace alpha >/dev/null 2>&1
+  _cel_inbox open --for root --workspace alpha > "$d/out" 2> "$d/err" || { echo "open failed: $(cat "$d/err")"; return 1; }
+  [ ! -s "$d/out" ] || { echo "a line the Stop hook would count: $(cat "$d/out")"; return 1; }
+  assert_contains "$(cat "$d/err")" "root: nothing open in alpha" || return 1
+  _cel_inbox open --for root --all-workspaces > "$d/out" 2> "$d/err" || return 1
+  [ ! -s "$d/out" ] || { echo "a line counted: $(cat "$d/out")"; return 1; }
+  assert_contains "$(cat "$d/err")" "root: nothing open in any registered workspace" || return 1
+  _cel_inbox open --for root --json --workspace alpha > "$d/out" 2> "$d/err" || return 1
+  [ ! -s "$d/out" ] && [ ! -s "$d/err" ] || { echo "--json said something: $(cat "$d/out" "$d/err")"; return 1; }
+  _cel_inbox send root "one to decide" --kind decision --from w1:p1 --workspace alpha >/dev/null 2>&1
+  _cel_inbox open --for root --all-workspaces > "$d/out" 2> "$d/err" || return 1
+  assert_eq "$(grep -c 'one to decide' "$d/out")" 1 || return 1
+  ! grep -q 'nothing open' "$d/err" || { echo "nothing open beside an open item"; return 1; }
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  chmod 000 "$CEL_INBOX_DIR/alpha.jsonl"
+  _cel_inbox open --for root --workspace alpha > "$d/out" 2> "$d/err" && { echo "open of a mailbox it cannot read exited 0"; return 1; }
+  assert_contains "$(cat "$d/err")" "alpha.jsonl" || return 1
+  _cel_inbox open --for root --all-workspaces > "$d/out" 2> "$d/err" && { echo "open of every workspace hid the one it cannot read"; return 1; }
+  ! grep -q 'nothing open' "$d/err" || { echo "nothing open, of a mailbox nobody could read"; return 1; }
+}
+
+# With a registry that cannot be read nobody knows which workspaces there are: a look at every
+# one of them fails and names the registry, and says neither "nothing open" nor "no unread mail".
+test_a_look_at_every_workspace_fails_when_the_registry_cannot_be_read() {
+  _inbox_registry_fixture
+  local d verb; d="$(mktemp -d)"
+  : > "$CEL_REGISTRY"
+  for verb in open read; do
+    _cel_inbox "$verb" --for root --all-workspaces > "$d/out" 2> "$d/err" && { echo "$verb exited 0: $(cat "$d/err")"; return 1; }
+    assert_contains "$(cat "$d/err")" "$CEL_REGISTRY is not there or cannot be read" || return 1
+    ! grep -qi 'nothing open\|no unread' "$d/err" || { echo "$verb: $(cat "$d/err")"; return 1; }
+  done
+  printf 'workspaces: {}\n' > "$CEL_REGISTRY"
+  for verb in open read; do
+    _cel_inbox "$verb" --for root --all-workspaces > "$d/out" 2> "$d/err" || { echo "$verb failed on a registry with no workspace: $(cat "$d/err")"; return 1; }
+  done
+}
+
+# A registry that cannot be read changes nothing: the watch keeps what it follows, and takes
+# up the change once it can be read - with the mail sent from the change on.
+test_watch_keeps_what_it_follows_while_the_registry_cannot_be_read() {
+  _inbox_registry_fixture
+  local out bad=""; out="$(mktemp)"
+  _every_watch_start "$out"
+  sleep 1.5; printf 'workspaces: [not, a, registry\n' > "$CEL_REGISTRY"
+  sleep 0.2; _say alpha "with a torn registry"; _say gamma "sent before the mend"
+  sleep 1; rm -f "$CEL_REGISTRY"; _say beta "with none"
+  sleep 1; _registry_of alpha beta gamma
+  # nothing more is sent: the watch comes back to the registry by itself
+  sleep 5; _say gamma "after"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" 'with a torn registry\|with none')" = 2 ] || bad="it let go of what it followed: $(cat "$out")"
+  [ "$(_told "$out" 'sent before the mend')" = 1 ] || bad="${bad:-mail sent since the change, once: $(cat "$out")}"
+  [ "$(_told "$out" '^\[gamma\] INBOX.*after')" = 1 ] || bad="${bad:-the added workspace: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A registry cut to nothing (an editor that truncates first, a full disk) has no document: it is
+# not one that lists no workspace. The watch keeps what it follows until the file is back.
+test_watch_keeps_what_it_follows_while_the_registry_is_an_empty_file() {
+  _inbox_registry_fixture
+  local out bad=""; out="$(mktemp)"
+  _every_watch_start "$out"
+  sleep 1.5; : > "$CEL_REGISTRY"
+  sleep 0.2; _say alpha "with an empty registry"; _say beta "with an empty registry"
+  sleep 1.5; printf '# only a comment\n' > "$CEL_REGISTRY"
+  sleep 0.2; _say alpha "with a comment for a registry"
+  sleep 1.5; _registry_of alpha beta
+  sleep 5; _say beta "after the mend"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" 'with an empty registry')" = 2 ] || bad="it let go of what it followed: $(cat "$out")"
+  [ "$(_told "$out" 'with a comment for a registry')" = 1 ] || bad="${bad:-a registry with no document was read as an empty one: $(cat "$out")}"
+  [ "$(_told "$out" 'after the mend')" = 1 ] || bad="${bad:-after the mend: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# One wait for root on demo, run to its end (limit <1> secs, max <2> secs); its status in WRC.
+_trouble_wait_run() { # <out> <limit> <max>
+  # A wait that stops exits 4: its status is kept here, not taken for a failure under set -e.
+  WRC=0
+  CEL_INBOX_TROUBLE_SECS="$2" CEL_INBOX_WAIT_POLL=0.2 CEL_INBOX_WAIT_MAX="$3" CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 \
+    /usr/bin/timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for root --workspace demo > "$1" 2>/dev/null || WRC=$?
+}
+
+# b279 review: a wait counts its trouble afresh after a repair that puts the mailbox's mark back as it was. The first
+# blip is repaired (mode and mark as before); a second blip, 1.5 s into a 3 s limit, must not be told at once for the
+# first blip's start. Red where the failed look keeps the first start and a healthy look that finds the mark unchanged
+# never counts again.
+test_wait_counts_its_trouble_afresh_after_a_repair_that_restores_the_mark() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" w
+  out="$(mktemp)"
+  CEL_INBOX_TROUBLE_SECS=3 CEL_INBOX_WAIT_POLL=0.2 CEL_INBOX_WAIT_MAX=60 CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox wait --for root --workspace demo > "$out" 2>/dev/null &
+  w=$!
+  sleep 0.5; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 1; chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 3; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 1.5
+  kill -0 "$w" 2>/dev/null || bad="the wait ended on a second trouble that had lasted 1.5 s of its 3 s limit: $(cat "$out")"
+  kill "$w" 2>/dev/null || true; wait "$w" 2>/dev/null || true
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: a trouble a wait told ends with that wait. A repair nobody watched, then a new trouble, is told by the
+# next wait after its own limit: the record of the first is tied to that trouble, it does not silence the reader.
+test_wait_tells_a_new_trouble_after_a_repair_nobody_watched() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC
+  out="$(mktemp)"
+  chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"; sleep 0.3; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out" 1 8
+  [ -z "$bad" ] || { rm -f "$out"; rm -rf "$CEL_INBOX_DIR"; echo "$bad"; return 1; }
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="the next wait kept quiet about a new trouble (rc $WRC): $(cat "$out")"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: a trouble that is not the mailbox file's (here root's cursor) lasts while others go on sending: new mail in
+# the mailbox is no repair, so the next wait is as quiet as it is without it.
+test_wait_is_quiet_about_a_told_cursor_fault_while_mail_arrives() {
+  rt_mail_cannot_switch "puts a folder in a cursor file's place" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC
+  out="$(mktemp)"
+  mkdir "$CEL_INBOX_DIR/demo.root.cursor"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  _cel_inbox send widget-b "more" --from w1:p1 --workspace demo >/dev/null 2>&1
+  _trouble_wait_run "$out" 1 4
+  [ "$WRC" = 3 ] && ! grep -q 'cannot be read' "$out" || bad="${bad:-the next wait told the same trouble again for new mail (rc $WRC): $(cat "$out")}"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279: a cursor that cannot be read is named itself, not the mailbox beside it, with what it means for the reader; and the
+# line does not say that core is told, since the steward reads mailboxes. The same from a read. A folder in its place, and a
+# file its owner may not read (0200: at 000 cel takes it for a file it closed itself, and opens it).
+test_wait_and_read_name_the_cursor_that_cannot_be_read() {
+  rt_mail_cannot_switch "puts a folder in a cursor file's place" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC how c="$CEL_INBOX_DIR/demo.root.cursor"
+  out="$(mktemp)"
+  for how in folder permission; do
+    rm -rf "$c"
+    case "$how" in
+      folder) mkdir "$c" ;;
+      permission) [ "$(id -u)" != 0 ] || continue; printf '1\n' > "$c"; chmod 200 "$c" ;;
+    esac
+    rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/cel/inbox-trouble"
+    _trouble_wait_run "$out" 1 8
+    [ "$WRC" = 4 ] || bad="${bad:-$how: the wait did not tell (rc $WRC): $(cat "$out")}"
+    CEL_INBOX_ME=root "$CEL_ROOT/bin/cel" inbox read --for root --workspace demo >/dev/null 2>>"$out" && bad="${bad:-$how: the read did not fail}"
+    [ "$(grep -c "$c: " "$out")" = 2 ] || bad="${bad:-$how: want the cursor named by the wait and by the read: $(cat "$out")}"
+    ! grep -q 'demo.jsonl' "$out" || bad="${bad:-$how: the mailbox file is named: $(cat "$out")}"
+    [ "$(grep -c 'may be told again once the file is mended' "$out")" = 2 ] || bad="${bad:-$how: what it means is not said: $(cat "$out")}"
+    ! grep -q 'core is told' "$out" || bad="${bad:-$how: the wait says that core is told: $(cat "$out")}"
+  done
+  rm -rf "$c"; rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: a reader that has read its mail knows the trouble is over, so the next one is told, though the mailbox file
+# is just as it was at the first.
+test_wait_tells_a_new_cursor_fault_after_the_reader_has_read() {
+  rt_mail_cannot_switch "puts a folder in a cursor file's place" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC
+  out="$(mktemp)"
+  mkdir "$CEL_INBOX_DIR/demo.root.cursor"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  rmdir "$CEL_INBOX_DIR/demo.root.cursor"
+  CEL_INBOX_ME=root "$CEL_ROOT/bin/cel" inbox read --for root --workspace demo >/dev/null 2>&1 || bad="${bad:-the mended mailbox did not read}"
+  rm -f "$CEL_INBOX_DIR/demo.root.cursor"; mkdir "$CEL_INBOX_DIR/demo.root.cursor"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="${bad:-the next wait kept quiet about a new trouble (rc $WRC): $(cat "$out")}"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: the same for a store. Its mailbox file is closed and does not move with a repair of the store, so the store
+# file is looked at too.
+test_wait_tells_a_new_trouble_of_a_store_after_a_repair_nobody_watched() {
+  rt_mail_cannot_switch "writes the mailbox file itself, and switches it" && return 0
+  _inbox_sandbox
+  : > "$CEL_INBOX_DIR/demo.jsonl"
+  CEL_ROLE=core CEL_INBOX_DIR="$CEL_INBOX_DIR" "$CEL_ROOT/bin/cel" store switch demo >/dev/null 2>&1 \
+    || { echo "could not switch demo"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  local out bad="" WRC mode
+  out="$(mktemp)"; mode="$(stat -c %a "$CEL_INBOX_DIR/demo.db")"
+  chmod 000 "$CEL_INBOX_DIR/demo.db"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  _trouble_wait_run "$out" 1 4
+  [ "$WRC" = 3 ] || bad="${bad:-the next wait told the same trouble again (rc $WRC): $(cat "$out")}"
+  chmod "$mode" "$CEL_INBOX_DIR/demo.db"; sleep 0.3; chmod 000 "$CEL_INBOX_DIR/demo.db"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="${bad:-the next wait kept quiet about a new trouble (rc $WRC): $(cat "$out")}"
+  chmod "$mode" "$CEL_INBOX_DIR/demo.db"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: a record a wait keeps of a told trouble ends after a day, whatever the mailbox says: the trouble is
+# still the same here (no repair), and the record is made a day and more old; the next wait tells it again.
+test_wait_forgets_a_record_of_a_told_trouble_older_than_a_day() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC rec fp sd
+  out="$(mktemp)"
+  chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  sd="${XDG_STATE_HOME:-$HOME/.local/state}/cel/inbox-trouble"
+  rec="$(find "$sd" -type f 2>/dev/null | head -1)"
+  [ -n "$rec" ] || bad="${bad:-no record of the told trouble was kept under $sd}"
+  if [ -n "$rec" ]; then
+    # The record's own second field (the mailbox as told) is kept; only its moment is made a day and more old.
+    read -r _ rest < "$rec" || true
+    printf '%s %s\n' "$(( EPOCHSECONDS - 2 * 86400 ))" "$rest" > "$rec"
+  fi
+  _trouble_wait_run "$out" 1 8
+  [ -z "$bad" ] || { rm -f "$out"; rm -rf "$CEL_INBOX_DIR"; echo "$bad"; return 1; }
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="a record a day old silenced a trouble that still lasts (rc $WRC): $(cat "$out")"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}

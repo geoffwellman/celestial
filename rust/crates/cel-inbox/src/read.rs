@@ -6,6 +6,7 @@ use crate::{ok_line, sys, Arg, Args};
 use cel_format::cursor::{self, Cursor};
 use cel_format::json::Value;
 use cel_format::mailbox;
+use cel_format::mailboxes::named_error;
 use std::cmp::Ordering;
 
 /// Unread = after the reader's cursor. Reading MOVES the cursor, so an item
@@ -60,6 +61,10 @@ pub fn read(ctx: &Ctx, args: &[String]) -> i32 {
             return 0;
         }
         if bad {
+            return 1;
+        }
+        if let Some(e) = ctx.registry_unknown() {
+            sys::err(format!("cel inbox read: {e}\n").as_bytes());
             return 1;
         }
         sys::err(
@@ -154,10 +159,13 @@ fn read_one(
         Vec::new()
     } else {
         match mail::read_cursors(ctx, ws, &[c]) {
-            Ok(cs) => cs,
+            Ok(cs) => {
+                crate::watch::trouble_over(ws, who);
+                cs
+            }
             Err(e) => {
                 drop(locked);
-                sys::err(format!("cel inbox read: {}: {e}\n", f.display()).as_bytes());
+                sys::err(format!("cel inbox read: {}\n", named_error(&f, &e)).as_bytes());
                 return 1;
             }
         }
@@ -247,7 +255,7 @@ fn read_one(
             .unwrap_or_default(),
         Err(e) => {
             drop(locked);
-            sys::err(format!("cel inbox read: {}: {e}\n", f.display()).as_bytes());
+            sys::err(format!("cel inbox read: {}\n", named_error(&f, &e)).as_bytes());
             return 1;
         }
     };

@@ -33,8 +33,9 @@ use crate::state::{num, window};
 use crate::{End, Tick};
 use cel_format::cursor::{self, Cursor};
 use cel_format::json::{self, Value};
-use cel_format::mailboxes::Mailboxes;
-use cel_format::time::{epoch_secs, parse_iso};
+use cel_format::mailbox::Scan;
+use cel_format::mailboxes::{named_error, Mailboxes};
+use cel_format::time::{epoch_secs, iso_local, parse_iso};
 use std::cmp::Ordering;
 use std::path::Path;
 
@@ -50,43 +51,242 @@ pub(crate) fn run(t: &mut Tick) -> End {
     }
 }
 
+/// How one workspace's mailbox stood at this tick's read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Mailbox {
+    /// Read: its mail is known.
+    Read,
+    /// No mailbox yet: nothing to read, and nothing to be told.
+    Absent,
+    /// Read, and it does not parse: its unread mail is unknown.
+    Corrupt,
+    /// Not read: why, the file and what the system said.
+    Unreadable(String),
+}
+
 fn sweep(t: &mut Tick) -> Step<()> {
     let agents = Agents::parse(&t.agents);
-    // A workspace whose mailbox does not parse is left alone by the decision
-    // steps too: its open questions are unknown, and the stale ask would
+    // A workspace whose mailbox does not parse, or cannot be read, is left alone by
+    // the decision steps too: its open questions are unknown, and the stale ask would
     // write to a mailbox this sweep could not read.
-    let mut corrupt: Vec<String> = Vec::new();
+    let mut states: Vec<(String, Mailbox)> = Vec::new();
     for ws in t.registry_names()? {
         let Some(wsdir) = t.registry_path(&ws)? else {
             continue;
         };
-        if mailbox_sweep(t, &agents, &ws, &wsdir)? {
-            corrupt.push(ws);
-        }
+        let state = mailbox_sweep(t, &agents, &ws, &wsdir)?;
+        states.push((ws, state));
     }
+    trouble_sweep(t, &states)?;
+    let unknown: Vec<String> = states
+        .iter()
+        .filter(|(_, s)| !matches!(s, Mailbox::Read | Mailbox::Absent))
+        .map(|(ws, _)| ws.clone())
+        .collect();
     for ws in t.registry_names()? {
-        if !corrupt.contains(&ws) {
+        if !unknown.contains(&ws) {
             decide_summary(t, &ws)?;
         }
     }
-    decide_stale_sweep(t, &corrupt)
+    decide_stale_sweep(t, &unknown)
 }
 
-/// One workspace's mailbox: each recipient behind on actionable mail. True
-/// when the mailbox does not parse.
-fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<bool> {
-    let f = t.inbox.file(ws);
-    // [ -s "$f" ]
-    if !t.inbox.has_mail(ws) {
-        return Ok(false);
+/// The seconds a mailbox may be unreadable before core is told: ten minutes
+/// (CEL_STEWARD_TROUBLE_SECS, for tests).
+fn trouble_secs() -> i64 {
+    std::env::var("CEL_STEWARD_TROUBLE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(600)
+}
+
+/// A workspace the word can go into: its mailbox reads, or it has none yet (a send
+/// makes it). An unreadable one is never written to.
+fn carries(s: &Mailbox) -> bool {
+    matches!(s, Mailbox::Read | Mailbox::Absent)
+}
+
+/// The workspaces the word about `ws` went through (its record lists them, see
+/// `trouble_sweep`) that are still registered. One no longer registered takes no word back,
+/// so it leaves the record here.
+fn told_through(t: &mut Tick, states: &[(String, Mailbox)], told_key: &str) -> Vec<String> {
+    let all = t.state.record(told_key);
+    let kept: Vec<String> = all
+        .iter()
+        .filter(|w| states.iter().any(|(x, _)| x == *w))
+        .cloned()
+        .collect();
+    if kept.len() != all.len() {
+        write_told(t, told_key, &kept);
     }
-    let Some(msgs) = read_mailbox(&*t.inbox.mail, ws) else {
-        warn(&unreadable(
-            &*t.inbox.mail,
-            ws,
-            &format!("mailbox {}", f.display()),
-        ));
-        return Ok(true);
+    kept
+}
+
+/// Records the workspaces a word went through; none left drops the record.
+fn write_told(t: &mut Tick, told_key: &str, targets: &[String]) {
+    if targets.is_empty() {
+        t.state.forget(told_key);
+    } else {
+        let v: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let _ = t.state.set(told_key, &v);
+    }
+}
+
+/// Clears the word about `ws` in each of `targets` whose mailbox reads now, saying `said`.
+/// Returns the targets that cannot take a write yet: their word stays open, and is taken
+/// back on a later tick, once they read.
+fn clear_in(
+    t: &mut Tick,
+    states: &[(String, Mailbox)],
+    targets: Vec<String>,
+    ws: &str,
+    said: &str,
+) -> Vec<String> {
+    let fp = format!("mailbox-unreadable-{ws}");
+    let mut waiting = Vec::new();
+    for target in targets {
+        if !states.iter().any(|(w, s)| *w == target && carries(s)) {
+            waiting.push(target);
+        } else if t
+            .inbox
+            .open_fp_ids(&target, &fp, "steward", "root")
+            .is_some()
+        {
+            t.inbox
+                .clear(&target, &fp, &format!("the mailbox of {ws} {said}"), "root");
+        }
+    }
+    waiting
+}
+
+/// Takes back the word told to core about `ws`'s mailbox, now that its trouble has ended in
+/// the way `said` names: in each workspace it went through that can take a write, and its
+/// record forgotten once none is left waiting. Otherwise the next tick tries again.
+fn take_back(t: &mut Tick, states: &[(String, Mailbox)], ws: &str, said: &str) {
+    let told_key = format!("mailbox-unreadable-told-{ws}");
+    let targets = told_through(t, states, &told_key);
+    if targets.is_empty() {
+        return;
+    }
+    let waiting = clear_in(t, states, targets, ws, said);
+    write_told(t, &told_key, &waiting);
+}
+
+/// Tells core, once, that a mailbox has not been readable for ten minutes. Core reads
+/// root's mail in every workspace, so the word goes into the root mailbox of one that
+/// reads (the broken one is not written to). It is taken back when the mailbox reads
+/// again. The first sight of each trouble is its own state record (`first_seen`).
+fn trouble_sweep(t: &mut Tick, states: &[(String, Mailbox)]) -> Step<()> {
+    let limit = trouble_secs();
+    // A workspace gone from the registry: the word about it is taken back where its target
+    // reads, and its records are dropped once no word is left waiting.
+    let registered = |ws: &str| states.iter().any(|(w, _)| w == ws);
+    for key in t.state.keys("mailbox-unreadable-told-") {
+        let ws = key["mailbox-unreadable-told-".len()..].to_string();
+        if registered(&ws) {
+            continue;
+        }
+        let targets = told_through(t, states, &key);
+        let waiting = clear_in(t, states, targets, &ws, "is not registered any more");
+        write_told(t, &key, &waiting);
+        t.state.forget(&format!("mailbox-unreadable-since-{ws}"));
+    }
+    for key in t.state.keys("mailbox-unreadable-since-") {
+        if !registered(&key["mailbox-unreadable-since-".len()..]) {
+            t.state.forget(&key);
+        }
+    }
+    for (ws, state) in states {
+        let since_key = format!("mailbox-unreadable-since-{ws}");
+        let told_key = format!("mailbox-unreadable-told-{ws}");
+        let fp = format!("mailbox-unreadable-{ws}");
+        match state {
+            Mailbox::Unreadable(reason) => {
+                let mut since = t.state.first_seen(&since_key);
+                // Read after it, for each workspace: a first sight is recorded by the clock of its
+                // own moment, seconds into a slow tick, and must not look ahead of now.
+                let now = epoch_secs();
+                // This clock is the wall clock, shared by every process that reads the record, so a
+                // jump moves it. A first sight ahead of now means the clock went back: its age is
+                // unknown, so the trouble is taken as having lasted the limit. The silence then
+                // never outlasts the jump (it ends at once), and a forward jump tells early by at
+                // most its own size.
+                if since > now {
+                    since = now - limit;
+                    let _ = t.state.set(&since_key, &[&since.to_string()]);
+                }
+                if now - since < limit {
+                    continue;
+                }
+                // The word is told through a workspace whose mailbox reads. One that went through
+                // a workspace that no longer reads, or no longer exists, is told again, once.
+                let mut told = told_through(t, states, &told_key);
+                if told
+                    .iter()
+                    .any(|w| states.iter().any(|(x, s)| x == w && carries(s)))
+                {
+                    continue;
+                }
+                let Some(target) = states
+                    .iter()
+                    .find(|(w, s)| carries(s) && !told.contains(w))
+                    .map(|(w, _)| w.clone())
+                else {
+                    warn(&format!(
+                        "steward: the mailbox of {ws} cannot be read and no readable mailbox is left to tell core through"
+                    ));
+                    continue;
+                };
+                let msg = format!(
+                    "steward: the mailbox of {ws} cannot be read: {reason}; since {}, ten minutes or more. Mail for {ws} waits unseen until it can be read again, and the steward takes this back then. Core reads root's mail in every workspace, so this is in {target}'s root mailbox.",
+                    iso_local(since)
+                );
+                if t.inbox.send(&target, "root", "escalation", &fp, &msg) {
+                    told.push(target);
+                    write_told(t, &told_key, &told);
+                }
+            }
+            Mailbox::Read => {
+                take_back(t, states, ws, "can be read again");
+                t.state.forget(&since_key);
+            }
+            Mailbox::Absent => {
+                take_back(t, states, ws, "is not there any more");
+                t.state.forget(&since_key);
+            }
+            Mailbox::Corrupt => {
+                take_back(t, states, ws, "can be opened again, but it does not parse");
+                t.state.forget(&since_key);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One workspace's mailbox: each recipient behind on actionable mail. Its state
+/// (see [`Mailbox`]) is the tick's one read of it.
+fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<Mailbox> {
+    let f = t.inbox.file(ws);
+    // ONE read of the mailbox answers the tick: a read that fails is a trouble, which
+    // `trouble_sweep` tells, and a mailbox that is not there has no mail at all.
+    let msgs = match t.inbox.mail.look(ws) {
+        Ok(None) => return Ok(Mailbox::Absent),
+        Err(e) => {
+            let why = named_error(&t.inbox.file(ws), &e);
+            warn(&format!("{ws}: {why}"));
+            return Ok(Mailbox::Unreadable(why));
+        }
+        Ok(Some(scan)) => match records(scan) {
+            Some(msgs) => msgs,
+            None => {
+                warn(&unreadable(
+                    &*t.inbox.mail,
+                    ws,
+                    &format!("mailbox {}", f.display()),
+                ));
+                return Ok(Mailbox::Corrupt);
+            }
+        },
     };
     let whos = recipients(&msgs);
     let rows = unread_actionable(&*t.inbox.mail, ws, &whos, &msgs);
@@ -148,7 +348,7 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<b
             warn(&format!("{ws}/{who}: {n} unread, oldest {mins}m{none}"));
         }
     }
-    Ok(false)
+    Ok(Mailbox::Read)
 }
 
 /// The line for a mailbox that could not be read: the refusal's own words (a
@@ -161,11 +361,9 @@ pub(super) fn unreadable(mail: &dyn Mailboxes, ws: &str, what: &str) -> String {
     }
 }
 
-/// Every record of the mailbox, as jq streams it; None when it does not
-/// parse (or cannot be read). A literal `null` line is read as a record
-/// with no fields, as `.to` read it.
-fn read_mailbox(mail: &dyn Mailboxes, ws: &str) -> Option<Vec<Value>> {
-    let s = mail.look(ws).ok()??;
+/// The records of a read mailbox, as jq streams them; None when it does not parse.
+/// A literal `null` line is read as a record with no fields, as `.to` read it.
+fn records(s: Scan) -> Option<Vec<Value>> {
     if s.corrupt.is_some() {
         return None;
     }

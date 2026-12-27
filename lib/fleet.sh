@@ -246,11 +246,22 @@ _fleet_orch_tsv() { # <ws> <wsdir> <roster-json> <candidates>
 # Silent when someone is reading, and silent when there is nothing unread. A
 # watcher that speaks every tick is a watcher people stop reading. A mailbox
 # that does not parse is never silent: its unread mail is unknown.
+# One line, or nothing. "cannot be read - " marks a mailbox root's reader cannot read, with the
+# reason the read gave (doctor makes that line red); a corrupt one and an unread count are warnings;
+# a mailbox not there yet is nothing.
 fleet_mail_doctor_line() { # <ws> -> one line, or nothing
-  local mail n secs reader age
-  if ! mail="$(cmd_inbox mail --workspace "$1" --for root 2>/dev/null)"; then
-    [ "$(printf '%s' "$mail" | jq -r '.corrupt // false' 2>/dev/null)" = true ] || return 0
-    printf "  %s: root's mailbox %s is corrupt - its unread mail is unknown, not empty\n" "$1" "$(cmd_inbox path --workspace "$1")"
+  local mail n secs reader age errf why rc=0
+  errf="$(mktemp)" || errf=/dev/null
+  mail="$(cmd_inbox mail --workspace "$1" --for root 2>"$errf")" || rc=$?
+  why="$(head -n 1 "$errf")"
+  [ "$errf" = /dev/null ] || rm -f "$errf"
+  if [ "$rc" -ne 0 ]; then
+    if [ "$(printf '%s' "$mail" | jq -r '.corrupt // false' 2>/dev/null)" = true ]; then
+      printf "  %s: root's mailbox %s is corrupt - its unread mail is unknown, not empty\n" "$1" "$(cmd_inbox path --workspace "$1")"
+      return 0
+    fi
+    why="${why#cel inbox mail: }"
+    printf "  %s: root's mailbox cannot be read - %s\n" "$1" "${why:-the read failed and said nothing}"
     return 0
   fi
   [ -n "$mail" ] || return 0

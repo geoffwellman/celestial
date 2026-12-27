@@ -395,6 +395,8 @@ it is held, stands down: `already armed … - nothing started`. A probe waits
 up to 5 seconds for the gate; one not let go by then is answered 1 (not
 armed) without asking the lock.
 
+`cel inbox wait` ends with status 4 when its mailbox cannot be read for `CEL_INBOX_TROUBLE_SECS` (60 seconds by default), with a line that says so; the next wait for the same reader and workspace is quiet while the trouble lasts and ends when the mailbox reads again (exit 0). Its record is kept in `${XDG_STATE_HOME:-~/.local/state}/cel/inbox-trouble/<ws>.<who>`, not in the inbox folder. See docs/inbox.md, "A mailbox that cannot be read".
+
 ## The unread index (Rust only)
 
 `cel inbox count` (and `wait`, and the "elsewhere" line of an empty read)

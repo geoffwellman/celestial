@@ -13,9 +13,25 @@ pub fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
 }
 
+/// cel's state folder: `${XDG_STATE_HOME:-$HOME/.local/state}/cel` (what lib/ writes
+/// its records to). Nothing here is mail.
+pub fn state_dir() -> PathBuf {
+    let base = env("XDG_STATE_HOME")
+        .unwrap_or_else(|| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()));
+    PathBuf::from(base).join("cel")
+}
+
 pub fn data_home() -> String {
     env("XDG_DATA_HOME")
         .unwrap_or_else(|| format!("{}/.local/share", std::env::var("HOME").unwrap_or_default()))
+}
+
+/// The registry's file, the box's list of workspaces (`CEL_REGISTRY` in lib/registry.sh).
+pub fn registry_file() -> PathBuf {
+    env("CEL_REGISTRY").map_or_else(
+        || Path::new(&data_home()).join("cel/registry.yaml"),
+        PathBuf::from,
+    )
 }
 
 /// `cel_alias_norm` (lib/common.sh): lowercase, `[a-z0-9_-]` with every
@@ -277,6 +293,14 @@ pub struct Ctx {
     registry: OnceCell<Vec<String>>,
 }
 
+/// `names`, and `extra` too when it is set and not among them.
+pub fn with_extra(mut names: Vec<String>, extra: &str) -> Vec<String> {
+    if !extra.is_empty() && !names.iter().any(|n| n == extra) {
+        names.push(extra.into());
+    }
+    names
+}
+
 impl Ctx {
     pub fn new() -> Ctx {
         let dir = cel_format::mailbox::inbox_dir();
@@ -388,29 +412,46 @@ impl Ctx {
     /// The registered workspaces (`registry_names`), empty when unreadable;
     /// inside a sandbox, its own workspace alone.
     pub fn registry(&self) -> &[String] {
-        self.registry.get_or_init(|| {
-            if let Some(w) = &self.sandbox {
-                return vec![w.clone()];
-            }
-            let (_, out) = bash(
-                ". \"$L/registry.sh\"; registry_names 2>/dev/null || true",
-                &[],
-                false,
-            );
+        self.registry
+            .get_or_init(|| self.registry_now().unwrap_or_default())
+    }
+
+    /// The registered workspaces as the registry has them at this moment; None when it
+    /// is not there or cannot be read, which is not the same as an empty one. A file with
+    /// no document in it (cut to nothing by an editor or a full disk) says nothing about
+    /// workspaces and is not read either; `workspaces: {}` says that there are none.
+    pub fn registry_now(&self) -> Option<Vec<String>> {
+        if let Some(w) = &self.sandbox {
+            return Some(vec![w.clone()]);
+        }
+        let script = ". \"$L/registry.sh\"; [ -f \"$CEL_REGISTRY\" ] && names=\"$(registry_names 2>/dev/null)\" || exit 1; \
+            [ -n \"$names\" ] || [ \"$(_yqr -r '.workspaces | type' \"$CEL_REGISTRY\" 2>/dev/null)\" = object ] || exit 1; \
+            printf '%s\\n' \"$names\"";
+        let (true, out) = bash(script, &[], false) else {
+            return None;
+        };
+        Some(
             out.lines()
                 .filter(|l| !l.is_empty())
                 .map(str::to_string)
-                .collect()
+                .collect(),
+        )
+    }
+
+    /// What a sweep of every workspace has to say when the registry could not be read: it
+    /// knew of none, so "nothing in any workspace" would be untrue. None when it was read.
+    pub fn registry_unknown(&self) -> Option<String> {
+        (self.registry().is_empty() && self.registry_now().is_none()).then(|| {
+            format!(
+                "the registry {} is not there or cannot be read, so which workspaces there are is not known",
+                registry_file().display()
+            )
         })
     }
 
     /// The mailboxes a sweep reads: the registry, plus `extra` when it lists it not.
     pub fn every_ws(&self, extra: &str) -> Vec<String> {
-        let mut v = self.registry().to_vec();
-        if !extra.is_empty() && !v.iter().any(|n| n == extra) {
-            v.push(extra.into());
-        }
-        v
+        with_extra(self.registry().to_vec(), extra)
     }
 
     /// The executables of the agent runtimes (`agent_get <a> bin` for every

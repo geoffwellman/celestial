@@ -46,7 +46,8 @@ impl Cursor {
         c
     }
 
-    /// None when there is no cursor file.
+    /// None when there is no cursor file. An error names the cursor file, not the mailbox
+    /// beside it, and says what it means for the reader.
     pub(crate) fn read(
         path: &Path,
         open: crate::mailboxes::OpenFile,
@@ -54,7 +55,13 @@ impl Cursor {
         match crate::mailboxes::read_bytes(open, path) {
             Ok(b) => Ok(Some(Cursor::parse(&String::from_utf8_lossy(&b)))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+            Err(e) => Err(io::Error::new(
+                e.kind(),
+                format!(
+                    "{}: {e} - this reader's place in the mail is not known, so mail it has read may be told again once the file is mended",
+                    path.display()
+                ),
+            )),
         }
     }
 

@@ -9,7 +9,8 @@
 #                           running is sent back once to start one
 # An idle agy wakes on nothing but one of its own background tasks finishing,
 # so the waiter (`cel inbox wait`, rust/crates/cel-inbox) is that task, and its exit on
-# new mail is the wake. Nothing here ever types into a pane.
+# new mail (or on a mailbox it cannot read, status 4) is the wake. Nothing here ever types
+# into a pane.
 #
 # agy wants a JSON object on stdout from every hook: every path prints one.
 # A session cel did not launch (no CEL_INBOX_ME/CEL_INBOX_WS) gets `{}` and

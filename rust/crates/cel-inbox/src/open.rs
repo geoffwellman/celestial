@@ -120,25 +120,45 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
                 sys::out(&mail::prefix_lines(&o, &format!("[{m}] ")));
                 bad |= !ok;
             }
-            return i32::from(bad);
+            return i32::from(bad | said_unknown(ctx));
         }
         let (ok, o) = triage(&ctx.ws(ws));
         sys::out(&o);
         return i32::from(!ok);
     }
-    if every {
-        let mut bad = false;
+    let (mut bad, mut any) = (false, false);
+    let place = if every {
         for n in ctx.every_ws(ws) {
             let mut o = Vec::new();
             bad |= open_one(ctx, &n, &who, json, &mut o) != 0;
+            any |= !o.is_empty();
             sys::out(&mail::prefix_lines(&o, &format!("[{n}] ")));
         }
-        return i32::from(bad);
+        bad |= said_unknown(ctx);
+        "any registered workspace".to_string()
+    } else {
+        let n = ctx.ws(ws);
+        let mut o = Vec::new();
+        bad = open_one(ctx, &n, &who, json, &mut o) != 0;
+        any = !o.is_empty();
+        sys::out(&o);
+        n
+    };
+    // On stderr: a line on stdout is an open item, and the Stop hook
+    // (tools/hooks/inbox-guard.sh) counts them.
+    if !bad && !any && !json {
+        sys::err(ok_line(&format!("{who}: nothing open in {place}")).as_bytes());
     }
-    let mut o = Vec::new();
-    let rc = open_one(ctx, &ctx.ws(ws), &who, json, &mut o);
-    sys::out(&o);
-    rc
+    i32::from(bad)
+}
+
+/// Whether a sweep of every workspace could not read the registry, said on stderr.
+fn said_unknown(ctx: &Ctx) -> bool {
+    let e = ctx.registry_unknown();
+    if let Some(e) = &e {
+        sys::err(format!("cel inbox open: {e}\n").as_bytes());
+    }
+    e.is_some()
 }
 
 /// `open --fp <key> [--from <who>] [--for <to>]`: EVERY open item carrying
@@ -207,12 +227,17 @@ pub(crate) fn open_items(scan: &Scan, who: &str) -> Vec<Value> {
         .collect()
 }
 
-/// One mailbox's open items into `out`; 1 (said on stderr) when corrupt.
+/// One mailbox's open items into `out`; 1 (said on stderr) when it cannot be
+/// read or is corrupt.
 fn open_one(ctx: &Ctx, ws: &str, who: &str, json: bool, out: &mut Vec<u8>) -> i32 {
     let f = ctx.mail.path(ws);
     let scan = match ctx.mail.look(ws) {
         Ok(Some(s)) => s,
-        _ => return 0,
+        Ok(None) => return 0,
+        Err(e) => {
+            sys::err(format!("cel inbox open: {}: {e}\n", f.display()).as_bytes());
+            return 1;
+        }
     };
     if let Some(c) = &scan.corrupt {
         mail::corrupt_report(&f, c);
