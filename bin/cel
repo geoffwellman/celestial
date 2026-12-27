@@ -165,6 +165,15 @@ cel - the celestial plane
                                 --check: what you have not got yet
                                 (exit 1 when behind); --rollback: undo it;
                                 --channel main|release: follow commits or tags
+  cel update hold [--why <text> --until <when>]
+                                keep cel update off this box until <when> (+<n>h,
+                                +<n>d, HH:MM or an ISO time, at most seven days);
+                                no arguments shows the hold. Core, the owner and
+                                the plane's lead place it; its placer changes it
+  cel update lift [--why <text>]
+                                lift the hold: whoever placed it, core or the owner
+  cel update --despite <id>     the owner's update in spite of the hold <id>, recorded
+                                (update.hold in the box config pins agents: another thing)
   cel release <product> <v>     cut a release of a product the factory makes:
                                 dispatch the workflow its repo declares, with
                                 <v> as that workflow's input (a version, or a
@@ -885,7 +894,8 @@ case "${1:-help}" in
   version|--version|-v)
             . "$CEL_ROOT/lib/version.sh"
             printf 'celestial v%s (%s, %s)\n' "$(cel_build_version)" \
-              "$(cel_build_sha)" "$(cel_build_branch)";;
+              "$(cel_build_sha)" "$(cel_build_branch)"
+            . "$CEL_ROOT/lib/update-hold.sh"; _uh_version_line;;
   fleet)    shift; . "$CEL_ROOT/lib/fleet.sh";   cmd_fleet "$@";;
   afk)      shift; . "$CEL_ROOT/lib/afk.sh";     cmd_afk "$@";;
   dash)     shift; . "$CEL_ROOT/lib/dash.sh";    cmd_dash "$@";;

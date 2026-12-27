@@ -594,6 +594,10 @@ setup_runtime() {
   [ -f "$CEL_ROOT/rust/Cargo.toml" ] || return 0
   c_hd "Rust runtime"
   rt_toolchain_install || return 1
+  # Under an update hold no other version is installed: a runtime that is the checkout's own is left as it is, and one
+  # that is not is not moved (lib/update-hold.sh _uh_install_refused).
+  . "${BASH_SOURCE[0]%/*}/update-hold.sh"
+  if [ "$(rt_runtime_commit 2>/dev/null || true)" != "$(rt_checkout_commit)" ] && _uh_install_refused; then return 1; fi
   rt_ensure || { c_err "the runtime did not build - see above"; return 1; }
   install_disk_units || c_warn "the disk timers were left as they were - see above"
   # shellcheck source=lib/rex.sh
