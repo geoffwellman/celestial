@@ -475,7 +475,7 @@ impl Held for FileHeld<'_> {
     }
 
     fn finish_interrupted(&self) -> io::Result<()> {
-        journal::finish_pending(self.dir, &self.ws, self.open)
+        journal::finish_pending(self.dir, &self.ws, self.locked.open)
     }
 
     fn migrate(&self, map: &Value) -> io::Result<PathBuf> {
@@ -492,7 +492,7 @@ impl Held for FileHeld<'_> {
         }
         journal::write_pending(dir, ws, map, &bak)?;
         journal::fail_point("pending");
-        journal::finish_pending(dir, ws, self.open)?;
+        journal::finish_pending(dir, ws, self.locked.open)?;
         Ok(bak)
     }
 }
