@@ -179,7 +179,7 @@ fn run(dir: &Path, ws: &str, open: crate::mailboxes::OpenFile) -> io::Result<()>
     let groups = migration_groups(&names, &map);
     let mut first = true;
     for (t, rd) in groups {
-        group(dir, ws, &f, &map, &t, &rd, first, open)?;
+        group(dir, ws, &map, &t, &rd, first, open)?;
         first = false;
     }
     fail_point("cursors");
@@ -332,13 +332,13 @@ pub fn fold_cursor(
 fn group(
     dir: &Path,
     ws: &str,
-    f: &Path,
     map: &[(String, String)],
     t: &str,
     rd: &str,
     first: bool,
     open: crate::mailboxes::OpenFile,
 ) -> io::Result<()> {
+    let f = mailbox_path(dir, ws);
     let reader = (!rd.is_empty()).then_some(rd);
     let tfile = cursor_path(dir, ws, t, reader);
     let target = Cursor::read(&tfile, open)?;
