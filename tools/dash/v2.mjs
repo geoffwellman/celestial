@@ -1600,7 +1600,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // One `cel backlog list --all` read: its items (null when cel gave no answer) and the products it names on stderr as unreadable
   // (`cel backlog list: <p>'s <backlog|archive> (<file>) cannot be read`, b237). A partial answer is status 1 with the items of the
   // others on stdout, so the status is not the test: jsonOf keeps the answer, and the named products are what is not known.
-  const UNREAD_LINE = /^cel backlog list: (\S+?)'s (backlog|archive) \(.+\) cannot be read$/gm;
+  const UNREAD_LINE = /^cel backlog list: (.+?)'s (backlog|archive) \(.+\) cannot be read$/gm;
   const blList = async (ws, args) => {
     const r = await celIn(ws, args, 20000);
     return { items: jsonOf(r), unreadable: [...String(r.err || '').matchAll(UNREAD_LINE)].map((m) => ({ product: m[1], part: m[2] })) };
@@ -1634,7 +1634,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       c.probe = probe;
       const archProbe = stampOf(files.filter((f) => !f.endsWith('/backlog.yaml')));
       const edited = c.goodProbe !== null && c.goodProbe !== probe;
-      const archKept = edited && fileBacked(ws) && !!c.v && c.v.archiveFailed !== true && c.archProbe === archProbe;
+      // (nor is it kept while a product was named unreadable: its archived items were left out of the last answer)
+      const archKept = edited && fileBacked(ws) && !!c.v && c.v.archiveFailed !== true && !c.v.unreadable?.length && c.archProbe === archProbe;
       // the archive: the done items that moved out of the working list, read for the Archived filter
       const archiveList = () => blList(ws, ['backlog', 'list', '--all', '--archived', '--json', '--workspace', ws.name]);
       // cel's archive list leaves out an item still in the working file, and an archive move writes the archive first: one
@@ -1652,8 +1653,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       const archive = list.then((w) => (!archKept || gone(w.items) ? archiveList() : undefined));
       return Promise.all([list, archive]).then(([working, archived]) => {
         let v = null;
-        // what each read names as unreadable: the working list's, and the archive's (or the last archive read's, kept when not read)
-        const named = [...working.unreadable, ...(archived === undefined ? (c.v?.unreadable || []).filter((u) => u.part === 'archive') : archived.unreadable)];
+        // what each read names as unreadable (an archive is kept unread only when nothing was)
+        const named = [...working.unreadable, ...(archived?.unreadable || [])];
         const unreadable = named.filter((u, i) => named.findIndex((x) => x.product === u.product && x.part === u.part) === i);
         const shutOpen = new Set(unreadable.filter((u) => u.part === 'backlog').map((u) => u.product));
         const shutAll = new Set(unreadable.map((u) => u.product));
@@ -1694,7 +1695,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     // a failed read is held off for min(ttl, 60 s), as slow() holds a failed read off, then read again: a change
     // whose read failed shows at the first ask past the hold, not after the keyed TTL
     if (c.failed && Date.now() < c.hold) return Promise.resolve(c);
-    const retry = c.v?.archiveFailed ? Math.min(blTtl(ws), 60000) : blTtl(ws);
+    // a part cel could not read is asked for again without a file having moved: the fault may have been a passing one
+    const retry = c.v?.archiveFailed || c.v?.unreadable?.length ? Math.min(blTtl(ws), DEGRADED_RETRY()) : blTtl(ws);
     const due = !c.tried || c.failed || Date.now() - c.tried >= retry;
     // nothing good to show yet: wait for the read; else show it and refresh behind
     if (!c.v && (due || c.p)) return refresh();
@@ -3262,7 +3264,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       // gate is gate.py's, kept while no record changes
       case 'checkpoint': return { v: riskFirst(await checkpointWhole(wss)), at: Date.now() };
       // each workspace's `cel backlog list`: kept while its files are unchanged on the file backend (15 s on any other)
-      case 'backlog': return { v: await sharedOf('backlog', wss, 15000, productBacklogFiles, () => backlogFeed(wss), { env: 'CEL_DASH_BACKLOG_TTL_MS', fresh: backlogFresh, keyed: (wss) => wss.every(fileBacked) }), at: Date.now() };
+      case 'backlog': return { v: await sharedOf('backlog', wss, 15000, productBacklogFiles, () => backlogFeed(wss), { env: 'CEL_DASH_BACKLOG_TTL_MS', fresh: backlogFresh, keyed: (wss) => wss.every(fileBacked), whole: (v) => !v.unreadable.length }), at: Date.now() };
       // the Hosts & spend screen: the sandboxes and the week per host (one cached feed); the box's figures as they are now
       case 'hosts': {
         // each part is kept on its own: its last good answer, or at a cold start the saved copy with its time (kept's
@@ -3897,7 +3899,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // next ask composes again, the inner caches re-reading once their own floors allow.
   const partial = {};
   const failedRead = {};
-  // `whole`: false for an answer that says itself, somewhere in it, that a part is still being read.
+  // `whole`: false for an answer that says itself, somewhere in it, that a part is still being read, or could not be.
   const sharedOf = (name, wss, ttlMs, srcOf, fn, { env = '', kept = KEYED_TTL(), fresh = () => true, keyed = () => true, whole = () => true } = {}) => {
     // No re-read floor here: the reads a feed is composed from hold it (the gate's too: ckPages), and a second one, begun
     // at each compose, would keep a change back for up to two of them.
