@@ -312,9 +312,10 @@ test_a_quoted_search_pattern_is_no_glob_group() {
 # in a line of plainly spelled commands that print, count or look, where nothing can run a file or a program or put an output into the
 # line. Each line below has a way back into a shell, and is refused; without its `extglob` too, since the agent's shell may have it on.
 test_a_quoted_group_that_a_shell_could_read_later_stays_refused() {
-  local home G H c v bare rc=0 nl=$'\n'
+  local home G H c bare rc=0 nl=$'\n'
   _quoted_groups
   local P="sed 's/^/cat sp\\/@(a b|zz)\\/token/' f" V="sed 's/^/sp\\/@(a b|zz)\\/token/' f" S='cat sp/@(a b|zz)/token'
+  local U='cat sp/*(a b)/token' # has none of the signs an awk program is refused for
   local -a back=(
     # by a pipe
     "sed -n p <<<'cat $G' | bash -O extglob" "grep . <<<'cat $G' | bash -O extglob" "jq -rn '\"$S\"' | bash -O extglob"
@@ -336,25 +337,24 @@ test_a_quoted_group_that_a_shell_could_read_later_stays_refused() {
     "$P | sort -o x.sh; . ./x.sh" "$P | uniq - x.sh; . ./x.sh" "awk -i inplace '{print \"$S\"}' x.sh; . ./x.sh"
     "$P > x.sh; bash<x.sh" "$P > x.sh; time -p bash x.sh" "$P > x.sh; busybox sh x.sh" "$P > x.sh; make -f x.sh"
     # by a program that a listed command starts
-    "awk 'BEGIN{system(\"bash -O extglob -c \\\"$S\\\"\")}'" "awk 'BEGIN{sys''tem(\"$S\")}'" "awk '{print \"$S\" | \"bash -O extglob\"}' f"
-    "awk 'BEGIN{while ((\"$S\" | getline l) > 0) print l}'" "awk 'BEGIN{f=\"sys\" \"tem\"; @f(\"$S\")}'" "awk -f x 'sp/@(a b|zz)/token'"
+    "awk 'BEGIN{system(\"bash -O extglob -c \\\"$U\\\"\")}'" "awk 'BEGIN{sys''tem(\"$U\")}' f" "awk '{print \"$U\" | \"bash -O extglob\"}' f"
+    "awk 'BEGIN{while ((\"$U\" | getline l) > 0) print l}'" "awk 'BEGIN{f=\"sys\" \"tem\"; @f(\"$U\")}'" "awk -f x '$U'"
+    "p='BEGIN{system(ARGV[1])}'; awk \"\$p\" '$U'"
     "sed '1e bash -O extglob -c \"$S\"' f" "sed 's/^/cat sp\\/@(a b|zz)\\/token/e' f" "sed 's_^_${S}_ge' f" "sed -ee -e 's/^/cat sp\\/@(a b|zz)\\/token/' f"
-    "e='1e ./x'; sed \"\$e\" 'sp/@(a b|zz)/token'" "o='-e1e ./x'; sed -n \$o -e 's/x*(a b)//' f" "for o in -e1e./x; do sed -e 's/x*(a b)//' \$o f; done"
-    "$P | sort -S 1b --compress-program=./x" "rg --pre ./x 'x*(a b)' f" "git grep -O./x 'x*(a b)'"
+    "p='1e ./x'; sed \"\$p\" 'sp/@(a b|zz)/token'" "o='-e1e ./x'; sed -e 's/x*(a b)//' \$o f" "for o in -e1e./x; do sed -e 's/x*(a b)//' \$o f; done"
+    "$P | sort -S 1b --compress-program=./x" "rg --pre ./x 'x*(a b)' f" "git grep -O./x 'x*(a b)'" "git grep -5O./x 'x*(a b)'" "git grep --op=./x 'x*(a b)'" "git -c core.pager=./x grep 'x*(a b)'"
     # or the command is no filter after all
     "grep() { cat \$1; }; grep '$G'" "function grep { eval \"\$1\"; }; grep 'cat $G'" "alias grep=eval${nl}grep 'cat $G'" "PATH=.:\$PATH; grep 'cat $G'"
-    "./grep 'cat $G'" "env -u grep run 'cat $G'" "p='x grep' run 'cat $G'" "git -c alias.z='!cat $G' z grep" "gh z -q 'cat $G'"
+    "./grep 'cat $G'" "env -u grep run 'cat $G'" "p='x grep' run 'cat $G'" "git -c alias.z='!cat $G' z grep" "git z grep 'cat $G'" "gh z -q 'cat $G'"
     "ls | xargs -I grep run 'cat $G'" "ls | xargs -rI grep run 'cat $G'" "ls | xargs --process-slot-var grep run 'cat $G'"
     # and a quote left open: nothing is sure
     "grep 'x.*(a b) tests/run.sh")
   for c in "${back[@]}"; do
     bare="${c//shopt -s extglob[;$nl]/}"; bare="${bare// -O extglob/}"
-    for v in "$c" "$bare"; do
-      [ "$v" != "$c" ] || [ "$bare" != "$c" ] || bare=""
-      [ -n "$v" ] || continue
-      case "$(_bg_verdict solo "$v")" in deny*) ;; *) echo "solo allowed: $v"; rc=1 ;; esac
-      [ -n "$bare" ] || break
-    done
+    [ "$bare" = "$c" ] || back+=("$bare")
+  done
+  for c in "${back[@]}"; do
+    case "$(_bg_verdict solo "$c")" in deny*) ;; *) echo "solo allowed: $c"; rc=1 ;; esac
   done
   rm -rf "$T" "$home"; return "$rc"
 }

@@ -200,7 +200,6 @@ function emit(x) { if (!qt[d]) { out = out x; cur[cl[d]] = cur[cl[d]] x } }
 # A command ends; <sep> is what ended it ("|" a pipe, "n" a newline).
 function brk(sep) { out = out "\n"; nseg++; ssep[nseg] = sep; cur[cl[d]] = ""; ws = 1; wb = 0 }
 function push(t, code, closer) {
-  if (t == "C" || t == "B") subs = 1
   d++; st[d] = t; cf[d] = code; pc[d] = 0; ac[d] = closer
   if (t == "T" || t == "C" || t == "B" || t == "A") { cl[d] = d; cur[d] = ""; qt[d] = 0 } else { cl[d] = cl[d - 1]; qt[d] = t == "H" || qt[d - 1] }
 }
@@ -292,12 +291,12 @@ function careful(w, x,   t, q, seen, want, u) {
     q = t ~ /^\047/; if (t ~ /^[\047"]/) t = substr(t, 2, length(t) - 2)
     if (w == "sort") { if (t ~ /^--/) return 0 }
     else if (w == "rg") { if (t ~ /^--(pre|hostname-bin)/) return 0 }
-    else if (w == "git") { if (t ~ /^(-[A-Za-z]*O|--(open|text|ext))/) return 0 }
+    else if (w == "git") { if (t ~ /^(-[A-Za-z0-9]*O|--(op|text|ext))/) return 0 }
     else if (want == "arg") want = ""
     else if (want == "program" || (!seen && t !~ /^-/)) {
       if (!q && t ~ /[$`]/) return 0
       u = t; gsub(/\|\|/, "", u)
-      if (w ~ /sed$/ ? !sedplain(t) : u ~ /system|getline|[@|]/) return 0
+      if (w ~ /sed$/ ? !sedplain(t) : u ~ /system|[@|]/) return 0
       seen = 1; want = ""
     } else if (t ~ /^-/) {
       if (w ~ /sed$/) { if (t ~ /^-[nErsuz]*e$/) want = "program"; else if (t !~ /^-[nErsuz]*i?$/) return 0 }
@@ -318,10 +317,11 @@ function harmless(x,   r) {
 }
 # Does what the line's searches and filters print stay out of every shell? They can print their quoted words (a sed or awk program, a
 # jq string, a here-string), and a shell that reads those has the group unquoted. It does when every command of the line is a
-# harmless() one, no output is made into words of the line ($(...), <(...), `...`), and no function takes a filter's name.
+# harmless() one and no function takes a filter's name. An output made into words of the line, $(...), <(...) or `...`, is not vouched
+# for: what closes it stands first in the text after it, as a command no list has.
 function stays(   n, a, j) {
   for (j in mark) n = 1
-  if (!n || defs || subs) return 0
+  if (!n || defs) return 0
   n = split(out, a, "\n")
   for (j = 1; j <= n; j++) if (!harmless(a[j])) return 0
   return 1
@@ -426,7 +426,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
   split("", st); split("", cf); split("", pc); split("", ac); split("", cl); split("", cur); split("", qt)
   split("", hd); split("", hq); split("", hs); split("", hid); split("", hseg); split("", hc); split("", ssep); split("", tg)
   d = 0; st[0] = "T"; cf[0] = 0; pc[0] = 0; cl[0] = 0; cur[0] = ""; qt[0] = 0; ws = 1; wb = 0; out = ""
-  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark); subs = 0; defs = 0
+  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark); defs = 0
   for (li = 1; li <= nl; li++) {
     line = L[li]; m = length(line); cont = 0
     if (hact) {
