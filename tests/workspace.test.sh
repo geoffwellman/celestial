@@ -31,6 +31,8 @@ test_ws_current_walks_up() {
   mkdir -p "$tmp/repos/deep/er"; printf 'name: t\n' > "$tmp/workspace.yaml"
   assert_eq "$(ws_current "$tmp/repos/deep/er")" "$tmp"
   assert_fails ws_current /
+  assert_fails ws_current //
+  assert_fails ws_current "${tmp%/*}"
   rm -rf "$tmp"
 }
 # env: values must survive an eval unmangled - spaces, quotes and all - and
@@ -515,6 +517,36 @@ test_ws_product_home_reads_the_product_then_the_implicit_repo() {
   assert_eq "$(ws_product_home "$T" atlas)" "sam"
   assert_eq "$(ws_product_home "$T" billing)" "jo"
   assert_eq "$(ws_product_home "$T" notes)" ""
+  rm -rf "$T"
+}
+# The steward reads every product's home and lead in one answer (b281): line by line, what the readers of one product give.
+test_ws_product_facts_are_what_the_single_readers_give() {
+  local p want
+  T="$(mktemp -d)"
+  cat > "$T/workspace.yaml" <<'YAML'
+name: acme
+products:
+  - { name: atlas, repos: [atlas-web, atlas-api], home: sam, lead: true }
+  - { name: plain, repos: [plain-web] }
+  - { name: off, repos: [off-web], lead: false }
+  - { name: odd, repos: [odd-web], lead: maybe }
+  - { name: twin, repos: [twin-web], home: jo }
+repos:
+  - { name: atlas-web, prefix: ATL, home: nobody, lead: maybe }
+  - { name: atlas-api, prefix: API }
+  - { name: plain-web, prefix: PLA }
+  - { name: off-web, prefix: OFF }
+  - { name: odd-web, prefix: ODD }
+  - { name: twin-web, prefix: TWI }
+  - { name: twin, prefix: TWN, home: sam, lead: true }
+  - { name: billing, prefix: BIL, home: jo, lead: true }
+  - { name: notes, prefix: NOT }
+YAML
+  want="$(for p in $(ws_product_names "$T"); do printf '%s\t%s\t%s\n' "$p" "$(ws_product_home "$T" "$p")" "$(ws_product_lead "$T" "$p")"; done)"
+  assert_eq "$(wc -l <<<"$want")" 7
+  assert_contains "$want" $'atlas\tsam\ttrue'
+  assert_contains "$want" $'billing\tjo\ttrue'
+  assert_eq "$(ws_product_facts "$T")" "$want"
   rm -rf "$T"
 }
 test_ws_product_home_check_admits_only_the_home_login() {

@@ -17,9 +17,10 @@ _wsy() { # _wsy <wsdir> <program>  - yq over the workspace file, "" for absent
 
 ws_current() {
   local d; d="$(cd "${1:-$PWD}" 2>/dev/null && pwd)" || return 1
+  # no process a level: a deep folder would start as many as it is deep
   while [ "$d" != "/" ]; do
     [ -f "$d/workspace.yaml" ] && { printf '%s' "$d"; return 0; }
-    d="$(dirname "$d")"
+    d="${d%/*}"; d="${d:-/}"
   done
   return 1
 }
@@ -924,6 +925,24 @@ ws_lead_wanted() { # <wsdir> <product> -> 0 when wanted
   IFS=$'\t' read -r mode _ <<< "$(ws_orchestrator_mode "$1" "$2")"
   [ "$mode" = auto ] || return 1
   ws_product_home_check "$1" "$2" >/dev/null
+}
+
+# THE PRODUCTS' HOME AND LEAD, ONE READ PER WORKSPACE (the steward's orchestrators
+# step, b281). ws_product_home and ws_product_lead give these values for each
+# product from the committed workspace.yaml alone; this gives them all in one jq:
+# one line a product, in ws_product_names' order, `<product>\t<home>\t<lead>`. Home
+# is "" when none is set; lead is "true", "false", or the value as written.
+ws_product_facts() { # <wsdir>
+  _yqr -r '. as $y
+    | ($y.products // []) as $ps
+    | ([$ps[].repos // []] | flatten) as $used
+    | (($ps | map(.name)) + (($y.repos // [] | map(.name)) - $used))
+    | reduce .[] as $n ([]; if index($n) then . else . + [$n] end) | .[]
+    | . as $n
+    | ($ps | map(select(.name == $n))) as $d
+    | (if ($d | length) != 0 then $d[0] else ($y.repos // [] | map(select(.name == $n))[0]) end) as $o
+    | [$n, ($o.home // "" | tostring), (if ($o.lead // "" | tostring) == "" then "false" else ($o.lead | tostring) end)]
+    | @tsv' "$1/workspace.yaml"
 }
 
 # Where a solo agent keeps its own git worktrees (its role says so), and the

@@ -112,12 +112,25 @@ test_yaml_cache_a_reader_whose_entry_is_removed_under_it_makes_it_again() {
       : >"$T/removed-once"
       rm -f -- "$p"
     fi
+    _YAML_JSON_PATH="$p"   # as _yaml_json leaves it
     printf '%s' "$p"
   }
   got="$(_yqr -r .name "$T/ws/workspace.yaml")"
   assert_eq "$got" demo || { unset -f _yaml_json; _yc_down; return 1; }
   [ -s "$(_yaml_json_real "$T/ws/workspace.yaml")" ] || { echo "the entry was not made again"; unset -f _yaml_json; _yc_down; return 1; }
   unset -f _yaml_json
+  _yc_down
+}
+
+# A read that is given no path fails: it does not open the entry the shell read last, which is another file's.
+test_yaml_cache_a_read_given_no_path_never_answers_with_another_files_entry() {
+  _yc_setup || return 1
+  local got
+  printf 'name: other\n' >"$T/other.yaml"
+  got="$(_yaml_pin _yaml_json "$T/other.yaml" || exit 1
+    _yaml_json() { return 0; }
+    if _yqr -r .name "$T/ws/workspace.yaml"; then echo answered; else echo failed; fi)"
+  assert_eq "$got" failed || { _yc_down; return 1; }
   _yc_down
 }
 
@@ -135,6 +148,7 @@ test_yaml_cache_a_merged_read_whose_base_entry_is_removed_still_answers() {
       : >"$T/removed-once"
       rm -f -- "$p"
     fi
+    _YAML_JSON_PATH="$p"   # as _yaml_json leaves it
     printf '%s' "$p"
   }
   got="$(_yqr_ws -r .me "$T/ws")"

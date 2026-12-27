@@ -57,10 +57,54 @@ pub(crate) fn raw_or(v: &Value, k: &str, or: &str) -> String {
     }
 }
 
+/// The workspace readers whose answer is a function of the one file they read,
+/// `<wsdir>/workspace.yaml`. Checked against lib/workspace.sh: `ws_name` (`_wsy`),
+/// `ws_repo_get`, `ws_repo_prefixes`, `ws_ticket` and `ws_repo_names` read through
+/// `_yqr` on that file alone, and nothing else: not the gitignored
+/// workspace.local.yaml overlay (that is `_yqr_ws` and `_ws_effective_json`, read
+/// by other readers), not the registry (the caller passes the workspace's dir),
+/// and not the environment. The yaml cache converts by the file's text, so the
+/// bytes are the whole key. A reader added here must read no other file.
+const WS_READERS: &[&str] = &[
+    "ws_name",
+    "ws_repo_get",
+    "ws_repo_prefixes",
+    "ws_ticket",
+    "ws_repo_names",
+];
+
 impl Tick {
-    /// `out="$(argv)"`: the status and the output.
+    /// `out="$(argv)"`: the status and the output. A workspace reader asked
+    /// again answers from the tick's memo while its file reads the same bytes
+    /// as when it was asked: the bytes are read before and after the call, and
+    /// an answer is kept only when they agree, so an edit landing during the
+    /// call is never taken for the old text. Any other call, and a file that
+    /// cannot be read, is asked of the bridge as it always was.
     pub(crate) fn ask(&mut self, argv: &[&str]) -> Step<Reply> {
-        self.b.call(argv).map_err(|e| End::Fail(died(e)))
+        let file = match argv {
+            [f, dir, ..] if WS_READERS.contains(f) => format!("{dir}/workspace.yaml"),
+            _ => return self.b.call(argv).map_err(|e| End::Fail(died(e))),
+        };
+        let Ok(before) = std::fs::read(&file) else {
+            return self.b.call(argv).map_err(|e| End::Fail(died(e)));
+        };
+        let key = argv.join("\x1f");
+        if let Some((bytes, status, out)) = self.reads.get(&key) {
+            if *bytes == before {
+                return Ok(Reply {
+                    status: *status,
+                    out: out.clone(),
+                });
+            }
+        }
+        let r = self.b.call(argv).map_err(|e| End::Fail(died(e)))?;
+        // An error, or an empty answer, is asked again: a failed read or an
+        // answer not yet written must never stand for the rest of the tick.
+        let same = std::fs::read(&file).ok().as_deref() == Some(before.as_slice());
+        if r.ok() && !r.out.is_empty() && same {
+            self.reads.insert(key, (before, r.status, r.out.clone()));
+        }
+        Ok(r)
     }
 
     /// `out="$(argv 2>/dev/null)"`.

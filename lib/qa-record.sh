@@ -78,9 +78,12 @@ _QA_UNIT=cel-qa-record
 _QA_VIEW_W=1280
 _QA_VIEW_H=800
 
-_qa_dir()          { printf '%s/.cel/qa-record' "$1"; }                                          # <wsdir>
+_QA_DIR_REL=.cel/qa-record
+_qa_dir()          { printf '%s/%s' "$1" "$_QA_DIR_REL"; }                                       # <wsdir>
 _qa_shots()        { printf '%s/.cel/reviews/pr-%s/qa-auto-%s.shots' "$1" "$3" "$2"; }           # <wsdir> <repo> <pr>
-_qa_checked_file() { printf '%s/%s-pr-%s.checked' "$(_qa_dir "$1")" "$2" "$3"; }                 # <wsdir> <repo> <pr>
+# A PR's checked mark (the head it was last looked at, when it holds no UI): its path into _QA_CHECKED_PATH, with no process.
+_qa_checked_path() { _QA_CHECKED_PATH="$1/$_QA_DIR_REL/$2-pr-$3.checked"; }                     # <wsdir> <repo> <pr>
+_qa_checked_file() { _qa_checked_path "$@"; printf '%s' "$_QA_CHECKED_PATH"; }                  # <wsdir> <repo> <pr>
 _qa_log_file()     { printf '%s/%s-pr-%s.log' "$(_qa_dir "$1")" "$2" "$3"; }                     # <wsdir> <repo> <pr>
 # the running marker: "<head> <pid>" while this PR's recording of that head runs; removed when the recording ends
 _qa_running_file() { printf '%s/%s-pr-%s.running' "$(_qa_dir "$1")" "$2" "$3"; }                 # <wsdir> <repo> <pr>
@@ -503,14 +506,16 @@ _qa_launch() { # <ws> <wsdir> <repo> <pr> <head>
 _qa_workspaces() { registry_names 2>/dev/null; }
 _qa_wsdir()      { registry_path "$1" 2>/dev/null; }
 qa_record_tick() {
-  local ws wsdir repo pr head draft ui author
+  local ws wsdir repo pr head draft ui author checked
   for ws in $(_qa_workspaces); do
     wsdir="$(_qa_wsdir "$ws")" && [ -n "$wsdir" ] || continue
     for repo in $(ws_repo_names "$wsdir" 2>/dev/null); do
       while IFS=$'\t' read -r pr head draft author; do
         [ -n "$pr" ] && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || continue
         [ "$draft" = false ] || continue
-        [ "$(cat -- "$(_qa_checked_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$head" ] || continue
+        _qa_checked_path "$wsdir" "$repo" "$pr"
+        checked=""; IFS= read -r checked 2>/dev/null < "$_QA_CHECKED_PATH" || true
+        [ "$checked" != "$head" ] || continue
         [ "$(jq -r '(.repo // "") + " " + (.head // "")' "$(_qa_status_file "$wsdir" "$repo" "$pr")" 2>/dev/null)" != "$repo $head" ] || continue
         # after the two local reads: on Forgejo this asks the forge who we are
         _preview_ours "$wsdir" "$repo" "$author" || continue

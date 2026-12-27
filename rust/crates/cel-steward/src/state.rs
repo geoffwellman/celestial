@@ -274,6 +274,20 @@ impl State {
         v
     }
 
+    /// `_steward_due_recorded`: the key's last record is a whole time inside
+    /// `window` seconds of now. False without such a record, and the caller
+    /// then asks the full check.
+    pub fn recorded_within(&self, key: &str, window: i64) -> bool {
+        let Some(v) = self.value(key) else {
+            return false;
+        };
+        let whole = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+        match v.parse::<i64>() {
+            Ok(t) if whole && window >= 0 => epoch_secs() - t < window,
+            _ => false,
+        }
+    }
+
     /// `_steward_state_has <key>`.
     pub fn has(&self, key: &str) -> bool {
         std::fs::read_to_string(&self.path).is_ok_and(|t| t.lines().any(|l| key_of(l) == key))
@@ -439,6 +453,35 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// The read that spares a nudge its call says "recorded" only where the
+    /// full check would hold the key back, whatever the record holds.
+    #[test]
+    fn recorded_within_agrees_with_due() {
+        let d = tmp("within");
+        let p = d.join("state");
+        let s = State::new(p.clone());
+        let now = epoch_secs();
+        let records = [
+            format!("k {}", now - 10),
+            format!("k {}", now - 5000),
+            format!("k {}", now + 500),
+            "k".to_string(),
+            "k soon".to_string(),
+            "k 12.5".to_string(),
+            format!("k1 {}", now - 10),
+            format!("k {}\nk {}", now - 5000, now - 10),
+            format!("k {}\nk {}", now - 10, now - 5000),
+            String::new(),
+        ];
+        for r in &records {
+            std::fs::write(&p, format!("{r}\n")).unwrap();
+            let recorded = s.recorded_within("k", 1000);
+            assert_eq!(recorded, !s.due("k", 1000), "{r:?}");
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert!(!s.recorded_within("k", 1000));
+        std::fs::remove_dir_all(d).unwrap();
+    }
     #[test]
     fn forget_unseen_keeps_the_named_keys() {
         let d = tmp("unseen");

@@ -4,10 +4,10 @@
 //! lead up at its end (was `_steward_leads`).
 //!
 //! Through the bridge, because the rules live in other bash: the registry and
-//! the workspace's products, their resolved `orchestrator:` mode and home
-//! (`ws_product_names`, `ws_orchestrator_mode`, `ws_product_home_check`,
-//! `ws_product_home`), whether a product's lead is this box's to keep up
-//! (`ws_lead_wanted`, the rule `cel ws up` follows too), agent names
+//! the workspace's products with each one's resolved `orchestrator:` mode, home
+//! and lead, read once per workspace (`ws_orchestrator_modes`, `ws_product_facts`;
+//! a home is checked with `ws_product_home_check`, and the lead rule is
+//! `ws_lead_wanted`'s, which `cel ws up` follows too), agent names
 //! (`_run_agent_name`), the launches themselves (`_steward_launch_orch`,
 //! `_steward_launch_lead`, their own functions so a suite can replace them),
 //! the owner cards that cover an agent (`_steward_owner_card`), omp's usage
@@ -19,6 +19,7 @@ use crate::say::{err, ok, warn};
 use crate::state::window;
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
+use std::collections::HashMap;
 
 pub(crate) fn orchestrators(t: &mut Tick) -> End {
     end(orchestrators_(t))
@@ -74,6 +75,95 @@ fn card_parts(card: &str) -> (&str, &str) {
     card.split_once('\t').unwrap_or((card, card))
 }
 
+/// A workspace as the pass reads it, once (b281): its registry name and
+/// directory, its products (`ws_product_facts`: each one's home and lead, from
+/// the committed workspace.yaml), and every product's mode with where it came
+/// from (`ws_orchestrator_modes`: one read for the workspace, the box's merged
+/// overlay included, where each product used to read it on its own).
+struct Ws {
+    ws: String,
+    wsdir: String,
+    products: Vec<Product>,
+    modes: HashMap<String, (String, String)>,
+}
+
+/// One product's facts: its home (`ws_product_home`) and its lead
+/// (`ws_product_lead`), as the committed file gives them.
+struct Product {
+    name: String,
+    home: String,
+    lead: String,
+}
+
+impl Ws {
+    /// The product's mode and its source, as `ws_orchestrator_mode` gives
+    /// them; empty when the answer had no line for it.
+    fn mode_of(&self, product: &str) -> (&str, &str) {
+        self.modes
+            .get(product)
+            .map_or(("", ""), |(m, s)| (m.as_str(), s.as_str()))
+    }
+}
+
+/// The workspaces the pass acts on, each read once. A registry name whose
+/// workspace.yaml is not a file is left out.
+fn read_workspaces(t: &mut Tick) -> Step<Vec<Ws>> {
+    let mut out = Vec::new();
+    for ws in t.registry_names()? {
+        let Some(wsdir) = t.registry_path(&ws)? else {
+            continue;
+        };
+        if !std::path::Path::new(&wsdir)
+            .join("workspace.yaml")
+            .is_file()
+        {
+            continue;
+        }
+        let modes_text = t.ask(&["ws_orchestrator_modes", &wsdir])?.out;
+        let mut modes = HashMap::new();
+        for line in modes_text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if let [name, mode, src, ..] = f[..] {
+                modes
+                    .entry(name.to_string())
+                    .or_insert((mode.to_string(), src.to_string()));
+            }
+        }
+        let facts_text = t.ask(&["ws_product_facts", &wsdir])?.out;
+        let mut products = Vec::new();
+        for line in facts_text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if let [name, home, lead] = f[..] {
+                products.push(Product {
+                    name: name.to_string(),
+                    home: home.to_string(),
+                    lead: lead.to_string(),
+                });
+            }
+        }
+        out.push(Ws {
+            ws,
+            wsdir,
+            products,
+            modes,
+        });
+    }
+    Ok(out)
+}
+
+/// `ws_lead_wanted`, from the facts: the product opted in (lead: true), its
+/// agent is one the steward keeps up (mode auto), and this login is its home.
+/// The home is checked only where one is named (with none, the check passes).
+fn lead_wanted(t: &mut Tick, w: &Ws, pr: &Product) -> Step<bool> {
+    if pr.lead != "true" || w.mode_of(&pr.name).0 != "auto" {
+        return Ok(false);
+    }
+    if pr.home.is_empty() {
+        return Ok(true);
+    }
+    Ok(t.ask(&["ws_product_home_check", &w.wsdir, &pr.name])?.ok())
+}
+
 /// Starting an orchestrator is MECHANICAL, so the steward does it rather than
 /// root. A product declaring `orchestrator: auto` is a standing instruction
 /// to have one. An empty roster means herdr did not answer, not that every
@@ -90,22 +180,15 @@ fn orchestrators_(t: &mut Tick) -> Step<()> {
     if roster.is_empty() {
         return Ok(());
     }
-    for ws in t.registry_names()? {
-        let Some(wsdir) = t.registry_path(&ws)? else {
-            continue;
-        };
-        if !std::path::Path::new(&wsdir)
-            .join("workspace.yaml")
-            .is_file()
-        {
-            continue;
-        }
-        for p in t.words(&["ws_product_names", &wsdir])? {
-            // THE SAME RESOLVED VALUE `up` ACTS ON: both ask
-            // ws_orchestrator_mode. Only `auto` is ever started.
-            let m = t.ask(&["ws_orchestrator_mode", &wsdir, &p])?.out;
-            let m = read_fields(m.split('\n').next().unwrap_or(""), '\t', 2);
-            let (mode, src) = (&m[0], &m[1]);
+    let wss = read_workspaces(t)?;
+    for w in &wss {
+        let ws = w.ws.clone();
+        let wsdir = w.wsdir.clone();
+        for pr in &w.products {
+            let p = pr.name.clone();
+            // THE SAME RESOLVED VALUE `up` ACTS ON: both read the mode that
+            // ws_orchestrator_modes gives. Only `auto` is ever started.
+            let (mode, src) = w.mode_of(&p);
             let r = t.ask(&["_run_agent_name", &format!("{p}-orch")])?;
             if !r.ok() {
                 return Err(End::Fail(r.status));
@@ -127,8 +210,10 @@ fn orchestrators_(t: &mut Tick) -> Step<()> {
             // NOT THIS LOGIN'S TO START: somebody else's product is not a
             // fault, so nothing is said or raised - and a start fault raised
             // before the home was set comes down.
-            if !t.ask(&["ws_product_home_check", &wsdir, &p])?.ok() {
-                let home = t.ask(&["ws_product_home", &wsdir, &p])?.out;
+            // With no home set there is nothing to check (ws_product_home_check
+            // passes), so it is asked only where a home is named.
+            if !pr.home.is_empty() && !t.ask(&["ws_product_home_check", &wsdir, &p])?.ok() {
+                let home = pr.home.clone();
                 t.inbox.clear(
                     &ws,
                     &key,
@@ -227,7 +312,7 @@ fn orchestrators_(t: &mut Tick) -> Step<()> {
     }
     // A product's lead is kept up beside its agent, once the products'
     // agents are done.
-    leads(t, &roster)
+    leads(t, &roster, &wss)
 }
 
 /// A PRODUCT'S LEAD IS KEPT UP THE SAME WAY, beside its product's agent:
@@ -237,25 +322,18 @@ fn orchestrators_(t: &mut Tick) -> Step<()> {
 /// a start fault raised while it had a lead comes down. The same half-hour
 /// retry window and owner-card quiet as the product's agent. The roster is
 /// the orchestrators step's, never empty here.
-fn leads(t: &mut Tick, roster: &[Value]) -> Step<()> {
-    for ws in t.registry_names()? {
-        let Some(wsdir) = t.registry_path(&ws)? else {
-            continue;
-        };
-        if !std::path::Path::new(&wsdir)
-            .join("workspace.yaml")
-            .is_file()
-        {
-            continue;
-        }
-        for p in t.words(&["ws_product_names", &wsdir])? {
+fn leads(t: &mut Tick, roster: &[Value], wss: &[Ws]) -> Step<()> {
+    for w in wss {
+        let ws = w.ws.clone();
+        for pr in &w.products {
+            let p = pr.name.clone();
             let r = t.ask(&["_run_agent_name", &format!("{p}-lead")])?;
             if !r.ok() {
                 return Err(End::Fail(r.status));
             }
             let want = r.out;
             let key = format!("lead-ensure-{p}");
-            if !t.ok(&["ws_lead_wanted", &wsdir, &p])? {
+            if !lead_wanted(t, w, pr)? {
                 t.inbox.clear(
                     &ws,
                     &key,
