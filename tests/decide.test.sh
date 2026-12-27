@@ -1070,6 +1070,10 @@ test_a_todo_is_filed_as_its_own_kind_and_needs_a_title_and_what_happened() {
   out="$( ( CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED" \
     --action "$(printf '%01899d' 0)😀" ) 2>&1)" && { echo "an action with no room was filed"; rm -rf "$T"; return 1; }
   assert_contains "$out" "--action is 1901 characters, and Focus Flow has room for 1900" || { rm -rf "$T"; return 1; }
+  # and where this shell counts an emoji as one
+  out="$( ( export LC_ALL=C.UTF-8; CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED" \
+    --action "$(printf '😀%.0s' $(seq 951))" ) 2>&1)" && { echo "951 emoji were filed as an action"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "--action is 1902 characters" || { rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
   local id; id="$(_todo_as alpha-orch alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED" \
     --action "Open the payment dashboard and finish the three production steps" \

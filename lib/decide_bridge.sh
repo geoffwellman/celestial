@@ -77,7 +77,9 @@ _DB_FIT_JQ='
   def _fit($n; $word):
     if _len <= $n then .
     elif $n <= ($word | length) then ""
-    else .[0:($n - ($word | length))] | .[0:(length - ([explode[] | select(. > 65535)] | length))] + $word end;
+    else (reduce (.[0:$n] | explode[]) as $c ({room: ($n - ($word | length)), kept: []};
+        .room -= (if $c > 65535 then 2 else 1 end) | if .room >= 0 then .kept += [$c] else . end)
+      | .kept | implode) + $word end;
   def _fit($n): _fit($n; " … (cut)");
   def _text($head; $rest): " … (cut: the rest is in Celestial)" as $word
     | ($rest | _fit(2000; $word)) as $r
@@ -571,7 +573,7 @@ decide_bridge_refused_lines() {
   [ -e "$(_db_url_file)" ] || return 0
   jq -r '(.refused // []) as $r
     | ($r[0:5][] | "decide bridge: the owner does not see \(.asker)'"'"'s \(.what) \"\(.title | gsub("\\s+"; " "))\" (\(.ref), in \(.ws)) in Focus Flow, which refused it: \(.why)"),
-      (if ($r | length) > 5 then "decide bridge: and \(($r | length) - 5) more that Focus Flow refused" else empty end)' \
+      (if ($r | length) > 5 then "decide bridge: and more that Focus Flow refused" else empty end)' \
     "$(_decide_bridge_dir)/status.json" 2>/dev/null || true
 }
 

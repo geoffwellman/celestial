@@ -943,8 +943,9 @@ _decide_todo() {
   done
   ! _decide_blank "$title" || die "cel decide todo: --title is required and cannot be blank - the task, in the owner's words. Nothing was sent."
   case "$title$action$gkey" in *$'\n'*) die "cel decide todo: --title, --action and --group-key are one line each" ;; esac
-  if [ "${#action}" -gt "$_DECIDE_ACTION_MAX" ]; then
-    # counted as Focus Flow counts, whatever this shell's locale
+  if [ "${#action}" -gt $((_DECIDE_ACTION_MAX / 2)) ]; then
+    # counted as Focus Flow counts, whatever this shell's locale: an emoji is
+    # two there, and one here
     local n; n="$(jq -rn --arg a "$action" '[$a | explode[] | if . > 65535 then 2 else 1 end] | add')"
     [ "$n" -le "$_DECIDE_ACTION_MAX" ] \
       || die "cel decide todo: --action is $n characters, and Focus Flow has room for $_DECIDE_ACTION_MAX - shorten it. Nothing was sent."

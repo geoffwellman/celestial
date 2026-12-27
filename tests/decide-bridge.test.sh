@@ -790,6 +790,35 @@ test_bridge_cuts_every_field_to_what_focus_flow_takes() {
   _fb_done
 }
 
+# An emoji is two characters to Focus Flow: a text full of them is cut to what
+# fits, not emptied, and never over the limit. Text with none is cut as before.
+test_a_text_full_of_emoji_keeps_what_fits() {
+  source "$CEL_ROOT/lib/decide_bridge.sh"
+  local party; party="$(_chars 101 🎉)"
+  _fits() { jq -Rr "$_DB_FIT_JQ$1" <<< "$2"; } # <filter> <text>
+  assert_eq "$(_fits '_fit(200)' "$party")" "$(_chars 96 🎉) … (cut)" || return 1
+  assert_eq "$(_fits '[range(0; 203) as $n | _fit($n) | _len <= $n] | all' "$party")" true || return 1
+  assert_eq "$(_fits '_fit(202)' "$party")" "$party" || return 1
+  assert_eq "$(_fits '_fit(120)' "$(_chars 61 🎉) pick the blue one")" "$(_chars 56 🎉) … (cut)" || return 1
+  assert_eq "$(_fits '_fit(20), _fit(9), _fit(8), "end"' "$(_chars 30 a)")" "$(printf '%s … (cut)\na … (cut)\n\nend' "$(_chars 12 a)")"
+}
+
+# doctor names five refused cards and says there are more, never how many: cel
+# update takes a red line that was not there before for a new fault.
+test_a_sixth_refused_card_more_or_less_is_no_new_red_line() {
+  source "$CEL_ROOT/lib/decide_bridge.sh"
+  T="$(mktemp -d)"; export XDG_DATA_HOME="$T/data"
+  local d six seven five; d="$(_decide_bridge_dir)"; mkdir -p "$d"; printf 'http://127.0.0.1:1\n' > "$d/url"
+  _refused() { # <n> -> doctor's lines with n cards refused
+    jq -n --argjson n "$1" '{refused: [range($n) | {ref: tostring, ws: "alpha", asker: "root", what: "to-do", title: "t\(.)", why: "no"}]}' > "$d/status.json"
+    decide_bridge_refused_lines
+  }
+  five="$(_refused 5)"; six="$(_refused 6)"; seven="$(_refused 7)"; rm -rf "$T"
+  assert_eq "$(grep -c 'does not see' <<< "$five")" 5 || return 1
+  assert_eq "$six" "$five"$'\n'"decide bridge: and more that Focus Flow refused" || return 1
+  assert_eq "$seven" "$six"
+}
+
 # The fake's rules are Focus Flow's: a card at each limit and one past it. With
 # Focus Flow's own file at hand the two answers are compared word for word.
 test_the_fake_focus_flow_refuses_what_focus_flow_refuses() {
