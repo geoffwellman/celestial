@@ -47,12 +47,23 @@ const TAIL_SECS: u64 = 15 * 60;
 /// commit (`have`) or else which shipped commits it holds, newest first.
 /// The store is bare, so every git call names it (`--git-dir`): a git with
 /// `safe.bareRepository=explicit` refuses to find one from its folder.
-const PREP_SH: &str = r#"mkdir -p runs in && { [ -d repo.git ] || git init -q --bare repo.git; } || exit 2
+/// Runs that start together all come here first, so the store is made under
+/// a name of its own and renamed: no run sees half of one, and the run that
+/// comes second drops its own.
+const PREP_SH: &str = r#"mkdir -p runs in || exit 2
+if [ ! -d repo.git ]; then
+  t=$(mktemp -d repo.XXXXXX) && git init -q --bare "$t" || exit 2
+  mv -T "$t" repo.git 2>/dev/null || rm -rf "$t"
+  [ -d repo.git ] || exit 2
+fi
 if git --git-dir=repo.git cat-file -e "$1^{commit}" 2>/dev/null; then echo have; exit 0; fi
 git --git-dir=repo.git for-each-ref --count=50 --sort=-committerdate --format='%(objectname)' refs/cel/"#;
 
 /// Takes a bundle's HEAD into the store as refs/cel/<commit> and names it.
-const FETCH_SH: &str = r#"git --git-dir=repo.git fetch -q "in/$1" "+HEAD:refs/cel/$2" || exit 1
+/// One at a time: git refuses a ref that another fetch is writing.
+const FETCH_SH: &str = r#"exec 9>store.lock || exit 1
+if command -v flock >/dev/null 2>&1; then flock 9 || exit 1; fi
+git --git-dir=repo.git fetch -q "in/$1" "+HEAD:refs/cel/$2" 9>&- || exit 1
 rm -f "in/$1"
 git --git-dir=repo.git rev-parse --verify -q "refs/cel/$2^{commit}""#;
 

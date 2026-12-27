@@ -267,6 +267,35 @@ test_offloads_at_once_make_one_new_sandbox() {
   rm -rf "$T"
 }
 
+# IN A NEW SANDBOX they also set up its git store at the same moment. That window is a few milliseconds, so a git that takes its time
+# in it stands in, and refuses what git refuses: a store another is making, and a ref another fetch is writing.
+test_offloads_at_once_share_one_git_store() {
+  _off_setup || return 1
+  local n
+  mkdir "$T/slow"
+  cat >"$T/slow/git" <<EOF
+#!/bin/sh
+git="$(command -v git)"
+for last in "\$@"; do :; done
+case " \$* " in
+  *" init "*) mark="\$last.making" word="fatal: cannot mkdir \$last: File exists" ;;
+  *" fetch "*) mark=ref.making word="error: cannot lock ref: File exists" ;;
+  *) exec "\$git" "\$@" ;;
+esac
+mkdir "\$mark" 2>/dev/null || { echo "\$word" >&2; exit 128; }
+sleep 0.4; "\$git" "\$@"; rc=\$?; rmdir "\$mark"; exit "\$rc"
+EOF
+  chmod +x "$T/slow/git"
+  for n in 1 2 3 4; do
+    (PATH="$T/slow:$PATH"; _off --provider fake --heavy -- sh -c 'cat README' >"$T/out.$n" 2>"$T/err.$n"; echo $? >"$T/rc.$n") &
+  done
+  wait
+  assert_eq "$(cat "$T"/rc.? | paste -sd' ')" "0 0 0 0" || { cat "$T"/err.?; return 1; }
+  assert_eq "$(cat "$T"/out.? | paste -sd' ')" "one one one one" || return 1
+  assert_eq "$(find "$T/fake" -maxdepth 4 -name 'repo.*' ! -name repo.git | wc -l)" 0 || { echo "a store of its own was left behind"; return 1; }
+  rm -rf "$T"
+}
+
 test_offload_runs_in_the_sandbox_streams_output_returns_the_exit_and_books_each_run() {
   _off_setup || return 1
   local rc out err head id
