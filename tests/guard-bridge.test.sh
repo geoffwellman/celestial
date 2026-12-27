@@ -265,6 +265,77 @@ test_a_glob_that_matches_a_link_to_the_bridge_is_refused() {
   rm -rf "$T" "$home"; return "$rc"
 }
 
+# A QUOTED BRACKET THAT LOOKS LIKE AN EXTENDED GLOB GROUP IS REFUSED TOO, a false alarm for a plain search (`grep 'x.*(a b)' f`). It
+# stays so (b289): three designs that told a search's own text from a group each let a real one through, because what a filter prints,
+# writes or works out can reach a shell that reads the group unquoted. Most lines below got past one of them or a draft;
+# the rest are forms beside those, kept for the same reason. Whoever tries again starts from these. Each is tried without its `extglob`
+# too, since the agent's own shell may have it on.
+_quoted_groups() { # a checkout with a link to the bridge at sp/"a b" -> home, G and H (two groups that match it)
+  _bg; home="$T"; _team_ws
+  mkdir -p "$WT/tests" "$WT/sp"; ln -s "$BR" "$WT/sp/a b"; : > "$WT/tests/run.sh"
+  _GUARD_CWD="$WT" G='sp/@(a\ b|zz)/token' H='sp/@(a;b|zz)/token'
+}
+test_a_quoted_group_that_a_shell_could_read_later_stays_refused() {
+  local home G H c bare rc=0 nl=$'\n'
+  _quoted_groups
+  local P="sed 's/^/cat sp\\/@(a b|zz)\\/token/' f" V="sed 's/^/sp\\/@(a b|zz)\\/token/' f" S='cat sp/@(a b|zz)/token'
+  local U='cat sp/+(a b)/token' # read as pieces it is no glob that another rule refuses
+  local -a back=(
+    # by a pipe
+    "sed -n p <<<'cat $G' | bash -O extglob" "grep . <<<'cat $G' | bash -O extglob" "jq -rn '\"$S\"' | bash -O extglob"
+    "awk 'BEGIN{print \"$S\"}' | bash -O extglob" "{ $P; } | bash -O extglob" "$P | tee log | bash -O extglob"
+    "$V | while read -r p; do cat \$p; done" "$V | { head -1; read -r p; cat \$p; }" "ls | grep 'x*(a b)' | xargs ls -d"
+    # by a substitution
+    "bash -O extglob <(sed -n p <<<'cat $G')" "$P > >(bash -O extglob)" "exec > >(bash -O extglob); $P"
+    "shopt -s extglob; eval \"\$(sed -n p <<<'cat $G')\"" "bash -O extglob -c \"\$(sed -n p <<<'cat $G')\""
+    "shopt -s extglob${nl}p=\$(sed -n p <<<'$H'); cat \$p" "shopt -s extglob${nl}cat \$($V)" "shopt -s extglob${nl}read -r p < <($V); cat \$p"
+    "grep x \$($V)" "grep x \`$V\`" "sed p \$(sed -n p <<<'$H')" "n=\$(grep -cE 'x.*(a b|c)' tests/run.sh); echo \$n"
+    # by a heredoc that a name in it can unquote
+    "q=\"'\"; . /dev/stdin <<EOF${nl}grep x \$q'sp/@(a b|zz)/token'\$q${nl}EOF"
+    # by a value: a name keeps the text, and is expanded where it stands unquoted
+    "shopt -s extglob${nl}p='sp/@(a\"b|zz)/token'; grep x \$p" "for p in 'sp/@(a b|zz)/token'; do cat \$p; done"
+    # by a file
+    "$P > x.sh; bash -O extglob x.sh" "$P >> x.sh; . ./x.sh" "$V > x; read -r p < x; cat \$p" "$V > x; p=\$(<x); cat \$p"
+    "{ $P; } > x.sh; ./x.sh" "sed -i 's/^/cat sp\\/@(a b|zz)\\/token/' x.sh; source x.sh" "awk '{print \"$S\" > \"x.sh\"}' f; . ./x.sh"
+    "sed -n 's/^/cat sp\\/@(a b|zz)\\/token/w x.sh' f; . ./x.sh" "sed -n 's/^/cat sp\\/@(a b|zz)\\/token/wx.sh' f; . ./x.sh"
+    "$P | sort -o x.sh; . ./x.sh" "$P | uniq - x.sh; . ./x.sh" "awk -i inplace '{print \"$S\"}' x.sh; . ./x.sh"
+    "$P > x.sh; bash<x.sh" "$P > x.sh; time -p bash x.sh" "$P > x.sh; busybox sh x.sh" "$P > x.sh; make -f x.sh"
+    "$P > .git/config; git grep x" "sed -i 's/^/cat sp\\/@(a b|zz)\\/token/' .git/config; git grep x" "$P | sort -o .git/config; git grep x"
+    "$P | uniq - .git/config; git grep x"
+    # by a program that a listed command starts
+    "awk 'BEGIN{system(\"bash -O extglob -c \\\"$U\\\"\")}'" "awk 'BEGIN{sys''tem(\"$U\")}' f" "awk '{print \"$U\" | \"bash -O extglob\"}' f"
+    "awk 'BEGIN{while ((\"$U\" | getline l) > 0) print l}'" "awk 'BEGIN{f=\"sys\" \"tem\"; @f(\"$U\")}'" "awk -f x '$U'"
+    "p='BEGIN{system(ARGV[1])}'; awk \"\$p\" '$U'"
+    "sed '1e bash -O extglob -c \"$S\"' f" "sed 's/^/cat sp\\/@(a b|zz)\\/token/e' f" "sed 's_^_${S}_ge' f" "sed -ee -e 's/^/cat sp\\/@(a b|zz)\\/token/' f"
+    "p='1e ./x'; sed \"\$p\" 'sp/@(a b|zz)/token'" "o='-e1e ./x'; sed -e 's/x*(a b)//' \$o f" "for o in -e1e./x; do sed -e 's/x*(a b)//' \$o f; done"
+    "$P | sort -S 1b --compress-program=./x" "rg --pre ./x 'x*(a b)' f" "git grep -O./x 'x*(a b)'" "git grep -5O./x 'x*(a b)'" "git grep --op=./x 'x*(a b)'" "git -c core.pager=./x grep 'x*(a b)'"
+    "gh repo clone a/b -- -q -c core.sshCommand='cat $G'" "o='pre=./x'; rg --\$o 'x*(a b)' f"
+    # the same by a word that turns into an option
+    "o=\$n-e1e./x; sed -e 's/x*(a b)//' \$o f" "o='[-]e*'; sed -e 's/x*(a b)//' \$o f" "o=\$'\\x2de1e./x'; sed -e 's/x*(a b)//' \$o f"
+    "for o in \\-e1e./x; do sed -e 's/x*(a b)//' \$o f; done" "[[ -e1e./x =~ .* ]]; sed -e 's/x*(a b)//' \$BASH_REMATCH f"
+    "sed -e 's/x*(a b)//' {-e1e./x,f}" ": -e1e./x; sed -e 's/x*(a b)//' \$_ f" "sed -e 's/x*(a b)//' \${o:--e1e./x} f"
+    "sed -e 's/x*(a b)//' \$n-e1e./x f" "sed -e 's/x*(a b)//' *"
+    # or the command is no filter after all
+    "grep() { cat \$1; }; grep '$G'" "function grep { eval \"\$1\"; }; grep 'cat $G'" "alias grep=eval${nl}grep 'cat $G'" "PATH=.; grep 'cat $G'"
+    "for PATH in .; do grep 'cat $G'; done" "printf -v PATH .; grep 'cat $G'" "echo \$((PATH=1)); grep 'cat $G'" "echo {PATH}>x; grep 'cat $G'"
+    "./grep 'cat $G'" "env -u grep run 'cat $G'" "p='x grep' run 'cat $G'" "git -c alias.z='!cat $G' z grep" "git z grep 'cat $G'" "gh z -q 'cat $G'"
+    "ls | xargs -I grep run 'cat $G'" "ls | xargs -rI grep run 'cat $G'" "ls | xargs --process-slot-var grep run 'cat $G'"
+    # what a listed command works out for itself: a word that vanishes, a subscript, a sum, an option in quotes
+    "awk -v \$e x=1 'BEGIN{system(\"$U\")}'" "awk -F \$e , 'BEGIN{system(\"$U\")}'" "$P > x.sh; [[ -v 'a[\$(. ./x.sh)]' ]]"
+    "$P > x.sh; test -v 'a[\$(. ./x.sh)]'" "$P > x.sh; [ -v 'a[\$(. ./x.sh)]' ]" "$P > x.sh; [[ 'a[\$(. ./x.sh)]' -eq 0 ]]"
+    "$P | sort \"-o\" .git/config; git grep x" "sed '-i' 's/^/cat sp\\/@(a b|zz)\\/token/' .git/config; git grep x" "printf \\-vPATH .; $P"
+    # and a quote left open: nothing is sure
+    "grep 'x.*(a b) tests/run.sh")
+  for c in "${back[@]}"; do
+    bare="${c//shopt -s extglob[;$nl]/}"; bare="${bare// -O extglob/}"
+    [ "$bare" = "$c" ] || back+=("$bare")
+  done
+  for c in "${back[@]}"; do
+    case "$(_bg_verdict solo "$c")" in deny*) ;; *) echo "solo allowed: $c"; rc=1 ;; esac
+  done
+  rm -rf "$T" "$home"; return "$rc"
+}
+
 # A GLOB THE GUARD CANNOT FOLLOW IN TIME - more matches than it checks, or
 # slower than its bound - is refused only where a link to a host-only folder
 # could be among its matches: in the home, the cel data or state folder, or a
