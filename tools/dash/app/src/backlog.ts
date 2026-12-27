@@ -89,7 +89,8 @@ export interface BacklogFeed {
   items: Row[]
   loading: string[]
   unavailable: string[]
-  unreadable: BacklogUnread[]
+  // absent from a server older than this page (an update restarts it a moment after the page's files change)
+  unreadable?: BacklogUnread[]
 }
 
 // a list part: the finished items (done), the archive (archived), or every item (all, the palette's)

@@ -376,7 +376,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const doneCount = products.filter(inProduct).reduce((n, p) => n + p.done, 0)
   const archivedCount = products.filter(inProduct).reduce((n, p) => n + (p.archived ?? 0), 0)
   // an archive that could not be read is named by the feed: its count is unknown, not zero
-  const archiveUnread = products.some((p) => inProduct(p) && (data?.unreadable.some((u) => u.part === "archive" && u.ws === p.ws && u.product === p.name) || (data?.unavailable.includes(`archive:${p.ws}`) ?? false)))
+  const archiveUnread = products.some((p) => inProduct(p) && (data?.unreadable?.some((u) => u.part === "archive" && u.ws === p.ws && u.product === p.name) || (data?.unavailable.includes(`archive:${p.ws}`) ?? false)))
   const openCount = (openOk ?? []).filter(inProduct).length
   // the chips above the list: Open, Done and Archived, with their counts; the single statuses are one chip's menu
   const statusChips = [
