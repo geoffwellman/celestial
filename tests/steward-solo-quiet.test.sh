@@ -14,9 +14,9 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"
-# MAIN'S CODE: the base the native look was ported from (4a521aa4a, the bash look and the bash sweep). Its tree is the
-# parity fixture's $T/old, and its whole sweep is the reference the step must match on each state.
-SP_BASE=4a521aa4a
+# MAIN'S CODE: the last commit of main with the bash look and the bash sweep (#939). Its tree is the parity fixture's
+# $T/old, and its whole sweep is the reference the step must match on each state.
+SP_BASE=c2447826f70d5831a05f977a845f3e6baad3830b
 
 # The made-up box: the parity fixture, with one solo workspace `sq` of the workspace fixture's products (bundle over widget
 # and gadget, and the undeclared lone). Its forge is a gh stub: each repo's listing is $SP_FX/gh/someone__<repo>.json, a

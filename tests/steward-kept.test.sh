@@ -292,7 +292,7 @@ test_team_sweep_says_and_writes_what_main_does() {
   # the suite's own fixture helpers (they refuse to load outside the runner): sp_setup needs the runtime's fixture too
   source "$CEL_ROOT/tests/lib/rt-fixture.sh"
   source "$CEL_ROOT/tests/lib/steward-parity.sh"
-  local SP_BASE=4a521aa4a49352d4ee8a45d684179f75bf68db71
+  local SP_BASE=c2447826f70d5831a05f977a845f3e6baad3830b # #939, main before a team's answer was kept
   sp_setup || return 1
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$SP_FX" > "$CEL_REGISTRY"
   mkdir -p "$SP_FX/alpha"; printf 'name: alpha\nrepos: [{name: widget}]\n' > "$SP_FX/alpha/workspace.yaml"

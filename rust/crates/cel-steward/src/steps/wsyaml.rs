@@ -340,7 +340,11 @@ mod tests {
     /// stub that logs writes one letter to `<root>/log`.
     pub(crate) fn stub_tick(tag: &str, stubs: &str) -> (Tick, std::path::PathBuf) {
         cel_format::mailboxes::keep_files_for_tests();
-        let root = std::env::temp_dir().join(format!("cel-steward-solo-{tag}-{}-{}", std::process::id(), 0));
+        let root = std::env::temp_dir().join(format!(
+            "cel-steward-solo-{tag}-{}-{}",
+            std::process::id(),
+            0
+        ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("lib")).unwrap();
         std::fs::write(
@@ -507,7 +511,8 @@ done
     #[test]
     fn the_readers_answer_what_the_shell_answers_or_doubt() {
         let probes = ["bundle", "other", "lone", "widget", "gadget", "zzz"];
-        let base = std::env::temp_dir().join(format!("cel-steward-solo-cmp-{}-{}", std::process::id(), 0));
+        let base =
+            std::env::temp_dir().join(format!("cel-steward-solo-cmp-{}-{}", std::process::id(), 0));
         let _ = std::fs::remove_dir_all(&base);
         let mut bad = Vec::new();
         for (name, plain, text) in FIXTURES {

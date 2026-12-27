@@ -81,7 +81,12 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # THE FEATURE TEAMS AND THE RUNS FOLDER (b281, fixture gap, not a cut): workspaces w1 and w2 hold an idle team and a team with a
 # stale verdict, and every workspace an empty .cel/runs. The team step went from 26 to 74 starts and the pipeline step from 54 to
 # 144 (`cel pipeline tick` per workspace). The bound rose from 4282 to 4420 with that.
-QP_BOUND=4420
+# THE SOLO LOOK READS EACH WORKSPACE FILE ONCE, AND A TEAM'S ANSWER IS KEPT (b281 part 6): the look was one question per repo
+# to the shell (its extra reviewers: 599 of the step's 706 starts) and one per product (107); it is native now and reads
+# workspace.yaml once per workspace (rust steps/solo.rs, steps/wsyaml.rs). The registry is read once per pass, which the
+# orchestrators' step gains from too. solo_sweep 706 -> 9, team_sweep 75 -> 23, pipeline_runs 144 -> 35, orchestrators
+# 205 -> 153. The bound fell from 4420 to 3481: a cut.
+QP_BOUND=3481
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
