@@ -33,7 +33,18 @@ impl Tick {
     /// answer, an answer that does not parse, or a file that changed while it was
     /// read, is never kept, and is a doubt (None).
     pub(crate) fn workspace_json(&mut self, wsdir: &str) -> Step<Option<Rc<Value>>> {
-        let file = format!("{wsdir}/workspace.yaml");
+        self.file_json(&format!("{wsdir}/workspace.yaml"))
+    }
+
+    /// `_yqr -c . $CEL_REGISTRY`: the registry as JSON, read once per pass as the
+    /// workspace files are (the same rules: a doubt is None).
+    pub(crate) fn registry_json(&mut self) -> Step<Option<Rc<Value>>> {
+        let file = self.b.get("CEL_REGISTRY").map_err(|e| End::Fail(died(e)))?;
+        self.file_json(&file)
+    }
+
+    fn file_json(&mut self, file: &str) -> Step<Option<Rc<Value>>> {
+        let file = file.to_string();
         let Ok(before) = std::fs::read(&file) else {
             return Ok(None);
         };
@@ -153,6 +164,146 @@ pub(crate) fn product_repos(root: &Value, product: &str) -> Option<Vec<String>> 
     }
 }
 
+/// `ws_repo_names`: the repos in file order, each name as `ws_repo_names` writes it (a
+/// plain name, every repo of the file, a duplicate kept). A doubt for any odd shape.
+pub(crate) fn repo_names(root: &Value) -> Option<Vec<String>> {
+    Some(
+        repos_of(root)?
+            .iter()
+            .filter_map(|r| r.get_str("name"))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// The text `.k // ""` gives, as `tostring` writes it for the values these fields hold:
+/// absent, null and false are the empty text, text is itself; anything else is a doubt.
+fn text_of(v: Option<&Value>) -> Option<String> {
+    match v {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Some(String::new()),
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => None,
+    }
+}
+
+/// `ws_repo_get <wsdir> <repo> <key>`: the first repo of that name's key as text, "" when
+/// there is no such repo or no such key. A doubt for an odd shape.
+pub(crate) fn repo_text(root: &Value, repo: &str, key: &str) -> Option<String> {
+    let repos = repos_of(root)?;
+    let mine = repos.iter().find(|r| r.get_str("name") == Some(repo));
+    text_of(mine.and_then(|r| r.get(key)))
+}
+
+/// `ws_github_user` and `ws_github_ssh_host`: the workspace's `github.<key>` as text. The
+/// `github` block absent or null is no account; any other shape of it is a doubt.
+pub(crate) fn github_text(root: &Value, key: &str) -> Option<String> {
+    let Value::Obj(_) = root else {
+        return None;
+    };
+    match root.get("github") {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(g @ Value::Obj(_)) => text_of(g.get(key)),
+        Some(_) => None,
+    }
+}
+
+/// `ws_repo_pr_authors <wsdir> <repo>`: each login the repo's `pr_authors` lists that the
+/// forge reports (`app/<name>` or a plain login), in order. A list that is not a list names
+/// nobody, as the shell's `if type == "array"` does. A login with a newline is a doubt: the
+/// shell's regex reads its end of line differently.
+pub(crate) fn pr_authors(root: &Value, repo: &str) -> Option<Vec<String>> {
+    let repos = repos_of(root)?;
+    let mine = repos.iter().find(|r| r.get_str("name") == Some(repo));
+    let Some(Value::Arr(list)) = mine.and_then(|r| r.get("pr_authors")) else {
+        return Some(Vec::new());
+    };
+    let mut out = Vec::new();
+    for v in list {
+        let Value::Str(s) = v else {
+            continue;
+        };
+        if s.contains('\n') {
+            return None;
+        }
+        if login_ok(s) {
+            out.push(s.clone());
+        }
+    }
+    Some(out)
+}
+
+/// `_WS_LOGIN_RE`: `^(app/)?[A-Za-z0-9][A-Za-z0-9._-]{0,38}$`.
+fn login_ok(s: &str) -> bool {
+    let b = s.strip_prefix("app/").unwrap_or(s).as_bytes();
+    let [first, rest @ ..] = b else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && rest.len() <= 38
+        && rest
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+/// `ws_product_declared <wsdir> <product>`: whether `.products` has an entry named
+/// `product` (`(.products // []) | map(select(.name == $p)) | length`); None where
+/// `products_of` doubts the file.
+pub(crate) fn product_declared(root: &Value, product: &str) -> Option<bool> {
+    let products = products_of(root)?;
+    Some(products.iter().any(|p| p.get_str("name") == Some(product)))
+}
+
+/// `registry_names` (lib/registry.sh): the keys of `.workspaces`, one a line, in file
+/// order, when every entry is a map with a text path of some length. A doubt where
+/// the shell's own check errors.
+pub(crate) fn registry_names(root: &Value) -> Option<String> {
+    let Value::Obj(_) = root else {
+        return None;
+    };
+    let Some(Value::Obj(ws)) = root.get("workspaces") else {
+        return None;
+    };
+    let whole = ws.iter().all(|(_, e)| {
+        matches!(e, Value::Obj(_)) && e.get_str("path").is_some_and(|p| !p.is_empty())
+    });
+    whole.then(|| {
+        ws.iter()
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// `registry_path <name>` (lib/registry.sh): the entry's path with a leading `~`
+/// expanded (`expand`); "" when it has none, or the name is not registered. A doubt
+/// where the shell errors: a `.workspaces` that is not a map, an entry that is neither
+/// a map nor null, a path that is not text, or no HOME to expand into.
+pub(crate) fn registry_path(root: &Value, name: &str, home: Option<&str>) -> Option<String> {
+    let Some(Value::Obj(ws)) = root.get("workspaces") else {
+        return None;
+    };
+    let Some((_, entry)) = ws.iter().find(|(k, _)| k == name) else {
+        return Some(String::new());
+    };
+    let p = match entry {
+        Value::Obj(_) => match entry.get("path") {
+            None | Some(Value::Null | Value::Bool(false)) => return Some(String::new()),
+            Some(v) => v.as_str()?,
+        },
+        Value::Null => return Some(String::new()),
+        _ => return None,
+    };
+    if p.is_empty() {
+        return Some(String::new());
+    }
+    match (p, home.filter(|h| !h.is_empty())) {
+        ("~", Some(h)) => Some(h.to_string()),
+        (p, Some(h)) if p.starts_with("~/") => Some(format!("{h}/{}", &p[2..])),
+        (p, _) if p == "~" || p.starts_with("~/") => None,
+        (p, _) => Some(p.to_string()),
+    }
+}
+
 /// `.mode` of a product or repo as `ws_build_mode` reads it through `// ""`: absent,
 /// null and false are the empty text; text is itself; anything else is a doubt.
 fn mode_of(v: &Value) -> Option<&str> {
@@ -236,6 +387,42 @@ mod tests {
 
     fn j(text: &str) -> Value {
         json::parse(text).unwrap()
+    }
+
+    // `ws_product_declared`: a product listed under `products` is declared; a repo that no
+    // product names is implicit, not declared. Red when the top-level repos count as declared.
+    #[test]
+    fn a_declared_product_is_told_from_an_implicit_one() {
+        let root = j(
+            r#"{"products":[{"name":"bundle","repos":["core"]}],"repos":[{"name":"core"},{"name":"loose"}]}"#,
+        );
+        assert_eq!(product_declared(&root, "bundle"), Some(true));
+        assert_eq!(product_declared(&root, "loose"), Some(false));
+        assert_eq!(product_declared(&j(r#"{"products":5}"#), "bundle"), None);
+    }
+
+    // The registry as lib/registry.sh reads it: the names in file order; a path with a
+    // leading `~` expanded; "" for an unregistered name. Red when an entry the shell
+    // errors on is skipped rather than left to the shell (a doubt is None).
+    #[test]
+    fn the_registry_names_and_paths_as_the_shell_reads_them() {
+        let reg = j(r#"{"workspaces":{"plane":{"path":"~/ws/plane"},"other":{"path":"/srv/o"}}}"#);
+        assert_eq!(registry_names(&reg).as_deref(), Some("plane\nother"));
+        assert_eq!(
+            registry_path(&reg, "plane", Some("/home/u")).as_deref(),
+            Some("/home/u/ws/plane")
+        );
+        assert_eq!(
+            registry_path(&reg, "missing", Some("/home/u")).as_deref(),
+            Some("")
+        );
+        assert_eq!(registry_path(&reg, "plane", None), None);
+        let bad = j(r#"{"workspaces":{"plane":{"path":"~/ws"},"x":{"path":""}}}"#);
+        assert_eq!(registry_names(&bad), None);
+        assert_eq!(
+            registry_path(&bad, "plane", Some("/h")).as_deref(),
+            Some("/h/ws")
+        );
     }
 
     /// The plain shapes answer, and never a doubt.
@@ -610,6 +797,139 @@ done
             if *plain && !doubt.is_empty() {
                 bad.push(format!(
                     "{name}: a plain shape doubted: {}",
+                    doubt.join(", ")
+                ));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// Each fixture of the repo readers: its name, whether its shape is plain (no reader may doubt), and its text.
+    const REPO_FIXTURES: &[(&str, bool, &str)] = &[
+        ("plain", true, "name: a\ngithub:\n  user: acct-a\n  ssh_host: gh-alias\nrepos:\n  - name: widget\n    url: \"git@github.com:someone/widget.git\"\n    pr_authors: [\"app/helper-bot\", \"someone-else\"]\n  - name: gadget\n    url: \"https://github.com/someone/gadget\"\n    forge: github\n  - name: lone\n    url: \"ssh://git@github.com/someone/lone.git\"\n    host: github.com\n"),
+        ("no_repos", true, "name: a\n"),
+        ("repos_null", true, "name: a\nrepos:\n"),
+        ("pr_authors_not_a_list", true, "repos:\n  - name: widget\n    url: \"git@github.com:someone/widget.git\"\n    pr_authors: someone\n"),
+        ("pr_authors_odd_logins", true, "repos:\n  - name: widget\n    pr_authors: [\"bad name\", \"Good-1\", 7, \"app/x\", \"-leading\", \"ok.dot_under\", \"a012345678901234567890123456789123456789\", \"a01234567890123456789012345678912345678\"]\n"),
+        ("declared_false", true, "repos:\n  - name: widget\n    url: \"git@github.com:someone/widget.git\"\n    forge: false\n    host: false\ngithub:\n  user: false\n"),
+        ("duplicate_repo_name", false, "repos:\n  - name: widget\n    url: a\n  - name: widget\n    url: b\n"),
+        ("url_is_a_number", false, "repos:\n  - name: widget\n    url: 7\n"),
+        ("github_is_text", false, "github: acct\nrepos:\n  - name: widget\n"),
+        ("user_is_a_number", false, "github:\n  user: 42\n"),
+        ("author_with_newline", false, "repos:\n  - name: widget\n    pr_authors: [\"a\\nb\"]\n"),
+        ("not_a_map", false, "- widget\n"),
+        ("empty_file", false, ""),
+    ];
+
+    /// The repo readers' probe: each shell reader over the file, one answer a line (`J` the file as
+    /// JSON, `N` a repo name, `U` the account, `H` the ssh alias, `G` a repo's url, forge or host, and
+    /// `A` each PR author a repo lists), for the repos named.
+    const REPO_PROBE: &str = r#"CEL_ROOT="$1"; ws="$2"; shift 2
+. "$CEL_ROOT/lib/review-policy.sh" || exit 3
+printf 'J\t%s\n' "$(_yqr -c . "$ws/workspace.yaml" 2>/dev/null)"
+while IFS= read -r n; do printf 'N\t%s\n' "$n"; done < <(ws_repo_names "$ws" 2>/dev/null)
+printf 'U\t%s\n' "$(ws_github_user "$ws" 2>/dev/null)"
+printf 'H\t%s\n' "$(ws_github_ssh_host "$ws" 2>/dev/null)"
+for r in "$@"; do
+  for k in url forge host; do printf 'G\t%s\t%s\t%s\n' "$r" "$k" "$(ws_repo_get "$ws" "$r" "$k" 2>/dev/null)"; done
+  while IFS= read -r a; do printf 'A\t%s\t%s\n' "$r" "$a"; done < <(ws_repo_pr_authors "$ws" "$r" 2>/dev/null)
+done
+"#;
+
+    /// The repo readers answer what the shell's readers answer, or doubt - never another answer - and a
+    /// plain file never doubts.
+    #[test]
+    fn the_repo_readers_answer_what_the_shell_answers_or_doubt() {
+        let probes = ["widget", "gadget", "lone", "zzz"];
+        let base =
+            std::env::temp_dir().join(format!("cel-steward-repo-cmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../");
+        let mut bad = Vec::new();
+        for (name, plain, text) in REPO_FIXTURES {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("workspace.yaml"), text).unwrap();
+            let out = std::process::Command::new("/bin/bash")
+                .arg("-c")
+                .arg(REPO_PROBE)
+                .arg("probe")
+                .arg(root_dir)
+                .arg(&dir)
+                .args(probes)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.code() != Some(3),
+                "the shell libraries did not source"
+            );
+            let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let shell_rows = |tag: &str| -> Vec<String> {
+                lines
+                    .iter()
+                    .filter_map(|l| l.strip_prefix(tag).map(str::to_string))
+                    .collect()
+            };
+            let shell_one = |tag: &str| shell_rows(tag).into_iter().next().unwrap_or_default();
+            let Some(root) = lines
+                .iter()
+                .find_map(|l| l.strip_prefix("J\t"))
+                .and_then(|j| json::parse(j).ok())
+            else {
+                if *plain {
+                    bad.push(format!("{name}: a plain file has no JSON"));
+                }
+                continue;
+            };
+            let mut doubt = Vec::new();
+            match repo_names(&root) {
+                Some(names) if names != shell_rows("N\t") => bad.push(format!(
+                    "{name}: names {names:?} vs shell {:?}",
+                    shell_rows("N\t")
+                )),
+                Some(_) => {}
+                None => doubt.push("names".to_string()),
+            }
+            for (key, tag) in [("user", "U\t"), ("ssh_host", "H\t")] {
+                match github_text(&root, key) {
+                    Some(v) if v != shell_one(tag) => bad.push(format!(
+                        "{name}: github {key} {v:?} vs shell {:?}",
+                        shell_one(tag)
+                    )),
+                    Some(_) => {}
+                    None => doubt.push(format!("github {key}")),
+                }
+            }
+            for r in probes {
+                for k in ["url", "forge", "host"] {
+                    let shell = shell_rows(&format!("G\t{r}\t{k}\t"))
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                    match repo_text(&root, r, k) {
+                        Some(v) if v != shell => {
+                            bad.push(format!("{name}: {r} {k} {v:?} vs shell {shell:?}"))
+                        }
+                        Some(_) => {}
+                        None => doubt.push(format!("{r} {k}")),
+                    }
+                }
+                let shell = shell_rows(&format!("A\t{r}\t"));
+                match pr_authors(&root, r) {
+                    Some(a) if a != shell => {
+                        bad.push(format!("{name}: authors of {r} {a:?} vs shell {shell:?}"))
+                    }
+                    Some(_) => {}
+                    None => doubt.push(format!("authors of {r}")),
+                }
+            }
+            if *plain && !doubt.is_empty() {
+                bad.push(format!(
+                    "{name}: a plain file doubted: {}",
                     doubt.join(", ")
                 ));
             }

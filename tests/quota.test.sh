@@ -2708,3 +2708,120 @@ test_the_human_answer_starts_a_constant_number_of_jq_and_date_processes() {
   [ "$small" -le 3 ] || { echo "one account started $small jq and date processes"; return 1; }
   [ "$big" -le 3 ] || { echo "twelve accounts started $big jq and date processes"; return 1; }
 }
+
+# --- b281: the steward's pool answer and the sign-in reading, against origin/main's ------------------
+#
+# THE PARITY BASE is origin/main's libraries at #939 (c2447826f), extracted beside this checkout. The steward's
+# pool answer (quota_pools --cached, which now reads the pools without the workspace checks) and the sign-in reading
+# (quota_sign_in, now one fold for every row) must say what they said there over the same made-up vault and pools:
+# a dead login, a disabled account, a sign-in that cannot be read, one account in two pools, a pool with no account,
+# and pools that are not applied or not set.
+_b281_old_libs() { # <dir>: origin/main's lib/
+  mkdir -p "$1" && git -C "$CEL_ROOT" archive c2447826f lib | tar -x -C "$1"
+}
+_b281_id() { printf '%s' "$1" | sha256sum | cut -c1-6; } # the account id gateway.sh gives a uuid
+_b281_cache_file() { _sub_cache_file claude uuid-widget-1 claude-aa000001-seat1@example.invalid.json; }
+_b281_vault() { # <T>: two sign-ins (the second disabled), one with no JSON, and pools over them
+  local t="$1" s d
+  . "$CEL_ROOT/lib/quota.sh"
+  export CEL_GATEWAY_STATE="$t/gw" CEL_CPA_AUTH_DIR="$t/gw/auth" CEL_CONFIG_FILE="$t/config.yaml" CEL_CACHE="$t/cache"
+  export CEL_REGISTRY="$t/registry.yaml" HOME="$t/home"
+  mkdir -p "$t/gw/auth" "$t/cache" "$t/home"
+  printf 'workspaces:\n' > "$CEL_REGISTRY"
+  for s in 1 2; do
+    d=false; [ "$s" != 2 ] || d=true
+    jq -nc --arg u "uuid-widget-$s" --arg e "seat$s@example.invalid" --argjson d "$d" \
+      '{type: "claude", access_token: "fixture", refresh_token: "fixture", account_uuid: $u, email: $e, disabled: $d,
+        expired: "2099-01-01T00:00:00Z", account: {uuid: $u, email_address: $e}}' \
+      > "$t/gw/auth/claude-aa00000$s-seat$s@example.invalid.json"
+  done
+  printf 'not json' > "$t/gw/auth/claude-aa000003-seat3@example.invalid.json"
+  # account 1's login was refused: its last reading says so
+  jq -nc '{provider: "claude", account: "uuid-widget-1", label: "seat1@example.invalid", source: "direct", windows: [],
+    extra: {state: "needs_login", reason: "needs login: cel gateway login claude"}}' > "$(_b281_cache_file)"
+  printf 'gateway:\n  pools:\n    work: { accounts: ["%s", "%s"] }\n    personal: { accounts: ["%s", "%s"] }\n    empty: { accounts: [] }\n  default_pool: work\n  workspace_pools:\n    alpha: work\n' \
+    "$(_b281_id uuid-widget-1)" "$(_b281_id uuid-widget-3)" "$(_b281_id uuid-widget-1)" "$(_b281_id uuid-widget-2)" > "$CEL_CONFIG_FILE"
+  printf '{"applied": true}\n' > "$t/gw/pools-applied.json"
+}
+
+test_b281_steward_pool_answer_and_sign_in_reading_match_origin_mains() {
+  _quota_setup
+  _b281_old_libs "$T/old" || { _quota_teardown; return 1; }
+  _b281_vault "$T"
+  . "$CEL_ROOT/lib/quota.sh"
+  local new old ok=1 case_name
+  for case_name in applied not_applied unset; do
+    case "$case_name" in
+      not_applied) rm -f "$T/gw/pools-applied.json" ;;
+      unset) cp "$CEL_CONFIG_FILE" "$T/config.saved"; printf 'name: x\n' > "$CEL_CONFIG_FILE" ;;
+    esac
+    new="$(quota_pools --cached 2>/dev/null)"
+    old="$( ( . "$T/old/lib/common.sh"; . "$T/old/lib/quota.sh"; quota_pools --cached ) 2>/dev/null )"
+    [ "$new" = "$old" ] || { echo "$case_name: pools differ: new $new, origin/main $old" >&2; ok=0; }
+    case "$case_name" in
+      applied) assert_contains "$new" 'cooling' || ok=0 ;;
+      unset) cp "$T/config.saved" "$CEL_CONFIG_FILE" ;;
+      not_applied) printf '{"applied": true}\n' > "$T/gw/pools-applied.json" ;;
+    esac
+  done
+  new="$(quota_sign_in 2>/dev/null)"
+  old="$( ( . "$T/old/lib/common.sh"; . "$T/old/lib/quota.sh"; quota_sign_in ) 2>/dev/null )"
+  [ "$new" = "$old" ] || { echo "sign-in reading differs: new $new, origin/main $old" >&2; ok=0; }
+  assert_contains "$new" '"needs_login"' || ok=0
+  _quota_teardown
+  [ "$ok" = 1 ]
+}
+
+# THE POOL ANSWER DOES NOT CHECK THE WORKSPACES (b281): the steward reads the pools and whether they are applied, so the
+# workspace loop (the registry, the settings, the profiles) is not run for it.
+test_b281_steward_pool_answer_does_not_read_the_registry() {
+  _quota_setup
+  _b281_vault "$T"
+  . "$CEL_ROOT/lib/quota.sh"
+  registry_names() { printf x >> "$T/registry-read"; }
+  quota_pools --cached >/dev/null 2>&1
+  [ ! -e "$T/registry-read" ] || { echo "the pool answer read the workspace registry" >&2; _quota_teardown; return 1; }
+  _quota_teardown
+}
+
+# AN UNREADABLE READING IS UNKNOWN, NEVER GONE (b281): a sign-in whose last reading cannot be read stays in the answer
+# as unknown with its reason. Dropping the row would read the account as no account at all.
+test_b281_an_unreadable_sign_in_reading_stays_unknown_in_the_answer() {
+  _quota_setup
+  _b281_vault "$T"
+  . "$CEL_ROOT/lib/quota.sh"
+  printf 'not json' > "$(_b281_cache_file)"
+  local id state
+  id="$(_b281_id uuid-widget-1)"
+  state="$(quota_sign_in 2>/dev/null | jq -r --arg k "$id" '.accounts[$k].state // "missing"')"
+  assert_eq "$state" unknown || { _quota_teardown; return 1; }
+  _quota_teardown
+}
+
+# THE MANIFEST FACTS ARE READ ONCE, AND THE KEY'S NAME COMES WITH THEM (b281): quota_remaining takes its url, jq,
+# availability and key variable from one read of the provider's entry. A cached balance for this key answers, so the
+# test proves the key was found by the name its entry gives (a wrong name reads no key, and so `unknown`).
+test_b281_quota_remaining_finds_the_key_by_the_name_its_manifest_entry_gives() {
+  _quota_setup
+  _quota_manifest_stub
+  . "$CEL_ROOT/lib/quota.sh"
+  local fp; fp="$(printf '%s' "$CEL_TEST_PRESENT_KEY" | sha256sum | cut -c1-12)"
+  mkdir -p "$CEL_QUOTA_DIR"
+  printf '42' > "$CEL_QUOTA_DIR/deadend.$fp"
+  assert_eq "$(quota_remaining deadend "$T")" 42 || { _quota_teardown; return 1; }
+  assert_eq "$(quota_remaining nokeyhere "$T")" unknown || { _quota_teardown; return 1; }
+  _quota_teardown
+}
+# A filter written over two lines reaches jq whole, and the key named after it is still found. An address written as a block of its
+# own is asked without the newline that ends it.
+test_b281_a_balance_filter_over_two_lines_stays_whole() {
+  _quota_setup
+  export CEL_MANIFEST="$T/two-lines.yaml" WIDGET_TEST_KEY=fixture-widget
+  printf 'providers:\n  widget:\n    key_env: WIDGET_TEST_KEY\n    balance:\n      url: |\n        https://balance.invalid/account\n      jq: |\n        .total\n        - .used\n      unit: usd\n      floor: 1\nagents: {}\n' > "$CEL_MANIFEST"
+  . "$CEL_ROOT/lib/quota.sh"
+  unset CEL_QUOTA_STUB
+  curl() { case " $* " in *" https://balance.invalid/account "*) printf '{"total": 50, "used": 8}' ;; *) return 1 ;; esac; }
+  assert_eq "$(quota_remaining widget "$T")" 42 || { unset WIDGET_TEST_KEY; _quota_teardown; return 1; }
+  unset WIDGET_TEST_KEY
+  _quota_teardown
+}

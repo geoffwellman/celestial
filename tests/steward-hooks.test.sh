@@ -115,6 +115,20 @@ _fresh() { rm -f "$CEL_STEWARD_STATE" "$SP_FX/steward/restarted" "$SP_FX/restart
 # `cel sandbox attach`, so no host runtime carries the hook - and host hooks
 # never go into a sandbox. Its Rex receipt names the sandbox, and that
 # sandbox's live receipt names the agent.
+# A live Rex receipt of another agent in <pane> (a real process of this test, so its start is the kernel's): the
+# pane's process is found, and no receipt of this agent is owned by it.
+_other_rex_receipt() { # <pane> <cwd> [runtime, omp by default]
+  local pid st
+  sleep 120 & pid=$!
+  st="$(awk '{ print $22 }' "/proc/$pid/stat")"
+  export CEL_REX_STATE="$SP_FX/rex"
+  mkdir -p "$CEL_REX_STATE"
+  jq -n --argjson pid "$pid" --arg st "$st" --arg cwd "$2" --arg p "$1" --arg rt "${3:-omp}" \
+    '{name: "other-orch", agent: $rt, agent_status: "idle", backend: "rex", pid: $pid, pid_start: $st, cwd: $cwd,
+      workspace: "alpha", role: "orchestrator", rex_session: ($p / "/")[1], rex_block: ($p / "/")[2], pane_id: $p,
+      relaunch: ["run", "orchestrator", "--product", "other"]}' > "$CEL_REX_STATE/other-orch.json"
+  chmod 600 "$CEL_REX_STATE/other-orch.json"
+}
 _sandbox_agent() { # <state: running|stopped|destroyed> [rex receipt's sandbox]
   local id=sbx-1-abc state="$1" named="${2:-sbx-1-abc}"
   export CEL_REX_STATE="$SP_FX/rex"
@@ -202,18 +216,22 @@ test_inbox_hooks_a_sandbox_agent_is_not_judged_without_a_current_relay_or_while_
 }
 
 test_inbox_hooks_a_sandbox_that_is_gone_or_not_its_own_proves_nothing() {
+  local said
   _hooks_box || { sp_teardown; return 1; }
-  # Destroyed: no longer the agent's sandbox, so the usual rules apply.
-  _sandbox_agent destroyed
-  _hooks >/dev/null 2>&1
+  # Destroyed: no longer the agent's sandbox, so the usual rules apply. Its pane's process is found through another agent's live
+  # receipt, which proves nothing about this one: the rules then say that its evidence is unverified.
+  _sandbox_agent destroyed; _other_rex_receipt rex/session:1/block:1 "$SP_FX/alpha/products/bundle" pi
+  said="$(_hooks 2>&1)"
   ! _root_mail | grep -q 'runs in sandbox' || { echo "a destroyed sandbox exempted it"; sp_teardown; return 1; }
+  assert_contains "$(_root_mail)" "bundle-orch native inbox evidence is unverified" || { echo "a destroyed sandbox silenced the usual rules: $said"; sp_teardown; return 1; }
   _fresh
   # A live sandbox whose receipt names another agent proves nothing either.
-  _sandbox_agent running
+  _sandbox_agent running; _other_rex_receipt rex/session:1/block:1 "$SP_FX/alpha/products/bundle" pi
   jq '.agent = "someone-else"' "$XDG_DATA_HOME/cel/sandbox/receipts/sbx-1-abc.json" > "$SP_FX/r" \
     && mv "$SP_FX/r" "$XDG_DATA_HOME/cel/sandbox/receipts/sbx-1-abc.json"
-  _hooks >/dev/null 2>&1
+  said="$(_hooks 2>&1)"
   ! _root_mail | grep -q 'runs in sandbox' || { echo "another agent's sandbox exempted it"; sp_teardown; return 1; }
+  assert_contains "$(_root_mail)" "bundle-orch native inbox evidence is unverified" || { echo "another agent's sandbox silenced the usual rules: $said"; sp_teardown; return 1; }
   sp_teardown
 }
 
@@ -538,8 +556,9 @@ test_inbox_hooks_rust_matches_the_bash() {
   _fresh; _pane w:p2 4242
   sp_save; sp_case no_read inbox_hooks
   _pane w:p2 4242 "$_HOOK_FRAME_EMPTY"
-  # unknown: a Rex pane without an owned receipt, over an earlier claim
+  # unknown: a Rex pane whose live receipt is another agent's, so it is no owned receipt, over an earlier claim
   _fresh; _roster "bundle-orch|rex/s1/b1|idle|omp|$SP_FX/alpha/products/bundle"; _pane rex/s1/b1 4242 "$_HOOK_FRAME_EMPTY"
+  _other_rex_receipt rex/s1/b1 "$SP_FX/alpha/products/bundle"
   cmd_inbox send root 'previous missing-hook claim' --from steward --workspace alpha --kind blocked --fp orch-nohook-bundle >/dev/null
   sp_save; sp_case unknown inbox_hooks
   _roster "bundle-orch|w:p2|idle|omp|$SP_FX/alpha/products/bundle"

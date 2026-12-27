@@ -9,11 +9,13 @@
 //! other bash: the runtime's hook declaration (`agent_inbox_hook`) and the
 //! Rex receipt rules (`_run_evidence_rex_owned`).
 
+use super::rex;
 use crate::steps::Step;
-use crate::Tick;
+use crate::{End, Tick};
 use cel_proc::procfs::{self, digits, ifs_words, Proc};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 /// A children line longer than this is not read (`read -n 8192`).
 const MAX_LINE: usize = 8192;
@@ -54,6 +56,8 @@ pub(super) struct Where {
     /// `${CEL_INBOX_DEAF_GRACE:-180}`; None when it is not an integer (no
     /// process is then old enough to call deaf).
     pub grace: Option<i64>,
+    /// The Rex folder (lib/rex.sh `_rex_state`), where the receipts are.
+    pub rex: PathBuf,
     /// `agent_inbox_hook <runtime> <key>`, as first answered this step.
     pub hooks: RefCell<HashMap<(String, String), Option<String>>>,
 }
@@ -73,6 +77,7 @@ impl Where {
             rust: format!("{data}/cel/bin/current/cel"),
             ticks: procfs::clk_tck().unwrap_or(100),
             grace: test_int(&env_or("CEL_INBOX_DEAF_GRACE", "180")),
+            rex: super::rex_state(),
             hooks: RefCell::default(),
         }
     }
@@ -107,6 +112,31 @@ fn base(x: &str) -> &str {
     x.rsplit('/').next().unwrap_or(x)
 }
 
+/// `_run_pane_pid <pane> <cwd> <runtime>`: the pid it names, None where it
+/// names none. A Rex pane is read natively (rex.rs); the bash answers only
+/// where that read cannot settle it.
+pub(super) fn pane_pid(
+    t: &mut Tick,
+    w: &Where,
+    pane: &str,
+    cwd: &str,
+    rt: &str,
+) -> Step<Option<String>> {
+    if pane.starts_with("rex/") {
+        match rex::pane_pid(&w.rex, pane, rt, cwd) {
+            rex::Pane::Found(pid) => return Ok(Some(pid)),
+            rex::Pane::Missing => return Ok(None),
+            rex::Pane::Unsure => {}
+        }
+    }
+    if !t.ok(&["_run_pane_pid", pane, cwd, rt])? {
+        return Ok(None);
+    }
+    t.b.get("_RUN_PID")
+        .map(Some)
+        .map_err(|e| End::Fail(crate::died(e)))
+}
+
 /// `run_runtime_evidence <runtime> <name> <pane> <cwd> <pid>`: what argv
 /// shows and whether the inbox hook is in it.
 pub(super) fn runtime(
@@ -133,9 +163,7 @@ pub(super) fn runtime(
     };
     let bare = argv[1..].iter().all(String::is_empty);
     let pi = rt == "pi" && base(&argv[0]) == "pi";
-    if pane.starts_with("rex/")
-        && !t.ok(&["_run_evidence_rex_owned", rt, name, pane, cwd, pid, &start])?
-    {
+    if pane.starts_with("rex/") && !rex::owned(&w.rex, rt, name, pane, cwd, pid, &start) {
         let argv = if pi && bare {
             Argv::Rewritten
         } else {
@@ -328,6 +356,7 @@ mod tests {
             rust: "/data/cel/bin/current/cel".into(),
             ticks: 100,
             grace: Some(180),
+            rex: d.join("rex"),
             hooks: RefCell::default(),
         };
         Fx { d, w }

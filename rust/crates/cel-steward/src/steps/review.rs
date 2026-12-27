@@ -21,10 +21,13 @@
 //! CURRENT head counts, and a change request is over once a later approval of
 //! that head exists.
 //!
-//! Through the bridge, because the rules live in other bash: the registry and
-//! workspace YAML (`registry_names`, `registry_path`, `ws_repo_names`,
-//! `ws_repo_get`, `ws_repo_prefixes`, `ws_ticket`, `ws_name`), the listing,
-//! and the nudge itself (`_steward_pr_nudge`, shared with the solo sweep).
+//! The registry is asked once per pass, and the workspace file read as JSON once
+//! per pass (`Tick::workspace_json`): the repo names, the settings and the
+//! listing's preparation come from that (forge.rs `prefetch_all`). Through the
+//! bridge only what the JSON cannot give plainly - `ws_repo_get url` and
+//! `ws_repo_prefixes` of a repo a pass sends for, `ws_ticket`, `ws_name`, the
+//! listing of a repo its prefetch could not make - and the nudge itself
+//! (`_steward_pr_nudge`, shared with the solo sweep).
 //! What the bash read with jq is read here, failing where jq failed: a jq
 //! error ended its stream there (the rows before it were read).
 //!
@@ -35,7 +38,7 @@
 //! time it read (a nudge window's end, a ticket's day of grace); a pass that
 //! acted, or any repo whose stamp cannot be read, keeps none.
 
-use super::{tab_rows, Step};
+use super::{tab_rows, wsyaml, Step};
 use crate::state::window;
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
@@ -121,7 +124,13 @@ fn sweep(t: &mut Tick) -> Step<()> {
         if !std::path::Path::new(&format!("{wsdir}/workspace.yaml")).is_file() {
             continue;
         }
-        for repo in t.words(&["ws_repo_names", &wsdir])? {
+        // the names as the prefetch read them: the file's JSON (this pass's memo), else the bridge's reader
+        let json = t.workspace_json(&wsdir)?;
+        let names = match json.as_deref().and_then(wsyaml::repo_names) {
+            Some(n) => n,
+            None => t.words(&["ws_repo_names", &wsdir])?,
+        };
+        for repo in names {
             // A REPO AS IT WAS IS NOT ASKED AGAIN BEFORE ITS TIME (b281 part 5a): its stamp (repo_stamp) is
             // computed from what the sweep reads of it, before any bridge call; while the stamp recorded by the
             // last pass that ended well still holds and no time limit it read has passed, the repo is skipped.
@@ -280,7 +289,7 @@ impl Default for Quiet {
 /// overlay (ws_repo_get, ws_repo_prefixes, ws_repo_prefix, ws_ticket,
 /// ws_repo_names, ws_name, and the merged view _yqr_ws reads); the checkout's
 /// `.git/config`, where the origin of a repo that declares no url is kept; the
-/// listing the prefetch handed to solo_owned_prs_put, so the PRs' heads, reviews,
+/// listing the prefetch cut for the repo (forge.rs cut_of), so the PRs' heads, reviews,
 /// checks, labels and creation times; the nudge records of this repo's PRs in the
 /// state file (every line with a `#`: a nudge key is `<slug>#<n>-<kind>`); and the
 /// nudge window (CEL_STEWARD_WINDOW). The roster is not an input: it is read only

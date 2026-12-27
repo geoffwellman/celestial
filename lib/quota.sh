@@ -35,11 +35,22 @@ provider_balance() { # <provider> <key>
   _mq -r --arg p "$1" --arg k "$2" '.providers[$p].balance[$k] // "" | tostring'
 }
 
+# The four manifest facts a balance read needs - its url, its jq, its availability program and the name of its key
+# variable - from ONE read of the provider's entry, separated by a unit separator (no field is ever empty by collapse).
+_quota_facts() { # <provider>
+  _mq -r --arg p "$1" '.providers[$p] as $e
+    | [$e.balance.url, $e.balance.jq, $e.balance.available, $e.key_env]
+    | map(. // "" | tostring | sub("\n+\\z"; "")) | join("\u001f")' # no newline at an end, as $( ) leaves none
+}
+
 # Read the provider key with workspace overrides in a subshell. The caller's
 # environment is the fallback, but workspace overrides never leak back into
 # it or into a later workspace. An absent key is handled by the caller.
-_quota_key() { # <provider> [wsdir]
-  local keyenv; keyenv="$(provider_get "$1" key_env)"
+# The key variable's name is the third argument when the caller has read it
+# (quota_remaining reads the manifest once for all four facts); else it is read here.
+_quota_key() { # <provider> [wsdir] [key variable name]
+  local keyenv="${3-}"
+  [ $# -ge 3 ] || keyenv="$(provider_get "$1" key_env)"
   [ -n "$keyenv" ] || return 0
   local d="${2:-}"
   [ -n "$d" ] || d="$(ws_current 2>/dev/null || true)"
@@ -83,15 +94,18 @@ quota_remaining() { # <provider> [wsdir]
   local p="$1" d="${2:-}"
   # test seam: a script that prints a number or `unknown`
   if [ -n "${CEL_QUOTA_STUB:-}" ]; then "$CEL_QUOTA_STUB" "$p" 2>/dev/null || printf unknown; return 0; fi
-  local url jqx avail
-  url="$(provider_balance "$p" url)"; jqx="$(provider_balance "$p" jq)"; avail="$(provider_balance "$p" available)"
+  # cut by expansion and not by `read`, which stops at a newline: a filter written over two lines stays whole
+  local facts url jqx avail keyenv; facts="$(_quota_facts "$p")"
+  url="${facts%%$'\x1f'*}"; facts="${facts#*$'\x1f'}"
+  jqx="${facts%%$'\x1f'*}"; facts="${facts#*$'\x1f'}"
+  avail="${facts%%$'\x1f'*}"; keyenv="${facts#*$'\x1f'}"
   [ -n "$url" ] && [ -n "$jqx" ] || { printf unknown; return 0; }
 
   # The KEY decides the account, so the cache is per provider AND per key
   # (by fingerprint, never the key itself): two workspaces with different
   # keys are different accounts, and a workspace with no key must read
   # `unknown` rather than borrow a neighbour's balance.
-  local key; key="$(_quota_key "$p" "$d")"
+  local key; key="$(_quota_key "$p" "$d" "$keyenv")"
   [ -n "$key" ] || { printf unknown; return 0; }
   local fp; fp="$(printf '%s' "$key" | sha256sum | cut -c1-12)"
   local cache="$(_quota_dir)/$p.$fp"
@@ -159,8 +173,10 @@ _QUOTA_REFRESH_SECS="${CEL_QUOTA_REFRESH_SECS:-$_SUB_TTL}"
 # always was.
 _sub_cache_file() { # <provider> <account> [<vault sign-in file name>]
   local p="$1" h
-  if [ -n "${3:-}" ]; then h="$(printf '%s\t%s\t%s' "$1" "$2" "$3" | sha256sum | cut -c1-16)"
-  else h="$(printf '%s\t%s' "$1" "$2" | sha256sum | cut -c1-16)"; fi
+  # the first 16 hex digits by expansion, not a cut: the same characters
+  if [ -n "${3:-}" ]; then h="$(printf '%s\t%s\t%s' "$1" "$2" "$3" | sha256sum)"
+  else h="$(printf '%s\t%s' "$1" "$2" | sha256sum)"; fi
+  h="${h:0:16}"
   case "$p" in ''|*[!a-z0-9]*) p=x ;; esac
   printf '%s/subscription-%s-%s.json' "$(_sub_cache_dir)" "$p" "$h"
 }
@@ -169,7 +185,9 @@ _sub_cache_file() { # <provider> <account> [<vault sign-in file name>]
 # over the target, so a reader sees the old answer or the new one and never a
 # truncated half. The dot-prefixed temp never matches a reader's glob.
 _sub_cache_put() { # <file> <doc>
-  local dir tmp; dir="$(dirname "$1")"
+  local dir tmp
+  # the parent by expansion (a cache file is always a path with a directory in it): no dirname process
+  case "$1" in */*) dir="${1%/*}" ;; *) dir=. ;; esac
   mkdir -p "$dir"; chmod 700 "$dir" 2>/dev/null || true
   tmp="$(mktemp "$dir/.subscription.XXXXXX")" || return 1
   if printf '%s' "$2" > "$tmp" && mv -f -- "$tmp" "$1"; then return 0; fi
@@ -1068,7 +1086,8 @@ subscription_usage() { # <provider> <token> [account] [label]
   [ -n "$label" ] || label="$acct"
   local cache; cache="$(_sub_cache_file "$p" "$acct")"
   if [ -f "$cache" ]; then
-    local age=$(( $(date +%s) - $(stat -c %Y "$cache" 2>/dev/null || echo 0) ))
+    # EPOCHSECONDS is date +%s, read without a process
+    local age=$(( EPOCHSECONDS - $(stat -c %Y "$cache" 2>/dev/null || echo 0) ))
     if [ "$age" -lt "$_SUB_TTL" ]; then sub_row_now < "$cache"; return 0; fi
   fi
 
@@ -1154,14 +1173,13 @@ subscription_list() { # [--cached]
   local dir; dir="$(_sub_cache_dir)"
   if [ "${1:-}" = --cached ]; then
     # each file on its own: one unparseable file is one missing row, never the
-    # whole list folded to `[]`
-    local f found=""
+    # whole list folded to `[]`. Each file's rows go straight down the pipe to the
+    # fold: no subshell per file to hold them.
+    local f
     for f in "$dir"/subscription-*.json; do
       [ -f "$f" ] || continue
-      found="$found$(jq -c 'select(type == "object")' "$f" 2>/dev/null)
-"
-    done
-    printf '%s' "$found" | _sub_fold
+      jq -c 'select(type == "object")' "$f" 2>/dev/null || true
+    done | _sub_fold
     return 0
   fi
 
@@ -1616,13 +1634,16 @@ _quota_overflow_today() {
 # <pool|null>}, faults: <n>} - `applied` whether `cel gateway pools --apply`
 # has run, `keys` the pool of each vault row, null for a vault account in no
 # pool. `null` when gateway.pools is not set.
-_quota_pool_view() { # [--cached]
-  local p subs pj applied=false
+_quota_pool_view() { # [--cached] [--pools-only: the pools and their applied state, not the workspace checks (faults then not counted)]
+  local p subs pj applied=false cached=0 only="" a
+  for a in "$@"; do
+    case "$a" in --cached) cached=1 ;; --pools-only) only=--pools-only ;; esac
+  done
   p="$(cel_config_get_json gateway pools 2>/dev/null)" || p=""
   case "$p" in ''|null) printf null; return 0 ;; esac
-  if [ "${1:-}" = --cached ]; then subs="$(subscription_list --cached)"; else subs="$(cat)"; fi
+  if [ "$cached" = 1 ]; then subs="$(subscription_list --cached)"; else subs="$(cat)"; fi
   command -v gateway_pools_json >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
-  pj="$(gateway_pools_json 2>/dev/null)" || { printf null; return 0; }
+  pj="$(gateway_pools_json $only 2>/dev/null)" || { printf null; return 0; }
   ! gateway_pools_applied || applied=true
   jq -nc --argjson subs "${subs:-[]}" --argjson pj "$pj" --argjson acc "$(gateway_accounts_json)" \
     --argjson applied "$applied" \
@@ -1766,13 +1787,15 @@ quota_sign_in() {
         *) state=unknown; why="its last reading cannot be looked at ($fs)" ;;
       esac
     fi
-    line="$(jq -nc --arg id "$id" --arg st "$state" --arg since "$since" --arg why "$why" '
-      {key: $id, value: ({state: $st} + (if $since == "" then {} else {read: $since} end)
-                          + (if $why == "" then {} else {why: $why} end))}')"
-    lines="$lines$line"$'\n'
+    # one row a line, its cells tab-separated (the fields are the account id, a state and fixed words: no tab in any)
+    lines="$lines$id"$'\t'"$state"$'\t'"$since"$'\t'"$why"$'\n'
   done < <(jq -r '.[] | select(.provider == "claude" and .ok != false and .disabled != true) | [.id, .file] | @tsv' <<<"$accts")
   if [ -z "$lines" ]; then printf '%s' '{"readable": true, "why": null, "accounts": {}}'; return 0; fi
-  printf '%s' "$lines" | jq -sc '{readable: true, why: null, accounts: (map({(.key): .value}) | add)}' 2>/dev/null \
+  # the readings fold into one map, the last of an id winning as it always did
+  printf '%s' "$lines" | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t")
+      | {key: .[0], value: ({state: .[1]} + (if .[2] == "" then {} else {read: .[2]} end)
+                            + (if .[3] == "" then {} else {why: .[3]} end))}]
+    | {readable: true, why: null, accounts: (map({(.key): .value}) | add)}' 2>/dev/null \
     || jq -nc '{readable: false, why: "the sign-in readings cannot be put together", accounts: {}}'
 }
 
@@ -1800,7 +1823,8 @@ quota_login_recorded() { # <marker: a file made just before the login ran>
 # it starts no read of the providers. The steward's subscriptions step asks
 # `quota_refresh_behind` once a tick for that, and then reads this.
 quota_pools() { # [--cached]   (the subscription list on stdin otherwise)
-  local v; v="$(_quota_pool_view "$@")"
+  # the steward's answer is the pools and whether they are applied: the pools-only read (gateway_pools_json)
+  local v; v="$(_quota_pool_view --pools-only "$@")"
   if [ "$v" = null ]; then printf null; else jq -c 'if .applied then .pools else null end' <<<"$v"; fi
 }
 

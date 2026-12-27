@@ -115,3 +115,155 @@ test_quota_rust_matches_the_bash() {
   assert_eq "$(sp_got unknown out)" "" || { sp_teardown; return 1; }
   sp_teardown
 }
+
+# THE PROVIDER LIST IS ASKED ONCE A PASS (b281): the manifest's providers are the same for every workspace, so the step
+# asks for them at the first workspace and keeps the answer for the pass. A read that failed is asked again at the next
+# workspace, and is never kept: the next pass asks again too.
+test_quota_asks_the_manifest_providers_once_a_pass_and_again_after_a_failed_read() {
+  _quota_box || { sp_teardown; return 1; }
+  # registry.sh and profiles.sh source yaml.sh when a bridge call first needs them, which would redefine _yqr after this
+  # stub: they are sourced here first, and the real _yqr is kept under another name for every other query (the registry's)
+  cat >> "$SP_STUBS" <<EOF
+. "$CEL_ROOT/lib/registry.sh"; . "$CEL_ROOT/lib/profiles.sh"
+eval "\$(declare -f _yqr | sed '1s/^_yqr /_yqr_real /')"
+_yqr() { case "\$*" in *balance*) printf x >> "$SP_FX/yqr.log"
+  if [ -f "$SP_FX/yqr.fail" ]; then rm -f "$SP_FX/yqr.fail"; return 1; fi
+  printf 'deepseek\nopenrouter\n' ;; *) _yqr_real "\$@" ;; esac; }
+EOF
+  : > "$SP_FX/yqr.log"
+  CEL_STEWARD_WINDOW=0 _quota >/dev/null 2>&1
+  assert_eq "$(wc -c < "$SP_FX/yqr.log")" 1 || { sp_teardown; return 1; }
+  touch "$SP_FX/yqr.fail"
+  CEL_STEWARD_WINDOW=0 _quota >/dev/null 2>&1
+  # the failed first read is asked again at beta, which keeps it; gamma is not asked again
+  assert_eq "$(wc -c < "$SP_FX/yqr.log")" 3 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# --- b281: the two steps on REAL readers, against origin/main, state by state -------------------------
+#
+# origin/main's code for these steps is c2447826f (#939): a checkout of it runs under this runtime with its own libraries
+# (CEL_ROOT), and this checkout runs beside it. Both start every case from the same saved box: the same HOME sign-ins,
+# the same vault and pools, the same usage cache, and the same provider stub of tests/lib/quota-stub.sh (no stubbed
+# function). The clock is fixed in the readings (resets in 2099, or in 2001 once passed), and the detached quota refresh
+# is kept off (a fresh reading). Stdout, stderr, mails and state records must be equal in every case; a case's words are
+# printed as a note so the log shows what the owner and core would read.
+_b281_id() { printf '%s' "$1" | sha256sum | cut -c1-6; } # the account id gateway.sh gives a uuid
+# THE CODEX READING WITH ABSOLUTE RESETS (its own shape has resets_in_seconds, which each side would turn into a reset
+# of its own clock: two reads a second apart would then say two different times, and that is the clock, not the rules)
+_b281_codex() { # <primary %> <secondary %>
+  jq -nc --argjson a "$1" --argjson b "$2" '{rate_limits: {primary: {used_percent: $a, window_minutes: 300, resets_at: "2099-09-18T09:00:00Z"},
+    secondary: {used_percent: $b, window_minutes: 10080, resets_at: "2099-09-19T19:00:00Z"}, plan_type: "pro"}}'
+}
+# a case that differs from origin/main is named, and the rest still run: the test fails at the end with every name
+_B281_BAD=""
+_b281_row() { # <vault number> <used percent|login>: the vault sign-in's usage row, as the pools read it
+  local n="$1" f a="uuid-widget-$1" l="seat$1@example.invalid"
+  f="$(_sub_cache_file claude "$a" "claude-aa00000$n-seat$n@example.invalid.json")"
+  if [ "$2" = login ]; then
+    jq -nc --arg a "$a" --arg l "$l" '{provider: "claude", account: $a, label: $l, source: "gateway", windows: [],
+      extra: {state: "needs_login", reason: "needs login: cel gateway login claude"}}' > "$f"
+  else
+    jq -nc --arg a "$a" --arg l "$l" --argjson u "$2" '{provider: "claude", account: $a, label: $l, source: "gateway",
+      windows: [{name: "5h", scope: null, used_pct: $u, resets_at: "2099-09-18T09:00:00Z"}],
+      extra: {state: "enabled", reason: ""}}' > "$f"
+  fi
+}
+_b281_box() {
+  sp_setup || return 1
+  export CEL_SUB_TTL=0 CEL_QUOTA_TTL=0 CEL_QUOTA_REFRESH_SECS=999999 ALPHA_KEY=fixture-alpha-key
+  export CEL_GATEWAY_STATE="$SP_FX/gateway"
+  # shellcheck source=tests/lib/quota-stub.sh
+  source "$CEL_ROOT/tests/lib/quota-stub.sh"
+  # shellcheck source=lib/quota.sh
+  . "$CEL_ROOT/lib/quota.sh"
+  mkdir -p "$HOME/.pi/agent" "$HOME/.claude" "$HOME/.codex" "$SP_FX/gateway/auth" "$SP_FX/cache/cel" "$SP_FX/alpha"
+  jq -nc --arg t "$PI_TOKEN" '{anthropic: {access: $t, refresh: "r"}}' > "$HOME/.pi/agent/auth.json"
+  jq -nc --arg t "$CC_TOKEN" '{claudeAiOauth: {accessToken: $t, scopes: ["user:inference"]}}' > "$HOME/.claude/.credentials.json"
+  jq -nc --arg t "$CX_TOKEN" --arg a "$CX_ACCOUNT" '{auth_mode: "chatgpt", tokens: {access_token: $t, account_id: $a}}' > "$HOME/.codex/auth.json"
+  # the vault: sign-ins 1 and 3 enabled, 2 disabled, and one file that is no JSON
+  local s d
+  for s in 1 2 3; do
+    d=false; [ "$s" != 2 ] || d=true
+    jq -nc --arg u "uuid-widget-$s" --arg e "seat$s@example.invalid" --argjson d "$d" \
+      '{type: "claude", access_token: "fixture", refresh_token: "fixture", account_uuid: $u, email: $e, disabled: $d,
+        expired: "2099-01-01T00:00:00Z", account: {uuid: $u, email_address: $e}}' \
+      > "$SP_FX/gateway/auth/claude-aa00000$s-seat$s@example.invalid.json"
+  done
+  printf 'not json' > "$SP_FX/gateway/auth/claude-aa000004-seat4@example.invalid.json"
+  # pools: work holds sign-ins 1 and 2 (2 is disabled); personal holds 1 (in two pools) and 3; empty holds none
+  printf 'gateway:\n  pools:\n    work: { accounts: ["%s", "%s"] }\n    personal: { accounts: ["%s", "%s"] }\n    empty: { accounts: [] }\n  default_pool: work\n' \
+    "$(_b281_id uuid-widget-1)" "$(_b281_id uuid-widget-2)" "$(_b281_id uuid-widget-1)" "$(_b281_id uuid-widget-3)" > "$CEL_CONFIG_FILE"
+  printf '{"applied": true}\n' > "$SP_FX/gateway/pools-applied.json"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$SP_FX" > "$CEL_REGISTRY"
+  printf 'name: alpha\nworker_profiles:\n  cheap: {runtime: omp, model: alpha/m}\n' > "$SP_FX/alpha/workspace.yaml"
+  # a reading taken now, so the detached refresh is not due (the steward's own reads are the ones compared)
+  printf '{"at": %s, "doc": {}, "pool_view": null, "failed": null}\n' "$(date +%s)" > "$SP_FX/cache/cel/quota-reading.json"
+  export CEL_MANIFEST="$SP_FX/agents.yaml"
+}
+# both steps of one case, origin's and this checkout's, from the box as the last case left it
+_b281_origin() { # <out dir> <step>: origin/main's libraries under this runtime
+  local o="$1" step="$2" rc=0
+  mkdir -p "$o"
+  CEL_ROOT="$T/old" CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$T/old/bin/cel" steward --step "$step" >"$o/out" 2>"$o/err.raw" || rc=$?
+  grep -vE "^steward step $step [0-9]+ms( failed \(exit [0-9]+\))?$" "$o/err.raw" > "$o/err" || true
+  sed -i "s#$T/old#<root>#g" "$o/out" "$o/err"
+  printf '%s\n' "$rc" > "$o/rc"
+  sp_snapshot "$o"
+}
+_b281_case() { # <case> <step>: the case's two sides, then the comparison
+  sp_restore; _b281_origin "$T/old.r/$1" "$2"
+  sp_restore; sp_new "$T/new.r/$1" "$2"
+  sed -i "s#$CEL_ROOT#<root>#g" "$T/new.r/$1/out" "$T/new.r/$1/err"
+  echo "note: $1: $(tr '\n' ' ' < "$T/new.r/$1/out" | cut -c1-240) | $(tr '\n' ' ' < "$T/new.r/$1/err" | cut -c1-240)" >&2
+  sp_same "$1" || return 1
+}
+# one timeline case: the stub's bodies (pi, claude-code, codex), a failure status or -, the provider's balance answer
+_b281_go() { # <case> <pi> <claude-code> <codex> <fail status|-> <balance: stub|closed|-> ...
+  local c="$1"
+  _quota_stub_stop
+  if [ "$5" = - ]; then rm -f "$T/fail"; else printf '%s' "$5" > "$T/fail"; fi
+  _quota_stub_server "$2" "$4" "$3" || return 1
+  if [ "$6" = closed ]; then
+    export CEL_SUB_ANTHROPIC_URL="http://127.0.0.1:9/api/oauth/usage" CEL_SUB_CODEX_URL="http://127.0.0.1:9/codex-wham/usage"
+  fi
+  local url="$CEL_SUB_CODEX_URL"
+  [ "$6" != closed ] || url="http://127.0.0.1:9/codex-wham/usage"
+  printf 'providers:\n  alpha:\n    key_env: ALPHA_KEY\n    balance: {url: "%s", jq: ".rate_limits.primary.used_percent | 100 - .", unit: usd, floor: 5}\n' "$url" > "$CEL_MANIFEST"
+  local k
+  for k in subscriptions quota; do
+    sp_save
+    _b281_case "$c-$k" "$k" || _B281_BAD="$_B281_BAD $c-$k"
+  done
+  sp_save
+}
+test_subscriptions_and_quota_match_origin_mains_state_by_state() {
+  local SP_BASE=c2447826f70d5831a05f977a845f3e6baad3830b
+  _b281_box || { sp_teardown; return 1; }
+  local fresh_pi fresh_cc fresh_cx t0=$SECONDS
+  fresh_pi="$(_claude_body 16)"; fresh_cc="$(_claude_body 30)"; fresh_cx="$(_b281_codex 9 62)"
+  _b281_row 1 40; _b281_row 3 40
+  _b281_go fresh "$fresh_pi" "$fresh_cc" "$fresh_cx" - stub || { sp_teardown; return 1; }
+  _b281_go stale "$fresh_pi" "$fresh_cc" "$fresh_cx" 503 stub || { sp_teardown; return 1; }
+  _b281_go stale-again "$fresh_pi" "$fresh_cc" "$fresh_cx" 503 stub || { sp_teardown; return 1; }
+  _b281_row 1 login
+  _b281_go dead-signin "$fresh_pi" "$fresh_cc" "$fresh_cx" 401 stub || { sp_teardown; return 1; }
+  _b281_row 1 40
+  _b281_go no-answer "$fresh_pi" "$fresh_cc" "$fresh_cx" - closed || { sp_teardown; return 1; }
+  _b281_go nonsense "$fresh_pi" "$fresh_cc" 'not json' - stub || { sp_teardown; return 1; }
+  local over_pi over_cc over_cx reset_cc
+  over_pi="$(_claude_body 85)"; over_cc="$(_claude_body 100)"; over_cx="$(_b281_codex 98 62)"
+  _b281_go over-threshold "$over_pi" "$over_cc" "$over_cx" - stub || { sp_teardown; return 1; }
+  reset_cc='{"five_hour": {"utilization": 100, "resets_at": "2001-01-01T00:00:00Z"}, "seven_day": {"utilization": 41, "resets_at": "2099-09-19T19:00:00Z"}, "limits": []}'
+  _b281_go back-after-reset "$fresh_pi" "$reset_cc" "$fresh_cx" - stub || { sp_teardown; return 1; }
+  rm -f "$SP_FX/gateway/pools-applied.json"
+  _b281_go pools-not-applied "$fresh_pi" "$reset_cc" "$fresh_cx" - stub || { sp_teardown; return 1; }
+  printf '{"applied": true}\n' > "$SP_FX/gateway/pools-applied.json"
+  _b281_row 1 40; _b281_row 3 40
+  _b281_go pools-applied "$fresh_pi" "$fresh_cc" "$fresh_cx" - stub || { sp_teardown; return 1; }
+  _b281_row 1 100; _b281_row 3 100
+  _b281_go account-in-two-pools-full "$fresh_pi" "$fresh_cc" "$fresh_cx" - stub || { sp_teardown; return 1; }
+  echo "note: state-by-state parity took $((SECONDS - t0))s" >&2
+  sp_teardown
+  [ -z "$_B281_BAD" ] || { echo "cases that differ from origin/main:$_B281_BAD" >&2; return 1; }
+}
