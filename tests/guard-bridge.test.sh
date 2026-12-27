@@ -347,7 +347,7 @@ test_a_quoted_group_that_a_shell_could_read_later_stays_refused() {
     "sed '1e bash -O extglob -c \"$S\"' f" "sed 's/^/cat sp\\/@(a b|zz)\\/token/e' f" "sed 's_^_${S}_ge' f" "sed -ee -e 's/^/cat sp\\/@(a b|zz)\\/token/' f"
     "p='1e ./x'; sed \"\$p\" 'sp/@(a b|zz)/token'" "o='-e1e ./x'; sed -e 's/x*(a b)//' \$o f" "for o in -e1e./x; do sed -e 's/x*(a b)//' \$o f; done"
     "$P | sort -S 1b --compress-program=./x" "rg --pre ./x 'x*(a b)' f" "git grep -O./x 'x*(a b)'" "git grep -5O./x 'x*(a b)'" "git grep --op=./x 'x*(a b)'" "git -c core.pager=./x grep 'x*(a b)'"
-    "gh repo clone a/b -- -c core.sshCommand='cat $G' -q x" "o='pre=./x'; rg --\$o 'x*(a b)' f"
+    "gh repo clone a/b -- -q -c core.sshCommand='cat $G'" "o='pre=./x'; rg --\$o 'x*(a b)' f"
     # the same by a word that turns into an option
     "o=\$n-e1e./x; sed -e 's/x*(a b)//' \$o f" "o='[-]e*'; sed -e 's/x*(a b)//' \$o f" "o=\$'\\x2de1e./x'; sed -e 's/x*(a b)//' \$o f"
     "for o in \\-e1e./x; do sed -e 's/x*(a b)//' \$o f; done" "[[ -e1e./x =~ .* ]]; sed -e 's/x*(a b)//' \$BASH_REMATCH f"
