@@ -1062,7 +1062,7 @@ test_dash_app_a_page_open_across_a_restart_still_acts() {
 # template's Add from template) sits whole inside the screen and inside the table's own scroller, the table and the page do not
 # scroll sideways, no cell of three words or more is set a word to a line, and no leaf sticks out of its cell. Both schemes.
 test_dash_app_bots_actions_stay_in_view_at_1280_1512_1920_and_360() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   CONTRAST_ONLY=bots,bots-1280,bots-1920,bots-360 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/b.json"
   assert_eq "$(jq -c .errors "$T/b.json")" "[]" || { _da_down; return 1; }
@@ -1079,7 +1079,7 @@ test_dash_app_bots_actions_stay_in_view_at_1280_1512_1920_and_360() {
 
 # The Hosts cards at 1440 and 1280, both schemes: no two cards overlap, no card's content sticks out of it, and the page does not scroll sideways.
 test_dash_app_hosts_cards_fit_at_1440_and_1280() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   CONTRAST_ONLY=hosts,hosts-1280 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/g.json"
   assert_eq "$(jq -c .errors "$T/g.json")" "[]" || { _da_down; return 1; }
@@ -1098,7 +1098,7 @@ test_dash_app_hosts_cards_fit_at_1440_and_1280() {
 # outside any scroll box, so the failure says what to fix. The fixture holds the long rows phones meet: a recurring job with a
 # long name, an account with a long email and pool, every skill kind, a host with every bar.
 test_dash_app_every_route_fits_a_phone_at_360_and_375() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   local p; p="$(node "$CEL_ROOT/tests/lib/dash-app-phone.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-phone" "$CEL_ROOT/tests/fixtures/dash-v2")"
   local over; over="$(jq -c '[.errors, (.results | map(select(.over == true or .error != null) | {route, width, doc, cut, widest, error}))]' <<<"$p")"

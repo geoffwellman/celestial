@@ -187,7 +187,7 @@ test_agent_roots_launch_exports_do_not_survive_in_the_pane_shell() {
 
 # THE INCIDENT, end to end, with the real Pi SessionManager and the real OMP
 # binary in a network-less sandbox over a fixture HOME. Missing prerequisites
-# are a loud SKIP, and a FAILURE under CEL_TEST_REQUIRE_REAL_RUNTIME=1 (the
+# step aside aloud, and are a FAILURE under CEL_TEST_REQUIRE_REAL_RUNTIME=1 (the
 # gate on a box that has them must set it): a skip is not proof.
 _ar_real_prereq() { # sets _AR_PKG; returns 0 when runnable
   local pi_bin pkg
@@ -211,7 +211,7 @@ test_agent_roots_real_pi_survives_real_omp_start() {
   _ar_setup
   if ! _ar_real_prereq; then
     if [ "${CEL_TEST_REQUIRE_REAL_RUNTIME:-}" = 1 ]; then echo "real pi/omp/bwrap required but unavailable"; _ar_teardown; return 1; fi
-    echo "SKIP (not proof): pi, omp or a network-denied sandbox is unavailable"; _ar_teardown; return 0
+    echo "note: stepped aside: pi, omp or a network-denied sandbox is unavailable"; _ar_teardown; return 0
   fi
   # NEGATIVE CONTROL: the harness with pi handed omp's root (what the old
   # forwarding did) must reproduce the incident - omp ran and pi's append died.

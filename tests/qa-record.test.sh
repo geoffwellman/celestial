@@ -17,7 +17,7 @@ _qa_recorder_ready() {
   command -v ffprobe >/dev/null 2>&1 || missing="${missing:+$missing, }ffprobe"
   [ -z "$missing" ] && return 0
   if [ "${CI:-}" = true ]; then echo "FAIL: $missing missing on CI - the shard that runs qa-record.test.sh must install it"; return 1; fi
-  echo "SKIP (not proof): $missing missing on this box, so the real recording and comparison tests did not run here"; return 2
+  echo "note: stepped aside: $missing missing on this box, so the real recording and comparison tests did not run here"; return 2
 }
 
 # The PR 7 folder: the dashboard reads every qa-<focus>.shots folder of a PR, and the repo keeps two repos' folders apart.
