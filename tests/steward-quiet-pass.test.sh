@@ -24,10 +24,11 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # here: CEL_STEWARD_TEST_SKIP names them (QP_SKIP).
 #
 # The bound is QP_BOUND: the count this pass made at the head that last set it. It
-# counts qa_record as well (QP_SKIP no longer names it; its gate is open here), so the
-# count rose from 2507 to 3332 when that step came in (b281, before its cut). Held
-# exact: a step that starts one more process per PR is 40 more here, and fails.
-QP_BOUND=3332
+# counts qa_record as well (QP_SKIP no longer names it; its gate is open here), which
+# rose the count from 2507 to 3332 when that step came in, and the cut that reads each
+# PR's checked mark with no process brought it to 3172. Held exact: a step that starts
+# one more process per PR is 40 more here, and fails.
+QP_BOUND=3172
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
