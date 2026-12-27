@@ -9,7 +9,7 @@
 // page runs. Each rule's output is a fixed point of the rules, so a page the observer masks again reads the same.
 
 // [pattern, flags, replacement, kind]. Replacement "$1" and "$2" keep a whole text node's surrounding spaces. The kind is what
-// the second look (kindText) keeps of a match: a clock, a timer, 'now', or an age with its unit, never its value. A duration
+// the second look (timesOf) keeps of a clock, a timer or an age its value (and 'just now' is an age of nothing). A duration
 // (dur, durctx) it keeps whole: "Every 5 min" may be a setting.
 export const RULES = [
   // a clock: 9:05, 00:02:12, 03:13:19.123, 10:30 am
@@ -49,20 +49,55 @@ export const maskText = (s) => {
   return t;
 };
 
-// The second look: the page's words with each time that can only be one taken to its kind. A clock is a clock, a timer a timer,
-// and an age keeps its unit (8 s ago and 8 min ago differ; 8 s ago and 18 s ago do not). A duration stays as it is written,
-// also where the mask covers it in the picture: "5 min" that became "30 min" may be a setting, so it is never called equal
-// here, and the control says whether it moves by itself. It runs on the page's text before the mask.
-const UNITS = {
-  ms: 'ms', s: 's', sec: 's', secs: 's', second: 's', seconds: 's', m: 'min', min: 'min', mins: 'min', minute: 'min',
-  minutes: 'min', h: 'h', hr: 'h', hrs: 'h', hour: 'h', hours: 'h', d: 'd', day: 'd', days: 'd', w: 'w', week: 'w', weeks: 'w',
+// THE SECOND LOOK'S TIMES. A clock, a running timer and an age (and 'just now') keep their VALUE in the words, not their kind, so
+// the words can say that a timer went from 1m 30s to 5m 00s; whether a time moved by itself is the control's to say (pixels.mjs).
+// A line is split into its SKELETON (each time written as its kind, so the rest of the line is compared as words) and its TIMES,
+// in the order they stand: the seconds each one shows, and the unit it is shown in (8 s is rounded to a second, 3 min to a minute).
+// A duration (dur, durctx) is not a time here: it stays in the skeleton as written.
+const SECONDS = {
+  ms: 0.001, s: 1, sec: 1, secs: 1, second: 1, seconds: 1, m: 60, min: 60, mins: 60, minute: 60, minutes: 60,
+  h: 3600, hr: 3600, hrs: 3600, hour: 3600, hours: 3600, d: 86400, day: 86400, days: 86400, w: 604800, week: 604800, weeks: 604800,
 };
-const unitOf = (match) => {
-  const words = match.toLowerCase().match(/[a-z]+/g).filter((w) => w !== 'ago');
-  return UNITS[words[0]] ?? words[0];
+const TIME_KINDS = new Set(['clock', 'timer', 'age', 'now']);
+const timeOf = (kind, text) => {
+  if (kind === 'now') return { kind: 'age', value: 0, unit: 1 };
+  if (kind === 'clock') {
+    const [, h, m, s, ap] = text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s?([ap])m)?$/i);
+    const hour = ap ? (Number(h) % 12) + (ap.toLowerCase() === 'p' ? 12 : 0) : Number(h);
+    const time = { kind, value: hour * 3600 + Number(m) * 60 + Number(s ?? 0), unit: s === undefined ? 60 : 1 };
+    // A single-digit 'X:YY' without seconds or am/pm may be a counter in m:ss ('0:02' is two seconds in that reading): its m:ss
+    // reading rides along, and the distance takes the nearer of the two (pixels.mjs distanceOf). Two-digit HH:MM clocks never do.
+    if (!ap && s === undefined && h.length === 1) time.alt = { value: Number(h) * 60 + Number(m), unit: 1 };
+    return time;
+  }
+  if (kind === 'timer') {
+    const long = text.match(/^(\d+)h\s?(\d{1,2})m(?:\s?(\d{1,2})s)?$/);
+    if (long) return { kind, value: Number(long[1]) * 3600 + Number(long[2]) * 60 + Number(long[3] ?? 0), unit: long[3] === undefined ? 60 : 1 };
+    const [, m, s] = text.match(/^(\d{1,2})m\s?(\d{1,2})s$/);
+    return { kind, value: Number(m) * 60 + Number(s), unit: 1 };
+  }
+  const [, whole, decimals, unit] = text.match(/^(\d+)(?:[.,](\d+))?\s?([a-z]+)/i);
+  const factor = SECONDS[unit.toLowerCase()];
+  return { kind, value: Number(decimals ? `${whole}.${decimals}` : whole) * factor, unit: decimals ? factor / 10 ** decimals.length : factor };
 };
-export const kindText = (s) => RULES.filter(([, , , kind]) => kind !== 'dur' && kind !== 'durctx')
-  .reduce((t, [pattern, flags, , kind]) => t.replace(new RegExp(pattern, flags), (m) => (kind === 'age' ? `⟨age:${unitOf(m)}⟩` : `⟨${kind}⟩`)), s);
+const MARK = /\uE000(\d+)\uE001/g;
+export const timesOf = (line) => {
+  const found = [];
+  let t = line;
+  for (const [pattern, flags, , kind] of RULES) {
+    if (!TIME_KINDS.has(kind)) continue;
+    t = t.replace(new RegExp(pattern, flags), (m) => {
+      found.push(timeOf(kind, m));
+      return `\uE000${found.length - 1}\uE001`;
+    });
+  }
+  const times = [];
+  const skeleton = t.replace(MARK, (_, n) => {
+    times.push(found[n]);
+    return `⟨${found[n].kind}⟩`;
+  });
+  return { skeleton, times };
+};
 
 // THE RECORDER'S OWN STRINGS: its data folders, and each side's host and port. Each one reads as the same fixed text, in the
 // page's text and in its picture. Nothing else is replaced by pattern.
@@ -72,10 +107,10 @@ export const replaceLiterals = (text, literals) => {
   return longest.reduce((t, lit) => t.split(lit).join(LITERAL_TEXT), text);
 };
 
-// THE PAGE'S WORDS for the second look: its text as the browser reads it out, the recorder's own strings and each time taken to
-// its kind, a line at a time. The spacing is the layout's, not a word: a blank line more or a wider gap is no change of words
-// (the picture sees it where it shows).
-export const pageWords = (text, literals) => kindText(replaceLiterals(text, literals)).split('\n')
+// THE PAGE'S WORDS for the second look: its text as the browser reads it out, the recorder's own strings and each time as its
+// value (timesOf), a line at a time. The spacing is the layout's, not a word: a blank line more or a wider gap is no change of
+// words (the picture sees it where it shows).
+export const pageWords = (text, literals) => replaceLiterals(text, literals).split('\n')
   .map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
 // The same literals as page-mask rules (escaped, so a dot or a slash is itself), for PAGE_MASK.
 export const literalRules = (literals) => [...literals].filter(Boolean)
