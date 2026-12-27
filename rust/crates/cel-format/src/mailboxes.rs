@@ -393,14 +393,21 @@ impl Mailboxes for Files {
     }
 
     fn hold(&self, ws: &str) -> io::Result<Box<dyn Held + '_>> {
-        Ok(self.held(ws, mailbox::lock_mailbox(&self.dir, ws)?))
+        Ok(self.held(ws, mailbox::lock_mailbox(&self.dir, ws, self.open)?))
     }
 
     fn hold_as_left(&self, ws: &str) -> io::Result<Box<dyn Held + '_>> {
         let path = self.path(ws);
         let file = lock::open_append(&path)?;
         lock::lock(&file)?;
-        Ok(self.held(ws, Locked { file, path }))
+        Ok(self.held(
+            ws,
+            Locked {
+                file,
+                path,
+                open: self.open,
+            },
+        ))
     }
 
     fn follow(&self, ws: &str) -> Box<dyn Follow> {
