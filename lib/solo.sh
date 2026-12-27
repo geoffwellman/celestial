@@ -254,7 +254,7 @@ solo_pr_list_authors() { # <wsdir> <repo> -> one author a line
 # the changes nudges to share it. Without the flag every load reads afresh.
 declare -gA _SOLO_OWNED=() _SOLO_OWNED_GH=()
 _SOLO_GH_SWEEP_FIELDS=createdAt,reviewDecision,statusCheckRollup,reviews
-solo_owned_prs_reset() { _SOLO_OWNED=(); _SOLO_OWNED_GH=(); _FORGE_REPO_KEPT=(); _FORGE_REPO_KEPT_TEXT=(); _FORGE_REPO_KEPT_PARTS=(); }
+solo_owned_prs_reset() { _SOLO_OWNED=(); _SOLO_OWNED_GH=(); _FORGE_REPO_KEPT=(); _FORGE_REPO_KEPT_PARTS=(); }
 solo_owned_prs_load() { # <wsdir> <repo> -> status 0 readable, 1 not
   local wsdir="$1" repo="$2" key="$1|$2"
   [ "${_SOLO_OWNED_REUSE:-0}" != 1 ] || forge_repo_keep "$wsdir" "$repo" "$wsdir/repos/$repo" || true
@@ -264,7 +264,7 @@ solo_owned_prs_load() { # <wsdir> <repo> -> status 0 readable, 1 not
   local desc provider="" slug="" a one next all='[]' read=0
   local -a authors=()
   mapfile -t authors < <(solo_pr_list_authors "$wsdir" "$repo")
-  # the repo's provider and slug: the tick's kept answer while it reads the same, else forge_repo
+  # the repo's provider and slug: the tick's kept answer, else forge_repo
   if _forge_repo_held "$wsdir" "$repo" "$wsdir/repos/$repo"; then
     IFS=$'\t' read -r provider slug <<<"$_FORGE_HELD_PARTS"
   elif desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo" 2>/dev/null)"; then

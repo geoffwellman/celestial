@@ -269,8 +269,8 @@ _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
     pr_merge|pr_close|pr_comment|pr_ready) ws_repo_read_only_refuse "pr ${op#pr_}" "$wsdir" "$repo" || return 1 ;;
     run_rerun) ws_repo_read_only_refuse "ci rerun" "$wsdir" "$repo" || return 1 ;;
   esac
-  # the repo's descriptor, provider and slug: the tick's kept answer while workspace.yaml reads the same, else forge_repo
-  if [ "${_SOLO_OWNED_REUSE:-0}" = 1 ] && _forge_repo_held "$wsdir" "$repo" "$wsdir/repos/$repo"; then
+  # the repo's descriptor, provider and slug: the tick's kept answer, else forge_repo
+  if _forge_repo_held "$wsdir" "$repo" "$wsdir/repos/$repo"; then
     desc="$_FORGE_HELD_DESC" parts="$_FORGE_HELD_PARTS"
   else
     desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
