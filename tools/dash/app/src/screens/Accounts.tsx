@@ -22,6 +22,7 @@ import {
   sameDraft,
   savedDraftOf,
   applyLines,
+  applyNotes,
   applyOf,
   needsConfirm,
   sendApply,
@@ -375,6 +376,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const coreValue = current?.core_pool ?? (agentsPool ? AGENTS_DEFAULT : BOX_DEFAULT)
   const applyList = plan?.affected ?? null
   const applyShown = applyLines(applyList)
+  const applyNote = applyNotes(applyList)
   const asks = needsConfirm(applyList)
 
   const lines: string[] = []
@@ -719,6 +721,9 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
                 ))}
               </ul>
             )}
+            {applyNote.map((line, i) => (
+              <p key={i}>{line}</p>
+            ))}
             {planText && (
               <p role="alert" className="ac-warn">
                 {planText}

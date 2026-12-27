@@ -395,6 +395,13 @@ export interface ApplyList {
   sandboxes: { id: string | null; agent: string | null; workspace: string | null; state: string | null; models: string[]; refused: string | null; text: string }[]
   agents: { name: string | null; runtime: string | null; workspace: string | null; model: string | null; restart: string | null; text: string }[]
   unread: { line: string | null; why: string | null; text: string }[]
+  // the programs running now that cel did not start: named by cel, confirmed by name and folder (the pid is not in the owner's sum)
+  programs: { name: string | null; pid: number | null; folder: string | null; text: string }[]
+  // what the gateway's log shows those programs sending, cel's words in text; null when the log cannot be read
+  requests: { count: number; models: { model: string | null; count: number }[]; unknown_model: number; unsure: number;
+    first: string | null; last: string | null; log_from: string | null; text: string } | null
+  // what cannot be told, said once under the list; null when there is nothing to tell about
+  cannot_tell: string | null
 }
 
 // cel's answer to an apply, or to its dry run: the write's own words, the list, the sum the owner confirms, and whether the
@@ -408,17 +415,25 @@ export interface ApplyAnswer extends WriteAnswer {
 
 export type ApplyResult = { ok: true; answer: ApplyAnswer } | { ok: false; text: string; answer?: ApplyAnswer }
 
-// The lines of a list, in the order cel gives them: runs, sandbox agents, sources it cannot read, then box agents with the restart each needs.
-// They are cel's own words but for one thing: the time a run's step stops by is in UTC there, and in this box's zone here, as every time on the page is.
+// The lines of a list, in the order cel gives them: runs, sandbox agents, programs cel did not start, sources it cannot read, then box
+// agents with the restart each needs. They are cel's own words but for one thing: the time a run's step stops by is in UTC there, and in
+// this box's zone here, as every time on the page is.
 export function applyLines(list: ApplyList | null): string[] {
   if (!list) return []
   const runs = list.runs.map((run) => (run.stops_by ? run.text.replace(run.stops_by, resetAt(run.stops_by)) : run.text))
-  return [...runs, ...[...list.sandboxes, ...list.unread, ...list.agents].map((entry) => entry.text)]
+  return [...runs, ...[...list.sandboxes, ...list.programs, ...list.unread, ...list.agents].map((entry) => entry.text)]
 }
 
-// Whether the owner has something to confirm: a run, a sandbox agent or a source that cannot be read. Box agents never need it.
+// What cel says under the list, each said once: the requests the log shows, then what cannot be told. Shown as paragraphs, not as lines of the list.
+export function applyNotes(list: ApplyList | null): string[] {
+  if (!list) return []
+  return [...(list.requests ? [list.requests.text] : []), ...(list.cannot_tell ? [list.cannot_tell] : [])]
+}
+
+// Whether the owner has something to confirm: a run, a sandbox agent, a program cel did not start or a source that cannot be read. Box
+// agents never need it.
 export function needsConfirm(list: ApplyList | null): boolean {
-  return !!list && list.runs.length + list.sandboxes.length + list.unread.length > 0
+  return !!list && list.runs.length + list.sandboxes.length + list.programs.length + list.unread.length > 0
 }
 
 // cel's answer to an apply or its dry run: its answer, a list it refused included; its words otherwise.

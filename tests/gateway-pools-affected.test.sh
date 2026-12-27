@@ -64,39 +64,7 @@ test_gateway_spelling_after_apply_names_each_spelling_the_gateway_would_serve_or
   while IFS='|' read -r s want; do
     got="$(_gateway_spelling_after_apply "$s" "$keep")"
     [ "$got" = "$want" ] || bad="$bad [$s: $got, want $want]"
-  done <<'ROWS'
-claude-opus-5-5|refused
-claude-sonnet-4-6|refused
-celgw/omp/claude-opus-5-5|refused
-celgw/work/claude-opus-5-5|served
-celgw/personal/claude-opus-5-5|served
-celgw/gone/claude-opus-5-5|refused
-ompgw-claude/work/claude-opus-5-5|served
-ompgw-claude/claude-opus-5-5|refused
-ompgw-claude/gone/claude-opus-5-5|refused
-ompgw/claude/claude-opus-5-5|refused
-work/claude-opus-5-5|served
-gone/claude-opus-5-5|refused
-anthropic/claude-opus-5-5|refused
-claude/claude-opus-5-5|refused
-opus|refused
-sonnet[1m]|refused
-fable|refused
-fable[1m]|refused
-opusplan|refused
-opusplan[1m]|refused
-best|refused
-best[1m]|refused
-opus[1m]|refused
-haiku|refused
-haiku[1m]|refused
-gpt-5.6-sol|served
-celgw/omp/gpt-5.6-sol|served
-celgw-codex/gpt-5.6|served
-openrouter/deepseek-v4|served
-|unknown
-default|unknown
-ROWS
+  done <"$CEL_ROOT/tests/fixtures/gateway-spellings.txt"
   [ -z "$bad" ] || { echo "wrong answers:$bad"; return 1; }
 }
 
@@ -155,7 +123,7 @@ test_gateway_apply_does_not_list_an_agent_again_once_it_was_restarted_onto_its_p
   _ga_rex b-pi pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/claude-opus-5-6\"]" ompgw-claude/work/claude-opus-5-6
   _ga_rex c-lane pi "$d" "$lane" ompgw-claude/work/claude-opus-5-6
   js="$(cmd_gateway pools --apply --json)" || { echo "the second apply failed: $js"; _ga_teardown; return 1; }
-  assert_eq "$(jq -c '[.applied, .affected]' <<<"$js")" '[true,{"runs":[],"sandboxes":[],"agents":[],"unread":[]}]' || { _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.applied, (.affected | {runs, sandboxes, agents, unread})]' <<<"$js")" '[true,{"runs":[],"sandboxes":[],"agents":[],"unread":[]}]' || { _ga_teardown; return 1; }
   # its pool is gone from the settings: listed, with a line that starts it on the pool its workspace has now
   _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/gone/claude-opus-5-6\"]" celgw/gone/claude-opus-5-6
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
@@ -477,4 +445,115 @@ test_gateway_pools_json_says_apply_waits_when_applied_and_a_prefix_would_change(
   cmd_gateway pools set --file "$T/move.json" --json >/dev/null 2>&1 || true
   assert_eq "$(cmd_gateway pools --json | jq -c '[.applied, .apply_waits]')" '[true,false]' || { _ga_teardown; return 1; }
   _ga_teardown
+}
+
+# A PROGRAM RUNNING NOW THAT CEL DID NOT START, BESIDE ONE OF CEL'S AGENTS (b286 a1). The list names the program by its unit, with its
+# pid and its folder, and what to write in its settings. Cel's agent, which holds the key too, is not named. The list says how many Claude
+# requests without a pool came from programs cel did not start, with their models, first and last, and says what it cannot tell, once.
+test_gateway_apply_lists_one_program_running_now_beside_one_cel_agent_and_says_what_it_cannot_tell() {
+  _ga_setup
+  local key agent_pid pid text js
+  key="$(cat "$(gateway_state_dir)/api-key")"
+  _ga_rex example-agent pi "$T/ws-agent" '["agent","start","solo","--product","alpha","--model","work/claude-opus-5-5"]'
+  agent_pid="$(jq -r .pid "$CEL_REX_STATE/example-agent.json")"
+  _gwc_proc "$agent_pid" 1 pi "$T/ws-agent" - "OMP_GATEWAY_TOKEN=$key"
+  _gwc_connect "$agent_pid" pi
+  pid=2001
+  _gwc_proc "$pid" 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$key"
+  _gwc_connect "$pid" example-mesh
+  _gwc_lcp "2026-12-01 09:14:02" b0000101 "lcp:v1:aaaa" claude-opus-5-5
+  _gwc_lcp "2026-12-02 10:00:00" b0000102 "lcp:v1:bbbb" claude-opus-5-5
+  _gwc_sel "2026-12-27 22:05:51" b0000103 "lcp:v1:cccc" claude-opus-5-5
+  text="$(cmd_gateway pools --apply --dry-run 2>&1)" || { echo "the dry run failed: $text"; _ga_teardown; return 1; }
+  assert_contains "$text" "example-mesh.service (pid $pid, folder $T/mesh) is running and is not started by cel. Its Claude requests without a pool are refused once the pools apply. Its settings need a Claude model with a pool before it, such as work/claude-opus-5-5; cel does not change them." \
+    || { _ga_teardown; return 1; }
+  assert_contains "$text" "3 Claude requests without a pool came from programs cel did not start, in the gateway's log: claude-opus-5-5 (3). The first was 2026-12-01 09:14:02 and the last 2026-12-27 22:05:51. The gateway's log goes back to 2026-11-20 08:00:01." \
+    || { _ga_teardown; return 1; }
+  assert_eq "$(grep -c 'Cel cannot tell from the log' <<<"$text")" 1 || { _ga_teardown; return 1; }
+  case "$text" in *"example-agent (pid"*|*"example-agent is running"*) echo "the cel agent is named as a program"; _ga_teardown; return 1 ;; esac
+  js="$(cmd_gateway pools --apply --dry-run --json)"
+  assert_eq "$(jq -c '[(.affected.programs | length), .affected.programs[0].name, .affected.programs[0].pid, .needs_confirm]' <<<"$js")" \
+    "[1,\"example-mesh.service\",$pid,true]" || { echo "$js"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# THE OWNER'S WORD ON A PROGRAM (b286 a1): with a program running that cel did not start, the apply asks for the sum of the list it was
+# shown. Without the sum it changes nothing and says so; with the sum shown, it applies that list.
+test_gateway_apply_with_a_program_running_now_needs_the_owner_word_and_applies_only_the_list_shown() {
+  _ga_setup
+  local key sum out rc=0
+  key="$(cat "$(gateway_state_dir)/api-key")"
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$key"
+  _gwc_connect 2001 example-mesh
+  sum="$(_ga_sum)"
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _ga_teardown; return 1; }
+  assert_contains "$out" "--confirm $sum" || { _ga_teardown; return 1; }
+  assert_eq "$(_ga_patches)" 0 || { _ga_teardown; return 1; }
+  rc=0
+  out="$(cmd_gateway pools --apply --confirm "$sum" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _ga_teardown; return 1; }
+  assert_eq "$(_ga_patches)" 3 || { echo "patches: $(_ga_patches)"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# THE SUM IS THE LIST'S WORDS, NOT ITS CHURN (b286 a1). A program is confirmed by its name and its folder: the same program under a new
+# pid, with more requests in the log, is the same list, so the sum holds. A program in another folder is a changed list, so the sum moves.
+test_gateway_apply_sum_names_a_program_by_name_and_folder_and_not_by_its_pid_or_its_request_count() {
+  _ga_setup
+  local key s1 s2 s3
+  key="$(cat "$(gateway_state_dir)/api-key")"
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$key"
+  _gwc_connect 2001 example-mesh
+  s1="$(_ga_sum)"
+  rm -rf "$T/proc/2001"
+  _gwc_proc 2002 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$key"
+  _gwc_connect 2002 example-mesh
+  _gwc_lcp "2026-12-01 09:14:02" b0000201 "lcp:v1:aaaa" claude-opus-5-5
+  s2="$(_ga_sum)"
+  assert_eq "$s2" "$s1" || { echo "a new pid and a request moved the sum: $s1 -> $s2"; _ga_teardown; return 1; }
+  rm -rf "$T/proc/2002"
+  _gwc_proc 2003 1 example-mesh "$T/mesh-two" example-mesh.service "OMP_GATEWAY_TOKEN=$key"
+  s3="$(_ga_sum)"
+  [ "$s3" != "$s1" ] || { echo "a program in another folder did not move the sum"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A LOG THAT CANNOT BE READ IS SAID ON THE LIST (b286 a2): a gateway in a pane keeps no unit log. The list says so as an unread line, shows
+# no count of requests, and asks for the owner's word. Nothing reads as none.
+test_gateway_apply_a_log_that_cannot_be_read_is_an_unread_line_and_shows_no_count() {
+  _ga_setup
+  touch "$T/unit.inactive"
+  local text js
+  text="$(cmd_gateway pools --apply --dry-run 2>&1)" || { echo "$text"; _ga_teardown; return 1; }
+  assert_contains "$text" "cannot tell about the gateway's log: the gateway runs in a pane, so its log is not kept where cel can read it" \
+    || { _ga_teardown; return 1; }
+  case "$text" in *"Claude requests without a pool came from"*|*"No Claude request without a pool"*) echo "a count is shown: $text"; _ga_teardown; return 1 ;; esac
+  js="$(cmd_gateway pools --apply --dry-run --json)"
+  assert_eq "$(jq -c '[.affected.requests, .affected.cannot_tell, .needs_confirm]' <<<"$js")" '[null,null,true]' || { echo "$js"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# THE KEY IS NOT IN THE LIST, ITS JSON OR ITS REFUSAL, OR IN ANY FILE THE LOOK WRITES (b286 a4): the fixture key is in a program's environment
+# and an agent's; the text, the JSON and a refused apply hold none of it, and nothing written after the look holds it either.
+test_gateway_apply_list_shows_no_key_in_its_text_its_json_or_its_refusal() {
+  _ga_setup
+  local key o="$T/look" written leaked=""
+  key="$(cat "$(gateway_state_dir)/api-key")"
+  _ga_rex example-agent pi "$T/ws-agent" '["agent","start","solo","--product","alpha","--model","work/claude-opus-5-5"]'
+  local agent_pid; agent_pid="$(jq -r .pid "$CEL_REX_STATE/example-agent.json")"
+  _gwc_proc "$agent_pid" 1 pi "$T/ws-agent" - "OMP_GATEWAY_TOKEN=$key"
+  _gwc_connect "$agent_pid" pi
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$key"
+  _gwc_connect 2001 example-mesh
+  _gwc_lcp "2026-12-01 09:14:02" b0000301 "lcp:v1:aaaa" claude-opus-5-5
+  touch "$T/marker"; sleep 1
+  cmd_gateway pools --apply --dry-run >"$o.text" 2>&1 || true
+  cmd_gateway pools --apply --dry-run --json >"$o.json" 2>&1 || true
+  cmd_gateway pools --apply --json >"$o.refusal" 2>&1 || true
+  grep -q 'example-mesh.service' "$o.text" || { echo "the list does not name the program"; _ga_teardown; return 1; }
+  written="$(find "$T" -type f -newer "$T/marker" -print | sort)"
+  while IFS= read -r f; do [ -n "$f" ] && grep -qF -- "$key" "$f" && leaked="$leaked $f"; done <<<"$written"
+  _ga_teardown
+  [ -z "$leaked" ] || { echo "the key is in:$leaked"; return 1; }
 }

@@ -330,6 +330,27 @@ profile, or a lane's launch-profile; a reviewer's binding is none, since a
 reviewer runs on pi through the gateway - so the owner sees it before he applies
 the pools. Such a profile does not block a save: `pools set` says it as a warning,
 and the dashboard's Check shows it, but `pools --apply` refuses until it is fixed.
+
+**The programs that call the gateway for Claude.** The apply's list also names the
+programs cel did not start that send Claude requests to the gateway: each one running
+now, by its name and folder, with the Claude requests the gateway's log shows it
+sending. A program is one with a connection to the gateway's port, or a client key in
+its environment, and not cel's own (a live agent, a `cel-*` unit, or cel itself,
+whatever its role mark says), nor a box service that runs in a pane (the gateway's door,
+say), with what stands under it. A connection that is closing with no process left to
+read is neither a program nor an unread line. Of a chain of programs only the topmost is
+named. What cannot be read is said as an unread line. What cel cannot tell is said once
+under the list: which program sent a request, a bare Claude id, and a program that hides
+its environment from its own user, whose key cannot be compared. cel does not change
+their settings: a Claude model needs the pool before it, such as `<pool>/claude-...`.
+
+After the apply, the steward looks at most once an hour, and only once `pools-applied.json`
+exists; before that it reads nothing. It mails core the refusals before an account was
+picked since the apply, the programs running then, and the models they asked for before
+the apply, as far back as the log goes. It mails once per apply, at the first refusal, and
+not again for it. The record of what it mailed is
+`callers-said.json` in the gateway's state dir, and it holds no key.
+
 **The sign-in reading.** Each claude account that could be used (its credential loads and it is not disabled) is
 judged from its last quota reading, and says one of four things. `ok`: the reading is there and the login is not
 rejected. `needs login`: the provider rejected the login, and the reading says how old it is. `not read yet`: it has

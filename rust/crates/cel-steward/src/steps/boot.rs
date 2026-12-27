@@ -21,6 +21,7 @@
 use super::{done, Step};
 use crate::say::{err, ok, warn};
 use crate::{End, Tick};
+use std::path::{Path, PathBuf};
 
 pub(crate) fn gateway_catalog(t: &mut Tick) -> End {
     done(relay(t, "gateway_catalog_tick", "gateway-catalog"))
@@ -28,6 +29,65 @@ pub(crate) fn gateway_catalog(t: &mut Tick) -> End {
 
 pub(crate) fn tailnet_binds(t: &mut Tick) -> End {
     done(relay(t, "tailnet_binds_tick", "tailnet"))
+}
+
+/// THE GATEWAY'S OTHER CALLERS (lib/gateway.sh gateway_callers_tick): once pools are applied, a look an hour, and its mail to core once
+/// per apply. Before the apply nothing is started: the applied file is checked here, so a box that has not applied pays for no bash.
+pub(crate) fn gateway_callers(t: &mut Tick) -> End {
+    if !gateway_pools_applied_in(&gateway_state_dir()) {
+        return done(Ok(()));
+    }
+    if !t.state.due("gateway-callers", 3600) {
+        return done(Ok(()));
+    }
+    done(gateway_callers_run(t))
+}
+
+/// The look and its mail. The mail is core's: root's mailbox in the first registered workspace, as the other steps mail core. The record
+/// that it was sent (gateway_callers_mailed) is written only once the mailbox took it, so a mail that failed is tried again.
+pub(crate) fn gateway_callers_run(t: &mut Tick) -> Step<()> {
+    let r = t.ask(&["gateway_callers_tick"])?;
+    if r.status != 0 {
+        warn(&format!(
+            "gateway_callers_tick failed (exit {}) - nothing was checked",
+            r.status
+        ));
+    }
+    for l in r.out.split('\n') {
+        let mut p = l.splitn(4, '\t');
+        match (p.next(), p.next(), p.next(), p.next()) {
+            (Some("say"), Some("ok"), Some(s), None) => ok(s),
+            (Some("say"), Some("warn"), Some(s), None) => warn(s),
+            (Some("say"), Some("err"), Some(s), None) => err(s),
+            (Some("mail"), Some(applied), Some(title), Some(text)) => {
+                let ws = t.first_ws()?;
+                if ws.is_empty() {
+                    continue;
+                }
+                let fp = format!("gateway-callers {applied}");
+                if t.inbox
+                    .send(&ws, "root", "escalation", &fp, &format!("{title}: {text}"))
+                {
+                    t.ask_quiet(&["gateway_callers_mailed", applied])?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The gateway's state directory (lib/gateway.sh gateway_state_dir): CEL_GATEWAY_STATE, else $XDG_DATA_HOME/cel/gateway.
+fn gateway_state_dir() -> PathBuf {
+    match std::env::var_os("CEL_GATEWAY_STATE").filter(|s| !s.is_empty()) {
+        Some(s) => PathBuf::from(s),
+        None => crate::data_dir().join("cel/gateway"),
+    }
+}
+
+/// True when the apply has written its record in `dir` (lib/gateway.sh gateway_pools_applied_file). Only the file is stat'ed.
+pub(crate) fn gateway_pools_applied_in(dir: &Path) -> bool {
+    dir.join("pools-applied.json").is_file()
 }
 
 fn relay(t: &mut Tick, f: &str, group: &str) -> Step<()> {

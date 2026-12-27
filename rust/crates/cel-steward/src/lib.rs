@@ -144,6 +144,7 @@ pub enum Native {
     SessionsNoteRoster,
     FleetCacheWarm,
     GatewayCatalog,
+    GatewayCallers,
     TailnetBinds,
 }
 
@@ -398,6 +399,10 @@ pub const STEPS: &[Step] = {
         // with no tailnet address past the bound is told once, naming what is
         // on loopback (the servers step above moves dash and pages onto it).
         n("gateway_catalog", Native::GatewayCatalog).uses(&[Config], &[Shell, Servers, Mail]),
+        // AFTER THE APPLY (steps/boot.rs): the programs cel did not start that send Claude requests to the gateway, and the refusals
+        // before an account was picked since the apply, mailed to core once per apply. Nothing is read before the apply.
+        n("gateway_callers", Native::GatewayCallers)
+            .uses(&[Config, Procs, Rex], &[Shell, State, Mail]),
         n("tailnet_binds", Native::TailnetBinds).uses(&[Config, Servers], &[Shell, State, Mail]),
         n("orphan_servers", Native::OrphanServers)
             .uses(&[Config, Roster, Servers], &[Shell, Procs, Mail]),
@@ -1014,6 +1019,7 @@ impl Tick {
             Kind::Native(Native::SuiteLock) => steps::procs::suite_lock(self),
             Kind::Native(Native::Servers) => steps::servers::servers(self),
             Kind::Native(Native::GatewayCatalog) => steps::boot::gateway_catalog(self),
+            Kind::Native(Native::GatewayCallers) => steps::boot::gateway_callers(self),
             Kind::Native(Native::TailnetBinds) => steps::boot::tailnet_binds(self),
             Kind::Native(Native::OrphanServers) => steps::procs::orphan_servers(self),
             Kind::Native(Native::ServeSweep) => steps::servers::serve_sweep(self),

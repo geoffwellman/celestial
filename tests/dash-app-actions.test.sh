@@ -822,7 +822,7 @@ test_dash_app_accounts_apply_question_reads_cels_list_and_a_moved_list_applies_n
   # the list an apply would stop serving, as cel's dry run answers it: the stand-in has none, and its sum is fixed
   assert_eq "$(_da_pl_post /api/v2/accounts/apply-plan "" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
   assert_eq "$(jq -c '[.ok, .applied, .affected, .confirm, .needs_confirm, .list_changed]' "$T/body")" \
-    '[true,false,{"runs":[],"sandboxes":[],"agents":[],"unread":[]},"0123456789abcdef",false,false]' || { _da_down; return 1; }
+    '[true,false,{"runs":[],"sandboxes":[],"agents":[],"unread":[],"programs":[],"requests":null,"cannot_tell":null},"0123456789abcdef",false,false]' || { _da_down; return 1; }
   assert_eq "$(jq -c .applied "$st")" false || { _da_down; return 1; }
   # a sum for a list that is no longer the one shown: nothing applied, and the answer carries the list as it now stands
   assert_eq "$(_da_pl_post /api/v2/accounts/apply '{"confirm":"ffffffffffffffff"}' "$tok")" 409 || { cat "$T/body"; _da_down; return 1; }
@@ -831,6 +831,23 @@ test_dash_app_accounts_apply_question_reads_cels_list_and_a_moved_list_applies_n
   # the sum of the list shown: applied
   assert_eq "$(_da_pl_post /api/v2/accounts/apply '{"confirm":"0123456789abcdef"}' "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
   assert_eq "$(jq -c '[.applied, .ok]' "$T/body")" '[true,true]' || { _da_down; return 1; }
+  _da_down
+}
+
+# THE PROGRAMS CEL DID NOT START, AS CEL SAYS THEM (b286): the page passes on each program by its name, pid and folder, the requests the
+# gateway log shows and what cannot be told, and words none of them. The stand-in answers the list its state file holds.
+test_dash_app_accounts_apply_plan_passes_on_a_program_the_requests_and_what_cannot_be_told() {
+  _da_boot || return 1
+  _da_acc_standin
+  local tok st="$T/home/accounts-gateway.json" draft list
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  draft='{"pools":{"work":["a21332","51ac05","fa863d"],"personal":["61e9a2","0a1b2c"]},"default_pool":"personal","default_overflow":null,"workspace_pools":{"alpha":"work","bundle":"personal"}}'
+  assert_eq "$(_da_pl_post /api/v2/accounts/save "$draft" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  list='{"runs":[],"sandboxes":[],"agents":[],"unread":[],"programs":[{"name":"example-mesh.service","pid":2001,"folder":"/home/someone/mesh","text":"example-mesh.service (pid 2001, folder /home/someone/mesh) is running."}],"requests":{"count":3,"models":[{"model":"claude-opus-5-5","count":3}],"unknown_model":0,"unsure":0,"first":"2026-12-01 09:14:02","last":"2026-12-27 22:05:51","log_from":"2026-11-20 08:00:01","text":"3 Claude requests without a pool came from programs cel did not start."},"cannot_tell":"Cel cannot tell from the log which program sent which request."}'
+  jq --argjson l "$list" '.list = $l' "$st" >"$st.next" && mv "$st.next" "$st" || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply-plan "" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '.affected | [.programs[0].name, .programs[0].pid, .programs[0].folder, .requests.count, .requests.models[0].model, .cannot_tell]' "$T/body")" \
+    '["example-mesh.service",2001,"/home/someone/mesh",3,"claude-opus-5-5","Cel cannot tell from the log which program sent which request."]' || { cat "$T/body"; _da_down; return 1; }
   _da_down
 }
 

@@ -919,7 +919,8 @@ test_the_restart_line_an_apply_prints_for_a_claude_agent_starts_it_on_a_served_i
   list="$(_gateway_affected_compute '[{"pool":"work"},{"pool":"personal"}]'; printf '%s' "$_GWP_AFFECTED")"
   assert_eq "$(jq -r '[.agents[] | .restart as $r | .name + (if (.text | endswith($r)) then "" else " says more: " + .text end)] | join(" ")' <<<"$list")" "bare alias gone route bound lead lane" || fail=1
   # on the box's own login: own, unbound and core. Its workspace is gone, so nobody can say: lost
-  assert_eq "$(jq -r '[.unread[].text] | join("; ")' <<<"$list")" "cannot tell about agent lost: its model is not recorded" || fail=1
+  # (the gateway's log and key are not there in this test either, which has lines of its own: only the agents' lines are asked here)
+  assert_eq "$(jq -r '[.unread[] | select(.line | startswith("agent ")) | .text] | join("; ")' <<<"$list")" "cannot tell about agent lost: its model is not recorded" || fail=1
   while IFS=$'\t' read -r name line; do
     read -ra words <<<"$line"
     [ "${words[*]:0:3} ${words[-1]}" = "cel agent start --restart" ] || { echo "$name: not a restart line: $line"; fail=1; continue; }

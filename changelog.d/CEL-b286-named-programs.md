@@ -1,0 +1,2 @@
+### Added
+- The pools apply names the programs cel did not start that send Claude requests to the gateway, each by its name and folder, in the list before the apply (terminal, `--json` and dry run) and on the Accounts page. Once the pools are applied, the steward mails core once per apply, at the first refusal before an account was picked: the refusals since, the programs running then, and the models they asked for before the apply.
