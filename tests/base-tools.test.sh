@@ -84,18 +84,31 @@ _bt_jq() { # <file> <what --version prints>
   chmod +x "$1"
 }
 
-# <what the installed jq's --version prints> [what the pinned one's does] ->
-# BT_OUT and BT_RC of setup's base tools, BT_GOT the jq downloads it made
-_bt_setup_jq() {
+# A box of its own system directories: $T/local/bin for /usr/local/bin, empty
+# as Debian leaves it, and $T/sys with the distribution's jq. cel's production
+# rule for the system's jq holds (CEL_TOOL_PATH_REAL).
+_bt_system() { # <what the distribution's jq --version prints>
   _bt_setup
   BT_REAL_JQ="$(type -P jq)"
   printf '#!/bin/sh\necho v24.22.3\n' > "$T/bin/node"; chmod +x "$T/bin/node"
-  _bt_jq "$T/bin/jq" "$1"
+  mkdir -p "$T/local/bin" "$T/sys"
+  _bt_jq "$T/sys/jq" "$1"
+  export PATH="$T/bin:$T/local/bin:$T/sys:/usr/bin:/bin" CEL_TOOL_PATH_REAL=1
+  _CEL_SYSTEM_PATH="$T/local/bin:$T/sys"
+}
+
+# <what the distribution's jq --version prints> [what the pinned one's does] ->
+# BT_OUT and BT_RC of setup's base tools, BT_GOT the jq downloads it made
+_bt_setup_jq() {
+  _bt_system "$1"
   _bt_jq "$T/pinned" "${2:-jq-1.8.1}"
   local sum; sum="$(sha256sum "$T/pinned" | cut -d' ' -f1)"
   yq -y --arg s "$sum" '.base_tools.jq.assets |= map_values(.sha256 = $s)' "$CEL_ROOT/agents.yaml" > "$T/agents.yaml"
   export CEL_MANIFEST="$T/agents.yaml"
   printf '#!/bin/sh\necho "$2" >> "$BT_T/curl.log"\ncp "$BT_T/pinned" "$4"\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
+  # sudo install -m 0755 <file> /usr/local/bin/jq, into this box's own
+  printf '#!/bin/sh\n[ "$1 $5" = "install /usr/local/bin/jq" ] || exit 9\nexec install -m "$3" "$4" "$BT_T/local/bin/jq"\n' > "$T/bin/sudo"
+  chmod +x "$T/bin/sudo"
   : > "$T/curl.log"
   BT_RC=0; BT_OUT="$(install_base 2>&1)" || BT_RC=$?
   BT_GOT="$(cat "$T/curl.log")"
@@ -104,9 +117,10 @@ _bt_setup_jq() {
 test_setup_puts_the_pinned_jq_before_one_too_old() {
   _bt_setup_jq jq-1.6
   assert_eq "$BT_RC" 0 || { echo "$BT_OUT"; return 1; }
-  assert_contains "$BT_OUT" "jq 1.6 ($T/bin/jq) is too old: cel needs 1.7 or newer. Putting jq 1.8.1 in ~/.local/bin" || return 1
+  assert_contains "$BT_OUT" "jq 1.6 ($T/sys/jq) is too old: cel needs 1.7 or newer. Putting jq 1.8.1 in /usr/local/bin" || return 1
   assert_contains "$BT_GOT" "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-" || return 1
-  assert_eq "$("$HOME/.local/bin/jq" --version) $("$T/bin/jq" --version)" "jq-1.8.1 jq-1.6" || return 1
+  # the distribution's is left alone, and both the caller and cel pr now run the new one
+  assert_eq "$("$T/sys/jq" --version) $(type -P jq) $(cel_tool_bin jq --system)" "jq-1.6 $T/local/bin/jq $T/local/bin/jq" || return 1
   # and the next setup has nothing left to do
   : > "$T/curl.log"
   BT_OUT="$(install_base 2>&1)" || { echo "$BT_OUT"; return 1; }
@@ -115,27 +129,40 @@ test_setup_puts_the_pinned_jq_before_one_too_old() {
   rm -rf "$T"
 }
 
+# A new one of the caller's own does not help cel pr, which runs the system's:
+# setup still puts the pinned one before the old system one.
+test_setup_replaces_an_old_system_jq_behind_a_new_one_of_the_callers() {
+  _bt_setup_jq jq-1.6
+  rm -f "$T/local/bin/jq"
+  _bt_jq "$T/bin/jq" jq-1.8.1
+  local out; out="$(install_base 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "jq 1.6 ($T/sys/jq) is too old: cel needs 1.7 or newer. Putting jq 1.8.1 in /usr/local/bin" || return 1
+  assert_eq "$(cel_tool_bin jq --system)" "$T/local/bin/jq" || return 1
+  rm -rf "$T"
+}
+
 test_setup_keeps_a_jq_new_enough_and_says_nothing_of_its_version() {
   local v
   for v in jq-1.7 jq-1.7.1 jq-1.8.1 jq-1.10 jq-2.0; do
-    _bt_setup_jq "$v"
-    assert_eq "$BT_RC:$BT_GOT" 0: || { echo "$v: $BT_OUT"; return 1; }
-    [[ "$BT_OUT" != *"cel needs"* ]] || { echo "$v: $BT_OUT"; return 1; }
-    rm -rf "$T"
+    # each in a shell of its own: the fixture replaces PATH
+    ( _bt_setup_jq "$v"
+      assert_eq "$BT_RC:$BT_GOT" 0: || { echo "$v: $BT_OUT"; exit 1; }
+      [[ "$BT_OUT" != *"cel needs"* ]] || { echo "$v: $BT_OUT"; exit 1; }
+      rm -rf "$T" ) || return 1
   done
 }
 
-test_setup_fails_by_name_when_the_jq_it_installed_is_still_too_old() {
-  _bt_setup_jq jq-1.5 jq-1.6
-  assert_eq "$BT_RC" 1 || { echo "$BT_OUT"; return 1; }
-  assert_contains "$BT_OUT" "jq 1.6 ($HOME/.local/bin/jq) is too old: cel needs 1.7 or newer, and installing 1.8.1 did not change that" || return 1
+test_setup_names_an_old_jq_that_still_comes_first() {
+  _bt_setup_jq jq-1.7.1
+  mkdir -p "$HOME/.local/bin"; _bt_jq "$HOME/.local/bin/jq" jq-1.5
+  local out rc=0; out="$(install_base 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; return 1; }
+  assert_contains "$out" "jq 1.5 ($HOME/.local/bin/jq) is too old: cel needs 1.7 or newer, and it still comes before the 1.8.1 now in /usr/local/bin: take it away, then retry" || return 1
   rm -rf "$T"
 }
 
 test_doctor_is_red_for_a_jq_too_old_and_says_how_to_get_one() {
-  _bt_setup
-  BT_REAL_JQ="$(type -P jq)"
-  printf '#!/bin/sh\necho v24.22.3\n' > "$T/bin/node"; chmod +x "$T/bin/node"
+  _bt_system jq-1.8.1
   printf '#!/bin/sh\necho git version 2\n' > "$T/bin/git"; chmod +x "$T/bin/git"
   source "$CEL_ROOT/lib/doctor.sh"
   local out rc v
@@ -143,7 +170,7 @@ test_doctor_is_red_for_a_jq_too_old_and_says_how_to_get_one() {
     _bt_jq "$T/bin/jq" "$v"
     rc=0; out="$(doctor_base_tool_lines 2>&1)" || rc=$?
     assert_eq "$rc" 1 || { echo "$out"; return 1; }
-    assert_contains "$out" "jq ${v:3:3} ($T/bin/jq) is too old: cel needs 1.7 or newer. Fix: cel setup (it puts a newer one in ~/.local/bin" || return 1
+    assert_contains "$out" "jq ${v:3:3} ($T/bin/jq) is too old: cel needs 1.7 or newer. Fix: cel setup (it puts a newer one in /usr/local/bin)" || return 1
     assert_eq "$(grep -c jq- <<<"$out")" 0 || { echo "$out"; return 1; }
   done
   _bt_jq "$T/bin/jq" "another jq 9"
@@ -154,6 +181,10 @@ test_doctor_is_red_for_a_jq_too_old_and_says_how_to_get_one() {
     out="$(doctor_base_tool_lines 2>&1)" || { echo "$v: $out"; return 1; }
     [[ "$out" != *"cel needs"* ]] || { echo "$v: $out"; return 1; }
   done
+  # the caller's is new and the system's is not: cel pr would still run that one
+  _bt_jq "$T/sys/jq" jq-1.6
+  rc=0; out="$(doctor_base_tool_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 1 && assert_contains "$out" "jq 1.6 ($T/sys/jq) is too old" || { echo "$out"; return 1; }
   rm -rf "$T"
 }
 

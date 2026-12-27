@@ -95,7 +95,7 @@ install_gh_supported() {
 install_base_supported() {
   case "$1" in
     gh) install_gh_supported ;;
-    jq) jq_ok ;;
+    jq) ! jq_trouble >/dev/null ;;
   esac
 }
 
@@ -137,11 +137,13 @@ install_base() {
     cmd="$(yq -er --arg b "$b" '.base_tools[$b].install' "$CEL_MANIFEST")" || return
     version="$(yq -er --arg b "$b" '.base_tools[$b].version' "$CEL_MANIFEST")" || return
     # The distribution's own can be older than cel's filters run on (Debian 12
-    # has 1.6): it stays where it is, and the pinned one goes before it on PATH.
-    [ "$b" != jq ] || c_warn "$(jq_trouble). Putting jq $version in ~/.local/bin"
+    # has 1.6): it stays where it is, and the pinned one goes before it, in
+    # /usr/local/bin - a system directory, since cel pr takes no other jq.
+    [ "$b" != jq ] || c_warn "$(jq_trouble). Putting jq $version in /usr/local/bin"
     install_command "$b" "$cmd" "$version" || return
     hash -r
-    [ "$b" != jq ] || jq_ok || { c_err "$(jq_trouble), and installing $version did not change that"; return 1; }
+    [ "$b" != jq ] || ! jq_trouble >/dev/null \
+      || { c_err "$(jq_trouble), and it still comes before the $version now in /usr/local/bin: take it away, then retry"; return 1; }
     [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
     have "$b" || { c_err "$b still missing after installation"; return 1; }
   done

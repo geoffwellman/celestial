@@ -29,13 +29,14 @@ RUN apt-get update \
 
 # jq as agents.yaml pins it (base_tools), not the 1.6 Debian 12 has, which yq
 # brings with it: cel needs 1.7 or newer (lib/common.sh JQ_MIN). It stands in
-# for Debian's too, so a command run with /usr/bin alone on PATH gets it.
+# for Debian's too, so a command run with /usr/bin alone on PATH gets it; the
+# diversion keeps an apt upgrade in a product's image from putting that back.
 ARG JQ_VERSION=1.8.1
 ARG JQ_SHA256=020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d
 RUN curl -fsSLo /tmp/jq "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-amd64" \
  && echo "${JQ_SHA256}  /tmp/jq" | sha256sum -c - \
  && install -m 0755 /tmp/jq /usr/local/bin/jq && rm -f /tmp/jq \
- && ln -sf /usr/local/bin/jq /usr/bin/jq \
+ && dpkg-divert --local --rename --add /usr/bin/jq && ln -s /usr/local/bin/jq /usr/bin/jq \
  && [ "$(/usr/bin/jq --version)" = "jq-${JQ_VERSION}" ]
 
 # Node and npm from the official image, not Debian's node stack.
