@@ -155,10 +155,16 @@ _db_settle() {
   return 1
 }
 _db_tools_item() { ( cd "$T/alpha" && "$CEL_ROOT/bin/cel" backlog add --title "tools open" --product tools >/dev/null 2>&1 ); }
+_db_archive_b1() { # shop's b1 in its archive: b2 and b3 stay open
+  ( cd "$T/alpha" && "$CEL_ROOT/bin/cel" backlog drop b1 --product shop --why "not now" >/dev/null 2>&1 \
+    && "$CEL_ROOT/bin/cel" backlog archive --older-than 0d --product shop >/dev/null 2>&1 )
+}
+_BL_SHOP_BACK='.unreadable == [] and ([.items[] | select(.product == "shop" and (.archived | not)) | .id] | sort == ["b2", "b3"])'
+_BL_B1_ARCHIVED='[.items[] | .product + "/" + .id] | index("shop/b1") != null'
 
 test_dash_backlog_names_a_product_broken_before_the_first_read_and_shows_it_once_mended() {
   _db_boot "$_BL_TOOLS_REPO" || return 1
-  _db_tools_item || { _db_down; return 1; }
+  _db_tools_item && _db_archive_b1 || { _db_down; return 1; }
   local f="$T/alpha/.cel/products/shop/backlog.yaml" good="$T/shop.good"
   cp "$f" "$good"
   printf 'items: [\n' > "$f"                       # broken before the first read; the cache still holds shop's items
@@ -168,31 +174,49 @@ test_dash_backlog_names_a_product_broken_before_the_first_read_and_shows_it_once
   local feed; feed="$(curl -sf -m 30 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")"
   assert_eq "$(jq -r '.products[] | select(.name == "shop") | .state' <<<"$feed")" unavailable || { echo "$feed"; _db_down; return 1; }
   assert_eq "$(jq -r '.products[] | select(.name == "tools") | .state' <<<"$feed")" read || { _db_down; return 1; }
-  cp "$good" "$f"                                  # mended
-  _db_wait /api/v2/backlog?ws=alpha '.unreadable == [] and ([.items[] | select(.product == "shop")] | length == 3)' >/dev/null || { _db_down; return 1; }
+  cp "$good" "$f"                                  # mended: the open items and the archived one are back
+  _db_wait /api/v2/backlog?ws=alpha "$_BL_SHOP_BACK" >/dev/null || { _db_down; return 1; }
+  _db_wait "/api/v2/backlog/list?ws=alpha&part=archived" "$_BL_B1_ARCHIVED" >/dev/null || { _db_down; return 1; }
   _db_down
 }
 
 test_dash_backlog_names_a_product_broken_after_the_first_read_and_shows_it_once_mended() {
   _db_boot "$_BL_TOOLS_REPO" || return 1
-  _db_tools_item || { _db_down; return 1; }
+  _db_tools_item && _db_archive_b1 || { _db_down; return 1; }
   local f="$T/alpha/.cel/products/shop/backlog.yaml" good="$T/shop.good"
-  _db_wait /api/v2/backlog?ws=alpha '([.items[] | select(.product == "shop")] | length == 3)' >/dev/null || { _db_down; return 1; }
   _db_settle || { _db_down; return 1; }
+  _db_wait /api/v2/backlog?ws=alpha "$_BL_SHOP_BACK" >/dev/null || { _db_down; return 1; }
   cp "$f" "$good"
   printf 'items: [\n' > "$f"                       # broken after the first read
   _db_wait /api/v2/backlog?ws=alpha '.unreadable == [{"ws":"alpha","product":"shop","part":"backlog"}] and ([.items[] | select(.product == "shop")] | length == 0)' >/dev/null \
     || { _db_down; return 1; }
-  cp "$good" "$f"                                  # mended
-  _db_wait /api/v2/backlog?ws=alpha '.unreadable == [] and ([.items[] | select(.product == "shop")] | length == 3)' >/dev/null || { _db_down; return 1; }
+  cp "$good" "$f"                                  # mended: the open items and the archived one are back
+  _db_wait /api/v2/backlog?ws=alpha "$_BL_SHOP_BACK" >/dev/null || { _db_down; return 1; }
+  _db_wait "/api/v2/backlog/list?ws=alpha&part=archived" "$_BL_B1_ARCHIVED" >/dev/null || { _db_down; return 1; }
+  _db_down
+}
+
+# A read that failed once, with no file changed since, does not hide the product for good: cel is asked again after the retry
+# time (a minute; short here), and no file has to move for it.
+test_dash_backlog_a_fault_that_passes_gives_the_product_back_with_no_file_changed() {
+  export CEL_DASH_DEGRADED_RETRY_MS=200
+  _db_boot "$_BL_TOOLS_REPO" || return 1
+  _db_tools_item && _db_archive_b1 || { _db_down; return 1; }
+  # the yq cel reads a product's file with, failing on shop's working file while $T/fault is there
+  printf '#!/usr/bin/env bash\n[ ! -e "%s/fault" ] || case " $* " in *"/products/shop/backlog.yaml "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$T" "$(command -v yq)" > "$T/yq"; chmod +x "$T/yq"; mv "$T/yq" "$T/bin/yq"
+  _db_settle || { _db_down; return 1; }
+  : > "$T/fault"; touch "$T/alpha/.cel/products/shop/backlog.yaml"
+  _db_wait /api/v2/backlog?ws=alpha '.unreadable == [{"ws":"alpha","product":"shop","part":"backlog"}]' >/dev/null || { _db_down; return 1; }
+  rm "$T/fault"
+  _db_wait /api/v2/backlog?ws=alpha "$_BL_SHOP_BACK" >/dev/null || { _db_down; return 1; }
+  _db_wait "/api/v2/backlog/list?ws=alpha&part=archived" "$_BL_B1_ARCHIVED" >/dev/null || { _db_down; return 1; }
   _db_down
 }
 
 test_dash_backlog_names_a_product_whose_archive_cannot_be_read_and_shows_it_once_mended() {
   _db_boot "$_BL_TOOLS_REPO" || return 1
-  _db_tools_item || { _db_down; return 1; }
-  ( cd "$T/alpha" && "$CEL_ROOT/bin/cel" backlog drop b1 --product shop --why "not now" >/dev/null 2>&1 \
-    && "$CEL_ROOT/bin/cel" backlog archive --older-than 0d --product shop >/dev/null 2>&1 ) || { _db_down; return 1; }
+  _db_tools_item && _db_archive_b1 || { _db_down; return 1; }
   local a="$T/alpha/.cel/products/shop/backlog.archive.yaml" good="$T/shop.archive.good"
   cp "$a" "$good"
   printf 'items: [\n' > "$a"                       # broken before the first read
@@ -200,6 +224,6 @@ test_dash_backlog_names_a_product_whose_archive_cannot_be_read_and_shows_it_once
   assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha" | jq -c '.unreadable')" '[{"ws":"alpha","product":"shop","part":"archive"}]' || { _db_down; return 1; }
   cp "$good" "$a"                                  # mended
   _db_wait /api/v2/backlog?ws=alpha '.unreadable == []' >/dev/null || { _db_down; return 1; }
-  _db_wait "/api/v2/backlog/list?ws=alpha&part=archived" '[.items[] | .product + "/" + .id] | index("shop/b1") != null' >/dev/null || { _db_down; return 1; }
+  _db_wait "/api/v2/backlog/list?ws=alpha&part=archived" "$_BL_B1_ARCHIVED" >/dev/null || { _db_down; return 1; }
   _db_down
 }
