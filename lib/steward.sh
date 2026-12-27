@@ -286,13 +286,23 @@ _steward_repo_id() { # <ws> <wsdir-or-empty> <repo as written> -> identity
 _steward_held_prs_load() {
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
-  local ws ref repo num wsdir
+  local ws ref repo num wsdir id key
+  # ASKED ONCE, NOT ONCE PER PR (b281 part 6): a workspace's folder and each of its repos' identities are read once for
+  # the whole load, however many decided PRs name them. Both answers are what the read would give again in this pass.
+  local -A wsdirs=() ids=()
   _STEWARD_HELD=()
   while IFS=$'\t' read -r ws ref; do
     [[ "$ref" =~ ^(.+)#([0-9]+)$ ]] || continue
     repo="${BASH_REMATCH[1]}" num="$((10#${BASH_REMATCH[2]}))"
-    wsdir="$(registry_path "$ws" 2>/dev/null)" && [ -f "$wsdir/workspace.yaml" ] || wsdir=""
-    _STEWARD_HELD["$(_steward_repo_id "$ws" "$wsdir" "$repo")#$num"]="$ws"
+    if [ -z "${wsdirs[$ws]+set}" ]; then
+      wsdir="$(registry_path "$ws" 2>/dev/null)" && [ -f "$wsdir/workspace.yaml" ] || wsdir=""
+      wsdirs["$ws"]="$wsdir"
+    fi
+    wsdir="${wsdirs[$ws]}"
+    key="$ws"$'\x1f'"$repo"
+    if [ -z "${ids[$key]+set}" ]; then ids["$key"]="$(_steward_repo_id "$ws" "$wsdir" "$repo")"; fi
+    id="${ids[$key]}"
+    _STEWARD_HELD["$id#$num"]="$ws"
   done < <(_DECIDE_DEFERRED=with decide_all_json 2>/dev/null | jq -r '.workspace as $w | .prs[]?.ref | strings | [$w, .] | @tsv' 2>/dev/null || true)
   _STEWARD_HELD_READ=1
 }
@@ -453,18 +463,36 @@ _steward_checkpoint_labels() {
 # for past them - and is stopped at 60 (a launch or a read already begun may
 # take its 30 past the cap). Best effort: what it cannot do now it does next
 # tick, so it never ends the tick.
+# A WORKSPACE WITH NOTHING TO TICK IS NOT TICKED (b281 part 6): `cel pipeline tick` reads the runs folder's
+# runs, and with none in it (and no pipelines folder, whose recurring jobs are time-based) it does nothing and
+# says nothing. _steward_pipeline_work asks that from the directory listing alone, with no process started.
+_steward_pipeline_work() { # <wsdir>: 0 when the workspace has a pipelines folder, or any entry in its runs folder
+  local d="$1"
+  [ -d "$d/.cel/pipelines" ] && return 0
+  [ -d "$d/.cel/runs" ] || return 1
+  # a path a glob would read as a pattern is ticked: compgen cannot match its own path literally
+  case "$d" in *[\*\?\[\\]*) return 0 ;; esac
+  compgen -G "$d/.cel/runs/*" >/dev/null || compgen -G "$d/.cel/runs/.[!.]*" >/dev/null \
+    || compgen -G "$d/.cel/runs/..?*" >/dev/null
+}
 _steward_pipeline_runs() {
-  local ws wsdir
+  local ws wsdir agents
   "$CEL_ROOT/bin/cel" a2a start-runs \
     || c_warn "steward: the runs A2A tasks ask for were not all started - they are started next tick"
   for ws in $(registry_names 2>/dev/null); do
     wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
-    [ -d "$wsdir/.cel/runs" ] || [ -d "$wsdir/.cel/pipelines" ] || continue
+    _steward_pipeline_work "$wsdir" || continue
     ( cd "$wsdir" && "$CEL_ROOT/bin/cel" pipeline tick ) \
       || c_warn "steward: the run engine did not pass over every run in $ws - it runs again next tick"
   done
-  /usr/bin/timeout --kill-after=5 60 "$CEL_ROOT/bin/cel" shared tick \
-    || c_warn "steward: the shared agents' dispatcher did not pass over every agent - it runs again next tick"
+  # THE SHARED DISPATCHER WITH NO AGENTS FILE IS NOT STARTED (b281 part 6): `cel shared tick` reads the box's agents
+  # file (the same path the Rust side reads) and, with none, launches nothing and says nothing. A file that is there,
+  # even one that does not parse, is read as before.
+  agents="${XDG_DATA_HOME:-$HOME/.local/share}/cel/shared/agents.yaml"
+  if [ -e "$agents" ] || [ -L "$agents" ]; then
+    /usr/bin/timeout --kill-after=5 60 "$CEL_ROOT/bin/cel" shared tick \
+      || c_warn "steward: the shared agents' dispatcher did not pass over every agent - it runs again next tick"
+  fi
   return 0
 }
 

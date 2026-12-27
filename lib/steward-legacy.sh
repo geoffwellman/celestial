@@ -254,10 +254,13 @@ _steward_forge_changes_at() { # <wsdir> <repo> <pr> <head>
 # state remembers each team it raised (`team-bad/<ws>/<feature>`), so a
 # removal is noticed even though nothing is left on disk to read.
 _STEWARD_TEAM_RESERVED_SECS="${CEL_TEAM_RESERVED_SECS:-600}"
+_STEWARD_TEAM_KEEP_MAX=3600
+_STEWARD_TEAM_LIB="${BASH_SOURCE[0]}"
+_STEWARD_KEYS=()
 _steward_team_sweep() {
   local ws wsdir dir feature out lead age kind a b c now k
   local -A bad
-  now="$(date +%s)"
+  printf -v now '%(%s)T' -1
   for ws in $(registry_names); do
     wsdir="$(registry_path "$ws")" || continue
     bad=()
@@ -265,7 +268,7 @@ _steward_team_sweep() {
       dir="${dir%/}"; feature="${dir##*/}"
       # a directory without a team.json is not a team (yet)
       [ -e "$dir/team.json" ] || continue
-      out="$(_steward_team_read "$dir" "$feature" "$now")"
+      _steward_team_answer "$ws" "$dir" "$feature" "$now"; out="$_TEAM_OUT"
       if [ "${out%%$'\t'*}" = bad ]; then
         out="${out#bad$'\t'}"; bad["$feature"]=1
         c_err "team $ws/$feature: $out - not supervised this tick"
@@ -295,12 +298,13 @@ _steward_team_sweep() {
       done <<< "$out"
     done
     # raised once, and no longer here to read: the item comes down
-    while read -r k _; do
+    _steward_keys_with "team-bad/$ws/"
+    for k in "${_STEWARD_KEYS[@]}"; do
       feature="${k#"team-bad/$ws/"}"
       [ -z "${bad["$feature"]:-}" ] || continue
       _steward_clear "$ws" "team-bad-$feature" "team $feature in $ws is gone (no team.json any more)"
       _steward_forget "$k"
-    done < <(awk -v p="team-bad/$ws/" 'index($1, p) == 1' "$_STEWARD_STATE" 2>/dev/null || true)
+    done
   done
 }
 
@@ -349,8 +353,111 @@ _steward_team_read() { # <dir> <feature> <now>
           | map(select(.head != $cand[.repo])) | group_by(.repo)[]
           | "stale\t\(.[0].repo | if . == "" then "-" else . end)\t\($cand[.[0].repo])\t"
             + (map("\(.role // "?")\(if (.focus | type) == "string" and .focus != "" then "/" + .focus else "" end) \(.verdict // "?") at \(.head[0:12])") | join(", ")))
-      end)
+      end),
+      (([.members[] | select(.state == "reserved") | . as $m
+          | ([$ev[] | select(.type == "member.reserved" and (.data.alias? // "") == $m.alias) | .ts] | last) as $rts
+          | (($rts | ep) // ($m.created | ep)) as $since
+          | select($since != null and ($now - $since) < $max) | ($since + $max | floor)] | min) as $t
+        | "until\t\(if $t == null then "-" else ($t | tostring) end)")
     end' 2>/dev/null || printf 'bad\tteam.json could not be read'
+}
+
+# THE TEAM'S ANSWER IS KEPT (b281 part 6). What the sweep nudges about is a function of the team's own files, and of the
+# clock only where a reservation comes due: a member overdue at a known moment. So an answer is kept under the change time,
+# size and inode of each file it reads (team.json, verdicts.json, events.jsonl; `-` when one is absent) and of this file (the
+# program), and the reserved window. It is used only while those read the same and the clock is before the earliest moment a
+# reservation not yet overdue comes due, and an hour at most (review.rs held_until). A read that failed is never kept, and
+# nor is one whose files changed in the second it was read: the stamp would then match a later change made in that same second.
+# Each record is one state line: `team-read/<ws>/<feature> <until> <stamp> <body>`, the body's tabs as \x1f, its newlines as
+# \x1e and a \x1d at its end (so no space in it is lost to `read`). A body with those bytes in it is never kept.
+_steward_team_stamp() { # <dir>: _TEAM_STAMP (the stamps, then the window), _TEAM_NEWEST (the newest change time); 1 when an input cannot be read
+  local dir="$1" f t s i n=0 j
+  local -a paths=() lines=() present=() fs=(team.json verdicts.json events.jsonl)
+  for f in "${fs[@]}"; do
+    if [ -e "$dir/$f" ]; then
+      [ -r "$dir/$f" ] || return 1
+      paths+=("$dir/$f"); present+=(1)
+    else
+      present+=(0)
+    fi
+  done
+  paths+=("$_STEWARD_TEAM_LIB")
+  local st
+  st="$(stat -L -c '%Z %s %i' -- "${paths[@]}" 2>/dev/null)" || return 1
+  mapfile -t lines <<< "$st"
+  [ "${#lines[@]}" -eq "${#paths[@]}" ] || return 1
+  _TEAM_STAMP="" _TEAM_NEWEST=0
+  for j in 0 1 2; do
+    if [ "${present[j]}" = 1 ]; then
+      read -r t s i <<< "${lines[n]}"; n=$((n + 1))
+      _TEAM_STAMP+="$t:$s:$i,"
+      [ "$t" -le "$_TEAM_NEWEST" ] || _TEAM_NEWEST="$t"
+    else
+      _TEAM_STAMP+="-,"
+    fi
+  done
+  read -r t s i <<< "${lines[n]}"
+  _TEAM_STAMP+="$t:$s:$i|$_STEWARD_TEAM_RESERVED_SECS"
+  [ "$t" -le "$_TEAM_NEWEST" ] || _TEAM_NEWEST="$t"
+}
+_steward_team_recorded() { # <key>: _TEAM_REC, the value of the key's last record in the state file; 1 when there is none
+  local name rest found=0
+  _TEAM_REC=""
+  [ -r "$_STEWARD_STATE" ] || return 1
+  while read -r name rest || [ -n "$name" ]; do
+    if [ "$name" = "$1" ]; then _TEAM_REC="$rest"; found=1; fi
+  done < "$_STEWARD_STATE"
+  [ "$found" = 1 ]
+}
+_steward_team_enc() { # <body>: _TEAM_ENC, the body on one line (see above)
+  local s="$1"
+  s="${s//$'\t'/$'\x1f'}"; s="${s//$'\n'/$'\x1e'}"
+  _TEAM_ENC="$s"$'\x1d'
+}
+_steward_team_put() { # the state file on stdin, the record of TEAM_KEY replaced by TEAM_LINE (ENVIRON: no escape processing)
+  awk 'BEGIN { k = ENVIRON["TEAM_KEY"] } $1 != k { print } END { print ENVIRON["TEAM_LINE"] }'
+}
+_steward_keys_with() { # <prefix>: _STEWARD_KEYS, the state file's keys that start with it (builtins only)
+  local name _rest
+  _STEWARD_KEYS=()
+  [ -r "$_STEWARD_STATE" ] || return 0
+  while read -r name _rest || [ -n "$name" ]; do
+    [[ "$name" == "$1"* ]] && _STEWARD_KEYS+=("$name")
+  done < "$_STEWARD_STATE"
+  return 0
+}
+# _TEAM_OUT: the team's answer as _steward_team_read says it (its body, without the until line), kept or read now.
+_steward_team_answer() { # <ws> <dir> <feature> <now>
+  local ws="$1" dir="$2" feature="$3" now="$4" key stamp newest stampable=0 expiry rec_stamp enc body="" ln read_until=""
+  key="team-read/$ws/$feature"
+  if _steward_team_stamp "$dir"; then stampable=1; fi
+  stamp="$_TEAM_STAMP" newest="$_TEAM_NEWEST"
+  if [ "$stampable" = 1 ] && _steward_team_recorded "$key"; then
+    read -r expiry rec_stamp enc <<< "$_TEAM_REC"
+    if [ "$rec_stamp" = "$stamp" ] && [[ "$expiry" =~ ^[0-9]+$ ]] && [ "$now" -lt "$expiry" ] \
+      && [[ "$enc" == *$'\x1d' ]]; then
+      enc="${enc%$'\x1d'}"; enc="${enc//$'\x1f'/$'\t'}"; _TEAM_OUT="${enc//$'\x1e'/$'\n'}"
+      return 0
+    fi
+  fi
+  _TEAM_OUT="$(_steward_team_read "$dir" "$feature" "$now")"
+  while IFS= read -r ln; do
+    case "$ln" in
+      until$'\t'*) read_until="${ln#until$'\t'}" ;;
+      *) body+="$ln"$'\n' ;;
+    esac
+  done <<< "$_TEAM_OUT"
+  _TEAM_OUT="${body%$'\n'}"
+  # a read that failed, or whose inputs moved in the second it was read, is not kept
+  [ "$stampable" = 1 ] && [ "$newest" -lt "$now" ] && { [ "$read_until" = - ] || [[ "$read_until" =~ ^[0-9]+$ ]]; } \
+    && [ -n "$_TEAM_OUT" ] && [ "${_TEAM_OUT%%$'\t'*}" != bad ] || return 0
+  case "$_TEAM_OUT" in *$'\x1d'*|*$'\x1e'*|*$'\x1f'*) return 0 ;; esac
+  # the answer is read again at the reservation's due moment, and an hour on at the latest
+  expiry=$((now + _STEWARD_TEAM_KEEP_MAX))
+  if [[ "$read_until" =~ ^[0-9]+$ ]] && [ "$read_until" -lt "$expiry" ]; then expiry="$read_until"; fi
+  _steward_team_enc "$_TEAM_OUT"
+  TEAM_KEY="$key" TEAM_LINE="$key $expiry $stamp $_TEAM_ENC" \
+    _steward_state_edit "$_STEWARD_STATE" _steward_team_put || true
 }
 
 # ── which workspace hears about the box ──────────────────────────────────────
