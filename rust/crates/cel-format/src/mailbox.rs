@@ -241,16 +241,22 @@ pub fn resolution(id: &str, ts: &str, r: &str, by: &str, to: &str) -> Value {
 pub(crate) struct Locked {
     pub file: File,
     pub path: PathBuf,
+    /// How the mailbox is read back (see `mailboxes::OpenFile`).
+    pub open: crate::mailboxes::OpenFile,
 }
 
 /// Takes the lock on `<dir>/<ws>.jsonl` (creating it) and finishes a
-/// pending `migrate` journal first.
-pub(crate) fn lock_mailbox(dir: &Path, ws: &str) -> io::Result<Locked> {
+/// pending `migrate` journal first. `open` reads the mailbox back.
+pub(crate) fn lock_mailbox(
+    dir: &Path,
+    ws: &str,
+    open: crate::mailboxes::OpenFile,
+) -> io::Result<Locked> {
     let path = mailbox_path(dir, ws);
     let file = lock::open_append(&path)?;
     lock::lock(&file)?;
     journal::finish_pending(dir, ws)?;
-    Ok(Locked { file, path })
+    Ok(Locked { file, path, open })
 }
 
 impl Locked {
@@ -263,7 +269,7 @@ impl Locked {
     }
 
     pub fn load(&self) -> io::Result<Scan> {
-        Ok(load(&self.path, true)?.unwrap_or_default())
+        Ok(load(&self.path, true, self.open)?.unwrap_or_default())
     }
 }
 
