@@ -1627,6 +1627,21 @@ _doctor_sandbox_lines() {
   return 0
 }
 
+# THE DECIDE BRIDGE (lib/decide_bridge.sh): configured or not, its last pass
+# and its last error, a warning at worst - the decisions are all still in cel
+# decide list and on the dashboard. A question or a to-do that Focus Flow
+# refuses is a failure (1): the owner never sees it on his phone.
+doctor_decide_bridge_lines() {
+  # shellcheck source=lib/decide_bridge.sh
+  . "${BASH_SOURCE[0]%/*}/decide_bridge.sh"
+  local line rc=0
+  if line="$(decide_bridge_doctor_line)"; then c_ok "$line"; else c_warn "$line"; fi
+  while IFS= read -r line; do
+    [ -z "$line" ] || { c_err "$line"; rc=1; }
+  done < <(decide_bridge_refused_lines)
+  return "$rc"
+}
+
 cmd_doctor() {
   local fail=0
   # one private shim-check record for the whole run (lib/common.sh)
@@ -1790,13 +1805,7 @@ cmd_doctor() {
     esac
   done
 
-  # THE DECIDE BRIDGE (lib/decide_bridge.sh): configured or not, its last
-  # pass and its last error. A warning at worst - the decisions are all
-  # still in cel decide list and on the dashboard.
-  # shellcheck source=lib/decide_bridge.sh
-  . "${BASH_SOURCE[0]%/*}/decide_bridge.sh"
-  local dbline
-  if dbline="$(decide_bridge_doctor_line)"; then c_ok "$dbline"; else c_warn "$dbline"; fi
+  doctor_decide_bridge_lines || fail=1
 
   doctor_gc_lines
   doctor_lost_entry_lines

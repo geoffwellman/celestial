@@ -41,8 +41,11 @@
 #      decide todo: todo: true) of his is an `action` card - its title the
 #      task, its summary what happened, `action` the suggested action. Only
 #      new or changed ones are
-#      posted, 50 a call, and one refused as invalid is tried again when it
-#      changes or once a day. A card whose question closed here is withdrawn.
+#      posted, 50 a call. What is over a limit of Focus Flow's is cut and says
+#      so (_DB_FIT_JQ): one field too long and it refuses the whole card. One
+#      refused all the same is tried again when it changes or once a day, and
+#      its asker and root are told once (_db_refused). A card whose question
+#      closed here is withdrawn.
 #      A ROUTINE NOTICE (cel decide notice: routine: true) is never a card -
 #      it asks him nothing, and mirrored they would flood his Inbox (and a
 #      notice can never replace a question); he sees them on the dashboard.
@@ -60,6 +63,32 @@ _DB_SOURCE=celestial
 _DB_BATCH=50          # cards a post (the contract's ceiling)
 _DB_PAGES=20          # answer pages a pass
 _DB_BACKOFF_MAX=1800  # seconds
+
+# WHAT FOCUS FLOW TAKES, as its own check of a card has it (cardProblems in its
+# packages/store-types/src/inbox-cards.ts; tests/lib/fake_focus_flow.py is the
+# same check). One field over its limit and the whole card is refused, so what
+# is too long is cut with a word that says so. Lengths are JavaScript's: a
+# character past U+FFFF, an emoji say, counts as two.
+#   _fit($n)            the string in $n, " … (cut)" at its end when cut
+#   _text($head; $rest) a summary: $rest whole, $head cut to what is left
+#   _action             a to-do's action when it fits, else nothing
+_DB_FIT_JQ='
+  def _len: [explode[] | if . > 65535 then 2 else 1 end] | add // 0;
+  def _fit($n; $word):
+    if _len <= $n then .
+    elif $n <= ($word | length) then ""
+    else (reduce (.[0:$n] | explode[]) as $c ({room: ($n - ($word | length)), kept: []};
+        .room -= (if $c > 65535 then 2 else 1 end) | if .room >= 0 then .kept += [$c] else . end)
+      | .kept | implode) + $word end;
+  def _fit($n): _fit($n; " … (cut)");
+  def _text($head; $rest): " … (cut: the rest is in Celestial)" as $word
+    | ($rest | _fit(2000; $word)) as $r
+    | (if $head != "" and $r != "" then "\n\n" else "" end) as $gap
+    | ($head | _fit(2000 - ($gap + $r | _len); $word)) as $h
+    | if $h == "" then $r else $h + $gap + $r end;
+  def _action: (.action // "") | if . != "" and _len <= 160 then . else "" end;
+  def _link: map(select(type == "string" and test("^https://\\S+\\z") and _len <= 1000)) | if length > 0 then {link: .[0]} else {} end;
+'
 
 cmd_decide_bridge() {
   # A courtesy, not the control (the guard refuses it too): a pass does
@@ -299,7 +328,8 @@ _db_apply() { # <answer json>
   if [ "$ans" = option ]; then
     local n label cur=""
     n="$(jq -r '.option // "" | tostring' <<< "$a")"; label="$(jq -r '.label // ""' <<< "$a")"
-    [[ "$n" =~ ^[1-9][0-9]{0,2}$ ]] && cur="$(jq -r --argjson n "$n" '.options[$n - 1].label // ""' <<< "$rec")"
+    # as the card had it: a label over Focus Flow's limit was cut there
+    [[ "$n" =~ ^[1-9][0-9]{0,2}$ ]] && cur="$(jq -r --argjson n "$n" "$_DB_FIT_JQ"'.options[$n - 1].label // "" | _fit(120)' <<< "$rec")"
     # the option he saw is the one recorded; when the question changed under
     # it, the label he picked is recorded as his words
     if [ -n "$cur" ] && { [ -z "$label" ] || [ "$label" = "$cur" ]; }; then pick=(--option "$n")
@@ -312,8 +342,8 @@ _db_apply() { # <answer json>
   else
     # The contract's shapes: Make Task carries task {id, name}, Not for Me a
     # reason. One without them is malformed - nothing is recorded or mailed
-    # (a missing task name is not: it is named after the action, else the
-    # title).
+    # (a missing task name is not: it is named after the action the card had,
+    # else the title).
     local bad
     bad="$(jq -r '
       if .answer == "task" and (((.task | objects | .id) // "") | tostring) == "" then "a Make Task with no task id"
@@ -322,9 +352,9 @@ _db_apply() { # <answer json>
     [ -z "$bad" ] || { _db_fail answer "$bad for $ref is malformed - left unapplied"; return 0; }
     # Make Task: the task Focus Flow made, by its id and name; Not for Me:
     # his reason and any words; Already Done: nothing more
-    pick=(--todo "$(jq -c --argjson r "$rec" '
+    pick=(--todo "$(jq -c --argjson r "$rec" "$_DB_FIT_JQ"'
       {outcome: .answer}
-      + (if .answer == "task" then {task: {name: ((.task.name // "") | tostring | if . != "" then . else ($r.action // $r.title) end),
+      + (if .answer == "task" then {task: {name: ((.task.name // "") | tostring | if . != "" then . else ($r | _action | if . != "" then . else $r.title end) end),
           id: (.task.id | tostring)}} else {} end)
       + (if .answer == "not_for_me" then {reason: (.reason | tostring)}
           + ((.text // "") | if . != "" then {text: .} else {} end) else {} end)' <<< "$a")")
@@ -398,41 +428,47 @@ _db_mirror() {
   # The owner's own: unrouted, or routed to this login's person - and a
   # question or a to-do, never a routine notice. A decision
   # card takes 0-9 options (none: he answers in words); past nine, the first
-  # nine go, words are allowed, and the summary says the rest are here.
+  # nine go (the recommended one always among them), words are allowed, and
+  # the summary says the rest are here. A label too long for Focus Flow is
+  # whole in its option's detail.
   # A card has no fields for what happened, the choice or what happens if
   # ignored: they make its summary, in that order (what happened in place of
   # the context, which a record from before them still shows); an option's
   # effect is its detail (_DECIDE_DETAIL_JQ). What happened is cut to fit,
   # never the choice. A TO-DO is an action card: the task its title, what
   # happened its summary, the suggested action its `action`, its --link (else
-  # its first PR) its link.
-  printf '%s\n' "$open" | jq -sc --arg s "$_DB_SOURCE" "$_DECIDE_DETAIL_JQ"'
+  # its first PR) its link. An action too long for Focus Flow is steps, often a
+  # command to paste, and half of one is worse than none: it goes whole at the
+  # end of the summary, and the card has no `action`, so Focus Flow names the
+  # task after its title.
+  printf '%s\n' "$open" | jq -sc --arg s "$_DB_SOURCE" "$_DECIDE_DETAIL_JQ$_DB_FIT_JQ"'
     map(select(type == "object" and .mine == true and .routine != true))
-    | {cards: [.[] | if .todo == true then
-         (if (.happened // "") != "" then .happened else (.context // "") end) as $sum
-         | {source: $s, ref: .id, kind: "action", title: (.title | .[0:200]), asker: .asker, urgent: (.urgent == true)}
-           + (if $sum != "" then {summary: ($sum | .[0:2000])} else {} end)
-           + (if (.action // "") != "" then {action: (.action | .[0:200])} else {} end)
-           + (if (.blocks // "") != "" then {blocks: (.blocks | .[0:200])} else {} end)
-           + ([(.link // empty), (.prs[]? | .url // empty)] | map(select(startswith("https://")))
-              | if length > 0 then {link: .[0]} else {} end)
-       else
-         ((.options // []) | length) as $n
-         | (if $n > 9 then "\n\n(\($n - 9) more option\(if $n == 10 then "" else "s" end) in Celestial: cel decide list.)" else "" end) as $more
-         | ([(.choice // "" | select(. != "") | "\n\nThe choice: " + .), (.if_ignored // "" | select(. != "") | "\n\nIf ignored: " + .)]
-            | join("") + $more) as $rest
-         | (if (.happened // "") != "" then .happened else (.context // "") end) as $head
-         | (($head | .[0:([2000 - ($rest | length), 0] | max)]) + $rest | ltrimstr("\n\n") | .[0:2000]) as $sum
-         | {source: $s, ref: .id, kind: "decision", title: (.title | .[0:200]),
-            options: [(.options // [])[0:9] | to_entries[] | (.value | _detail) as $d | {id: ((.key + 1) | tostring), label: (.value.label | .[0:120])}
-              + (if $d != "" then {detail: ($d | .[0:400])} else {} end)],
-            allow_text: true, asker: .asker, urgent: (.urgent == true)}
-           + ((.recommended // null) as $r
-              | if ($r | type) == "number" and $r >= 1 and $r <= ([$n, 9] | min) then {recommended: ($r | tostring)} else {} end)
-           + (if $sum != "" then {summary: $sum} else {} end)
-           + (if (.blocks // "") != "" then {blocks: (.blocks | .[0:200])} else {} end)
-           + ([.prs[]? | .url // empty | select(startswith("https://"))] | if length > 0 then {link: .[0]} else {} end)
-       end]}' > "$m" \
+    | {cards: [.[]
+       | (if (.happened // "") != "" then .happened else (.context // "") end) as $head
+       | {source: $s, ref: .id, title: (.title | _fit(200)), asker: (.asker | _fit(80)), urgent: (.urgent == true)}
+         + (if (.blocks // "") != "" then {blocks: (.blocks | _fit(200))} else {} end)
+         + if .todo == true then
+             _action as $a
+             | _text($head; if $a == "" and (.action // "") != "" then "What to do:\n" + .action else "" end) as $sum
+             | {kind: "action"}
+               + (if $sum != "" then {summary: $sum} else {} end)
+               + (if $a != "" then {action: $a} else {} end)
+               + ([.link, .prs[]?.url] | _link)
+           else
+             ((.options // []) | length) as $n
+             | (.recommended | if type == "number" and . >= 1 and . <= $n then . else null end) as $r
+             | [(.choice // "" | select(. != "") | "The choice: " + .), (.if_ignored // "" | select(. != "") | "If ignored: " + .),
+                (if $n > 9 then "(\($n - 9) more option\(if $n == 10 then "" else "s" end) in Celestial: cel decide list.)" else empty end)] as $rest
+             | _text($head; $rest | join("\n\n")) as $sum
+             | {kind: "decision", allow_text: true,
+                options: [(.options // []) | to_entries | (if ($r // 0) > 9 then .[0:8] + [.[$r - 1]] else .[0:9] end)[]
+                  | .value.label as $l | ($l | _fit(120)) as $short
+                  | ([(if $short != $l then $l else empty end), (.value | _detail | select(. != ""))] | join(" - ")) as $d
+                  | {id: ((.key + 1) | tostring), label: $short} + (if $d != "" then {detail: ($d | _fit(400))} else {} end)]}
+               + (if $r then {recommended: ($r | tostring)} else {} end)
+               + (if $sum != "" then {summary: $sum} else {} end)
+               + ([.prs[]?.url] | _link)
+           end]}' > "$m" \
     || { _db_fail state "could not read the open decisions"; return 1; }
   # one content hash per card, in one sha256sum
   mkdir -p "$_DB_TMP/c"
@@ -473,11 +509,73 @@ _db_mirror() {
     _db_state 'del(.cards[$r])' --arg r "$ref"
     _db_save_state
   done < <(jq -r --slurpfile h "$h" '.cards | keys[] | select($h[0][.] == null)' "$_DB_TMP/state.json")
-  _db_status_set 'del(.unmirrored, .unmirrored_ids) | .mirrored = (($h[0] | length) - $inv) | .invalid = $inv' \
-    --slurpfile h "$h" --argjson inv "$(jq '[.cards[] | select(.invalid)] | length' "$_DB_TMP/state.json")"
+  printf '%s\n' "$open" | jq -sc --slurpfile st "$_DB_TMP/state.json" '
+    [.[] | select(type == "object") | $st[0].cards[.id].invalid as $why | select($why != null)
+     | {ref: .id, ws: .workspace, asker, title, what: (if .todo == true then "to-do" else "question" end),
+        why: ($why | tostring | gsub("\\s+"; " ") | .[0:300])}]' > "$_DB_TMP/refused.json" \
+    || { _db_fail state "could not read which cards Focus Flow refused"; return 1; }
+  _db_status_set 'del(.unmirrored, .unmirrored_ids) | .refused = $refused[0] | .invalid = ($refused[0] | length) | .mirrored = (($h[0] | length) - .invalid)' \
+    --slurpfile h "$h" --slurpfile refused "$_DB_TMP/refused.json"
+  _db_refused
+}
+
+# A QUESTION OR A TO-DO FOCUS FLOW REFUSED is one the owner never sees on his
+# phone, while its asker waits for him (b283: sixteen to-dos, for up to three
+# weeks, said only in this service's log). Its asker and root hear it once for
+# each reason, as an open item under one key; when the card gets through it is
+# taken down and said to be through, and when it closes here it just goes.
+# state.json's `told` is who was told what: {<ref>: {ws, what, title, to:
+# {<mailbox>: <reason>}}}.
+_db_refused() {
+  local ref ws to why msg what title through ids id
+  while IFS=$'\x1f' read -r ref ws to why what title msg; do
+    [ -n "$ref" ] || continue
+    if cmd_inbox send "$to" "$msg" --from decide-bridge --workspace "$ws" --kind blocked --fp "decide-refused:$ref" </dev/null >/dev/null 2>&1; then
+      _db_state '.told[$r] = ((.told[$r] // {}) + {ws: $ws, what: $what, title: $title} | .to[$to] = $why)' \
+        --arg r "$ref" --arg ws "$ws" --arg what "$what" --arg title "$title" --arg to "$to" --arg why "$why"
+    else
+      _db_fail mail "could not tell $to in $ws that Focus Flow refused $ref"
+    fi
+  done < <(jq -r --slurpfile st "$_DB_TMP/state.json" '
+    .[] | (.title | gsub("\\s+"; " ")) as $t | . as $c | ([.asker, "root"] | unique[]) as $to
+    | select($st[0].told[$c.ref].to[$to] != $c.why)
+    | [.ref, .ws, $to, .why, .what, $t,
+       "The owner does not see " + (if $to == .asker then "your" else "\(.asker)'"'"'s" end) + " \(.what) \"\($t)\" (\(.ref)) on his phone: Focus Flow refused it (\(.why)). It is still in cel decide list and on the dashboard. "
+       + (if $to == .asker then "Put that right and ask it again under the same title, or withdraw it: cel decide withdraw \(.ref) --why <text>."
+          else "\(.asker) is told too. If what cel sends breaks a rule of Focus Flow'"'"'s, that is for celestial to mend." end)]
+    | join("\u001f")' "$_DB_TMP/refused.json")
+  while IFS=$'\x1f' read -r ref ws to what title through; do
+    [ -n "$ref" ] || continue
+    # a mailbox that cannot be read says nothing: tried again next pass
+    ids="$(cmd_inbox open --fp "decide-refused:$ref" --from decide-bridge --for "$to" --workspace "$ws" </dev/null 2>/dev/null)" || continue
+    for id in $ids; do
+      cmd_inbox resolve "$id" --by decide-bridge --workspace "$ws" </dev/null >/dev/null 2>&1 || continue 2
+    done
+    if [ "$through" = true ] && [ -n "$ids" ]; then
+      cmd_inbox send "$to" "cleared: Focus Flow has the $what \"$title\" ($ref) now; the owner sees it on his phone." \
+        --from decide-bridge --workspace "$ws" --kind status </dev/null >/dev/null 2>&1 || true
+    fi
+    _db_state 'del(.told[$r].to[$to]) | if .told[$r].to == {} then del(.told[$r]) else . end' --arg r "$ref" --arg to "$to"
+  done < <(jq -r --slurpfile refused "$_DB_TMP/refused.json" '
+    .cards as $cards | (.told // {}) | to_entries[] | .key as $ref
+    | select(any($refused[0][]; .ref == $ref) | not)
+    | .value as $v | ($v.to | keys[]) | [$ref, $v.ws, ., $v.what, $v.title, ($cards[$ref] != null | tostring)] | join("\u001f")' "$_DB_TMP/state.json")
+  _db_save_state
 }
 
 # --- cel doctor ----------------------------------------------------------------
+
+# The cards Focus Flow refuses, one line each and five at most: every one is
+# something the owner does not see on his phone. A line of their own, with
+# nothing in it that moves by itself, since cel update compares the red lines
+# from before it with those after.
+decide_bridge_refused_lines() {
+  [ -e "$(_db_url_file)" ] || return 0
+  jq -r '(.refused // []) as $r
+    | ($r[0:5][] | "decide bridge: the owner does not see \(.asker)'"'"'s \(.what) \"\(.title | gsub("\\s+"; " "))\" (\(.ref), in \(.ws)) in Focus Flow, which refused it: \(.why)"),
+      (if ($r | length) > 5 then "decide bridge: and more that Focus Flow refused" else empty end)' \
+    "$(_decide_bridge_dir)/status.json" 2>/dev/null || true
+}
 
 # One line; 1 when it is a warning (a failure, no pass in 10 minutes, or a
 # decide.bridge entry in config.yaml, which the bridge ignores).
