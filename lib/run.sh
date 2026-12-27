@@ -3322,7 +3322,8 @@ run_lane_duplicates() {
     [ -z "$cwd" ] || [ -n "${owner[$cwd]:-}" ] || owner[$cwd]="$name"$'\t'"$pid"
   done < <(_rex_receipt_lines)
   [ "${#owner[@]}" -gt 0 ] || return 0
-  for d in "$(_run_proc_root)"/[0-9]*; do
+  local root; root="$(_run_proc_root)"
+  for d in "$root"/[0-9]*; do
     pid="${d##*/}"
     [ -z "${managed[$pid]:-}" ] || continue
     [ -O "$d/cmdline" ] || continue
@@ -3340,11 +3341,11 @@ run_lane_duplicates() {
     anc="$pid" hops=0 top=1
     while _run_ppid "$anc"; anc="$_RUN_PPID"; [ -n "$anc" ] && [ "$anc" -gt 1 ] 2>/dev/null && [ "$hops" -lt 64 ]; do
       if [ -n "${managed[$anc]:-}" ] || [ -n "${cand[$anc]:-}" ] \
-        || cel_agent_helper_argv "$(_run_proc_root)/$anc/cmdline"; then top=0; break; fi
+        || cel_agent_helper_argv "$root/$anc/cmdline"; then top=0; break; fi
       hops=$((hops+1))
     done
     [ "$top" = 1 ] || continue
-    d="$(_run_proc_root)/$pid" pane="-" rs="" rb="" rp=""
+    d="$root/$pid" pane="-" rs="" rb="" rp=""
     while IFS= read -r -d '' item; do
       case "$item" in
         HERDR_PANE_ID=*) pane="${item#*=}" ;;
@@ -3389,7 +3390,11 @@ run_omp_failures() {
     [ "$valid" = 1 ] || return 1
     _rex_live_is "$pid" "$start" || continue
     [ "$agent" = omp ] || continue
-    log="$(ls -1 "$logd"/omp.*."$pid".log 2>/dev/null | sed -n '$p')" || log=""
+    # the newest log of this pid is the glob's last name, as `ls -1 | sed -n '$p'` gave it, with no process per
+    # agent (b281); a pattern that matched no file is not one
+    local -a logs=("$logd"/omp.*."$pid".log)
+    log=""
+    { [ -e "${logs[0]}" ] || [ -L "${logs[0]}" ]; } && log="${logs[-1]}"
     [ -n "$log" ] || continue
     cause=""
     # the LAST load failure, from the whole log: it may be older than any tail

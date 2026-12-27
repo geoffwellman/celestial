@@ -345,6 +345,51 @@ test_sessions_note_roster_rust_matches_the_bash() {
   sp_teardown
 }
 
+# A record that already holds the roster's rows is not written (b281): the held
+# case is what the bash writes, byte for byte, and the step leaves the record's
+# file as it is (a write replaces the file: its inode would change). Each other
+# input, moved alone, is written as the bash writes it. A roster that cannot be
+# read writes nothing and keeps the record.
+test_sessions_note_roster_writes_only_the_rows_its_record_lacks() {
+  _m_box || { sp_teardown; return 1; }
+  export SP_EXTRA="$CEL_ORCH_SESSIONS"
+  printf '%s\n' '{"result":{"agents":[
+    {"name":"w-orch","cwd":"/w","agent_session":{"value":"s1"},"agent":"omp"},
+    {"name":"g-lead","cwd":"/g","agent_session":{"value":"s4"},"agent":"pi"}]}}' > "$SP_ROSTER"
+  jq -cn '{"/w":{session:"s1",runtime:"omp"},"/g":{session:"s4",runtime:"pi"}}' > "$CEL_ORCH_SESSIONS"
+  sp_save; sp_case held sessions_note_roster
+  sp_restore
+  # the bridge asks the record through these stubs: every write and forget is logged, so "not written" is what the step did,
+  # not what the file ended up holding (a rewrite of the same bytes leaves no trace in the file)
+  local calls="$T/record-calls" stubs="$T/record-stubs.sh"
+  { echo "_run_sessions_record() { echo \"record \$*\" >> '$calls'; }"; echo "_run_sessions_forget() { echo \"forget \$*\" >> '$calls'; }"; } > "$stubs"
+  : > "$calls"
+  CEL_BRIDGE_TEST_STUBS="$stubs" "$CEL_ROOT/bin/cel" steward --step sessions_note_roster >/dev/null 2>&1
+  assert_eq "$(cat "$calls")" "" || { echo "a held record was asked to write: $(cat "$calls")"; sp_teardown; return 1; }
+  jq -cn '{"/w":{session:"s0",runtime:"omp"},"/g":{session:"s4",runtime:"pi"}}' > "$CEL_ORCH_SESSIONS"
+  sp_save; sp_case session_changed sessions_note_roster
+  sp_restore; jq -cn '{"/w":{session:"s1",runtime:"claude"},"/g":{session:"s4",runtime:"pi"}}' > "$CEL_ORCH_SESSIONS"
+  sp_save; sp_case runtime_changed sessions_note_roster
+  sp_restore; printf 'not json\n' > "$CEL_ORCH_SESSIONS"
+  sp_save; sp_case record_unreadable sessions_note_roster
+  _m_same held session_changed runtime_changed record_unreadable || { sp_teardown; return 1; }
+  assert_contains "$(sp_got session_changed state)" '"/w":{"session":"s1","runtime":"omp"}' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got runtime_changed state)" '"/w":{"session":"s1","runtime":"omp"}' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got record_unreadable state)" '"/w":{"session":"s1","runtime":"omp"}' || { sp_teardown; return 1; }
+  sp_restore; printf '{' > "$SP_ROSTER"; jq -cn '{"/w":{session:"s0",runtime:"omp"}}' > "$CEL_ORCH_SESSIONS"
+  : > "$calls"
+  CEL_BRIDGE_TEST_STUBS="$stubs" "$CEL_ROOT/bin/cel" steward --step sessions_note_roster >/dev/null 2>&1
+  assert_eq "$(cat "$calls")" "" || { echo "an unreadable roster was asked to write: $(cat "$calls")"; sp_teardown; return 1; }
+  printf '%s\n' '{"result":{"agents":[
+    {"name":"w-orch","cwd":"/w","agent_session":{"value":"s1"},"agent":"omp"},
+    {"name":"g-lead","cwd":"/g","agent_session":{"value":"s4"},"agent":"pi"}]}}' > "$SP_ROSTER"
+  jq -cn '{"/w":{session:"s0",runtime:"omp"},"/g":{session:"s4",runtime:"pi"}}' > "$CEL_ORCH_SESSIONS"
+  : > "$calls"
+  CEL_BRIDGE_TEST_STUBS="$stubs" "$CEL_ROOT/bin/cel" steward --step sessions_note_roster >/dev/null 2>&1
+  assert_contains "$(cat "$calls")" "record /w s1 omp" || { echo "the changed row was not asked (positive control): $(cat "$calls")"; sp_teardown; return 1; }
+  sp_teardown
+}
+
 # --- fleet_cache_warm ----------------------------------------------------------
 test_fleet_cache_warm_rust_matches_the_bash() {
   _m_box || { sp_teardown; return 1; }

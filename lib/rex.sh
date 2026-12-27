@@ -55,10 +55,17 @@ _rex_call() { # <rex args...>
 # in the same state dir (lib/run.sh _run_subagent_overlay_args writes it on each
 # launch; the receipt's restore line names it). It goes with the receipt.
 _rex_subagent_overlay() { printf '%s' "${1%.json}.subagents.yml"; } # <receipt> -> its overlay
+# <var> <pid>: sets <var> to the start time _rex_pid_start prints, with no subshell (b281); rc 1 when /proc cannot say.
+_rex_pid_start_into() {
+  local -n _rex_ps_out="$1"
+  local _rex_ps_s=""
+  _rex_ps_out=""
+  { IFS= read -r -d '' _rex_ps_s <"/proc/$2/stat"; } 2>/dev/null || [ -n "$_rex_ps_s" ] || return 1
+  _rex_ps_s="${_rex_ps_s##*) }"; set -- $_rex_ps_s; _rex_ps_out="${20}"
+}
 _rex_pid_start() {
-  local s=""
-  { IFS= read -r -d '' s <"/proc/$1/stat"; } 2>/dev/null || [ -n "$s" ] || return 1
-  s="${s##*) }"; set -- $s; printf '%s' "${20}"
+  local _rex_ps=""
+  _rex_pid_start_into _rex_ps "$1" && printf '%s' "$_rex_ps"
 }
 _REX_VALID_JQ='type == "object" and (.name | type == "string") and (.pid | type == "number") and .pid > 1 and (.pid_start | type == "string" and length > 0)'
 _rex_receipt_valid() {
@@ -96,7 +103,10 @@ _rex_receipt_lines() {
   fi
   [ ${#lines[@]} = 0 ] || printf '%s\n' "${lines[@]}"
 }
-_rex_live_is() { [ -n "$1" ] && [ -n "$2" ] && [ "$(_rex_pid_start "$1")" = "$2" ]; } # <pid> <start>: as _rex_live
+_rex_live_is() { # <pid> <start>: as _rex_live
+  local _rex_pv=""
+  [ -n "$1" ] && [ -n "$2" ] && _rex_pid_start_into _rex_pv "$1" && [ "$_rex_pv" = "$2" ]
+}
 _rex_live() { # record -> prove this is the same process, not a reused PID; a missing or corrupt record is not live
   local pid="" start=""
   IFS=$'\x1f' read -r pid start < <(jq -r '[(.pid // ""), (.pid_start // "")] | map(tostring) | join("\u001f")' "$1" 2>/dev/null) || true
@@ -925,12 +935,12 @@ _rex_reconcile_receipt() { # <receipt>
 # process is live and whose terminal is where it says, in ONE look at each session
 # for the whole pass (_rex_session_blocks), is what _rex_reconcile_receipt would
 # leave as it is. Any other goes to it, which looks again for itself.
-_rex_follow_receipts() {
+_rex_follow_receipts() { # [<array name>]: what each session held as this pass read it, for the sweeps of this pass (rex_generation_tick)
   local dir f name blk rc line named keep="" old sess listed="" listed_read=0 looked=0 s row valid pid start scope win at
   local -a rows=()
-  local -A seen=()
+  local -A _rf_seen=()
   dir="$(_rex_state)"
-  named="$(cat -- "$dir/.unplaced" 2>/dev/null)" || named=""
+  named=""; [ -r "$dir/.unplaced" ] && named="$(< "$dir/.unplaced")"
   mapfile -t rows < <(_rex_receipt_lines)
   for row in ${rows[@]+"${rows[@]}"}; do
     IFS=$'\x1f' read -r f valid pid start scope sess win blk _ <<<"$row"
@@ -943,18 +953,18 @@ _rex_follow_receipts() {
       if [ "$looked" = 0 ]; then
         looked=1
         while IFS= read -r s; do
-          [ -n "$s" ] && [ -z "${seen[$s]:-}" ] || continue
-          seen[$s]="$(_rex_session_blocks "$s")" || { looked=failed; break; }
+          [ -n "$s" ] && [ -z "${_rf_seen[$s]:-}" ] || continue
+          _rf_seen[$s]="$(_rex_session_blocks "$s")" || { looked=failed; break; }
         done <<<"$listed"
       fi
-      if [ "$looked" = 1 ] && [[ $'\n'"$(printf '%s\n' "${seen[@]}")" != *$'\n'"$blk"$'\t'* ]]; then
+      if [ "$looked" = 1 ] && [[ $'\n'"$(printf '%s\n' "${_rf_seen[@]}")" != *$'\n'"$blk"$'\t'* ]]; then
         keep+="$line"$'\n'; continue
       fi
     fi
     if [ -n "$sess" ] && _rex_live_is "$pid" "$start"; then
-      [ -n "${seen[$sess]+x}" ] || seen[$sess]="$(_rex_session_blocks "$sess")" || true
+      [ -n "${_rf_seen[$sess]+x}" ] || _rf_seen[$sess]="$(_rex_session_blocks "$sess")" || true
       at=$'\n'"$blk"$'\t'; [ "$scope" != window ] || at+="$win"$'\n'
-      [[ $'\n'"${seen[$sess]}"$'\n' != *"$at"* ]] || continue
+      [[ $'\n'"${_rf_seen[$sess]}"$'\n' != *"$at"* ]] || continue
     fi
     rc=0; ( _regroup_hold "$f" || exit 3; [ -f "$f" ] || exit 0; _rex_reconcile_receipt "$f" ) || rc=$?
     case "$rc" in
@@ -965,6 +975,15 @@ _rex_follow_receipts() {
       *) return 0 ;;
     esac
   done
+  # The sweeps of this pass may take what was read here (b281): a session is skipped only for a live receipt whose
+  # block it listed at the read, and reconciling a receipt or restoring a resume never takes a block out of a session.
+  if [ -n "${1:-}" ]; then
+    local -n held="$1"
+    held=()
+    if [ "${#_rf_seen[@]}" -gt 0 ]; then
+      for s in "${!_rf_seen[@]}"; do held[$s]="${_rf_seen[$s]}"; done
+    fi
+  fi
   old="$(printf '%s' "$named")"
   [ "$(printf '%s' "$keep")" = "$old" ] && return 0
   if [ -z "$keep" ]; then rm -f -- "$dir/.unplaced"; return 0; fi
@@ -979,6 +998,22 @@ _rex_session_blocks() { # <session>
     reduce ((.windows // [])[] | .window_id as $w | .layers[]?.blocks[]? | {b: (.block_id | tostring), w: $w}) as $x
       ({}; if has($x.b) then . else .[$x.b] = $x.w end)
     | to_entries[] | [.key, .value] | @tsv' <<<"$j" 2>/dev/null || return 2
+}
+# Whether a live receipt holds one of a session's terminals: <blocks> are the terminals as _rex_session_blocks
+# reads them (block TAB window, a line each), <rows> the receipt rows (_rex_receipt_rows). The first row of a block
+# is the one _rex_session_idle reads, and a live one makes the session not idle: rc 0 then; 1 when no block says so,
+# which is no answer either way (b281).
+_rex_rows_busy() { # <blocks> <rows>
+  local b w rn rb rs rp rl
+  while IFS=$'\t' read -r b w; do
+    [ -n "$b" ] || continue
+    while IFS=$'\t' read -r rn rb rs rp rl; do
+      [ "$rb" = "$b" ] || continue
+      [ "$rl" = 1 ] && return 0
+      break
+    done <<<"$2"
+  done <<<"$1"
+  return 1
 }
 # A RESTART OR A LAUNCH IS IN PROGRESS, and the sweep takes no session while one
 # is: a receipt a restart has set aside (.replacing), a launch whose receipt is not
@@ -1022,9 +1057,11 @@ _rex_session_unlisted() { # <session>
 # every session (rex client inspect lists each session under it, and Rex 1.0.1 has no
 # per-session focus field), so a client's presence says nothing about one session.
 # An empty product session closes, and the owner is told once (rex_sweep_notice_tick).
-_rex_sweep_sessions() {
+_rex_sweep_sessions() { # [<array name>]: what the pass read of each session (_rex_follow_receipts), used and cleared as sessions close
   local s insp rows products listed
   local -a ids=() mine=()
+  local -A _no_held=()
+  local -n held="${1:-_no_held}"
   products="$(rex_product_session_ids)"
   [ -n "$products" ] || return 0
   _rex_sweep_held && return 0
@@ -1036,10 +1073,14 @@ _rex_sweep_sessions() {
   [ ${#mine[@]} -gt 0 ] || return 0
   rows="$(_rex_receipt_rows)"
   for s in ${mine[@]+"${mine[@]}"}; do
+    # a session the pass's receipt check read with a live agent's terminal in it is not idle on these rows, which is
+    # all _rex_session_idle decides: it is not inspected again (b281)
+    if [ -n "${held[$s]+x}" ] && _rex_rows_busy "${held[$s]}" "$rows"; then continue; fi
     insp="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || continue
     jq -e '(.windows // []) | type == "array"' <<<"$insp" >/dev/null 2>&1 || continue
     _rex_session_idle "$s" "$insp" "$rows" || continue
     _rex_session_close "$s"
+    held=()
   done
   return 0
 }
@@ -1054,13 +1095,19 @@ _rex_sweep_sessions() {
 # whose work was not all saved, stays for the owner to read. A receipt whose window is
 # already gone goes too, by the same rule. The records are read once, on this host,
 # and only when a finished lane is there to judge.
-_rex_sweep_sandbox_windows() {
-  local dir f sbx gone=""
+_rex_sweep_sandbox_windows() { # [<array name>]: the pass's sessions as the receipt check read them, cleared when a window closes
+  local dir f sbx gone="" re='"sandbox": ?"[^"]'
   local -a lanes=()
+  local -A _no_held=()
+  local -n held="${1:-_no_held}"
   dir="$(_rex_state)"
   compgen -G "$dir/*.json" >/dev/null || return 0
+  # the lanes are looked for first, in the receipts themselves (no process): a pass with none takes no launch lock
+  for f in "$dir"/*.json; do
+    if [ -r "$f" ] && [[ $(<"$f") =~ $re ]]; then lanes+=("$f"); fi
+  done
+  [ ${#lanes[@]} -gt 0 ] || return 0
   _rex_sweep_held && return 0
-  mapfile -t lanes < <(grep -lE '"sandbox": ?"[^"]' -- "$dir"/*.json 2>/dev/null)
   for f in ${lanes[@]+"${lanes[@]}"}; do
     [ ! -L "$f" ] && _rex_receipt_valid "$f" && ! _rex_live "$f" || continue
     if [ -z "$gone" ]; then
@@ -1070,6 +1117,8 @@ _rex_sweep_sandbox_windows() {
     fi
     sbx="$(_rex_lane_window_close "$f" "$gone")" || continue
     c_ok "the Rex window of $(basename "$f" .json) is closed: its sandbox $sbx is gone and its work is saved" >&2
+    # the only way a block leaves a session during the pass: what was read of that session is judged afresh (b281)
+    held=()
   done
   return 0
 }
@@ -3096,9 +3145,10 @@ _rex_restart_cause() { # <old-generation-json>
 # header "owed\t<instance|->\t-".
 rex_generation_tick() {
   local status cur now prev old out rc=0 cause
+  local -A seen_pass=()
   [ -d "$(_rex_state)" ] && command -v "${CEL_REX_BIN:-rex}" >/dev/null 2>&1 || return 0
   _rex_generation_lock || return 0
-  _rex_follow_receipts
+  _rex_follow_receipts seen_pass
   prev="$(jq -c 'select(type == "object" and (.instance | type) == "string" and (.live | type) == "array")' \
     "$(_rex_generation_file)" 2>/dev/null || true)"
   old="$(jq -r '.instance // ""' <<<"${prev:-null}")"
@@ -3123,8 +3173,8 @@ rex_generation_tick() {
     _rex_generation_commit "$status" "$now" || { _rex_generation_unlock; return 1; }
     out="$(_rex_resume_owed)"
     [ -z "$out" ] || printf 'owed\t%s\t-\n%s\n' "$cur" "$out"
-    _rex_sweep_sandbox_windows
-    _rex_sweep_sessions
+    _rex_sweep_sandbox_windows seen_pass
+    _rex_sweep_sessions seen_pass
     _rex_generation_unlock; return 0
   fi
   cause="$(_rex_restart_cause "$prev")"

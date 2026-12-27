@@ -1451,6 +1451,28 @@ test_an_omp_agent_whose_models_fail_is_named_once_with_its_restart_and_clears() 
   _rg_down
 }
 
+# A pid's newest omp log decides (b281): a failure in an older log of the same process does not name the agent once
+# its newest log is clean, and a failure in the newest one names it whatever the older logs say.
+test_an_omp_failure_is_judged_on_the_newest_log_of_its_process() {
+  _rg_setup
+  _rg_agent alpha-lane solo idle "$(_rg_line alpha)"
+  local a doc rc=0
+  a="$(jq -r .pid "$CEL_REX_STATE/alpha-lane.json")"
+  export CEL_PROC_ROOT="$RT/proc" CEL_OMP_LOG_DIR="$RT/logs"; mkdir -p "$CEL_PROC_ROOT" "$RT/logs"
+  source "$CEL_ROOT/lib/doctor.sh"
+  printf '%s\n' "$(_rg_no_key "$a" 60)" > "$RT/logs/omp.2026-12-21.$a.log"
+  : > "$RT/logs/omp.2026-12-22.$a.log"
+  doc="$(doctor_omp_failure_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
+  assert_eq "$doc" "" || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
+  printf '%s\n' "$(_rg_no_key "$a" 60)" > "$RT/logs/omp.2026-12-22.$a.log"
+  rc=0; doc="$(doctor_omp_failure_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { unset CEL_PROC_ROOT CEL_OMP_LOG_DIR; _rg_down; return 1; }
+  assert_contains "$doc" "alpha-lane (solo) is failing its model calls: a model call found no API key for provider celgw"
+  unset CEL_PROC_ROOT CEL_OMP_LOG_DIR
+  _rg_down
+}
+
 # A models.yml load failure is logged once per reload, and an idle broken agent logs
 # nothing more: it stands until the file is rewritten after the line, not for a
 # window (b223 follow-up). A dead agent is never named.
