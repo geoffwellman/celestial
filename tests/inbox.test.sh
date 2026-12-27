@@ -2030,6 +2030,67 @@ test_wait_tells_a_new_trouble_after_a_repair_nobody_watched() {
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
 
+# b279 review: a trouble that is not the mailbox file's (here root's cursor) lasts while others go on sending: new mail in
+# the mailbox is no repair, so the next wait is as quiet as it is without it.
+test_wait_is_quiet_about_a_told_cursor_fault_while_mail_arrives() {
+  rt_mail_cannot_switch "puts a folder in a cursor file's place" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC
+  out="$(mktemp)"
+  mkdir "$CEL_INBOX_DIR/demo.root.cursor"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  _cel_inbox send widget-b "more" --from w1:p1 --workspace demo >/dev/null 2>&1
+  _trouble_wait_run "$out" 1 4
+  [ "$WRC" = 3 ] && ! grep -q 'cannot be read' "$out" || bad="${bad:-the next wait told the same trouble again for new mail (rc $WRC): $(cat "$out")}"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: a reader that has read its mail knows the trouble is over, so the next one is told, though the mailbox file
+# is just as it was at the first.
+test_wait_tells_a_new_cursor_fault_after_the_reader_has_read() {
+  rt_mail_cannot_switch "puts a folder in a cursor file's place" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC
+  out="$(mktemp)"
+  mkdir "$CEL_INBOX_DIR/demo.root.cursor"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  rmdir "$CEL_INBOX_DIR/demo.root.cursor"
+  CEL_INBOX_ME=root "$CEL_ROOT/bin/cel" inbox read --for root --workspace demo >/dev/null 2>&1 || bad="${bad:-the mended mailbox did not read}"
+  rm -f "$CEL_INBOX_DIR/demo.root.cursor"; mkdir "$CEL_INBOX_DIR/demo.root.cursor"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="${bad:-the next wait kept quiet about a new trouble (rc $WRC): $(cat "$out")}"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: the same for a store. Its mailbox file is closed and does not move with a repair of the store, so the store
+# file is looked at too.
+test_wait_tells_a_new_trouble_of_a_store_after_a_repair_nobody_watched() {
+  rt_mail_cannot_switch "writes the mailbox file itself, and switches it" && return 0
+  _inbox_sandbox
+  : > "$CEL_INBOX_DIR/demo.jsonl"
+  CEL_ROLE=core CEL_INBOX_DIR="$CEL_INBOX_DIR" "$CEL_ROOT/bin/cel" store switch demo >/dev/null 2>&1 \
+    || { echo "could not switch demo"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  local out bad="" WRC mode
+  out="$(mktemp)"; mode="$(stat -c %a "$CEL_INBOX_DIR/demo.db")"
+  chmod 000 "$CEL_INBOX_DIR/demo.db"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  _trouble_wait_run "$out" 1 4
+  [ "$WRC" = 3 ] || bad="${bad:-the next wait told the same trouble again (rc $WRC): $(cat "$out")}"
+  chmod "$mode" "$CEL_INBOX_DIR/demo.db"; sleep 0.3; chmod 000 "$CEL_INBOX_DIR/demo.db"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="${bad:-the next wait kept quiet about a new trouble (rc $WRC): $(cat "$out")}"
+  chmod "$mode" "$CEL_INBOX_DIR/demo.db"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
 # b279 review: a record a wait keeps of a told trouble ends after a day, whatever the mailbox says: the trouble is
 # still the same here (no repair), and the record is made a day and more old; the next wait tells it again.
 test_wait_forgets_a_record_of_a_told_trouble_older_than_a_day() {
