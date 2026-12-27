@@ -54,6 +54,36 @@ fn closing_a_file_and_looking_at_it_move_no_access_time() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A workspace whose store is gone is refused before its closed mailbox is opened, by the
+/// steward's look and by a reader and a writer. Opening it would move its change time, by
+/// which a wait knows the trouble it has told of from a new one (cel-inbox's watch.rs): each
+/// tick would then wake every idle agent of the workspace again.
+#[test]
+fn a_workspace_whose_store_is_gone_is_refused_without_opening_its_closed_mailbox() {
+    use std::os::unix::fs::MetadataExt;
+    let d = folder("refused-unopened");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    for f in ["w.db", "w.db-wal", "w.db-shm"] {
+        let _ = std::fs::remove_file(d.join(f));
+    }
+    let changed = || {
+        let m = std::fs::metadata(d.join("w.jsonl")).unwrap();
+        (m.mode() & 0o777, m.ctime(), m.ctime_nsec())
+    };
+    let was = changed();
+    assert_eq!(was.0, 0, "the mailbox is closed");
+    // longer than a step of the clock a change time is taken from
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(reconcile(&d, WS).is_err(), "the steward's look is refused");
+    let mb = cel_store::mixed::open(&d);
+    assert!(mb.hold(WS).is_err(), "a writer is refused");
+    assert!(mb.follow(WS).new_lines().is_empty(), "a reader has nothing");
+    assert_eq!(changed(), was, "none of them opened the closed mailbox");
+    drop(mb);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// The modes a switched and brought-back workspace has, as `seed` gave them.
 fn assert_modes_as_seeded(d: &std::path::Path) {
     assert_eq!(mode(&d.join("w.jsonl")), 0o644, "the mailbox's mode");
