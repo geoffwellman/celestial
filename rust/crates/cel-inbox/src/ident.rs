@@ -417,12 +417,16 @@ impl Ctx {
     }
 
     /// The registered workspaces as the registry has them at this moment; None when it
-    /// is not there or cannot be read, which is not the same as an empty one.
+    /// is not there or cannot be read, which is not the same as an empty one. A file with
+    /// no document in it (cut to nothing by an editor or a full disk) says nothing about
+    /// workspaces and is not read either; `workspaces: {}` says that there are none.
     pub fn registry_now(&self) -> Option<Vec<String>> {
         if let Some(w) = &self.sandbox {
             return Some(vec![w.clone()]);
         }
-        let script = ". \"$L/registry.sh\"; [ -f \"$CEL_REGISTRY\" ] && registry_names 2>/dev/null";
+        let script = ". \"$L/registry.sh\"; [ -f \"$CEL_REGISTRY\" ] && names=\"$(registry_names 2>/dev/null)\" || exit 1; \
+            [ -n \"$names\" ] || [ \"$(_yqr -r '.workspaces | type' \"$CEL_REGISTRY\" 2>/dev/null)\" = object ] || exit 1; \
+            printf '%s\\n' \"$names\"";
         let (true, out) = bash(script, &[], false) else {
             return None;
         };

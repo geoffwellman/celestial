@@ -2114,6 +2114,26 @@ test_watch_keeps_what_it_follows_while_the_registry_cannot_be_read() {
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
 
+# A registry cut to nothing (an editor that truncates first, a full disk) has no document: it is
+# not one that lists no workspace. The watch keeps what it follows until the file is back.
+test_watch_keeps_what_it_follows_while_the_registry_is_an_empty_file() {
+  _inbox_registry_fixture
+  local out bad=""; out="$(mktemp)"
+  _every_watch_start "$out"
+  sleep 1.5; : > "$CEL_REGISTRY"
+  sleep 0.2; _say alpha "with an empty registry"; _say beta "with an empty registry"
+  sleep 1.5; printf '# only a comment\n' > "$CEL_REGISTRY"
+  sleep 0.2; _say alpha "with a comment for a registry"
+  sleep 1.5; _registry_of alpha beta
+  sleep 5; _say beta "after the mend"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" 'with an empty registry')" = 2 ] || bad="it let go of what it followed: $(cat "$out")"
+  [ "$(_told "$out" 'with a comment for a registry')" = 1 ] || bad="${bad:-a registry with no document was read as an empty one: $(cat "$out")}"
+  [ "$(_told "$out" 'after the mend')" = 1 ] || bad="${bad:-after the mend: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
 # One wait for root on demo, run to its end (limit <1> secs, max <2> secs); its status in WRC.
 _trouble_wait_run() { # <out> <limit> <max>
   # A wait that stops exits 4: its status is kept here, not taken for a failure under set -e.
