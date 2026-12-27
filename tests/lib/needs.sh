@@ -24,6 +24,13 @@ needs_chrome() {
   return 1
 }
 
+# A test of the real Docker engine: a sandbox has none, and nor does every box.
+needs_docker() {
+  ! docker info >/dev/null 2>&1 || return 0
+  echo "note: stepped aside: Docker is not usable here (docker info failed)"
+  return 1
+}
+
 # worktree.useRelativePaths came with git 2.48; an older git writes the entry absolute whatever the setting says. git gives its usage
 # only inside a repo, and a test's folder need not be one.
 needs_git_relative_worktrees() {

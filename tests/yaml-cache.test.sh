@@ -75,7 +75,7 @@ test_yaml_cache_a_read_is_a_use_that_is_recorded_on_the_entry() {
   # On a noatime mount a read records no access time at all (the mount says so, and no read can change
   # that): the assertion is skipped there, and the entry is then made again once a week, which is harmless.
   if findmnt -T "$T" -no OPTIONS | grep -qw noatime; then
-    echo "access-time assertion skipped: $T is on a noatime mount, where a read records no access time"
+    echo "note: the access time was not checked: $T is on a noatime mount, where a read records none"
   else
     now="$(date +%s)"
     at="$(stat -c %X -- "$e")"

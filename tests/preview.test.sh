@@ -108,7 +108,6 @@ test_preview_on_the_tailnet_also_prints_localhost_and_forwards_it() {
 # the forwarder itself, against 127.0.0.2 standing in for the tailnet address;
 # it listens on 127.0.0.1 at the app's own port, so that port is a reserved one
 test_preview_forward_exits_visibly_when_the_app_never_answers() {
-  command -v node >/dev/null || return 0
   local port err rc=0
   port_reserve port || return 1
   err="$(CEL_PREVIEW_FORWARD_TRIES=3 CEL_PREVIEW_FORWARD_DELAY_MS=20 \
@@ -119,7 +118,6 @@ test_preview_forward_exits_visibly_when_the_app_never_answers() {
 }
 
 test_preview_forward_relays_once_the_app_answers() {
-  command -v node >/dev/null || return 0
   local out port
   port_reserve port || return 1
   out="$(PORT="$port" FWD="$CEL_ROOT/tools/preview/forward.mjs" timeout 10 node -e '

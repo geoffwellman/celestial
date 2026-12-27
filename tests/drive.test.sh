@@ -17,7 +17,6 @@ $1"
 }
 
 test_drive_omp_follows_active_leaf_and_folds() {
-  command -v node >/dev/null || return 0
   local out
   out="$(_tr 'const ev = T.parseText(fs.readFileSync(process.env.FX + "/omp.jsonl","utf8"), "omp");
 console.log(JSON.stringify(ev));')"
@@ -35,7 +34,6 @@ console.log(JSON.stringify(ev));')"
 }
 
 test_drive_redacts_secret_shaped_strings() {
-  command -v node >/dev/null || return 0
   local out
   out="$(_tr 'const ev = T.parseText(fs.readFileSync(process.env.FX + "/omp.jsonl","utf8"), "omp");
 console.log(ev[ev.length-1].text);')"
@@ -49,7 +47,6 @@ console.log(ev[ev.length-1].text);')"
 }
 
 test_drive_claude_runtime_normalises() {
-  command -v node >/dev/null || return 0
   local out
   out="$(_tr 'console.log(JSON.stringify(T.parseText(fs.readFileSync(process.env.FX + "/claude.jsonl","utf8"), "claude")));')"
   assert_eq "$(jq -r 'map(.kind)|join(",")' <<<"$out")" "user,assistant,tool"
@@ -58,7 +55,6 @@ test_drive_claude_runtime_normalises() {
 }
 
 test_drive_pi_1_2_session_parses_inbox_wake_event() {
-  command -v node >/dev/null || return 0
   local out
   out="$(_tr 'console.log(JSON.stringify(T.parseText(fs.readFileSync(process.env.FX + "/pi-1.2.0.jsonl","utf8"), "pi")));')"
   assert_eq "$(jq -r 'map(.kind)|join(",")' <<<"$out")" "system,tool,assistant"
@@ -71,7 +67,6 @@ test_drive_pi_1_2_session_parses_inbox_wake_event() {
 
 }
 test_drive_tailer_partial_line_swap_and_shrink() {
-  command -v node >/dev/null || return 0
   local d; d="$(mktemp -d)"
   local out
   out="$(D="$d" _tr 'const p = process.env.D + "/s.jsonl";
@@ -94,7 +89,6 @@ console.log(r.join(" "));')"
 }
 
 test_drive_tailer_keeps_a_codepoint_split_across_polls() {
-  command -v node >/dev/null || return 0
   local d; d="$(mktemp -d)"
   local out
   out="$(D="$d" _tr 'const p = process.env.D + "/s.jsonl";
@@ -113,7 +107,6 @@ console.log(r.join(" / "));')"
 }
 
 test_drive_tail_of_a_13mb_file_reads_only_new_bytes() {
-  command -v node >/dev/null || return 0
   local d; d="$(mktemp -d)"
   local out
   out="$(D="$d" _tr 'const p = process.env.D + "/big.jsonl";
@@ -159,7 +152,6 @@ EOF
 _cel() { PATH="$T/bin:$PATH" CEL_INBOX_DIR="$T/inbox" CEL_REGISTRY="$T/registry.yaml" CEL_REX_STATE="$T/rex" "$CEL_ROOT/bin/cel" "$@"; }
 
 test_drive_list_reads_the_inventory_not_fleet() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   local out; out="$(_cel agent list --orchestrators --json)"
   assert_eq "$(jq -r 'length' <<<"$out")" "1"
@@ -174,7 +166,6 @@ test_drive_list_reads_the_inventory_not_fleet() {
 }
 
 test_drive_tail_json_and_since() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   local out; out="$(_cel agent tail widget-orch --json)"
   assert_eq "$(jq -sr 'map(.kind)|join(",")' <<<"$out")" "user,thinking,assistant,tool,compaction,system,assistant"
@@ -215,7 +206,6 @@ _drive_follow_stop() { # <pid>
 }
 
 test_drive_tail_follow_sees_new_turns_and_session_swap() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   local pid; pid="$(_drive_follow_start --since a4)"
   sleep 1.5
@@ -233,7 +223,6 @@ test_drive_tail_follow_sees_new_turns_and_session_swap() {
 }
 
 test_drive_send_is_owner_mail_with_three_receipt_states() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   local id; id="$(_cel agent send widget-orch "ship WG-9" --json 2>/dev/null | jq -r .id)"
   [ -n "$id" ] && [ "$id" != null ] || { echo "no id"; rm -rf "$T"; return 1; }
@@ -250,7 +239,6 @@ test_drive_send_is_owner_mail_with_three_receipt_states() {
 
 # Its message speaks as the owner, so only his shell and his dashboard send one: an agent that runs it is refused (b278).
 test_drive_send_is_refused_to_an_agent() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   local out role rc
   for role in solo core; do
@@ -264,7 +252,6 @@ test_drive_send_is_refused_to_an_agent() {
 }
 
 test_drive_send_refuses_an_unknown_orchestrator() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   assert_fails _cel agent send nobody-orch "hi"
   [ ! -s "$T/inbox/alpha.jsonl" ] || { echo "mailed a stranger"; rm -rf "$T"; return 1; }
@@ -273,7 +260,6 @@ test_drive_send_refuses_an_unknown_orchestrator() {
 
 # A tail of an agent the inventory does not hold says so, and names the command that lists every agent.
 test_drive_tail_names_a_missing_agent_as_cel_agent_list_all() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   local out
   out="$(_cel agent tail nobody-lead 2>&1)" && { echo "tail found a stranger"; rm -rf "$T"; return 1; }
@@ -285,7 +271,6 @@ test_drive_tail_names_a_missing_agent_as_cel_agent_list_all() {
 # (`cel agent list --json`), its conversation read from the session its receipt
 # records, and owner mail to it accepted - never a keystroke into either.
 test_drive_lists_tails_and_mails_a_rex_orchestrator() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   mkdir -p "$T/ws/alpha/repos/gadget" "$T/rex"
   cp "$FX/omp.jsonl" "$T/rex-session.jsonl"
@@ -313,7 +298,6 @@ test_drive_lists_tails_and_mails_a_rex_orchestrator() {
 # is the transcript, a Claude agent's id is under its project directory, and
 # any other id (an OpenCode ses_) names no file the drive reads.
 test_drive_session_path_of_a_rex_receipt() {
-  command -v node >/dev/null || return 0
   local out
   out="$(_tr 'console.log(JSON.stringify([
   T.sessionPath({value: "/s/omp.jsonl"}, "/w/a", "omp", "/h"),
@@ -326,7 +310,6 @@ test_drive_session_path_of_a_rex_receipt() {
 # A secret cut in half by the 80-char tool summary must still
 # be masked - redact first, then clip - and JSON and quoted forms count too.
 test_drive_redacts_before_clipping_tool_summaries() {
-  command -v node >/dev/null || return 0
   local out
   out="$(_tr 'const tok = "gh" + "p_" + "A".repeat(36);
 const line = JSON.stringify({type:"message",id:"q1",parentId:null,message:{role:"assistant",content:[{type:"toolCall",id:"t9",name:"bash",arguments:{command:"x".repeat(60) + " " + tok}}]}});
@@ -336,7 +319,6 @@ console.log(T.parseText(line, "omp")[0].tool.summary);')"
 }
 
 test_drive_redacts_json_and_quoted_secret_forms() {
-  command -v node >/dev/null || return 0
   local out
   out="$(_tr 'console.log(T.redact(String.raw`{"token":"tok123 value", "apiKey": "abc def", "password":"pw1"} WIDGET_SECRET="a b c" export GADGET_TOKEN='"'"'x y'"'"' api_key = "spaced out"`));')"
   local s; for s in tok123 "abc def" pw1 "a b c" "x y" "spaced out"; do
@@ -349,7 +331,6 @@ test_drive_redacts_json_and_quoted_secret_forms() {
 
 # deterministic: whatever the follower spawned is gone when the stop returns
 test_drive_follow_stop_leaves_no_process_of_the_fixture() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   local pid; pid="$(_drive_follow_start --since a4)"
   sleep 1.5
@@ -363,7 +344,6 @@ test_drive_follow_stop_leaves_no_process_of_the_fixture() {
 # `cel agent tail` reads any agent that has a conversation - a lead, a lane, core or a reviewer - not only an
 # orchestrator. The orchestrator list (`cel agent list --orchestrators`) stays what it was.
 test_drive_tail_reads_a_lane_not_only_an_orchestrator() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   cp "$FX/omp.jsonl" "$T/lane.jsonl"
   jq --arg s "$T/lane.jsonl" '.result.agents += [{"agent":"omp","agent_session":{"kind":"path","value":$s},"agent_status":"working","cwd":"/tmp","name":"widget-lane","pane_id":"w1:p3"}]' \
@@ -378,7 +358,6 @@ test_drive_tail_reads_a_lane_not_only_an_orchestrator() {
 # `cel agent list --all --json` is every agent with a conversation (what the room reads), not only the orchestrators:
 # a lead, a lane and a reviewer are on it beside the orchestrator.
 test_drive_list_all_includes_a_lead_a_lane_and_a_reviewer() {
-  command -v node >/dev/null || return 0
   _drive_fixture
   cp "$FX/omp.jsonl" "$T/lane.jsonl"
   jq --arg s "$T/lane.jsonl" '.result.agents += [

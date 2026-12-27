@@ -498,7 +498,6 @@ test_reviewer_registry_update_is_refused_while_another_writer_holds_it() {
 # 2>/dev/null` pointed the caller's stderr at /dev/null for the rest of the
 # process, so every warning after a registry write vanished.
 test_regression_reviewer_registry_write_leaves_later_stderr_visible() {
-  have flock || return 0
   _ws; _reviewers_fixture
   local err
   err="$( { reviewers_record "$T" widget 71 w1:p3 widget-pr-71-review >/dev/null; printf 'later-stderr\n' >&2; } 2>&1 )"

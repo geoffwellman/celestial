@@ -10,6 +10,7 @@
 # The free space is a stub df too (FAKE_FREE_BYTES), so no floor depends on the box's disk.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/assert.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 
 _SI_GIB=1073741824   # one GiB in bytes: the floors and sizes below are whole GiB
 _si_fixture() { # -> T, with T/root/docker/sandbox-base/Dockerfile, T/bin/docker and T/dfbin/df
@@ -284,9 +285,7 @@ test_sandbox_image_doctor_says_a_missing_image_needs_room() {
 }
 
 test_sandbox_image_has_python_pip_venv_and_a_compiler() {
-  if ! docker info >/dev/null 2>&1; then
-    echo "skipped: Docker is not usable here (docker info failed)"; return 0
-  fi
+  needs_docker || return 0
   source "$CEL_ROOT/tests/lib/sandbox-image.sh"
   local tag d out; tag="$(sandbox_image_tag)"; d="$(mktemp -d)"
   sandbox_image_build "$d/build.log" || { echo "image build failed:"; tail -20 "$d/build.log"; return 1; }
@@ -294,7 +293,7 @@ test_sandbox_image_has_python_pip_venv_and_a_compiler() {
   # needs python3 on the host.
   local wheel=1
   if ! command -v python3 >/dev/null 2>&1; then
-    wheel=0; echo "skipped: no python3 on the host to build the test wheel"
+    wheel=0; echo "note: no python3 here to build the test wheel, so pip's own install was not checked"
   else
   python3 - "$d" <<'PY'
 import sys, zipfile
@@ -385,9 +384,7 @@ test_sandbox_image_jq_and_gh_pins_are_agents_yamls() {
 # THE IMAGE HAS WHAT THE SUITE AND CEL'S COMMANDS NEED: a suite run in a sandbox gives CI's results, and a cel command there prints what
 # it prints on the box. The least jq is cel's own floor, the least Node the one CI tests on.
 test_sandbox_image_has_what_the_suite_and_cel_need() {
-  if ! docker info >/dev/null 2>&1; then
-    echo "skipped: Docker is not usable here (docker info failed)"; return 0
-  fi
+  needs_docker || return 0
   source "$CEL_ROOT/tests/lib/sandbox-image.sh"
   local tag d node out rc; tag="$(sandbox_image_tag)"; d="$(mktemp -d)"
   sandbox_image_build "$d/build.log" || { echo "image build failed:"; tail -20 "$d/build.log"; return 1; }
@@ -405,9 +402,7 @@ test_sandbox_image_has_what_the_suite_and_cel_need() {
 }
 
 test_sandbox_image_builds_rust_offline_at_the_toolchain_files_version() {
-  if ! docker info >/dev/null 2>&1; then
-    echo "skipped: Docker is not usable here (docker info failed)"; return 0
-  fi
+  needs_docker || return 0
   source "$CEL_ROOT/tests/lib/sandbox-image.sh"
   local tag d out want; tag="$(sandbox_image_tag)"; d="$(mktemp -d)"
   want="$(_tc_value channel)"

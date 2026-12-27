@@ -380,7 +380,6 @@ test_regression_afk_on_and_off_replace_the_state_file_atomically() {
 # Concurrent autonomous acts append one whole line each: the append waits on
 # the log lock.
 test_regression_afk_record_waits_for_the_log_lock() {
-  have flock || return 0
   _afk_setup
   mkdir -p "$CEL_AFK_STATE"
   local lock="$CEL_AFK_STATE/log.lock" holder i rc=0

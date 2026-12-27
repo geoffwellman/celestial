@@ -364,7 +364,7 @@ _wd_cmd() { # <commit> <verb>
 # test that uses it says so and stands down first.
 _wd_not_as_root() { # <test>
   [ "$(id -u)" = 0 ] || return 1
-  echo "  skip $1: the fake root needs a non-root suite user (running as uid 0)" >&2
+  echo "note: stepped aside: $1 installs into a fake root, which needs a suite user who is not root"
 }
 # Every test here that builds the fake root or names it stands down as root -
 # a new one that forgets would install into the real system paths.

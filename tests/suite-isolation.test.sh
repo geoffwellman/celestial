@@ -96,7 +96,7 @@ test_a3_python_urllib_reaches_the_proxy() {
 # (a, bun) Bun's fetch honours the proxy variables too, where bun is installed on the box.
 test_a4_bun_fetch_reaches_the_proxy() {
   _iso_fence_on || return 1
-  command -v bun >/dev/null 2>&1 || { echo "bun is not installed on this box: not run"; return 0; }
+  command -v bun >/dev/null 2>&1 || { echo "note: stepped aside: bun is not installed here"; return 0; }
   local out="" rc=0 seen
   _iso_start_proxy || return 1
   out="$( export http_proxy="$_ISO_PX" HTTP_PROXY="$_ISO_PX"; bun -e "fetch('http://$_ISO_HOST/').then(() => process.exit(0), (e) => { console.error(e.code || e.message); process.exit(3); })" 2>&1 )" || rc=$?

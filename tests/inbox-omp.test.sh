@@ -54,7 +54,6 @@ JS
 }
 
 test_omp_inbox_hook_notifies_drains_once_and_cleans_up() {
-  command -v node >/dev/null || return 0
   local d; d="$(mktemp -d)"
   local out; out="$(_omp_inbox_harness "$d")"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
@@ -79,7 +78,6 @@ test_omp_inbox_hook_notifies_drains_once_and_cleans_up() {
 # A repeat reads the same in the text an agent is woken with and in `cel inbox read` (b232): what is new, then the
 # dated total.
 test_omp_inbox_hook_says_a_repeat_as_the_read_does() {
-  command -v node >/dev/null || return 0
   local d said out i; d="$(mktemp -d)"
   jq -nc '{id:"100",ts:"2026-11-15T09:00:00+11:00",to:"widget-orch",from:"steward",kind:"blocked",message:"a server"}' > "$d/demo.jsonl"
   for i in 101 102 103; do
@@ -140,7 +138,6 @@ JS
 _wake() { command -v node >/dev/null || return 1; local d; d="$(mktemp -d)"; _omp_wake_harness "$d" "$1"; rm -rf "$d"; }
 
 test_omp_inbox_idle_empty_composer_wakes_once() {
-  command -v node >/dev/null || return 0
   local out; out="$(_wake idle)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "1"
@@ -152,7 +149,6 @@ test_omp_inbox_idle_empty_composer_wakes_once() {
 
 # Idle reviewer mail wakes by the alias set by cel agent start reviewer.
 test_pi_reviewer_inbox_mail_wakes_without_user_input() {
-  command -v node >/dev/null || return 0
   local d out
   d="$(mktemp -d)"
   out="$(_omp_wake_harness "$d" idle widget-pr-12-review)"
@@ -164,7 +160,6 @@ test_pi_reviewer_inbox_mail_wakes_without_user_input() {
 }
 
 test_omp_inbox_draft_is_notify_only() {
-  command -v node >/dev/null || return 0
   local out; out="$(_wake draft)"
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "0"
   assert_eq "$(jq -r '.notes' <<<"$out")" "1"
@@ -172,14 +167,12 @@ test_omp_inbox_draft_is_notify_only() {
 }
 
 test_omp_inbox_streaming_is_notify_only() {
-  command -v node >/dev/null || return 0
   local out; out="$(_wake streaming)"
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "0"
   assert_contains "$(jq -r '.turn.message.content' <<<"$out")" "msg-0"
 }
 
 test_omp_inbox_burst_coalesces_to_one_turn() {
-  command -v node >/dev/null || return 0
   local out; out="$(_wake burst)"
   assert_eq "$(jq -r '.sentBefore' <<<"$out")" "1"
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "1"
@@ -187,7 +180,6 @@ test_omp_inbox_burst_coalesces_to_one_turn() {
 }
 
 test_omp_inbox_ctx_throwing_falls_back_to_notify() {
-  command -v node >/dev/null || return 0
   local out; out="$(_wake throws)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "0"
@@ -202,8 +194,8 @@ _assert_failed_send_keeps_mail() {
   assert_contains "$(jq -r '.sent[1].m.content' <<<"$out")" "msg-0" # and carries the lost mail
   assert_contains "$(jq -r '.sent[1].m.content' <<<"$out")" "msg-next"
 }
-test_omp_inbox_throwing_send_keeps_mail_and_rearms() { command -v node >/dev/null || return 0; _assert_failed_send_keeps_mail sendthrows; }
-test_omp_inbox_rejecting_send_keeps_mail_and_rearms() { command -v node >/dev/null || return 0; _assert_failed_send_keeps_mail sendrejects; }
+test_omp_inbox_throwing_send_keeps_mail_and_rearms() { _assert_failed_send_keeps_mail sendthrows; }
+test_omp_inbox_rejecting_send_keeps_mail_and_rearms() { _assert_failed_send_keeps_mail sendrejects; }
 
 # Mail ALREADY waiting when the session starts produces no watcher line (the
 # watcher only reacts to new lines), so session_start arms the same coalesced
@@ -237,7 +229,6 @@ JS
 _backlog() { local d; d="$(mktemp -d)"; _omp_backlog_harness "$d" "$1"; rm -rf "$d"; }
 
 test_omp_inbox_backlog_at_start_wakes_idle_session_once() {
-  command -v node >/dev/null || return 0
   local out; out="$(_backlog idle)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "1"
@@ -248,7 +239,6 @@ test_omp_inbox_backlog_at_start_wakes_idle_session_once() {
 }
 
 test_omp_inbox_backlog_with_a_draft_only_notifies() {
-  command -v node >/dev/null || return 0
   local out; out="$(_backlog draft)"
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "0"
   assert_contains "$(jq -r '[.notes[].m]|join(" ")' <<<"$out")" "unread"
@@ -256,7 +246,6 @@ test_omp_inbox_backlog_with_a_draft_only_notifies() {
 }
 
 test_omp_inbox_no_backlog_no_wake() {
-  command -v node >/dev/null || return 0
   local out; out="$(_backlog none)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "0"
@@ -267,7 +256,6 @@ test_omp_inbox_no_backlog_no_wake() {
 # error, and the count is what the hook asks first. A count that fails must
 # still read, so the agent is told the mailbox is corrupt - once, not per turn.
 test_omp_inbox_corrupt_mailbox_reaches_the_agent_once() {
-  command -v node >/dev/null || return 0
   local out; out="$(_backlog corrupt)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "1"
@@ -470,7 +458,6 @@ _delivery() {
 _sent_text() { jq -r '[.sent[].m.content]|join("\n")' <<<"$1"; }
 
 test_omp_inbox_orch_gets_its_mail_from_another_workspace_only_its_own() {
-  command -v node >/dev/null || return 0
   local out; out="$(_delivery cross-ws)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "1"
@@ -483,7 +470,6 @@ test_omp_inbox_orch_gets_its_mail_from_another_workspace_only_its_own() {
 }
 
 test_omp_inbox_dead_watcher_is_recovered_and_downtime_mail_lands_once() {
-  command -v node >/dev/null || return 0
   local out; out="$(_delivery watcher-dies)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   [ "$(jq -r '.pid2 // ""' <<<"$out")" != "" ] || { echo "watcher not restarted"; return 1; }
@@ -499,7 +485,6 @@ test_omp_inbox_dead_watcher_is_recovered_and_downtime_mail_lands_once() {
 # was installed then for as long as the agent lives. The steward's old_watchers step ends it, once, and the hook starts
 # one of the installed build; mail sent while none ran wakes the agent like any other, and one of this build is left alone.
 test_omp_inbox_watcher_of_an_old_build_is_replaced_after_an_update_and_no_mail_is_lost() {
-  command -v node >/dev/null || return 0
   local data out b f; data="$(mktemp -d)"
   for b in was now; do
     mkdir -p "$data/cel/bin/$b"
@@ -533,11 +518,9 @@ _assert_healed() { # <report>
   assert_eq "$(jq -r '.alive' <<<"$1")" "false"
 }
 test_omp_inbox_watcher_whose_spawn_failed_is_respawned() {
-  command -v node >/dev/null || return 0
   _assert_healed "$(_delivery spawn-fails)"
 }
 test_omp_inbox_watcher_stays_down_after_shutdown_until_a_new_turn_proves_the_session_went_on() {
-  command -v node >/dev/null || return 0
   local out; out="$(_delivery shutdown-then-turn)"
   assert_eq "$(jq -r '.pidAfterShutdown' <<<"$out")" "0"
   assert_eq "$(jq -r '.pidAfterLateEnd' <<<"$out")" "0"
@@ -546,25 +529,21 @@ test_omp_inbox_watcher_stays_down_after_shutdown_until_a_new_turn_proves_the_ses
 # A reused pid is someone else's process: never read as the watcher, and its
 # process group is never signalled.
 test_omp_inbox_watcher_pid_reused_by_another_child_is_respawned_and_left_alone() {
-  command -v node >/dev/null || return 0
   local out; out="$(_delivery pid-reused)"
   [ "$(jq -r '.pid' <<<"$out")" != "$(jq -r '.otherPid' <<<"$out")" ] || { echo "reused pid read as the watcher"; return 1; }
   assert_eq "$(jq -r '.otherAlive' <<<"$out")" "true"
   _assert_healed "$out"
 }
 test_omp_inbox_watcher_dead_without_exit_event_is_respawned_at_agent_end() {
-  command -v node >/dev/null || return 0
   local out; out="$(_delivery exit-lost)"
   assert_eq "$(jq -r '.pidBeforeTurn' <<<"$out")" "0"
   _assert_healed "$out"
 }
 test_omp_inbox_watcher_dead_without_exit_event_is_respawned_while_idle() {
-  command -v node >/dev/null || return 0
   local out; out="$(CEL_INBOX_WATCH_CHECK_MS=400 _delivery exit-lost-idle)"
   _assert_healed "$out"
 }
 test_omp_inbox_retiring_session_is_not_respawned_until_retirement_fails() {
-  command -v node >/dev/null || return 0
   local out; out="$(_delivery retiring)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -r '.pidWhileRetiring' <<<"$out")" "0"
@@ -576,7 +555,6 @@ test_omp_inbox_retiring_session_is_not_respawned_until_retirement_fails() {
 # a loaded box) arms it at a later agent_end; once armed it is not restarted,
 # and nothing re-arms after session_shutdown.
 test_omp_inbox_reviewer_retirement_session_start_missed_arms_at_agent_end() {
-  command -v node >/dev/null || return 0
   local out; out="$(_delivery retire-late)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -c '.starts' <<<"$out")" "[1,2,3,3,3]"
@@ -586,7 +564,6 @@ test_omp_inbox_reviewer_retirement_session_start_missed_arms_at_agent_end() {
 # Their contexts have agent.kind="sub" and dispose emits session_shutdown;
 # neither event means the native terminal's main session has shut down.
 test_omp_inbox_subagent_lifecycle_cannot_stop_or_consume_the_main_inbox() {
-  command -v node >/dev/null || return 0
   local d out; d="$(mktemp -d)"
   out="$(CEL_INBOX_DIR="$d" CEL_INBOX_ME=widget-orch CEL_INBOX_WS=demo CEL_INBOX_ALL_WS=0 \
     CEL_ROOT="$CEL_ROOT" CEL_INBOX_WATCH_CHECK_MS=100 CEL_INBOX_RESTART_MS=100 \
@@ -680,11 +657,10 @@ _assert_held_then_delivered() {
   assert_contains "$(_sent_text "$out")" "held-msg"
   assert_eq "$(jq -r '.turn' <<<"$out")" "null"
 }
-test_omp_inbox_wake_held_for_draft_lands_once_composer_clears() { command -v node >/dev/null || return 0; _assert_held_then_delivered draft-then-clear; }
-test_omp_inbox_wake_held_for_active_turn_lands_once_idle() { command -v node >/dev/null || return 0; _assert_held_then_delivered busy-then-idle; }
+test_omp_inbox_wake_held_for_draft_lands_once_composer_clears() { _assert_held_then_delivered draft-then-clear; }
+test_omp_inbox_wake_held_for_active_turn_lands_once_idle() { _assert_held_then_delivered busy-then-idle; }
 
 test_omp_inbox_wake_without_agent_end_does_not_strand_later_mail() {
-  command -v node >/dev/null || return 0
   local out; out="$(_delivery no-agent-end)"
   assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
   assert_eq "$(jq -r '.sent|length' <<<"$out")" "2"
@@ -712,7 +688,6 @@ test_inbox_all_workspaces_with_workspace_includes_an_unregistered_one() {
 # a drain that found nothing. It must leave the mail owed so the retry timer
 # delivers it, rather than waiting for the next unrelated event.
 test_omp_inbox_failed_drain_keeps_mail_owed_and_retries() {
-  command -v node >/dev/null || return 0
   local T; T="$(mktemp -d)"; mkdir -p "$T/root/bin"
   cat > "$T/root/bin/cel" <<SH
 if [ "\$2" = read ] && [ -f "$T/fail" ]; then rm -f "$T/fail"; exit 1; fi
@@ -734,7 +709,6 @@ SH
 # to it and not by anyone else's - the pi worker launch sets CEL_INBOX_ME to
 # its own alias.
 test_inbox_hook_worker_identity_wakes_on_its_own_mail_only() {
-  command -v node >/dev/null || return 0
   D="$(mktemp -d)"; REG="$(mktemp -d)"; mkdir -p "$REG/alpha" "$REG/beta"
   printf 'workspaces:\n  alpha:\n    path: %s\n  beta:\n    path: %s\n' "$REG/alpha" "$REG/beta" > "$REG/registry.yaml"
   local out; out="$(CEL_INBOX_ME=widget-wg-7-thing _omp_delivery_harness worker)"
@@ -784,7 +758,6 @@ JS
 }
 
 test_omp_inbox_busy_owner_mail_waits_for_agent_end_and_carries_id() {
-  command -v node >/dev/null || return 0
   local d; d="$(mktemp -d)"
   local out; out="$(_omp_busy_harness "$d")"
   rm -rf "$d"
@@ -891,7 +864,6 @@ JS
 }
 
 test_omp_inbox_hook_in_a_sandbox_is_written_by_cel_agent_and_wakes_an_idle_agent_once() {
-  command -v node >/dev/null || return 0
   _omp_sandbox
   local out args
   args="$(_omp_sandbox_env "$SBX/bin/cel" hooks write pi)" || { echo "cel hooks write pi failed: $args"; rm -rf "$SBX"; return 1; }
@@ -909,7 +881,6 @@ test_omp_inbox_hook_in_a_sandbox_is_written_by_cel_agent_and_wakes_an_idle_agent
 }
 
 test_omp_inbox_hook_in_a_sandbox_never_wakes_over_a_draft_or_a_busy_turn() {
-  command -v node >/dev/null || return 0
   local scen out
   for scen in draft busy; do
     _omp_sandbox
@@ -927,7 +898,6 @@ test_omp_inbox_hook_in_a_sandbox_never_wakes_over_a_draft_or_a_busy_turn() {
 # A send the runtime refuses loses nothing: the mail stays owed and the wake
 # is retried on its own (no new mail, no turn), delivering it once.
 test_omp_inbox_hook_in_a_sandbox_keeps_mail_owed_after_a_failed_send_and_delivers_it_once() {
-  command -v node >/dev/null || return 0
   _omp_sandbox
   local out
   _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
@@ -946,7 +916,6 @@ test_omp_inbox_hook_in_a_sandbox_keeps_mail_owed_after_a_failed_send_and_deliver
 # Several messages in a row, each its own relay pass: one wake, carrying
 # each once; the turn it starts and the time after bring none of it again.
 test_omp_inbox_hook_in_a_sandbox_wakes_once_for_a_burst_and_drains_it_once() {
-  command -v node >/dev/null || return 0
   _omp_sandbox
   local out m
   _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
@@ -986,7 +955,6 @@ _omp_sandbox_turn_end() { # <agent_end messages JSON> -> the hook's report of th
 JS
 }
 test_omp_inbox_hook_in_a_sandbox_reports_a_turn_that_ended_on_an_error() {
-  command -v node >/dev/null || return 0
   _omp_sandbox
   _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
   _omp_sandbox_turn_end '[{"role":"user","content":"carry on"},{"role":"assistant","stopReason":"error","errorMessage":"Connection error.","content":[]}]' \
@@ -1022,7 +990,6 @@ _omp_sandbox_fire() { # <event> <payload JSON> - one pi event, as the hook gets 
 JS
 }
 test_omp_inbox_hook_in_a_sandbox_shows_a_retried_turn_as_working() {
-  command -v node >/dev/null || return 0
   _omp_sandbox
   _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
   _omp_sandbox_fire agent_end '{"messages":[{"role":"user","content":"carry on"},{"role":"assistant","stopReason":"error","errorMessage":"Connection error.","content":[]}]}' \
