@@ -229,6 +229,22 @@ function firstword(x,   n, a, i) {
 function base(w) { sub(/^.*\//, "", w); return w }
 # GROUPS, and the functions down to stays(): which quoted brackets are a search's own text. Each reads by a CLOSED LIST: what is not
 # named here, or not spelled plainly, is not vouched for, and the bracket stays as it was. So a gap in a list costs a false refusal.
+# Is <x> spelled plainly: bare letters and signs, quoted text, and names by themselves ($f, ${f}) that the line sets by an assignment
+# or a `for`, if at all? Not a brace list, $'...', $_, ${f:-...} or a sum: each gives a word that is not to be seen in the line.
+function plain(x,   t, w) {
+  while (x != "") {
+    if (!match(x, /^([ \t]+|[A-Za-z0-9_.\/:,=+@%^~*?<>&-]+|\\.|\047[^\047]*\047|"([^"\\`$]|\\.|\$([A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|[ |)\/]))*\$?"|\$([A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})|\{[ \t]|\{\}|\}|\[\[?[ \t]|\]|!)/)) return 0
+    t = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1)
+    if (t ~ /^[\047\\]/) continue
+    while (match(t, /\$\{?[A-Za-z_][A-Za-z0-9_]*/)) {
+      w = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH); sub(/^\$\{?/, "", w)
+      if (w !~ /^([a-z][a-z0-9_]*|[A-Z][A-Z0-9]?|HOME|PWD|TMPDIR|USER)$/) return 0
+    }
+  }
+  return 1
+}
+# Could a word of <v> begin as an option does: with a dash, a file name that a sign stands for, or either after a name that is empty?
+function dashed(v) { return v ~ /(^|[= \t"\047])(\$\{?[A-Za-z0-9_]+\}?)*[-*?[]/ || v ~ /\\/ }
 # The command of <x>: CW its word and REST what follows, past keywords, `time`, `command`, `timeout 9` and assignments. 1 when there
 # is one, 0 when nothing runs (an assignment, `for f in ...`, `done`), -1 when it is not plain: a name that steers programs (PATH), or
 # a value that could stand for an option.
@@ -239,12 +255,12 @@ function lead(x,   w, v) {
     if (x == "") return 0
     if (match(x, /^([a-z_][a-z0-9_]*|[A-Z][A-Z0-9]?|LC_[A-Z]+|LANG|TZ)=("[^"\\]*"|\047[^\047]*\047|[^\047"\\ \t])*([ \t]+|$)/)) {
       v = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1)
-      if (v ~ /[= \t"\047]-/) return -1
+      if (dashed(v)) return -1
       continue
     }
     match(x, /^[^ \t]+/); w = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1)
     if (w ~ /^(done|fi|\})$/) return 0
-    if (w == "for") return x ~ /[ \t"\047]-/ ? -1 : 0
+    if (w == "for") return x ~ /^[ \t]+([a-z][a-z0-9_]*|[A-Z][A-Z0-9]?)([ \t]|$)/ && !dashed(x) ? 0 : -1
     if (w ~ /^(\/usr\/bin\/)?timeout$/ && match(x, /^[ \t]+[0-9.]+[smhd]?[ \t]/)) x = substr(x, RLENGTH)
     else if (w !~ /^(if|then|else|elif|do|while|until|!|\{|command|(\/usr\/bin\/)?time)$/) { CW = w; REST = x; return 1 }
   }
@@ -254,9 +270,9 @@ function lead(x,   w, v) {
 function filter(x) {
   if (lead(x) != 1) return 0
   sub(/^\/(usr\/)?bin\//, "", CW)
-  if (CW ~ /^([ef]?grep|rg|g?sed|[gmn]?awk|jq|yq)$/) return 1
+  if (CW ~ /^([ef]?grep|rg|g?sed|[gmn]?awk|jq)$/) return 1
   if (CW == "git") return REST ~ /^([ \t]+(--no-pager|-C[ \t]+("[^"\\]*"|[^ \t\047"\\]+)))*[ \t]+grep([ \t]|$)/
-  if (CW == "gh") return REST ~ /^[ \t]+(pr|api|run|issue|repo|release)[ \t]/ && REST ~ /[ \t](-q|--jq)[ \t=]/
+  if (CW == "gh") return REST ~ /^[ \t]+(api|(pr|run|issue|repo|release)[ \t]+(view|list|checks))[ \t]/ && REST ~ /[ \t](-q|--jq)[ \t=]/
   return CW == "xargs" && REST ~ /^([ \t]+(-[0rt]+|-[nPL][ \t]*[0-9]+|-I[ \t]*\{\}))*[ \t]+[ef]?grep([ \t]|$)/
 }
 # A sed program of addresses, s with plain flags, and the one-letter commands that print, delete or hold: no e, w, r, label or text.
@@ -281,14 +297,17 @@ function sedplain(t,   c, k, n, sep) {
     if (t !~ /^([ \t;}]|$)/) return 0
   }
 }
-# The words after <w>, which has spellings that start a program: is each word in one piece, and none of them such a spelling?
+# The words after <w>, which has spellings that start a program: is each word in one piece, and none of them such a spelling, or one
+# that could turn into it: an option with a name in it, a name that may be empty before a dash, a sign that stands for file names?
 function careful(w, x,   t, q, seen, want, u) {
   for (;;) {
     sub(/^[ \t]+/, "", x)
     if (x == "") return 1
     if (!match(x, /^(-[Ft])?(\047[^\047]*\047|"[^"\\]*"|[^ \t\047"\\]+)([ \t]+|$)/)) return 0
     t = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1); sub(/[ \t]+$/, "", t)
+    if (t !~ /^["\047]/ && t ~ /^(\$\{?[A-Za-z0-9_]+\}?)*[*?[]/) return 0
     q = t ~ /^\047/; if (t ~ /^[\047"]/) t = substr(t, 2, length(t) - 2)
+    if (!q && t ~ /^(-.*\$|(\$\{?[A-Za-z0-9_]+\}?)+-)/) return 0
     if (w == "sort") { if (t ~ /^--/) return 0 }
     else if (w == "rg") { if (t ~ /^--(pre|hostname-bin)/) return 0 }
     else if (w == "git") { if (t ~ /^(-[A-Za-z0-9]*O|--(op|text|ext))/) return 0 }
@@ -308,10 +327,12 @@ function careful(w, x,   t, q, seen, want, u) {
 # Is this command one of the few that only print, count or look? None can run a file or a program, or put what it reads into a name.
 # What one writes to a file does not matter: nothing on the list runs it, or reads it into the shell.
 function harmless(x,   r) {
+  if (!plain(x)) return 0
   r = lead(x)
   if (r < 1) return r == 0
   sub(/^\/(usr\/)?bin\//, "", CW)
-  if (CW ~ /^(cat|head|tail|wc|cut|tr|uniq|nl|echo|printf|ls|cd|pwd|sleep|date|stat|true|false|:|test|\[|\[\[)$/) return 1
+  if (CW ~ /^(cat|head|tail|wc|cut|tr|uniq|nl|echo|ls|cd|pwd|sleep|date|stat|true|false|:|test|\[|\[\[)$/) return 1
+  if (CW == "printf") return REST ~ /^[ \t]+["\047]?[A-Za-z0-9%\\]/ # not -v, which sets a name
   if (CW == "sort") return careful(CW, REST)
   return filter(x) && (CW !~ /^(rg|git|g?sed|[gmn]?awk)$/ || careful(CW, REST))
 }
