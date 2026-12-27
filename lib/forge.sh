@@ -274,7 +274,8 @@ _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
     desc="$_FORGE_HELD_DESC" parts="$_FORGE_HELD_PARTS"
   else
     desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
-    parts="$(jq -r '[.provider, "\(.owner)/\(.repo)"] | @tsv' <<<"$desc")"
+    _forge_repo_parts "$desc" || true
+    parts="$_FORGE_PARTS"
   fi
   IFS=$'\t' read -r provider slug <<<"$parts"
   case "$provider" in

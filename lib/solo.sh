@@ -267,8 +267,8 @@ solo_owned_prs_load() { # <wsdir> <repo> -> status 0 readable, 1 not
   # the repo's provider and slug: the tick's kept answer, else forge_repo
   if _forge_repo_held "$wsdir" "$repo" "$wsdir/repos/$repo"; then
     IFS=$'\t' read -r provider slug <<<"$_FORGE_HELD_PARTS"
-  elif desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo" 2>/dev/null)"; then
-    provider="$(jq -r '.provider // ""' <<<"$desc")" slug="$(jq -r '"\(.owner)/\(.repo)"' <<<"$desc")"
+  elif desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo" 2>/dev/null)" && _forge_repo_parts "$desc"; then
+    IFS=$'\t' read -r provider slug <<<"$_FORGE_PARTS"
   fi
   for a in "${authors[@]}"; do
     [ -n "$a" ] || continue

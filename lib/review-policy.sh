@@ -159,19 +159,20 @@ _REVIEW_KEYS_REPO='["extra"]'
 # for the same repo's entries once per PR, through a subshell each time, so a successful
 # answer is kept per repo with the text it was read from, and answered again only while the
 # file reads the same now: the text is read on every call, so an edit is seen at the next
-# call, as it always was. A failed read is never kept: it is said and read again.
+# call, as it always was. A failed read is never kept: it is said and read again; nor is an
+# answer whose file changed while it was read. A file that cannot be read has no kept answer.
 # The tick's shell fills the memo (lib/steward-legacy.sh) before its subshells start.
 declare -gA _REVIEW_ENTRIES=() _REVIEW_ENTRIES_TEXT=()
 review_extra_entries() { # <wsdir> <repo> -> JSON array
-  local k="$1|$2" text out
-  IFS= read -r -d '' text < "$1/workspace.yaml" 2>/dev/null || true
-  if [ -n "${_REVIEW_ENTRIES_TEXT[$k]+x}" ] && [ "${_REVIEW_ENTRIES_TEXT[$k]}" = "$text" ]; then
+  local k="$1|$2" f="$1/workspace.yaml" text="" now="" out
+  { IFS= read -r -d '' text < "$f"; } 2>/dev/null || true
+  if [ -n "${_REVIEW_ENTRIES_TEXT[$k]+x}" ] && [ "${_REVIEW_ENTRIES_TEXT[$k]}" = "$text" ] && [ -r "$f" ]; then
     printf '%s\n' "${_REVIEW_ENTRIES[$k]}"
     return 0
   fi
   out="$(_review_extra_entries_read "$1" "$2")" || return 1
-  _REVIEW_ENTRIES[$k]="$out"
-  _REVIEW_ENTRIES_TEXT[$k]="$text"
+  { IFS= read -r -d '' now < "$f"; } 2>/dev/null || true
+  if [ "$now" = "$text" ]; then _REVIEW_ENTRIES[$k]="$out" _REVIEW_ENTRIES_TEXT[$k]="$text"; fi
   printf '%s\n' "$out"
 }
 _review_extra_entries_read() { # <wsdir> <repo> -> JSON array, read from workspace.yaml now
