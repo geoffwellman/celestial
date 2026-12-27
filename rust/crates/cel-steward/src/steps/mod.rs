@@ -29,9 +29,11 @@ pub(crate) mod rex;
 pub(crate) mod runners;
 pub(crate) mod servers;
 pub(crate) mod small;
+pub(crate) mod solo;
 pub(crate) mod stores;
 pub(crate) mod subs;
 pub(crate) mod unledgered;
+pub(crate) mod wsyaml;
 
 /// A step's early end: the bridge died (the tick ends with its status).
 pub(crate) type Step<T> = Result<T, End>;
@@ -61,7 +63,9 @@ pub(crate) fn raw_or(v: &Value, k: &str, or: &str) -> String {
 /// The workspace readers whose answer is a function of the one file they read,
 /// `<wsdir>/workspace.yaml`. Checked against lib/workspace.sh: `ws_name` (`_wsy`),
 /// `ws_repo_get`, `ws_repo_prefixes`, `ws_ticket` and `ws_repo_names` read through
-/// `_yqr` on that file alone, and nothing else: not the gitignored
+/// `_yqr` on that file alone, and so do the product readers `ws_product_names`,
+/// `ws_product_repos` and `ws_build_mode` (its `ws_product_declared`, `ws_product_get`
+/// and `ws_repo_get` are `_yqr` on it too), and nothing else: not the gitignored
 /// workspace.local.yaml overlay (that is `_yqr_ws` and `_ws_effective_json`, read
 /// by other readers), not the registry (the caller passes the workspace's dir),
 /// and not the environment. The yaml cache converts by the file's text, so the
@@ -72,6 +76,9 @@ const WS_READERS: &[&str] = &[
     "ws_repo_prefixes",
     "ws_ticket",
     "ws_repo_names",
+    "ws_product_names",
+    "ws_product_repos",
+    "ws_build_mode",
 ];
 
 impl Tick {
@@ -84,6 +91,11 @@ impl Tick {
     pub(crate) fn ask(&mut self, argv: &[&str]) -> Step<Reply> {
         let file = match argv {
             [f, dir, ..] if WS_READERS.contains(f) => format!("{dir}/workspace.yaml"),
+            // the registry readers read $CEL_REGISTRY alone (lib/registry.sh), so they are kept
+            // by its bytes the same way; a registry that cannot be read is asked as before
+            ["registry_names"] | ["registry_path", _] => {
+                self.b.get("CEL_REGISTRY").map_err(|e| End::Fail(died(e)))?
+            }
             _ => return self.b.call(argv).map_err(|e| End::Fail(died(e))),
         };
         let Ok(before) = std::fs::read(&file) else {

@@ -78,7 +78,15 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # verdict's key recorded or its idle set-aside inside its day. This same test on origin/main's code (7d009a4ba) and on this
 # head: solo_sweep 5796 -> 707 starts (most of the 707 are the look's own bash subshells, about 35 per repo over this
 # fixture's 20 repos), review_sweep 754 -> 574, everything else 3002 -> 3001. The bound fell from 9552 to 4282: a cut.
-QP_BOUND=4282
+# THE FEATURE TEAMS AND THE RUNS FOLDER (b281, fixture gap, not a cut): workspaces w1 and w2 hold an idle team and a team with a
+# stale verdict, and every workspace an empty .cel/runs. The team step went from 26 to 74 starts and the pipeline step from 54 to
+# 144 (`cel pipeline tick` per workspace). The bound rose from 4282 to 4420 with that.
+# THE SOLO LOOK READS EACH WORKSPACE FILE ONCE, AND A TEAM'S ANSWER IS KEPT (b281 part 6): the look was one question per repo
+# to the shell (its extra reviewers: 599 of the step's 706 starts) and one per product (107); it is native now and reads
+# workspace.yaml once per workspace (rust steps/solo.rs, steps/wsyaml.rs). The registry is read once per pass, which the
+# orchestrators' step gains from too. solo_sweep 706 -> 9, team_sweep 75 -> 23, pipeline_runs 144 -> 35, orchestrators
+# 205 -> 153. The bound fell from 4420 to 3481: a cut.
+QP_BOUND=3481
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
@@ -186,6 +194,17 @@ _qp_proc() {
   printf 'Name:\tx\nPPid:\t%s\n' "$3" > "$d/status"
   printf '%s\0' "$4" "${@:5}" > "$d/cmdline"
   : > "$d/task/$2/children"
+}
+
+# One feature team in <wsdir>: <feature> <product> <verdict head> <candidate head>, the files the team sweep reads.
+_qp_team() {
+  local d="$1/.cel/teams/$2" p="$3" vh="$4" ch="$5"
+  mkdir -p "$d"
+  printf '{"feature":"%s","product":"%s","lead":"%s-orch","members":[{"alias":"%s-builder","role":"builder","state":"confirmed","created":"2020-01-01T00:00:00Z"}]}\n' \
+    "$2" "$p" "$p" "$2" > "$d/team.json"
+  printf '{"type":"candidate.updated","ts":"2020-01-01T00:00:00Z","data":{"repo":"%s-a","head":"%s"}}\n' "$p" "$ch" > "$d/events.jsonl"
+  printf '[{"repo":"%s-a","head":"%s","role":"reviewer","focus":"fixture","verdict":"approved","at":"2020-01-02T00:00:00Z"}]\n' \
+    "$p" "$vh" > "$d/verdicts.json"
 }
 
 _qp_procs() {
@@ -330,6 +349,12 @@ SH
       done
     done
     printf '{%s}\n' "$verd" > "$SP_FX/$w/.cel/solo-reviews.json"
+    # THE FEATURE TEAMS AND THE RUNS DIRECTORY (b281 fixture gap): workspaces w1 and w2 hold two teams, one idle (its
+    # verdict at its candidate's head) and one with a stale verdict (at an older head: the sweep nudges its lead once).
+    # The empty .cel/runs makes the pipeline step ask `cel pipeline tick` of the workspace, as a box with runs does.
+    mkdir -p "$SP_FX/$w/.cel/runs"
+    case "$w" in w1|w2) _qp_team "$SP_FX/$w" idle-team "$w-p1" "$(printf '%040d' 7001)" "$(printf '%040d' 7001)"
+                        _qp_team "$SP_FX/$w" stale-team "$w-p2" "$(printf '%040d' 7002)" "$(printf '%040d' 7003)" ;; esac
   done
   # THE POOLS' CONFIG: work and personal, each with two of the Claude seats above; each workspace maps to one of them.
   local a1 a2 a3 a4 pool

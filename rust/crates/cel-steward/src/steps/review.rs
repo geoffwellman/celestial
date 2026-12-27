@@ -113,18 +113,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
     // (crate::forge), kept in the tick shell's listing: the loads below - and
     // the solo sweep's after them - answer from it. A repo it did not answer
     // is listed per repo, as before.
-    let mut wanted = Vec::new();
-    for ws in t.registry_names()? {
-        let Some(wsdir) = t.registry_path(&ws)? else {
-            continue;
-        };
-        if std::path::Path::new(&format!("{wsdir}/workspace.yaml")).is_file() {
-            for repo in t.words(&["ws_repo_names", &wsdir])? {
-                wanted.push((wsdir.clone(), repo));
-            }
-        }
-    }
-    crate::forge::prefetch_prs(t, &wanted)?;
+    crate::forge::prefetch_all(t)?;
     for ws in t.registry_names()? {
         let Some(wsdir) = t.registry_path(&ws)? else {
             continue;

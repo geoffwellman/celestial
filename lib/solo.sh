@@ -88,8 +88,8 @@ solo_review_get() { # <wsdir> <repo> <pr> [slot] -> the verdict object, or nothi
   jq -c --arg k "$(_solo_review_key "$2" "$3" "${4:-}")" '.[$k] // empty' "$(_solo_reviews "$1")" 2>/dev/null || true
 }
 
-# The repos the solo sweep skips this tick, by <wsdir>|<repo> (steward-legacy.sh _steward_solo_owes): the ready list
-# reads it. Empty outside the sweep.
+# The repos the solo sweep skips this tick, by <wsdir>|<repo> (set from the native look's _STEWARD_SOLO_QUIET in
+# steward-legacy.sh _steward_solo_sweep): the ready list reads it. Empty outside the sweep.
 declare -gA _STEWARD_SOLO_SKIP
 
 # THE RULE, IN ONE PLACE. Every answer about whether a PR is approved - the

@@ -120,6 +120,8 @@ _steward_solo_sweep() { # [agents-json]
   # read in this shell, so the lists' subshells below inherit it
   if [ "${_STEWARD_HELD_REUSE:-0}" != 1 ]; then _steward_held_prs_load; local _STEWARD_HELD_REUSE=1; fi
   _STEWARD_SOLO_SKIP=()
+  # THE REPOS THE NATIVE LOOK SAYS ARE QUIET (rust/crates/cel-steward/src/steps/solo.rs), one <wsdir>|<repo> a line: skipped below
+  while IFS= read -r key; do [ -z "$key" ] || _STEWARD_SOLO_SKIP["$key"]=1; done <<<"${_STEWARD_SOLO_QUIET:-}"
   for ws in $(registry_names); do
     wsdir="$(registry_path "$ws")" || continue
     [ -f "$wsdir/workspace.yaml" ] || continue
@@ -130,14 +132,9 @@ _steward_solo_sweep() { # [agents-json]
       if [ "${_SOLO_OWNED_REUSE:-0}" = 1 ]; then
         while IFS= read -r repo; do
           # the repo's review policy too (review-policy.sh review_extra_entries): kept for this tick's subshells
-          [ -z "$repo" ] || { solo_owned_prs_load "$wsdir" "$repo" || true; review_extra_entries "$wsdir" "$repo" >/dev/null 2>&1 || true; }
+          [ -z "$repo" ] || [ -n "${_STEWARD_SOLO_SKIP[$wsdir|$repo]+x}" ] || { solo_owned_prs_load "$wsdir" "$repo" || true; review_extra_entries "$wsdir" "$repo" >/dev/null 2>&1 || true; }
         done < <(ws_product_repos "$wsdir" "$product")
       fi
-      # A REPO AS IT WAS (b281 part 5b): a repo the look says owes nothing is not run this tick, see _steward_solo_owes.
-      while IFS= read -r repo; do
-        [ -n "$repo" ] || continue
-        _steward_solo_owes "$ws" "$wsdir" "$repo" || _STEWARD_SOLO_SKIP["$wsdir|$repo"]=1
-      done < <(ws_product_repos "$wsdir" "$product")
       while IFS=$'\t' read -r repo pr head; do
         [ -n "$pr" ] || continue
         # ONCE PER HEAD, NOT ONCE PER WINDOW: the default dedup window is four
@@ -156,58 +153,14 @@ _steward_solo_sweep() { # [agents-json]
   _STEWARD_SOLO_SKIP=()
 }
 
-# THE SOLO SWEEP'S LOOK (b281 part 5b): _steward_solo_owes. Nothing here is kept between ticks.
-
-# THE LOOK (b281 part 5b). A repo's solo pass does something - sends a nudge, or writes a state record - only in the
-# places marked "look" below. _steward_solo_owes answers 0 ("may owe": run the pass) at each of them and at every doubt, and
-# 1 when none of them holds: the pass is not run for that repo this tick. Nothing is kept between ticks.
-#
-# The reasons the full pass writes state or sends, read from _steward_solo_sweep, solo_ready_prs and _steward_solo_changes:
-#  - solo_ready_prs mails an approved PR (or an `ask`) at its head through _steward_pr_nudge, whose due check records the
-#    key solo-ready-<ws>-<repo>-<pr>-<head12> and mails it. A recorded key is never due again (window 999999999). A held PR
-#    returns before the due check, so its key is not written; the look still says may-owe for it, as a doubt.
-#  - _steward_solo_changes mails a `changes` verdict at a 40-hex head whose key solo-changes-<ws>-<repo>-<pr>-<head12> is not
-#    recorded, unless its idle set-aside (solo-changes-idle-...) was recorded less than a day ago. For a verdict on a PR the
-#    forge does not list, the full pass records that idle set-aside itself (_steward_due), so an unrecorded or expired one
-#    is a write. A held verdict is continued before its key is read; the look says may-owe for it anyway.
-#  - _steward_pr_nudge's lane-down note is written only on the due path, so it needs no line here.
-#  - nothing else in the sweep writes state: the listing, verdict and policy reads are read-only, and a failed read sends
-#    nothing.
-# The doubts (may-owe with nothing to send) cost one full pass and nothing else: an unreadable listing, file or policy, a
-# checkout that is a worktree, a verdict file that does not parse, the forge's own word for a
-# PR (`ask`), and extra reviewers with an approved PR (their file list is a forge read).
-# The verdicts the look and the full pass read: one `<num>\t<head>` line per `changes` verdict at a 40-hex head, for <repo>#.
+# WHETHER A REPO'S SOLO PASS RUNS AT ALL IS THE NATIVE LOOK'S (rust/crates/cel-steward/src/steps/solo.rs): the tick runs
+# this sweep only when that look says some repo may owe, and names the repos it says are quiet in _STEWARD_SOLO_QUIET
+# (`<wsdir>|<repo>` a line). Those are skipped here: no listing is read for them and no forge call is made.
+# The changes verdicts the full pass reads: one `<num>\t<head>` line per `changes` verdict at a 40-hex head, for <repo>#.
 _SOLO_CHANGES_JQ='if type == "object" then . else error("not an object") end
   | to_entries[] | select((.key | startswith($p)) and (.key | ltrimstr($p) | test("^[0-9]+$"))
                         and .value.verdict? == "changes" and ((.value.head? // "") | test("^[0-9a-f]{40}$")))
   | [(.key | ltrimstr($p)), .value.head] | @tsv'
-_steward_solo_owes() { # <ws> <wsdir> <repo>: 0 when a nudge may be owed (run the pass), 1 when none is
-  local ws="$1" wsdir="$2" repo="$3" prs words w n head json gitdir f vrows num vhead ent now
-  [ "${_SOLO_OWNED_REUSE:-0}" = 1 ] || return 0             # no tick listing to reuse: the look would be a forge call itself
-  printf -v now '%(%s)T' -1
-  gitdir="$wsdir/repos/$repo/.git" f="$wsdir/.cel/solo-reviews.json"
-  [ ! -f "$gitdir" ] || return 0                             # look 8 a worktree checkout: its origin is kept elsewhere
-  solo_owned_prs_load "$wsdir" "$repo" || return 0           # look 7 the listing cannot be read
-  prs="${_SOLO_OWNED[$wsdir|$repo]:-}"
-  words="$(_solo_plain_words "$wsdir" "$repo" "$prs")"
-  while IFS=$'\t' read -r w n head json; do
-    [ -n "$n" ] || continue
-    [ "$w" = approved ] || return 0                          # look 5 the forge decides (`ask`): may owe
-    ent="$(review_extra_entries "$wsdir" "$repo" 2>/dev/null)" && [ "$ent" = '[]' ] || return 0   # look 6 extras read a forge file list
-    _steward_due_recorded "solo-ready-$ws-$repo-$n-${head:0:12}" "$now" 999999999 || return 0   # look 1 the nudge is due: its key is not recorded within the window (solo_ready_prs' _steward_pr_nudge: window 999999999)
-  done <<<"$words"
-  [ -s "$f" ] || return 1
-  [ -r "$f" ] || return 0                                    # look 9 the verdict file cannot be read
-  vrows="$(jq -r --arg p "$repo#" "$_SOLO_CHANGES_JQ" "$f" 2>/dev/null)" || return 0   # look 9 it does not parse
-  while IFS=$'\t' read -r num vhead; do
-    [ -n "$num" ] || continue
-    _steward_state_has "solo-changes-$ws-$repo-$num-${vhead:0:12}" && continue   # look 2 the changes nudge is recorded: nothing to say
-    _steward_state_within "solo-changes-idle-$ws-$repo-$num-${vhead:0:12}" 86400 && continue   # look 3 set aside, and its day has not passed
-    return 0                                                # look 4 owed: mailed, or the idle set-aside is written
-  done <<<"$vrows"
-  return 1
-}
-
 _steward_solo_changes_key() { printf 'solo-changes-%s-%s-%s-%s' "$1" "$2" "$3" "${4:0:12}"; } # <ws> <repo> <pr> <head>
 
 _steward_state_within() { # <key> <window>
@@ -301,10 +254,13 @@ _steward_forge_changes_at() { # <wsdir> <repo> <pr> <head>
 # state remembers each team it raised (`team-bad/<ws>/<feature>`), so a
 # removal is noticed even though nothing is left on disk to read.
 _STEWARD_TEAM_RESERVED_SECS="${CEL_TEAM_RESERVED_SECS:-600}"
+_STEWARD_TEAM_KEEP_MAX=3600
+_STEWARD_TEAM_LIB="${BASH_SOURCE[0]}"
+_STEWARD_KEYS=()
 _steward_team_sweep() {
   local ws wsdir dir feature out lead age kind a b c now k
   local -A bad
-  now="$(date +%s)"
+  printf -v now '%(%s)T' -1
   for ws in $(registry_names); do
     wsdir="$(registry_path "$ws")" || continue
     bad=()
@@ -312,7 +268,7 @@ _steward_team_sweep() {
       dir="${dir%/}"; feature="${dir##*/}"
       # a directory without a team.json is not a team (yet)
       [ -e "$dir/team.json" ] || continue
-      out="$(_steward_team_read "$dir" "$feature" "$now")"
+      _steward_team_answer "$ws" "$dir" "$feature" "$now"; out="$_TEAM_OUT"
       if [ "${out%%$'\t'*}" = bad ]; then
         out="${out#bad$'\t'}"; bad["$feature"]=1
         c_err "team $ws/$feature: $out - not supervised this tick"
@@ -342,12 +298,13 @@ _steward_team_sweep() {
       done <<< "$out"
     done
     # raised once, and no longer here to read: the item comes down
-    while read -r k _; do
+    _steward_keys_with "team-bad/$ws/"
+    for k in "${_STEWARD_KEYS[@]}"; do
       feature="${k#"team-bad/$ws/"}"
       [ -z "${bad["$feature"]:-}" ] || continue
       _steward_clear "$ws" "team-bad-$feature" "team $feature in $ws is gone (no team.json any more)"
       _steward_forget "$k"
-    done < <(awk -v p="team-bad/$ws/" 'index($1, p) == 1' "$_STEWARD_STATE" 2>/dev/null || true)
+    done
   done
 }
 
@@ -396,8 +353,111 @@ _steward_team_read() { # <dir> <feature> <now>
           | map(select(.head != $cand[.repo])) | group_by(.repo)[]
           | "stale\t\(.[0].repo | if . == "" then "-" else . end)\t\($cand[.[0].repo])\t"
             + (map("\(.role // "?")\(if (.focus | type) == "string" and .focus != "" then "/" + .focus else "" end) \(.verdict // "?") at \(.head[0:12])") | join(", ")))
-      end)
+      end),
+      (([.members[] | select(.state == "reserved") | . as $m
+          | ([$ev[] | select(.type == "member.reserved" and (.data.alias? // "") == $m.alias) | .ts] | last) as $rts
+          | (($rts | ep) // ($m.created | ep)) as $since
+          | select($since != null and ($now - $since) < $max) | ($since + $max | floor)] | min) as $t
+        | "until\t\(if $t == null then "-" else ($t | tostring) end)")
     end' 2>/dev/null || printf 'bad\tteam.json could not be read'
+}
+
+# THE TEAM'S ANSWER IS KEPT (b281 part 6). What the sweep nudges about is a function of the team's own files, and of the
+# clock only where a reservation comes due: a member overdue at a known moment. So an answer is kept under the change time,
+# size and inode of each file it reads (team.json, verdicts.json, events.jsonl; `-` when one is absent) and of this file (the
+# program), and the reserved window. It is used only while those read the same and the clock is before the earliest moment a
+# reservation not yet overdue comes due, and an hour at most (review.rs held_until). A read that failed is never kept, and
+# nor is one whose files changed in the second it was read: the stamp would then match a later change made in that same second.
+# Each record is one state line: `team-read/<ws>/<feature> <until> <stamp> <body>`, the body's tabs as \x1f, its newlines as
+# \x1e and a \x1d at its end (so no space in it is lost to `read`). A body with those bytes in it is never kept.
+_steward_team_stamp() { # <dir>: _TEAM_STAMP (the stamps, then the window), _TEAM_NEWEST (the newest change time); 1 when an input cannot be read
+  local dir="$1" f t s i n=0 j
+  local -a paths=() lines=() present=() fs=(team.json verdicts.json events.jsonl)
+  for f in "${fs[@]}"; do
+    if [ -e "$dir/$f" ]; then
+      [ -r "$dir/$f" ] || return 1
+      paths+=("$dir/$f"); present+=(1)
+    else
+      present+=(0)
+    fi
+  done
+  paths+=("$_STEWARD_TEAM_LIB")
+  local st
+  st="$(stat -L -c '%Z %s %i' -- "${paths[@]}" 2>/dev/null)" || return 1
+  mapfile -t lines <<< "$st"
+  [ "${#lines[@]}" -eq "${#paths[@]}" ] || return 1
+  _TEAM_STAMP="" _TEAM_NEWEST=0
+  for j in 0 1 2; do
+    if [ "${present[j]}" = 1 ]; then
+      read -r t s i <<< "${lines[n]}"; n=$((n + 1))
+      _TEAM_STAMP+="$t:$s:$i,"
+      [ "$t" -le "$_TEAM_NEWEST" ] || _TEAM_NEWEST="$t"
+    else
+      _TEAM_STAMP+="-,"
+    fi
+  done
+  read -r t s i <<< "${lines[n]}"
+  _TEAM_STAMP+="$t:$s:$i|$_STEWARD_TEAM_RESERVED_SECS"
+  [ "$t" -le "$_TEAM_NEWEST" ] || _TEAM_NEWEST="$t"
+}
+_steward_team_recorded() { # <key>: _TEAM_REC, the value of the key's last record in the state file; 1 when there is none
+  local name rest found=0
+  _TEAM_REC=""
+  [ -r "$_STEWARD_STATE" ] || return 1
+  while read -r name rest || [ -n "$name" ]; do
+    if [ "$name" = "$1" ]; then _TEAM_REC="$rest"; found=1; fi
+  done < "$_STEWARD_STATE"
+  [ "$found" = 1 ]
+}
+_steward_team_enc() { # <body>: _TEAM_ENC, the body on one line (see above)
+  local s="$1"
+  s="${s//$'\t'/$'\x1f'}"; s="${s//$'\n'/$'\x1e'}"
+  _TEAM_ENC="$s"$'\x1d'
+}
+_steward_team_put() { # the state file on stdin, the record of TEAM_KEY replaced by TEAM_LINE (ENVIRON: no escape processing)
+  awk 'BEGIN { k = ENVIRON["TEAM_KEY"] } $1 != k { print } END { print ENVIRON["TEAM_LINE"] }'
+}
+_steward_keys_with() { # <prefix>: _STEWARD_KEYS, the state file's keys that start with it (builtins only)
+  local name _rest
+  _STEWARD_KEYS=()
+  [ -r "$_STEWARD_STATE" ] || return 0
+  while read -r name _rest || [ -n "$name" ]; do
+    [[ "$name" == "$1"* ]] && _STEWARD_KEYS+=("$name")
+  done < "$_STEWARD_STATE"
+  return 0
+}
+# _TEAM_OUT: the team's answer as _steward_team_read says it (its body, without the until line), kept or read now.
+_steward_team_answer() { # <ws> <dir> <feature> <now>
+  local ws="$1" dir="$2" feature="$3" now="$4" key stamp newest stampable=0 expiry rec_stamp enc body="" ln read_until=""
+  key="team-read/$ws/$feature"
+  if _steward_team_stamp "$dir"; then stampable=1; fi
+  stamp="$_TEAM_STAMP" newest="$_TEAM_NEWEST"
+  if [ "$stampable" = 1 ] && _steward_team_recorded "$key"; then
+    read -r expiry rec_stamp enc <<< "$_TEAM_REC"
+    if [ "$rec_stamp" = "$stamp" ] && [[ "$expiry" =~ ^[0-9]+$ ]] && [ "$now" -lt "$expiry" ] \
+      && [[ "$enc" == *$'\x1d' ]]; then
+      enc="${enc%$'\x1d'}"; enc="${enc//$'\x1f'/$'\t'}"; _TEAM_OUT="${enc//$'\x1e'/$'\n'}"
+      return 0
+    fi
+  fi
+  _TEAM_OUT="$(_steward_team_read "$dir" "$feature" "$now")"
+  while IFS= read -r ln; do
+    case "$ln" in
+      until$'\t'*) read_until="${ln#until$'\t'}" ;;
+      *) body+="$ln"$'\n' ;;
+    esac
+  done <<< "$_TEAM_OUT"
+  _TEAM_OUT="${body%$'\n'}"
+  # a read that failed, or whose inputs moved in the second it was read, is not kept
+  [ "$stampable" = 1 ] && [ "$newest" -lt "$now" ] && { [ "$read_until" = - ] || [[ "$read_until" =~ ^[0-9]+$ ]]; } \
+    && [ -n "$_TEAM_OUT" ] && [ "${_TEAM_OUT%%$'\t'*}" != bad ] || return 0
+  case "$_TEAM_OUT" in *$'\x1d'*|*$'\x1e'*|*$'\x1f'*) return 0 ;; esac
+  # the answer is read again at the reservation's due moment, and an hour on at the latest
+  expiry=$((now + _STEWARD_TEAM_KEEP_MAX))
+  if [[ "$read_until" =~ ^[0-9]+$ ]] && [ "$read_until" -lt "$expiry" ]; then expiry="$read_until"; fi
+  _steward_team_enc "$_TEAM_OUT"
+  TEAM_KEY="$key" TEAM_LINE="$key $expiry $stamp $_TEAM_ENC" \
+    _steward_state_edit "$_STEWARD_STATE" _steward_team_put || true
 }
 
 # ── which workspace hears about the box ──────────────────────────────────────
