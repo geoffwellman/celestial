@@ -649,11 +649,10 @@ impl Followed {
         };
         let archive_moved = self.seen.as_ref().map(|s| &s.1) != Some(&now.1);
         let archived = if resynced || archive_moved {
-            self.track
-                .fresh(at(
-                    &self.archive,
-                    crate::follow::read_lines_with(&self.archive, self.open),
-                )?)
+            self.track.fresh(at(
+                &self.archive,
+                crate::follow::read_lines_with(&self.archive, self.open),
+            )?)
         } else {
             Vec::new()
         };
