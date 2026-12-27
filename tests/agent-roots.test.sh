@@ -167,7 +167,7 @@ test_agent_roots_native_pi_and_omp_need_no_gateway() {
 test_agent_roots_launch_exports_do_not_survive_in_the_pane_shell() {
   _ar_setup
   local -a GATEWAY_ENV=()
-  PROFILE_VIA=gateway _run_profile_gateway_setup pi child-a 1 0 child-a
+  PROFILE_VIA=gateway _run_profile_gateway_setup pi child-a 1 0
   local line; line="$(_run_launch_env worker "$T" /r.md "" pi)"
   # the typed line, then the agent command, then a later command, all in ONE shell
   local out; out="$(env -u CEL_SESSION_ID -u PI_CODING_AGENT_DIR -u OMP_GATEWAY_TOKEN bash -c \
@@ -176,7 +176,7 @@ test_agent_roots_launch_exports_do_not_survive_in_the_pane_shell() {
   assert_contains "$out" "in-agent:child-a|fixture-key|"$'\n'
   assert_contains "$out" "after:unset|unset|unset"
   # a second child in the same pane gets its own session id
-  GATEWAY_ENV=(); PROFILE_VIA=gateway _run_profile_gateway_setup pi child-b 1 0 child-b
+  GATEWAY_ENV=(); PROFILE_VIA=gateway _run_profile_gateway_setup pi child-b 1 0
   line="$(_run_launch_env worker "$T" /r.md "" pi)"
   out="$(env -u CEL_SESSION_ID bash -c "$line printenv CEL_SESSION_ID")"
   assert_eq "$out" "child-b"

@@ -2440,26 +2440,28 @@ _run_sandbox_model() { # <runtime> <model> <sandbox-models> -> the caller's laun
 # OpenAI's responses API at 127.0.0.1:8318/v1, each with the models
 # --sandbox-models names (their sizes and thinking as this host's pi knows
 # them). The key is the NAME of model.env's variable, sent as a bearer token;
-# the token itself is written nowhere else.
-_run_sandbox_pi_models() { # <sandbox-models> -> models.json
+# the token itself is written nowhere else. The session tag is the agent's name,
+# as for one on this host (_run_gateway_env); the proxy passes it on.
+_run_sandbox_pi_models() { # <sandbox-models> <agent-name> -> models.json
   local host x
   local -a ids=()
   IFS=, read -ra _sbx_ids <<<"$1"
   for x in "${_sbx_ids[@]}"; do x="${x//[[:space:]]/}"; [ -z "$x" ] || ids+=("$x"); done
   host="$(gateway_pi_dir 2>/dev/null)/models.json"
   [ -s "$host" ] && jq -e 'type == "object"' "$host" >/dev/null 2>&1 || host=/dev/null
-  jq -n --arg re "$GATEWAY_CODEX_ID_RE" --slurpfile host "$host" '
-    ([$host[0].providers // {} | .[] | .models[]?]) as $known
+  jq -n --arg re "$GATEWAY_CODEX_ID_RE" --arg tag "$2" --slurpfile host "$host" '
+    {"x-session-id": $tag} as $headers
+    | ([$host[0].providers // {} | .[] | .models[]?]) as $known
     | def entry($id): (($known | map(select(.id == $id)) | .[0]) // {id: $id}) | del(.api);
     ([$ARGS.positional[] | select(test($re) | not) | entry(.)]) as $claude
     | ([$ARGS.positional[] | select(test($re)) | entry(.)]) as $codex
     | {providers: ({}
       + (if ($claude | length) > 0 then {"cel-proxy": {
           name: "cel model proxy (anthropic)", baseUrl: "http://127.0.0.1:8318", api: "anthropic-messages",
-          apiKey: "$ANTHROPIC_AUTH_TOKEN", authHeader: true, models: $claude}} else {} end)
+          apiKey: "$ANTHROPIC_AUTH_TOKEN", authHeader: true, headers: $headers, models: $claude}} else {} end)
       + (if ($codex | length) > 0 then {"cel-proxy-openai": {
           name: "cel model proxy (openai)", baseUrl: "http://127.0.0.1:8318/v1", api: "openai-responses",
-          apiKey: "$OPENAI_API_KEY", authHeader: true, models: $codex}} else {} end))}' --args "${ids[@]}"
+          apiKey: "$OPENAI_API_KEY", authHeader: true, headers: $headers, models: $codex}} else {} end))}' --args "${ids[@]}"
 }
 
 # KEYS STAY ON THE HOST: a sandbox is scaling compute, and its agent is
@@ -2593,7 +2595,7 @@ _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-ro
         "$(jq -r .term <<<"$ti")" "$(jq -r .why <<<"$ti")" "$(jq -r .fallback <<<"$ti")" "$id" >&2
     fi
     if [ "$rt" = pi ]; then
-      _run_sandbox_pi_models "$models" >"$tmp/models.json" \
+      _run_sandbox_pi_models "$models" "$name" >"$tmp/models.json" \
         && "$cel" sandbox put "$id" "$tmp/models.json" /cel/state/pi/models.json --mode 0600 >/dev/null \
         || "$fail" "cel agent start --sandbox: pi's models config could not be put in"
     fi
@@ -3714,16 +3716,16 @@ _run_restart_confirm() { # <pane> <cwd> <runtime> <name> <argv...>
   return 0
 }
 
-_run_gateway_env() { # <runtime> <agent-name> [require-key] [session-id] mutates GATEWAY_ENV
+# THE SESSION TAG IS THE LAUNCHED AGENT'S OWN NAME. The gateway keeps one account per tag, so one agent stays on one account and
+# the next may land on another; and the name is the same after a restart or a resume. The launcher's own CEL_SESSION_ID is never
+# read: an agent starts other agents, and theirs would all be its tag, on its one account.
+_run_gateway_env() { # <runtime> <agent-name> [require-key] mutates GATEWAY_ENV
   local runtime="$1" agent_name="$2" require_key="${3:-1}" token session_var
-  # Its own statement: bash expands every word of one `local` before assigning
-  # any, so on the line above $agent_name would still be empty here.
-  local session_id="${4:-${CEL_SESSION_ID:-$agent_name}}"
   # Both runtimes read the CLIProxyAPI api-key file; the gateway answers omp's
   # own `auth-gateway token` with 401.
   local key_file base
   key_file="$(_gateway_key_file)"
-  printf -v session_var 'CEL_SESSION_ID=%q' "$session_id"
+  printf -v session_var 'CEL_SESSION_ID=%q' "$agent_name"
   base="$(gateway_client_url)"
   if gateway_pools_applied; then
     # THE DOOR. The client's bearer is this launch's workspace door token, read
@@ -3746,7 +3748,7 @@ _run_gateway_env() { # <runtime> <agent-name> [require-key] [session-id] mutates
     token="\"\$(cat '$key_file')\""
   fi
   if [ "$runtime" = claude ]; then
-    _GATEWAY_SESSION_ID="$session_id"
+    _GATEWAY_SESSION_ID="$agent_name"
     GATEWAY_ENV=("ANTHROPIC_BASE_URL=$base" "ANTHROPIC_AUTH_TOKEN=$token" "$session_var")
     return 0
   fi
@@ -3803,8 +3805,8 @@ _run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS
     || die "cel agent start: claude's settings are not JSON - nothing was launched"
 }
 
-_run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-models] [session-id]
-  local runtime="$1" agent_name="$2" require_key="${3:-1}" write_models="${4:-1}" session_id="${5:-}"
+_run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-models]
+  local runtime="$1" agent_name="$2" require_key="${3:-1}" write_models="${4:-1}"
   GATEWAY_ENV=()
   # Applied pools: the launch's door token must be on disk before its pane reads
   # it, and the policy must name it. A dry run writes nothing.
@@ -3831,7 +3833,7 @@ _run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-mod
     gateway_installed || return 0
     local kf; kf="$(_gateway_key_file)"
     [ -r "$kf" ] && [ -s "$kf" ] || return 0
-    _run_gateway_env "$runtime" "$agent_name" 0 "$session_id"
+    _run_gateway_env "$runtime" "$agent_name" 0
     [ "$write_models" = 1 ] || return 0
     if ! gateway_ready; then
       c_warn "the gateway is not answering on $(gateway_url): $agent_name starts without gateway models (cel gateway status; restart it to switch to one)"
@@ -3840,7 +3842,7 @@ _run_profile_gateway_setup() { # <runtime> <agent-name> [require-key] [write-mod
     fi
     return 0
   fi
-  _run_gateway_env "$runtime" "$agent_name" "$require_key" "$session_id"
+  _run_gateway_env "$runtime" "$agent_name" "$require_key"
   if [ "$runtime" = pi ] && [ "$write_models" = 1 ]; then
     gateway_pi_models_write \
       || die "gateway launch: could not read the model list - cel gateway status"
@@ -5406,11 +5408,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   # CEL_SESSION_ID is the balancer's key. One agent, one key, one account
   # for its life; the next agent may land on another.
   local -a GATEWAY_ENV=()
-  local affinity=""
-  # A new OpenCode controller must not inherit core's gateway affinity.
-  # Its stable unique agent name also retains this route on native restart.
-  [ "$runtime" != opencode ] || [ "${PROFILE_VIA:-}" != gateway ] || affinity="$agent_name"
-  _run_profile_gateway_setup "$runtime" "$agent_name" "$((1 - dry_run))" "$((1 - dry_run))" "$affinity"
+  _run_profile_gateway_setup "$runtime" "$agent_name" "$((1 - dry_run))" "$((1 - dry_run))"
   # A claude gateway route: its one --settings carries the route env, and
   # a sandbox cannot run it yet - refused before anything starts.
   local _REX_GATEWAY_MODEL=""
