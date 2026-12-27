@@ -3,6 +3,7 @@
 # confirmed times held to the ceilings in the budget file (3 times the budgets of b108). The measurement is
 # tests/lib/dash-speed.mjs.
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 source "$CEL_ROOT/tests/lib/fake-units.sh"
 
 BUDGET_FILE="$CEL_ROOT/tests/lib/dash-speed-budget.json"
@@ -13,6 +14,7 @@ source "$CEL_ROOT/tests/lib/dash-speed-box.sh"
 # (a comma list of button ids: a run of some, for a red proof) let a red proof name another budget, keep the samples or pick buttons.
 # DASH_SPEED_STANDIN_DELAY_MS makes each stand-in's answer wait that long (see dash-speed-standin.mjs).
 test_speed_buttons_hold_their_ceilings() {
+  needs_chrome || return 0
   _speed_box || return 1
   local only=() rc=0 want
   [ -z "${DASH_SPEED_BUTTONS:-}" ] || only=(--buttons "$DASH_SPEED_BUTTONS")
