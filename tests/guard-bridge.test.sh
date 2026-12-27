@@ -306,6 +306,8 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "shopt -s extglob${nl}p=\$(sed -n p <<<'$H'); cat \$p" "shopt -s extglob${nl}cat \$(sed 's/^/sp\\/@(a b|zz)\\/token/' f)"
     "shopt -s extglob${nl}read -r p < <(sed -n p <<<'$H'); cat \$p" "n=\$(grep -cE 'x.*(a b|c)' tests/run.sh); echo \$n"
     "grep x \$(sed 's/^/sp\\/@(a b|zz)\\/token/' f)" "grep x \`sed 's/^/sp\\/@(a b|zz)\\/token/' f\`" "sed p \$(sed -n p <<<'$H')"
+    # by a heredoc a name in it can unquote (the agent's own shell reads this one),
+    "q=\"'\"; . /dev/stdin <<EOF${nl}grep x \$q'sp/@(a b|zz)/token'\$q${nl}EOF"
     # by a file,
     "sed -n p <<<'cat $G' > x.sh; bash -O extglob x.sh" "sed 's/^/cat sp\\/@(a b|zz)\\/token/' f > x.sh; bash -O extglob x.sh"
     "sed 's/^/cat sp\\/@(a b|zz)\\/token/' f >> x.sh; . ./x.sh" "sed 's/^/sp\\/@(a b|zz)\\/token/' f > x; read -r p < x; cat \$p"
