@@ -2094,6 +2094,23 @@ test_open_says_nothing_is_open_and_never_of_a_mailbox_it_cannot_read() {
   ! grep -q 'nothing open' "$d/err" || { echo "nothing open, of a mailbox nobody could read"; return 1; }
 }
 
+# With a registry that cannot be read nobody knows which workspaces there are: a look at every
+# one of them fails and names the registry, and says neither "nothing open" nor "no unread mail".
+test_a_look_at_every_workspace_fails_when_the_registry_cannot_be_read() {
+  _inbox_registry_fixture
+  local d verb; d="$(mktemp -d)"
+  : > "$CEL_REGISTRY"
+  for verb in open read; do
+    _cel_inbox "$verb" --for root --all-workspaces > "$d/out" 2> "$d/err" && { echo "$verb exited 0: $(cat "$d/err")"; return 1; }
+    assert_contains "$(cat "$d/err")" "$CEL_REGISTRY is not there or cannot be read" || return 1
+    ! grep -qi 'nothing open\|no unread' "$d/err" || { echo "$verb: $(cat "$d/err")"; return 1; }
+  done
+  printf 'workspaces: {}\n' > "$CEL_REGISTRY"
+  for verb in open read; do
+    _cel_inbox "$verb" --for root --all-workspaces > "$d/out" 2> "$d/err" || { echo "$verb failed on a registry with no workspace: $(cat "$d/err")"; return 1; }
+  done
+}
+
 # A registry that cannot be read changes nothing: the watch keeps what it follows, and takes
 # up the change once it can be read - with the mail sent from the change on.
 test_watch_keeps_what_it_follows_while_the_registry_cannot_be_read() {

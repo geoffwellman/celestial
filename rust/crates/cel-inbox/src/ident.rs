@@ -438,6 +438,17 @@ impl Ctx {
         )
     }
 
+    /// What a sweep of every workspace has to say when the registry could not be read: it
+    /// knew of none, so "nothing in any workspace" would be untrue. None when it was read.
+    pub fn registry_unknown(&self) -> Option<String> {
+        (self.registry().is_empty() && self.registry_now().is_none()).then(|| {
+            format!(
+                "the registry {} is not there or cannot be read, so which workspaces there are is not known",
+                registry_file().display()
+            )
+        })
+    }
+
     /// The mailboxes a sweep reads: the registry, plus `extra` when it lists it not.
     pub fn every_ws(&self, extra: &str) -> Vec<String> {
         with_extra(self.registry().to_vec(), extra)

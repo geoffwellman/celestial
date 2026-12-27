@@ -63,6 +63,10 @@ pub fn read(ctx: &Ctx, args: &[String]) -> i32 {
         if bad {
             return 1;
         }
+        if let Some(e) = ctx.registry_unknown() {
+            sys::err(format!("cel inbox read: {e}\n").as_bytes());
+            return 1;
+        }
         sys::err(
             ok_line(&format!(
                 "{who}: no unread mail in any registered workspace"

@@ -120,7 +120,7 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
                 sys::out(&mail::prefix_lines(&o, &format!("[{m}] ")));
                 bad |= !ok;
             }
-            return i32::from(bad);
+            return i32::from(bad | said_unknown(ctx));
         }
         let (ok, o) = triage(&ctx.ws(ws));
         sys::out(&o);
@@ -134,6 +134,7 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
             any |= !o.is_empty();
             sys::out(&mail::prefix_lines(&o, &format!("[{n}] ")));
         }
+        bad |= said_unknown(ctx);
         "any registered workspace".to_string()
     } else {
         let n = ctx.ws(ws);
@@ -149,6 +150,15 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
         sys::err(ok_line(&format!("{who}: nothing open in {place}")).as_bytes());
     }
     i32::from(bad)
+}
+
+/// Whether a sweep of every workspace could not read the registry, said on stderr.
+fn said_unknown(ctx: &Ctx) -> bool {
+    let e = ctx.registry_unknown();
+    if let Some(e) = &e {
+        sys::err(format!("cel inbox open: {e}\n").as_bytes());
+    }
+    e.is_some()
 }
 
 /// `open --fp <key> [--from <who>] [--for <to>]`: EVERY open item carrying
