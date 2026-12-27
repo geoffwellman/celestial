@@ -23,8 +23,10 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # Steps that can signal a process, restart an agent or stop a server are not run
 # here: CEL_STEWARD_TEST_SKIP names them (QP_SKIP).
 #
-# The bound is QP_BOUND: half the count this pass made before the b281 cuts.
-QP_BOUND=2794
+# The bound is QP_BOUND: the count this pass made when the last b281 cut landed
+# (review_sweep). Held exact: a step that starts one more process per PR is 40
+# more here, and fails.
+QP_BOUND=2507
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images qa_record update_check ci_runners checkpoint_labels"
 
@@ -215,7 +217,7 @@ _qp_tally() {
   QP_PASS="$(awk '$2 == "forks" { t += $3 } END { print t + 0 }' "$T/per-step.txt")"
 }
 
-test_quiet_pass_on_a_made_up_box_starts_at_most_half_of_the_count_before() {
+test_quiet_pass_on_a_made_up_box_starts_no_more_than_its_bound() {
   _qp_box || return 1
   _qp_shim || { echo "the image has no C compiler for the start counter" >&2; return 1; }
   _qp_tick
@@ -225,7 +227,7 @@ test_quiet_pass_on_a_made_up_box_starts_at_most_half_of_the_count_before() {
   echo "warm pass, by step (forks = process starts; bare = forks that did not exec):" >&2
   cat "$T/per-step.txt" >&2
   echo "programs most started, by step (count name):" >&2
-  sort -k1,1 -k2,2rn "$T/names.txt" | awk '{ c[$1]++; if (c[$1] <= 3) print }' >&2
+  sort -k1,1 -k2,2rn "$T/names.txt" | awk '{ c[$1]++; if (c[$1] <= 5) print }' >&2
   echo "warm pass total: $QP_PASS process starts (bound $QP_BOUND)" >&2
   sp_teardown
   [ "$QP_PASS" -le "$QP_BOUND" ]
