@@ -110,6 +110,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "images",
             "qa_record",
             "update_check",
+            "update_hold",
             "ready_tickets",
             "ci_runners",
             "quota",

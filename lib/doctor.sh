@@ -1704,6 +1704,8 @@ cmd_doctor() {
   else
     c_ok "build v$(cel_build_version) ($(cel_build_sha)) · release channel: newest tag v${_latest:-unknown}"
   fi
+  # THE UPDATE HOLD (lib/update-hold.sh): a warning while one stands, or while its file cannot be read.
+  . "$CEL_ROOT/lib/update-hold.sh"; _uh_doctor_line
   # shellcheck source=lib/rt.sh
   . "$CEL_ROOT/lib/rt.sh"
   rt_doctor_lines

@@ -20,6 +20,8 @@ _CEL_STEWARD=1
 . "${BASH_SOURCE[0]%/*}/dash.sh"
 # shellcheck source=lib/rt.sh
 . "${BASH_SOURCE[0]%/*}/rt.sh"   # cmd_inbox: mail, through the Rust `cel inbox`
+# shellcheck source=lib/update-hold.sh
+. "${BASH_SOURCE[0]%/*}/update-hold.sh" # _update_hold_sweep: a hold past its end is taken down and told once
 # shellcheck source=lib/run.sh
 . "${BASH_SOURCE[0]%/*}/run.sh"
 # shellcheck source=lib/memory.sh
@@ -522,6 +524,11 @@ _steward_images() {
 _steward_qa_record() {
   ( . "${BASH_SOURCE[0]%/*}/qa-record.sh" && qa_record_tick ) || true
 }
+
+# THE UPDATE HOLD'S END (b293, lib/update-hold.sh _update_hold_sweep): every tick. A box with no hold has no file, and the
+# sweep looks at nothing and starts nothing; a hold past its end is taken down, its history says ended, and each agent that
+# may update is told once. It never ends the tick.
+_steward_update_hold() { _update_hold_sweep || true; }
 
 # AT MOST EVERY CEL_STEWARD_HYGIENE_SECS (default 1800: six ticks), through a
 # stamp file beside the state: a step whose stamp is missing - the first tick -

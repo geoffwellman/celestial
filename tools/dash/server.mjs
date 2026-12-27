@@ -103,13 +103,41 @@ const updateAvailable = () => {
     return /^[0-9][0-9a-zA-Z.\-]*$/.test(v) ? { version: v } : null;
   } catch { return null; }
 };
+// THE UPDATE HOLD (lib/update-hold.sh, b293), read per request as the marker is. A hold past its end is none. A file that is
+// there and cannot be read is a hold all the same: cel update refuses it, so the line says so rather than offering an update.
+// Where a hold stands the line says it instead of the offer, as the rule is in cel update.
+const updateHold = () => {
+  let raw;
+  try { raw = readFileSync(join(UPDATE_DIR, 'hold.json'), 'utf8'); } catch (e) { return e.code === 'ENOENT' ? null : { unreadable: true }; }
+  let h;
+  try { h = JSON.parse(raw); } catch { return { unreadable: true }; }
+  if (!h || typeof h.id !== 'string' || typeof h.placed_by !== 'string' || typeof h.until !== 'string' || typeof h.until_epoch !== 'number') return { unreadable: true };
+  if (h.until_epoch * 1000 <= Date.now()) return null;
+  return { id: h.id, by: h.placed_by === 'owner' ? 'the owner' : h.placed_by, why: typeof h.why === 'string' ? h.why : '',
+    until: holdEnd(h.until_epoch) };
+};
+// When a hold ends, in the box's own zone (the zone this process runs in): the time alone when that is today, the date as well
+// when it is not - a hold runs up to seven days, so a bare time can name the wrong day.
+const holdEnd = (epoch) => {
+  const d = new Date(epoch * 1000), n = new Date(), p = (x) => String(x).padStart(2, '0');
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  return today ? hm : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`;
+};
+const holdNote = (h) => h.unreadable
+  ? `update held: the hold file ${join(UPDATE_DIR, 'hold.json')} cannot be read, and cel update is refused until it is fixed`
+  : `update held until ${h.until} (placed by ${h.by}: ${h.why}); cel update lift lifts it`;
 const updateChip = () => {
+  const hold = updateHold();
+  if (hold) return `<span id="upd" title="${htmlText(holdNote(hold))}">${htmlText(hold.unreadable ? 'update held: hold file unreadable' : `update held until ${hold.until}`)}</span>`;
   const u = updateAvailable();
   if (!u) return '';
   if (u.main) return '<span id="upd" title="the steward saw new commits on main">main +' + u.main + ' \u2192 cel update</span>';
   return '<span id="upd" title="the steward saw a newer release">update available v' + u.version + ' \u2192 cel update</span>';
 };
 const updateNote = () => {
+  const hold = updateHold();
+  if (hold) return holdNote(hold);
   const u = updateAvailable();
   return !u ? '' : u.main ? `main +${u.main}: run cel update` : `update available v${u.version}: run cel update`;
 };

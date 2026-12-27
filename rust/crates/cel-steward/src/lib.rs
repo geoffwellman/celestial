@@ -351,6 +351,9 @@ pub const STEPS: &[Step] = {
             Gate::Due("86400", "cel-update-check"),
         )
         .uses(&[Config, Forge], &[Shell, State, Mail, Update]),
+        // The update hold's end (lib/update-hold.sh _update_hold_sweep, b293): a hold past its end is taken down and told
+        // once to each agent that may update. A box with no hold has no file to read, and spends nothing on it.
+        b("update_hold", "_steward_update_hold").uses(&[Update], &[Shell, Mail, Update]),
         // The Linear board's trigger state, at most every 15 minutes.
         gated(
             n("ready_tickets", Native::ReadyTickets),

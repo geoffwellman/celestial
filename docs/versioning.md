@@ -75,3 +75,61 @@ non-zero exit means "not done": rerun `cel update` once the cause is fixed.
 idle orchestrators still on an older launch line, resumed. The steward checks
 once a day and tells you when a release (or new main commits) is waiting; it
 never updates Celestial itself.
+
+## Holding updates
+
+A quiet period is a **hold**: `cel update hold --why "<reason>" --until <when>`
+keeps `cel update` off this box until `<when>`, so that nobody installs over
+it by forgetting it. `<when>` is an ISO time, a `HH:MM` (today while it is still
+ahead, else tomorrow), or `+<n>h` / `+<n>d`. A hold always has an end, and it
+is refused when that end is in the past or more than seven days off. One hold
+stands at a time. `cel update hold` with no arguments shows it.
+
+Core, the owner (from his own shell or the dashboard) and the lead of the
+product that owns the plane (`<product>-lead`) place one. Whoever placed it
+changes its reason or end; whoever placed it, core or the owner lifts it:
+`cel update lift [--why <reason>]`. Anyone else is refused, and the refusal says
+who may.
+
+While a hold stands, every form of `cel update` that changes something - plain,
+`--skip-agents`, `--restart-orchestrators`, `--channel`, and the steps a running
+update starts - stops before it writes, fetches or logs anything, and exits 1.
+Its last line names who placed the hold, why, until when and who can lift it.
+An agent, core, a script and a timer are refused alike. `--check` and `--check --agents` go on and
+name the hold. `--rollback` goes on too and says that the hold stands, since a
+rollback is a repair. When it goes back to a build from before holds existed, that
+build would update over the hold, so each agent that may update is told by mail
+before the move, and the rollback's last line says it too: do not run `cel update`
+until the hold's end. A line that names two modes (`--check --rollback`, `--rollback --components`)
+is refused with or without a hold: a line takes one mode. `cel setup` installs no other version of cel while a hold
+stands either; it stops at that step, so the steps after it do not run.
+
+A hold can be placed while an update runs. The update looks again as the last thing
+before it moves the plane, and stops there when a hold stands: nothing has moved, and
+what it fetched or built stays for the next one, and `cel update --rollback` still goes
+back to where it did before. An update that finds nothing to move looks again before it
+goes on to the agent programs. One that is past that point finishes. `cel update hold`
+says so when it finds an update running.
+
+Only the owner updates in spite of a hold, and only by naming it:
+`cel update --despite <id>`, the id the refusal shows. That update is recorded in
+`hold-history.jsonl`, beside the hold, with its time and the versions it moved
+from and to; when nothing moves (nothing to pull), from and to are the same, since
+the update still reconciles the box.
+
+A hold ends by itself at its end: from then on `cel update` reads it as no
+hold. The steward takes the expired file down at its next tick, writes `ended`
+to the history, and tells each agent that may update - core, the plane
+product's orchestrator, its lead and its live lanes - once. Placing, changing
+and lifting are told the same way, by `cel inbox`, once each, when they happen.
+
+It is seen in `cel version` (one line while it stands), in `cel doctor`, in
+`cel update --check`, and on the dashboard, where its update line says the hold
+instead of offering an update. The dashboard gives the end of the hold with its
+date when that is not today, in the box's zone.
+
+The state is `~/.local/share/cel/update/hold.json`, written whole and renamed,
+with `hold-history.jsonl` beside it. A hold file that is there but cannot be
+read or parsed refuses every changing update and says so: it is never taken for
+no hold. `update.hold` in the box config is another thing: it pins single agent
+programs (see Agents above), and `cel update hold` is what keeps the box still.

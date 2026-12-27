@@ -31,6 +31,8 @@ _CEL_UPDATE=1
 . "${BASH_SOURCE[0]%/*}/rt.sh"         # rt_build, rt_install_folder, rt_switch_hold, rt_ensure
 # shellcheck source=lib/boxguard.sh
 . "${BASH_SOURCE[0]%/*}/boxguard.sh"   # boxguard_wd_update_note
+# shellcheck source=lib/update-hold.sh
+. "${BASH_SOURCE[0]%/*}/update-hold.sh" # the hold: _uh_gate, the verbs, _update_dir
 
 # THE BOX MOVES IN ONE STEP (docs/runtime.md). <target>'s runtime is built
 # first, from a copy of that commit (lib/rt.sh rt_build), and installed in its
@@ -44,8 +46,16 @@ _CEL_UPDATE=1
 # or an update whose switch was refused) is switched to without building. A
 # <target> with no Rust runtime moves the checkout alone. What follows a
 # switch is the reconcile pass below, run by the code just installed.
-_update_move() { # <target commit> <ff|reset>
-  local target="$1" before here short rc=0
+# THE WAY BACK is `previous`, the commit a rollback returns to. An update writes it under the switch lock when nothing can refuse the
+# move any more, and before the move: one killed right after moving rolls back to the commit it left. A move that then fails puts the
+# old one back, so an update that changed nothing never costs the way back from the last one that did.
+_update_previous_put() { # <commit, or nothing to take the record away>
+  local f; f="$(_update_dir)/previous"
+  if [ -z "$1" ]; then rm -f "$f"; return; fi
+  mkdir -p "$(_update_dir)" && printf '%s\n' "$1" >"$f.new" && mv -f "$f.new" "$f"
+}
+_update_move() { # <target commit> <ff|reset> [the version it moves to, for the record of an update in spite of a hold]
+  local target="$1" before here short rc=0 was=""
   local -a move=(merge --ff-only -q "$target")
   [ "$2" = ff ] || move=(reset --hard -q "$target")
   before="$(git -C "$CEL_ROOT" rev-parse HEAD)"
@@ -63,14 +73,27 @@ _update_move() { # <target commit> <ff|reset>
   fi
   _update_before_wait
   rt_switch_hold || return 1
+  # THE LAST LOOK (update-hold.sh _uh_move_refusal): a hold placed while this update ran stops it here, before the plane moves.
+  # A rollback is a repair and does not come here.
+  if [ "$2" = ff ] && ! _uh_move_refusal; then rt_switch_release; return 1; fi
   if [ "$(git -C "$CEL_ROOT" rev-parse HEAD)" != "$before" ] || [ -n "$(git -C "$CEL_ROOT" status --porcelain 2>/dev/null)" ]; then
     rt_switch_release
     c_err "the plane changed while the runtime for $short was built, so nothing moved - rerun cel update (the build is kept)"
     return 1
   fi
+  if [ "$2" = ff ]; then
+    was="$(cat "$(_update_dir)/previous" 2>/dev/null)" || was=""
+    if ! _update_previous_put "$before"; then
+      rt_switch_release
+      c_err "the way back could not be written to $(_update_dir)/previous, so nothing moved"
+      return 1
+    fi
+    _uh_despite_record "${3:-$short}"
+  fi
   # a rollback: opened before the older build is in place, so one killed from here on leaves that build files it can read
   [ "$2" != reset ] || _update_mail_reopen_for_rollback
   if ! ( exec {_RT_SWITCH_FD}>&-; git -C "$CEL_ROOT" "${move[@]}" ); then
+    [ "$2" != ff ] || _update_previous_put "$was"
     rt_switch_release
     c_err "could not move the plane to $short, so nothing moved - inspect above"
     return 1
@@ -78,6 +101,7 @@ _update_move() { # <target commit> <ff|reset>
   if [ "$rc" -ne 2 ] && ! ( exec {_RT_SWITCH_FD}>&-; rt_switch "$target" ); then
     ( exec {_RT_SWITCH_FD}>&-; git -C "$CEL_ROOT" reset --hard -q "$before" ) \
       || die "the runtime could not be switched to $short, and the plane could not be put back at $here - inspect above"
+    [ "$2" != ff ] || _update_previous_put "$was"
     rt_switch_release
     c_err "the runtime could not be switched to $short, so the plane is back at $here and the runtime is unchanged"
     return 1
@@ -226,7 +250,8 @@ _update_archive_ledgers() {
 _update_reconcile_fresh() {
   local rc=0
   if [ -x "$CEL_ROOT/bin/cel" ] && [ -z "${CEL_UPDATE_INPROC:-}" ]; then
-    "$CEL_ROOT/bin/cel" update --reconcile || rc=$?
+    # the pass this update was admitted under (cmd_update): the child reads it and takes it off its environment
+    CEL_UPDATE_ADMITTED=1 "$CEL_ROOT/bin/cel" update --reconcile || rc=$?
     case "$rc" in
       0) return 0 ;;
       3) return 1 ;;
@@ -311,8 +336,6 @@ _update_mail_reopen_for_rollback() {
   list="$(printf '%s\n' "${names[@]}" | sort -u | paste -sd, - | sed 's/,/, /g')"
   c_ok "opened the closed mail files of $list: 0444 again, as an older build reads them"
 }
-
-_update_dir() { printf '%s' "${CEL_UPDATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/update}"; }
 
 # WHICH STREAM THIS BOX FOLLOWS. A box on the `main` channel is told about
 # COMMITS, because a release tag alone hides how far past it main has moved; a
@@ -601,7 +624,7 @@ _update_agents() {
     shown=1
     old="$(_update_agent_version "$a")" || old="?"
     if _update_held "$a"; then
-      printf '  %s %s held (update.hold) - not updated\n' "$a" "$old"
+      printf '  %s %s held (update.hold: a pin of this agent in the box config, not the update hold) - not updated\n' "$a" "$old"
       held="$held $a"; continue
     fi
     local ok=1
@@ -648,7 +671,7 @@ _update_agents() {
   f="$(agent_get pi extensions_file)"
   if [ -n "$held$pinned" ] || { have pi && [ -n "$f" ] && [ -s "$CEL_ROOT/$f" ]; }; then
     c_hd "Pinned exceptions"
-    for a in $held; do printf '  %s held by update.hold - remove it from the box config to update\n' "$a"; done
+    for a in $held; do printf '  %s held by update.hold (a pin in the box config; cel update hold is the box-wide hold) - remove it from the box config to update\n' "$a"; done
     while read -r a pin latest; do
       [ -n "$a" ] || continue
       why="$(agent_update_get "$a" pinned)"
@@ -1109,6 +1132,7 @@ _update_stale_orchestrators() { # <restart 0|1>
 # be seen before the restart.
 _update_check() {
   local rc=0
+  _uh_check_line
   _update_check_version || rc=$?
   local out; out="$(_update_stale_orchestrators 0)"
   if [ -n "$out" ]; then
@@ -1158,13 +1182,16 @@ _update_check_version() { # read-only; exit 1 when behind so scripts can test it
 }
 
 _update_rollback() {
-  local prev
+  local prev stranded=0
+  _uh_rollback_line
   prev="$(tr -d '[:space:]' <"$(_update_dir)/previous" 2>/dev/null)" || true
   if [ -z "$prev" ] && [ ! -s "$(_update_dir)/agents-previous.json" ]; then die "no previous build recorded in $(_update_dir)/previous - nothing to roll back to"; fi
   if [ -n "$prev" ]; then
     _update_require_pristine
     _update_mail_before_rollback "$prev" || return 1
     _update_disk_before_rollback "$prev" || return 1
+    # A build that knows no hold would install over one that stands: it is said to each agent before the move, and last below
+    if _uh_rollback_strands "$prev"; then stranded=1; _uh_rollback_strand_mail; fi
     # The kept folder for that commit is switched to with the checkout, in
     # one step: no network, no rebuild unless the folder was pruned (then it
     # is built first, and a failed build moves nothing). The pass runs in
@@ -1177,6 +1204,7 @@ _update_rollback() {
     c_ok "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD) (v$(cel_version))"
   fi
   _update_agents_rollback || return 1
+  if [ "$stranded" = 1 ]; then _uh_rollback_last_line; fi
   return 0
 }
 
@@ -1191,12 +1219,51 @@ _update_components_fresh() { # [--skip-agents]
   if [ -x "$CEL_ROOT/bin/cel" ] && [ -z "${CEL_UPDATE_INPROC:-}" ]; then
     local f rc=0
     f="$(mktemp -t cel-update-clis.XXXXXX)" || return 1
-    CEL_UPDATE_CLIS_FILE="$f" "$CEL_ROOT/bin/cel" update --components "$@" || rc=$?
+    CEL_UPDATE_ADMITTED=1 CEL_UPDATE_CLIS_FILE="$f" "$CEL_ROOT/bin/cel" update --components "$@" || rc=$?
     _UPDATE_CLIS="$(cat "$f")"
     rm -f "$f"
     return "$rc"
   fi
   _update_agent_side "$@"
+}
+
+# THE LINE, READ ONCE (b293). _update_parse reads a `cel update` line into _UPD_* before the hold's gate (update-hold.sh
+# _uh_gate) and before anything is written, fetched or logged; the update runs from the same variables (_cmd_update). A line
+# takes one mode - --check, --rollback, --components, --reconcile or --channel - and a line that names two is refused, hold
+# or no hold. The modifiers are --agents (with --check), --skip-agents, --restart-orchestrators and --despite <id>. An unknown
+# argument or a missing value is refused as it always was. _UPD_OTHER counts the words that are neither --check nor --agents,
+# so a pure look is --check (or --check --agents) alone, and _UPD_NARGS 1 is a lone --rollback.
+_update_parse() { # <cel update argv...> -> _UPD_*
+  local -a modes=()
+  local other=0 list
+  _UPD_NARGS=$# _UPD_MODE=update _UPD_CHAN="" _UPD_CHECK_AGENTS=0 _UPD_SKIP_AGENTS=0 _UPD_RESTART=0
+  _UPD_DESPITE="" _UPD_HAVE_DESPITE=0
+  while [ $# -gt 0 ]; do
+    case "$1" in --check | --agents) ;; *) other=$((other + 1)) ;; esac
+    case "$1" in
+      --check) modes+=(check); shift ;;
+      --agents) _UPD_CHECK_AGENTS=1; shift ;;
+      --components) modes+=(components); shift ;;
+      --skip-agents) _UPD_SKIP_AGENTS=1; shift ;;
+      --rollback) modes+=(rollback); shift ;;
+      # Internal: the reconcile pass, run by the parent update with the code
+      # it just pulled. 3 when the pass ran but did not complete.
+      --reconcile) modes+=(reconcile); shift ;;
+      --restart-orchestrators) _UPD_RESTART=1; shift ;;
+      # the owner's update in spite of a hold: the gate checks the id; the update only records it
+      --despite) [ $# -ge 2 ] || die "cel update --despite needs the id of the hold"; _UPD_DESPITE="$2" _UPD_HAVE_DESPITE=1; shift 2 ;;
+      --channel) modes+=(channel); _UPD_CHAN="${2:-}"; [ -n "$_UPD_CHAN" ] || die "cel update --channel: want main or release"; shift 2 ;;
+      *) die "cel update: unknown argument '$1' (want --check [--agents], --components, --skip-agents, --rollback, --channel, --restart-orchestrators or --despite <id>)" ;;
+    esac
+  done
+  _UPD_OTHER=$other
+  if [ "${#modes[@]}" -gt 1 ]; then
+    list="$(printf -- '--%s, ' "${modes[@]}")"; list="${list%, }"
+    c_err "cel update: one mode per line, got $list - a line takes one of --check, --rollback, --components, --reconcile or --channel; nothing changed"
+    return 1
+  fi
+  _UPD_MODE="${modes[0]:-update}"
+  return 0
 }
 
 # AN UPDATE OUTLIVES WHATEVER READS ITS OUTPUT. It moves the plane first and
@@ -1221,11 +1288,19 @@ _update_components_fresh() { # [--skip-agents]
 # CEL_UPDATE_DRAIN_S (default 5 s) to empty their pipes, and any still
 # running then is stopped - whatever the update wrote is in the log by then.
 cmd_update() {
-  local a log
-  for a in "$@"; do
-    case "$a" in --check|--channel|--reconcile) _cmd_update "$@"; return ;; esac
-  done
-  [ -z "${CEL_UPDATE_LOG:-}" ] || { _cmd_update "$@"; return; }
+  local log
+  # THE HOLD (update-hold.sh): the hold's own verbs are not an update line.
+  case "${1:-}" in
+    hold) shift; _uh_hold_verb "$@"; return ;;
+    lift) shift; _uh_lift_verb "$@"; return ;;
+  esac
+  # The pass the parent update gave this child (_update_reconcile_fresh, _update_components_fresh) is read here and taken
+  # off the environment, so no program this update starts inherits it.
+  _UPD_ADMITTED="${CEL_UPDATE_ADMITTED:-}"; unset CEL_UPDATE_ADMITTED
+  _update_parse "$@" || return 1
+  _uh_gate || return 1
+  case "$_UPD_MODE" in check | channel | reconcile) _cmd_update; return ;; esac
+  [ -z "${CEL_UPDATE_LOG:-}" ] || { _cmd_update; return; }
   log="$(_update_log_open)"
   (
     # Under these tees stdout and stderr are pipes, even in a terminal: nothing
@@ -1267,24 +1342,10 @@ _update_log_close() { # EXIT trap of cmd_update's subshell
   for pid in $left; do builtin kill "$pid" 2>/dev/null || true; done
 }
 
-_cmd_update() { # [--check [--agents] | --rollback | --components | --channel main|release] [--skip-agents] [--restart-orchestrators]
-  local mode=update chan="" restart_orch=0 check_agents=0 crc=0
+_cmd_update() { # the line _update_parse read (_UPD_*), and nothing else
+  local mode="$_UPD_MODE" chan="$_UPD_CHAN" restart_orch="$_UPD_RESTART" check_agents="$_UPD_CHECK_AGENTS" crc=0
   local -a agents=()
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --check)    mode=check; shift ;;
-      --agents)   check_agents=1; shift ;;
-      --components) mode=components; shift ;;
-      --skip-agents) agents=(--skip-agents); shift ;;
-      --rollback) mode=rollback; shift ;;
-      # Internal: the reconcile pass, run by the parent update with the code
-      # it just pulled. 3 when the pass ran but did not complete.
-      --reconcile) mode=reconcile; shift ;;
-      --restart-orchestrators) restart_orch=1; shift ;;
-      --channel)  mode=channel; chan="${2:-}"; [ -n "$chan" ] || die "cel update --channel: want main or release"; shift 2 ;;
-      *) die "cel update: unknown argument '$1' (want --check [--agents], --components, --skip-agents, --rollback, --channel or --restart-orchestrators)" ;;
-    esac
-  done
+  if [ "$_UPD_SKIP_AGENTS" = 1 ]; then agents=(--skip-agents); fi
   if [ "$mode" = check ]; then
     local crc=0
     _update_check || crc=$?
@@ -1315,7 +1376,9 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
     local n before_main target
     n="$(cel_commits_behind_main)"
     if [ "$n" -eq 0 ] 2>/dev/null; then
+      _uh_move_refusal || return 1 # nothing to move, but the agent programs are next: the same last look
       c_ok "up to date with origin/main at $(cel_build_line)"
+      _uh_despite_record "$(cel_build_line)"
       _update_notice_answered
       # CURRENT GIT IS NOT A CURRENT BOX: agents, gateway registrations and
       # the agents' safety settings are still brought up to date.
@@ -1329,12 +1392,7 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
     target="$(git -C "$CEL_ROOT" rev-parse -q --verify 'origin/main^{commit}')" \
       && git -C "$CEL_ROOT" merge-base --is-ancestor HEAD "$target" \
       || die "could not fast-forward to origin/main from $before_main - this checkout has diverged from main"
-    # The way back is recorded BEFORE the plane moves: an update killed right
-    # after the move must roll back to this commit, not the one before it. A
-    # move that then fails leaves it naming HEAD, which rolls back to nothing.
-    mkdir -p "$(_update_dir)"
-    printf '%s\n' "$before_main" >"$(_update_dir)/previous"
-    _update_move "$target" ff || return 1
+    _update_move "$target" ff "origin/main $(git -C "$CEL_ROOT" rev-parse --short "$target")" || return 1
     c_ok "$n commits applied - now $(cel_build_line)"
     _update_notice_answered
     _update_reconcile_fresh || crc=1
@@ -1356,7 +1414,9 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
   avail="$(cel_latest_remote_version)"
   if [ -z "$avail" ]; then die "no release tags reachable on origin - cannot tell what to update to"; fi
   if ! cel_version_lt "$inst" "$avail"; then
+    _uh_move_refusal || return 1 # as above
     c_ok "Celestial is current at v$inst"
+    _uh_despite_record "$(cel_build_line)"
     _update_notice_answered
     _update_agent_side ${agents[@]+"${agents[@]}"} || crc=$?
     _update_reconcile || crc=1
@@ -1370,10 +1430,7 @@ _cmd_update() { # [--check [--agents] | --rollback | --components | --channel ma
   target="$(git -C "$CEL_ROOT" rev-parse -q --verify "v$avail^{commit}")" \
     && git -C "$CEL_ROOT" merge-base --is-ancestor HEAD "$target" \
     || die "could not fast-forward to v$avail from $before - this checkout has diverged from the releases"
-  # The way back first, as above.
-  mkdir -p "$(_update_dir)"
-  printf '%s\n' "$before" >"$(_update_dir)/previous"
-  _update_move "$target" ff || return 1
+  _update_move "$target" ff "v$avail ($(git -C "$CEL_ROOT" rev-parse --short "$target"))" || return 1
   c_ok "v$inst -> v$avail ($(git -C "$CEL_ROOT" rev-parse --short HEAD))"
   _update_notice_answered
   _update_reconcile_fresh || crc=1
