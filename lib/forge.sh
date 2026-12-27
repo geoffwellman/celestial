@@ -261,7 +261,7 @@ _forge_tools_ok() {
 _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
   local op="$1"
   [ $# -ge 3 ] || { printf 'forge %s: usage: forge_%s <wsdir> <repo> ...\n' "$op" "$op" >&2; return 1; }
-  local wsdir="$2" repo="$3" desc provider
+  local wsdir="$2" repo="$3" desc parts provider slug
   shift 3
   # a read-only repo is written by no agent (repos[].read_only): no PR opened, merged, closed, marked ready or commented on, no job rerun
   case "$op" in
@@ -269,11 +269,18 @@ _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
     pr_merge|pr_close|pr_comment|pr_ready) ws_repo_read_only_refuse "pr ${op#pr_}" "$wsdir" "$repo" || return 1 ;;
     run_rerun) ws_repo_read_only_refuse "ci rerun" "$wsdir" "$repo" || return 1 ;;
   esac
-  desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
-  provider="$(printf '%s' "$desc" | jq -r .provider)"
+  # the repo's descriptor, provider and slug: the tick's kept answer, else forge_repo
+  if _forge_repo_held "$wsdir" "$repo" "$wsdir/repos/$repo"; then
+    desc="$_FORGE_HELD_DESC" parts="$_FORGE_HELD_PARTS"
+  else
+    desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
+    _forge_repo_parts "$desc" || true
+    parts="$_FORGE_PARTS"
+  fi
+  IFS=$'\t' read -r provider slug <<<"$parts"
   case "$provider" in
     github)
-      "_forge_github_$op" "$wsdir" "$(printf '%s' "$desc" | jq -r '"\(.owner)/\(.repo)"')" "$@" ;;
+      "_forge_github_$op" "$wsdir" "$slug" "$@" ;;
     forgejo)
       "_forge_forgejo_$op" "$wsdir" "$desc" "$@" ;;
     *)
@@ -481,7 +488,7 @@ _forge_github_pr_list() { # <wsdir> <slug> <state> [--author L] [--head B] [--li
     if [ "$_FL_STATE" = merged ]; then args+=(--search "merged:>=$_FL_SINCE"); else args+=(--search "updated:>=$_FL_SINCE"); fi
   fi
   out="$(_forge_gh "$wsdir" "${args[@]}" --limit "$_FL_LIMIT" --json "$_FORGE_GH_PR_FIELDS")" || return 1
-  printf '%s' "$out" | jq -c "$_FORGE_JQ_GH"' if type == "array" then map(gh_pr) else error("not a list") end'
+  jq -c "$_FORGE_JQ_GH"' if type == "array" then map(gh_pr) else error("not a list") end' <<<"$out"
 }
 
 # issue_list's argument, one reading for both backends: sets _IL_LIMIT.
@@ -513,13 +520,13 @@ _forge_github_pr_checks() { # <wsdir> <slug> <number>
   _forge_number_ok pr_checks "${3:-}" || return 1
   local wsdir="$1" slug="$2" pr base gate='{"protection":"unknown","required":[]}'
   pr="$(_forge_gh "$wsdir" pr view "$3" --repo "$slug" --json headRefOid,baseRefName,statusCheckRollup)" || return 1
-  base="$(printf '%s' "$pr" | jq -r '.baseRefName // ""')" || return 1
+  base="$(jq -r '.baseRefName // ""' <<<"$pr")" || return 1
   [ -z "$base" ] || gate="$(_forge_github_base_required "$wsdir" "$slug" "$base")"
-  printf '%s' "$pr" | jq -c --argjson g "$gate" "$CEL_JQ_LATEST_CHECKS$_FORGE_JQ_GH"'
+  jq -c --argjson g "$gate" "$CEL_JQ_LATEST_CHECKS$_FORGE_JQ_GH"'
     if type == "object" then . else error("not a pull request") end
     | { head_sha: (.headRefOid | _s), base_ref: (.baseRefName | _s),
         checks: [(.statusCheckRollup // []) | latest_checks[] | gh_check],
-        required: $g.required, protection: $g.protection }'
+        required: $g.required, protection: $g.protection }' <<<"$pr"
 }
 
 # {protection: protected|unprotected|unknown, required: [name, ...]} for a

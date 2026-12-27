@@ -31,7 +31,13 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # per PR is 40 more here, and fails. The state check's builtin read (no awk per verdict)
 # brought it from 5440 to 5420, and a climb to the workspace with no dirname per level to
 # 5406 - and to the same count wherever the checkout is (CI's is deeper than a sandbox's).
-QP_BOUND=5406
+# The review memo (b281: review_extra_entries answers a repo's entries from its kept read
+# while workspace.yaml reads the same) brought it from 5406 to 5166.
+# The forge kept answer (b281: a repo's provider and slug are kept for the tick beside
+# forge_repo's JSON, and a forge call reads them there) and the here-string jq answers (b281:
+# forge's checks and PR list read theirs from here-strings, so no printf pipe starts per call)
+# together brought it from 5166 to 4746, and reading the provider and slug without jq to 4666.
+QP_BOUND=4666
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
@@ -270,4 +276,119 @@ test_quiet_pass_on_a_made_up_box_starts_no_more_than_its_bound() {
   echo "warm pass total: $QP_PASS process starts (bound $QP_BOUND)" >&2
   sp_teardown
   [ "$QP_PASS" -le "$QP_BOUND" ]
+}
+
+# THE MEMO AND THE READER, ONE TABLE (b281): review_extra_entries answers from its memo while workspace.yaml
+# reads the same, and the uncached reader answers the same file. Each step runs both on the file as it reads
+# then, and the status and the output must agree. A failed read is said and never kept (step 2).
+_b281_memo_pair() { # <wsdir> <step> <status>: the uncached reader's answer and the memo's: that status, and the same words
+  local a="$T/memo-reader.$2" b="$T/memo-memo.$2" ra rb
+  _review_extra_entries_read "$1" r1 > "$a" 2>&1; ra=$?
+  review_extra_entries "$1" r1 > "$b" 2>&1; rb=$?
+  [ "$ra $rb" = "$3 $3" ] && cmp -s "$a" "$b" || { echo "review memo step $2: reader $ra $(cat "$a"), memo $rb $(cat "$b")" >&2; return 1; }
+}
+test_b281_review_entries_memo_answers_what_the_reader_answers() {
+  # shellcheck source=lib/workspace.sh
+  . "$CEL_ROOT/lib/workspace.sh"
+  # shellcheck source=lib/review-policy.sh
+  . "$CEL_ROOT/lib/review-policy.sh"
+  sp_setup || return 1
+  local d="$T/memo-ws" ok=1 valid changed bad none
+  mkdir -p "$d"
+  valid='name: w
+review:
+  extra:
+    - kind: review
+      focus: security
+      paths: ["src/**"]
+repos:
+  - name: r1'
+  changed="${valid/src\/\*\*/docs/**}"
+  bad='name: w
+review:
+  bogus: 1
+repos:
+  - name: r1'
+  none='name: w
+repos:
+  - name: r1'
+  # 1: a policy read, read again (kept), then changed on disk
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 1a 0 || ok=0
+  grep -q '"focus":"security"' "$T/memo-memo.1a" || { echo "the policy was not read: $(cat "$T/memo-memo.1a")" >&2; ok=0; }
+  _b281_memo_pair "$d" 1b 0 || ok=0
+  printf '%s\n' "$changed" > "$d/workspace.yaml"; _b281_memo_pair "$d" 1c 0 || ok=0
+  # 2: a malformed policy is said and not kept; a fixed one is read at once
+  printf '%s\n' "$bad" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2a 1 || ok=0
+  _b281_memo_pair "$d" 2b 1 || ok=0
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2c 0 || ok=0
+  # 3: no review policy at all answers []
+  printf '%s\n' "$none" > "$d/workspace.yaml"; _b281_memo_pair "$d" 3a 0 || ok=0
+  # 4: a kept answer, and the file goes: it is said as the reader says it, and the shell (the steward's is set -u) lives; an
+  # empty file is an answer, and its going too
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 4a 0 || ok=0
+  rm "$d/workspace.yaml"; (set -u; _b281_memo_pair "$d" 4b 1) || { echo "step 4b failed" >&2; ok=0; }
+  : > "$d/workspace.yaml"; _b281_memo_pair "$d" 4c 0 || ok=0
+  rm "$d/workspace.yaml"; (set -u; _b281_memo_pair "$d" 4d 1) || { echo "step 4d failed" >&2; ok=0; }
+  # 5: the file changes while it is read, and back again: the answer of the text between is not kept as this one's
+  printf '%s\n' "$valid" > "$d/workspace.yaml"
+  eval "$(declare -f _review_extra_entries_read | sed '1s/.*/_b281_reader ()/')"
+  _review_extra_entries_read() { printf '%s\n' "$changed" > "$d/workspace.yaml"; _b281_reader "$@"; }
+  review_extra_entries "$d" r1 > /dev/null || ok=0
+  _review_extra_entries_read() { _b281_reader "$@"; }
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 5a 0 || ok=0
+  sp_teardown
+  [ "$ok" = 1 ]
+}
+
+# THE KEPT FORGE ANSWER AND forge_repo, SIDE BY SIDE (b281). Each step starts a tick, keeps the answer, and holds it, its
+# provider and its slug to what forge_repo itself says of the file (kept); an answer that failed is not kept (failed).
+# That a tick keeps its one answer through an edit is solo.test.sh's.
+_b281_forge_step() { # <wsdir> <repo> <repodir> <step> <kept|failed>
+  local fresh parts rc=0 held=no _SOLO_OWNED_REUSE=1
+  fresh="$(_SOLO_OWNED_REUSE=0 forge_repo "$1" "$2" "$3" 2>/dev/null)" || rc=$?
+  parts="$(jq -r '.provider + "\t" + .owner + "/" + .repo' <<<"$fresh" 2>/dev/null)"
+  solo_owned_prs_reset
+  forge_repo_keep "$1" "$2" "$3" 2>/dev/null || true
+  _forge_repo_held "$1" "$2" "$3" && held=yes
+  case "$5" in
+    kept) [ "$rc" = 0 ] && [ "$held" = yes ] && [ "$_FORGE_HELD_DESC" = "$fresh" ] && [ "$_FORGE_HELD_PARTS" = "$parts" ] \
+      && _SOLO_OWNED_REUSE=0 && ! _forge_repo_held "$1" "$2" "$3" ;;
+    failed) [ "$rc" != 0 ] && [ "$held" = no ] ;;
+  esac || { echo "forge step $4 ($5): rc=$rc held=$held fresh=$fresh kept=${_FORGE_HELD_DESC:-} ${_FORGE_HELD_PARTS:-}" >&2; return 1; }
+}
+test_b281_kept_forge_answer_matches_forge_repo() {
+  # shellcheck source=lib/workspace.sh
+  . "$CEL_ROOT/lib/workspace.sh"
+  # shellcheck source=lib/forge.sh
+  . "$CEL_ROOT/lib/forge.sh"
+  # shellcheck source=lib/solo.sh
+  . "$CEL_ROOT/lib/solo.sh"
+  sp_setup || return 1
+  local d="$T/fwork" r="$T/fwork/origin-repo" ok=1 yaml yaml2 bogus undeclared
+  mkdir -p "$d" "$r"
+  git -C "$r" init -q && git -C "$r" remote add origin git@github.com:someone/origin-repo.git
+  yaml='name: w
+repos:
+  - name: r1
+    url: "git@github.com:someone/one.git"'
+  yaml2="${yaml/someone\/one.git/someone\/two.git}"
+  bogus='name: w
+repos:
+  - name: r1
+    url: "git@github.com:someone/one.git"
+    forge: bogus'
+  undeclared='name: w
+repos:
+  - name: r1'
+  printf '%s\n' "$yaml" > "$d/workspace.yaml"; _b281_forge_step "$d" r1 "$d/repos/r1" a kept || ok=0
+  _b281_forge_step "$d" r1 "$d/repos/r1" b kept || ok=0
+  printf '%s\n' "$yaml2" > "$d/workspace.yaml"; _b281_forge_step "$d" r1 "$d/repos/r1" c kept || ok=0
+  printf '%s\n' "$bogus" > "$d/workspace.yaml"; _b281_forge_step "$d" r1 "$d/repos/r1" d failed || ok=0
+  printf '%s\n' "$undeclared" > "$d/workspace.yaml"; _b281_forge_step "$d" r1 "$r" e kept || ok=0
+  # an answer whose provider and slug cannot be read out is not kept: the tick asks again
+  solo_owned_prs_reset
+  (forge_repo() { printf '{"provider":"github"}\n'; }
+   _SOLO_OWNED_REUSE=1; ! forge_repo_keep "$d" r1 "$r" && ! _forge_repo_held "$d" r1 "$r") || { echo "half an answer was kept" >&2; ok=0; }
+  sp_teardown
+  [ "$ok" = 1 ]
 }

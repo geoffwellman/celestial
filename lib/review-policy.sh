@@ -154,7 +154,28 @@ _REVIEW_KEYS_REPO='["extra"]'
 # {kind, focus, slot, paths} - the workspace-wide entries and the repo's own,
 # one per slot (the paths of a slot named in both are joined). Anything
 # malformed (see the header) fails the whole read with the reason on stderr.
+# THE MEMO (b281). The entries are a function of the repo's name and of workspace.yaml's
+# text, and of nothing else (the reader below reads that file alone). A steward tick asks
+# for the same repo's entries once per PR, through a subshell each time, so a successful
+# answer is kept per repo with the text it was read from, and answered again only while the
+# file reads the same now: the text is read on every call, so an edit is seen at the next
+# call, as it always was. A failed read is never kept: it is said and read again; nor is an
+# answer whose file changed while it was read. A file that cannot be read has no kept answer.
+# The tick's shell fills the memo (lib/steward-legacy.sh) before its subshells start.
+declare -gA _REVIEW_ENTRIES=() _REVIEW_ENTRIES_TEXT=()
 review_extra_entries() { # <wsdir> <repo> -> JSON array
+  local k="$1|$2" f="$1/workspace.yaml" text="" now="" out
+  { IFS= read -r -d '' text < "$f"; } 2>/dev/null || true
+  if [ -n "${_REVIEW_ENTRIES_TEXT[$k]+x}" ] && [ "${_REVIEW_ENTRIES_TEXT[$k]}" = "$text" ] && [ -r "$f" ]; then
+    printf '%s\n' "${_REVIEW_ENTRIES[$k]}"
+    return 0
+  fi
+  out="$(_review_extra_entries_read "$1" "$2")" || return 1
+  { IFS= read -r -d '' now < "$f"; } 2>/dev/null || true
+  if [ "$now" = "$text" ]; then _REVIEW_ENTRIES[$k]="$out" _REVIEW_ENTRIES_TEXT[$k]="$text"; fi
+  printf '%s\n' "$out"
+}
+_review_extra_entries_read() { # <wsdir> <repo> -> JSON array, read from workspace.yaml now
   local raw bad f
   raw="$(_yqr -c --arg r "$2" --argjson kw "$_REVIEW_KEYS_WS" --argjson kr "$_REVIEW_KEYS_REPO" '
     def block($where; $known):
