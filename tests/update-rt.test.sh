@@ -495,6 +495,32 @@ test_update_rt_rollback_gives_closed_mail_files_back_the_mode_an_older_build_rea
   _urt_cleanup
 }
 
+# A rollback killed right after the move leaves the older build in place, and that build has no code to open a closed
+# file: so the files were already opened when the plane moved.
+test_update_rt_a_rollback_killed_after_the_move_leaves_no_closed_mail_file() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  local f="$ROOT/rust/crates/cel-format/src/build.rs" I="$T/inbox" old rc=0 n
+  export CEL_INBOX_DIR="$I"; mkdir -p "${f%/*}" "$I" "$CEL_UPDATE_DIR"
+  git -C "$ROOT" reset -q --hard v0.2.0
+  printf 'pub const MAILBOX_PROTOCOL: u32 = 2;\n' >"$f"
+  git -C "$ROOT" add -A; git -C "$ROOT" commit -qm "protocol 2, older"
+  old="$(git -C "$ROOT" rev-parse HEAD)"
+  printf 'pub const MAILBOX_PROTOCOL: u32 = 2;\n// newer\n' >"$f"
+  git -C "$ROOT" add -A; git -C "$ROOT" commit -qm "protocol 2, newer"
+  rt_ensure >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  printf '%s\n' "$old" >"$CEL_UPDATE_DIR/previous"
+  for n in widget.jsonl widget.archive.jsonl widget.ana.cursor; do printf '{}\n' >"$I/$n"; chmod 000 "$I/$n"; done
+  ( eval "_urt_real_move() $(declare -f _update_move | tail -n +2)"
+    _update_move() { _urt_real_move "$@"; exit 9; } # killed right after it
+    cmd_update --rollback ) >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 9 || { _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$old" || { _urt_cleanup; return 1; }
+  for n in widget.jsonl widget.archive.jsonl widget.ana.cursor; do
+    assert_eq "$(stat -c %a "$I/$n")" 444 "$n is open to the older build" || { _urt_cleanup; return 1; }
+  done
+  _urt_cleanup
+}
+
 # A build of an older mailbox protocol would show a switched workspace's sealed files as its mail: it is not rolled back
 # to until that mail is in the files again. A build that reads the store is.
 test_update_rt_rollback_stops_before_a_build_that_cannot_read_a_switched_workspaces_mail() {

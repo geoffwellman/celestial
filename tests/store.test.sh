@@ -359,10 +359,12 @@ test_store_switch_prints_its_verify_lines_and_time_and_then_cel_reads_the_store(
   assert_contains "$out" "widget: 6 records" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "identical" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "switched in " || { rm -rf "$F"; return 1; }
+  local closed; closed="$(stat -c '%s %y %i %a' "$I/widget.jsonl")" # size, time of the last write, inode, mode
+  assert_eq "${closed##* }" 0 || { rm -rf "$F"; return 1; }
   "$CEL_ROOT/bin/cel" inbox send ana "only in the store" --from steward --workspace widget >/dev/null || { rm -rf "$F"; return 1; }
   out="$("$CEL_ROOT/bin/cel" inbox read --for ana --workspace widget --all)" || { rm -rf "$F"; return 1; }
   assert_contains "$out" "only in the store" || { rm -rf "$F"; return 1; }
-  assert_eq "$(stat -c %a "$I/widget.jsonl")" 0 || { rm -rf "$F"; return 1; }
+  assert_eq "$(stat -c '%s %y %i %a' "$I/widget.jsonl")" "$closed" "a send and a read leave the closed file alone" || { rm -rf "$F"; return 1; }
   rm -rf "$F"
 }
 
