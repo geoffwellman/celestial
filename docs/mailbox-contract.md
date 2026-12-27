@@ -46,9 +46,8 @@ closes it. Core can run it sooner, and a back and a restore run it themselves.
 A closed file is opened by a reader for a moment, with its owner's read bit
 added, under a lock on the inbox folder itself (`flock` on the folder, taken for
 a chmod and an open only). Every change of a mailbox, archive or cursor mode
-takes that lock too. `cel store verify` is the one reader that keeps the read bit
-on for longer: it adds it to a switched workspace's files while it compares them
-with the store, and puts each file's mode back when it has done.
+takes that lock too. No reader keeps the read bit on for longer, `cel store
+verify` included: it opens each file the same way.
 A reconcile during a back takes the line and leaves the back open: the store
 stays in charge until `cel store back <ws>` finishes it.
 
@@ -56,7 +55,12 @@ Protocol 2 exists because a protocol-1 reader would read a switched workspace's
 sealed files and show their old mail. The runtime's own window (lib/rt.sh)
 refuses a runtime whose protocol differs from the checkout's, and says to run
 `cel update`. `cel update --rollback` stops before a build of an older protocol
-while any workspace's files are sealed, and names the `cel store back <ws>` to run first. A rollback that goes on gives a switched workspace's closed files (its mailbox, archive and cursors) back mode 0444 once the older build is in place, since that build reads them with a plain open, and a build that closes files closes them again at its next look.
+while any workspace's files are sealed, and names the `cel store back <ws>` to
+run first. A rollback that goes on gives a switched workspace's closed files (its
+mailbox, archive and cursors) back mode 0444, since the older build may read them
+with a plain open. It does so just before the older build is in place, so that a
+rollback killed there leaves nothing closed, and once more after it. A build that
+closes files closes them again at its next look.
 
 A build reads one version of the store's schema and refuses every other by
 name. So a build with a later schema must also upgrade a store in use, or that
