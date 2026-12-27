@@ -63,8 +63,8 @@ fn a_back_during_a_verify_leaves_the_files_open_for_the_files_and_the_mail_usabl
     back_it(&d, WS);
     touch(&g);
     assert_eq!(
-        ran(verify.wait_with_output().unwrap()).code,
-        0,
+        ran(verify.wait_with_output().unwrap()).said,
+        "CHILD said verified",
         "the verify passes"
     );
     let mb = mixed::open(&d);
@@ -99,8 +99,8 @@ fn a_steward_look_inside_a_verify_is_not_a_failure_of_that_verify() {
     done(reconcile(&d, WS), "reconcile");
     touch(&g);
     assert_eq!(
-        ran(verify.wait_with_output().unwrap()).code,
-        0,
+        ran(verify.wait_with_output().unwrap()).said,
+        "CHILD said verified",
         "the verify passes"
     );
     std::fs::remove_dir_all(d).unwrap();
@@ -117,11 +117,15 @@ fn a_second_verify_inside_the_window_of_a_first_passes() {
     let first = paused_verify(&d, &m, &g);
     wait_at(&m);
     let second = child_cmd(&d, "verify", &[], &[]).output().unwrap();
-    assert_eq!(ran(second).code, 0, "the second verify passes");
+    assert_eq!(
+        ran(second).said,
+        "CHILD said verified",
+        "the second verify passes"
+    );
     touch(&g);
     assert_eq!(
-        ran(first.wait_with_output().unwrap()).code,
-        0,
+        ran(first.wait_with_output().unwrap()).said,
+        "CHILD said verified",
         "the first verify passes"
     );
     std::fs::remove_dir_all(d).unwrap();
