@@ -86,12 +86,9 @@ pub enum Gate {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A lib/steward.sh function, through the bridge, with the tick's agent
-    /// roster as its argument when `agents` is set.
+    /// A lib/steward.sh function, through the bridge, with no argument.
     Bridge {
         f: &'static str,
-        agents: bool,
-        env: &'static [(&'static str, &'static str)],
     },
     Native(Native),
 }
@@ -107,6 +104,7 @@ pub enum Native {
     BlockedAgents,
     PageFeedback,
     ReviewSweep,
+    SoloSweep,
     MailSweep,
     ReadyTickets,
     CiRunners,
@@ -210,11 +208,7 @@ pub const LIBS: &[&str] = &[
 const fn b(name: &'static str, f: &'static str) -> Step {
     Step {
         name,
-        kind: Kind::Bridge {
-            f,
-            agents: false,
-            env: &[],
-        },
+        kind: Kind::Bridge { f },
         gate: Gate::Always,
         uses: None,
         beside: false,
@@ -282,15 +276,7 @@ pub const STEPS: &[Step] = {
         n("held_prs_load", Native::HeldPrsLoad).uses(&[Config, Mail], &[Shell]),
         n("review_sweep", Native::ReviewSweep)
             .uses(&[Config, Roster, Agents, Forge], &[Shell, State, Mail]),
-        Step {
-            kind: Kind::Bridge {
-                f: "_steward_solo_sweep",
-                agents: true,
-                env: REUSE,
-            },
-            ..b("solo_sweep", "_steward_solo_sweep")
-        }
-        .uses(
+        n("solo_sweep", Native::SoloSweep).uses(
             &[Config, Roster, Agents, Forge, Worktrees],
             &[Shell, State, Mail],
         ),
@@ -665,9 +651,15 @@ pub(crate) struct Tick {
     /// The answers of the workspace readers (steps/mod.rs `ask`), by call: the
     /// bytes of the workspace file each was asked of, then its status and output.
     pub(crate) reads: std::collections::HashMap<String, (Vec<u8>, i32, String)>,
+    /// The workspace files read as JSON this pass (steps/wsyaml.rs `workspace_json`), by path:
+    /// the bytes read, then the parse.
+    pub(crate) ws_json:
+        std::collections::HashMap<String, (Vec<u8>, std::rc::Rc<cel_format::json::Value>)>,
     /// The listing each repo's PRs were handed to `solo_owned_prs_put` as, by
     /// `<wsdir>\x1f<repo>`: the bytes the sweeps' stamps read (steps/review.rs).
     pub(crate) listed: std::collections::HashMap<String, String>,
+    /// Whether this tick has asked for the PR listings (forge::prefetch_all).
+    pub(crate) prefetched: bool,
 }
 
 /// How a step ended.
@@ -808,7 +800,9 @@ impl Tick {
             samples: steps::small::samples_file(),
             look: None,
             reads: std::collections::HashMap::new(),
+            ws_json: std::collections::HashMap::new(),
             listed: std::collections::HashMap::new(),
+            prefetched: false,
         }
     }
 
@@ -818,20 +812,20 @@ impl Tick {
     fn one(&mut self, s: &Step) -> i32 {
         let roster = matches!(
             s.kind,
-            Kind::Bridge { agents: true, .. }
-                | Kind::Native(
-                    Native::ReviewSweep
-                        | Native::MailSweep
-                        | Native::ReadyTickets
-                        | Native::BlockedAgents
-                        | Native::Orchestrators
-                        | Native::MemRestart
-                        | Native::DeadAgents
-                        | Native::OrphanServers
-                        | Native::Sample
-                        | Native::SessionsNoteRoster
-                        | Native::Loops
-                )
+            Kind::Native(
+                Native::ReviewSweep
+                    | Native::SoloSweep
+                    | Native::MailSweep
+                    | Native::ReadyTickets
+                    | Native::BlockedAgents
+                    | Native::Orchestrators
+                    | Native::MemRestart
+                    | Native::DeadAgents
+                    | Native::OrphanServers
+                    | Native::Sample
+                    | Native::SessionsNoteRoster
+                    | Native::Loops
+            )
         );
         if roster {
             if let End::Fail(c) = self.step(&n("agent_list", Native::AgentList)) {
@@ -977,18 +971,12 @@ impl Tick {
 
     fn step(&mut self, s: &Step) -> End {
         match s.kind {
-            Kind::Bridge { f, agents, env } => {
-                let mut argv = vec![f];
-                if agents {
-                    argv.push(self.agents.as_str());
-                }
+            Kind::Bridge { f } => {
                 // a stamp-gated step runs inside its interval's setting, as
                 // `_STEWARD_HYGIENE_SECS=... _steward_every` ran it
                 let every = every_env(s.gate);
-                let mut env: Vec<(&str, &str)> = env.to_vec();
-                env.extend(every.iter().map(|(k, v)| (*k, v.as_str())));
-                let (b, argv) = (&mut self.b, argv);
-                bridged(b.run_env(&env, &argv))
+                let env: Vec<(&str, &str)> = every.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                bridged(self.b.run_env(&env, &[f]))
             }
             Kind::Native(Native::Gc) => {
                 match cel_gc::main(&["--reap".to_string(), self.reap.clone()]) {
@@ -1022,6 +1010,7 @@ impl Tick {
             Kind::Native(Native::BlockedAgents) => side(s.kind, &self.agents, &self.samples, None),
             Kind::Native(Native::PageFeedback) => self.page_feedback(),
             Kind::Native(Native::ReviewSweep) => steps::review::run(self),
+            Kind::Native(Native::SoloSweep) => steps::solo::run(self),
             Kind::Native(Native::MailSweep) => steps::mail_sweep::run(self),
             Kind::Native(Native::ReadyTickets) => steps::ready::run(self),
             Kind::Native(Native::CiRunners) => steps::runners::run(self),

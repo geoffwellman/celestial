@@ -128,6 +128,26 @@ fn page(after: Option<&str>) -> String {
     }
 }
 
+/// The tick's listing for every GitHub repo of every workspace, as the review
+/// sweep asks for it at the top of the tick. The solo sweep asks for it too
+/// when the tick has not (a `--step solo_sweep` run by hand), so its look
+/// reads the same listing either way. `prefetched` records that it was asked.
+pub(crate) fn prefetch_all(t: &mut Tick) -> Step<()> {
+    let mut wanted = Vec::new();
+    for ws in t.registry_names()? {
+        let Some(wsdir) = t.registry_path(&ws)? else {
+            continue;
+        };
+        if std::path::Path::new(&format!("{wsdir}/workspace.yaml")).is_file() {
+            for repo in t.words(&["ws_repo_names", &wsdir])? {
+                wanted.push((wsdir.clone(), repo));
+            }
+        }
+    }
+    t.prefetched = true;
+    prefetch_prs(t, &wanted)
+}
+
 /// THE OPEN PRS: one query per account, holding for every repo and every
 /// author `solo_pr_list_authors` names for it the very search `gh pr list
 /// --repo <r> --state open --author <a> --limit 50` makes, each under an
