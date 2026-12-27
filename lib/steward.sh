@@ -85,7 +85,25 @@ _steward_state_drop() { # <key>: remove the record
 
 # True (and records the nudge) when this key has not been nudged inside the
 # window. Keys carry no spaces: "owner/repo#1".
+# A key recorded inside its window is not due, and its record is not rewritten:
+# read with bash's own builtins, this answers with no process at all, where the
+# edit below starts find, mktemp, awk and mv to say the same. Only a plain whole
+# time and window are read here; anything else is left to the edit, which reads
+# them as awk does. The answer is the edit's: the last record of the key decides.
+_steward_due_recorded() { # <key> <now> <window>: 0 when the key is recorded inside the window
+  local name val t="" found=0
+  [[ "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 1
+  [ -r "$_STEWARD_STATE" ] || return 1
+  while read -r name val _ || [ -n "$name" ]; do
+    if [ "$name" = "$1" ]; then t="$val"; found=1; fi
+  done < "$_STEWARD_STATE"
+  [ "$found" = 1 ] && [[ "$t" =~ ^[0-9]+$ ]] || return 1
+  (( $2 - t < $3 ))
+}
 _steward_due() { # <key>
+  local now
+  printf -v now '%(%s)T' -1
+  _steward_due_recorded "$1" "$now" "$_STEWARD_WINDOW" && return 1
   _steward_state_edit "$_STEWARD_STATE" _steward_state_due "$1" "$(date +%s)" "$_STEWARD_WINDOW"
 }
 
@@ -131,10 +149,10 @@ _steward_mail() { # <mailbox> <workspace> <key> <message> - sent now, no window;
 _steward_pr_nudge() { # <wsdir> <ws> <repo> <pr> <head> <agents-json> <key> <message>
   local wsdir="$1" ws="$2" repo="$3" pr="$4" head="$5" agents="$6" key="$7" msg="$8"
   local owner lane product note="" rc=0
-  owner="$(ws_repo_pr_owner "$wsdir" "$repo")"
-  lane="$(ws_repo_lane "$wsdir" "$repo")"
   _steward_pr_held "$ws" "$wsdir" "$repo" "$pr" && return 0
   _steward_due "$key" || return 0
+  owner="$(ws_repo_pr_owner "$wsdir" "$repo")"
+  lane="$(ws_repo_lane "$wsdir" "$repo")"
   if [ -n "$lane" ]; then
     product="$(ws_product_of_repo "$wsdir" "$repo")"
     run_lane_running "$wsdir" "$product" "$lane" "$agents" || rc=$?
