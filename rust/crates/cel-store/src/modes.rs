@@ -7,9 +7,11 @@
 //! go through [`open_read`], and every change of a file's mode goes through
 //! [`set_mode`].
 //!
-//! A closed file is opened by giving it 0400 (its owner's read bit; the other
-//! bits stay as they are), opening it, and putting its mode back at once. The
-//! descriptor stays good after that. Two processes or threads that open at once
+//! A closed file is opened by giving it 0400, opening it, and putting its mode
+//! back at once. Closed is mode 000 and nothing else: a file whose mode somebody
+//! set so that its owner cannot read it (0200, say) is refused as a plain open
+//! refuses it. The descriptor stays good after the window. Two processes or
+//! threads that open at once
 //! must not trip each other: one puts 000 back between another's chmod and its
 //! open. So the window and every [`set_mode`] hold the folder's own flock, a lock
 //! on the folder and not on a file in it, for the whole of their change: the
@@ -21,7 +23,7 @@
 //! So no mode is put back over a change made meanwhile: every change of a mailbox,
 //! archive or cursor mode is made under the folder's flock, by [`set_mode`] or by
 //! the window, and the mode a window restores is the one it read under that same
-//! hold. A file with an owner read bit is opened as it always was, without the lock.
+//! hold. A file its owner may read is opened as it always was, without the lock.
 
 use crate::switch::kill_at;
 use cel_format::lock;
@@ -30,8 +32,9 @@ use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-/// Opens `path` for reading, however it is closed. The mode is the same after.
-/// A missing file is `NotFound`, as a plain open says.
+/// Opens `path` for reading, closed (mode 000) or not. The mode is the same after.
+/// A missing file is `NotFound`, and one of another mode that its owner may not
+/// read is `PermissionDenied`, as a plain open says.
 pub(crate) fn open_read(path: &Path) -> io::Result<File> {
     match File::open(path) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
@@ -39,8 +42,9 @@ pub(crate) fn open_read(path: &Path) -> io::Result<File> {
     }
     let _folder = folder_lock(path)?;
     let mode = mode_of(path)?;
-    if mode & 0o400 != 0 {
-        // Readable now: another open, or a back, has given it its mode meanwhile.
+    if mode & 0o777 != 0 {
+        // Not closed: a back has given it its mode meanwhile, or somebody set a
+        // mode that keeps its owner out, and a plain open answers for both.
         return File::open(path);
     }
     fs::set_permissions(path, Permissions::from_mode(mode | 0o400))?;
@@ -62,7 +66,7 @@ pub(crate) fn open_read(path: &Path) -> io::Result<File> {
     Ok(f)
 }
 
-/// The bytes of `path`, however it is closed (see [`open_read`]).
+/// The bytes of `path`, closed or not (see [`open_read`]).
 pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut f = open_read(path)?;
     let mut bytes = Vec::new();
@@ -156,10 +160,17 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_only_a_write_bit_opens_and_keeps_its_mode() {
-        let p = file("write-only", "{}\n", 0o200);
-        open_read(&p).expect("it opens");
-        assert_eq!(bits(&p), 0o200, "the mode it had, not 000");
+    fn a_file_somebody_made_unreadable_is_refused_and_keeps_its_mode() {
+        if root() {
+            eprintln!("(root reads a file whatever its mode: not asked)");
+            return;
+        }
+        for mode in [0o200, 0o044] {
+            let p = file("write-only", "{}\n", mode);
+            let e = open_read(&p).expect_err("it is not a closed file");
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(bits(&p), mode, "the mode it had");
+        }
     }
 
     #[test]
