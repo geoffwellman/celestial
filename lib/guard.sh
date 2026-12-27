@@ -228,13 +228,14 @@ function firstword(x,   n, a, i) {
 }
 function base(w) { sub(/^.*\//, "", w); return w }
 # Is this command, as far as it is read, one that takes a quoted word as a pattern or a program of its own: a search or a
-# filter, also behind xargs?
+# filter, also behind xargs, or gh with a jq program?
 function filter(x,   n, a, i, w, re) {
   re = "^([ezf]?grep|rg|g?sed|[gmn]?awk|jq|yq)$"
   w = base(firstword(x))
   if (w ~ re) return 1
   n = split(words(x), a, " ")
   if (w == "git") { for (i = 2; i <= n; i++) if (a[i] == "grep") return 1; return 0 }
+  if (w == "gh") return x ~ /[ \t](-q|--jq)[ \t=]/
   if (w != "xargs") return 0
   for (i = 2; i <= n; i++) { w = base(a[i]); if (w ~ /sh$/) return 0; if (w ~ re) return 1 }
   return 0

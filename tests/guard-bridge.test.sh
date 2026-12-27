@@ -278,6 +278,7 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "sed -E 's/.*(dirname [0-9]+).*/\\1/' tests/run.sh"
     "git -C . grep -nE '^x.*(\"a\"|b;)' tests" "rg 'x+(a & b)' tests" "cat tests/run.sh | LC_ALL=C grep -E 'x?(a b)' | wc -l"
     "awk '{print \$1*(a + b)}' tests/run.sh" "jq '.a*(.b + 1)' tests/run.sh" "ls tests | xargs -n 1 grep -lE 'x.*(a b)'"
+    "gh pr view 5 --json state,mergedAt -q '.state+\" \"+(.mergedAt//\"\")'" "gh pr view 5 --json state --jq='.a*(.b + 1)'"
     "n=\$(grep -cE 'x.*(a b|c)' tests/run.sh); echo \$n" "grep -E 'x.*(a b)$nl.*(c d)' tests/run.sh")
   local -a group=(
     "shopt -s extglob${nl}grep x sp/@(\"a b\"|zz)/token" "shopt -s extglob${nl}grep x 'sp'/@(a\\ b|zz)/token"
@@ -286,6 +287,7 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "bash -O extglob -c 'grep x sp/@(a\\ b|zz)/token'" "shopt -s extglob; eval 'grep x sp/@(a\\ b|zz)/token'"
     "ssh box 'grep x sp/@(a\\ b|zz)/token'" "ls | xargs bash -O extglob -c 'grep x sp/@(a\\ b|zz)/token'"
     "echo 'cat sp/@(a\\ b|zz)/token' | bash -O extglob"
+    "shopt -s extglob${nl}gh pr view 5 --json state -q .state sp/@(\"a b\"|zz)/token"
     # a value is expanded where the name stands unquoted
     "shopt -s extglob${nl}p='sp/@(a\"b|zz)/token'; grep x \$p"
     # a quote left open: nothing is sure
