@@ -23,12 +23,13 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # Steps that can signal a process, restart an agent or stop a server are not run
 # here: CEL_STEWARD_TEST_SKIP names them (QP_SKIP).
 #
-# The bound is QP_BOUND: the count this pass made when the last b281 cut landed
-# (review_sweep). Held exact: a step that starts one more process per PR is 40
-# more here, and fails.
-QP_BOUND=2507
+# The bound is QP_BOUND: the count this pass made at the head that last set it. It
+# counts qa_record as well (QP_SKIP no longer names it; its gate is open here), so the
+# count rose from 2507 to 3332 when that step came in (b281, before its cut). Held
+# exact: a step that starts one more process per PR is 40 more here, and fails.
+QP_BOUND=3332
 QP_WS="w1 w2 w3 w4 w5"
-QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images qa_record update_check ci_runners checkpoint_labels"
+QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
 # The shim: counts fork and posix_spawn, and logs each exec by its program name.
 _qp_shim_src() {
@@ -128,6 +129,28 @@ _qp_box() {
   jq -nc --arg t "$CX_TOKEN" --arg a "$CX_ACCOUNT" '{auth_mode: "chatgpt", tokens: {access_token: $t, account_id: $a}}' > "$HOME/.codex/auth.json"
   _quota_stub_server "$(_claude_body 16)" "$(_codex_body 9 62)" "$(_claude_body 30 45)"
   export CEL_SUB_TTL=0 CEL_QUOTA_REFRESH_SECS=1
+  # THE QA RECORDING'S GATE (600 s on the box) is open for the counted pass: the box runs this step in
+  # each pass that is due, so the pass counted is one that runs it.
+  export CEL_STEWARD_QA_RECORD_SECS=0
+  # THE OPEN PRS OF EVERY AUTHOR: qa_record lists a repo's open PRs with no --author, which the shared stub
+  # answers with none; here it answers with the repo's file. Every other call goes to the shared stub.
+  cat > "$T/bin/gh" <<'SH'
+#!/usr/bin/env bash
+author=0 repo="" prev=""
+for a in "$@"; do
+  [ "$prev" = --repo ] && repo="$a"
+  [ "$a" = --author ] && author=1
+  prev="$a"
+done
+if [ "$1 $2" = "pr list" ] && [ "$author" = 0 ]; then
+  printf '%s\n' "pr list" >> "$SP_FX/gh.log"
+  f="$SP_FX/gh/${repo%%/*}__${repo#*/}.json"
+  if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi
+  exit 0
+fi
+exec "$(dirname "$0")/../gh-fixture" "$@"
+SH
+  chmod +x "$T/bin/gh"
   local w p r n=0 roster="" pref i
   printf 'workspaces:\n' > "$CEL_REGISTRY"
   for w in $QP_WS; do
@@ -160,6 +183,12 @@ _qp_box() {
           _qp_pr $((n * 10 + 2)) "b$n-2" "$(printf '%040d' "$((n * 10 + 2))")"
           printf ']'
         } > "$SP_FX/gh/someone__$pref-$r.json"
+        # steady state: each PR changes no UI and is checked at its head (qa_record marks that once, and
+        # reads the mark each pass)
+        mkdir -p "$SP_FX/$w/.cel/qa-record"
+        for i in 1 2; do
+          printf '%040d\n' "$((n * 10 + i))" > "$SP_FX/$w/.cel/qa-record/$pref-$r-pr-$((n * 10 + i)).checked"
+        done
       done
     done
   done
