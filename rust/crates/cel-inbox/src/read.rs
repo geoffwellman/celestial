@@ -154,7 +154,10 @@ fn read_one(
         Vec::new()
     } else {
         match mail::read_cursors(ctx, ws, &[c]) {
-            Ok(cs) => cs,
+            Ok(cs) => {
+                crate::watch::trouble_over(ws, who);
+                cs
+            }
             Err(e) => {
                 drop(locked);
                 sys::err(format!("cel inbox read: {}: {e}\n", f.display()).as_bytes());
