@@ -64,7 +64,11 @@ const timeOf = (kind, text) => {
   if (kind === 'clock') {
     const [, h, m, s, ap] = text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s?([ap])m)?$/i);
     const hour = ap ? (Number(h) % 12) + (ap.toLowerCase() === 'p' ? 12 : 0) : Number(h);
-    return { kind, value: hour * 3600 + Number(m) * 60 + Number(s ?? 0), unit: s === undefined ? 60 : 1 };
+    const time = { kind, value: hour * 3600 + Number(m) * 60 + Number(s ?? 0), unit: s === undefined ? 60 : 1, cycle: ap ? 43200 : 86400 };
+    // A single-digit 'X:YY' without seconds or am/pm may be a counter in m:ss ('0:02' is two seconds in that reading): its m:ss
+    // reading rides along, and the distance takes the nearer of the two (pixels.mjs distanceOf). Two-digit HH:MM clocks never do.
+    if (!ap && s === undefined && h.length === 1) time.alt = { value: Number(h) * 60 + Number(m), unit: 1 };
+    return time;
   }
   if (kind === 'timer') {
     const long = text.match(/^(\d+)h\s?(\d{1,2})m(?:\s?(\d{1,2})s)?$/);

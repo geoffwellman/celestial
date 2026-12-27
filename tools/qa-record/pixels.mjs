@@ -202,19 +202,32 @@ const digitsOnly = (l) => l.skeleton.replace(/\d+/g, '#');
 // A line as a person reads it: as the page wrote it, cut to 120 characters.
 const asRead = (line) => line.slice(0, 120);
 
-// THE TIME BETWEEN THE TWO PICTURES (b280, round 2). A clock, a running timer or an age is the page's own motion: its clock runs
-// on in real time from the recording's moment, so between the two word reads a time moves by itself by about the seconds
-// between them. Each shown time stands for the moments from its value up to one unit of its display later (8 s is [8, 9), 3 min
-// is [180, 240)), so two shown times are the same motion when some moments they stand for are no further apart than those
-// seconds. "3 min ago" to "4 min ago" a few seconds later is rounding; "8 s ago" to "1 min ago" in ten seconds is a change. No
-// fixed tolerance is used: the time between the shots is the only motion there is, and the shown unit is the only rounding.
+// THE SHOWN DISTANCE (b280, round 3). A clock, a running timer or an age moves by itself with the page's own clock, which is
+// restarted at the recording's moment in every document: between two word reads it moves by the page's gap (pageGap), and the
+// control says the rest. Each shown time stands for the moments from its value up to one unit of its display later (8 s is
+// [8, 9), 3 min is [180, 240)). Two shown times are the same motion when some moments they stand for are no further apart than
+// the page's gap: "3 min ago" to "4 min ago" in a few seconds is rounding; "8 s ago" to "1 min ago" in ten seconds is a change.
+// No fixed tolerance: the page's own gap is the only motion there is, and the shown unit is the only rounding.
 const gapOf = (x, y) => Math.max(0, y.value - (x.value + x.unit), x.value - (y.value + y.unit));
-const sameTimes = (xs, ys) => xs.length === ys.length && xs.every((x, i) => x.value === ys[i].value && x.unit === ys[i].unit);
+// THE DISTANCE between two shown times (seconds): gapOf, circular on a clock's cycle (23:59:59 and 00:00:01 are two seconds
+// apart, and so are 11:59 pm and 12:00 am on a 12-hour cycle; a 24-hour clock with no am/pm wraps at 86400 s, because on it
+// 02:00 and 14:00 are twelve hours apart), and the nearer of the two readings where a time has an m:ss one (a single-digit
+// 'X:YY' without am/pm may be a counter, so '0:02' to '0:07' is five seconds in that reading).
+const distanceOf = (x, y) => {
+  let d = gapOf(x, y);
+  if (x.cycle && y.cycle) {
+    const P = x.cycle, xv = x.value % P, yv = y.value % P;
+    d = Math.min(...[-P, 0, P].map((s) => gapOf({ value: xv, unit: x.unit }, { value: yv + s, unit: y.unit })));
+  }
+  if (x.alt && y.alt) d = Math.min(d, gapOf(x.alt, y.alt));
+  return d;
+};
+const sameTime = (x, y) => x.value === y.value && x.unit === y.unit;
 
 // THE WORDS, line by line on each line's skeleton (its words, each time as its kind). Changed: a line whose words (not its
 // numbers) differ, and no control look shares that difference. Numbers: lines that differ only in a number (each run of digits
 // read as one sign), which no control look shares either. Moving: a difference that a control look shares. A time: a line whose
-// words agree and whose time differs from before by more than the time between the two pictures (gap, in seconds), unless a
+// words agree and whose time differs from before by more than the page's gap (seconds), unless a
 // control look shows that same time differs from before too: that time moved by itself, and is not compared. The same lines in
 // another order (rows sorted anew, two values swapped) are a change too, named by the first line out of its place, unless the
 // control has that order or changes its own.
@@ -242,8 +255,11 @@ const judgeWords = (before, after, controls, gap = 0) => {
       const al = ag.get(key) ?? [];
       if (al.length !== bl.length) continue;
       bl.forEach((line, j) => {
-        if (cg.some((m) => m.get(key)?.[j] && !sameTimes(m.get(key)[j].times, line.times))) return;
-        if (!changed && line.times.some((t, i) => gapOf(t, al[j].times[i]) > gap)) changed = { line: asRead(al[j].raw), before: 1, after: 1 };
+        line.times.forEach((t, i) => {
+          // a time is skipped only where a control look moved that same time; the other times on the line are compared
+          const movedHere = cg.some((m) => { const c = m.get(key)?.[j]?.times[i]; return c && !sameTime(c, t); });
+          if (!changed && !movedHere && distanceOf(t, al[j].times[i]) > gap) changed = { line: asRead(al[j].raw), before: 1, after: 1 };
+        });
       });
     }
   }
@@ -261,6 +277,13 @@ const judgeWords = (before, after, controls, gap = 0) => {
   }
   return { changed, numbers: changed ? null : numbers, moving };
 };
+
+// THE PAGE'S OWN GAP (seconds) between two word reads: the time each page's clock moved between them, read in the same evaluate
+// as the words (`page`, performance.now() since its document loaded). Every document's clock starts at the recording's moment,
+// so this is the motion of the page's clock, not the real time between the shots (other pages, sign-in and the video also pass
+// in that). A time that the server moves is the control's to say, not this gap's.
+export const pageGap = (before, after) => (Number.isFinite(before.page) && Number.isFinite(after.page)
+  ? Math.abs(after.page - before.page) / 1000 : 0);
 
 // Whether two pages' words differ beyond the page's own motion. Only then is the page judged against the control: a page whose
 // words differ by no more than the time between the pictures has the same words (a clock that moved in that time is no difference).
@@ -289,8 +312,7 @@ export const judgeAgainstControl = (verdict, before, after, controls) => {
   }
   if (a.width !== b.width || a.height !== b.height || cs.some((c) => c.width !== b.width || c.height !== b.height)) return verdict;
   const px = judgePixels(b, a, cs);
-  const gap = Number.isFinite(before.at) && Number.isFinite(after.at) ? (after.at - before.at) / 1000 : 0;
-  const wd = judgeWords(before.words, after.words, controls.map((c) => c.words), gap);
+  const wd = judgeWords(before.words, after.words, controls.map((c) => c.words), pageGap(before, after));
   const detail = { differing: px.outside, maxStep: px.outside > 0 ? px.maxOutside : null, box: px.box, words: wd.changed };
   if (px.outside > 0) return { state: 'changed', ...detail };
   if (wd.changed) return { state: 'unjudged', cause: 'words', why: `the pictures agree and a line of its words differs: ${wd.changed.line}`, ...detail };

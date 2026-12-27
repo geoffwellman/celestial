@@ -272,7 +272,7 @@ test('a pair that cannot be compared is failed, with why - never same, and never
 // differs after is a change of words, unless it is an age or a timer that moved no further than the time between the two
 // pictures (pixels.mjs says why). The words are read as pageWords reads them.
 const wordsOf = (text) => pageWords(text, []);
-const timed = (png, text, at) => ({ png, words: wordsOf(text), at });
+const timed = (png, text, at) => ({ png, words: wordsOf(text), page: at });
 test('a timer that went from 1m 30s to 5m 00s is a change of words, named with its line', () => {
   const pic = stepped([], 0), look = timed(pic, 'Timeout 1m 30s');
   const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, 'Timeout 1m 30s', 0), timed(pic, 'Timeout 5m 00s', 30000), [look, look]);
@@ -318,6 +318,43 @@ test('the page words keep each time as its value: a timer or a clock that change
   assert.notEqual(wordsOf('Backup at 02:00'), wordsOf('Backup at 14:00'));
 });
 
+// THE REVIEW OF 14da6129a (b280, round 3): a time is judged time by time; the gap is the page's own time between the two reads
+// (`page`, read with the words), not the real time between the shots; m:ss counters and midnight wraps are not 12:00 clocks.
+// `at` is the real stamp the first judgement read: the reviewer's cases are the ones where the two differ.
+const timedAt = (png, text, page, real = page) => ({ png, words: wordsOf(text), page, at: real });
+test('a line whose clock moved by itself in the control is skipped time by time: its timer is still compared', () => {
+  const pic = stepped([], 0);
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timedAt(pic, 'Run 12:36:02 timeout 1m 30s', 0), timedAt(pic, 'Run 12:36:04 timeout 5m 00s', 30000),
+    [timedAt(pic, 'Run 12:36:05 timeout 1m 30s', 0), timedAt(pic, 'Run 12:36:05 timeout 1m 30s', 0)]);
+  assert.equal(v.cause, 'words');
+  assert.equal(v.words.line, 'Run 12:36:04 timeout 5m 00s');
+});
+test("a static timer that changed is named at the page's own gap, not at the real time between the shots", () => {
+  const pic = stepped([], 0), look = timedAt(pic, 'Timeout 1m 30s', 0);
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timedAt(pic, 'Timeout 1m 30s', 0, 0), timedAt(pic, 'Timeout 2m 00s', 4000, 60000), [look, look]);
+  assert.equal(v.cause, 'words');
+  assert.equal(v.words.line, 'Timeout 2m 00s');
+});
+test("a static 02:00 that became 02:02 is named at the page's own gap of 4 s, though the real gap was 90 s", () => {
+  const pic = stepped([], 0), look = timedAt(pic, 'Backup at 02:00', 0);
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timedAt(pic, 'Backup at 02:00', 0, 0), timedAt(pic, 'Backup at 02:02', 4000, 90000), [look, look]);
+  assert.equal(v.cause, 'words');
+  assert.equal(v.words.line, 'Backup at 02:02');
+});
+test("an m:ss countdown is not a clock: '0:02' that reads '0:07' in five seconds, control still '0:02', is the same", () => {
+  const pic = stepped([], 0), look = timedAt(pic, '0:02', 0);
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timedAt(pic, '0:02', 0, 0), timedAt(pic, '0:07', 5000, 60000), [look, look]);
+  assert.equal(v.state, 'same');
+});
+test('a clock that wraps at midnight is a minute apart: 23:59:59 to 00:00:01 and 23:59 to 00:00 are the same, 02:00 to 14:00 is not', () => {
+  const pic = stepped([], 0);
+  const judge = (x, y) => judgeAgainstControl({ state: 'changed', differing: 0 }, timedAt(pic, x, 0, 0), timedAt(pic, y, 5000, 60000), [timedAt(pic, x, 0), timedAt(pic, x, 0)]);
+  assert.equal(judge('Ends 23:59:59', 'Ends 00:00:01').state, 'same');
+  assert.equal(judge('Ends 23:59', 'Ends 00:00').state, 'same');
+  assert.equal(judge('Backup at 02:00', 'Backup at 14:00').cause, 'words');
+});
+
+// THE TIME RULES: a clock, a running timer, an age or an updated time is one fixed text of its kind, wherever it is. A
 // THE TIME RULES: a clock, a running timer, an age or an updated time is one fixed text of its kind, wherever it is. A
 // number that is not a time (a count, a price, a version, a load, a period) is left as it is.
 test('a clock that moved, an age that grew a digit and a duration in a sentence are the same text once masked', () => {
@@ -416,7 +453,9 @@ test('a time is read as its value and unit, and its line as its words with each 
   assert.deepEqual(timesOf('Timeout 1m 30s').times, [{ kind: 'timer', value: 90, unit: 1 }]);
   assert.equal(timesOf('Timeout 1m 30s').skeleton, 'Timeout ⟨timer⟩');
   assert.deepEqual(timesOf('Synced 3 min ago').times, [{ kind: 'age', value: 180, unit: 60 }]);
-  assert.deepEqual(timesOf('Backup at 14:00').times, [{ kind: 'clock', value: 50400, unit: 60 }]);
+  assert.deepEqual(timesOf('Backup at 14:00').times, [{ kind: 'clock', value: 50400, unit: 60, cycle: 86400 }]);
+  assert.deepEqual(timesOf('0:02').times, [{ kind: 'clock', value: 120, unit: 60, cycle: 86400, alt: { value: 2, unit: 1 } }], 'a counter in m:ss rides along');
+  assert.deepEqual(timesOf('Ends 11:59 pm').times, [{ kind: 'clock', value: 86340, unit: 60, cycle: 43200 }], 'am/pm wraps at 12 hours');
   assert.deepEqual(timesOf('Synced 1.5 h ago').times, [{ kind: 'age', value: 5400, unit: 360 }]);
   assert.equal(timesOf('a run may take 5 min').skeleton, 'a run may take 5 min', 'a duration is not a time here');
 });
