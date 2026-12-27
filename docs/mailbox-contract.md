@@ -235,10 +235,14 @@ A line is kept, and every other line is taken:
   cursor, or one that cannot be read, is unread), or that is an open ask: a
   `decision` or `blocked` line that no `resolution` names in `ref`, which is
   what `cel inbox open` lists;
-- a line that refers to a kept line: its `ref`, `answer_id` or `reasked_from`
-  is the `id` of a kept line. This is followed until nothing changes, so a
-  resolution stays while the item it closes stays, and an item is never open
-  again because its resolution went.
+- a line linked to a kept line, either way: a line whose `ref`, `answer_id` or
+  `reasked_from` is the `id` of a kept line (a resolution stays while the item
+  it closes stays, and an item is never open again because its resolution
+  went), and a line that a kept line's `ref`, `answer_id` or `reasked_from`
+  names (an old ask that a young update answers stays with it). This is
+  followed until nothing changes. A relayed line's double is not followed by
+  its `via`: a relay that stops between writing a line and marking it, with a
+  prune of exactly that line in between, delivers it twice.
 
 Every other line is appended verbatim to `<ws>.archive.jsonl`, and the kept
 lines are written back over the mailbox **in place** (same inode), under that

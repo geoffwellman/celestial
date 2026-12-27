@@ -10,9 +10,10 @@
 //! - a record whose time cannot be read;
 //! - for [`KEPT_DAYS`] days from its own time: a record its recipient has not
 //!   read (no cursor means unread), and an ask nobody resolved;
-//! - a record that refers to a kept one (see [`REFERENCES`]), because a
-//!   resolution that goes while its item stays opens the item again. Followed
-//!   until nothing changes.
+//! - a record linked to a kept one (see [`REFERENCES`]), either way: one that
+//!   refers to a kept record, because a resolution that goes while its item
+//!   stays opens the item again; and one that a kept record refers to, so an
+//!   old ask a young update answers stays with it. Followed until nothing changes.
 //!
 //! TAKEN is everything else: appended verbatim to `<ws>.archive.jsonl`, and
 //! the kept lines written back over the mailbox in place.
@@ -282,7 +283,7 @@ fn summary(ws: &str, p: &Plan) -> String {
     format!(
         "{ws}: would archive {} record(s), to {} name(s), by kind: {by_kind}\n\
          \u{20} {} of them are unread by their recipient, or asks nobody resolved; all are older than {KEPT_DAYS} days\n\
-         \u{20} keeps {} younger than {KEPT_DAYS} days that are unread or unresolved, {} that refer to a kept record, {} whose time cannot be read, and {} whatever their age (owner, steward, all, root, orchestrators, leads, live agents, lines that do not parse)\n",
+         \u{20} keeps {} younger than {KEPT_DAYS} days that are unread or unresolved, {} linked to a kept record (ref, answer_id, reasked_from, either way), {} whose time cannot be read, and {} whatever their age (owner, steward, all, root, orchestrators, leads, live agents, lines that do not parse)\n",
         p.taken, p.names, p.unread_or_open, p.kept_young, p.kept_by_ref, p.kept_no_time, p.kept_always
     )
 }
@@ -306,7 +307,7 @@ pub struct Plan {
     pub kept_no_time: usize,
     /// Kept because they are younger than [`KEPT_DAYS`] and unread, or open asks.
     pub kept_young: usize,
-    /// Kept because they refer to a kept record.
+    /// Kept because they are linked to a kept record, either way.
     pub kept_by_ref: usize,
 }
 
@@ -403,33 +404,41 @@ pub fn plan(mb: &dyn Mailboxes, ws: &str, bytes: &[u8], live: &[&str], now: i64)
             why[i] = Why::Young;
         }
     }
-    // The chain: a record that refers to a kept one is kept, and so is what
-    // refers to it, until nothing changes.
+    // The chain runs both ways until nothing changes. A record that refers to a
+    // kept one is kept (a resolution never outlives its item), and so is a
+    // record that a kept one refers to (an old ask that a young update answers
+    // stays with it). Only Taken records are taken in by the chain.
+    let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
     let mut named_by: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut refers: Vec<Vec<String>> = vec![Vec::new(); recs.len()];
     for (i, rec) in recs.iter().enumerate() {
         let Some(v) = rec else { continue };
+        if let Some(own) = v.get("id").and_then(key_of) {
+            by_id.entry(own).or_default().push(i);
+        }
         for f in REFERENCES {
             if let Some(k) = v.get(f).and_then(key_of) {
-                named_by.entry(k).or_default().push(i);
+                named_by.entry(k.clone()).or_default().push(i);
+                refers[i].push(k);
             }
         }
     }
-    let mut work: Vec<String> = recs
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| why[*i] != Why::Taken)
-        .filter_map(|(_, rec)| rec.as_ref().and_then(|v| v.get("id")).and_then(key_of))
-        .collect();
-    while let Some(k) = work.pop() {
-        let Some(named) = named_by.get(&k) else {
-            continue;
-        };
-        for &i in named {
-            if why[i] == Why::Taken {
-                why[i] = Why::ByRef;
-                if let Some(own) = recs[i].as_ref().and_then(|v| v.get("id")).and_then(key_of) {
-                    work.push(own);
-                }
+    let mut work: Vec<usize> = (0..recs.len()).filter(|&i| why[i] != Why::Taken).collect();
+    while let Some(i) = work.pop() {
+        let own = recs[i].as_ref().and_then(|v| v.get("id")).and_then(key_of);
+        let mut next: Vec<usize> = own
+            .and_then(|k| named_by.get(&k))
+            .cloned()
+            .unwrap_or_default();
+        for k in &refers[i] {
+            if let Some(js) = by_id.get(k) {
+                next.extend(js);
+            }
+        }
+        for j in next {
+            if why[j] == Why::Taken {
+                why[j] = Why::ByRef;
+                work.push(j);
             }
         }
     }
@@ -577,12 +586,18 @@ mod tests {
         settle(p, None)
     }
 
+    /// Whether record `n` is among the bytes, by its own `"id"` field: another record's `ref`
+    /// that names `n` is not record `n`.
+    fn holds(bytes: &[u8], n: u64) -> bool {
+        String::from_utf8_lossy(bytes).contains(&format!("\"id\":\"{}\"", id(n)))
+    }
+
     fn stays(p: &Plan, n: u64) -> bool {
-        String::from_utf8_lossy(&moved(p).keep).contains(&id(n))
+        holds(&moved(p).keep, n)
     }
 
     fn goes(p: &Plan, n: u64) -> bool {
-        String::from_utf8_lossy(&moved(p).take).contains(&id(n))
+        holds(&moved(p).take, n)
     }
 
     #[test]
@@ -787,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_record_does_not_keep_what_it_refers_to() {
+    fn a_kept_record_keeps_what_it_refers_to() {
         both("direction", |mb, ws| {
             put(
                 mb,
@@ -807,8 +822,101 @@ mod tests {
             let p = run(mb, ws, &[]);
             assert!(stays(&p, 18), "the owner's record stays whatever its age");
             assert!(
-                goes(&p, 17),
-                "what the kept record refers to is not kept by it"
+                stays(&p, 17),
+                "what a kept record refers to is kept with it"
+            );
+        });
+    }
+
+    /// An old ask (31) that its recipient resolved, the resolution (32), and an update (33) that
+    /// names the ask. The update is young and unread, young and read, or old and unread.
+    fn resolved_ask_and_update(mb: &dyn Mailboxes, ws: &str, update: &str) -> Plan {
+        let (ts, read) = match update {
+            "young-unread" => (days_ago(1), false),
+            "young-read" => (days_ago(1), true),
+            _ => (days_ago(40), false),
+        };
+        put(
+            mb,
+            ws,
+            &[
+                rec(31, "gone-a", "decision", &days_ago(40), ""),
+                rec(32, "gone-a", "resolution", &days_ago(40), &refs(31)),
+                rec(33, "gone-b", "update", &ts, &refs(31)),
+            ],
+        );
+        read_to(mb, ws, "gone-a", 100);
+        if read {
+            read_to(mb, ws, "gone-b", 100);
+        }
+        run(mb, ws, &[])
+    }
+
+    #[test]
+    fn an_old_resolved_ask_stays_while_a_young_unread_update_names_it() {
+        both("thread-young", |mb, ws| {
+            let p = resolved_ask_and_update(mb, ws, "young-unread");
+            assert!(stays(&p, 33), "the young unread update stays");
+            assert!(stays(&p, 31), "the ask it names is kept with it");
+            assert!(stays(&p, 32), "its resolution stays with the ask");
+        });
+    }
+
+    #[test]
+    fn with_the_update_read_or_old_the_old_ask_and_its_resolution_go() {
+        both("thread-read", |mb, ws| {
+            let p = resolved_ask_and_update(mb, ws, "young-read");
+            assert!(goes(&p, 33), "the read update goes");
+            assert!(goes(&p, 31), "the ask goes with nothing keeping it");
+            assert!(goes(&p, 32), "its resolution goes with the ask");
+        });
+        both("thread-old", |mb, ws| {
+            let p = resolved_ask_and_update(mb, ws, "old-unread");
+            assert!(goes(&p, 33), "the old unread update goes");
+            assert!(goes(&p, 31), "the ask goes with nothing keeping it");
+            assert!(goes(&p, 32), "its resolution goes with the ask");
+        });
+    }
+
+    #[test]
+    fn a_chain_of_three_is_kept_both_ways_and_goes_when_its_top_goes() {
+        // 61 (a young unread update) refers to 62, which refers to 63.
+        both("chain-stay", |mb, ws| {
+            put(
+                mb,
+                ws,
+                &[
+                    rec(61, "gone-c", "update", &days_ago(1), &refs(62)),
+                    rec(62, "gone-d", "status", &days_ago(40), &refs(63)),
+                    rec(63, "gone-e", "status", &days_ago(40), ""),
+                ],
+            );
+            read_to(mb, ws, "gone-d", 100);
+            read_to(mb, ws, "gone-e", 100);
+            let p = run(mb, ws, &[]);
+            assert!(stays(&p, 61), "the top of the chain stays");
+            assert!(stays(&p, 62), "what the top refers to stays with it");
+            assert!(stays(&p, 63), "and what that refers to stays too");
+        });
+        both("chain-go", |mb, ws| {
+            put(
+                mb,
+                ws,
+                &[
+                    rec(61, "gone-c", "update", &days_ago(1), &refs(62)),
+                    rec(62, "gone-d", "status", &days_ago(40), &refs(63)),
+                    rec(63, "gone-e", "status", &days_ago(40), ""),
+                ],
+            );
+            read_to(mb, ws, "gone-c", 100);
+            read_to(mb, ws, "gone-d", 100);
+            read_to(mb, ws, "gone-e", 100);
+            let p = run(mb, ws, &[]);
+            assert!(goes(&p, 61), "the read top goes");
+            assert!(goes(&p, 62), "and nothing keeps what it refers to");
+            assert!(
+                goes(&p, 63),
+                "and nothing keeps the end of the chain either"
             );
         });
     }
