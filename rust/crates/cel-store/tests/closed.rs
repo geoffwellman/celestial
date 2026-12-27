@@ -66,7 +66,7 @@ fn a_kill_inside_a_verify_that_reads_closed_files_leaves_them_at_most_0400_and_t
     let d = folder("verifykill");
     seed(&d, WS);
     switch_it(&d, WS);
-    killed_at(&d, "verify", "verify-readable");
+    killed_at(&d, "verify", "open-closed");
     for name in ["w.jsonl", "w.archive.jsonl", "w.ana.cursor"] {
         let m = mode(&d.join(name));
         assert_eq!(

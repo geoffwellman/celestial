@@ -830,13 +830,36 @@ fn set_files_in_charge(
     commit_or_roll_back(&conn, done, "files in charge")
 }
 
+/// A look at a workspace whose files hold its mail, taken before any lock. A file a
+/// switch closed, and nothing opened again, is opened again as a write opens it
+/// (`unseal_if_files` says so). Nothing else changes. It takes the mailbox's lock, so
+/// it is never called with the workspace's locks held.
+fn files_look(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
+    if any_closed(dir, ws)? && crate::mixed::unseal_if_files(dir, ws)? == Some(true) {
+        return Ok(Ok(format!(
+            "{ws}: its closed files are opened again - the files hold its mail"
+        )));
+    }
+    Ok(Ok(format!(
+        "{ws}: not switched - the files are in charge of its mail; nothing to reconcile"
+    )))
+}
+
+/// Whether one of `ws`'s files (mailbox, archive or cursor) is closed, mode 000.
+fn any_closed(dir: &Path, ws: &str) -> io::Result<bool> {
+    for p in sealable_files(dir, ws)? {
+        if fs::metadata(&p)?.permissions().mode() & 0o777 == 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `cel store reconcile <ws>`: takes what a late writer put in the sealed files.
 pub fn reconcile(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     let store = Store::at(dir);
     if holder(dir, ws)? == Holder::Files {
-        return Ok(Ok(format!(
-            "{ws}: not switched - the files are in charge of its mail; nothing to reconcile"
-        )));
+        return files_look(dir, ws);
     }
     let _locks = Locks::take(&store, dir, ws)?;
     if holder(dir, ws)? == Holder::Files {

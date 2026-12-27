@@ -47,8 +47,11 @@ impl Cursor {
     }
 
     /// None when there is no cursor file.
-    pub(crate) fn read(path: &Path) -> io::Result<Option<Cursor>> {
-        match std::fs::read(path) {
+    pub(crate) fn read(
+        path: &Path,
+        open: crate::mailboxes::OpenFile,
+    ) -> io::Result<Option<Cursor>> {
+        match crate::mailboxes::read_bytes(open, path) {
             Ok(b) => Ok(Some(Cursor::parse(&String::from_utf8_lossy(&b)))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),

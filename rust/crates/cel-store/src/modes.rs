@@ -12,21 +12,23 @@
 //! descriptor stays good after that. Two processes or threads that open at once
 //! must not trip each other: one puts 000 back between another's chmod and its
 //! open. So the window and every [`set_mode`] hold the folder's own flock, a lock
-//! on the folder and not on a file in it. It is always the last lock taken: nothing
-//! takes another lock while it is held, so no two locks wait on each other. A file
-//! with an owner read bit is opened as it always was, without the lock.
+//! on the folder and not on a file in it, for the whole of their change: the
+//! window reads the mode, sets 0400, opens and puts the mode it read back, all
+//! under that one hold. The lock is taken for a chmod and an open only, a few
+//! microseconds, and nothing is held once [`open_read`] returns: a caller that
+//! reads a closed file for a long time keeps no mode open meanwhile.
 //!
-//! The folder's flock is not a file in the folder, and it is taken for a chmod and
-//! an open only, a few microseconds. Every program that changes the mode of a
-//! mailbox, archive or cursor goes through [`set_mode`], so no mode is put back over
-//! a change made meanwhile: the mode a window restores is the one it found.
+//! So no mode is put back over a change made meanwhile: every change of a mailbox,
+//! archive or cursor mode is made under the folder's flock, by [`set_mode`] or by
+//! the window, and the mode a window restores is the one it read under that same
+//! hold. A file with an owner read bit is opened as it always was, without the lock.
 
 use crate::switch::kill_at;
 use cel_format::lock;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Opens `path` for reading, however it is closed. The mode is the same after.
 /// A missing file is `NotFound`, as a plain open says.
@@ -66,43 +68,6 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-/// Holds a workspace's closed files readable for as long as it lives, for a reader
-/// that opens them with a plain open (cel-format's `Files`, which verify reads the
-/// sealed copy through). A file with no owner read bit is given 0400 and put back at
-/// its own mode when this drops; a file that is readable already is left alone. A
-/// kill while it is held leaves the files at 0400, and the next look closes them. A
-/// file that cannot be put back stays at 0400 for the same reason.
-pub(crate) struct Readable(Vec<(PathBuf, u32)>);
-
-pub(crate) fn readable(dir: &Path, ws: &str) -> io::Result<Readable> {
-    // Built in place, so an error part-way drops what was opened and puts it back.
-    let mut held = Readable(Vec::new());
-    for file in crate::switch::sealable_files(dir, ws)? {
-        let mode = match mode_of(&file) {
-            Ok(m) => m,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        if mode & 0o400 != 0 {
-            continue;
-        }
-        set_mode(&file, mode | 0o400)?;
-        held.0.push((file, mode));
-    }
-    // A kill here is the test of this window: every file is left at 0400, readable by
-    // its owner and not writable, and the next look closes them.
-    crate::switch::kill_at("verify-readable");
-    Ok(held)
-}
-
-impl Drop for Readable {
-    fn drop(&mut self) {
-        for (file, mode) in self.0.drain(..).rev() {
-            let _ = set_mode(&file, mode);
-        }
-    }
 }
 
 /// Sets `path`'s mode, under the folder's lock (see the module comment).

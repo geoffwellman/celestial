@@ -101,13 +101,15 @@ fn sealed(dir: &Path) -> Vec<String> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            let ws = name.strip_suffix(".jsonl")?;
-            let m = e.metadata().ok()?;
-            let is = !ws.is_empty()
-                && !ws.contains('.')
-                && m.is_file()
-                && m.permissions().mode() & 0o200 == 0;
-            is.then(|| ws.to_string())
+            let m = e.metadata().ok().filter(|m| m.is_file())?;
+            let (ws, file) = name.split_once('.')?;
+            let mode = m.permissions().mode() & 0o777;
+            // A mailbox sealed (no write bit), or any of the workspace's files closed (mode 000):
+            // a cursor closed beside a writable mailbox is found too, and reconciled by the look.
+            let sealed_mail = file == "jsonl" && mode & 0o200 == 0;
+            let closed = matches!(file, "jsonl" | "archive.jsonl") || file.ends_with(".cursor");
+            let closed = closed && mode == 0;
+            (!ws.is_empty() && (sealed_mail || closed)).then(|| ws.to_string())
         })
         .collect();
     v.sort();
@@ -157,10 +159,11 @@ fn stamp(dir: &Path, ws: &str) -> String {
             }
             let m = e.metadata().ok().filter(|_| is)?;
             Some(format!(
-                "{rest}:{}:{}.{}",
+                "{rest}:{}:{}.{}:{:o}",
                 m.len(),
                 m.mtime(),
-                m.mtime_nsec()
+                m.mtime_nsec(),
+                m.mode() & 0o777
             ))
         })
         .collect();
