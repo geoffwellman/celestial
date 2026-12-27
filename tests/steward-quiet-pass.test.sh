@@ -281,13 +281,17 @@ test_quiet_pass_on_a_made_up_box_starts_no_more_than_its_bound() {
 # THE MEMO AND THE READER, ONE TABLE (b281): review_extra_entries answers from its memo while workspace.yaml
 # reads the same, and the uncached reader answers the same file. Each step runs both on the file as it reads
 # then, and the status and the output must agree. A failed read is said and never kept (step 2).
-_b281_memo_pair() { # <wsdir> <step>: the uncached reader's answer and the memo's, the same status and output
+_b281_memo_pair() { # <wsdir> <step> <status>: the uncached reader's answer and the memo's: that status, and the same words
   local a="$T/memo-reader.$2" b="$T/memo-memo.$2" ra rb
   _review_extra_entries_read "$1" r1 > "$a" 2>&1; ra=$?
   review_extra_entries "$1" r1 > "$b" 2>&1; rb=$?
-  [ "$ra" = "$rb" ] && cmp -s "$a" "$b" || { echo "review memo step $2: reader $ra $(cat "$a"), memo $rb $(cat "$b")" >&2; return 1; }
+  [ "$ra $rb" = "$3 $3" ] && cmp -s "$a" "$b" || { echo "review memo step $2: reader $ra $(cat "$a"), memo $rb $(cat "$b")" >&2; return 1; }
 }
 test_b281_review_entries_memo_answers_what_the_reader_answers() {
+  # shellcheck source=lib/workspace.sh
+  . "$CEL_ROOT/lib/workspace.sh"
+  # shellcheck source=lib/review-policy.sh
+  . "$CEL_ROOT/lib/review-policy.sh"
   sp_setup || return 1
   local d="$T/memo-ws" ok=1 valid changed bad none
   mkdir -p "$d"
@@ -309,28 +313,29 @@ repos:
 repos:
   - name: r1'
   # 1: a policy read, read again (kept), then changed on disk
-  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 1a || ok=0
-  _b281_memo_pair "$d" 1b || ok=0
-  printf '%s\n' "$changed" > "$d/workspace.yaml"; _b281_memo_pair "$d" 1c || ok=0
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 1a 0 || ok=0
+  grep -q '"focus":"security"' "$T/memo-memo.1a" || { echo "the policy was not read: $(cat "$T/memo-memo.1a")" >&2; ok=0; }
+  _b281_memo_pair "$d" 1b 0 || ok=0
+  printf '%s\n' "$changed" > "$d/workspace.yaml"; _b281_memo_pair "$d" 1c 0 || ok=0
   # 2: a malformed policy is said and not kept; a fixed one is read at once
-  printf '%s\n' "$bad" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2a || ok=0
-  _b281_memo_pair "$d" 2b || ok=0
-  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2c || ok=0
+  printf '%s\n' "$bad" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2a 1 || ok=0
+  _b281_memo_pair "$d" 2b 1 || ok=0
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2c 0 || ok=0
   # 3: no review policy at all answers []
-  printf '%s\n' "$none" > "$d/workspace.yaml"; _b281_memo_pair "$d" 3a || ok=0
+  printf '%s\n' "$none" > "$d/workspace.yaml"; _b281_memo_pair "$d" 3a 0 || ok=0
   # 4: a kept answer, and the file goes: it is said as the reader says it, and the shell (the steward's is set -u) lives; an
   # empty file is an answer, and its going too
-  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 4a || ok=0
-  rm "$d/workspace.yaml"; (set -u; _b281_memo_pair "$d" 4b) || ok=0
-  : > "$d/workspace.yaml"; _b281_memo_pair "$d" 4c || ok=0
-  rm "$d/workspace.yaml"; (set -u; _b281_memo_pair "$d" 4d) || ok=0
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 4a 0 || ok=0
+  rm "$d/workspace.yaml"; (set -u; _b281_memo_pair "$d" 4b 1) || { echo "step 4b failed" >&2; ok=0; }
+  : > "$d/workspace.yaml"; _b281_memo_pair "$d" 4c 0 || ok=0
+  rm "$d/workspace.yaml"; (set -u; _b281_memo_pair "$d" 4d 1) || { echo "step 4d failed" >&2; ok=0; }
   # 5: the file changes while it is read, and back again: the answer of the text between is not kept as this one's
   printf '%s\n' "$valid" > "$d/workspace.yaml"
   eval "$(declare -f _review_extra_entries_read | sed '1s/.*/_b281_reader ()/')"
   _review_extra_entries_read() { printf '%s\n' "$changed" > "$d/workspace.yaml"; _b281_reader "$@"; }
   review_extra_entries "$d" r1 > /dev/null || ok=0
   _review_extra_entries_read() { _b281_reader "$@"; }
-  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 5a || ok=0
+  printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 5a 0 || ok=0
   sp_teardown
   [ "$ok" = 1 ]
 }
