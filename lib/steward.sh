@@ -305,7 +305,12 @@ _steward_pr_held() { # <ws> <wsdir> <repo> <pr>
 # A read-only look at the steward's state, for a check that must come BEFORE
 # a forge call: is the key recorded at all?
 _steward_state_has() { # <key>
-  [ -f "$_STEWARD_STATE" ] && awk -v k="$1" '$1 == k { f = 1 } END { exit !f }' "$_STEWARD_STATE"
+  local name
+  [ -r "$_STEWARD_STATE" ] || return 1
+  while read -r name _ || [ -n "$name" ]; do
+    [ "$name" = "$1" ] && return 0
+  done < "$_STEWARD_STATE"
+  return 1
 }
 
 _STEWARD_UNIT="cel-steward"

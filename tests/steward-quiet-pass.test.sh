@@ -28,8 +28,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # a box's solo reviews hold), so the solo sweep does its real work: the count rose from
 # 3172 to 5440 with that. Before that, qa_record came in (2507 -> 3332), and its
 # checked-mark cut brought it to 3172. Held exact: a step that starts one more process
-# per PR is 40 more here, and fails.
-QP_BOUND=5440
+# per PR is 40 more here, and fails. The state check's builtin read (no awk per verdict)
+# brought it from 5440 to 5420.
+QP_BOUND=5420
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
