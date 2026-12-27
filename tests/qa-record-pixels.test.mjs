@@ -346,15 +346,17 @@ test("an m:ss countdown is not a clock: '0:02' that reads '0:07' in five seconds
   const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timedAt(pic, '0:02', 0, 0), timedAt(pic, '0:07', 5000, 60000), [look, look]);
   assert.equal(v.state, 'same');
 });
-test('a clock that wraps at midnight is a minute apart: 23:59:59 to 00:00:01 and 23:59 to 00:00 are the same, 02:00 to 14:00 is not', () => {
+test('a clock wraps at midnight and nowhere else: 23:59:59 to 00:00:01 and 11:59 pm to 12:00 am are the same, 02:00 to 14:00 and 2:00 am to 2:00 pm are not', () => {
   const pic = stepped([], 0);
   const judge = (x, y) => judgeAgainstControl({ state: 'changed', differing: 0 }, timedAt(pic, x, 0, 0), timedAt(pic, y, 5000, 60000), [timedAt(pic, x, 0), timedAt(pic, x, 0)]);
   assert.equal(judge('Ends 23:59:59', 'Ends 00:00:01').state, 'same');
   assert.equal(judge('Ends 23:59', 'Ends 00:00').state, 'same');
+  assert.equal(judge('Ends 11:59 pm', 'Ends 12:00 am').state, 'same');
   assert.equal(judge('Backup at 02:00', 'Backup at 14:00').cause, 'words');
+  assert.equal(judge('Backup at 2:00 am', 'Backup at 2:00 pm').cause, 'words');
+  assert.equal(judge('Backup at 2:00 pm', 'Backup at 2:00 am').cause, 'words');
 });
 
-// THE TIME RULES: a clock, a running timer, an age or an updated time is one fixed text of its kind, wherever it is. A
 // THE TIME RULES: a clock, a running timer, an age or an updated time is one fixed text of its kind, wherever it is. A
 // number that is not a time (a count, a price, a version, a load, a period) is left as it is.
 test('a clock that moved, an age that grew a digit and a duration in a sentence are the same text once masked', () => {
@@ -453,9 +455,9 @@ test('a time is read as its value and unit, and its line as its words with each 
   assert.deepEqual(timesOf('Timeout 1m 30s').times, [{ kind: 'timer', value: 90, unit: 1 }]);
   assert.equal(timesOf('Timeout 1m 30s').skeleton, 'Timeout ⟨timer⟩');
   assert.deepEqual(timesOf('Synced 3 min ago').times, [{ kind: 'age', value: 180, unit: 60 }]);
-  assert.deepEqual(timesOf('Backup at 14:00').times, [{ kind: 'clock', value: 50400, unit: 60, cycle: 86400 }]);
-  assert.deepEqual(timesOf('0:02').times, [{ kind: 'clock', value: 120, unit: 60, cycle: 86400, alt: { value: 2, unit: 1 } }], 'a counter in m:ss rides along');
-  assert.deepEqual(timesOf('Ends 11:59 pm').times, [{ kind: 'clock', value: 86340, unit: 60, cycle: 43200 }], 'am/pm wraps at 12 hours');
+  assert.deepEqual(timesOf('Backup at 14:00').times, [{ kind: 'clock', value: 50400, unit: 60 }]);
+  assert.deepEqual(timesOf('0:02').times, [{ kind: 'clock', value: 120, unit: 60, alt: { value: 2, unit: 1 } }], 'a counter in m:ss rides along');
+  assert.deepEqual(timesOf('Ends 11:59 pm').times, [{ kind: 'clock', value: 86340, unit: 60 }], 'pm is the later half of the day');
   assert.deepEqual(timesOf('Synced 1.5 h ago').times, [{ kind: 'age', value: 5400, unit: 360 }]);
   assert.equal(timesOf('a run may take 5 min').skeleton, 'a run may take 5 min', 'a duration is not a time here');
 });

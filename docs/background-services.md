@@ -962,13 +962,13 @@ A time that moved by itself is not a change. Every document's clock starts at th
 a page's clock moves by the page's own gap, which is read with the words (the page's own time, not the real time between the
 shots: the other pages, the sign-in and the video are not in it). Each time is shown to one unit (a second for "8 s", a minute for
 "3 min" or for a clock shown to the minute). A time whose two shown values are no further apart than that gap, unit by unit, is the
-same: "3 min ago" to "4 min ago" a few seconds later is rounding, and "8 s ago" to "1 min ago" in ten seconds is not. A clock is a
-24-hour circle with a 12-hour circle where it has am or pm, so "23:59:59" to "00:00:01" is two seconds. A single-digit "0:02" with no
+same: "3 min ago" to "4 min ago" a few seconds later is rounding, and "8 s ago" to "1 min ago" in ten seconds is not. A clock
+goes round the day, so "23:59:59" to "00:00:01" is two seconds, and "2:00 am" to "2:00 pm" twelve hours. A single-digit "0:02" with no
 am or pm may be a counter in minutes and seconds, and is read that way too, the nearer reading counting. A time further apart is
 held against the control (below): where the control shows it differs from the before too, it moved by itself, and only that time
 on its line is left out; where the control agrees with the before and the after differs, it is a change of words and its line is
-named ("Backup at 02:00" that became "Backup at 14:00"). A server-moved time is the control's to say, not the gap's. A one-unit change of a clock shown to the minute is inside that rounding and is not
-named. A page whose words alone differ, as in a line below what the picture shows, is not called changed beside two equal pictures:
+named ("Backup at 02:00" that became "Backup at 14:00"). A time that the server moves is the control's to say, not the gap's. A
+one-unit change of a clock shown to the minute is inside that rounding and is not named. A page whose words alone differ, as in a line below what the picture shows, is not called changed beside two equal pictures:
 the PR names the line ("Only words differ: risk (gone: 21 Dec: it called land)."; "new" and "moved" the same way), and the
 builder is asked as for an equal page. Before the comparing picture each side's rail counts must have held the same text for
 4.5 s with no question mark, so a count the feeds answer late is read as its answer; a rail that does not settle within 30 s

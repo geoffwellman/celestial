@@ -209,19 +209,14 @@ const asRead = (line) => line.slice(0, 120);
 // the page's gap: "3 min ago" to "4 min ago" in a few seconds is rounding; "8 s ago" to "1 min ago" in ten seconds is a change.
 // No fixed tolerance: the page's own gap is the only motion there is, and the shown unit is the only rounding.
 const gapOf = (x, y) => Math.max(0, y.value - (x.value + x.unit), x.value - (y.value + y.unit));
-// THE DISTANCE between two shown times (seconds): gapOf, circular on a clock's cycle (23:59:59 and 00:00:01 are two seconds
-// apart, and so are 11:59 pm and 12:00 am on a 12-hour cycle; a 24-hour clock with no am/pm wraps at 86400 s, because on it
-// 02:00 and 14:00 are twelve hours apart), and the nearer of the two readings where a time has an m:ss one (a single-digit
-// 'X:YY' without am/pm may be a counter, so '0:02' to '0:07' is five seconds in that reading).
-const distanceOf = (x, y) => {
-  let d = gapOf(x, y);
-  if (x.cycle && y.cycle) {
-    const P = x.cycle, xv = x.value % P, yv = y.value % P;
-    d = Math.min(...[-P, 0, P].map((s) => gapOf({ value: xv, unit: x.unit }, { value: yv + s, unit: y.unit })));
-  }
-  if (x.alt && y.alt) d = Math.min(d, gapOf(x.alt, y.alt));
-  return d;
-};
+// THE DISTANCE between two shown times (seconds): gapOf, round the day for a clock (23:59:59 and 00:00:01 are two seconds apart, and
+// 11:59 pm and 12:00 am one minute; 2:00 am and 2:00 pm are twelve hours), and the nearer of the two readings where a time has an
+// m:ss one (a single-digit 'X:YY' without am/pm may be a counter, so '0:02' to '0:07' is five seconds in that reading).
+const DAY = 86400;
+const later = (t) => ({ ...t, value: t.value + DAY });
+const distanceOf = (x, y) => Math.min(gapOf(x, y),
+  ...(x.kind === 'clock' ? [gapOf(x, later(y)), gapOf(later(x), y)] : []),
+  ...(x.alt && y.alt ? [gapOf(x.alt, y.alt)] : []));
 const sameTime = (x, y) => x.value === y.value && x.unit === y.unit;
 
 // THE WORDS, line by line on each line's skeleton (its words, each time as its kind). Changed: a line whose words (not its
