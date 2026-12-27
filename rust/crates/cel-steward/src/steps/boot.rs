@@ -40,7 +40,41 @@ pub(crate) fn gateway_callers(t: &mut Tick) -> End {
     if !t.state.due("gateway-callers", 3600) {
         return done(Ok(()));
     }
-    done(relay(t, "gateway_callers_tick", "gateway-callers"))
+    done(gateway_callers_run(t))
+}
+
+/// The look and its mail. The mail is core's: root's mailbox in the first registered workspace, as the other steps mail core. The record
+/// that it was sent (gateway_callers_mailed) is written only once the mailbox took it, so a mail that failed is tried again.
+pub(crate) fn gateway_callers_run(t: &mut Tick) -> Step<()> {
+    let r = t.ask(&["gateway_callers_tick"])?;
+    if r.status != 0 {
+        warn(&format!(
+            "gateway_callers_tick failed (exit {}) - nothing was checked",
+            r.status
+        ));
+    }
+    for l in r.out.split('\n') {
+        let mut p = l.splitn(4, '\t');
+        match (p.next(), p.next(), p.next(), p.next()) {
+            (Some("say"), Some("ok"), Some(s), None) => ok(s),
+            (Some("say"), Some("warn"), Some(s), None) => warn(s),
+            (Some("say"), Some("err"), Some(s), None) => err(s),
+            (Some("mail"), Some(applied), Some(title), Some(text)) => {
+                let ws = t.first_ws()?;
+                if ws.is_empty() {
+                    continue;
+                }
+                let fp = format!("gateway-callers {applied}");
+                if t.inbox
+                    .send(&ws, "root", "escalation", &fp, &format!("{title}: {text}"))
+                {
+                    t.ask_quiet(&["gateway_callers_mailed", applied])?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The gateway's state directory (lib/gateway.sh gateway_state_dir): CEL_GATEWAY_STATE, else $XDG_DATA_HOME/cel/gateway.

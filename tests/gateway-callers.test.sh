@@ -162,8 +162,18 @@ test_callers_leaves_out_cels_own_agents_cel_units_and_cel_itself() {
   _gwc_connect 2001 example-agent
   _gwc_proc 2010 2001 example-agent-tool "$T/agent" - "OMP_GATEWAY_TOKEN=$GWC_KEY"
   _gwc_connect 2010 example-agent-tool
-  _gwc_proc 2100 1 cel-door "$T/door" cel-door.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_proc 2100 1 cel-door "$T/door" - "OMP_GATEWAY_TOKEN=$GWC_KEY"
   _gwc_connect 2100 cel-door
+  _gwc_proc 2110 1 cel-helper "$T/helper" cel-helper.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_connect 2110 cel-helper
+  _svc_box_record cel-gateway-door p-door
+  cat >"$T/bin/herdr" <<'EOF'
+#!/bin/sh
+case "$*" in
+  "pane process-info --pane p-door") printf '%s\n' '{"result":{"process_info":{"foreground_processes":[{"pid":2100}]}}}' ;;
+esac
+EOF
+  chmod +x "$T/bin/herdr"
   _gwc_proc 2200 "$$" example-under-cel "$T/cel" - "OMP_GATEWAY_TOKEN=$GWC_KEY"
   _gwc_connect 2200 example-under-cel
   _gwc_proc 2300 1 example-beside "$T/beside" - "OMP_GATEWAY_TOKEN=$GWC_KEY"
@@ -173,6 +183,27 @@ test_callers_leaves_out_cels_own_agents_cel_units_and_cel_itself() {
   _gwc_teardown
   names="$(jq -r '[.programs[].name] | join(",")' <<<"$rep")"
   [ "$names" = example-beside ] || { echo "the programs are: [$names], want [example-beside]"; return 1; }
+}
+
+# A SERVICE'S RECORD OUTLIVES ITS PANE: one left from before the service became a unit names a pane that is gone. A closed pane runs
+# nothing, so it is not said: a line for it would stand in the owner's sum and in every look for good. Any other answer without a process
+# is said, as a service.
+test_callers_a_service_record_whose_pane_is_gone_is_not_said_and_one_that_cannot_be_read_is() {
+  _gwc_setup
+  _svc_box_record example-gone p-gone
+  _svc_box_record example-dark p-dark
+  cat >"$T/bin/herdr" <<'EOF'
+#!/bin/sh
+case "$*" in
+  "pane process-info --pane p-gone") printf '%s\n' '{"error":{"code":"pane_not_found","message":"pane not found"},"id":"cli:pane:process_info"}' >&2; exit 1 ;;
+  *) echo 'no answer from the server' >&2; exit 1 ;;
+esac
+EOF
+  chmod +x "$T/bin/herdr"
+  local rep
+  rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  [ "$(jq -c '[.unread[].line]' <<<"$rep")" = '["service example-dark"]' ] || { echo "the unread lines are $(jq -c '.unread' <<<"$rep")"; return 1; }
 }
 
 # ONE PROGRAM PER CHAIN: the topmost process that calls stands for the ones under it (a helper of it, a tool shell of it), so a
@@ -348,13 +379,21 @@ _gwc_applied() { # <applied at, UTC ISO>
   jq -nc --arg at "$1" '{applied_at: $at, pools: {work: ["aaaaaa"], personal: ["bbbbbb"]}}' >"$(gateway_pools_applied_file)"
 }
 _gwc_local() { date -d "@$1" '+%Y-%m-%d %H:%M:%S'; }
-_gwc_notices() { grep -c $'^notice\t' <<<"$1" || true; }
+_gwc_notices() { grep -c $'^mail\t' <<<"$1" || true; }
+# THE STEWARD'S SIDE OF A MAIL: the look prints it, and the steward records it once the mailbox took it. The look alone writes no record.
+_gwc_tick() {
+  local out at
+  out="$(gateway_callers_tick 2>&1)" || true
+  at="$(awk -F'\t' '$1 == "mail" { print $2; exit }' <<<"$out")"
+  [ -z "$at" ] || gateway_callers_mailed "$at"
+  printf '%s\n' "$out"
+}
 
 # NOTHING BEFORE THE APPLY: no pools applied, the look starts no read of the gateway's log, its unit or the sockets, and says nothing.
 test_callers_steward_look_is_silent_and_reads_nothing_while_no_pools_are_applied() {
   _gwc_setup
   local out reads=""
-  out="$(gateway_callers_tick 2>&1)" || true
+  out="$(_gwc_tick)" || true
   [ ! -e "$T/journalctl.argv" ] && [ ! -e "$T/systemctl.argv" ] || reads="the journal or the unit was asked"
   _gwc_teardown
   [ -z "$out" ] || { echo "the look said: $out"; return 1; }
@@ -373,8 +412,8 @@ test_callers_steward_mails_the_refusals_since_the_apply_and_the_programs_with_no
   _gwc_refused "$(_gwc_local $((now - 30)))" b0000703
   _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
   _gwc_connect 2001 example-mesh
-  out="$(gateway_callers_tick 2>&1)" || true
-  notice="$(grep $'^notice\t' <<<"$out" | head -1)"
+  out="$(_gwc_tick)" || true
+  notice="$(grep $'^mail\t' <<<"$out" | head -1)"
   case "$notice" in *"refused 2 Claude requests before an account was picked"*) ;; *) bad="$bad [the count]" ;; esac
   case "$notice" in *"example-mesh.service"*"$T/mesh"*) ;; *) bad="$bad [the program and its folder]" ;; esac
   case "$notice" in *"The log does not tell which model a refused request named"*) ;; *) bad="$bad [the model sentence]" ;; esac
@@ -396,16 +435,16 @@ test_callers_steward_mails_once_at_the_first_refusal_and_never_again_for_the_app
   _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
   _gwc_connect 2001 example-mesh
   _gwc_lcp "$(_gwc_local $((now - 7200)))" b0000801 "lcp:v1:aaaa" claude-opus-5-5
-  first="$(gateway_callers_tick 2>&1)" || true
+  first="$(_gwc_tick)" || true
   _gwc_refused "$(_gwc_local $((now - 60)))" b0000802
-  second="$(gateway_callers_tick 2>&1)" || true
+  second="$(_gwc_tick)" || true
   _gwc_refused "$(_gwc_local $((now - 30)))" b0000803
   _gwc_proc 2002 1 example-mesh-two "$T/mesh-two" example-mesh-two.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
   _gwc_connect 2002 example-mesh-two
-  third="$(gateway_callers_tick 2>&1)" || true
+  third="$(_gwc_tick)" || true
   [ "$(_gwc_notices "$first")" = 0 ] || bad="$bad [a program with nothing refused is not mailed]"
   [ "$(_gwc_notices "$second")" = 1 ] || bad="$bad [the first refusal is mailed once]"
-  case "$(grep $'^notice\t' <<<"$second")" in *"example-mesh.service"*) ;; *) bad="$bad [the mail names the program running then]" ;; esac
+  case "$(grep $'^mail\t' <<<"$second")" in *"example-mesh.service"*) ;; *) bad="$bad [the mail names the program running then]" ;; esac
   [ "$(_gwc_notices "$third")" = 0 ] || bad="$bad [later refusals and a new program mail nothing]"
   _gwc_teardown
   [ -z "$bad" ] || { echo "the looks are wrong:$bad"; return 1; }
@@ -422,10 +461,10 @@ test_callers_steward_mail_names_the_models_asked_before_the_apply() {
   _gwc_connect 2001 example-mesh
   _gwc_lcp "$(_gwc_local $((now - 7200)))" b0000811 "lcp:v1:aaaa" claude-opus-5-5
   _gwc_refused "$(_gwc_local $((now - 60)))" b0000812
-  out="$(gateway_callers_tick 2>&1)" || true
+  out="$(_gwc_tick)" || true
   _gwc_teardown
-  case "$(grep $'^notice\t' <<<"$out")" in *"claude-opus-5-5 (1)"*) ;; *) bad="$bad [the model asked before the apply, with its count]" ;; esac
-  case "$(grep $'^notice\t' <<<"$out")" in *"as far back as the log goes"*) ;; *) bad="$bad [how far back the log reaches]" ;; esac
+  case "$(grep $'^mail\t' <<<"$out")" in *"claude-opus-5-5 (1)"*) ;; *) bad="$bad [the model asked before the apply, with its count]" ;; esac
+  case "$(grep $'^mail\t' <<<"$out")" in *"as far back as the log goes"*) ;; *) bad="$bad [how far back the log reaches]" ;; esac
   [ -z "$bad" ] || { echo "the mail is wrong:$bad"; echo "$out"; return 1; }
 }
 
@@ -440,9 +479,9 @@ test_callers_steward_mail_says_no_program_asked_without_a_pool_before_the_apply_
   _gwc_connect 2001 example-mesh
   _gwc_lcp "$(_gwc_local $((now - 7200)))" b0000821 "lcp:v1:aaaa" work/claude-opus-5-5
   _gwc_refused "$(_gwc_local $((now - 60)))" b0000822
-  out="$(gateway_callers_tick 2>&1)" || true
+  out="$(_gwc_tick)" || true
   _gwc_teardown
-  case "$(grep $'^notice\t' <<<"$out")" in *"no program cel did not start asked for a Claude model without a pool"*) ;; *) bad="$bad [none before the apply, as far back as the log goes]" ;; esac
+  case "$(grep $'^mail\t' <<<"$out")" in *"no program cel did not start asked for a Claude model without a pool"*) ;; *) bad="$bad [none before the apply, as far back as the log goes]" ;; esac
   [ -z "$bad" ] || { echo "the mail is wrong:$bad"; echo "$out"; return 1; }
 }
 
@@ -456,10 +495,90 @@ test_callers_steward_mail_says_the_log_does_not_reach_back_to_the_apply() {
   _gwc_connect 2001 example-mesh
   : >"$T/journal.log"
   _gwc_refused "$(_gwc_local $((now - 60)))" b0000831
-  out="$(gateway_callers_tick 2>&1)" || true
+  out="$(_gwc_tick)" || true
   _gwc_teardown
-  case "$(grep $'^notice\t' <<<"$out")" in *"after the apply, so it does not say which models"*) ;; *) bad="$bad [the log starts after the apply]" ;; esac
+  case "$(grep $'^mail\t' <<<"$out")" in *"after the apply, so it does not say which models"*) ;; *) bad="$bad [the log starts after the apply]" ;; esac
   [ -z "$bad" ] || { echo "the mail is wrong:$bad"; echo "$out"; return 1; }
+}
+
+# THE RECORD IS WRITTEN ONLY ONCE THE MAILBOX TOOK THE MAIL: the look prints the mail and writes no record of it by itself.
+test_callers_steward_look_writes_no_record_of_its_mail_by_itself() {
+  _gwc_setup
+  local now out bad=""
+  now="$(date +%s)"
+  _gwc_applied "$(date -u -d "@$((now - 3600))" +%Y-%m-%dT%H:%M:%SZ)"
+  _gwc_refused "$(_gwc_local $((now - 60)))" b0000841
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_connect 2001 example-mesh
+  out="$(gateway_callers_tick 2>&1)" || true
+  [ "$(_gwc_notices "$out")" = 1 ] || bad="$bad [the look prints one mail]"
+  [ ! -e "$(_gwc_said_file)" ] || bad="$bad [the look wrote the record before the mailbox took the mail]"
+  _gwc_teardown
+  [ -z "$bad" ] || { echo "the look is wrong:$bad"; return 1; }
+}
+
+# A CONNECTION IN FIN-WAIT WITH NO OWNER IS NEITHER A PROGRAM NOR AN UNREAD LINE: an orphan the kernel is closing has no process to read.
+test_callers_a_fin_wait_connection_with_no_owner_is_neither_a_program_nor_unread() {
+  _gwc_setup
+  # the state as ss names it, its number apart: written whole it reads as a ticket's id to the publication scan
+  printf '%s-1 0 0 127.0.0.1:40001 127.0.0.1:%s\n' FIN-WAIT "$(gateway_port)" >>"$T/ss.out"
+  local rep texts
+  rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  texts="$(jq -r '[.unread[].text] | join(" ")' <<<"$rep")"
+  case "$texts" in *"a connection to the gateway"*) echo "the orphan is unread: $texts"; return 1 ;; esac
+  [ "$(jq -r '.programs | length' <<<"$rep")" = 0 ] || { echo "the orphan is named"; return 1; }
+}
+
+# THE OWNER'S SUM IS STEADY WHEN ONE PROGRAM OF A NAME RESTARTS: the same two programs, one with a new pid, give the same sum.
+test_callers_sum_is_steady_when_one_program_of_a_name_restarts() {
+  _gwc_setup
+  _gwc_proc 2001 1 example-mesh "$T/mesh-b" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_connect 2001 example-mesh
+  _gwc_proc 2002 1 example-mesh "$T/mesh-a" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_connect 2002 example-mesh
+  local first second
+  first="$(cmd_gateway pools --apply --dry-run --json | jq -r .confirm)"
+  rm -rf "$T/proc/2001"
+  : >"$T/ss.out"
+  _gwc_proc 2003 1 example-mesh "$T/mesh-b" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_connect 2003 example-mesh
+  _gwc_connect 2002 example-mesh
+  second="$(cmd_gateway pools --apply --dry-run --json | jq -r .confirm)"
+  _gwc_teardown
+  [ -n "$first" ] && [ "$first" != null ] || { echo "no sum was given"; return 1; }
+  [ "$first" = "$second" ] || { echo "the sum moved after a restart: $first vs $second"; return 1; }
+}
+
+# A PROGRAM THAT HIDES ITS ENVIRONMENT IS SAID IN THE PARAGRAPH, AND NOWHERE ELSE: every box with a user session runs some ((sd-pam),
+# ssh-agent), so an unread line for them would stand for ever and ask for a confirmation each time. A process that has ended and waits for
+# its parent shows the same unreadable file, and comes and goes: neither moves the sum the owner confirms.
+_gwc_hide_env() { rm -f "$T/proc/$1/environ"; ln -s "$T/nowhere" "$T/proc/$1/environ"; } # <pid>
+test_callers_a_hidden_environment_is_said_in_the_paragraph_and_is_no_unread_line() {
+  _gwc_setup
+  _gwc_proc 2400 1 example-hidden "$T/hidden" - "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_hide_env 2400
+  local rep para
+  rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  [ "$(jq -c '[.unread, .programs]' <<<"$rep")" = '[[],[]]' ] || { echo "it is an unread line or a program: $rep"; return 1; }
+  para="$(jq -r '.cannot_tell // ""' <<<"$rep")"
+  case "$para" in *"hides its environment from its own user is not looked at"*) ;; *) echo "the paragraph does not say it: $para"; return 1 ;; esac
+  case "$para" in *2400*) echo "a pid is in the paragraph: $para"; return 1 ;; esac
+}
+test_callers_hidden_and_ended_processes_do_not_move_the_sum() {
+  _gwc_setup
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_connect 2001 example-mesh
+  local first second
+  first="$(cmd_gateway pools --apply --dry-run --json | jq -r .confirm)"
+  _gwc_proc 2400 1 example-hidden "$T/hidden" -; _gwc_hide_env 2400
+  _gwc_proc 2401 1 example-ended "$T/ended" -; _gwc_hide_env 2401
+  sed -i 's/) S /) Z /' "$T/proc/2401/stat"
+  second="$(cmd_gateway pools --apply --dry-run --json | jq -r .confirm)"
+  _gwc_teardown
+  [ -n "$first" ] && [ "$first" != null ] || { echo "no sum was given"; return 1; }
+  [ "$first" = "$second" ] || { echo "the sum moved: $first vs $second"; return 1; }
 }
 
 # A NEW APPLY IS A NEW MAIL: the same programs after a later apply are named again.
@@ -471,9 +590,9 @@ test_callers_steward_mails_again_for_a_new_apply() {
   _gwc_refused "$(_gwc_local $((now - 60)))" b0000811
   _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
   _gwc_connect 2001 example-mesh
-  first="$(gateway_callers_tick 2>&1)" || true
+  first="$(_gwc_tick)" || true
   _gwc_applied "$(date -u -d "@$((now - 600))" +%Y-%m-%dT%H:%M:%SZ)"
-  second="$(gateway_callers_tick 2>&1)" || true
+  second="$(_gwc_tick)" || true
   _gwc_teardown
   [ "$(_gwc_notices "$first")" = 1 ] || bad="$bad [the first apply is mailed]"
   [ "$(_gwc_notices "$second")" = 1 ] || bad="$bad [the later apply is mailed again]"
@@ -486,7 +605,7 @@ test_callers_steward_mails_nothing_when_nothing_was_refused_and_no_program_runs(
   local now out
   now="$(date +%s)"
   _gwc_applied "$(date -u -d "@$((now - 3600))" +%Y-%m-%dT%H:%M:%SZ)"
-  out="$(gateway_callers_tick 2>&1)" || true
+  out="$(_gwc_tick)" || true
   local read_log=""
   [ -e "$T/journalctl.argv" ] || read_log="the look did not read the gateway's log, so it did not run"
   _gwc_teardown

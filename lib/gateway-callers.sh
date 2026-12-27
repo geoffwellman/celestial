@@ -160,7 +160,7 @@ _gwc_conns() { # <port>
   local out
   out="$(ss -tnpH 2>/dev/null)" || return 1
   awk -v p=":$1" '
-    $5 ~ (p "$") {
+    $5 ~ (p "$") && ($1 == "ESTAB" || ($1 == "CLOSE-WAIT" && $0 ~ /pid=/)) {
       n = 0; s = $0
       while (match(s, /pid=[0-9]+/)) { print substr(s, RSTART + 4, RLENGTH - 4); s = substr(s, RSTART + RLENGTH); n++ }
       if (!n) print "?"
@@ -168,9 +168,11 @@ _gwc_conns() { # <port>
 }
 
 # THE PIDS OF CEL'S LIVE AGENTS, one a line, from `cel agent list --json`'s rows (one JSON object a line): a Rex row's pid, or a
-# Herdr pane's foreground process (herdr pane process-info, as box.sh reads it). An agent whose process cannot be read is "?name".
+# Herdr pane's foreground process (herdr pane process-info, as box.sh reads it). One whose process cannot be read is "?agent <name>".
+# A box service's row (`service: true`, _gwc_box_service_rows) is "?service <name>", and nothing at all when its pane is gone: its record
+# outlives the pane, and a closed pane runs nothing (svc_stop reads that answer the same way).
 _gwc_agent_pids() { # <rows>
-  local row pid pane name out p
+  local row pid pane name out p what
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     pid="$(jq -r '.pid // empty' <<<"$row")"
@@ -179,13 +181,15 @@ _gwc_agent_pids() { # <rows>
     pane="$(jq -r '.pane_id // empty' <<<"$row")"
     # a row with neither a pid nor a pane names no process at all: its own line in the list says what is not known about it
     [ -n "$pane" ] || continue
-    out="$(herdr pane process-info --pane "$pane" </dev/null 2>/dev/null)" || out=""
+    what="$(jq -r 'if .service == true then "service" else "agent" end' <<<"$row")"
+    out="$(herdr pane process-info --pane "$pane" </dev/null 2>&1)" || true
+    [ "$what" = agent ] || [[ "$out" != *'"pane_not_found"'* ]] || continue
     local found=0
     while IFS= read -r p; do
       [[ "$p" =~ ^[0-9]+$ ]] || continue
       printf '%s\n' "$p"; found=1
     done < <(jq -r '.result.process_info.foreground_processes[]?.pid // empty' <<<"$out" 2>/dev/null)
-    [ "$found" = 1 ] || printf '?%s\n' "$name"
+    [ "$found" = 1 ] || printf '?%s %s\n' "$what" "$name"
   done <<<"$1"
 }
 
@@ -195,7 +199,7 @@ _gwc_agent_pids() { # <rows>
 # when the process table cannot be read. The keys are _GWC_KEYS (_gwc_keys).
 _gwc_procs() { # <connected pids> <agent lines>
   local proc d pid ppid st comm cg unit item v k envk p hops cwd name excl
-  local -A PP=() UN=() CM=() CONN=() ENVK=() AG=() EXC=() CALL=() ROOT=()
+  local -A PP=() UN=() CM=() CONN=() ENVK=() ENVU=() AG=() EXC=() CALL=() ROOT=()
   declare -F _gwr_proc >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway-rotate.sh"
   proc="$(_gwr_proc)"
   [ -n "$proc" ] && [ -d "$proc" ] || return 1
@@ -213,11 +217,15 @@ _gwc_procs() { # <connected pids> <agent lines>
     unit="${cg##*/}"
     case "$unit" in *.service) UN[$pid]="$unit" ;; esac
     envk=0
-    while IFS= read -r -d '' item; do
-      v="${item#*=}"
-      for k in "${_GWC_KEYS[@]}"; do [ "$v" = "$k" ] && { envk=1; break; }; done
-      [ "$envk" = 0 ] || break
-    done 2>/dev/null <"$d/environ"
+    if { : <"$d/environ"; } 2>/dev/null; then
+      while IFS= read -r -d '' item; do
+        v="${item#*=}"
+        for k in "${_GWC_KEYS[@]}"; do [ "$v" = "$k" ] && { envk=1; break; }; done
+        [ "$envk" = 0 ] || break
+      done 2>/dev/null <"$d/environ"
+    else
+      ENVU[$pid]=1
+    fi
     ENVK[$pid]="$envk"
   done
   # cel's own: the process itself, what stands under it, a live agent and what stands under one, a cel-* unit and what stands under it
@@ -242,6 +250,11 @@ _gwc_procs() { # <connected pids> <agent lines>
       p="${PP[$p]}"; hops=$((hops + 1))
     done
     ROOT[$p]=1
+  done
+  # a process whose environment is not open to its own user (a protected one, such as ssh-agent, or one that has ended): one line, with
+  # no pid, for the standing paragraph (cel's own are left out)
+  for pid in "${!ENVU[@]}"; do
+    [ "${EXC[$pid]:-1}" = 0 ] && { printf '?environ\n'; break; }
   done
   for pid in "${!ROOT[@]}"; do
     cwd="$(readlink "$proc/$pid/cwd" 2>/dev/null)" || cwd=""
@@ -349,7 +362,7 @@ _gwc_program_text() {
 }
 
 # The cannot-tell paragraph, said once under the list (a2).
-_GWC_CANNOT='Cel cannot tell from the log which program sent which request. A program that is not running now, or one on another machine, is counted in the requests but not named. A Claude Code pointed at the gateway by hand sends a bare Claude id, as cel'"'"'s own Claude Code can, so the log cannot tell those two apart.'
+_GWC_CANNOT='Cel cannot tell from the log which program sent which request. A program that is not running now, or one on another machine, is counted in the requests but not named. A Claude Code pointed at the gateway by hand sends a bare Claude id, as cel'"'"'s own Claude Code can, so the log cannot tell those two apart. A program that hides its environment from its own user is not looked at: its key cannot be compared.'
 
 # The unread lines this look has (what it cannot read is said, never shown as none). Each is cel's own words in text.
 _GWC_UNREAD=()
@@ -365,9 +378,19 @@ _gwc_arr() { # [entry...] -> a JSON array, [] for none
 #   requests  the requests object (_gwc_requests), or null when the log cannot be read
 #   programs  [{name, pid, folder, text}] the programs running now that cel did not start
 #   unread    [{line, why, text}] what cannot be read
-#   cannot_tell  the paragraph, or null when there is neither a log nor a program to tell about
+#   cannot_tell  the paragraph, or null when there is no log, no program and no hidden environment to tell about
+# THE BOX'S OWN SERVICES, one row a service ({name, pane_id, service}), for the pane each one runs in. A box service is a pane, not a unit: the
+# gateway's door calls the gateway per request, so its pane's process is cel's and is left out, with what stands under it (as an agent is).
+_gwc_box_service_rows() {
+  local f
+  for f in "$(dirname "$(svc_box_state_file x)")"/*.json; do
+    [ -f "$f" ] || continue
+    jq -c '{name: .name, pane_id: (.pane // empty), service: true}' "$f" 2>/dev/null || true
+  done
+}
+
 _gwc_report() { # <keep> <since> <agent rows>
-  local keep="$1" since="$2" rows="" req="null" refused="null" progs="[]" cannot="" conns="" agents="" procs="" dp="" example="" line u
+  local keep="$1" since="$2" rows="" req="null" refused="null" progs="[]" cannot="" conns="" agents="" procs="" dp="" example="" line u envu=""
   _GWC_UNREAD=()
   if _gwc_journal; then
     rows="$(_gwc_scan "$since" "$keep" <<<"$_GWC_LOG")"
@@ -391,13 +414,17 @@ _gwc_report() { # <keep> <since> <agent rows>
   else
     conns=""; _gwc_unread "the gateway's connections" "ss did not answer"
   fi
-  agents="$(_gwc_agent_pids "$3")"
+  agents="$(_gwc_agent_pids "$(printf '%s\n%s' "$3" "$(_gwc_box_service_rows)")")"
   while IFS= read -r line; do
-    case "$line" in \?*) _gwc_unread "agent ${line#?}" "its process cannot be read, so it may be taken for a program" ;; esac
+    case "$line" in \?*) _gwc_unread "${line#?}" "its process cannot be read, so it may be taken for a program" ;; esac
   done <<<"$agents"
   if procs="$(_gwc_procs "$conns" "$agents")"; then :; else
     procs=""; _gwc_unread "the running programs" "the process list cannot be read"
   fi
+  # A HIDDEN ENVIRONMENT IS SAID IN THE PARAGRAPH, NOT AS AN UNREAD LINE: a box with a user session always runs such a process, so the
+  # line would never go, and one that comes and goes would move the sum the owner confirms.
+  ! grep -qx '?environ' <<<"$procs" || envu=1
+  procs="$(grep -v '^?' <<<"$procs" || true)"
   dp="$(cel_config_get gateway default_pool 2>/dev/null)" || dp=""
   if [ "$req" != null ]; then
     example="$(jq -r '.models[0].model // ""' <<<"$req")"
@@ -409,7 +436,7 @@ _gwc_report() { # <keep> <since> <agent rows>
         --arg text "$(_gwc_program_text "$name" "$pid" "$folder" "$dp" "$example")" \
         '{name: $name, pid: $pid, folder: (if $folder == "-" then null else $folder end), text: $text}'
     done <<<"$procs" | jq -sc .)"
-  if [ "$req" != null ] || [ "$progs" != "[]" ]; then cannot="$_GWC_CANNOT"; fi
+  if [ "$req" != null ] || [ "$progs" != "[]" ] || [ -n "$envu" ]; then cannot="$_GWC_CANNOT"; fi
   jq -nc --argjson requests "$req" --argjson programs "$progs" --argjson unread "$(_gwc_arr "${_GWC_UNREAD[@]+"${_GWC_UNREAD[@]}"}")" \
     --argjson refused "$refused" --arg cannot "$cannot" '{requests: $requests, programs: $programs, unread: $unread, cannot_tell: (if $cannot == "" then null else $cannot end), refused_before_account: $refused}'
 }

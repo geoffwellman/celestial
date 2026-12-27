@@ -11,6 +11,61 @@ fn gateway_callers_waits_for_an_applied_pools_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The steward's gateway mail goes to root's mailbox (core reads it), and the record that it was sent is written only once the mailbox
+/// took it: a mailbox that refuses the mail leaves no record, so the next look tries again.
+#[test]
+fn gateway_callers_mail_goes_to_root_and_is_recorded_only_once_taken() {
+    let root = std::env::temp_dir().join(format!("cel-steward-gwc-mail-{}", std::process::id()));
+    let log = root.join("log");
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(root.join("lib/common.sh"), "").unwrap();
+    std::fs::write(
+        root.join("lib/bridge.sh"),
+        include_str!("../../../../lib/bridge.sh"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("lib/steward.sh"),
+        format!(
+            "L={}\nregistry_names() {{ echo alpha; }}\n\
+             gateway_callers_tick() {{ printf 'mail\\t%s\\tPrograms\\tThe gateway refused one request.\\n' 2026-12-27T00:00:00Z; }}\n\
+             gateway_callers_mailed() {{ echo \"recorded $1\" >> \"$L\"; }}\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    let inbox = root.join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
+    tick.inbox = say::Inbox::at(inbox.clone());
+    assert!(steps::boot::gateway_callers_run(&mut tick).is_ok());
+    let mailbox = std::fs::read_to_string(tick.inbox.file("alpha")).unwrap();
+    assert!(
+        mailbox.contains("The gateway refused one request."),
+        "{mailbox}"
+    );
+    assert!(
+        mailbox.contains("\"root\""),
+        "the mail is not addressed to root: {mailbox}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "recorded 2026-12-27T00:00:00Z\n"
+    );
+    // a mailbox that refuses the mail: no record, so it is tried again
+    std::fs::remove_file(&log).unwrap();
+    let blocked = root.join("blocked");
+    std::fs::write(&blocked, "not a directory").unwrap();
+    let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
+    tick.inbox = say::Inbox::at(blocked);
+    assert!(steps::boot::gateway_callers_run(&mut tick).is_ok());
+    assert!(
+        !log.exists(),
+        "the record was written for a mail that was not taken"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The bash tick's order, every line it timed (lib/steward.sh cmd_steward
 /// before the port), plus the untimed reap-window check and the native-only
 /// ci_runners after the ready tickets, mem_restart after the memory sweep and

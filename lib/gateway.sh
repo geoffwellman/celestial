@@ -743,11 +743,17 @@ gateway_callers_tick() {
       text+=" These programs that cel did not start are running now and send Claude requests to the gateway: $(_gwc_program_list "$rep" "$names"). Their settings need a Claude model with a pool before it; cel does not change them."
     fi
     [ -z "$unread" ] || text+=" Cel cannot tell: $unread."
-    printf 'notice\t%s\t%s\n' "$title" "$text"
-    printf 'say\twarn\ttold core about the gateway'"'"'s other Claude callers since the apply\n'
-    jq -nc --arg at "$at" '{applied_at: $at, mailed: true}' >"$(_gwc_said_file).tmp" && mv -f "$(_gwc_said_file).tmp" "$(_gwc_said_file)"
+    printf 'mail\t%s\t%s\t%s\n' "$at" "$title" "$text"
+    printf 'say\twarn\ttelling core about the gateway'"'"'s other Claude callers since the apply\n'
   fi
   [ -z "$unread" ] || printf 'say\twarn\tcannot tell about the gateway'"'"'s other callers: %s\n' "$unread"
+}
+
+# THE STEWARD'S RECORD THAT ITS MAIL WENT TO CORE for an apply. The look prints the mail (gateway_callers_tick); the steward writes this
+# only once the mailbox took it, so a mail that failed is tried again.
+gateway_callers_mailed() { # <applied at, UTC ISO>
+  declare -F _gwc_said_file >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway-callers.sh"
+  jq -nc --arg at "$1" '{applied_at: $at, mailed: true}' >"$(_gwc_said_file).tmp" && mv -f "$(_gwc_said_file).tmp" "$(_gwc_said_file)"
 }
 
 gateway_catalog_tick() {
@@ -2939,7 +2945,7 @@ _gateway_affected_compute() { # <plan json>
     '{runs: $runs, sandboxes: $sandboxes, agents: $agents, unread: $unread, programs: $programs, requests: $requests, cannot_tell: $cannot}')"
   # the sum leaves out each sandbox's state (an idle stop is not a change to the list the owner was shown) and each program's pid and
   # the requests' count (both change by the minute); a program is confirmed by its name and its folder
-  _GWP_CONFIRM="$(jq -Sc '{runs, sandboxes: [.sandboxes[] | del(.state)], unread, programs: [.programs[] | {name, folder}]}' <<<"$_GWP_AFFECTED" \
+  _GWP_CONFIRM="$(jq -Sc '{runs, sandboxes: [.sandboxes[] | del(.state)], unread, programs: ([.programs[] | {name, folder}] | sort)}' <<<"$_GWP_AFFECTED" \
     | sha256sum | cut -c1-16)"
   _GWP_NEEDS=false
   if jq -e '(.runs | length) + (.sandboxes | length) + (.unread | length) + (.programs | length) > 0' >/dev/null <<<"$_GWP_AFFECTED"; then _GWP_NEEDS=true; fi

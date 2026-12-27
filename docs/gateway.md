@@ -336,9 +336,12 @@ programs cel did not start that send Claude requests to the gateway: each one ru
 now, by its name and folder, with the Claude requests the gateway's log shows it
 sending. A program is one with a connection to the gateway's port, or a client key in
 its environment, and not cel's own (a live agent, a `cel-*` unit, or cel itself,
-whatever its role mark says). Of a chain of programs only the topmost is named. What
-cannot be read is said as an unread line, and what the log cannot tell (which program
-sent a request, or a bare Claude id) is said once under the list. cel does not change
+whatever its role mark says), nor a box service that runs in a pane (the gateway's door,
+say), with what stands under it. A connection that is closing with no process left to
+read is neither a program nor an unread line. Of a chain of programs only the topmost is
+named. What cannot be read is said as an unread line. What cel cannot tell is said once
+under the list: which program sent a request, a bare Claude id, and a program that hides
+its environment from its own user, whose key cannot be compared. cel does not change
 their settings: a Claude model needs the pool before it, such as `<pool>/claude-...`.
 
 After the apply, the steward looks at most once an hour, and only once `pools-applied.json`
