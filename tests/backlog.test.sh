@@ -189,7 +189,9 @@ test_backlog_unknown_backend_is_refused() {
 backlog: { backend: linear }"
   sed -i 's/^    repos: \[web, api\]$/    repos: [web, api]\n    backlog: { backend: file }/' "$W/workspace.yaml"
   _b add --title "kept" --product shop >/dev/null
-  out="$( (cd "$W" && cmd_backlog list --all --json) 2>"$T/err")"
+  local rc=0
+  out="$( (cd "$W" && cmd_backlog list --all --json) 2>"$T/err")" || rc=$?
+  assert_eq "$rc" 1    # a partial answer (b237): the refused product is named and the status says so
   assert_eq "$(jq -c 'map([.product, .id])' <<<"$out")" '[["shop","b1"]]'
   assert_contains "$(cat "$T/err")" "tools's backlog backend is 'linear'"
   rm -rf "$T"
@@ -809,5 +811,107 @@ test_backlog_readers_read_the_working_file_unless_done_items_are_asked_for() {
   assert_eq "$(jq -c '[.items | map(.id)]' "$W/.cel/products/shop/backlog.cache.json")" '[["b2"]]'
   # Asked for by id, an archived item is found and says where it is.
   assert_eq "$(_item b1 | jq -r .archived)" true
+  rm -rf "$T"
+}
+
+_bl_say() { printf '%s\n' "$*" >&2; }
+# b237: `cel backlog list --all` names each product whose backlog or archive it cannot read, with its file, on stderr in the plain
+# form (no colour), still lists the others, and ends 1 - as `cel decide list` and `cel inbox export --all-workspaces` do for one
+# unreadable workspace. A read that cannot use the working file shows that product's cache, as a single product's read does.
+_bl_all_fixture() { # two products, each with one open item (b1)
+  _bl_fixture "$TOOLS"
+  _b add --title "shop open" --product shop >/dev/null
+  _b add --title "tools open" --product tools >/dev/null
+}
+_bl_list_all() { # <flags...> -> $out (stdout), $err (stderr), $rc (status)
+  rc=0; out="$( (cd "$W" && cmd_backlog list --all "$@") 2>"$T/err")" || rc=$?
+  err="$(cat "$T/err")"
+}
+
+test_backlog_list_all_names_a_product_whose_backlog_cannot_be_read() {
+  _bl_all_fixture
+  local f out err rc
+  f="$(_F shop)"
+  printf 'items: [\n' > "$f"          # broken; the cache still holds shop's item
+  _bl_list_all
+  assert_eq "$rc" 1 || { _bl_say "plain: status $rc"; return 1; }
+  assert_contains "$out" "tools open" || return 1
+  assert_contains "$err" "cel backlog list: shop's backlog ($f) cannot be read" || { _bl_say "plain stderr: $err"; return 1; }
+  assert_eq "$(grep -c $'\033' "$T/err")" 0 || { _bl_say "stderr is not plain"; return 1; }
+  _bl_list_all --json
+  assert_eq "$rc" 1 || { _bl_say "json: status $rc"; return 1; }
+  assert_eq "$(jq -c '[.[].product] | index("tools") != null' <<<"$out")" true || { _bl_say "json: $out"; return 1; }
+  assert_contains "$err" "cel backlog list: shop's backlog ($f) cannot be read" || { _bl_say "json stderr: $err"; return 1; }
+  _bl_list_all --archived
+  assert_eq "$rc" 1 || { _bl_say "archived: status $rc"; return 1; }
+  assert_contains "$err" "cel backlog list: shop's backlog ($f) cannot be read" || { _bl_say "archived stderr: $err"; return 1; }
+  rm -rf "$T"
+}
+
+test_backlog_list_all_leaves_out_an_unreadable_backlog_with_no_cache_and_names_it() {
+  _bl_all_fixture
+  local f out err rc
+  f="$(_F shop)"
+  rm -f "$W/.cel/products/shop/backlog.cache.json"
+  printf 'items: [\n' > "$f"
+  _bl_list_all --json
+  assert_eq "$rc" 1 || { _bl_say "json: status $rc"; return 1; }
+  assert_eq "$(jq -c '[.[].product]' <<<"$out")" '["tools"]' || { _bl_say "json: $out"; return 1; }
+  assert_contains "$err" "cel backlog list: shop's backlog ($f) cannot be read" || { _bl_say "json stderr: $err"; return 1; }
+  _bl_list_all
+  assert_eq "$rc" 1 || { _bl_say "plain: status $rc"; return 1; }
+  assert_contains "$out" "tools open" || return 1
+  case "$out" in *"shop open"*) _bl_say "plain listed the unreadable product's item"; return 1 ;; esac
+  assert_contains "$err" "cel backlog list: shop's backlog ($f) cannot be read" || { _bl_say "plain stderr: $err"; return 1; }
+  rm -rf "$T"
+}
+
+test_backlog_list_all_names_a_product_whose_archive_cannot_be_read() {
+  _bl_fixture "$TOOLS"
+  _b add --title "shop done" --product shop >/dev/null
+  _b add --title "tools done" --product tools >/dev/null
+  _b drop b1 --product shop --why "not now" >/dev/null
+  _b drop b1 --product tools --why "not now" >/dev/null
+  _b archive --older-than 0d --product tools >/dev/null
+  _b archive --older-than 0d --product shop >/dev/null
+  _b add --title "shop open" --product shop >/dev/null
+  _b add --title "tools open" --product tools >/dev/null
+  local a out err rc
+  a="$W/.cel/products/shop/backlog.archive.yaml"
+  printf 'items: [\n' > "$a"
+  # the working lists do not read the archive: nothing is named, the status is 0, the open items are listed
+  _bl_list_all
+  assert_eq "$rc" 0 || { _bl_say "plain: status $rc: $err"; return 1; }
+  assert_contains "$out" "shop open" || return 1
+  assert_eq "$err" "" || { _bl_say "plain stderr: $err"; return 1; }
+  _bl_list_all --json
+  assert_eq "$rc" 0 || { _bl_say "json: status $rc: $err"; return 1; }
+  assert_eq "$(jq -c '[.[].product] | sort' <<<"$out")" '["shop","tools"]' || { _bl_say "json: $out"; return 1; }
+  assert_eq "$err" "" || { _bl_say "json stderr: $err"; return 1; }
+  # the archive is read: shop's is named with its file, tools' archived item is listed, the status is 1
+  _bl_list_all --archived
+  assert_eq "$rc" 1 || { _bl_say "archived: status $rc"; return 1; }
+  assert_contains "$out" "tools done" || { _bl_say "archived: $out"; return 1; }
+  case "$out" in *"shop done"*) _bl_say "archived listed the unreadable archive's item"; return 1 ;; esac
+  assert_contains "$err" "cel backlog list: shop's archive ($a) cannot be read" || { _bl_say "archived stderr: $err"; return 1; }
+  assert_eq "$(grep -c $'\033' "$T/err")" 0 || { _bl_say "stderr is not plain"; return 1; }
+  _bl_list_all --archived --json
+  assert_eq "$rc" 1 || { _bl_say "archived json: status $rc"; return 1; }
+  assert_eq "$(jq -c '[.[].product]' <<<"$out")" '["tools"]' || { _bl_say "archived json: $out"; return 1; }
+  assert_contains "$err" "cel backlog list: shop's archive ($a) cannot be read" || { _bl_say "archived json stderr: $err"; return 1; }
+  rm -rf "$T"
+}
+
+test_backlog_list_all_archived_names_the_working_file_when_that_is_what_cannot_be_read() {
+  _bl_all_fixture
+  _b drop b1 --product tools --why "not now" >/dev/null
+  _b archive --older-than 0d --product tools >/dev/null
+  local f out err rc
+  f="$(_F shop)"
+  printf 'items: [\n' > "$f"
+  _bl_list_all --archived --json
+  assert_eq "$rc" 1 || { _bl_say "status $rc"; return 1; }
+  assert_eq "$(jq -c '[.[].product]' <<<"$out")" '["tools"]' || { _bl_say "$out"; return 1; }
+  assert_contains "$err" "cel backlog list: shop's backlog ($f) cannot be read" || { _bl_say "stderr: $err"; return 1; }
   rm -rf "$T"
 }

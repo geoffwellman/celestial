@@ -342,6 +342,26 @@ test('dashboard: the backlog feed reads one known workspace, open and done items
   assert.equal(await readFile(join(s.dir, '.cel/solo-reviews.json'), 'utf8'), reviews);
 });
 
+// b237: `cel backlog list --all` that cannot read one product's backlog answers its others and exits 1, naming the product and
+// its file on stderr. The feed keeps the others, names that product as unreadable (its items are not shown), and shows its
+// state as unavailable; a whole failure is still a failed read.
+test('dashboard: a partial backlog answer keeps the other products and names the one whose file cannot be read', { timeout: 20000 }, async (t) => {
+  const bin = await mkdtemp(join(tmpdir(), 'cel-backlog-partial-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  const tools = [{ id: 'b1', product: 'tools', title: 'tools open', rank: 1, status: 'ready', acceptance: [], prs: [] }];
+  const cached = [{ id: 'b1', product: 'shop', title: 'shop cached', rank: 1, status: 'ready', acceptance: [], prs: [] }];
+  await writeFile(join(bin, 'cel'), `#!/bin/sh\n[ "$1 $2" = "backlog list" ] || exit 1\ncase " $* " in *" --archived "*) printf '[]' ;; *) printf '%s' '${JSON.stringify([...cached, ...tools])}'; echo "cel backlog list: shop's backlog (/x/shop/backlog.yaml) cannot be read" >&2; exit 1 ;; esac\n`, { mode: 0o700 });
+  const s = await boot(t, 'dash', { CEL_DASH_CEL: join(bin, 'cel') });
+  await session(s);
+  await mkdir(join(s.dir, '.cel'), { recursive: true });
+  const feed = JSON.parse((await s.call('/api/v2/backlog?ws=test')).text);
+  assert.deepEqual(feed.loading, []);
+  assert.deepEqual(feed.unreadable, [{ ws: 'test', product: 'shop', part: 'backlog' }]);
+  assert.deepEqual(feed.items.map((i) => [i.product, i.id]), [['tools', 'b1']]);
+  assert.deepEqual(feed.products.filter((p) => p.name === 'shop').map((p) => p.state), ['unavailable']);
+  assert.deepEqual(feed.products.filter((p) => p.name === 'tools').map((p) => p.state), ['read']);
+});
+
 test('dashboard: failed async state read returns 500 and the next request survives', { timeout: 20000 }, async (t) => {
   const s = await boot(t, 'dash');
   await mkdir(join(s.dir, 'inbox/test.jsonl'));

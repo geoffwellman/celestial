@@ -6,6 +6,13 @@ import { createHash } from 'node:crypto';
 // them, and each product's counts; the finished items, the archive, one item whole and the search are asked for when they are
 // wanted (v2.mjs routes). Pure functions of the feed: nothing here reads a file, runs cel or counts a label.
 
+// THE ANSWER OF `cel backlog list --all --json` (b237): status 0 is the whole answer; status 1 is a partial one - the other products
+// are on stdout, and the named unreadable products are on stderr. Anything else (killed, not run, not JSON) is no answer: null.
+export const listAnswerOf = ({ code, out }) => {
+  if (code !== 0 && code !== 1) return null;
+  try { const doc = JSON.parse(out); return Array.isArray(doc) ? doc : null; } catch { return null; }
+};
+
 // statuses that are finished: not in the open list (lib/backlog.sh BACKLOG_STATUSES; the page's DONE_STATUSES)
 export const DONE_STATUS = new Set(['accepted', 'landed', 'dropped']);
 const WEEK_MS = 7 * 86400000;
@@ -51,6 +58,8 @@ export function stampOf(feed) {
   if (s === undefined) {
     // an item whose fields cannot be read adds a fixed word, so the stamp still moves with every readable item
     const parts = feed.items.map((it) => { try { return JSON.stringify(it); } catch { return 'unreadable'; } });
+    // the products a read names as unreadable (b237) move the stamp too: a product with no items still changes what the page shows
+    parts.push(JSON.stringify(feed.unreadable));
     s = createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
     stamps.set(feed, s);
   }
@@ -69,6 +78,8 @@ export function backlogFirst(feed) {
     items: cutEach(feed.items, (it) => (isOpen(it) ? rowOf(it) : null)),
     loading: feed.loading,
     unavailable: feed.unavailable,
+    // the products whose backlog or archive could not be read (b237): {ws, product, part}; their items are not in the answer
+    unreadable: feed.unreadable,
     // the rail's count (tools/dash/shell.mjs reads this same answer): the last good read's unfinished items, with its time
     counted: feed.counted,
   };
@@ -105,9 +116,10 @@ export function backlogItemAnswer(feed, key) {
   if (!feed.workspaces.includes(key.ws)) return { code: 404, words: 'no such workspace in this backlog' };
   const got = backlogItem(feed, key);
   if (got) return { code: 200, body: got };
-  const unread = feed.loading.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`archive:${key.ws}`);
+  const named = feed.unreadable.some((u) => u.ws === key.ws && u.product === key.product);
+  const unread = named || feed.loading.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`archive:${key.ws}`);
   if (!unread) return { code: 404, words: 'no such item in this backlog' };
-  const busy = feed.unavailable.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`archive:${key.ws}`) ? 'could not be read' : 'is still being read';
+  const busy = named || feed.unavailable.includes(`backlog:${key.ws}`) || feed.unavailable.includes(`archive:${key.ws}`) ? 'could not be read' : 'is still being read';
   return { code: 503, words: `the backlog of ${key.ws} ${busy}, so ${key.id} is not known yet` };
 }
 

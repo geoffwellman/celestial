@@ -2,7 +2,19 @@
 // cut as usual. Run by tests/dash-backlog-cut.test.sh.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { backlogFirst, backlogList, backlogSearch } from './backlog.mjs';
+import { backlogFirst, backlogList, backlogSearch, listAnswerOf } from './backlog.mjs';
+
+// b237: `cel backlog list --all --json` answers 1 for a partial answer, with the other products on stdout; only a killed, a
+// not-run or a non-JSON answer is no answer at all.
+test('a partial answer (status 1) keeps the other products; a killed, unrun or unreadable one is no answer', () => {
+  const rows = [{ product: 'tools', id: 'b1' }];
+  assert.deepEqual(listAnswerOf({ code: 0, out: JSON.stringify(rows) }), rows);
+  assert.deepEqual(listAnswerOf({ code: 1, out: JSON.stringify(rows) }), rows);
+  assert.equal(listAnswerOf({ code: 1, out: '' }), null);
+  assert.equal(listAnswerOf({ code: 2, out: JSON.stringify(rows) }), null);
+  assert.equal(listAnswerOf({ code: null, out: JSON.stringify(rows) }), null);
+  assert.equal(listAnswerOf({ code: 0, out: '{"not":"a list"}' }), null);
+});
 
 const item = (over) => ({ ws: 'alpha', product: 'widget', id: 'b1', title: 'Open', status: 'building', rank: 1, why: 'a why',
   acceptance: [], prs: [], verdict: null, archived: false, ...over });

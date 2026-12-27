@@ -376,7 +376,7 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
   const doneCount = products.filter(inProduct).reduce((n, p) => n + p.done, 0)
   const archivedCount = products.filter(inProduct).reduce((n, p) => n + (p.archived ?? 0), 0)
   // an archive that could not be read is named by the feed: its count is unknown, not zero
-  const archiveUnread = products.some((p) => inProduct(p) && (data?.unavailable.includes(`archive:${p.ws}`) ?? false))
+  const archiveUnread = products.some((p) => inProduct(p) && (data?.unreadable?.some((u) => u.part === "archive" && u.ws === p.ws && u.product === p.name) || (data?.unavailable.includes(`archive:${p.ws}`) ?? false)))
   const openCount = (openOk ?? []).filter(inProduct).length
   // the chips above the list: Open, Done and Archived, with their counts; the single statuses are one chip's menu
   const statusChips = [
@@ -507,6 +507,11 @@ export function Backlog({ ws, product: onlyProduct }: { ws: string; product?: st
     if (kind === "archive") lines.push(`Couldn't read ${name}'s archive, so its archived items may be missing or out of date.`)
     else lines.push(kind === "reviews" ? `Couldn't read ${name}'s PR reviews, so review verdicts are unknown.` : `Couldn't read ${name}'s backlog.`)
   }
+  // a product named by cel as unreadable (b237): its own line, as a feed's fault is shown
+  for (const u of data?.unreadable ?? [])
+    lines.push(u.part === "archive"
+      ? `Couldn't read ${u.product}'s archive in ${u.ws}, so its archived items may be missing or out of date.`
+      : `Couldn't read ${u.product}'s backlog in ${u.ws}, so what's in it is unknown.`)
   for (const u of data?.loading ?? []) lines.push(`Still reading ${u.slice("backlog:".length)}'s backlog.`)
   for (const p of products)
     if (p.state === "stale" && p.as_of) {
