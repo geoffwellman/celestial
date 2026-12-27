@@ -248,7 +248,7 @@ pub struct Sess {
     pub version: String,
     /// On the roster this pass (true for every session of a replay).
     pub live: bool,
-    /// Its first look has not reached the end of its file yet: a loop that was over by then is not reported.
+    /// Its first look is open until a pass reads its file to the end (see [`judge`]): a loop is decided only then.
     pub open_first: bool,
     /// The last time it was live or had an event.
     pub last: i64,
@@ -441,6 +441,8 @@ pub fn judge(
         if s.covered_from.is_some() {
             e.covered_from = s.covered_from;
         }
+        // the first look is open until the pass that reads its session to the end: that pass closes it
+        e.open_first = s.first && !s.complete;
     }
     let mut evs: Vec<Timed> = Vec::new();
     for r in rows {
@@ -511,12 +513,15 @@ pub fn judge(
         // a session not read to its end this pass is judged by no silence: its last read is old, and what is not read
         // yet may be the message that answers the silence
         let quiet_ok = complete.contains(&sid.as_str());
-        // gone only when it was off the roster on the pass before as well: one pass without it says nothing
-        let gone = !e.live && e.missing;
-        e.missing = !e.live;
+        // gone only when it was off the roster on the pass before as well: one pass without it says nothing. A pass with no
+        // roster (live None) says nothing about who is live, so it neither counts a miss nor judges one
+        let gone = live.is_some() && !e.live && e.missing;
+        if live.is_some() {
+            e.missing = !e.live;
+        }
         end_checks(now, e, quiet_ok, gone);
         alarm_checks(now, sid, e, quiet_ok, gone, &mut out);
-        notice_checks(now, sid, e, first, &mut out);
+        notice_checks(now, sid, e, first, quiet_ok, &mut out);
         e.hits.retain(|_, v| {
             v.retain(|t| now - *t <= REPEAT_WINDOW);
             !v.is_empty()
@@ -793,7 +798,14 @@ fn alarm_checks(
 }
 
 /// The owner hears of a loop with its request (or a gated one) once when it starts and once when it ends.
-fn notice_checks(now: i64, sid: &str, e: &mut Sess, first: bool, out: &mut Vec<Finding>) {
+fn notice_checks(
+    now: i64,
+    sid: &str,
+    e: &mut Sess,
+    first: bool,
+    complete: bool,
+    out: &mut Vec<Finding>,
+) {
     let (ws, label, version, partial) = (
         e.ws.clone(),
         e.label.clone(),
@@ -808,12 +820,19 @@ fn notice_checks(now: i64, sid: &str, e: &mut Sess, first: bool, out: &mut Vec<F
     if l.kind == Kind::Accident {
         return;
     }
-    // A FIRST LOOK says a start only while the loop is news: its message went out within RECENT. A loop that was over
-    // by then, or whose last send is older, is no news: neither its start nor its end is said. (The history keeps one
-    // row per text, so a bare /loop typed later in another session can hide this loop's end; a start is then not said.)
-    if first && (l.end.is_some() || now - l.last_run > RECENT) {
+    // A first look is decided only once its session has been read to its end: an early pass has not reached the sends
+    // yet, so nothing is said of the loop until the pass that reads the end. A loop over by then is no news: neither its
+    // start nor its end is said. A loop still on whose last send is older than RECENT gets no start, and its end is said.
+    // (The history keeps one row per text, so a bare /loop typed later in another session can hide this loop's end; a
+    // start is then not said.)
+    if e.open_first && !complete {
+        return;
+    }
+    if first && l.end.is_some() {
         l.said_start = true;
         l.said_end = true;
+    } else if first && now - l.last_run > RECENT {
+        l.said_start = true;
     }
     if !l.said_start {
         l.said_start = true;
@@ -1463,8 +1482,9 @@ mod tests {
             row(42, T0, 1, Cmd::Request(Bound::Open)),
             row(43, T0 + 40, 2, Cmd::Bare),
         ];
-        // a pass that read no session still has the rows: the loop is made, its first look still to come
-        tick(&mut st, T0 + 45, &rows, &[]);
+        // a pass that read no session still has the rows: the loop is made, its first look still to come (no reading is
+        // invented for it, as tick would do)
+        judge(T0 + 45, &mut st, &rows, &[], Some(&[SID.to_string()]));
         assert!(
             st.sessions[SID].open_first,
             "a session made by rows has its first look open"
@@ -2472,6 +2492,155 @@ mod tests {
         unsend(&mut st, &before, &fs[0]);
         let fs = tick(&mut st, T0 + 6, &[], &[seen("alpha-orch", &[], &[])]);
         assert_eq!(notices(&fs).len(), 1, "the refused start is said again");
+    }
+
+    #[test]
+    fn a_wish_still_on_at_its_first_look_gets_no_start_but_its_end_when_it_ends() {
+        let mut st = State::default();
+        let r = [row(20, T0 - 1000, 1, Cmd::Request(Bound::Open))];
+        let mut s = seen("alpha-orch", &[(T0 - 900, WISH)], &[]);
+        s.first = true;
+        let fs = tick(&mut st, T0, &r, &[s]);
+        assert!(
+            notices(&fs).is_empty(),
+            "its last send is over ten minutes old: no start: {fs:?}"
+        );
+        let fs = tick(
+            &mut st,
+            T0 + 100,
+            &[row(20, T0 + 100, 2, Cmd::Bare)],
+            &[seen("alpha-orch", &[], &[])],
+        );
+        let n = notices(&fs);
+        assert!(
+            matches!(n.as_slice(), [e] if !e.start),
+            "its end is said when it ends: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_first_look_over_two_passes_with_its_sends_only_in_the_last_gets_no_start_but_its_end() {
+        let mut st = State::default();
+        let r = [row(21, T0 - 1000, 1, Cmd::Request(Bound::Open))];
+        let mut early = seen("alpha-orch", &[], &[]);
+        early.first = true;
+        early.complete = false;
+        let fs = tick(&mut st, T0 - 100, &r, &[early]);
+        assert!(
+            notices(&fs).is_empty(),
+            "an early pass decides nothing: {fs:?}"
+        );
+        let mut last = seen("alpha-orch", &[(T0 - 900, WISH)], &[]);
+        last.first = true;
+        let fs = tick(&mut st, T0, &[], &[last]);
+        assert!(
+            notices(&fs).is_empty(),
+            "its last send is over ten minutes old: no start: {fs:?}"
+        );
+        let fs = tick(
+            &mut st,
+            T0 + 100,
+            &[row(21, T0 + 100, 2, Cmd::Bare)],
+            &[seen("alpha-orch", &[], &[])],
+        );
+        let n = notices(&fs);
+        assert!(
+            matches!(n.as_slice(), [e] if !e.start),
+            "its end is said when it ends: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_wish_over_before_its_first_look_says_nothing_even_when_the_look_takes_two_passes() {
+        let mut st = State::default();
+        let r = [row(22, T0 - 1000, 1, Cmd::Request(Bound::Open))];
+        let mut early = seen("alpha-orch", &[], &[]);
+        early.first = true;
+        early.complete = false;
+        tick(&mut st, T0 - 100, &r, &[early]);
+        let mut last = seen("alpha-orch", &[(T0 - 900, WISH)], &[]);
+        last.first = true;
+        let fs = tick(&mut st, T0, &[row(22, T0 - 500, 2, Cmd::Bare)], &[last]);
+        assert!(
+            notices(&fs).is_empty(),
+            "over before its first look: silent: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_pass_with_an_unread_roster_is_not_a_second_miss() {
+        let mut st = State::default();
+        let r = [row(23, T0 - 100, 1, Cmd::Request(Bound::Open))];
+        judge(
+            T0,
+            &mut st,
+            &r,
+            &[seen("alpha-orch", &[(T0 - 50, WISH)], &[])],
+            Some(&[SID.to_string()]),
+        );
+        let fs = judge(T0 + 10, &mut st, &[], &[], Some(&[]));
+        assert!(
+            taken(&fs).is_empty() && notices(&fs).is_empty(),
+            "one real miss says nothing: {fs:?}"
+        );
+        let fs = judge(T0 + 20, &mut st, &[], &[], None);
+        assert!(fs.is_empty(), "an unread roster says nothing: {fs:?}");
+        let fs = judge(
+            T0 + 30,
+            &mut st,
+            &[],
+            &[seen("alpha-orch", &[], &[])],
+            Some(&[SID.to_string()]),
+        );
+        assert!(fs.is_empty(), "back on the roster, nothing ended: {fs:?}");
+        assert!(st.sessions[SID].lp.as_ref().unwrap().end.is_none());
+    }
+
+    #[test]
+    fn two_real_misses_with_an_unread_roster_between_them_still_end_the_loop() {
+        let mut st = State::default();
+        let r = [row(24, T0 - 100, 1, Cmd::Request(Bound::Open))];
+        judge(
+            T0,
+            &mut st,
+            &r,
+            &[seen("alpha-orch", &[(T0 - 50, WISH)], &[])],
+            Some(&[SID.to_string()]),
+        );
+        judge(T0 + 10, &mut st, &[], &[], Some(&[]));
+        judge(T0 + 20, &mut st, &[], &[], None);
+        let fs = judge(T0 + 30, &mut st, &[], &[], Some(&[]));
+        assert_eq!(
+            notices(&fs).len(),
+            1,
+            "the second real miss ends it: {fs:?}"
+        );
+        assert!(matches!(
+            st.sessions[SID].lp.as_ref().unwrap().end,
+            Some(End::Gone(_))
+        ));
+    }
+
+    #[test]
+    fn a_first_look_whose_last_pass_brings_recent_sends_gets_its_start() {
+        let mut st = State::default();
+        let r = [row(25, T0 - 1000, 1, Cmd::Request(Bound::Open))];
+        let mut early = seen("alpha-orch", &[], &[]);
+        early.first = true;
+        early.complete = false;
+        let fs = tick(&mut st, T0 - 100, &r, &[early]);
+        assert!(
+            notices(&fs).is_empty(),
+            "an early pass decides nothing: {fs:?}"
+        );
+        let mut last = seen("alpha-orch", &[(T0 - 30, WISH)], &[]);
+        last.first = true;
+        let fs = tick(&mut st, T0, &[], &[last]);
+        let n = notices(&fs);
+        assert!(
+            matches!(n.as_slice(), [e] if e.start),
+            "its sends are recent at the last pass, so its start is said: {fs:?}"
+        );
     }
 
     #[test]

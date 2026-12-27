@@ -165,6 +165,8 @@ pub(crate) struct Reading {
     pub offset: u64,
     /// The bytes this read took: a pass's budget counts them.
     pub bytes: u64,
+    /// A line longer than the read's cap was stepped over whole, unread: any typed message in it is not counted.
+    pub stepped: bool,
     /// Whether the read reached the end of the file: a first look is done once it has.
     pub reached_end: bool,
 }
@@ -221,6 +223,7 @@ pub(crate) fn read_session(
         match buf.iter().position(|&b| b == b'\n') {
             Some(p) => from = p + 1,
             None => {
+                out.stepped = more_after;
                 out.offset = if more_after { start + want } else { size };
                 out.bytes = out.offset - start;
                 out.reached_end = out.offset >= size;
@@ -231,7 +234,10 @@ pub(crate) fn read_session(
     let end = match buf.iter().rposition(|&b| b == b'\n') {
         Some(p) => p + 1,
         // a line longer than the cap is skipped whole; a partial line at the end of the file waits for its newline
-        None if more_after => buf.len(),
+        None if more_after => {
+            out.stepped = true;
+            buf.len()
+        }
         None => from,
     };
     out.offset = start + end as u64;
@@ -404,7 +410,12 @@ pub(crate) fn run(t: &mut Tick) -> End {
     let mut st = load(&path);
     let rows = read_rows(&history_db());
     let live = live_from_roster(&t.agents);
-    let (seen, ids) = read_pass(&mut st, live.as_deref().unwrap_or(&[]), now, PASS_BYTES);
+    let (seen, ids, stepped) = read_pass(&mut st, live.as_deref().unwrap_or(&[]), now, PASS_BYTES);
+    if stepped > 0 {
+        crate::say::warn(&format!(
+            "steward: loops: {stepped} line(s) longer than a session's share of this pass were stepped over unread, and any typed message in them is not counted"
+        ));
+    }
     // a roster that was not read says nothing about who is live: no session is judged gone by it
     let roster = live.as_ref().map(|_| ids.as_slice());
     let before = st.clone();
@@ -425,7 +436,7 @@ pub(crate) fn read_pass(
     live: &[Live],
     now: i64,
     mut budget: u64,
-) -> (Vec<Seen>, Vec<String>) {
+) -> (Vec<Seen>, Vec<String>, u64) {
     let mut todo: Vec<(&Live, String)> = live
         .iter()
         .filter_map(|l| session_id(&l.session).map(|id| (l, id)))
@@ -433,6 +444,7 @@ pub(crate) fn read_pass(
     let ids: Vec<String> = todo.iter().map(|(_, id)| id.clone()).collect();
     todo.sort_by_key(|(_, id)| st.sessions.get(id).map_or(0, |s| s.read_at));
     let mut seen = Vec::new();
+    let mut stepped = 0;
     for (i, (l, id)) in todo.iter().enumerate() {
         let slice = (budget / (todo.len() - i) as u64).min(PASS_CAP);
         if slice == 0 {
@@ -445,10 +457,10 @@ pub(crate) fn read_pass(
             continue;
         };
         budget -= read.bytes;
+        stepped += u64::from(read.stepped);
         let e = st.sessions.entry(id.clone()).or_default();
         e.file = read.file.clone();
         e.offset = read.offset;
-        e.open_first = first && !read.reached_end;
         e.read_at = now;
         seen.push(Seen {
             id: id.clone(),
@@ -462,7 +474,7 @@ pub(crate) fn read_pass(
             spend: read.spend,
         });
     }
-    (seen, ids)
+    (seen, ids, stepped)
 }
 
 /// The session files of the last `days` days, under the omp sessions folder `omp`.
@@ -1097,7 +1109,7 @@ mod tests {
         ];
         let mut st = State::default();
         // a budget far below the big session: the big one takes its share, and the small one is read in the same pass
-        let (seen, _) = read_pass(&mut st, &live, 1_800_000_000, 2_000);
+        let (seen, _, _) = read_pass(&mut st, &live, 1_800_000_000, 2_000);
         let big_read = seen
             .iter()
             .find(|s| s.label == "big-orch")
@@ -1107,6 +1119,25 @@ mod tests {
         assert!(
             small_read.is_some_and(|s| s.complete),
             "the small one is read to its end in the same pass"
+        );
+    }
+
+    #[test]
+    fn a_line_longer_than_its_share_is_stepped_over_and_counted() {
+        let dir = scratch("stepped");
+        let path = dir.join(format!("2026-12-27T02-00-00-000Z_{SID}.jsonl"));
+        fs::write(&path, format!("{}\n", "x".repeat(300))).expect("session");
+        let live = [Live {
+            name: "big-orch".into(),
+            ws: "sandbox".into(),
+            session: path,
+        }];
+        let mut st = State::default();
+        // a share of 200 bytes, and one line of 300 bytes: the line is stepped over, and the read says so
+        let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_000, 200);
+        assert_eq!(
+            stepped, 1,
+            "the line longer than its share is stepped over and counted"
         );
     }
 
