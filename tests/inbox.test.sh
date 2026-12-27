@@ -1977,3 +1977,82 @@ test_watch_says_a_damaged_store_once_and_again_when_it_reads() {
   rm -f "$out" "$kept"; rm -rf "$CEL_INBOX_DIR"
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
+
+# One wait for root on demo, run to its end (limit <1> secs, max <2> secs); its status in WRC.
+_trouble_wait_run() { # <out> <limit> <max>
+  # A wait that stops exits 4: its status is kept here, not taken for a failure under set -e.
+  WRC=0
+  CEL_INBOX_TROUBLE_SECS="$2" CEL_INBOX_WAIT_POLL=0.2 CEL_INBOX_WAIT_MAX="$3" CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 \
+    /usr/bin/timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for root --workspace demo > "$1" 2>/dev/null || WRC=$?
+}
+
+# b279 review: a wait counts its trouble afresh after a repair that puts the mailbox's mark back as it was. The first
+# blip is repaired (mode and mark as before); a second blip, 1.5 s into a 3 s limit, must not be told at once for the
+# first blip's start. Red where the failed look keeps the first start and a healthy look that finds the mark unchanged
+# never counts again.
+test_wait_counts_its_trouble_afresh_after_a_repair_that_restores_the_mark() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" w
+  out="$(mktemp)"
+  CEL_INBOX_TROUBLE_SECS=3 CEL_INBOX_WAIT_POLL=0.2 CEL_INBOX_WAIT_MAX=60 CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox wait --for root --workspace demo > "$out" 2>/dev/null &
+  w=$!
+  sleep 0.5; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 1; chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 3; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  sleep 1.5
+  kill -0 "$w" 2>/dev/null || bad="the wait ended on a second trouble that had lasted 1.5 s of its 3 s limit: $(cat "$out")"
+  kill "$w" 2>/dev/null || true; wait "$w" 2>/dev/null || true
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: a trouble a wait told ends with that wait. A repair nobody watched, then a new trouble, is told by the
+# next wait after its own limit: the record of the first is tied to that trouble, it does not silence the reader.
+test_wait_tells_a_new_trouble_after_a_repair_nobody_watched() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC
+  out="$(mktemp)"
+  chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"; sleep 0.3; chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out" 1 8
+  [ -z "$bad" ] || { rm -f "$out"; rm -rf "$CEL_INBOX_DIR"; echo "$bad"; return 1; }
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="the next wait kept quiet about a new trouble (rc $WRC): $(cat "$out")"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# b279 review: a record a wait keeps of a told trouble ends after a day, whatever the mailbox says: the trouble is
+# still the same here (no repair), and the record is made a day and more old; the next wait tells it again.
+test_wait_forgets_a_record_of_a_told_trouble_older_than_a_day() {
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC rec fp sd
+  out="$(mktemp)"
+  chmod 000 "$CEL_INBOX_DIR/demo.jsonl"
+  _trouble_wait_run "$out" 1 8
+  [ "$WRC" = 4 ] || bad="the first wait did not tell its trouble (rc $WRC): $(cat "$out")"
+  sd="${XDG_STATE_HOME:-$HOME/.local/state}/cel/inbox-trouble"
+  rec="$(find "$sd" -type f 2>/dev/null | head -1)"
+  [ -n "$rec" ] || bad="${bad:-no record of the told trouble was kept under $sd}"
+  if [ -n "$rec" ]; then
+    # The record's own second field (the mailbox as told) is kept; only its moment is made a day and more old.
+    read -r _ rest < "$rec" || true
+    printf '%s %s\n' "$(( EPOCHSECONDS - 2 * 86400 ))" "$rest" > "$rec"
+  fi
+  _trouble_wait_run "$out" 1 8
+  [ -z "$bad" ] || { rm -f "$out"; rm -rf "$CEL_INBOX_DIR"; echo "$bad"; return 1; }
+  [ "$WRC" = 4 ] && grep -q 'cannot be read' "$out" || bad="a record a day old silenced a trouble that still lasts (rc $WRC): $(cat "$out")"
+  chmod 644 "$CEL_INBOX_DIR/demo.jsonl"
+  rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
