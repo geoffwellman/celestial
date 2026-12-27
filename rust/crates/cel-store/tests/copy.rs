@@ -6,7 +6,7 @@
 mod common;
 
 use cel_format::time::{epoch_secs, iso_local};
-use cel_store::copy::{copy_all, copy_file, restore};
+use cel_store::copy::{copy_all, copy_file, restore, standing};
 use cel_store::holder::{holder, Holder};
 use cel_store::mixed;
 use common::*;
@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[test]
 fn child() {
@@ -208,6 +208,63 @@ fn a_store_is_copied_again_only_when_its_mail_or_a_place_changed() {
     fs::write(copy_file(&d, WS), "damaged").unwrap();
     assert!(copy(&d).contains("copied, 8 lines"));
     fs::remove_dir_all(d).unwrap();
+}
+
+/// A quiet store's copy is old and good: what must be recent is the check of it.
+#[test]
+fn a_copy_says_when_it_was_checked_and_when_it_changed() {
+    let d = in_use("copy-kept");
+    let last_changed =
+        |line: &str| line.split("last changed at ").nth(1).unwrap()[..25].to_string();
+    let hours_ago = |h: u64| {
+        let f = fs::File::open(copy_file(&d, WS)).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(h * 3600 + 60))
+            .unwrap();
+    };
+    copy(&d);
+    let (good, first) = standing(&d, WS).unwrap();
+    assert!(good, "{first}");
+    hours_ago(1);
+    assert!(
+        standing(&d, WS).unwrap().0,
+        "an hour is the steward's own pace"
+    );
+    hours_ago(3);
+    let (good, late) = standing(&d, WS).unwrap();
+    assert!(!good && late.contains("that check is 3 h old"), "{late}");
+    // nothing new came: the copy stays as it was, and its check is of now
+    assert!(copy(&d).contains("not changed since its copy of"));
+    let (good, line) = standing(&d, WS).unwrap();
+    assert!(good, "{line}");
+    assert_eq!(last_changed(&line), last_changed(&first));
+    fs::write(copy_file(&d, WS), "damaged").unwrap();
+    let (good, line) = standing(&d, WS).unwrap();
+    assert!(!good && line.contains("no good copy"), "{line}");
+    fs::remove_file(copy_file(&d, WS)).unwrap();
+    assert!(!standing(&d, WS).unwrap().0, "there is none");
+    // a copy that fails is bad news at once, however fresh the last good one, until one works
+    copy(&d);
+    lose_page(&d, "mail_via");
+    assert_eq!(copy_all(&d, &[]).unwrap().failed.len(), 1);
+    let (good, line) = standing(&d, WS).unwrap();
+    assert!(!good && line.contains("could not be copied"), "{line}");
+    assert!(line.contains("is kept"), "{line}");
+    restore(&d, WS).unwrap().unwrap();
+    copy(&d);
+    let (good, line) = standing(&d, WS).unwrap();
+    assert!(good, "{line}");
+    // a switch that stopped after its seal: nothing can be sent, and nothing else would say so
+    Connection::open(beside(&d, ""))
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'authority'", [])
+        .unwrap();
+    let (good, line) = standing(&d, WS).unwrap();
+    assert!(!good && line.contains("under way or stopped"), "{line}");
+    fs::remove_dir_all(&d).unwrap();
+    let files = folder("copy-kept-files");
+    seed(&files, WS);
+    assert!(standing(&files, WS).is_none(), "the files hold its mail");
+    fs::remove_dir_all(files).unwrap();
 }
 
 /// The folders of the days that have a copy of the workspace, oldest first.

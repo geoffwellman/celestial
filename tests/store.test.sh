@@ -47,6 +47,8 @@ test_store_verbs_that_move_mail_refuse_an_agent_and_leave_the_files() {
     assert_contains "$out" "refused - only core and the owner move a workspace's mail" || { echo "$out"; rm -rf "$F" "$I"; return 1; }
   done
   assert_eq "$(stat -c %a "$I/widget.jsonl")" "$mode" || { rm -rf "$F" "$I"; return 1; }
+  # what is known of the copies moves nothing: anyone may read it, and files that hold their mail have none
+  assert_eq "$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" store copies widget 2>&1; echo $?)" 0 || { rm -rf "$F" "$I"; return 1; }
   rm -rf "$F" "$I"
 }
 

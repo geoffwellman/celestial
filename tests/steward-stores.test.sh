@@ -72,6 +72,35 @@ test_stores_copies_a_store_every_hour_and_a_workspace_on_its_files_never() {
   _end 0
 }
 
+# A quiet mailbox and a copy that fails both leave an old copy: doctor tells them apart by when the copy was last checked.
+test_doctor_says_when_a_stores_copy_was_checked_and_when_it_changed() {
+  _stores_box || { _end 1; return 1; }
+  source "$CEL_ROOT/lib/doctor.sh"
+  local c="$CEL_INBOX_DIR/copies/alpha.db" line changed rc=0
+  _stores >/dev/null
+  line="$(doctor_store_copy_line alpha)" || { echo "a fresh copy is bad: $line"; _end 1; return 1; }
+  assert_contains "$line" "alpha: the copy of its mail store was checked at " || { _end 1; return 1; }
+  changed="${line##*last changed at }"
+  touch -d '5 hours ago' "$c"
+  line="$(doctor_store_copy_line alpha)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$line"; _end 1; return 1; }
+  assert_contains "$line" "that check is 5 h old" || { _end 1; return 1; }
+  # no mail came: the next hourly look makes it right, and the copy is the one it was
+  CEL_STEWARD_STORE_COPY_SECS=0 _stores >/dev/null
+  line="$(doctor_store_copy_line alpha)" || { echo "still bad after a check: $line"; _end 1; return 1; }
+  assert_eq "${line##*last changed at }" "$changed" || { _end 1; return 1; }
+  # a workspace on its files has no line; one whose store is gone has a red one
+  assert_eq "$(doctor_store_copy_line beta; echo $?)" 0 || { _end 1; return 1; }
+  # - also where its sealed mailbox was not closed yet, or a kill left it open to read
+  rm -f "$CEL_INBOX_DIR"/alpha.db*
+  local mode; for mode in 000 400 444; do
+    chmod "$mode" "$CEL_INBOX_DIR/alpha.jsonl"
+    if line="$(doctor_store_copy_line alpha)"; then echo "a lost store beside a $mode mailbox is good: $line"; _end 1; return 1; fi
+    assert_contains "$line" "alpha: its mail store cannot be read" || { _end 1; return 1; }
+  done
+  _end 0
+}
+
 # Its own mailbox takes no mail then, so root reads it in another; once; and the word is taken back after the restore.
 test_stores_tells_root_once_of_a_damaged_store_where_mail_is_taken_and_takes_it_back() {
   _stores_box || { _end 1; return 1; }
@@ -81,6 +110,9 @@ test_stores_tells_root_once_of_a_damaged_store_where_mail_is_taken_and_takes_it_
   local open; open="$(_open beta)"
   assert_contains "$open" "the hourly copy of alpha's mail store failed" || { _end 1; return 1; }
   assert_contains "$open" "cel store restore alpha" || { _end 1; return 1; }
+  # doctor is red at once, though the last good check is of a moment ago
+  source "$CEL_ROOT/lib/doctor.sh"
+  if doctor_store_copy_line alpha >/dev/null; then echo "doctor is green over a damaged store"; _end 1; return 1; fi
   assert_eq "$(grep -c 'hourly copy of alpha' "$CEL_INBOX_DIR/beta.jsonl")" 1 || { cat "$CEL_INBOX_DIR/beta.jsonl"; _end 1; return 1; }
   CEL_ROLE=core "$CEL_ROOT/bin/cel" store restore alpha >/dev/null || { _end 1; return 1; }
   _stores >/dev/null

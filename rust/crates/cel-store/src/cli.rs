@@ -30,6 +30,8 @@ const USAGE: &str = "cel store - the inbox's mailboxes, one SQLite file per work
                                 store has in charge that is still open
   cel store copy [<ws>]...      copies each store that is in charge to <folder>/copies/<ws>.db, checked; one that
                                 has not changed since its copy is left. The steward runs it every hour
+  cel store copies [<ws>]...    says of each store that is in charge when its copy was last checked against it and
+                                when it last changed; exit 1 when a check is over two hours old or a copy is bad
   cel store restore <ws>        puts the last copy in the place of a store that is damaged or gone, and keeps
                                 what was there; a store that reads whole is never replaced
 These work on the inbox folder this box uses (CEL_INBOX_DIR when set). switch, back, reconcile and restore take
@@ -55,6 +57,9 @@ pub fn main(args: &[String]) -> i32 {
     }
     if sub == "copy" {
         return run_copy(rest);
+    }
+    if sub == "copies" {
+        return run_copies(rest);
     }
     if !matches!(sub, "import" | "verify" | "export") {
         eprintln!("cel store: no such verb '{sub}'\n{USAGE}");
@@ -164,6 +169,35 @@ fn run_copy(only: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("cel store copy: {e}");
+            1
+        }
+    }
+}
+
+/// `cel store copies [<ws>]...`: what is known of each copy, or of those named. It
+/// reads, and nothing else: anyone may ask.
+fn run_copies(only: &[String]) -> i32 {
+    if !only.iter().all(|ws| is_name("copies", ws)) {
+        return 2;
+    }
+    let dir = cel_format::mailbox::inbox_dir();
+    let names = match only {
+        [] => Store::at(&dir).names(),
+        some => Ok(some.to_vec()),
+    };
+    match names {
+        Ok(names) => {
+            let said: Vec<_> = names
+                .iter()
+                .filter_map(|ws| copy::standing(&dir, ws))
+                .collect();
+            for (_, line) in &said {
+                println!("{line}");
+            }
+            i32::from(said.iter().any(|(good, _)| !good))
+        }
+        Err(e) => {
+            eprintln!("cel store copies: {e}");
             1
         }
     }

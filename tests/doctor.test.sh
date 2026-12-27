@@ -746,6 +746,39 @@ test_doctor_reports_a_review_policy_land_would_refuse() {
   _doctor_teardown
 }
 
+# The copy of a workspace's mail store: a good one is a green line, a late or bad one fails the pass.
+test_doctor_fails_on_a_store_copy_that_is_late() {
+  _doctor_setup
+  mkdir -p "$T/ws"
+  printf 'name: alpha\n' >"$T/ws/workspace.yaml"
+  printf 'repos/\nspikes/\n.cel/\n' >"$T/ws/.gitignore"
+  local bad out
+  for bad in 0 1; do
+    out="$(
+      (
+        registry_names() { printf 'alpha\n'; }
+        registry_path() { printf '%s' "$T/ws"; }
+        registry_remote() { printf 'https://example.invalid/alpha'; }
+        fleet_mail_doctor_line() { return 0; }
+        doctor_store_copy_line() { printf '%s: its copy, %s\n' "$1" "$bad"; return "$bad"; }
+        doctor_pi_anthropic_lines() { return 0; }
+        doctor_github_account() { return 0; }
+        ws_repo_names() { return 0; }
+        doctor_setup_lines() { return 0; }
+        doctor_ws_local_summary() { return 0; }
+        doctor_ws_local_lines() { return 0; }
+        doctor_ws_contract_lines() { return 0; }
+        ws_runtime() { printf 'bash'; }
+        agent_get() { printf 'bash'; }
+        check_workspaces && echo "pass ok" || echo "pass failed"
+      ) 2>&1
+    )"
+    assert_contains "$out" "alpha: its copy, $bad" || { _doctor_teardown; return 1; }
+    case "$bad" in 0) assert_contains "$out" "pass ok" ;; 1) assert_contains "$out" "pass failed" ;; esac || { _doctor_teardown; return 1; }
+  done
+  _doctor_teardown
+}
+
 # A workspace still setting the retired review.post is told it posts nothing.
 test_doctor_says_review_post_no_longer_posts_verdicts() {
   local w; w="$(mktemp -d)"
