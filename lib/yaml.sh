@@ -49,9 +49,11 @@ _yaml_memo_path() { # <file>
     && [ "$before" = "${_YAML_MEMO_TEXT[$1]}" ] && _yaml_mark "${_YAML_MEMO_OUT[$1]}" \
     && _YAML_MEMO_PATH="${_YAML_MEMO_OUT[$1]}"
 }
+# _yaml_json <file>: the path of the cached JSON, printed, and left in _YAML_JSON_PATH too, so a caller
+# in this shell takes the answer with no subshell (_yaml_pin does).
 _yaml_json() { # <file> -> path of the cached JSON
   local f="$1" dir key sum fresh="" before="" after=""
-  if _yaml_memo_path "$f"; then printf '%s' "$_YAML_MEMO_PATH"; return 0; fi
+  if _yaml_memo_path "$f"; then _YAML_JSON_PATH="$_YAML_MEMO_PATH"; printf '%s' "$_YAML_JSON_PATH"; return 0; fi
   _yaml_text "$f" before || before=""
   dir="${CEL_YAML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel/yaml-json}"
   # THE KEY IS THE TEXT. Inode, mtime and size do not identify it: an in-place
@@ -74,6 +76,7 @@ _yaml_json() { # <file> -> path of the cached JSON
   if [ -z "$fresh" ] && [ -n "$f" ] && _yaml_text "$f" after && [ "$after" = "$before" ]; then
     _YAML_MEMO_TEXT["$f"]="$after" _YAML_MEMO_OUT["$f"]="$out"
   fi
+  _YAML_JSON_PATH="$out"
   printf '%s' "$out"
 }
 # A USE WITHOUT A PROCESS. cel gc removes an entry no read has used for a week (rust/crates/cel-gc
@@ -90,10 +93,11 @@ _yaml_mark() { { read -r -N 1 _yaml_byte <"$1"; } 2>/dev/null; }
 _yaml_pin() { # <producer> <file>
   local try
   for try in 1 2; do
-    # a memo hit is answered without the producer's subshell (the same answer
-    # _yaml_json prints); a miss, or a second try, runs the producer as before
-    if [ "$1" = _yaml_json ] && _yaml_memo_path "$2"; then
-      _YAML_PIN_PATH="$_YAML_MEMO_PATH"
+    # _yaml_json runs in this shell, so a memo hit or a miss starts no subshell; its answer is in
+    # _YAML_JSON_PATH. Any other producer is a command substitution, as before.
+    if [ "$1" = _yaml_json ]; then
+      "$1" "$2" >/dev/null || return 1
+      _YAML_PIN_PATH="$_YAML_JSON_PATH"
     else
       _YAML_PIN_PATH="$("$1" "$2")" || return 1
     fi
