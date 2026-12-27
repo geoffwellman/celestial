@@ -2068,6 +2068,32 @@ test_a_deleted_mailbox_is_never_called_readable() {
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
 
+# `cel inbox open` with nothing open says so - on stderr, for the Stop hook counts its lines -
+# and never of a mailbox it could not read.
+test_open_says_nothing_is_open_and_never_of_a_mailbox_it_cannot_read() {
+  _inbox_registry_fixture
+  local d; d="$(mktemp -d)"
+  _cel_inbox send root "a status, not a decision" --from w1:p1 --workspace alpha >/dev/null 2>&1
+  _cel_inbox open --for root --workspace alpha > "$d/out" 2> "$d/err" || { echo "open failed: $(cat "$d/err")"; return 1; }
+  [ ! -s "$d/out" ] || { echo "a line the Stop hook would count: $(cat "$d/out")"; return 1; }
+  assert_contains "$(cat "$d/err")" "root: nothing open in alpha" || return 1
+  _cel_inbox open --for root --all-workspaces > "$d/out" 2> "$d/err" || return 1
+  [ ! -s "$d/out" ] || { echo "a line counted: $(cat "$d/out")"; return 1; }
+  assert_contains "$(cat "$d/err")" "root: nothing open in any registered workspace" || return 1
+  _cel_inbox open --for root --json --workspace alpha > "$d/out" 2> "$d/err" || return 1
+  [ ! -s "$d/out" ] && [ ! -s "$d/err" ] || { echo "--json said something: $(cat "$d/out" "$d/err")"; return 1; }
+  _cel_inbox send root "one to decide" --kind decision --from w1:p1 --workspace alpha >/dev/null 2>&1
+  _cel_inbox open --for root --all-workspaces > "$d/out" 2> "$d/err" || return 1
+  assert_eq "$(grep -c 'one to decide' "$d/out")" 1 || return 1
+  ! grep -q 'nothing open' "$d/err" || { echo "nothing open beside an open item"; return 1; }
+  rt_mail_cannot_switch "chmods the mailbox file itself" && return 0
+  chmod 000 "$CEL_INBOX_DIR/alpha.jsonl"
+  _cel_inbox open --for root --workspace alpha > "$d/out" 2> "$d/err" && { echo "open of a mailbox it cannot read exited 0"; return 1; }
+  assert_contains "$(cat "$d/err")" "alpha.jsonl" || return 1
+  _cel_inbox open --for root --all-workspaces > "$d/out" 2> "$d/err" && { echo "open of every workspace hid the one it cannot read"; return 1; }
+  ! grep -q 'nothing open' "$d/err" || { echo "nothing open, of a mailbox nobody could read"; return 1; }
+}
+
 # A registry that cannot be read changes nothing: the watch keeps what it follows, and takes
 # up the change once it can be read - with the mail sent from the change on.
 test_watch_keeps_what_it_follows_while_the_registry_cannot_be_read() {

@@ -77,7 +77,8 @@ cel inbox - messages between agents that never type into a pane
       UNRESOLVED decisions and blockers for that recipient - regardless of the
       read cursor. Reading a decision does not resolve it; only `resolve` does.
       A rolled-up item shows (×n, last HH:MM); --json carries count and
-      last_ts. --all-workspaces prefixes each line [<ws>].
+      last_ts. --all-workspaces prefixes each line [<ws>]. With nothing open
+      it says so on stderr; a mailbox it cannot read is named there, status 1.
       --ranked asks a different question of the same mailbox: of the UNREAD
       mail, what needs a person now. A decision model scores each message once
       (lib/triage.sh) and the top `inbox.top_n` are shown, then `and N more`.
