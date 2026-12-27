@@ -115,6 +115,20 @@ _fresh() { rm -f "$CEL_STEWARD_STATE" "$SP_FX/steward/restarted" "$SP_FX/restart
 # `cel sandbox attach`, so no host runtime carries the hook - and host hooks
 # never go into a sandbox. Its Rex receipt names the sandbox, and that
 # sandbox's live receipt names the agent.
+# A live Rex receipt of another agent in <pane> (a real process of this test, so its start is the kernel's): the
+# pane's process is found, and no receipt of this agent is owned by it.
+_other_rex_receipt() { # <pane> <cwd>
+  local pid st
+  sleep 120 & pid=$!
+  st="$(awk '{ print $22 }' "/proc/$pid/stat")"
+  export CEL_REX_STATE="$SP_FX/rex"
+  mkdir -p "$CEL_REX_STATE"
+  jq -n --argjson pid "$pid" --arg st "$st" --arg cwd "$2" --arg p "$1" \
+    '{name: "other-orch", agent: "omp", agent_status: "idle", backend: "rex", pid: $pid, pid_start: $st, cwd: $cwd,
+      workspace: "alpha", role: "orchestrator", rex_session: "s1", rex_block: "b1", pane_id: $p,
+      relaunch: ["run", "orchestrator", "--product", "other"]}' > "$CEL_REX_STATE/other-orch.json"
+  chmod 600 "$CEL_REX_STATE/other-orch.json"
+}
 _sandbox_agent() { # <state: running|stopped|destroyed> [rex receipt's sandbox]
   local id=sbx-1-abc state="$1" named="${2:-sbx-1-abc}"
   export CEL_REX_STATE="$SP_FX/rex"
@@ -538,8 +552,9 @@ test_inbox_hooks_rust_matches_the_bash() {
   _fresh; _pane w:p2 4242
   sp_save; sp_case no_read inbox_hooks
   _pane w:p2 4242 "$_HOOK_FRAME_EMPTY"
-  # unknown: a Rex pane without an owned receipt, over an earlier claim
+  # unknown: a Rex pane whose live receipt is another agent's, so it is no owned receipt, over an earlier claim
   _fresh; _roster "bundle-orch|rex/s1/b1|idle|omp|$SP_FX/alpha/products/bundle"; _pane rex/s1/b1 4242 "$_HOOK_FRAME_EMPTY"
+  _other_rex_receipt rex/s1/b1 "$SP_FX/alpha/products/bundle"
   cmd_inbox send root 'previous missing-hook claim' --from steward --workspace alpha --kind blocked --fp orch-nohook-bundle >/dev/null
   sp_save; sp_case unknown inbox_hooks
   _roster "bundle-orch|w:p2|idle|omp|$SP_FX/alpha/products/bundle"

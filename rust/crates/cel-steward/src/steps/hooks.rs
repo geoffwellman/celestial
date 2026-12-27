@@ -34,12 +34,14 @@
 //! which tests replace).
 
 mod evidence;
+mod rex;
 
-use super::{split_words, tab_cells, Step};
+use super::{split_words, tab_cells, wsyaml, Step};
 use crate::say::{err, ok, warn};
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
 use cel_format::time::epoch_secs;
+use cel_inbox::alias_norm;
 use evidence::{env_or, test_int, Argv, Inbox, Where};
 use std::process::{Command, Stdio};
 
@@ -400,26 +402,53 @@ fn rows(t: &mut Tick, walk: &mut Walk) -> Step<Vec<String>> {
     let roster = json::parse(&r.out).ok();
     let root = t.b.get("CEL_ROOT").map_err(|e| End::Fail(crate::died(e)))?;
     let w = Where::new(root);
-    for ws in split_words(&t.ask_quiet(&["registry_names"])?.out) {
-        let wsdir = t.ask_quiet(&["registry_path", &ws])?;
-        if !wsdir.ok() {
-            continue;
-        }
-        let wsdir = wsdir.out;
+    // The registry, the workspace files and the agent names are read here (a doubt asks the
+    // shell's own reader, as it did before); the registry is read once per pass.
+    let reg = t.registry_json()?;
+    let home = std::env::var("HOME").ok();
+    let names = match reg.as_deref().and_then(wsyaml::registry_names) {
+        Some(n) => n,
+        None => t.ask_quiet(&["registry_names"])?.out,
+    };
+    for ws in split_words(&names) {
+        let wsdir = match reg
+            .as_deref()
+            .and_then(|r| wsyaml::registry_path(r, &ws, home.as_deref()))
+        {
+            Some(d) => d,
+            None => {
+                let r = t.ask_quiet(&["registry_path", &ws])?;
+                if !r.ok() {
+                    continue;
+                }
+                r.out
+            }
+        };
         if !std::path::Path::new(&format!("{wsdir}/workspace.yaml")).is_file() {
             continue;
         }
         walk.wss.push(ws.clone());
-        for p in split_words(&t.ask_quiet(&["ws_product_names", &wsdir])?.out) {
-            let name = t.ask(&["_run_agent_name", &format!("{p}/orch")])?;
-            if !name.ok() {
-                return Ok(out);
-            }
-            let cwd = t.ask(&["ws_product_dir", &wsdir, &p])?;
-            if !cwd.ok() {
-                return Ok(out);
-            }
-            let (name, cwd) = (name.out, cwd.out);
+        let ws_json = t.workspace_json(&wsdir)?;
+        let products = match ws_json.as_deref().and_then(wsyaml::product_names) {
+            Some(n) => n,
+            None => split_words(&t.ask_quiet(&["ws_product_names", &wsdir])?.out),
+        };
+        for p in products {
+            let name = alias_norm(&format!("{p}/orch"));
+            let cwd = match ws_json
+                .as_deref()
+                .and_then(|j| wsyaml::product_declared(j, &p))
+            {
+                Some(true) => format!("{wsdir}/products/{p}"),
+                Some(false) => format!("{wsdir}/repos/{p}"),
+                None => {
+                    let r = t.ask(&["ws_product_dir", &wsdir, &p])?;
+                    if !r.ok() {
+                        return Ok(out);
+                    }
+                    r.out
+                }
+            };
             if let Some(live) = roster.as_ref().and_then(|r| live(r, &name, &cwd)) {
                 walk.seen.push((ws.clone(), p.clone()));
                 let f = tab_cells(&live, 5);
@@ -438,7 +467,7 @@ fn rows(t: &mut Tick, walk: &mut Walk) -> Step<Vec<String>> {
                 }
             }
             // Solo lanes: agents standing in .cel/solo/<product>/lane-<lane>.
-            let solo = t.ask(&["ws_solo_dir", &wsdir, &p])?.out;
+            let solo = format!("{wsdir}/.cel/solo/{p}");
             let lanes = roster
                 .as_ref()
                 .map(|r| lanes(r, &format!("{solo}/lane-")))
@@ -450,7 +479,7 @@ fn rows(t: &mut Tick, walk: &mut Walk) -> Step<Vec<String>> {
                 }
                 let lane = &f[0];
                 walk.seen.push((ws.clone(), format!("{p}-lane-{lane}")));
-                let lname = t.ask(&["_run_agent_name", &format!("{p}/{lane}")])?.out;
+                let lname = alias_norm(&format!("{p}/{lane}"));
                 let cmd = format!(
                     "cel agent start solo --product {p} --lane {lane} --workspace {ws} --restart"
                 );
@@ -605,10 +634,9 @@ fn inbox_row(
     if hookfile.is_none_or(|f| f.is_empty()) {
         return Ok(true);
     }
-    if !t.ok(&["_run_pane_pid", lpane, cwd, &rt])? {
+    let Some(pid) = evidence::pane_pid(t, w, lpane, cwd, &rt)? else {
         return Ok(true);
-    }
-    let pid = t.b.get("_RUN_PID").map_err(|e| End::Fail(crate::died(e)))?;
+    };
     let lname = if lname == "-" { a.name } else { lname.as_str() };
     let (argv, inbox) = evidence::runtime(t, w, &rt, lname, lpane, cwd, &pid)?;
     // Only an argv-proven hook can be deaf; a bare Pi's ok IS its watcher.
@@ -938,6 +966,38 @@ fn lanes(roster: &Value, prefix: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An agent's name from its alias is the shell's cel_alias_norm (lib/common.sh, run_agent_name).
+    // Red when a name with a slash, a tab, a dot, a non-ASCII byte or a long tail is cut or
+    // squeezed differently from bash's answers below.
+    #[test]
+    fn an_agent_name_from_its_alias_is_the_shells() {
+        let table = [
+            ("p/orch", "p-orch"),
+            ("p/lane-a", "p-lane-a"),
+            ("My Product/orch", "my-product-orch"),
+            ("9x/orch", "x-orch"),
+            ("--a--b/orch", "a-b-orch"),
+            ("a__b/c", "a__b-c"),
+            ("héllo/orch", "h-llo-orch"),
+            ("a-/orch", "a-orch"),
+            ("/", ""),
+            ("", ""),
+            ("ABC/DEF", "abc-def"),
+            ("a.b/c", "a-b-c"),
+            ("a\tb/orch", "a-b-orch"),
+            ("w1:p1/orch", "w1-p1-orch"),
+            ("zz-/-/y", "zz-y"),
+            ("abc---def", "abc-def"),
+            ("Qu_ick/brown-", "qu_ick-brown"),
+            ("lane-é-z", "lane-z"),
+        ];
+        for (input, want) in table {
+            assert_eq!(alias_norm(input), want, "alias {input:?}");
+        }
+        let long = format!("x/{}", "a".repeat(40));
+        assert_eq!(alias_norm(&long), format!("x-{}", "a".repeat(30)));
+    }
 
     #[test]
     fn composer_is_empty_only_when_provably_so() {

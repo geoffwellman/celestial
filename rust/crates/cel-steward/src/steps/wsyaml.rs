@@ -33,7 +33,18 @@ impl Tick {
     /// answer, an answer that does not parse, or a file that changed while it was
     /// read, is never kept, and is a doubt (None).
     pub(crate) fn workspace_json(&mut self, wsdir: &str) -> Step<Option<Rc<Value>>> {
-        let file = format!("{wsdir}/workspace.yaml");
+        self.file_json(&format!("{wsdir}/workspace.yaml"))
+    }
+
+    /// `_yqr -c . $CEL_REGISTRY`: the registry as JSON, read once per pass as the
+    /// workspace files are (the same rules: a doubt is None).
+    pub(crate) fn registry_json(&mut self) -> Step<Option<Rc<Value>>> {
+        let file = self.b.get("CEL_REGISTRY").map_err(|e| End::Fail(died(e)))?;
+        self.file_json(&file)
+    }
+
+    fn file_json(&mut self, file: &str) -> Step<Option<Rc<Value>>> {
+        let file = file.to_string();
         let Ok(before) = std::fs::read(&file) else {
             return Ok(None);
         };
@@ -234,6 +245,65 @@ fn login_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
+/// `ws_product_declared <wsdir> <product>`: whether `.products` has an entry named
+/// `product` (`(.products // []) | map(select(.name == $p)) | length`); None where
+/// `products_of` doubts the file.
+pub(crate) fn product_declared(root: &Value, product: &str) -> Option<bool> {
+    let products = products_of(root)?;
+    Some(products.iter().any(|p| p.get_str("name") == Some(product)))
+}
+
+/// `registry_names` (lib/registry.sh): the keys of `.workspaces`, one a line, in file
+/// order, when every entry is a map with a text path of some length. A doubt where
+/// the shell's own check errors.
+pub(crate) fn registry_names(root: &Value) -> Option<String> {
+    let Value::Obj(_) = root else {
+        return None;
+    };
+    let Some(Value::Obj(ws)) = root.get("workspaces") else {
+        return None;
+    };
+    let whole = ws.iter().all(|(_, e)| {
+        matches!(e, Value::Obj(_)) && e.get_str("path").is_some_and(|p| !p.is_empty())
+    });
+    whole.then(|| {
+        ws.iter()
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// `registry_path <name>` (lib/registry.sh): the entry's path with a leading `~`
+/// expanded (`expand`); "" when it has none, or the name is not registered. A doubt
+/// where the shell errors: a `.workspaces` that is not a map, an entry that is neither
+/// a map nor null, a path that is not text, or no HOME to expand into.
+pub(crate) fn registry_path(root: &Value, name: &str, home: Option<&str>) -> Option<String> {
+    let Some(Value::Obj(ws)) = root.get("workspaces") else {
+        return None;
+    };
+    let Some((_, entry)) = ws.iter().find(|(k, _)| k == name) else {
+        return Some(String::new());
+    };
+    let p = match entry {
+        Value::Obj(_) => match entry.get("path") {
+            None | Some(Value::Null | Value::Bool(false)) => return Some(String::new()),
+            Some(v) => v.as_str()?,
+        },
+        Value::Null => return Some(String::new()),
+        _ => return None,
+    };
+    if p.is_empty() {
+        return Some(String::new());
+    }
+    match (p, home.filter(|h| !h.is_empty())) {
+        ("~", Some(h)) => Some(h.to_string()),
+        (p, Some(h)) if p.starts_with("~/") => Some(format!("{h}/{}", &p[2..])),
+        (p, _) if p == "~" || p.starts_with("~/") => None,
+        (p, _) => Some(p.to_string()),
+    }
+}
+
 /// `.mode` of a product or repo as `ws_build_mode` reads it through `// ""`: absent,
 /// null and false are the empty text; text is itself; anything else is a doubt.
 fn mode_of(v: &Value) -> Option<&str> {
@@ -317,6 +387,42 @@ mod tests {
 
     fn j(text: &str) -> Value {
         json::parse(text).unwrap()
+    }
+
+    // `ws_product_declared`: a product listed under `products` is declared; a repo that no
+    // product names is implicit, not declared. Red when the top-level repos count as declared.
+    #[test]
+    fn a_declared_product_is_told_from_an_implicit_one() {
+        let root = j(
+            r#"{"products":[{"name":"bundle","repos":["core"]}],"repos":[{"name":"core"},{"name":"loose"}]}"#,
+        );
+        assert_eq!(product_declared(&root, "bundle"), Some(true));
+        assert_eq!(product_declared(&root, "loose"), Some(false));
+        assert_eq!(product_declared(&j(r#"{"products":5}"#), "bundle"), None);
+    }
+
+    // The registry as lib/registry.sh reads it: the names in file order; a path with a
+    // leading `~` expanded; "" for an unregistered name. Red when an entry the shell
+    // errors on is skipped rather than left to the shell (a doubt is None).
+    #[test]
+    fn the_registry_names_and_paths_as_the_shell_reads_them() {
+        let reg = j(r#"{"workspaces":{"plane":{"path":"~/ws/plane"},"other":{"path":"/srv/o"}}}"#);
+        assert_eq!(registry_names(&reg).as_deref(), Some("plane\nother"));
+        assert_eq!(
+            registry_path(&reg, "plane", Some("/home/u")).as_deref(),
+            Some("/home/u/ws/plane")
+        );
+        assert_eq!(
+            registry_path(&reg, "missing", Some("/home/u")).as_deref(),
+            Some("")
+        );
+        assert_eq!(registry_path(&reg, "plane", None), None);
+        let bad = j(r#"{"workspaces":{"plane":{"path":"~/ws"},"x":{"path":""}}}"#);
+        assert_eq!(registry_names(&bad), None);
+        assert_eq!(
+            registry_path(&bad, "plane", Some("/h")).as_deref(),
+            Some("/h/ws")
+        );
     }
 
     /// The plain shapes answer, and never a doubt.
