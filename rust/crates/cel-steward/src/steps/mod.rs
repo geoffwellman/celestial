@@ -178,23 +178,34 @@ pub(crate) fn split_words(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// `while IFS=$'\t' read -r a b ...` over `text`: one row per line, split on
-/// tabs into `n` fields, the last taking the rest - with read's rule that
-/// IFS whitespace (a tab) at either end of the line is dropped and runs of
-/// tabs count as one separator.
-pub(crate) fn tsv_rows(text: &str, n: usize) -> Vec<Vec<String>> {
-    text.lines().map(|l| read_fields(l, '\t', n)).collect()
+/// One of cel's own tab-separated rows, cell by cell: the first `n - 1` cells
+/// are the text up to each tab, and the last takes the rest of the line, tabs
+/// and all. An empty cell is an empty string in its place, and a row with
+/// fewer than `n` cells is padded with empty strings. Every reader of a row
+/// cel writes goes through this one function.
+pub(crate) fn tab_cells(line: &str, n: usize) -> Vec<String> {
+    let mut out: Vec<String> = line.splitn(n, '\t').map(str::to_string).collect();
+    out.resize(n, String::new());
+    out
 }
 
-/// `IFS=<sep> read -r f1 ... fn <<< line` for a whitespace separator.
-pub(crate) fn read_fields(line: &str, sep: char, n: usize) -> Vec<String> {
+/// [`tab_cells`] for each line of `text`.
+pub(crate) fn tab_rows(text: &str, n: usize) -> Vec<Vec<String>> {
+    text.lines().map(|l| tab_cells(l, n)).collect()
+}
+
+/// `IFS=' ' read -r f1 ... fn <<< line`: for rows split on blanks that
+/// another program writes (`free`, `ps`). Here bash's rule is the right one:
+/// runs of blanks are one separator, and those at either end are dropped.
+/// Never for a row of cel's own - use [`tab_cells`], which keeps empty cells.
+pub(crate) fn blank_fields(line: &str, n: usize) -> Vec<String> {
     let mut out = Vec::with_capacity(n);
-    let mut rest = line.trim_matches(sep);
+    let mut rest = line.trim_matches(' ');
     while out.len() + 1 < n {
-        match rest.find(sep) {
+        match rest.find(' ') {
             Some(i) => {
                 out.push(rest[..i].to_string());
-                rest = rest[i..].trim_start_matches(sep);
+                rest = rest[i..].trim_start_matches(' ');
             }
             None => {
                 out.push(rest.to_string());
@@ -230,12 +241,26 @@ pub(crate) fn orch_dir(wsdir: &str, p: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The blank split is bash's `read`: a run of blanks is one separator.
     #[test]
-    fn read_splits_like_bash() {
-        assert_eq!(read_fields("a\tb\tc d\te", '\t', 3), ["a", "b", "c d\te"]);
-        assert_eq!(read_fields("\ta\t\tb\t", '\t', 3), ["a", "b", ""]);
-        assert_eq!(read_fields("", '\t', 2), ["", ""]);
+    fn blank_rows_split_like_bash_read() {
+        assert_eq!(blank_fields("a  b c d", 3), ["a", "b", "c d"]);
+        assert_eq!(blank_fields("  a b  ", 2), ["a", "b"]);
+        assert_eq!(blank_fields("", 2), ["", ""]);
         assert_eq!(split_words(" a\nb  c "), ["a", "b", "c"]);
+    }
+
+    /// An empty cell of one of cel's rows keeps its place. bash's read moves
+    /// the cells after it up a place instead, which is what this guards against.
+    #[test]
+    fn a_tab_row_keeps_its_empty_cells_in_place() {
+        assert_eq!(tab_cells("a\tb\tc d\te", 3), ["a", "b", "c d\te"]);
+        assert_eq!(tab_cells("\tb\tc", 3), ["", "b", "c"]);
+        assert_eq!(tab_cells("a\t\tc", 3), ["a", "", "c"]);
+        assert_eq!(tab_cells("a\tb\t", 3), ["a", "b", ""]);
+        assert_eq!(tab_cells("a", 3), ["a", "", ""]);
+        assert_eq!(tab_cells("", 2), ["", ""]);
+        assert_eq!(tab_rows("\tx\n\ty\tz", 2), [["", "x"], ["", "y\tz"]]);
     }
 
     #[test]

@@ -39,7 +39,7 @@
 //! `subscription_list`), the projections (`quota_at_risk`, `quota_unread`)
 //! and the human reset time (`sub_reset_human`).
 
-use super::{done, read_fields, Step};
+use super::{done, tab_cells, tab_rows, Step};
 use crate::say::{err, warn};
 use crate::state::window;
 use crate::{End, Tick};
@@ -145,6 +145,11 @@ fn human(t: &mut Tick, iso: &str) -> Step<String> {
     Ok(t.ask(&["sub_reset_human", iso])?.out)
 }
 
+/// The `<provider>\t<account>\t<token>` rows of `_subscription_accounts`.
+fn account_rows(text: &str) -> Vec<Vec<String>> {
+    tab_rows(text, 3)
+}
+
 fn subs(t: &mut Tick) -> Step<()> {
     let ws = t.first_ws()?;
     if ws.is_empty() {
@@ -159,7 +164,7 @@ fn subs(t: &mut Tick) -> Step<()> {
             .map_err(|e| End::Fail(crate::died(e)))?;
     let program = format!("{defs}{ROW_JQ}");
     let accounts = t.ask(&["_subscription_accounts"])?.out;
-    for row in super::tsv_rows(&accounts, 3) {
+    for row in account_rows(&accounts) {
         let (p, a, tok) = (&row[0], &row[1], &row[2]);
         if p.is_empty() {
             continue;
@@ -171,7 +176,7 @@ fn subs(t: &mut Tick) -> Step<()> {
         }
         let gone = cite_passed(t, &key);
         let line = jq(&program, &doc);
-        let f = read_fields(line.split('\n').next().unwrap_or(""), '\t', 6);
+        let f = tab_cells(line.split('\n').next().unwrap_or(""), 6);
         let (worst, wname) = (f[0].as_str(), f[1].as_str());
         let resets = if f[2] == "-" { "" } else { f[2].as_str() };
         let at = if f[3] == "-" { "" } else { f[3].as_str() };
@@ -274,7 +279,7 @@ fn pools(t: &mut Tick, ws: &str) -> Step<()> {
         return Ok(());
     }
     for line in jq(POOL_JQ, &r.out).lines() {
-        let f = read_fields(line, '\t', 7);
+        let f = tab_cells(line, 7);
         let name = f[0].as_str();
         if name.is_empty() {
             continue;
@@ -392,4 +397,15 @@ fn pace(t: &mut Tick) -> Step<()> {
         cite(t, "usage-pace", &epoch, "");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An account row with no account name: the token stays in its cell.
+    #[test]
+    fn an_account_row_with_no_account_keeps_its_token_in_place() {
+        assert_eq!(account_rows("claude\t\ttok-1"), [["claude", "", "tok-1"]]);
+    }
 }

@@ -1,0 +1,4 @@
+### Fixed
+- The steward reads its own rows cell by cell. An empty cell (an agent with no runtime, a row with no workspace, a PR with no branch name) no longer moves the cells after it up one, so the steward no longer acts on the wrong value. A repo whose ticket setting cannot be read is no longer treated as steady, so it is looked at again on the next pass.
+- An agent whose runtime the roster does not give is named to root, once it has stayed that way for two minutes, with what to look at. The steward checks and restarts nothing for it. The word is taken back when the agent goes or its runtime shows again. Before, it was skipped in silence.
+- A stripped orchestrator whose roster row has no runtime is named from its workspace's configured runtime, instead of having its folder read as the runtime.

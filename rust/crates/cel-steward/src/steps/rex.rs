@@ -22,7 +22,7 @@
 //! (`ws_name`), the registry, apt's versions (`_rex_policy_versions`) and the
 //! suite's clock (`_rex_now`).
 
-use super::{read_fields, Step};
+use super::{tab_cells, Step};
 use crate::say::{err, ok, warn};
 use crate::{End, Tick};
 use cel_format::time::epoch_secs;
@@ -47,6 +47,25 @@ fn end(r: Step<()>) -> End {
         Ok(()) => End::Ok,
         Err(e) => e,
     }
+}
+
+/// One row of Rex's per-agent and box rows, `status name workspace detail`.
+/// A row for the whole box has an empty workspace cell (`server\tshells\t\t...`),
+/// and that cell stays empty.
+fn row4(l: &str) -> Vec<String> {
+    tab_cells(l, 4)
+}
+
+/// One row of `rex_resume_owed`: `name workspace since last attempts reason
+/// command`. An agent with no workspace keeps the cells after it in place.
+fn owed_cells(l: &str) -> Vec<String> {
+    tab_cells(l, 7)
+}
+
+/// The installed version `_rex_policy_versions` writes first (`inst cand ok`):
+/// empty when apt named none, which is not a version to compare.
+fn installed_version(out: &str) -> String {
+    tab_cells(head_rest(out).0, 3).swap_remove(0)
 }
 
 /// The lines `<<<"$rows"` feeds a loop: an empty string is one empty line.
@@ -94,7 +113,7 @@ fn env_or(name: &str, default: &str) -> String {
 fn rex_ws(t: &mut Tick, rows: &str) -> Step<String> {
     let mut best: Option<String> = None;
     for l in lines(rows) {
-        let f = read_fields(l, '\t', 4);
+        let f = row4(l);
         if f[2].is_empty() {
             continue;
         }
@@ -178,7 +197,7 @@ fn report(t: &mut Tick, headline: &str, rows: &str, what: &str, routine: bool) -
         }
     }
     for l in lines(rows).filter(|l| first(l) == "resumed") {
-        let f = read_fields(l, '\t', 4);
+        let f = row4(l);
         let n = t.ask_quiet(&["ws_name", &f[2]])?.out;
         if n.is_empty() || f[1].is_empty() {
             continue;
@@ -316,7 +335,7 @@ fn generation_(t: &mut Tick) -> Step<()> {
         return Ok(());
     }
     let (head, rows) = head_rest(&r.out);
-    let h = read_fields(head, '\t', 4);
+    let h = tab_cells(head, 4);
     let (kind, old, new, cause) = (&h[0], &h[1], &h[2], &h[3]);
     if kind == "owed" {
         return owed(t, rows);
@@ -374,7 +393,7 @@ fn generation_(t: &mut Tick) -> Step<()> {
 /// agents-down item already says.
 fn owed(t: &mut Tick, rows: &str) -> Step<()> {
     for l in lines(rows) {
-        let f = read_fields(l, '\t', 4);
+        let f = row4(l);
         let (name, detail) = (&f[1], &f[3]);
         match f[0].as_str() {
             "resumed" => ok(&format!(
@@ -425,7 +444,7 @@ fn agents_down_(t: &mut Tick) -> Step<()> {
     let mut list = String::new();
     let mut count = 0;
     for l in lines(&rows) {
-        let f = read_fields(l, '\t', 7);
+        let f = owed_cells(l);
         let (name, since, reason, line) = (&f[0], &f[2], &f[5], &f[6]);
         if name.is_empty() || since.is_empty() || !since.bytes().all(|b| b.is_ascii_digit()) {
             continue;
@@ -483,7 +502,7 @@ fn upgrade_(t: &mut Tick) -> Step<()> {
     }
     let (head, rows) = head_rest(&out);
     // A fifth field only on `upgraded`: what an owner's --force went past.
-    let h = read_fields(head, '\t', 5);
+    let h = tab_cells(head, 5);
     let (status, a, b, c, forced) = (&h[0], &h[1], &h[2], &h[3], &h[4]);
     match status.as_str() {
         "waiting" => {
@@ -655,7 +674,7 @@ fn installed(t: &mut Tick, ws: &str) -> Step<()> {
     if r.out.is_empty() {
         return Ok(());
     }
-    let inst = read_fields(head_rest(&r.out).0, '\t', 3).swap_remove(0);
+    let inst = installed_version(&r.out);
     if inst.is_empty() || inst == "(none)" {
         return Ok(());
     }
@@ -688,5 +707,32 @@ mod tests {
             "steward: h. Rex server: rex v1 -> rex v2. Resumed in their saved sessions and alive: a-orch. FAILED to resume: b-orch (refused). Not resumed: r-review (reviewers never resume)."
         );
         assert_eq!(summary("h", ""), "h");
+    }
+
+    // The box's `server` rows have an empty workspace cell: the detail stays in its cell.
+    #[test]
+    fn a_box_row_with_no_workspace_keeps_its_detail_in_the_detail_cell() {
+        assert_eq!(
+            row4("server\tshells\t\tkept the old terminal of: x"),
+            ["server", "shells", "", "kept the old terminal of: x"]
+        );
+    }
+
+    // An owed resume with no workspace: its since and reason stay where they are.
+    #[test]
+    fn an_owed_row_with_no_workspace_keeps_its_since_and_reason_in_place() {
+        let f = owed_cells("a-orch\t\t1700000000\t1700000100\t2\tno server answered\tcel agent start orchestrator --restart");
+        assert_eq!(f[0], "a-orch");
+        assert_eq!(f[1], "");
+        assert_eq!(f[2], "1700000000");
+        assert_eq!(f[5], "no server answered");
+        assert_eq!(f[6], "cel agent start orchestrator --restart");
+    }
+
+    // With no installed version written, the candidate must not be read as it.
+    #[test]
+    fn an_empty_installed_cell_is_no_installed_version() {
+        assert_eq!(installed_version("\t0.3.0\t1\n"), "");
+        assert_eq!(installed_version("0.2.0\t0.3.0\t1\n"), "0.2.0");
     }
 }

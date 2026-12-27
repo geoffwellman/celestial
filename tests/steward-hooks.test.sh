@@ -267,6 +267,73 @@ test_inbox_hooks_leaves_an_orchestrator_with_its_hook_alone() {
   sp_teardown
 }
 
+# b292: an agent whose roster gives no runtime is said to root once it has lasted the deaf-confirm time from its
+# first sight (a pass alone says nothing). Further passes add no mail, nothing is checked or restarted, and the
+# item clears when the runtime shows.
+test_inbox_hooks_says_an_unknown_runtime_once_it_lasts_and_adds_no_mail_on_a_further_pass() {
+  _hooks_box || { sp_teardown; return 1; }
+  _roster "bundle-orch|w:p2|idle||$SP_FX/alpha/products/bundle"
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 0 || { sp_teardown; return 1; }
+  _seen_old orch-runtime-unknown-seen-alpha-bundle
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 1 || { sp_teardown; return 1; }
+  assert_contains "$(_root_mail)" "runtime is not known" || { sp_teardown; return 1; }
+  local before after
+  before="$(wc -l < "$CEL_INBOX_DIR/alpha.jsonl")"
+  _hooks >/dev/null 2>&1
+  after="$(wc -l < "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_eq "$after" "$before" || { sp_teardown; return 1; }
+  assert_eq "$(_restarted)" "" || { sp_teardown; return 1; }
+  _roster "bundle-orch|w:p2|idle|omp|$SP_FX/alpha/products/bundle"
+  _hooked; _watcher
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 0 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# b292: an agent that goes is taken back: its item clears and its sight is forgotten, so an agent that returns
+# unknown waits its confirm time again. A roster that could not be read takes nothing back.
+test_inbox_hooks_takes_an_unknown_runtime_back_when_the_agent_goes_and_waits_again_when_it_returns() {
+  _hooks_box || { sp_teardown; return 1; }
+  _roster "bundle-orch|w:p2|idle||$SP_FX/alpha/products/bundle"
+  _hooks >/dev/null 2>&1
+  _seen_old orch-runtime-unknown-seen-alpha-bundle
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 1 || { sp_teardown; return 1; }
+  _roster
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 0 || { sp_teardown; return 1; }
+  assert_eq "$(grep -c '^orch-runtime-unknown-seen-alpha-bundle ' "$CEL_STEWARD_STATE" || true)" 0 || { sp_teardown; return 1; }
+  _roster "bundle-orch|w:p2|idle||$SP_FX/alpha/products/bundle"
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 0 || { sp_teardown; return 1; }
+  _seen_old orch-runtime-unknown-seen-alpha-bundle
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 1 || { sp_teardown; return 1; }
+  touch "$SP_FX/herdr-down"
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 1 || { sp_teardown; return 1; }
+  assert_eq "$(grep -c '^orch-runtime-unknown-seen-alpha-bundle ' "$CEL_STEWARD_STATE" || true)" 1 || { sp_teardown; return 1; }
+  rm -f "$SP_FX/herdr-down"
+  sp_teardown
+}
+
+# b292: the first sight is kept per workspace: a second workspace with a product of the same name keeps its own.
+test_inbox_hooks_keeps_the_first_sight_of_an_unknown_runtime_apart_per_workspace() {
+  _hooks_box || { sp_teardown; return 1; }
+  mkdir -p "$SP_FX/beta/products/bundle"
+  printf 'name: beta\nproducts:\n  - {name: bundle, repos: []}\n' > "$SP_FX/beta/workspace.yaml"
+  printf '  beta: {path: "%s/beta"}\n' "$SP_FX" >> "$CEL_REGISTRY"
+  _roster "bundle-orch|w:p2|idle||$SP_FX/alpha/products/bundle"
+  _hooks >/dev/null 2>&1
+  _seen_old orch-runtime-unknown-seen-alpha-bundle
+  _hooks >/dev/null 2>&1
+  assert_eq "$(cmd_inbox open --for root --workspace alpha --json | jq -s length)" 1 || { sp_teardown; return 1; }
+  assert_eq "$(cmd_inbox open --for root --workspace beta --json | jq -s length)" 0 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 # A cwd that is not the agent's (here: its process stands elsewhere) is no
 # evidence either way: an earlier missing-hook claim is withdrawn, nothing is
 # restarted, and root is told the evidence is unverified - once.

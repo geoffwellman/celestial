@@ -32,7 +32,7 @@
 //! `ws_repo_pr_owner`, `_run_agent_name`, `_steward_owner_card` and
 //! `run_lane_running`.
 
-use super::{read_fields, split_words, tsv_rows, Step};
+use super::{split_words, tab_cells, tab_rows, Step};
 use crate::say::{ok, record};
 use crate::state::window;
 use crate::{died, End, Tick};
@@ -130,7 +130,7 @@ impl Sweep<'_> {
             let Some(ids) = self.linear(&key, &team) else {
                 continue;
             };
-            for row in tsv_rows(&ids, 2) {
+            for row in issue_rows(&ids) {
                 let (id, title) = (&row[0], &row[1]);
                 if !id.is_empty() {
                     self.ticket(t, &repos, id, title)?;
@@ -204,7 +204,7 @@ impl Sweep<'_> {
         let mut mode = String::new();
         if !product.is_empty() {
             let m = t.ask(&["ws_orchestrator_mode", wsdir, &product])?.out;
-            mode = read_fields(m.lines().next().unwrap_or(""), '\t', 2).swap_remove(0);
+            mode = mode_of(&m);
         }
         // WHO OWNS IT. (1) A lane its repo declares; (2) an auto product's
         // agent; (3) a manual/none product with no owning lane belongs to no
@@ -600,6 +600,16 @@ fn contains(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// The `<id>\t<title>` rows of one team's open tickets (`open_work`).
+fn issue_rows(ids: &str) -> Vec<Vec<String>> {
+    tab_rows(ids, 2)
+}
+
+/// The mode a product's `ws_orchestrator_mode` line names: its first cell.
+fn mode_of(m: &str) -> String {
+    tab_cells(m.lines().next().unwrap_or(""), 2).swap_remove(0)
+}
+
 /// The open work for the fleet, as the bash's jq filter printed it:
 /// unassigned or mine, not completed or canceled, not blocked by state name
 /// or label. Err where that jq would have failed.
@@ -742,5 +752,24 @@ mod tests {
         assert_eq!(open_work("{}"), Ok(String::new()));
         assert_eq!(open_work(""), Ok(String::new()));
         assert_eq!(open_work("nope"), Err(()));
+    }
+
+    // A ticket row with no identifier: its title is not read as one.
+    #[test]
+    fn a_ticket_row_with_no_identifier_keeps_its_title_in_the_title_cell() {
+        assert_eq!(
+            issue_rows("\tSome title\nA-1\tt"),
+            [
+                vec!["".to_string(), "Some title".to_string()],
+                vec!["A-1".to_string(), "t".to_string()]
+            ]
+        );
+    }
+
+    // A product whose mode line has no mode: the source is not read as the mode.
+    #[test]
+    fn a_mode_line_with_no_mode_keeps_its_source_out_of_the_mode() {
+        assert_eq!(mode_of("\tconfig.yaml"), "");
+        assert_eq!(mode_of("auto\tworkspace.yaml"), "auto");
     }
 }

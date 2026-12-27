@@ -24,7 +24,7 @@
 //! the rules live in other bash: the registry and the AFK state
 //! (`afk_state_json`, the one place `expired` is decided).
 
-use super::{done, raw_or, read_fields, Step};
+use super::{done, raw_or, tab_cells, Step};
 use crate::say::warn;
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
@@ -87,7 +87,7 @@ fn stalled(items: &[Value]) -> Vec<(String, String)> {
             Some(v) => v.interp(),
         };
         let line = format!("{}\t{}", tsv(&id), tsv(&stalled_pane(msg)));
-        let mut f = read_fields(&line, '\t', 2).into_iter();
+        let mut f = tab_cells(&line, 2).into_iter();
         rows.push((f.next().unwrap_or_default(), f.next().unwrap_or_default()));
     }
     rows
@@ -327,6 +327,16 @@ mod tests {
         assert_eq!(stalled_pane("STALLED WORKER (a(b)c"), "a(b");
         assert_eq!(stalled_pane("STALLED WORKER no pane"), "");
         assert_eq!(stalled_pane("STALLED WORKER(w:1)"), "");
+    }
+
+    // A steward item with no id (jq's @tsv writes it as an empty cell): its
+    // pane stays in the pane cell, not in the id.
+    #[test]
+    fn a_stalled_item_with_no_id_keeps_its_pane_in_the_pane_cell() {
+        let item =
+            json::parse(r#"{"from":"steward","message":"STALLED WORKER WG-1 (w:alive): x"}"#)
+                .unwrap();
+        assert_eq!(stalled(&[item]), [(String::new(), "w:alive".to_string())]);
     }
 
     #[test]

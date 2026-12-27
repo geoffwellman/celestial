@@ -35,7 +35,7 @@
 
 mod evidence;
 
-use super::{read_fields, split_words, Step};
+use super::{split_words, tab_cells, Step};
 use crate::say::{err, ok, warn};
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
@@ -53,8 +53,11 @@ pub(crate) fn run(t: &mut Tick) -> End {
 fn sweep(t: &mut Tick) -> Step<()> {
     let mut deaf_seen: Vec<String> = Vec::new();
     let mut sandbox_seen: Vec<String> = Vec::new();
-    for row in rows(t)? {
-        let f = read_fields(&row, '\t', 10);
+    let mut walk = Walk::default();
+    let rs = rows(t, &mut walk)?;
+    settle_units(t, &walk);
+    for row in rs {
+        let f = tab_cells(&row, 10);
         let [name, ws, p, pane, status, state, cmd, lane, sbx, why] = &f[..] else {
             continue;
         };
@@ -384,7 +387,7 @@ pub(crate) fn composer_empty_text(text: &str) -> bool {
 /// `name<TAB>ws<TAB>product<TAB>pane<TAB>status<TAB>state<TAB>restart-command<TAB>lane`.
 /// An unguarded failure there ended its process substitution: the rows so
 /// far stand.
-fn rows(t: &mut Tick) -> Step<Vec<String>> {
+fn rows(t: &mut Tick, walk: &mut Walk) -> Step<Vec<String>> {
     let mut out = Vec::new();
     if !t.ok(&["have", "jq"])? {
         return Ok(out);
@@ -406,6 +409,7 @@ fn rows(t: &mut Tick) -> Step<Vec<String>> {
         if !std::path::Path::new(&format!("{wsdir}/workspace.yaml")).is_file() {
             continue;
         }
+        walk.wss.push(ws.clone());
         for p in split_words(&t.ask_quiet(&["ws_product_names", &wsdir])?.out) {
             let name = t.ask(&["_run_agent_name", &format!("{p}/orch")])?;
             if !name.ok() {
@@ -417,13 +421,13 @@ fn rows(t: &mut Tick) -> Step<Vec<String>> {
             }
             let (name, cwd) = (name.out, cwd.out);
             if let Some(live) = roster.as_ref().and_then(|r| live(r, &name, &cwd)) {
-                let f = read_fields(&live, '\t', 5);
+                walk.seen.push((ws.clone(), p.clone()));
+                let f = tab_cells(&live, 5);
                 let cmd = format!(
                     "cel agent start orchestrator --product {p} --workspace {ws} --restart"
                 );
                 let a = Agent {
                     ws: &ws,
-                    wsdir: &wsdir,
                     p: &p,
                     lane: "-",
                     name: &name,
@@ -440,18 +444,18 @@ fn rows(t: &mut Tick) -> Step<Vec<String>> {
                 .map(|r| lanes(r, &format!("{solo}/lane-")))
                 .unwrap_or_default();
             for line in lanes {
-                let f = read_fields(&line, '\t', 6);
+                let f = tab_cells(&line, 6);
                 if f[0].is_empty() {
                     continue;
                 }
                 let lane = &f[0];
+                walk.seen.push((ws.clone(), format!("{p}-lane-{lane}")));
                 let lname = t.ask(&["_run_agent_name", &format!("{p}/{lane}")])?.out;
                 let cmd = format!(
                     "cel agent start solo --product {p} --lane {lane} --workspace {ws} --restart"
                 );
                 let a = Agent {
                     ws: &ws,
-                    wsdir: &wsdir,
                     p: &p,
                     lane,
                     name: &lname,
@@ -463,16 +467,70 @@ fn rows(t: &mut Tick) -> Step<Vec<String>> {
             }
         }
     }
+    walk.complete = roster.is_some();
     Ok(out)
 }
 
 struct Agent<'a> {
     ws: &'a str,
-    wsdir: &'a str,
     p: &'a str,
     lane: &'a str,
     name: &'a str,
     cwd: &'a str,
+}
+
+/// The state keys and mailbox fingerprint of an agent whose runtime the roster does not give.
+const UNKNOWN_SEEN: &str = "orch-runtime-unknown-seen-";
+const UNKNOWN_FP: &str = "orch-runtime-unknown-";
+
+/// What one walk of the roster placed: the workspaces it walked, the units the
+/// roster showed (workspace, unit), and whether the walk completed on a roster
+/// that was read. Only a completed walk may take anything back.
+#[derive(Default)]
+struct Walk {
+    wss: Vec<String>,
+    seen: Vec<(String, String)>,
+    complete: bool,
+}
+
+/// A unit the walk did not show, whose sight is kept, is taken back: its key is
+/// forgotten and its item cleared, so an agent that returns unknown waits its
+/// confirm time again. A walk that did not complete takes nothing back.
+fn settle_units(t: &mut Tick, walk: &Walk) {
+    if !walk.complete {
+        return;
+    }
+    let keep: Vec<String> = walk
+        .seen
+        .iter()
+        .map(|(ws, u)| format!("{UNKNOWN_SEEN}{ws}-{u}"))
+        .collect();
+    for key in t.state.keys(UNKNOWN_SEEN) {
+        if keep.contains(&key) {
+            continue;
+        }
+        t.state.forget(&key);
+        for ws in &walk.wss {
+            if let Some(unit) = key.strip_prefix(&format!("{UNKNOWN_SEEN}{ws}-")) {
+                t.inbox.clear(
+                    ws,
+                    &format!("{UNKNOWN_FP}{unit}"),
+                    &format!("{unit} is not on the roster any more, so its runtime is not checked"),
+                    "root",
+                );
+            }
+        }
+    }
+}
+
+/// True once a row the steward cannot place has lasted the deaf-confirm time
+/// from its first sight (recorded now when new), as the deaf check reads it.
+fn lasted_past_confirm(t: &Tick, key: &str) -> bool {
+    let seen_at = t.state.first_seen(key);
+    match test_int(&env_or("CEL_STEWARD_DEAF_CONFIRM", "120")) {
+        Some(c) => epoch_secs() - seen_at >= c,
+        None => false,
+    }
 }
 
 /// `_run_inbox_row` with the roster's `lname lpane lstatus runtime lcwd`;
@@ -503,15 +561,45 @@ fn inbox_row(
     } else {
         lcwd.as_str()
     };
-    let rt = if rt.is_empty() || rt == "-" {
-        let r = t.ask(&["ws_runtime", a.wsdir, "orchestrator"])?;
-        if !r.ok() {
-            return Ok(false);
-        }
-        r.out
+    // The roster says which runtime the agent runs, and nothing else may say
+    // it: the workspace's configured runtime is a default, not this agent's,
+    // and a guess here skipped the agent in silence. An unknown runtime is named
+    // once under its own key, nothing is checked or restarted, and the key
+    // clears when the runtime shows again.
+    let unit = if a.lane == "-" || a.lane.is_empty() {
+        a.p.to_string()
     } else {
-        rt.clone()
+        format!("{}-lane-{}", a.p, a.lane)
     };
+    // The runtime is said unknown only once it has lasted the deaf-confirm
+    // time from its first sight, kept per workspace (as the deaf keys are): an
+    // agent just starting shows none for a moment. Said once while it lasts
+    // (raise_on_change), and a runtime that shows forgets the sight.
+    let shown = if lname == "-" { a.name } else { lname.as_str() };
+    let seen = format!("{UNKNOWN_SEEN}{}-{unit}", a.ws);
+    let key = format!("{UNKNOWN_FP}{unit}");
+    if rt.is_empty() || rt == "-" {
+        if !lasted_past_confirm(t, &seen) {
+            return Ok(true);
+        }
+        t.inbox.raise_on_change(
+            a.ws,
+            &key,
+            "blocked",
+            &format!(
+                "steward: {shown}'s runtime is not known - cel agent list gives none for its pane - so the steward cannot tell which inbox hook it runs, and it checks and restarts nothing. Look at its pane (herdr pane read {lpane}) and at cel agent list; once its runtime shows, the steward clears this."
+            ),
+        );
+        return Ok(true);
+    }
+    t.state.forget(&seen);
+    t.inbox.clear(
+        a.ws,
+        &key,
+        &format!("{shown}'s runtime is known again"),
+        "root",
+    );
+    let rt = rt.clone();
     // Claude uses launch-time hooks, not this extension file
     let hookfile = evidence::hook(t, w, &rt, "file")?;
     if hookfile.is_none_or(|f| f.is_empty()) {
@@ -1043,5 +1131,17 @@ mod tests {
             .unwrap();
         assert_eq!(lanes(&r, "/s/lane-").len(), 1);
         assert_eq!(live(&r, "n", "/s/lane-a"), None);
+    }
+
+    // The roster row the hooks step reads with no runtime: its runtime cell
+    // stays empty (unknown), and the folder stays in the folder cell.
+    #[test]
+    fn a_roster_row_with_no_runtime_keeps_its_runtime_cell_empty() {
+        let r = json::parse(
+            r#"{"result":{"agents":[{"name":"a-orch","pane_id":"w:1","agent_status":"idle","cwd":"/p/a"}]}}"#,
+        )
+        .unwrap();
+        let row = live(&r, "a-orch", "/p/a").unwrap();
+        assert_eq!(tab_cells(&row, 5), ["a-orch", "w:1", "idle", "", "/p/a"]);
     }
 }

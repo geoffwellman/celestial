@@ -222,7 +222,8 @@ test_rex_generation_rust_matches_the_bash() {
   sp_restore; : > "$SP_FX/tick"; printf '2\n' > "$SP_FX/tick.rc"
   sp_save; sp_case unreadable rex_generation
   local c
-  for c in restart quiet noserver boot owed owed_only unreadable; do sp_same "$c" || { sp_teardown; return 1; }; done
+  for c in restart quiet noserver boot owed_only unreadable; do sp_same "$c" || { sp_teardown; return 1; }; done
+  _rx_owed_case || { sp_teardown; return 1; }
   _rx_notice_case allback || { sp_teardown; return 1; }
   assert_contains "$(sp_got restart mail)" 'Resumed in their saved sessions and alive: alpha-orch; beta-orch. Not resumed: widget-pr-7-review (reviewers never resume).' || { sp_teardown; return 1; }
   assert_contains "$(sp_got restart mail)" '"to":"beta-orch"' || { sp_teardown; return 1; }
@@ -235,6 +236,20 @@ test_rex_generation_rust_matches_the_bash() {
   assert_eq "$(sp_got owed_only mail)" "" || { sp_teardown; return 1; }
   assert_contains "$(sp_got unreadable out)" "a Rex receipt is unreadable" || { sp_teardown; return 1; }
   sp_teardown
+}
+
+# THE BOX ROW'S DETAIL (b292): `server<TAB>shells<TAB><TAB><detail>` has an empty workspace cell, and the bash reads
+# it with tab IFS, which moves the detail into the workspace cell: the bash says `Rex server: ` with nothing after it.
+# The steward reads the detail where the writer put it, as summary() does. That line is the one difference.
+_rx_owed_case() {
+  local f old="$T/old.r/owed" new="$T/new.r/owed"
+  for f in rc err mail state; do
+    diff -u "$old/$f" "$new/$f" > "$T/diff" || { echo "owed: bash and Rust differ in $f:"; cat "$T/diff"; return 1; }
+  done
+  diff -u <(grep -v 'Rex server: ' "$old/out") <(grep -v 'Rex server: ' "$new/out") > "$T/diff" \
+    || { echo "owed: bash and Rust differ beyond the box row:"; cat "$T/diff"; return 1; }
+  assert_eq "$(grep -c 'Rex server: $' "$old/out" || true)" 1 || return 1
+  assert_contains "$(cat "$new/out")" 'Rex server: closed dead restored sessions: x (1)'
 }
 
 # THE ONE INTENDED DIFFERENCE (P3, routine notices at the source): where the

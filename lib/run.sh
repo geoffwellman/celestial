@@ -5912,7 +5912,7 @@ run_stripped_orchestrators() {
         | (if ($byname | length) > 0 then $byname[0]
            elif ($bycwd | length) == 1 then $bycwd[0] else empty end)
         | [((.name // "") | if . == "" then "-" else . end), .pane_id,
-           (.agent_status // "unknown"), (.agent // ""), (.cwd // "")] | @tsv' 2>/dev/null)" || live=""
+           (.agent_status // "unknown"), (.agent // "" | if . == "" then "-" else . end), (.cwd // "")] | @tsv' 2>/dev/null)" || live=""
       if [ -n "$live" ]; then
         IFS=$'\t' read -r lname lpane lstatus rt lcwd <<< "$live"
         _run_inbox_row "$ws" "$wsdir" "$p" - "$name" "$cwd" "$lname" "$lpane" "$lstatus" "$rt" "$lcwd" \
