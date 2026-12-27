@@ -9,7 +9,9 @@
 use crate::db::{self, IoExt, Store};
 use crate::holder::{holder, holder_by, Holder};
 use cel_format::follow::{file_after, file_all, lines_with_last, merge, Line, Track};
-use cel_format::mailboxes::{named_error, Files, Follow, Held, Mailboxes, RawLine, Stamp, Trouble};
+use cel_format::mailboxes::{
+    clocks, named_error, Files, Follow, Held, Mailboxes, RawLine, Stamp, Trouble,
+};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::io;
@@ -148,7 +150,7 @@ struct MixedFollow {
     /// What the last look failed on, and since when; None while the mail reads.
     trouble: Option<Trouble>,
     /// When the mail began to change under every look, and none read it.
-    moved: Option<SystemTime>,
+    moved: Option<(Instant, SystemTime)>,
     /// The holder the last look asked, whether or not it read: names the file a failure is about.
     looking: Holder,
 }
@@ -197,12 +199,7 @@ impl MixedFollow {
     fn fail(&mut self, reason: String) {
         match &mut self.trouble {
             Some(t) => t.reason = reason,
-            None => {
-                self.trouble = Some(Trouble {
-                    reason,
-                    since: SystemTime::now(),
-                })
-            }
+            None => self.trouble = Some(Trouble::begin(reason)),
         }
     }
 
@@ -384,7 +381,7 @@ impl Follow for MixedFollow {
                 return lines;
             }
             Ok(Look::Moved) => {
-                self.moved.get_or_insert_with(SystemTime::now);
+                self.moved.get_or_insert_with(clocks);
                 None
             }
             // Marked after the look, and kept: asking a workspace that is refused
@@ -409,12 +406,13 @@ impl Follow for MixedFollow {
 
     fn trouble(&self) -> Option<Trouble> {
         self.trouble.clone().or_else(|| {
-            self.moved.map(|since| Trouble {
+            self.moved.map(|(since, wall)| Trouble {
                 reason: format!(
                     "{}: its mail kept changing while it was read",
                     self.path_of(self.looking).display()
                 ),
                 since,
+                wall,
             })
         })
     }

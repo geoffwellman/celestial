@@ -8,8 +8,9 @@ use crate::sys::{self, Fd, Parent};
 use crate::{die, Arg, Args};
 use cel_format::json::{self, Value};
 use cel_format::lock;
-use cel_format::mailboxes::{named_error, Follow, Trouble};
+use cel_format::mailboxes::{clocks, named_error, Follow, Trouble};
 use std::fs::File;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -37,9 +38,10 @@ fn trouble_limit() -> Duration {
     Duration::from_secs_f64(secs_env("CEL_INBOX_TROUBLE_SECS", 60.0).max(0.0))
 }
 
-/// How long ago a trouble began (zero if the clock went back).
-fn elapsed(since: SystemTime) -> Duration {
-    SystemTime::now().duration_since(since).unwrap_or_default()
+/// How long ago a trouble began, on the monotonic clock: the limits run on it, so a jump of
+/// the wall clock moves no limit (the words alone carry the wall clock).
+fn elapsed(since: Instant) -> Duration {
+    Instant::now().saturating_duration_since(since)
 }
 
 /// A moment as the local time says it, in `date -Is` form.
@@ -56,7 +58,7 @@ fn trouble_text(ws: &str, t: &Trouble) -> String {
     format!(
         "the mailbox of {ws} cannot be read: {}; since {}; it goes on trying, and if it lasts ten minutes core is told",
         t.reason,
-        since_text(t.since)
+        since_text(t.wall)
     )
 }
 
@@ -75,7 +77,7 @@ fn tell(f: &mut Followed, limit: Duration) {
     match (f.follow.trouble(), f.said) {
         (Some(t), None) if elapsed(t.since) >= limit => {
             sys::out(format!("cel inbox watch: {}.\n", trouble_text(&f.ws, &t)).as_bytes());
-            f.said = Some(t.since);
+            f.said = Some(t.wall);
         }
         (None, Some(since)) => {
             sys::out(
@@ -99,12 +101,46 @@ fn trouble_record(ws: &str, who: &str) -> PathBuf {
         .join(format!("{}.{}", alias_norm(ws), alias_norm(who)))
 }
 
-fn read_record(p: &Path) -> Option<SystemTime> {
-    let secs: u64 = std::fs::read_to_string(p).ok()?.trim().parse().ok()?;
-    Some(UNIX_EPOCH + Duration::from_secs(secs))
+/// How long a record of a told trouble may stand: a day (see `read_record`).
+const RECORD_DAY: Duration = Duration::from_secs(86_400);
+
+/// What the mailbox's file is, for a record of a told trouble: inode, mode, size and change
+/// time. A repair or a new break moves the change time, even a repair that puts the mode back.
+/// `absent` when there is no file.
+fn mailbox_fp(ctx: &Ctx, ws: &str) -> String {
+    match std::fs::metadata(ctx.mail.path(ws)) {
+        Ok(m) => format!(
+            "{}:{:o}:{}:{}.{:09}",
+            m.ino(),
+            m.mode(),
+            m.size(),
+            m.ctime(),
+            m.ctime_nsec()
+        ),
+        Err(_) => "absent".to_string(),
+    }
 }
 
-fn write_record(p: &Path, since: SystemTime) {
+/// The moment a told trouble began, when the record is this trouble's (`fp`, the mailbox as it
+/// is now) and is less than a day old. Any other record is removed: a record can never silence
+/// a reader for good. A moment in the future (the clock went back) is not trusted either.
+fn read_record(p: &Path, fp: &str) -> Option<SystemTime> {
+    let text = std::fs::read_to_string(p).ok()?;
+    let mut fields = text.split_whitespace();
+    let secs: u64 = fields.next()?.parse().ok()?;
+    let told_fp = fields.next().unwrap_or("");
+    let since = UNIX_EPOCH + Duration::from_secs(secs);
+    let young = SystemTime::now()
+        .duration_since(since)
+        .is_ok_and(|age| age < RECORD_DAY);
+    if young && told_fp == fp {
+        return Some(since);
+    }
+    let _ = std::fs::remove_file(p);
+    None
+}
+
+fn write_record(p: &Path, since: SystemTime, fp: &str) {
     let secs = since
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -112,7 +148,7 @@ fn write_record(p: &Path, since: SystemTime) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(p, format!("{secs}\n"));
+    let _ = std::fs::write(p, format!("{secs} {fp}\n"));
 }
 
 /// jq's `@tsv` for one field.
@@ -673,10 +709,13 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
     let limit = trouble_limit();
     // A trouble an earlier wait told of is kept in cel's state folder: this wait is quiet
     // about it while it lasts, and ends once the mailbox reads again.
+    // The record is this trouble's only while the mailbox is still as it was when told (see
+    // `mailbox_fp`): a repair and a new break after it is another trouble, told afresh.
     let record = trouble_record(&ws, &who);
-    let mut told = read_record(&record);
-    // When this wait's looks began to fail, and how long until the next look.
-    let mut failing: Option<SystemTime> = None;
+    let mut told = read_record(&record, &mailbox_fp(ctx, &ws));
+    // When this wait's looks began to fail (monotonic for the limit, wall for the words), and how
+    // long until the next look.
+    let mut failing: Option<(Instant, SystemTime)> = None;
     let mut again = Duration::from_millis(500);
     // An idle waiter reads nothing: a count of none cannot change until the
     // mailbox does, so it is kept with the mailbox's mark and not taken again
@@ -734,13 +773,17 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
                     // A mailbox that cannot be read is a trouble: told once it has lasted the
                     // limit, which ends this wait. A wait that told it is quiet until it reads.
                     failed = true;
-                    let began = *failing.get_or_insert_with(SystemTime::now);
+                    // A failed look keeps no count: the next look counts again, so a repair that
+                    // puts the mark back as it was is seen (`none_at` would hide it).
+                    none_at = None;
+                    let (began, wall) = *failing.get_or_insert_with(clocks);
                     if told.is_none() && elapsed(began) >= limit {
                         let t = Trouble {
                             reason: named_error(&ctx.mail.path(&ws), &e),
                             since: began,
+                            wall,
                         };
-                        write_record(&record, began);
+                        write_record(&record, wall, &mailbox_fp(ctx, &ws));
                         sys::out(
                             format!(
                                 "cel inbox wait: stopped without mail for {who} in {ws} - {}. If you are still running, start cel inbox wait again.\n",
@@ -768,7 +811,7 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
             // A mailbox that cannot be read is looked at again in its own time, and no later
             // than the moment its trouble reaches the limit, when this wait has not told it yet.
             match (told.is_none(), failing) {
-                (true, Some(began)) => again.min(limit.saturating_sub(elapsed(began))),
+                (true, Some((began, _))) => again.min(limit.saturating_sub(elapsed(began))),
                 _ => again,
             }
         } else if early {
