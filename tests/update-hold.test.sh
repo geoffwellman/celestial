@@ -830,6 +830,76 @@ test_p7_a_hold_placed_after_the_move_does_not_stop_the_update() {
   _uh_cleanup
 }
 
+# p7: AN UPDATE THAT CHANGED NOTHING KEEPS THE WAY BACK. `previous` is what the one repair a hold allows, a rollback, returns to. An
+# update stopped at the last look, one whose build fails and one whose move fails leave it as it was; one that moves writes it.
+_uh_p7_keeps_way_back() { # <what the case is> <the build, as a shell command> [the runtime switch's status]
+  _uh_fixture
+  local rc=0 out
+  _uh_p7_stub_build "$2"
+  [ -z "${3:-}" ] || eval "rt_switch() { return $3; }"
+  mkdir -p "$CEL_UPDATE_DIR" && printf 'the-last-good-build\n' >"$CEL_UPDATE_DIR/previous"
+  _as_owner
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$1: the update went on: $out"; _uh_cleanup; return 1; }
+  assert_eq "$(cat "$CEL_UPDATE_DIR/previous")" the-last-good-build || { echo "$1: the way back is lost"; _uh_cleanup; return 1; }
+  rm -f "$CEL_UPDATE_DIR/previous" "$CEL_UPDATE_DIR/hold.json"
+  rc=0; cmd_update >/dev/null 2>&1 || rc=$?
+  [ ! -e "$CEL_UPDATE_DIR/previous" ] || { echo "$1: a box with no way back got one that names itself"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+test_p7_an_update_stopped_by_a_hold_keeps_the_way_back() {
+  _uh_p7_keeps_way_back "stopped by a hold" '( _as_core; cmd_update hold --why "quiet" --until +3h ) >/dev/null 2>&1'
+}
+test_p7_an_update_whose_build_fails_keeps_the_way_back() {
+  _uh_p7_keeps_way_back "a failed build" 'return 1'
+}
+test_p7_an_update_whose_runtime_switch_fails_keeps_the_way_back() {
+  _uh_p7_keeps_way_back "a failed switch" ':' 1
+}
+test_p7_an_update_that_moves_writes_the_way_back() {
+  _uh_fixture
+  _uh_p7_stub_build ':'
+  local before; before="$(git -C "$ROOT" rev-parse HEAD)"
+  mkdir -p "$CEL_UPDATE_DIR" && printf 'the-last-good-build\n' >"$CEL_UPDATE_DIR/previous"
+  _as_owner
+  cmd_update >/dev/null 2>&1 || { echo "the update failed"; _uh_cleanup; return 1; }
+  assert_eq "$(cat "$CEL_UPDATE_DIR/previous")" "$before" || { _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+# p7: an update in spite of a hold that another hold then stops did not happen: the history has no line for it.
+test_p7_an_update_in_spite_that_is_stopped_is_not_recorded_as_one() {
+  _uh_fixture
+  _as_owner; _uh_place "first" +2h
+  local id1 rc=0; id1="$(_uh_id)"
+  _uh_p7_stub_build '( _as_core; cmd_update lift; cmd_update hold --why "second" --until +3h ) >/dev/null 2>&1'
+  _as_owner
+  cmd_update --despite "$id1" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1 || { _uh_cleanup; return 1; }
+  assert_eq "$(grep -c '"event":"despite"' "$CEL_UPDATE_DIR/hold-history.jsonl")" 0 || { cat "$CEL_UPDATE_DIR/hold-history.jsonl"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+# p7: with nothing to move the update goes on to the agent programs, so it takes the same last look first, on both channels.
+test_p7_a_hold_placed_during_an_update_with_nothing_to_move_stops_it() {
+  local ch out rc
+  for ch in release main; do
+    _uh_fixture
+    _update_agent_side() { printf 'agent-side\n' >>"$LOG"; }
+    _update_reconcile() { printf 'reconcile\n' >>"$LOG"; }
+    if [ "$ch" = release ]; then
+      cel_latest_remote_version() { ( _as_core; cmd_update hold --why "quiet" --until +3h ) >/dev/null 2>&1; printf '0.1.0'; }
+    else
+      _update_channel() { printf main; }
+      cel_commits_behind_main() { ( _as_core; cmd_update hold --why "quiet" --until +3h ) >/dev/null 2>&1; printf 0; }
+    fi
+    _as_owner
+    rc=0; out="$(cmd_update 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || { echo "$ch: the update went on: $out"; _uh_cleanup; return 1; }
+    assert_contains "$out" "placed while this update ran" || { echo "$ch: $out"; _uh_cleanup; return 1; }
+    [ ! -s "$LOG" ] || { echo "$ch: it ran past the refusal: $(cat "$LOG")"; _uh_cleanup; return 1; }
+    _uh_cleanup
+  done
+}
+
 # p8: THE HOLD'S COUNTS ARE DECIMAL. +08h is eight hours and +010h ten (a leading zero was read as octal).
 test_p8_the_counts_are_decimal_in_hours_and_days() {
   _uh_fixture
@@ -920,7 +990,7 @@ test_p9_placing_a_hold_while_an_update_runs_says_what_the_update_does() {
   out="$(cmd_update hold --why "quiet day" --until +2h 2>&1)" || true
   assert_contains "$out" "a cel update is running now" || { echo "$out"; _uh_cleanup; return 1; }
   assert_contains "$out" "stops before it does" || { _uh_cleanup; return 1; }
-  assert_contains "$out" "once it has moved, it finishes" || { _uh_cleanup; return 1; }
+  assert_contains "$out" "once it is past that point, it finishes" || { _uh_cleanup; return 1; }
   _uh_cleanup
   _uh_fixture
   _rt_update_pids() { :; }

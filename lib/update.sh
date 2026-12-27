@@ -46,8 +46,16 @@ _CEL_UPDATE=1
 # or an update whose switch was refused) is switched to without building. A
 # <target> with no Rust runtime moves the checkout alone. What follows a
 # switch is the reconcile pass below, run by the code just installed.
-_update_move() { # <target commit> <ff|reset>
-  local target="$1" before here short rc=0
+# THE WAY BACK is `previous`, the commit a rollback returns to. An update writes it under the switch lock when nothing can refuse the
+# move any more, and before the move: one killed right after moving rolls back to the commit it left. A move that then fails puts the
+# old one back, so an update that changed nothing never costs the way back from the last one that did.
+_update_previous_put() { # <commit, or nothing to take the record away>
+  local f; f="$(_update_dir)/previous"
+  if [ -z "$1" ]; then rm -f "$f"; return; fi
+  mkdir -p "$(_update_dir)" && printf '%s\n' "$1" >"$f.new" && mv -f "$f.new" "$f"
+}
+_update_move() { # <target commit> <ff|reset> [the version it moves to, for the record of an update in spite of a hold]
+  local target="$1" before here short rc=0 was=""
   local -a move=(merge --ff-only -q "$target")
   [ "$2" = ff ] || move=(reset --hard -q "$target")
   before="$(git -C "$CEL_ROOT" rev-parse HEAD)"
@@ -73,9 +81,19 @@ _update_move() { # <target commit> <ff|reset>
     c_err "the plane changed while the runtime for $short was built, so nothing moved - rerun cel update (the build is kept)"
     return 1
   fi
+  if [ "$2" = ff ]; then
+    was="$(cat "$(_update_dir)/previous" 2>/dev/null)" || was=""
+    if ! _update_previous_put "$before"; then
+      rt_switch_release
+      c_err "the way back could not be written to $(_update_dir)/previous, so nothing moved"
+      return 1
+    fi
+    _uh_despite_record "${3:-$short}"
+  fi
   # a rollback: opened before the older build is in place, so one killed from here on leaves that build files it can read
   [ "$2" != reset ] || _update_mail_reopen_for_rollback
   if ! ( exec {_RT_SWITCH_FD}>&-; git -C "$CEL_ROOT" "${move[@]}" ); then
+    [ "$2" != ff ] || _update_previous_put "$was"
     rt_switch_release
     c_err "could not move the plane to $short, so nothing moved - inspect above"
     return 1
@@ -83,6 +101,7 @@ _update_move() { # <target commit> <ff|reset>
   if [ "$rc" -ne 2 ] && ! ( exec {_RT_SWITCH_FD}>&-; rt_switch "$target" ); then
     ( exec {_RT_SWITCH_FD}>&-; git -C "$CEL_ROOT" reset --hard -q "$before" ) \
       || die "the runtime could not be switched to $short, and the plane could not be put back at $here - inspect above"
+    [ "$2" != ff ] || _update_previous_put "$was"
     rt_switch_release
     c_err "the runtime could not be switched to $short, so the plane is back at $here and the runtime is unchanged"
     return 1
@@ -1357,6 +1376,7 @@ _cmd_update() { # the line _update_parse read (_UPD_*), and nothing else
     local n before_main target
     n="$(cel_commits_behind_main)"
     if [ "$n" -eq 0 ] 2>/dev/null; then
+      _uh_move_refusal || return 1 # nothing to move, but the agent programs are next: the same last look
       c_ok "up to date with origin/main at $(cel_build_line)"
       _uh_despite_record "$(cel_build_line)"
       _update_notice_answered
@@ -1372,13 +1392,7 @@ _cmd_update() { # the line _update_parse read (_UPD_*), and nothing else
     target="$(git -C "$CEL_ROOT" rev-parse -q --verify 'origin/main^{commit}')" \
       && git -C "$CEL_ROOT" merge-base --is-ancestor HEAD "$target" \
       || die "could not fast-forward to origin/main from $before_main - this checkout has diverged from main"
-    # The way back is recorded BEFORE the plane moves: an update killed right
-    # after the move must roll back to this commit, not the one before it. A
-    # move that then fails leaves it naming HEAD, which rolls back to nothing.
-    mkdir -p "$(_update_dir)"
-    printf '%s\n' "$before_main" >"$(_update_dir)/previous"
-    _uh_despite_record "origin/main $(git -C "$CEL_ROOT" rev-parse --short "$target")"
-    _update_move "$target" ff || return 1
+    _update_move "$target" ff "origin/main $(git -C "$CEL_ROOT" rev-parse --short "$target")" || return 1
     c_ok "$n commits applied - now $(cel_build_line)"
     _update_notice_answered
     _update_reconcile_fresh || crc=1
@@ -1400,6 +1414,7 @@ _cmd_update() { # the line _update_parse read (_UPD_*), and nothing else
   avail="$(cel_latest_remote_version)"
   if [ -z "$avail" ]; then die "no release tags reachable on origin - cannot tell what to update to"; fi
   if ! cel_version_lt "$inst" "$avail"; then
+    _uh_move_refusal || return 1 # as above
     c_ok "Celestial is current at v$inst"
     _uh_despite_record "$(cel_build_line)"
     _update_notice_answered
@@ -1415,11 +1430,7 @@ _cmd_update() { # the line _update_parse read (_UPD_*), and nothing else
   target="$(git -C "$CEL_ROOT" rev-parse -q --verify "v$avail^{commit}")" \
     && git -C "$CEL_ROOT" merge-base --is-ancestor HEAD "$target" \
     || die "could not fast-forward to v$avail from $before - this checkout has diverged from the releases"
-  # The way back first, as above.
-  mkdir -p "$(_update_dir)"
-  printf '%s\n' "$before" >"$(_update_dir)/previous"
-  _uh_despite_record "v$avail ($(git -C "$CEL_ROOT" rev-parse --short "$target"))"
-  _update_move "$target" ff || return 1
+  _update_move "$target" ff "v$avail ($(git -C "$CEL_ROOT" rev-parse --short "$target"))" || return 1
   c_ok "v$inst -> v$avail ($(git -C "$CEL_ROOT" rev-parse --short HEAD))"
   _update_notice_answered
   _update_reconcile_fresh || crc=1

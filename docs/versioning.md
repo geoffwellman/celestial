@@ -106,8 +106,10 @@ stands either; it stops at that step, so the steps after it do not run.
 
 A hold can be placed while an update runs. The update looks again as the last thing
 before it moves the plane, and stops there when a hold stands: nothing has moved, and
-what it fetched or built stays for the next one. An update that has already moved the
-plane finishes. `cel update hold` says so when it finds an update running.
+what it fetched or built stays for the next one, and `cel update --rollback` still goes
+back to where it did before. An update that finds nothing to move looks again before it
+goes on to the agent programs. One that is past that point finishes. `cel update hold`
+says so when it finds an update running.
 
 Only the owner updates in spite of a hold, and only by naming it:
 `cel update --despite <id>`, the id the refusal shows. That update is recorded in

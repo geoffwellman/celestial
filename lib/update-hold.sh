@@ -300,7 +300,7 @@ _uh_hold_verb() {
   c_ok "who may lift it: $(_uh_may_lift_words "$_UH_WHO") (cel update lift)"
   # a running update reads the hold again before it moves the plane (_uh_move_refusal), so this says what it will do
   if [ -n "$(_rt_update_pids | head -n1)" ]; then
-    printf '  a cel update is running now: if it has not moved the plane yet, it stops before it does; once it has moved, it finishes\n'
+    printf '  a cel update is running now: if it has not moved the plane yet, it stops before it does; once it is past that point, it finishes\n'
   fi
   printf '  update.hold in the box config pins single agent programs and is not this hold; this is what keeps cel update off the box\n'
 }
