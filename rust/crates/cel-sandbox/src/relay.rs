@@ -110,6 +110,7 @@ pub fn sandbox_env(id: &str, agent: &str, ws: &str) -> Vec<(String, String)> {
         ),
         ("RUSTUP_HOME", "/usr/local/rustup"),
         ("CARGO_HOME", "/usr/local/cargo"),
+        ("LANG", "C.UTF-8"),
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -823,6 +824,7 @@ mod tests {
             "{path}"
         );
         assert_eq!(env["RUSTUP_HOME"], "/usr/local/rustup");
+        assert_eq!(env["LANG"], "C.UTF-8");
         assert_eq!(env["CARGO_HOME"], "/usr/local/cargo");
     }
     use crate::receipt::tests::{sample, tmp_home, ENV};

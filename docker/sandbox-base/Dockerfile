@@ -1,8 +1,9 @@
 # THE ONE GENERAL SANDBOX IMAGE for the local-docker provider, and the agent
 # and offload image on Daytona (docs/sandboxes.md). git, tmux and the basics
 # agent runtimes build on, Python with pip and venv, a C toolchain, jq and yq,
-# Node, Rust at rust/rust-toolchain.toml's version, and the agent CLIs
-# (claude, pi): enough to build and test Celestial itself. No Celestial code
+# gh, Node, Rust at rust/rust-toolchain.toml's version, and the agent CLIs
+# (claude, pi): enough to build and test Celestial itself, with the results
+# CI gives (tests/lib/sandbox-image-needs.sh, run in CI). No Celestial code
 # - cel-agent and the checkout are put in when a sandbox is created, and
 # cel-agent carries the agent's model requests to the host. It is built by
 # cel setup and cel update (lib/install.sh) and by the tests and CI
@@ -10,14 +11,18 @@
 # sends this file's text to Daytona to build there, so it copies no file
 # from the host. Each tool is its own layer, the ones whose pins change most
 # often last, so a change to one rebuilds only what follows it.
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
+# gawk, since Debian's own awk (mawk) prints no whole number over 2147483647;
+# bubblewrap, which the test suite fences each test with; bsdextrautils for
+# column, which cel's own tables are printed with.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git tmux procps iproute2 \
       python3 python3-pip python3-venv build-essential musl-tools unzip yq openssh-client ncurses-term \
+      gawk bubblewrap bsdextrautils \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /bin/bash agent \
  && mkdir -p /cel \
@@ -38,6 +43,17 @@ RUN curl -fsSLo /tmp/jq "https://github.com/jqlang/jq/releases/download/jq-${JQ_
  && install -m 0755 /tmp/jq /usr/local/bin/jq && rm -f /tmp/jq \
  && dpkg-divert --local --rename --add /usr/bin/jq && ln -s /usr/local/bin/jq /usr/bin/jq \
  && [ "$(/usr/bin/jq --version)" = "jq-${JQ_VERSION}" ]
+
+# gh as agents.yaml pins it (base_tools): cel's steward and PR commands stop
+# without it. It is signed in to nothing here.
+ARG GH_VERSION=2.100.0
+ARG GH_SHA256=e4d4bb4498e8d007abe545b6568926793ace1b6447da598294a610018cb164be
+RUN curl -fsSLo /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+ && echo "${GH_SHA256}  /tmp/gh.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/gh.tgz -C /tmp "gh_${GH_VERSION}_linux_amd64/bin/gh" \
+ && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
+ && rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_amd64" \
+ && gh --version
 
 # Node and npm from the official image, not Debian's node stack.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -97,8 +113,10 @@ RUN cd /tmp \
 # `pip install --user` works for the agent: Debian marks its Python as
 # externally managed, and the user's scripts are on PATH. /home/agent is
 # the agent user's home; /home/daytona is the home of Daytona's own user,
-# in case a Daytona sandbox runs its commands as that.
+# in case a Daytona sandbox runs its commands as that. The locale is the box's
+# and CI's: with none, a program counts a letter such as é as two.
 ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
+    LANG=C.UTF-8 \
     PATH=/home/agent/.local/bin:/home/daytona/.local/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 USER agent

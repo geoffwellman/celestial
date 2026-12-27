@@ -20,8 +20,8 @@ it, in `/usr/local/bin` (with `sudo`). `cel doctor` is red while an older one
 comes first on PATH, or first in the system directories: `cel pr`, `ci`,
 `repo` and `team` run the system's jq whatever PATH says.
 
-`cel setup` installs missing prerequisites (git, jq, curl, tar, gzip, a C
-compiler, and musl-tools - the musl C compiler the release build uses for C
+`cel setup` installs missing prerequisites (git, jq, curl, tar, gzip, column,
+a C compiler, and musl-tools - the musl C compiler the release build uses for C
 code in its crates) through apt when available, and Python yq through pipx;
 otherwise it tells you what to install manually. Fresh application versions
 and native checksums live in [`agents.yaml`](../agents.yaml), external plugin

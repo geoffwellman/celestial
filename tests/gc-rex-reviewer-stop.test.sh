@@ -4,6 +4,7 @@ source "$CEL_ROOT/tests/lib/gc-rex-reviewer-retirement-helpers.sh"
 # `cel agent stop reviewer --dry-run` says so: eligible because its PR ended;
 # then the real run retires it.
 test_targeted_rex_reviewer_of_an_ended_pr_without_a_round_dry_runs_then_retires() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_rounds none || return
@@ -23,6 +24,7 @@ test_targeted_rex_reviewer_of_an_ended_pr_without_a_round_dry_runs_then_retires(
 # in its composer (on screen, or only in the runtime's memory), and its own
 # verdict recorded after its last finished turn each keep it, touching nothing.
 test_targeted_rex_reviewer_of_an_ended_pr_without_a_round_keeps_every_other_protection() {
+  needs_proc_children || return 0
   local run condition rounds reason
   for run in '.mail=1@none@pending_reviewer_mail' \
     '.capture|=sub("─\n\n─"; "─\nUnsent user draft\n─")@none@unsent_composer_draft' \
@@ -43,6 +45,7 @@ test_targeted_rex_reviewer_of_an_ended_pr_without_a_round_keeps_every_other_prot
 
 # `cel agent stop reviewer` and `cel pr land` share one targeted path.
 test_targeted_rex_reviewer_retirement_dry_run_then_retires() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   local out rc=0
@@ -61,6 +64,7 @@ test_targeted_rex_reviewer_retirement_dry_run_then_retires() {
 }
 
 test_targeted_rex_reviewer_retirement_counts_a_tagged_cargo_target_as_one_cache_entry() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_cargo_target valid
@@ -78,6 +82,7 @@ test_targeted_rex_reviewer_retirement_counts_a_tagged_cargo_target_as_one_cache_
 }
 
 test_targeted_rex_reviewer_retirement_inventories_an_untrusted_cargo_tag_and_refuses_past_the_cap() {
+  needs_proc_children || return 0
   local kind out rc
   for kind in bad symlink; do
     _rr_fixture
@@ -92,6 +97,7 @@ test_targeted_rex_reviewer_retirement_inventories_an_untrusted_cargo_tag_and_ref
 }
 
 test_targeted_rex_reviewer_retirement_counts_a_locked_node_modules_as_one_cache_entry() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_node_modules with
@@ -107,6 +113,7 @@ test_targeted_rex_reviewer_retirement_counts_a_locked_node_modules_as_one_cache_
 }
 
 test_targeted_rex_reviewer_retirement_walks_a_node_modules_with_no_lockfile_and_refuses_past_the_cap() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_node_modules without
@@ -221,6 +228,7 @@ test_stop_reviewer_reconciles_a_reviewer_whose_runtime_died_with_its_terminal_st
 # with a background job of its own, is not idle: the answer stays unknown and
 # the row stays.
 test_stop_reviewer_reconciles_a_reviewer_whose_terminal_rex_restored_as_a_shell() {
+  needs_proc_children || return 0
   export RR_WINDOW=1 CEL_REX_LOGIN_SHELL=zsh
   _rr_fixture
   _rr_set '.windowScope=true | .prState="OPEN"'
@@ -307,6 +315,7 @@ test_stop_reviewer_keeps_a_dead_reviewer_while_a_process_it_started_runs_on() {
 # evidence_changed_during_read. A separate process replaces stale responses
 # back to back while the handshake polls, then publishes the real answer.
 test_rex_retirement_handshake_reads_through_a_response_replaced_mid_read() {
+  needs_proc_children || return 0
   local T; T="$(mktemp -d)"; chmod 700 "$T"
   local rc=0 out
   # A script file, not stdin: retire.mjs runs as a CLI when argv[1] is "-".
@@ -349,6 +358,7 @@ NODE
 # its own verdict is on record. The transcript, the verdict ledger and the
 # checkout (uncommitted files included) stay; the row and the receipt go.
 test_stop_open_pr_retires_deliberately_and_keeps_transcript_verdicts_and_dirty_checkout() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_set '.prState="OPEN"'
@@ -373,6 +383,7 @@ test_stop_open_pr_retires_deliberately_and_keeps_transcript_verdicts_and_dirty_c
 # Each refusal names its own condition, and closes nothing: not idle, unread
 # mail, and no verdict of its own on record for any head.
 test_stop_open_pr_refuses_a_working_reviewer_unread_mail_and_an_unrecorded_verdict() {
+  needs_proc_children || return 0
   local run condition reason rc
   for run in 'receipt@reviewer_not_idle' 'mail@pending_reviewer_mail' 'rounds@no_recorded_verdict'; do
     IFS=@ read -r condition reason <<< "$run"
@@ -409,6 +420,7 @@ test_stop_without_the_flag_refuses_an_open_pr_and_names_the_option() {
 
 # A dry run of the deliberate retirement says so, and changes nothing.
 test_stop_open_pr_dry_run_changes_nothing() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_set '.prState="OPEN"'
@@ -439,6 +451,7 @@ test_stop_open_pr_and_wedged_are_mutually_exclusive() {
 # reviewer while the PR is still open, the sweep (with no row for it) removes
 # nothing, the uncommitted work included.
 test_open_pr_kept_checkout_survives_a_later_sweep_while_its_pr_is_open() {
+  needs_proc_children || return 0
   RR_KEPT=1 _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_set '.prState="OPEN"'
@@ -455,6 +468,7 @@ test_open_pr_kept_checkout_survives_a_later_sweep_while_its_pr_is_open() {
 }
 
 test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_checkout() {
+  needs_proc_children || return 0
   RR_KEPT=1 _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_set '.prState="OPEN"'
@@ -485,6 +499,7 @@ test_start_after_an_open_pr_retirement_uses_the_configured_model_in_the_kept_che
 # The retired reviewer read a ROUND checkout, and an older retirement kept the plain path: the start goes
 # to the round, the one kept last, with its files and the earlier verdicts.
 test_start_after_an_open_pr_retirement_goes_to_the_round_checkout_kept_last() {
+  needs_proc_children || return 0
   RR_KEPT=1 RR_ROUND=.round.Ab12Cd _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_set '.prState="OPEN"'
@@ -509,6 +524,7 @@ test_start_after_an_open_pr_retirement_goes_to_the_round_checkout_kept_last() {
 # An --open-pr retirement interrupted before its last proof, and finished by a second run, is still found
 # as a kept checkout.
 test_stop_open_pr_finished_on_a_rerun_still_names_the_kept_checkout() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_set '.prState="OPEN"'
@@ -550,6 +566,7 @@ test_kept_checkout_moves_to_the_head_only_when_nothing_is_uncommitted() {
 # Its receipt, checkout, native session and verdicts stay; the evidence is
 # saved first, owner-only, with the PR's state and head and the last progress.
 test_stop_wedged_merged_pr_closes_its_block_keeps_session_and_names_evidence() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_wedge MERGED
@@ -576,6 +593,7 @@ test_stop_wedged_merged_pr_closes_its_block_keeps_session_and_names_evidence() {
 
 # Recent progress - an entry written just now - keeps it: refused, and nothing is closed.
 test_stop_wedged_refuses_recent_progress_and_closes_nothing() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_wedge MERGED
@@ -591,6 +609,7 @@ test_stop_wedged_refuses_recent_progress_and_closes_nothing() {
 
 # It resumes after the first look, while the forge is asked again: its log moved, its receipt did not.
 test_stop_wedged_refuses_a_reviewer_that_resumed_just_before_the_close() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_wedge MERGED
@@ -636,6 +655,7 @@ test_stop_wedged_refuses_an_idle_reviewer_and_points_at_the_plain_stop() {
 # A dry run of --wedged answers from the same proofs and writes nothing: no
 # evidence record, no close, the receipt byte-identical.
 test_stop_wedged_dry_run_changes_nothing() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_wedge MERGED
@@ -655,6 +675,7 @@ test_stop_wedged_dry_run_changes_nothing() {
 # sessions root by its session id is read, its last entry counts, and the
 # answer says the log is unwritable at the place the receipt records.
 test_stop_wedged_reads_a_moved_session_log_under_the_sessions_root_and_says_so() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   _rr_wedge MERGED
@@ -706,6 +727,7 @@ test_wedged_shape_is_still_refused_by_gc_and_pr_land() {
 # kept), and the session it left closed: its receipt and row still name that
 # session. Rex has its block, so the reviewer retires that block.
 test_targeted_rex_reviewer_follows_its_window_when_its_session_was_closed() {
+  needs_proc_children || return 0
   export RR_WINDOW=1
   _rr_fixture
   _rr_set '.windowScope=true | .movedBlock=true'
