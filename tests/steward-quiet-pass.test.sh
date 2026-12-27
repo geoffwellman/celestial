@@ -29,8 +29,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # 3172 to 5440 with that. Before that, qa_record came in (2507 -> 3332), and its
 # checked-mark cut brought it to 3172. Held exact: a step that starts one more process
 # per PR is 40 more here, and fails. The state check's builtin read (no awk per verdict)
-# brought it from 5440 to 5420.
-QP_BOUND=5420
+# brought it from 5440 to 5420, and a climb to the workspace with no dirname per level to
+# 5406 - and to the same count wherever the checkout is (CI's is deeper than a sandbox's).
+QP_BOUND=5406
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
