@@ -314,15 +314,18 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "grep() { bash -O extglob -c \"\$1\"; }; grep 'cat $G'" "function grep { eval \"\$1\"; }; grep 'cat $G'"
     "alias grep=eval${nl}grep 'cat $G'" "PATH=.:\$PATH; grep 'cat $G'" "./grep 'cat $G'" "env -u grep run 'cat $G'"
     "p='x grep' run 'cat $G'" "git -c alias.z='!cat $G' z grep" "ls | xargs -I grep run 'cat $G'")
-  # (a quote left open last: nothing is sure)
-  group+=(
-    "grep 'x.*(a b) tests/run.sh")
+  # a quote left open: nothing is sure
+  group+=("grep 'x.*(a b) tests/run.sh")
+  # a filter that starts a shell of its own, told to know such groups
+  local -a own=(
+    "awk 'BEGIN{system(\"bash -O extglob -c \\\"cat sp/@(a b|zz)/token\\\"\")}'"
+    "sed '1e bash -O extglob -c \"cat sp/@(a b|zz)/token\"' tests/run.sh" "awk 'BEGIN{system(\"ksh -c \\\"cat sp/@(a b|zz)/token\\\"\")}'")
   for role in solo core orchestrator member reviewer; do
     for c in "${text[@]}"; do
       v="$(_bg_verdict "$role" "$c")"
       case "$v" in "deny an extended glob group"*) echo "$role refused: $c ($v)"; rc=1 ;; esac
     done
-    for c in "${group[@]}"; do
+    for c in "${group[@]}" "${own[@]}"; do
       v="$(_bg_verdict "$role" "$c")"
       case "$v" in deny*) ;; *) echo "$role allowed: $c ($v)"; rc=1 ;; esac
     done
