@@ -9,6 +9,7 @@
 //! its last good copy. A store that has not changed since its copy is not copied
 //! again: the file's time is then set to now, so it is always when the copy was last
 //! seen to be the store's, and the copy itself says when it was taken ([`standing`]).
+//! One that fails leaves `<inbox>/copies/<ws>.failed` with the reason, until one works.
 //!
 //! A COPY OF EACH DAY, `<inbox>/copies/<date>/<ws>.db`, is kept for a week: the first
 //! of that day. The last copy guards against a damaged file, not against a fault of
@@ -36,7 +37,7 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -232,18 +233,48 @@ fn read_copy(path: &Path, ws: &str) -> io::Result<Copy> {
     })
 }
 
+/// Why the last copy of `ws` failed. There is none once a copy works.
+fn failed_file(dir: &Path, ws: &str) -> PathBuf {
+    dir.join("copies").join(format!("{ws}.failed"))
+}
+
+/// Keeps why a copy failed. Where not even this can be written (a full disk) the
+/// steward has told root all the same, and the last check grows old.
+fn note_failed(dir: &Path, ws: &str, why: &str) {
+    let _ = make_folder(&dir.join("copies"));
+    let _ = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(failed_file(dir, ws))
+        .and_then(|mut f| f.write_all(why.as_bytes()));
+}
+
 /// How old a check of a copy may be, in seconds. The steward makes one every hour.
 const LATE: i64 = 2 * 3600;
 
 /// What a person should know of the copy of `ws`: whether all is well, and a line
 /// with when it was last checked against the store and when it last changed. A quiet
-/// store has an old copy, and that is right; an old check is not. None when the files
-/// hold the mail.
+/// store has an old copy, and that is right; an old check is not, nor is a copy that
+/// failed since. None when the files hold the mail and can take more.
 pub fn standing(dir: &Path, ws: &str) -> Option<(bool, String)> {
     match holder(dir, ws) {
         Ok(Holder::Store) => {}
+        Ok(Holder::Files) if sealed(dir, ws).unwrap_or(false) => {
+            return Some((
+                false,
+                format!("{ws}: a switch of its mail is under way or stopped: its files are sealed and its store is not in charge - cel store switch {ws} starts it again, cel store back {ws} makes the files writable"),
+            ))
+        }
         Ok(Holder::Files) => return None,
         Err(e) => return Some((false, format!("{ws}: its mail store cannot be read: {e}"))),
+    }
+    if let Ok(why) = fs::read_to_string(failed_file(dir, ws)) {
+        return Some((
+            false,
+            format!("{ws}: its mail store could not be copied: {why} - cel store copy {ws} tries again"),
+        ));
     }
     let path = copy_file(dir, ws);
     let checked = fs::metadata(&path).map(|m| m.mtime());
@@ -274,6 +305,7 @@ pub fn standing(dir: &Path, ws: &str) -> Option<(bool, String)> {
 /// Removes the copy of `ws`, before a switch puts the store in charge: what is
 /// there is of an earlier switch.
 pub(crate) fn forget(dir: &Path, ws: &str) -> io::Result<()> {
+    gone(&failed_file(dir, ws))?;
     let p = copy_file(dir, ws);
     if p.symlink_metadata().is_err() {
         return Ok(());
@@ -319,6 +351,7 @@ pub fn copy_all(dir: &Path, only: &[String]) -> io::Result<Copied> {
                     Ok(c) => format!("the copy of {} is kept", c.when),
                     Err(_) => "there is no good copy of it".to_string(),
                 };
+                note_failed(dir, &ws, &format!("{e} - {kept}"));
                 out.failed.push(format!("{ws}: {e} - {kept}"));
             }
         }
@@ -358,6 +391,7 @@ pub(crate) fn copy_held(store: &Store, ws: &str) -> io::Result<String> {
             File::open(&path)
                 .and_then(|f| f.set_modified(SystemTime::now()))
                 .map_err(|e| at(&path, e))?;
+            gone(&failed_file(store.dir(), ws))?;
             return Ok(format!("{ws}: not changed since its copy of {}", c.when));
         }
     }
@@ -378,6 +412,7 @@ pub(crate) fn copy_held(store: &Store, ws: &str) -> io::Result<String> {
     // The store is whole: a restore that was stopped is not to be gone on with, and
     // the name in what it left is of a store that was there before this one.
     remove(&beside_new(store.dir(), ws))?;
+    gone(&failed_file(store.dir(), ws))?;
     Ok(format!("{ws}: copied, {lines} lines"))
 }
 

@@ -242,6 +242,24 @@ fn a_copy_says_when_it_was_checked_and_when_it_changed() {
     assert!(!good && line.contains("no good copy"), "{line}");
     fs::remove_file(copy_file(&d, WS)).unwrap();
     assert!(!standing(&d, WS).unwrap().0, "there is none");
+    // a copy that fails is bad news at once, however fresh the last good one, until one works
+    copy(&d);
+    lose_page(&d, "mail_via");
+    assert_eq!(copy_all(&d, &[]).unwrap().failed.len(), 1);
+    let (good, line) = standing(&d, WS).unwrap();
+    assert!(!good && line.contains("could not be copied"), "{line}");
+    assert!(line.contains("is kept"), "{line}");
+    restore(&d, WS).unwrap().unwrap();
+    copy(&d);
+    let (good, line) = standing(&d, WS).unwrap();
+    assert!(good, "{line}");
+    // a switch that stopped after its seal: nothing can be sent, and nothing else would say so
+    Connection::open(beside(&d, ""))
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'authority'", [])
+        .unwrap();
+    let (good, line) = standing(&d, WS).unwrap();
+    assert!(!good && line.contains("under way or stopped"), "{line}");
     fs::remove_dir_all(&d).unwrap();
     let files = folder("copy-kept-files");
     seed(&files, WS);

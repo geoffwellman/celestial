@@ -91,9 +91,13 @@ test_doctor_says_when_a_stores_copy_was_checked_and_when_it_changed() {
   assert_eq "${line##*last changed at }" "$changed" || { _end 1; return 1; }
   # a workspace on its files has no line; one whose store is gone has a red one
   assert_eq "$(doctor_store_copy_line beta; echo $?)" 0 || { _end 1; return 1; }
+  # - also where its sealed mailbox was not closed yet, or a kill left it open to read
   rm -f "$CEL_INBOX_DIR"/alpha.db*
-  if line="$(doctor_store_copy_line alpha)"; then echo "a lost store is good: $line"; _end 1; return 1; fi
-  assert_contains "$line" "alpha: its mail store cannot be read" || { _end 1; return 1; }
+  local mode; for mode in 000 400 444; do
+    chmod "$mode" "$CEL_INBOX_DIR/alpha.jsonl"
+    if line="$(doctor_store_copy_line alpha)"; then echo "a lost store beside a $mode mailbox is good: $line"; _end 1; return 1; fi
+    assert_contains "$line" "alpha: its mail store cannot be read" || { _end 1; return 1; }
+  done
   _end 0
 }
 
@@ -106,6 +110,9 @@ test_stores_tells_root_once_of_a_damaged_store_where_mail_is_taken_and_takes_it_
   local open; open="$(_open beta)"
   assert_contains "$open" "the hourly copy of alpha's mail store failed" || { _end 1; return 1; }
   assert_contains "$open" "cel store restore alpha" || { _end 1; return 1; }
+  # doctor is red at once, though the last good check is of a moment ago
+  source "$CEL_ROOT/lib/doctor.sh"
+  if doctor_store_copy_line alpha >/dev/null; then echo "doctor is green over a damaged store"; _end 1; return 1; fi
   assert_eq "$(grep -c 'hourly copy of alpha' "$CEL_INBOX_DIR/beta.jsonl")" 1 || { cat "$CEL_INBOX_DIR/beta.jsonl"; _end 1; return 1; }
   CEL_ROLE=core "$CEL_ROOT/bin/cel" store restore alpha >/dev/null || { _end 1; return 1; }
   _stores >/dev/null
