@@ -374,10 +374,34 @@ test_sandbox_image_agent_cli_pins_are_agents_yamls() {
   done
 }
 
-test_sandbox_image_jq_pin_is_agents_yamls() {
-  local df="$CEL_ROOT/docker/sandbox-base/Dockerfile" want
-  want="$(yq -r '.base_tools.jq | "\(.version) \(.assets.x64.sha256)"' "$CEL_ROOT/agents.yaml")"
-  assert_eq "$(sed -n 's/^ARG JQ_VERSION=//p' "$df") $(sed -n 's/^ARG JQ_SHA256=//p' "$df")" "$want"
+test_sandbox_image_jq_and_gh_pins_are_agents_yamls() {
+  local df="$CEL_ROOT/docker/sandbox-base/Dockerfile" t want
+  for t in jq gh; do
+    want="$(yq -r --arg t "$t" '.base_tools[$t] | "\(.version) \(.assets.x64.sha256)"' "$CEL_ROOT/agents.yaml")"
+    assert_eq "$(sed -n "s/^ARG ${t^^}_VERSION=//p" "$df") $(sed -n "s/^ARG ${t^^}_SHA256=//p" "$df")" "$want" || return 1
+  done
+}
+
+# THE IMAGE HAS WHAT THE SUITE AND CEL'S COMMANDS NEED: a suite run in a sandbox gives CI's results, and a cel command there prints what
+# it prints on the box. The least jq is cel's own floor, the least Node the one CI tests on.
+test_sandbox_image_has_what_the_suite_and_cel_need() {
+  if ! docker info >/dev/null 2>&1; then
+    echo "skipped: Docker is not usable here (docker info failed)"; return 0
+  fi
+  source "$CEL_ROOT/tests/lib/sandbox-image.sh"
+  local tag d node out rc; tag="$(sandbox_image_tag)"; d="$(mktemp -d)"
+  sandbox_image_build "$d/build.log" || { echo "image build failed:"; tail -20 "$d/build.log"; return 1; }
+  node="$(sed -n 's/^ *node-version: *\([0-9]*\)\..*/\1/p' "$CEL_ROOT/.github/workflows/ci.yml" | sort -u)"
+  [[ "$node" =~ ^[0-9]+$ ]] || { echo "CI's Node major could not be read: '$node'"; return 1; }
+  cp "$CEL_ROOT/tests/fixtures/sandbox-image-needs.sh" "$d/needs.sh"; chmod -R a+rX "$d"
+  local -a run=(docker run --rm --network none --security-opt no-new-privileges --cap-drop ALL -v "$d:/w:ro")
+  rc=0; out="$("${run[@]}" "$tag" sh /w/needs.sh "$JQ_MIN" "$node" 2>&1)" || rc=$?
+  assert_eq "$rc:$out" "0:" || { rm -rf "$d"; return 1; }
+  # and with a program taken out, or an older one wanted, it is red and names it
+  rc=0; out="$("${run[@]}" --user 0 "$tag" sh -c 'rm -f "$(command -v column)" && sh /w/needs.sh "$1" 99' _ "$JQ_MIN" 2>&1)" || rc=$?
+  rm -rf "$d"
+  assert_eq "$rc" 1 && assert_contains "$out" "the sandbox image: no column" \
+    && assert_contains "$out" "the sandbox image: node $node." && assert_contains "$out" "is older than 99" || { echo "$out"; return 1; }
 }
 
 test_sandbox_image_builds_rust_offline_at_the_toolchain_files_version() {
@@ -426,5 +450,6 @@ test_sandbox_launch_env_carries_the_images_path_and_rust_homes() {
   case ":$launchpath:" in *":/usr/local/cargo/bin:"*) ;; *) echo "no cargo on the launch PATH"; return 1 ;; esac
   grep -q '"RUSTUP_HOME", "/usr/local/rustup"' "$rs" || { echo "the launch does not set RUSTUP_HOME"; return 1; }
   grep -q '"CARGO_HOME", "/usr/local/cargo"' "$rs" || { echo "the launch does not set CARGO_HOME"; return 1; }
+  grep -q '"LANG", "C.UTF-8"' "$rs" && grep -q 'LANG=C.UTF-8' "$df" || { echo "the launch and the image do not set the same locale"; return 1; }
   grep -q 'RUSTUP_HOME=/usr/local/rustup' "$df" && grep -q 'CARGO_HOME=/usr/local/cargo' "$df" || { echo "the image's Rust homes moved"; return 1; }
 }

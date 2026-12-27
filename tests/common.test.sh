@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 
 test_expand_leading_tilde() {
   assert_eq "$(expand '~/.claude/skills')" "$HOME/.claude/skills"
@@ -92,6 +93,7 @@ test_worktree_record_drop_clears_a_record_found_through_a_symlink() {
 }
 
 test_worktree_record_drop_clears_a_record_written_with_relative_paths() {
+  needs_git_relative_worktrees || return 0
   _wr_setup
   git -C "$T/repos/widget" config worktree.useRelativePaths true
   git -C "$T/repos/widget" worktree add -q --detach "$T/real/wt" "$WR_HEAD" || { rm -rf "$T"; return 1; }

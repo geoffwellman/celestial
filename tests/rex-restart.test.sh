@@ -5,6 +5,7 @@
 # terminal never starts its runtime closes that terminal and says how to bring
 # the agent back.
 source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 source "$CEL_ROOT/lib/run.sh"
 
 _rr_setup() {
@@ -283,6 +284,7 @@ test_rex_relaunch_of_a_dead_agent_comes_back_into_its_session() {
 # program in front of its shell, or a background job, is left open, and the
 # relaunch says what runs there.
 test_rex_relaunch_of_a_dead_agent_closes_its_restored_idle_shell() {
+  needs_proc_children || return 0
   local keep out session window oldblock owner wl calls block guests i
   for keep in "" busy bgjob; do
     _rr_setup

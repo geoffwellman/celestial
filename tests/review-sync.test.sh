@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 source "$CEL_ROOT/lib/review.sh"
 
 # A REVIEWER'S CHECKOUT FOLLOWS ITS PR (lib/review.sh). After the author
@@ -151,6 +152,7 @@ test_review_sync_names_a_checkout_whose_worktree_entry_is_lost_and_moves_nothing
 # .git names the record relative to its own folder, so read from the caller's directory (here /) a healthy checkout
 # was called lost, and the sync stopped there before it could move anything. A record that is really gone is still lost.
 test_review_sync_reads_a_relative_entry_against_its_checkout_from_any_directory() {
+  needs_git_relative_worktrees || return 0
   _rs_setup
   git -C "$T/ws/repos/widget" config worktree.useRelativePaths true
   local mine="$CEL_REVIEW_DIR/widget-pr-14"

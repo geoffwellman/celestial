@@ -246,6 +246,7 @@ test_dash_app_build_is_committed_with_its_pins() {
 # workspace list and the screens move with arrow keys, a screen change lands
 # focus on its heading, and the page draws in both color schemes.
 test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
+  needs_chrome || return 0
   _da_boot
   local out
   out="$(CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-browser.mjs" \
@@ -402,6 +403,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
 # and nothing runs off the side. CEL_TEST_DASH_CARD=<file of card fields> looks
 # at that card instead of the fixture's, and CEL_DASH_SHOTS keeps the picture.
 test_dash_app_checkpoint_card_keeps_its_lines_at_phone_width() {
+  needs_chrome || return 0
   _da_boot
   local card out
   if [ -n "${CEL_TEST_DASH_CARD:-}" ]; then card="$(cat "$CEL_TEST_DASH_CARD")"; else

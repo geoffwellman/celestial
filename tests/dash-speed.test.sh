@@ -9,6 +9,7 @@
 # DASH_SPEED_TEMPS, DASH_SPEED_REPS, DASH_SPEED_VIEWS, DASH_SPEED_ONLY and DASH_SPEED_JSON). CI does not set it; it is
 # run by name, with CEL_TEST_TIMEOUT raised: /bin/bash tests/run.sh speed_writes_the_table.
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 source "$CEL_ROOT/tests/lib/fake-units.sh"
 
 BUDGET_FILE="$CEL_ROOT/tests/lib/dash-speed-budget.json"
@@ -49,6 +50,7 @@ test_speed_budget_rules_turn_red_only_over_the_margin() {
 # time), held to the budget file. DASH_SPEED_REPS (default 1), DASH_SPEED_BUDGET (default the file) and DASH_SPEED_JSON
 # let a red proof name another budget or keep the samples.
 test_speed_screens_hold_their_budgets() {
+  needs_chrome || return 0
   _speed_box || return 1
   node "$CEL_ROOT/tests/lib/dash-speed.mjs" --box "$T/box" --port 0 --reps "${DASH_SPEED_REPS:-1}" --views laptop --temps first --only screens --shared-profile \
     --budget "${DASH_SPEED_BUDGET:-$BUDGET_FILE}" --json "${DASH_SPEED_JSON:-$T/screens.json}" > "$T/screens.md"

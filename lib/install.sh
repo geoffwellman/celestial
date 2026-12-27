@@ -107,11 +107,13 @@ install_base() {
   local b package
   # x86_64-linux-musl-gcc: the C compiler the musl release build needs for
   # the C in its crates (the SQLite store's); musl-tools brings it.
-  for b in git jq curl tar gzip cc x86_64-linux-musl-gcc; do
+  # column prints cel's own tables (settings, subagents): without it they are empty.
+  for b in git jq curl tar gzip column cc x86_64-linux-musl-gcc; do
     if ! have "$b"; then
       have apt-get || { c_err "install $b with your distribution's package manager, then retry"; return 1; }
       case "$b" in
         cc) package=build-essential ;;
+        column) package=bsdextrautils ;;
         x86_64-linux-musl-gcc) package=musl-tools ;;
         *) package="$b" ;;
       esac

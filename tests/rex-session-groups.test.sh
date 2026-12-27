@@ -5,6 +5,7 @@
 # real /proc generations; only the Rex server is a fixture (tests/lib/fake-rex,
 # sessions > windows > blocks with the real CLI's JSON shapes).
 source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 source "$CEL_ROOT/lib/run.sh"
 
 _sg_setup() {
@@ -746,6 +747,7 @@ test_steward_tick_closes_an_empty_product_session_and_settles_its_record() {
 # restart left an idle login shell in its terminal: the session holds nothing
 # else, so the tick closes it.
 test_steward_tick_closes_a_session_holding_only_a_dead_agents_restored_shell() {
+  needs_proc_children || return 0
   _sg_setup
   export CEL_REX_LOGIN_SHELL=zsh
   _sg_host || { _sg_down; return 1; }
@@ -1141,6 +1143,7 @@ test_rex_steward_tick_corrects_a_stale_pid_only_once_the_launch_has_started_its_
 # agent in it is dead, so its stale receipt does not make it live and a relaunch
 # comes back into that terminal as before.
 test_rex_stale_receipt_over_a_restored_idle_shell_is_not_live() {
+  needs_proc_children || return 0
   _sg_setup
   _sg_host || { _sg_down; return 1; }
   local f="$CEL_REX_STATE/widget-orch.json" B
@@ -1208,6 +1211,7 @@ test_rex_sweep_keeps_a_product_session_whose_windows_it_cannot_read() {
 # before, so only its block ties it to this one. While a launch holds that receipt the
 # session is kept; once the launch is done, the same idle session closes.
 test_rex_sweep_keeps_a_session_while_a_launch_holds_a_receipt_for_a_block_past_an_empty_layer() {
+  needs_proc_children || return 0
   _sg_setup
   local S="session:held" B="block:held" kills="$RT/kills" f="$CEL_REX_STATE/widget-orch.json" shell dead hold
   rex_product_session_write alpha widget "$S" widget created
@@ -1244,6 +1248,7 @@ test_rex_sweep_keeps_a_session_while_a_launch_holds_a_receipt_for_a_block_past_a
 # session is kept, and every product record and receipt is as it was. Once the launch is
 # done and the blocks read, the same session closes.
 test_rex_session_close_keeps_a_session_whose_windows_it_cannot_read() {
+  needs_proc_children || return 0
   _sg_setup
   local S="session:unread" B="block:1" kills="$RT/kills" reads="$RT/reads" f="$CEL_REX_STATE/widget-orch.json" shell dead hold snap
   rex_product_session_write alpha widget "$S" widget created

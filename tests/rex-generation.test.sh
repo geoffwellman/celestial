@@ -2,6 +2,7 @@
 # Rex server restarts (the safety net) and the managed rex upgrade, against a
 # fake Rex server, fake apt and a fake `cel` that plays the canonical launch.
 source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 source "$CEL_ROOT/lib/steward.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 rt_fixture_install  # the steward's alerts to root go through `cel inbox` (Rust)
@@ -299,6 +300,7 @@ _rg_server_restart() { # <new-instance|"">
 }
 
 test_rex_server_restart_resumes_each_previously_live_agent_exactly_once() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_agent broken-orch orchestrator idle "$(_rg_line broken)"
@@ -483,6 +485,7 @@ test_rex_resume_retries_past_the_cap_are_reported_not_run() {
 # receipt names - a restored shell, or one somebody is running - is left as
 # it is. The reviewer's restored shell goes last, with its reconcile.
 test_rex_restart_restores_tailnet_and_closes_only_dead_restored_shells() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_agent widget-pr-7-review reviewer idle
@@ -508,6 +511,7 @@ test_rex_restart_restores_tailnet_and_closes_only_dead_restored_shells() {
 # agent resumes into it, and only after that does its old terminal's shell
 # close - beside the resumed agent, in the session that still holds it.
 test_rex_restart_never_resumes_into_an_exited_exit_empty_server() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
@@ -529,6 +533,7 @@ test_rex_restart_never_resumes_into_an_exited_exit_empty_server() {
 # closed - only that terminal: the session and its window stay, holding the
 # resumed agent alone. The summary names whose shells closed.
 test_rex_restart_closes_the_restored_shell_beside_each_resumed_agent() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_agent beta-orch solo idle "$(_rg_line beta)"
@@ -553,6 +558,7 @@ test_rex_restart_closes_the_restored_shell_beside_each_resumed_agent() {
 # old terminal whose shell has a program in front of it, or a background job,
 # is not idle: it stays, and the summary says why.
 test_rex_restart_never_closes_an_owner_shell_or_a_busy_shell() {
+  needs_proc_children || return 0
   _rg_setup
   local name p
   for name in alpha-orch beta-orch gamma-orch delta-orch; do _rg_agent "$name" solo idle "$(_rg_line "${name%-orch}")"; done
@@ -587,6 +593,7 @@ test_rex_restart_never_closes_an_owner_shell_or_a_busy_shell() {
 # receipt; the reviewer's, proven a restored idle shell, lets it reconcile -
 # its row dropped - and the reviewer of the open PR starts again.
 test_rex_restart_closes_a_held_agents_and_a_dead_reviewers_restored_shell() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_agent beta-orch solo idle
@@ -623,6 +630,7 @@ test_rex_restart_closes_a_held_agents_and_a_dead_reviewers_restored_shell() {
 # session), never relaunched from their receipts, and nothing closes a guest
 # by name.
 test_rex_restart_resumes_the_product_and_holds_its_window_guests() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   local name role pid
@@ -701,6 +709,7 @@ _rg_steward() { _rg_cel steward --step "$1"; } # <step>
 # its registry row gone, its receipt kept - and starts the one of an open PR
 # again, once; one whose PR its forge does not answer for is held.
 test_steward_reports_a_rex_restart_once_to_root_and_notes_resumed_agents() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_reviewer 7; _rg_pr 7 open
@@ -786,6 +795,7 @@ test_rex_upgrade_waits_for_an_idle_stops_save_and_does_not_resume_it() {
 }
 
 test_rex_upgrade_waits_for_idle_agents_then_upgrades_restarts_and_resumes_once() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent alpha-orch solo working "$(_rg_line alpha)"
@@ -823,6 +833,7 @@ test_rex_upgrade_waits_for_idle_agents_then_upgrades_restarts_and_resumes_once()
 # not restarted again, and - nothing closed before the resume - that server
 # stays up for it; the restored shell closes after.
 test_rex_upgrade_after_a_package_restart_keeps_a_server_up_for_the_resume() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
@@ -913,6 +924,7 @@ test_rex_upgrade_counts_a_recorded_product_session_as_managed() {
 # open started again - fresh, on Rex, briefed by its product agent to re-read
 # the PR and continue at its head. Each says so in the summary, once.
 test_rex_restart_relaunches_open_pr_reviewers_and_leaves_merged_or_closed_ones() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_reviewer 7; _rg_pr 7 open
@@ -974,6 +986,7 @@ test_rex_restart_holds_a_reviewer_it_cannot_prove_ended() {
 # shell the restart restored, closes by its receipt; the reviewer is then
 # reconciled and started again - and no session is closed, none by label.
 test_rex_restart_reconciles_a_window_scoped_reviewer() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_reviewer 7; _rg_pr 7 open
@@ -998,6 +1011,7 @@ test_rex_restart_reconciles_a_window_scoped_reviewer() {
 # one its receipt names stays open, dead or not; the receipt's own dead
 # session is the one closed.
 test_rex_restart_closes_only_the_reviewers_own_dead_session_never_a_same_label_one() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_reviewer 7; _rg_pr 7 open
@@ -1016,6 +1030,7 @@ test_rex_restart_closes_only_the_reviewers_own_dead_session_never_a_same_label_o
 # sent, are each a `failed` row with what to do by hand - never silent, and
 # never owed: a reviewer has no recorded line a later tick could retry.
 test_rex_restart_says_a_reviewer_launch_or_brief_that_failed_and_owes_neither() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_reviewer 7; _rg_pr 7 open; : > "$REXT_SRV/refuse-7"
@@ -1036,6 +1051,7 @@ test_rex_restart_says_a_reviewer_launch_or_brief_that_failed_and_owes_neither() 
 # resumed in its saved session, the reviewer of the open PR started again,
 # and the round says what it went past.
 test_rex_upgrade_force_goes_past_busy_agents_and_live_reviewers() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent alpha-orch solo working "$(_rg_line alpha)"
@@ -1126,6 +1142,7 @@ test_rex_upgrade_force_asked_by_an_agent_forces_nothing() {
 # step: the summary says the upgrade was forced and past whom - never "while
 # every Rex agent was idle" - and lists the reviewer it started again.
 test_owner_rex_upgrade_force_runs_the_steward_round_and_says_it_was_forced() {
+  needs_proc_children || return 0
   _rg_setup
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent alpha-orch solo working "$(_rg_line alpha)"

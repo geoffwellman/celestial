@@ -4,6 +4,7 @@ source "$CEL_ROOT/tests/lib/gc-rex-reviewer-retirement-helpers.sh"
 # Only an APPROVED round of the current head ends a reviewer's job: once its
 # PR is merged or closed, that reviewer retires with its evidence kept.
 test_gc_rex_completed_exact_head_approved_rounds_retire_and_preserve_evidence() {
+  needs_proc_children || return 0
   local state
   for state in MERGED CLOSED; do
     _rr_fixture
@@ -42,6 +43,7 @@ test_gc_rex_completed_exact_head_approved_rounds_retire_and_preserve_evidence() 
 # Rex call scoped to its window, and the session - the product agent's - is
 # never killed. Its completion proof says a window went, not the session.
 test_gc_rex_window_scoped_reviewer_retires_only_its_window() {
+  needs_proc_children || return 0
   export RR_WINDOW=1
   _rr_fixture
   _rr_set '.windowScope=true'
@@ -100,6 +102,7 @@ test_gc_rex_window_scoped_reviewer_with_an_added_terminal_is_protected() {
 # this reviewer's own last verdict when it has one. Every verdict on record
 # stays as it was.
 test_gc_rex_ended_pr_retires_its_reviewer_without_an_approved_round() {
+  needs_proc_children || return 0
   local run state rounds last
   for run in MERGED:none:null CLOSED:none:null MERGED:changes:'"changes"' CLOSED:changes:'"changes"' MERGED:stale:'"approved"' MERGED:other:null; do
     IFS=: read -r state rounds last <<< "$run"
@@ -147,6 +150,7 @@ test_gc_rex_open_pr_keeps_its_reviewer_untouched_whatever_its_round() {
 # After its merge, `cel pr land` retires the PR's reviewer through the same
 # proof; a reviewer that must be kept is reported, and the land still succeeds.
 test_solo_land_retirement_uses_the_shared_proof_and_never_fails_the_land() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   local out rc=0
@@ -173,6 +177,7 @@ test_solo_land_retirement_uses_the_shared_proof_and_never_fails_the_land() {
 # and moves no cursor doing it. Any other agent's land is refused that count,
 # and the result names the command and why.
 test_solo_land_as_the_product_agent_counts_its_reviewers_mail() {
+  needs_proc_children || return 0
   [ -x "${CEL_SUITE_RT_BIN:-}" ] || { echo "no built runtime"; return 1; }
   _rr_fixture
   cel_agent_list() { _rr_agents; }
@@ -201,6 +206,7 @@ test_solo_land_as_the_product_agent_counts_its_reviewers_mail() {
 }
 
 test_gc_rex_unknown_retirement_is_counted_and_reported_once_to_its_product() {
+  needs_proc_children || return 0
   _rr_fixture
   export CEL_GC_RETIRE_ALERT_ATTEMPTS=3
   cmd_inbox() { printf '%s\n' "$*" >> "$RR_T/mail"; }
@@ -258,6 +264,7 @@ test_gc_rex_unknown_retirement_is_reported_after_a_day_and_a_failed_send_retries
 # way) that gc retires it after: that is no failed attempt, and it ends a run
 # of them. A dry run counts nothing.
 test_gc_rex_protected_or_dry_retirement_is_not_a_failed_attempt() {
+  needs_proc_children || return 0
   _rr_fixture
   cmd_inbox() { printf '%s\n' "$*" >> "$RR_T/mail"; }
   local footer; footer="$(jq -c .capture "$RR_T/boundary.json")"
@@ -278,6 +285,7 @@ test_gc_rex_protected_or_dry_retirement_is_not_a_failed_attempt() {
 # never clears (a reviewer kept for good) is seen. `cel pr land`'s protected
 # attempt records its reason the same way.
 test_gc_rex_protected_retirement_reports_its_reason_in_summary_and_doctor() {
+  needs_proc_children || return 0
   _rr_fixture
   cmd_inbox() { printf '%s\n' "$*" >> "$RR_T/mail"; }
   _rr_set '.mail=1'
@@ -306,6 +314,7 @@ test_gc_rex_protected_retirement_reports_its_reason_in_summary_and_doctor() {
 # `cel pr land`'s own attempt is the first of the count gc carries on, and
 # its warning says what gc will do - retry every tick, and tell the product.
 test_solo_land_unknown_retirement_starts_the_count_gc_continues() {
+  needs_proc_children || return 0
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   cmd_inbox() { printf '%s\n' "$*" >> "$RR_T/mail"; }
@@ -325,6 +334,7 @@ test_solo_land_unknown_retirement_starts_the_count_gc_continues() {
 # land's "tells widget-orch if it keeps failing" holds; the retirement that
 # later goes through ends that count too.
 test_solo_land_early_unknown_retirement_is_counted_and_reported() {
+  needs_proc_children || return 0
   _rr_fixture
   export CEL_GC_RETIRE_ALERT_ATTEMPTS=2
   cmd_inbox() { printf '%s\n' "$*" >> "$RR_T/mail"; }
@@ -439,6 +449,7 @@ test_gc_rex_malformed_native_and_pid_reuse_keep_registry() {
 # under the workspace's .cel/reviews or the launch's own Pi sessions - says
 # so, and the unchanged check then retires the reviewer.
 test_gc_rex_group_writable_evidence_is_tightened_then_retired() {
+  needs_proc_children || return 0
   _rr_fixture
   chmod 775 "$RR_WS/.cel/reviews" "$RR_WS/.cel/reviews/pr-71" "$(dirname "$RR_NATIVE")"
   chmod 664 "$RR_WS/.cel/reviews/pr-71/role-reviewer.md" "$RR_NATIVE"
@@ -464,6 +475,7 @@ test_gc_rex_group_writable_evidence_is_tightened_then_retired() {
 # which retire.mjs reads with the same mask: an old reviewer's settled 0664
 # task is tightened and the reviewer retires.
 test_gc_rex_group_writable_task_metadata_is_tightened_then_retired() {
+  needs_proc_children || return 0
   _rr_fixture
   local tasks="$RR_CO/.pi/tasks/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee-$RR_PID"
   mkdir -p "$tasks"
@@ -483,6 +495,7 @@ test_gc_rex_group_writable_task_metadata_is_tightened_then_retired() {
 # ...but never through a symlink: a symlinked native session (or one in a
 # symlinked session directory) keeps its mode and the reviewer still refuses.
 test_gc_rex_symlinked_group_writable_evidence_is_left_and_still_refuses() {
+  needs_proc_children || return 0
   local condition kept
   for condition in file directory; do
     _rr_fixture
@@ -522,6 +535,7 @@ test_gc_rex_unsettled_durable_background_tasks_keep_registry() {
 }
 
 test_gc_rex_failed_close_and_surviving_process_never_drop_registry() {
+  needs_proc_children || return 0
   local condition
   for condition in '.closeFailure=true' '.processSurvives=true' '.listFailure=true'; do
     _rr_fixture; _rr_set "$condition"
@@ -550,6 +564,7 @@ test_gc_rex_dry_run_keeps_runtime_receipt_registry_and_checkout() {
 # same proofs, its PR read from its own forge (`cel pr view`, as the
 # workspace) - never from GitHub, where a mirror numbers other PRs the same.
 test_gc_rex_forgejo_repo_reviewer_retires_from_its_forge() {
+  needs_proc_children || return 0
   local state
   export RR_FORGE=forgejo
   for state in MERGED CLOSED; do
@@ -634,6 +649,7 @@ test_gc_rex_row_with_a_live_generation_is_kept_when_its_pane_is_unlisted() {
 }
 
 test_gc_rex_retirement_does_not_drop_a_concurrently_rebound_registry_row() {
+  needs_proc_children || return 0
   _rr_fixture
   _rr_set '.rebindRegistry=true'
   _rr_gc
@@ -656,6 +672,7 @@ test_gc_herdr_reviewer_closed_pr_behavior_is_unchanged() {
 }
 
 test_gc_rex_completed_retirement_replay_clears_only_stale_registry() {
+  needs_proc_children || return 0
   _rr_fixture
   _rr_gc
   _rr_exited || return
@@ -669,6 +686,7 @@ test_gc_rex_completed_retirement_replay_clears_only_stale_registry() {
 }
 
 test_gc_rex_retirement_replay_rejects_unknown_session_and_changed_evidence() {
+  needs_proc_children || return 0
   local condition
   for condition in listfailure nativeprefix proofidentity; do
     _rr_fixture
@@ -718,6 +736,7 @@ test_gc_rex_legacy_runtime_without_native_capability_is_protected() {
 # approved round, or the ended PR with no round at all: its close confirmed
 # on the next sweep from the packet alone, never closed twice.
 test_gc_rex_prepared_only_verification_debt_recovers_without_second_close() {
+  needs_proc_children || return 0
   local rounds
   for rounds in approved none; do
     _rr_fixture
@@ -749,6 +768,7 @@ test_gc_rex_unsupported_native_sdk_never_publishes_retirement_capability() {
 }
 
 test_gc_rex_native_shutdown_failure_preserves_runtime_and_restores_inbox() {
+  needs_proc_children || return 0
   _rr_fixture
   _rr_set '.shutdownThrows=true'
   _rr_gc
@@ -757,6 +777,7 @@ test_gc_rex_native_shutdown_failure_preserves_runtime_and_restores_inbox() {
 }
 
 test_gc_rex_unknown_exit_or_replacement_terminal_keeps_retirement_debt() {
+  needs_proc_children || return 0
   local condition
   for condition in '.unknownLastExit=true' '.failedLastExit=true' '.replacementAfterExit=true'; do
     _rr_fixture
@@ -773,6 +794,7 @@ test_gc_rex_unknown_exit_or_replacement_terminal_keeps_retirement_debt() {
 }
 
 test_gc_rex_session_metadata_and_unrelated_review_churn_do_not_veto_retirement() {
+  needs_proc_children || return 0
   _rr_fixture
   _rr_set '.revisionChurn=true | .unrelatedRoundChurn=true'
   local own_round
@@ -790,6 +812,7 @@ test_gc_rex_session_metadata_and_unrelated_review_churn_do_not_veto_retirement()
 }
 
 test_gc_rex_accepted_native_exit_recovers_missing_controller_sidecar() {
+  needs_proc_children || return 0
   _rr_fixture
   _rr_set '.listFailure=true'
   _rr_gc
@@ -811,6 +834,7 @@ test_gc_rex_accepted_native_exit_recovers_missing_controller_sidecar() {
 }
 
 test_gc_rex_prepared_debt_without_valid_native_exit_proof_cannot_settle() {
+  needs_proc_children || return 0
   local condition
   for condition in missing uncommitted expired; do
     _rr_fixture
@@ -845,6 +869,7 @@ test_gc_rex_prepared_debt_without_valid_native_exit_proof_cannot_settle() {
 }
 
 test_gc_rex_failed_empty_session_close_retries_without_native_shutdown_again() {
+  needs_proc_children || return 0
   _rr_fixture
   _rr_set '.closeFailure=true'
   _rr_gc
@@ -870,6 +895,7 @@ test_gc_rex_failed_empty_session_close_retries_without_native_shutdown_again() {
 }
 
 test_gc_rex_failed_close_retry_protects_changed_or_unknown_terminal() {
+  needs_proc_children || return 0
   local condition
   for condition in '.extraBlock=true' '.extraWindow=true' '.replacementAfterExit=true' '.unknownLastExit=true' '.failedLastExit=true'; do
     _rr_fixture

@@ -968,6 +968,7 @@ test_dash_app_account_switch_is_refused_for_an_agent_started_dashboard() {
 # from the keyboard is checked by the real `cel pipeline save --check`, and
 # the problem lands on the rule it names. CEL_DASH_SHOTS keeps the pictures.
 test_dash_app_pipeline_canvas_draws_the_example_and_cel_checks_an_edit() {
+  needs_chrome || return 0
   source "$CEL_ROOT/tests/lib/rt-fixture.sh"
   source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
   rt_fixture_install || return 1
@@ -1026,6 +1027,7 @@ test_dash_app_pipeline_canvas_draws_the_example_and_cel_checks_an_edit() {
 }
 
 test_dash_app_a_page_open_across_a_restart_still_acts() {
+  needs_chrome || return 0
   source "$CEL_ROOT/tests/lib/rt-fixture.sh"
   source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
   rt_fixture_install || return 1
