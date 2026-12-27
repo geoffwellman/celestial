@@ -262,6 +262,8 @@ test_quiet_pass_on_a_made_up_box_starts_no_more_than_its_bound() {
   _qp_tally
   echo "warm pass, by step (forks = process starts; bare = forks that did not exec):" >&2
   cat "$T/per-step.txt" >&2
+  # the steps' columns shift with the refresh that runs beside them; these totals do not
+  echo "programs started, whole pass: $(awk '{ n[$3] += $2 } END { for (k in n) print k, n[k] }' "$T/names.txt" | sort | paste -sd, -)" >&2
   echo "programs most started, by step (count name):" >&2
   sort -k1,1 -k2,2rn "$T/names.txt" | awk '{ c[$1]++; if (c[$1] <= 5) print }' >&2
   echo "warm pass total: $QP_PASS process starts (bound $QP_BOUND)" >&2
