@@ -94,8 +94,11 @@ quota_remaining() { # <provider> [wsdir]
   local p="$1" d="${2:-}"
   # test seam: a script that prints a number or `unknown`
   if [ -n "${CEL_QUOTA_STUB:-}" ]; then "$CEL_QUOTA_STUB" "$p" 2>/dev/null || printf unknown; return 0; fi
-  local url jqx avail keyenv
-  IFS=$'\x1f' read -r url jqx avail keyenv <<<"$(_quota_facts "$p")" || true
+  # cut by expansion and not by `read`, which stops at a newline: a filter written over two lines stays whole
+  local facts url jqx avail keyenv; facts="$(_quota_facts "$p")"
+  url="${facts%%$'\x1f'*}"; facts="${facts#*$'\x1f'}"
+  jqx="${facts%%$'\x1f'*}"; facts="${facts#*$'\x1f'}"
+  avail="${facts%%$'\x1f'*}"; keyenv="${facts#*$'\x1f'}"
   [ -n "$url" ] && [ -n "$jqx" ] || { printf unknown; return 0; }
 
   # The KEY decides the account, so the cache is per provider AND per key

@@ -88,7 +88,11 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # 205 -> 153. The bound fell from 4420 to 3481: a cut.
 # THE LOOK FOR AN AGENT THAT RUNS TWICE starts no process per agent (b281 part 7): 3481 to 3476. The rest of that part is
 # about agents on Rex, and this box has none: a box with four of them went from 4957 to 4607.
-QP_BOUND=3476
+# THE REVIEW SWEEP, THE MAIL HOOKS AND THE SIGN-IN CHECKS (b281 part 8): the sweep reads repo settings from the workspace file
+# once per pass and cuts the listing in Rust (review_sweep 557 -> 175), the hooks read Rex receipts natively, the providers are
+# listed once per pass (quota 203 -> 104) and the pool answer leaves out checks the steward never read. The bound fell from
+# 3476 to 2659: a cut. The sign-ins' refresh runs beside the pass, so its starts land in other rows; the total is the same each run.
+QP_BOUND=2659
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 

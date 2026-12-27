@@ -412,13 +412,8 @@ test_quota_accounts_are_isolated_and_credentials_stay_out_of_argv() {
   printf 'name: beta\nenv: {CEL_BALANCE_TEST_KEY: fixture-beta}\n' > "$T/beta/workspace.yaml"
   unset CEL_QUOTA_STUB CEL_BALANCE_TEST_KEY
   export CEL_QUOTA_DIR="$T/cache"
-  provider_get() { printf CEL_BALANCE_TEST_KEY; }
-  provider_balance() {
-    case "$2" in
-      url) printf 'https://balance.invalid/account' ;;
-      jq) printf '.remaining' ;;
-    esac
-  }
+  # url, jq, available and the key's variable, as quota_remaining reads them from the manifest in one go
+  _quota_facts() { printf 'https://balance.invalid/account\x1f.remaining\x1f\x1fCEL_BALANCE_TEST_KEY\n'; }
   curl() {
     local argv="$*" headers=""
     while [ $# -gt 0 ]; do
