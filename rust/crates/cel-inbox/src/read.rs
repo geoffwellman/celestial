@@ -6,6 +6,7 @@ use crate::{ok_line, sys, Arg, Args};
 use cel_format::cursor::{self, Cursor};
 use cel_format::json::Value;
 use cel_format::mailbox;
+use cel_format::mailboxes::named_error;
 use std::cmp::Ordering;
 
 /// Unread = after the reader's cursor. Reading MOVES the cursor, so an item
@@ -160,7 +161,7 @@ fn read_one(
             }
             Err(e) => {
                 drop(locked);
-                sys::err(format!("cel inbox read: {}: {e}\n", f.display()).as_bytes());
+                sys::err(format!("cel inbox read: {}\n", named_error(&f, &e)).as_bytes());
                 return 1;
             }
         }
@@ -250,7 +251,7 @@ fn read_one(
             .unwrap_or_default(),
         Err(e) => {
             drop(locked);
-            sys::err(format!("cel inbox read: {}: {e}\n", f.display()).as_bytes());
+            sys::err(format!("cel inbox read: {}\n", named_error(&f, &e)).as_bytes());
             return 1;
         }
     };

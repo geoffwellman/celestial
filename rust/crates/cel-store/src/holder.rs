@@ -83,14 +83,20 @@ pub(crate) fn holder_by(store: &Store, ws: &str) -> io::Result<Holder> {
     Ok(Holder::Files)
 }
 
+/// A sealed mailbox with no store. A copy of the store, or the lock every switch leaves
+/// (`<ws>.mail.lock`), says there was one, and a restore is named only where there is a copy.
+/// With neither, the file most likely lost its permissions some other way.
 fn refused_no_store(dir: &Path, ws: &str) -> io::Error {
     let mail = dir.join(format!("{ws}.jsonl"));
     let db = dir.join(format!("{ws}.db"));
-    io::Error::other(format!(
-        "{}: it is sealed read-only, but {} is gone - its mail is unknown, not empty; refused. cel store restore {ws} puts its last copy back",
-        mail.display(),
-        db.display()
-    ))
+    let (mail, db) = (mail.display(), db.display());
+    io::Error::other(if crate::copy::copy_file(dir, ws).exists() {
+        format!("{mail}: it is sealed read-only, but {db} is gone - its mail is unknown, not empty; refused. cel store restore {ws} puts its last copy back")
+    } else if dir.join(format!("{ws}.mail.lock")).exists() {
+        format!("{mail}: it is sealed read-only, but {db} is gone, and there is no copy of it to put back - its mail is unknown, not empty; refused")
+    } else {
+        format!("{mail}: its owner may not write it, as after a switch to a store, but there is no {db} and no sign that there ever was one - its mail is unknown, not empty; refused. If the file only lost its permissions, chmod 600 {mail} mends it")
+    })
 }
 
 fn refused_empty_store(dir: &Path, ws: &str) -> io::Error {
@@ -146,6 +152,32 @@ mod tests {
             "{e}"
         );
         assert!(!d.join("w.db").exists(), "a refusal makes nothing");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A restore is named only where there is a copy, and a chmod only where nothing says
+    /// that there was a store.
+    #[test]
+    fn a_sealed_mailbox_with_no_store_is_given_the_advice_that_can_help() {
+        let d = tmp("advice");
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\n").unwrap();
+        seal(&d.join("w.jsonl"));
+        let said = || holder(&d, "w").unwrap_err().to_string();
+        let never = said();
+        assert!(never.contains("chmod 600"), "{never}");
+        assert!(!never.contains("store restore"), "{never}");
+        std::fs::write(d.join("w.mail.lock"), "").unwrap();
+        let was = said();
+        assert!(was.contains("no copy of it"), "{was}");
+        assert!(
+            !was.contains("chmod") && !was.contains("store restore"),
+            "{was}"
+        );
+        std::fs::create_dir(d.join("copies")).unwrap();
+        std::fs::write(d.join("copies/w.db"), "").unwrap();
+        let copy = said();
+        assert!(copy.contains("cel store restore w"), "{copy}");
+        assert!(!copy.contains("chmod"), "{copy}");
         std::fs::remove_dir_all(d).unwrap();
     }
 

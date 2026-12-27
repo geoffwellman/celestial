@@ -53,8 +53,16 @@ fn since_text(since: SystemTime) -> String {
     cel_format::time::iso_local(secs)
 }
 
-/// What a trouble says: the mailbox, what the system said of its file, since when.
+/// What a trouble says: the mailbox, what the system said of its file, since when. A cursor's
+/// trouble is one reader's: the steward, which reads mailboxes, does not see it.
 fn trouble_text(ws: &str, t: &Trouble) -> String {
+    if t.reason.contains(".cursor: ") {
+        return format!(
+            "a cursor in {ws} cannot be read: {}; since {}; it goes on trying. Core is not told of a cursor: tell root with cel inbox send",
+            t.reason,
+            since_text(t.wall)
+        );
+    }
     format!(
         "the mailbox of {ws} cannot be read: {}; since {}; it goes on trying, and if it lasts ten minutes core is told",
         t.reason,
