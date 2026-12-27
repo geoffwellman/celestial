@@ -147,9 +147,9 @@ fn mktemp_suffix(name: &str) -> bool {
 /// The kind of a folder name, or None when the cache does not make it. A temp file ends in a
 /// mktemp suffix of six letters and digits, or (before #231) the writer's pid.
 pub fn kind(name: &str) -> Option<Kind> {
-    // a memo (lib/yaml.sh) of one yaml file's text, `memo-<path>`, and its write's temp `memo-<path>.tmp.XXXXXX`: a path
-    // may itself end in .json, so this is checked before the suffix below
-    if let Some(path) = name.strip_prefix("memo-") {
+    // a memo (lib/yaml.sh) of one yaml file's text, `memo-%<path>` with each / a %, and its write's temp
+    // `memo-%<path>.tmp.XXXXXX`: a path may itself end in .json, so this is checked before the suffix below
+    if let Some(path) = name.strip_prefix("memo-%") {
         return Some(if mktemp_suffix(path) {
             Kind::Temp
         } else {

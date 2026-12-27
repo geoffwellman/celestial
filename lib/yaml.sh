@@ -60,13 +60,14 @@ _yaml_json() { # <file> -> path of the cached JSON
   # cel subcommand) takes the entry its text was made under, from a memo file beside the cache. The file holds the
   # entry's path, a newline, and the text; the whole text is compared with the one read now, with builtins only, so
   # an entry is never served for another text. A memo file is written only after a conversion whose text read the same
-  # on both sides, and a name that would not fit a file name is not memo'd at all.
-  [ "${#f}" -le 200 ] && mm="$dir/memo-${f//\//%}"
+  # on both sides, and only for a whole path that fits a file name: `memo-%<path>`, which is how gc knows it.
+  [[ "$f" == /* ]] && [ "${#f}" -le 200 ] && mm="$dir/memo-${f//\//%}"
   if [ -n "$mm" ] && [ -n "$before" ] && [ -f "$mm" ]; then
     local rec="" ent=""
     { IFS= read -r -d '' rec <"$mm"; } 2>/dev/null || true
     ent="${rec%%$'\n'*}"
     if [ -n "$ent" ] && [ "${rec#*$'\n'}" = "$before" ] && _yaml_mark "$ent"; then
+      _YAML_MEMO_TEXT["$f"]="$before" _YAML_MEMO_OUT["$f"]="$ent" # this shell and those it starts need not read it again
       _YAML_JSON_PATH="$ent"; printf '%s' "$ent"; return 0
     fi
   fi

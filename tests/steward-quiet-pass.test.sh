@@ -573,6 +573,23 @@ test_b281_vault_memos_answer_what_their_readers_answer() {
   ( _gateway_accounts_read() { return 1; }; _gateway_accounts_memo >/dev/null 2>&1 ) \
     && { echo "vault step 4a: the memo answered a failed read, and it had kept an answer" >&2; ok=0; }
   _b281_vault_step 4a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  # a look cut short: jq dies on the sign-in files once, or the pools cannot be read once. What it gave is not kept.
+  sleep 0.05
+  body="$(cat "$sign")"; printf '%s' "${body//seat3@/seat4@}" > "$sign"
+  ( jq() { case "${!#}" in "$T"/gw/auth/*) return 137 ;; esac; command jq "$@"; }; _gateway_accounts_memo; _cpa_accounts ) >/dev/null 2>&1
+  _b281_vault_step 4b _gateway_accounts_memo _gateway_accounts_read || ok=0
+  _b281_vault_step 4c _cpa_accounts _cpa_accounts_read || ok=0
+  sleep 0.05
+  body="$(cat "$sign")"; printf '%s' "${body//seat4@/seat5@}" > "$sign"
+  ( cel_config_get_json() { return 1; }; _gateway_accounts_memo ) >/dev/null 2>&1
+  _b281_vault_step 4d _gateway_accounts_memo _gateway_accounts_read || ok=0
+  # a file that is no JSON is an answer, and kept: the same again without reading it
+  printf 'not json' > "$T/gw/auth/claude-aa000007-seat7@example.invalid.json"
+  _b281_vault_step 4e _cpa_accounts _cpa_accounts_read || ok=0
+  [ "$( _cpa_accounts_read() { echo "read again"; }; _cpa_accounts )" != "read again" ] || { echo "vault step 4f: a listing with a broken file is not kept" >&2; ok=0; }
+  rm -f "$T/gw/auth/claude-aa000007-seat7@example.invalid.json"
+  # a cache that is no folder: the same answer, and not a word
+  [ -z "$( ( export CEL_CACHE="$CEL_CONFIG_FILE"; _cpa_accounts; _gateway_accounts_memo ) 2>&1 >/dev/null )" ] || { echo "vault step 4g: a cache that cannot be written is spoken of" >&2; ok=0; }
   # 5: a sign-in that is a link: the edit is made behind the link, to its target (only its own change time says so)
   mkdir -p "$T/elsewhere"
   tgt="$T/elsewhere/claude-aa000009-seat9@example.invalid.json"

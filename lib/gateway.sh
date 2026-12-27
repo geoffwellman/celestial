@@ -280,13 +280,19 @@ gateway_models_json_existing() {
 # upstream response's rate-limit headers - empty until an account serves
 # traffic, so "no usage probe" and not "0% used". lib/quota.sh reads usage
 # from these same files.
-_gateway_file_account() { # <file> -> "<ok true|false> <disabled true|false> <account id or empty>"
-  local ok disabled uuid
-  read -r ok disabled uuid < <(jq -r 'if type == "object"
+_gateway_file_account() { _gateway_file_account_read "$1" || true; } # <file> -> "<ok true|false> <disabled true|false> <account id or empty>"
+# The same words, and status 3 when a process of the look did not run to its end: the words are then not the file's. jq's own 2 and 5
+# are its answer for a file that is no JSON or cannot be opened, so they are the file's.
+_gateway_file_account_read() { # <file>
+  local ok disabled uuid out rc=0
+  out="$(jq -r 'if type == "object"
       then [true, (.disabled == true), (.account_uuid // .account_id // "" | tostring)]
-      else [false, false, ""] end | map(tostring) | join(" ")' "$1" 2>/dev/null || printf 'false false\n')
-  [ -z "$uuid" ] || uuid="$(printf '%s' "$uuid" | sha256sum | cut -c1-6)"
+      else [false, false, ""] end | map(tostring) | join(" ")' "$1" 2>/dev/null)" || rc=$?
+  read -r ok disabled uuid <<<"$out" || true
+  case "$rc" in 0|2|5) rc=0 ;; *) rc=3 ;; esac
+  [ -z "$uuid" ] || { uuid="$(printf '%s' "$uuid" | sha256sum | cut -c1-6)"; [ "${#uuid}" = 6 ] || rc=3; }
   printf '%s %s %s' "${ok:-false}" "${disabled:-false}" "$uuid"
+  return "$rc"
 }
 gateway_accounts_json() {
   command -v _gateway_accounts_memo >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/quota.sh"
@@ -294,14 +300,15 @@ gateway_accounts_json() {
 }
 
 # THE ACCOUNT LIST, OR A FAILURE to make it (rc 1): gateway_accounts_json answers [] for that, which reads as "no account",
-# so a caller that must tell "none" from "could not be read" (quota_sign_in) calls this one.
+# so a caller that must tell "none" from "could not be read" (quota_sign_in) must see it. Status 3 is a list of which a part could
+# not be looked at this time: it is given as it is, and never kept (lib/quota.sh _gateway_accounts_memo).
 _gateway_accounts_read() {
   local d; d="$(gateway_auth_dir)"
   [ -d "$d" ] || { printf '[]'; return 0; }
-  local f base rest provider hash email plan ok disabled acct rows=""
+  local f base rest provider hash email plan ok disabled acct row rows="" part=0
   for f in "$d"/*.json; do
     [ -f "$f" ] || continue
-    base="$(basename "$f" .json)"
+    base="${f##*/}"; base="${base%.json}"
     provider="${base%%-*}"
     rest="${base#*-}"
     [ "$rest" != "$base" ] || continue
@@ -316,17 +323,19 @@ _gateway_accounts_read() {
     esac
     # PRESENT IS NOT USABLE: a file that is not a JSON object is no credential
     # the proxy can load, so it is listed (it exists) but never counted.
-    read -r ok disabled acct <<<"$(_gateway_file_account "$f")"
-    rows="$rows$(jq -nc --arg p "$provider" --arg i "${acct:-${hash:0:6}}" --arg o "${hash:0:6}" --arg e "$email" --arg pl "$plan" \
+    row="$(_gateway_file_account_read "$f")" || part=3
+    read -r ok disabled acct <<<"$row"
+    row="$(jq -nc --arg p "$provider" --arg i "${acct:-${hash:0:6}}" --arg o "${hash:0:6}" --arg e "$email" --arg pl "$plan" \
       --arg f "${f##*/}" --argjson ok "$ok" --argjson dis "$disabled" \
-      '{source:"gateway", provider:$p, id:$i, org:$o, email:$e, plan:$pl, file:$f, type:"oauth", ok:$ok, disabled:$dis, windows:[]}')
-"
+      '{source:"gateway", provider:$p, id:$i, org:$o, email:$e, plan:$pl, file:$f, type:"oauth", ok:$ok, disabled:$dis, windows:[]}')" || part=3
+    rows="$rows$row"$'\n'
   done
-  local pools; pools="$(cel_config_get_json gateway pools 2>/dev/null)" || pools=""
+  local pools; pools="$(cel_config_get_json gateway pools 2>/dev/null)" || { pools=""; part=3; }
   printf '%s' "$rows" | jq -sc --argjson pools "${pools:-null}" '
     ([$pools | objects | to_entries[] | .key as $k | .value | objects | .accounts | arrays | .[] | strings
       | {key: ascii_downcase, value: $k}] | reverse | from_entries) as $of
     | map(. + {pool: (if .provider == "claude" then ($of[.id] // null) else null end)})' 2>/dev/null || return 1
+  return "$part"
 }
 
 # How many accounts the balancer could actually pick from, all providers or
