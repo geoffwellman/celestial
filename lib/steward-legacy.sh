@@ -314,21 +314,27 @@ _steward_team_sweep() {
 # events.jsonl is append-only, so its last line can be one still being
 # written: an unparseable line is passed over, never a reason to stop.
 _steward_team_read() { # <dir> <feature> <now>
-  local dir="$1" team events verdicts='[]'
+  local dir="$1" team events verdicts='[]' body
   team="$(jq -c . "$dir/team.json" 2>/dev/null)" && [ -n "$team" ] \
     || { printf 'bad\tteam.json does not parse'; return 0; }
   if [ -s "$dir/verdicts.json" ]; then
     verdicts="$(jq -c 'if type == "array" then . elif type == "object" then [.[]] else error("no") end' "$dir/verdicts.json" 2>/dev/null)" \
       || { printf 'bad\tverdicts.json does not parse'; return 0; }
   fi
-  events="$(jq -cR 'fromjson? | select(type == "object")' "$dir/events.jsonl" 2>/dev/null | jq -cs . 2>/dev/null)"
-  [ -n "$events" ] || events='[]'
-  printf '%s' "$team" | jq -r --arg feature "$2" --argjson now "$3" --argjson max "$_STEWARD_TEAM_RESERVED_SECS" \
-    --slurpfile evs <(printf '%s' "$events") --slurpfile vss <(printf '%s' "$verdicts") '
+  # events.jsonl: an absent file is no events; one that cannot be read is a failed read (a torn last line is passed over).
+  # The one jq that reads it cannot be followed by a second, whose failure would read as no events at all.
+  events='[]'
+  if [ -e "$dir/events.jsonl" ]; then
+    events="$(jq -cRn '[inputs | fromjson? | select(type == "object")]' "$dir/events.jsonl" 2>/dev/null)" && [ -n "$events" ] \
+      || { printf 'bad\tevents.jsonl could not be read'; return 0; }
+  fi
+  # ONE JQ, NO PROCESS SUBSTITUTION (b281): the team, the events and the verdicts are three JSON texts on its input, read in
+  # turn. A failure of that jq is the read's failure: its partial output is dropped, never said as an answer.
+  body="$(jq -rn --arg feature "$2" --argjson now "$3" --argjson max "$_STEWARD_TEAM_RESERVED_SECS" '
     def ep: if type == "number" then . elif type == "string"
       then (sub("\\.[0-9]+"; "") | sub("[+]00:?00$"; "Z") | (try fromdateiso8601 catch null)) else null end;
     def bad($w): "bad\t" + $w;
-    $evs[0] as $ev | $vss[0] as $vs
+    input as $tm | input as $ev | input as $vs | $tm
     | if type != "object" then bad("team.json is not an object")
     elif .feature != $feature then bad("team.json names feature \(.feature | tojson), not its directory")
     elif (.product | type) != "string" or .product == "" then bad("team.json has no product")
@@ -359,7 +365,9 @@ _steward_team_read() { # <dir> <feature> <now>
           | (($rts | ep) // ($m.created | ep)) as $since
           | select($since != null and ($now - $since) < $max) | ($since + $max | floor)] | min) as $t
         | "until\t\(if $t == null then "-" else ($t | tostring) end)")
-    end' 2>/dev/null || printf 'bad\tteam.json could not be read'
+    end' 2>/dev/null <<< "$team"$'\n'"$events"$'\n'"$verdicts")" \
+    && [ -n "$body" ] || { printf 'bad\tteam.json could not be read'; return 0; }
+  printf '%s\n' "$body"
 }
 
 # THE TEAM'S ANSWER IS KEPT (b281 part 6). What the sweep nudges about is a function of the team's own files, and of the

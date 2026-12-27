@@ -468,6 +468,11 @@ mod tests {
         ("empty_file", false, ""),
         ("not_a_map", false, "- widget\n- gadget\n"),
         ("repo_review_not_a_map", false, "name: a\nrepos:\n  - name: widget\n    review: [1]\n"),
+        ("two_products_one_name", true, "name: a\nproducts:\n  - name: bundle\n    repos: [widget]\n    mode: manual\n  - name: bundle\n    repos: [gadget]\n    mode: solo\nrepos:\n  - name: widget\n  - name: gadget\n"),
+        ("two_products_first_lists_no_repos", true, "name: a\nproducts:\n  - name: bundle\n    mode: manual\n  - name: bundle\n    repos: [widget]\nrepos:\n  - name: widget\n"),
+        ("second_document", false, "name: a\nrepos:\n  - name: widget\n---\nname: b\nrepos:\n  - name: gadget\n"),
+        ("mode_block_text", false, "name: a\nproducts:\n  - name: bundle\n    mode: |\n      manual\n"),
+        ("mode_block_empty", false, "name: a\nproducts:\n  - name: bundle\n    mode: |\n"),
     ];
 
     /// The names, modes, repos and extra-reviewer answers the shell's readers give over each fixture, one
@@ -483,6 +488,30 @@ for p in "$@"; do
   else printf 'X\t%s\towed\n' "$p"; fi
 done
 "#;
+
+    /// The JSON text of the probe's `J` block: its first line, and each line after it until a probe line (`N`, `M`, `R`,
+    /// `X`). The shell's own read gives one JSON document per line, and a file with two documents is two lines here.
+    fn json_block(lines: &[String]) -> String {
+        let mut out = String::new();
+        let mut inside = false;
+        for l in lines {
+            if let Some(rest) = l.strip_prefix("J\t") {
+                inside = true;
+                out.push_str(rest);
+                out.push('\n');
+            } else if inside
+                && !["N\t", "M\t", "R\t", "X\t"]
+                    .iter()
+                    .any(|t| l.starts_with(t))
+            {
+                out.push_str(l);
+                out.push('\n');
+            } else {
+                inside = false;
+            }
+        }
+        out.trim().to_string()
+    }
 
     /// The shell's answers for one fixture, as PROBE prints them.
     fn shell_lines(dir: &std::path::Path, probes: &[&str]) -> Vec<String> {
@@ -520,14 +549,12 @@ done
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("workspace.yaml"), text).unwrap();
             let lines = shell_lines(&dir, &probes);
-            let json = lines
-                .iter()
-                .find_map(|l| l.strip_prefix("J\t"))
-                .unwrap_or("");
+            // the file's JSON is every line from `J` to the first probe line: a second document is a second line of it
+            let json = json_block(&lines);
             let root = if json.is_empty() {
                 None
             } else {
-                json::parse(json).ok()
+                json::parse(&json).ok()
             };
             let shell_names: Vec<String> = lines
                 .iter()

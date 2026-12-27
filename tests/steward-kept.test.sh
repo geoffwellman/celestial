@@ -308,3 +308,43 @@ test_team_sweep_says_and_writes_what_main_does() {
     || { echo "the fixture said nothing: $(cat "$T/main.r/mail")" >&2; rc=1; }
   sp_teardown; return "$rc"
 }
+
+# --- a failed program of the team read is a failed read (b281, the reviewer's gap). Each jq the read runs is made to fail
+# once, after printing a partial line: the pass says `bad`, keeps nothing, and the next pass says what the read says with
+# nothing failing. The events jq is the one an unread file would make a normal answer of (its failure read as no events).
+_KT_REAL_JQ="$(command -v jq)"
+_kt_jq_stub() { # <pattern>: the next jq whose arguments hold <pattern> prints a partial line and exits 1, once
+  mkdir -p "$T/stub"
+  printf '%s' "$1" > "$T/stub/pattern"; : > "$T/stub/armed"
+  cat > "$T/stub/jq" <<'SH'
+#!/bin/bash
+pattern="$(< "$T/stub/pattern")"
+case "$*" in
+  *"$pattern"*)
+    if [ -e "$T/stub/armed" ]; then rm -f "$T/stub/armed"; printf 'lead\tpartial\n'; exit 1; fi ;;
+esac
+exec "$_KT_REAL_JQ" "$@"
+SH
+  chmod +x "$T/stub/jq"
+  export _KT_REAL_JQ T
+  PATH="$T/stub:$PATH"; export PATH
+}
+_kt_jq_fails_once() { # <pattern>
+  _kt_fixture || return 1
+  local full ref rc=0
+  full="$(_kt_real_read "$_KT_DIR" checkout "$_KT_N")"
+  ref="$(printf '%s\n' "$full" | grep -v '^until')"
+  _kt_jq_stub "$1"
+  _kt_answer "$_KT_N"
+  [ "${_TEAM_OUT%%$'\t'*}" = bad ] || { echo "$1: the failed read was not said as bad: $(printf %q "$_TEAM_OUT")" >&2; rc=1; }
+  _steward_team_recorded "team-read/alpha/checkout" && { echo "$1: a failed read was kept" >&2; rc=1; }
+  _kt_answer "$((_KT_N + 1))"
+  [ "$_TEAM_OUT" = "$ref" ] || { echo "$1: the second pass does not say what the read says: $(printf %q "$_TEAM_OUT")" >&2; rc=1; }
+  _steward_team_recorded "team-read/alpha/checkout" || { echo "$1: the good read was not kept" >&2; rc=1; }
+  [ ! -e "$T/stub/armed" ] || { echo "$1: the failure never ran" >&2; rc=1; }
+  rm -rf "$T"; return "$rc"
+}
+test_team_read_says_bad_and_keeps_nothing_when_the_team_jq_fails() { _kt_jq_fails_once "/team.json"; }
+test_team_read_says_bad_and_keeps_nothing_when_the_verdicts_jq_fails() { _kt_jq_fails_once 'if type == "array"'; }
+test_team_read_says_bad_and_keeps_nothing_when_the_events_jq_fails() { _kt_jq_fails_once "events.jsonl"; }
+test_team_read_says_bad_and_keeps_nothing_when_the_main_jq_fails() { _kt_jq_fails_once "--arg feature"; }
