@@ -196,6 +196,77 @@ test_offload_keeps_it_here_when_the_sandbox_cannot_take_it() {
   rm -rf "$T"
 }
 
+# The repo's one offload sandbox made and then stopped here for idleness -> $id; _meta <state> is its provider's word for it.
+_off_stopped() {
+  _off --provider fake --heavy -- true >/dev/null 2>&1 || return 1
+  id="$(jq -r 'select(.purpose == "offload") | .id' "$SB"/receipts/*.json | head -1)"
+  jq '.state = "stopped" | .life.stopped_by = "host"' "$SB/receipts/$id.json" >"$T/r" && mv "$T/r" "$SB/receipts/$id.json"
+}
+_off_meta() { jq --arg s "$1" '.state = $s' "$T/fake/fake-$id/meta.json" >"$T/m" && mv "$T/m" "$T/fake/fake-$id/meta.json"; }
+_off_made() { grep -c '^create ' "$T/fake/calls.log"; }
+
+# DAYTONA DELETES AN IDLE SANDBOX soon after it stops, while the receipt still says stopped: the provider's word that it is gone is
+# enough to make another. An agent's own sandbox of the same repo is not offload's to judge, deleted or not.
+test_offload_replaces_a_sandbox_its_provider_deleted() {
+  _off_setup || return 1
+  local id word rc agent="sbx-1-agent" l
+  for word in deleted destroyed; do
+    rm -rf "$SB/receipts" "$T/fake"
+    _off_stopped || { echo "no sandbox was made"; return 1; }
+    jq --arg i "$agent" '.id = $i | .purpose = "agent" | .provider_id = "fake-" + $i' "$SB/receipts/$id.json" > "$SB/receipts/$agent.json"
+    cp -r "$T/fake/fake-$id" "$T/fake/fake-$agent"
+    _off_meta "$word"; cp "$T/fake/fake-$id/meta.json" "$T/fake/fake-$agent/meta.json"
+    # the decision goes to a sandbox, and a dry run records nothing
+    l="$(_route --provider fake -- cargo test --workspace)"
+    assert_contains "$l" "sandbox (fake)" || return 1
+    assert_eq "$(jq -r .state "$SB/receipts/$id.json")" stopped || return 1
+    rc=0; _off --provider fake --heavy -- cat README >"$T/out" 2>"$T/err" || rc=$?
+    assert_eq "$rc $(cat "$T/out")" "0 one" || { cat "$T/err"; return 1; }
+    assert_eq "$(grep -c "fake deleted the repo's sandbox $id: it is recorded as lost" "$T/err")" 1 || { cat "$T/err"; return 1; }
+    assert_eq "$(jq -r '.state + " " + .note' "$SB/receipts/$id.json")" "lost deleted at fake" || return 1
+    assert_eq "$(_off_made)" 2 || return 1
+    assert_eq "$(jq -r .state "$SB/receipts/$agent.json")" stopped || { echo "an agent's sandbox was written off"; return 1; }
+    # the new one is the repo's from then on
+    rc=0; _off --provider fake --heavy -- true >/dev/null 2>"$T/err" || rc=$?
+    assert_eq "$rc $(_off_made)" "0 2" || { cat "$T/err"; return 1; }
+  done
+  rm -rf "$T"
+}
+
+# Anything but the provider's plain word that it is gone leaves the receipt as it is, and makes no second sandbox.
+test_offload_never_writes_off_a_sandbox_on_another_answer() {
+  _off_setup || return 1
+  local id word rc
+  _off_stopped || { echo "no sandbox was made"; return 1; }
+  for word in deleting destroying archived error lost unheard-of; do
+    _off_meta "$word"
+    rc=0; _off --provider fake --heavy -- true >/dev/null 2>"$T/err" || rc=$?
+    assert_eq "$word $rc $(jq -r .state "$SB/receipts/$id.json") $(_off_made)" "$word 125 stopped 1" || { cat "$T/err"; return 1; }
+  done
+  # deleted, but the provider cannot be asked
+  _off_meta deleted
+  rc=0; (export CEL_SANDBOX_FAKE_FAIL=status; _off --provider fake --heavy -- true) >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc $(jq -r .state "$SB/receipts/$id.json") $(_off_made)" "125 stopped 1" || { cat "$T/err"; return 1; }
+  assert_contains "$(cat "$T/err")" "could not be asked about" || return 1
+  rm -rf "$T"
+}
+
+# Offloads started together, their sandbox deleted: one makes the new one, the others use it.
+test_offloads_at_once_make_one_new_sandbox() {
+  _off_setup || return 1
+  local id n
+  _off_stopped || { echo "no sandbox was made"; return 1; }
+  _off_meta deleted
+  for n in 1 2 3 4; do
+    (_off --provider fake --heavy -- sh -c 'cat README' >"$T/out.$n" 2>"$T/err.$n"; echo $? >"$T/rc.$n") &
+  done
+  wait
+  assert_eq "$(cat "$T"/rc.?  | paste -sd' ')" "0 0 0 0" || { cat "$T"/err.?; return 1; }
+  assert_eq "$(cat "$T"/out.? | paste -sd' ')" "one one one one" || return 1
+  assert_eq "$(_off_made)" 2 || { echo "sandboxes made: $(_off_made), the first and one new wanted"; cat "$T"/err.?; return 1; }
+  rm -rf "$T"
+}
+
 test_offload_runs_in_the_sandbox_streams_output_returns_the_exit_and_books_each_run() {
   _off_setup || return 1
   local rc out err head id
