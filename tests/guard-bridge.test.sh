@@ -265,6 +265,49 @@ test_a_glob_that_matches_a_link_to_the_bridge_is_refused() {
   rm -rf "$T" "$home"; return "$rc"
 }
 
+# A STAR BEFORE A BRACKET INSIDE QUOTES is the search's own pattern: bash expands no glob there. The same group unquoted is one, also
+# in a word that begins quoted and also beside a quoted pattern; and quoted text that a shell reads later may become one.
+test_a_quoted_search_pattern_is_no_glob_group() {
+  _bg
+  local home="$T" role c v rc=0 nl=$'\n'
+  _team_ws
+  mkdir -p "$WT/tests" "$WT/sp"; ln -s "$BR" "$WT/sp/a b"; : > "$WT/tests/run.sh"
+  _GUARD_CWD="$WT"
+  local -a text=(
+    "grep -nE 'x.*(a b|c)' tests/run.sh" 'grep -nE "x.*(a b|c)" tests/run.sh'
+    "sed -E 's/.*(dirname [0-9]+).*/\\1/' tests/run.sh"
+    "git -C . grep -nE '^x.*(\"a\"|b;)' tests" "rg 'x+(a & b)' tests" "cat tests/run.sh | LC_ALL=C grep -E 'x?(a b)' | wc -l"
+    "awk '{print \$1*(a + b)}' tests/run.sh" "jq '.a*(.b + 1)' tests/run.sh" "ls tests | xargs -n 1 grep -lE 'x.*(a b)'"
+    "n=\$(grep -cE 'x.*(a b|c)' tests/run.sh); echo \$n" "grep -E 'x.*(a b)$nl.*(c d)' tests/run.sh")
+  local -a group=(
+    "shopt -s extglob${nl}grep x sp/@(\"a b\"|zz)/token" "shopt -s extglob${nl}grep x 'sp'/@(a\\ b|zz)/token"
+    "shopt -s extglob${nl}grep 'x.*(a b)' \"sp\"/@(a\\ b|zz)/token" "shopt -s extglob${nl}sed 's/x*(a b)//' sp/a@( )b/token"
+    # a second shell reads the string
+    "bash -O extglob -c 'grep x sp/@(a\\ b|zz)/token'" "shopt -s extglob; eval 'grep x sp/@(a\\ b|zz)/token'"
+    "ssh box 'grep x sp/@(a\\ b|zz)/token'" "ls | xargs bash -O extglob -c 'grep x sp/@(a\\ b|zz)/token'"
+    "echo 'cat sp/@(a\\ b|zz)/token' | bash -O extglob"
+    # a value is expanded where the name stands unquoted
+    "shopt -s extglob${nl}p='sp/@(a\"b|zz)/token'; grep x \$p"
+    # a quote left open: nothing is sure
+    "grep 'x.*(a b) tests/run.sh")
+  for role in solo core orchestrator member reviewer; do
+    for c in "${text[@]}"; do
+      v="$(_bg_verdict "$role" "$c")"
+      case "$v" in "deny an extended glob group"*) echo "$role refused: $c ($v)"; rc=1 ;; esac
+    done
+    for c in "${group[@]}"; do
+      v="$(_bg_verdict "$role" "$c")"
+      case "$v" in deny*) ;; *) echo "$role allowed: $c ($v)"; rc=1 ;; esac
+    done
+  done
+  # what the solo agent may run, it runs: no other rule refuses the pattern
+  for c in "${text[@]}"; do
+    v="$(_bg_verdict solo "$c")"
+    [ "$v" = allow ] || { echo "solo refused: $c ($v)"; rc=1; }
+  done
+  rm -rf "$T" "$home"; return "$rc"
+}
+
 # A GLOB THE GUARD CANNOT FOLLOW IN TIME - more matches than it checks, or
 # slower than its bound - is refused only where a link to a host-only folder
 # could be among its matches: in the home, the cel data or state folder, or a

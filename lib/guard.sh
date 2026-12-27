@@ -227,6 +227,18 @@ function firstword(x,   n, a, i) {
   return i <= n ? a[i] : ""
 }
 function base(w) { sub(/^.*\//, "", w); return w }
+# Is this command, as far as it is read, one that takes a quoted word as a pattern or a program of its own: a search or a
+# filter, also behind xargs?
+function filter(x,   n, a, i, w, re) {
+  re = "^([ezf]?grep|rg|g?sed|[gmn]?awk|jq|yq)$"
+  w = base(firstword(x))
+  if (w ~ re) return 1
+  n = split(words(x), a, " ")
+  if (w == "git") { for (i = 2; i <= n; i++) if (a[i] == "grep") return 1; return 0 }
+  if (w != "xargs") return 0
+  for (i = 2; i <= n; i++) { w = base(a[i]); if (w ~ /sh$/) return 0; if (w ~ re) return 1 }
+  return 0
+}
 # Is this command a data sink for a heredoc it reads?
 function sink(x,   w) {
   w = words(x); sub(/ .*/, "", w)
@@ -327,7 +339,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
   split("", st); split("", cf); split("", pc); split("", ac); split("", cl); split("", cur); split("", qt)
   split("", hd); split("", hq); split("", hs); split("", hid); split("", hseg); split("", hc); split("", ssep); split("", tg)
   d = 0; st[0] = "T"; cf[0] = 0; pc[0] = 0; cl[0] = 0; cur[0] = ""; qt[0] = 0; ws = 1; wb = 0; out = ""
-  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0
+  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark)
   for (li = 1; li <= nl; li++) {
     line = L[li]; m = length(line); cont = 0
     if (hact) {
@@ -344,6 +356,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       c = substr(line, ci, 1); nx = substr(line, ci + 1, 1); pv = ci > 1 ? substr(line, ci - 1, 1) : ""; t = st[d]
       # quoted text: a separator in one handed to a shell as code ends a command
       if (t == "S" || t == "Q" || t == "D") {
+        if (GROUPS && c == "(" && !cf[d] && pv ~ /[@?*+!]/ && filter(cur[cl[d]])) mark[li, ci] = 1
         if (cf[d] && (c == ";" || c == "|" || c == "(" || c == ")" || (c == "&" && nx != ">" && pv != ">" && pv != "<"))) { brk(c); continue }
       }
       if (t == "S") { if (c == "\047") pop(); emit(c); continue }
@@ -469,6 +482,15 @@ function rerun(   n, a, h, nt, T, i, j, again) {
 END {
   nl = split(s, L, "\n")
   for (pass = 0; pass < 8; pass++) { lex(); if (!rerun()) break }
+  # GROUPS: the text itself, less the brackets marked in it; as it is when this reading is not sure of it
+  if (GROUPS) {
+    if (!(bad || d != 0 || hact || pass == 8)) {
+      for (k in mark) { split(k, at, SUBSEP); L[at[1]] = substr(L[at[1]], 1, at[2] - 1) "\004" substr(L[at[1]], at[2] + 1) }
+      s = L[1]; for (i = 2; i <= nl; i++) s = s "\n" L[i]
+    }
+    printf "%s", s
+    exit
+  }
   # not sure of it: every newline and separator ends a command
   if (bad || d != 0 || hact || pass == 8) {
     gsub(/\\\n/, "", s)
@@ -493,6 +515,13 @@ _guard_lines() { # <command> [join] [top] -> the commands it runs, one per line
   s="${t//$'\\\n'/}"; s="${s//\$\(/$'\n'}"; s="${s//\$\[/$'\n'}"
   s="${s//\$\{[[:space:]|]/$'\n'}"
   printf '%s' "${s//[;&|()\`]/$'\n'}"
+}
+# THE TEXT WITHOUT THE BRACKETS OF A QUOTED PATTERN. Bash expands no glob inside quotes, so in `grep -E 'x.*(a b|c)' f` the `*(` is
+# the search's own. Its `(` is written \004 where the word is an argument of a search or a filter (awk's filter()), which reads it
+# and hands it to no shell. Every other quoted `*(` stays: a string for a second shell (bash -c, eval, ssh), a value given to a
+# name, or what echo prints can be read by a shell later, as a glob.
+_guard_quoted_groups() { # <text> -> _GQG
+  _GQG="$(printf '%s' "$1" | LC_ALL=C awk -v GROUPS=1 "$_GUARD_LINES_AWK" 2>/dev/null)" && [ -n "$_GQG" ] || _GQG="$1"
 }
 # EVAL OF A NAME THE LINE SETS: `c="git push ..."; eval "$c && true"` runs the text the line gave c, in plain sight, so the reader
 # is handed eval's text with each $c and ${c} in it - wherever it stands, quoted or not, and in single quotes too (eval expands
@@ -3668,13 +3697,19 @@ _GUARD_GLOB_BOUND_DENY="deny this glob matches more than $_GUARD_GLOB_CAP files,
 # read by bash as one word and by the guard as pieces. No attempt is made to
 # read its quoting: the line is refused when the text before such a group
 # starts where a link to a host-only folder could live (_guard_glob_local,
-# against every folder the line runs in); elsewhere it runs.
+# against every folder the line runs in); elsewhere it runs. A quoted pattern's
+# bracket opens no group (_guard_quoted_groups).
 _guard_extglob_unread() { # <text, groups kept whole by _guard_extglob_protect> -> 0 when one starts there
   local s="$1" re='([^[:space:];&|<>]*)[@?*+!]\(' p d i
   local -a ds
   local -A dirs=()
   [[ "$s" =~ $re ]] || return 1
+  if [[ "$s" == *[\'\"]* ]]; then
+    _guard_quoted_groups "$s"
+    [[ "$_GQG" =~ $re ]] || return 1
+  else _GQG="$s"; fi
   _guard_walk "$s"
+  s="$_GQG"
   for i in "${!_GW_DIRS[@]}"; do
     IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
     for d in "${ds[@]}"; do dirs[$d]=1; done
