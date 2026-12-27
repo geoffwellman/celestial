@@ -10,10 +10,12 @@
 //! way, with no resolution naming it, and its count is one plus the updates
 //! that name it. Ids are compared as their JSON text.
 
-use crate::db::{self, Store};
+use crate::db;
+use crate::mailboxes::cursor_places;
 use cel_format::cursor::{coord, Cursor};
 use cel_format::json::Value;
 use cel_format::mailboxes::Mailboxes;
+use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
@@ -32,20 +34,22 @@ pub struct Meaning {
 /// cursor (None: it has read nothing yet, so everything is unread).
 type Reader = (String, String, Option<Cursor>);
 
-/// The readers of `ws`: every cursor, and every recipient without one.
-fn readers(mb: &dyn Mailboxes, ws: &str, recipients: &BTreeSet<String>) -> io::Result<Vec<Reader>> {
-    let mut out: Vec<Reader> = Vec::new();
-    for name in mb.cursors(ws)? {
-        let who = coord(&name).map_or_else(|| name.clone(), |(r, _)| r);
-        let cur = mb.cursor_named(ws, &name)?;
-        out.push((name, who, cur));
-    }
+/// The readers of a workspace: every cursor with its place (None: no place), and every
+/// recipient without one.
+fn readers(cursors: Vec<(String, Option<Cursor>)>, recipients: &BTreeSet<String>) -> Vec<Reader> {
+    let mut out: Vec<Reader> = cursors
+        .into_iter()
+        .map(|(name, cur)| {
+            let who = coord(&name).map_or_else(|| name.clone(), |(r, _)| r);
+            (name, who, cur)
+        })
+        .collect();
     for r in recipients {
         if !out.iter().any(|(k, _, _)| k == r) {
             out.push((r.clone(), r.clone(), None));
         }
     }
-    Ok(out)
+    out
 }
 
 /// The mail each reader can have unread, by whom it is addressed to: the id
@@ -133,18 +137,23 @@ pub fn of_files(mb: &dyn Mailboxes, ws: &str) -> io::Result<Meaning> {
         return Ok(Meaning::default());
     };
     let recs: Vec<&Value> = scan.entries.iter().map(|e| &e.value).collect();
+    let mut cursors = Vec::new();
+    for name in mb.cursors(ws)? {
+        let cur = mb.cursor_named(ws, &name)?;
+        cursors.push((name, cur));
+    }
     let mut recipients: BTreeSet<String> = recs
         .iter()
         .filter_map(|v| v.get_str("to"))
         .filter(|t| *t != "all" && !t.is_empty())
         .map(str::to_string)
         .collect();
-    for name in mb.cursors(ws)? {
-        if let Some((r, _)) = coord(&name) {
-            recipients.insert(r);
-        }
-    }
-    let rs = readers(mb, ws, &recipients)?;
+    recipients.extend(
+        cursors
+            .iter()
+            .filter_map(|(name, _)| coord(name).map(|(r, _)| r)),
+    );
+    let rs = readers(cursors, &recipients);
     let mut mail = Addressed::default();
     for (at, v) in recs.iter().enumerate() {
         if let (true, Some(to), Some(id)) = (
@@ -163,11 +172,8 @@ pub fn of_files(mb: &dyn Mailboxes, ws: &str) -> io::Result<Meaning> {
 
 /// The meaning of `ws` as the store reads it: the candidates come from the
 /// store's own indexed columns, the rest by the same rules.
-pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
-    let Some(c) = store.open_read(ws)? else {
-        return Ok(Meaning::default());
-    };
-    if !db::mailbox_exists(&c)? {
+pub fn of_store(c: &Connection) -> io::Result<Meaning> {
+    if !db::mailbox_exists(c)? {
         return Ok(Meaning::default());
     }
     let parse = |sql: &str, args: &[&str]| -> io::Result<Vec<Value>> {
@@ -180,6 +186,10 @@ pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
         Ok(raws.iter().filter_map(|r| db::value_of(r)).collect())
     };
     let every = parse("SELECT raw FROM mail WHERE rec = 1 ORDER BY seq", &[])?;
+    let cursors: Vec<(String, Option<Cursor>)> = cursor_places(c)?
+        .into_iter()
+        .map(|(name, place)| (name, Some(place)))
+        .collect();
     let mut recipients: BTreeSet<String> = {
         let mut st = c
             .prepare("SELECT DISTINCT to_ FROM mail WHERE rec = 1 AND to_ IS NOT NULL AND to_ <> 'all' AND to_ <> ''")
@@ -191,13 +201,13 @@ pub fn of_store(store: &Store, ws: &str) -> io::Result<Meaning> {
             .map_err(io::Error::other)?;
         set
     };
-    for name in store.cursors(ws)? {
-        if let Some((r, _)) = coord(&name) {
-            recipients.insert(r);
-        }
-    }
+    recipients.extend(
+        cursors
+            .iter()
+            .filter_map(|(name, _)| coord(name).map(|(r, _)| r)),
+    );
     let recs: Vec<&Value> = every.iter().collect();
-    let rs = readers(store, ws, &recipients)?;
+    let rs = readers(cursors, &recipients);
     // The unread rows: whom each is for and what is no resolution, straight
     // from the store's columns; the cursor then decides, as it does for files.
     let mut mail = Addressed::default();

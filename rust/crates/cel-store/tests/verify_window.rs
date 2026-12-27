@@ -34,11 +34,16 @@ fn touch(p: &Path) {
 
 /// A `verify` child that pauses before it reads the files for the meaning.
 fn paused_verify(d: &Path, mark: &Path, go: &Path) -> Child {
+    paused_verify_at(d, "verify-reading", mark, go)
+}
+
+/// A `verify` child that pauses at `step`.
+fn paused_verify_at(d: &Path, step: &str, mark: &Path, go: &Path) -> Child {
     child_cmd(
         d,
         "verify",
         &[
-            ("CEL_STORE_PAUSE", Path::new("verify-reading")),
+            ("CEL_STORE_PAUSE", Path::new(step)),
             ("CEL_STORE_MARK", mark),
             ("CEL_STORE_GO", go),
         ],
@@ -96,6 +101,28 @@ fn a_steward_look_inside_a_verify_is_not_a_failure_of_that_verify() {
     let verify = paused_verify(&d, &m, &g);
     wait_at(&m);
     done(reconcile(&d, WS), "reconcile");
+    touch(&g);
+    assert_eq!(
+        ran(verify.wait_with_output().unwrap()).said,
+        "CHILD said verified",
+        "the verify passes"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A prune between the two store reads of a verify (a record of before the switch moves from
+/// the mailbox to the archive) is not counted twice: the verify reads one moment of the store.
+/// Red under the mutation "the store is read without one transaction": each read then sees
+/// the prune, so the record is counted in the mailbox and again in the archive.
+#[test]
+fn a_prune_between_the_reads_of_a_verify_is_not_a_difference() {
+    let d = folder("verify-prune");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let (m, g) = (d.join("mark"), d.join("go"));
+    let verify = paused_verify_at(&d, "verify-between-reads", &m, &g);
+    wait_at(&m);
+    prune_steps_back(&d);
     touch(&g);
     assert_eq!(
         ran(verify.wait_with_output().unwrap()).said,

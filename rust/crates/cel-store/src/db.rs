@@ -568,6 +568,19 @@ pub(crate) fn meta_get(conn: &Connection, key: &str) -> io::Result<Option<String
         .io()
 }
 
+/// The keys of the meta table that start with `prefix`, in key order.
+pub(crate) fn meta_keys(conn: &Connection, prefix: &str) -> io::Result<Vec<String>> {
+    let mut st = conn
+        .prepare("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")
+        .io()?;
+    let keys = st
+        .query_map([prefix], |r| r.get::<_, String>(0))
+        .io()?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .io()?;
+    Ok(keys)
+}
+
 pub(crate) fn meta_put(conn: &Connection, key: &str, value: &str) -> io::Result<()> {
     conn.execute(
         "INSERT INTO meta (key, value) VALUES (?1, ?2) \
