@@ -200,6 +200,7 @@ function emit(x) { if (!qt[d]) { out = out x; cur[cl[d]] = cur[cl[d]] x } }
 # A command ends; <sep> is what ended it ("|" a pipe, "n" a newline).
 function brk(sep) { out = out "\n"; nseg++; ssep[nseg] = sep; cur[cl[d]] = ""; ws = 1; wb = 0 }
 function push(t, code, closer) {
+  if (t == "C" || t == "B") subs = 1
   d++; st[d] = t; cf[d] = code; pc[d] = 0; ac[d] = closer
   if (t == "T" || t == "C" || t == "B" || t == "A") { cl[d] = d; cur[d] = ""; qt[d] = 0 } else { cl[d] = cl[d - 1]; qt[d] = t == "H" || qt[d - 1] }
 }
@@ -227,18 +228,54 @@ function firstword(x,   n, a, i) {
   return i <= n ? a[i] : ""
 }
 function base(w) { sub(/^.*\//, "", w); return w }
-# Is this command, as far as it is read, one that takes a quoted word as a pattern or a program of its own: a search or a
-# filter, also behind xargs, or gh with a jq program?
-function filter(x,   n, a, i, w, re) {
-  re = "^([ezf]?grep|rg|g?sed|[gmn]?awk|jq|yq)$"
-  w = base(firstword(x))
-  if (w ~ re) return 1
-  n = split(words(x), a, " ")
-  if (w == "git") { for (i = 2; i <= n; i++) if (a[i] == "grep") return 1; return 0 }
-  if (w == "gh") return x ~ /[ \t](-q|--jq)[ \t=]/
-  if (w != "xargs") return 0
-  for (i = 2; i <= n; i++) { w = base(a[i]); if (w ~ /sh$/) return 0; if (w ~ re) return 1 }
-  return 0
+# A search or a filter by the name it is run as: bare, or in a system folder.
+function filtername(w) { return w ~ /^(\/(usr\/)?(local\/)?bin\/)?([ezf]?grep|rg|g?sed|[gmn]?awk|jq|yq)$/ }
+# GROUPS: is this command, as far as it is read, one that takes a quoted word as a pattern or a program of its own: a search or a
+# filter, also behind xargs, or gh with a jq program? Only a plain spelling is: with a quote before the name, an option of a
+# wrapper's (`env -u grep bash`) or one of git's that sets something (`git -c alias.z=... z grep`), it is not.
+function filter(x,   n, a, i) {
+  sub(/^[ \t]+/, "", x); n = split(x, a, /[ \t]+/); i = 1
+  while (i <= n) {
+    if (a[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=[^\047"\\]*$/ || a[i] ~ /^(if|then|else|elif|do|while|until|!|\{|command|nohup)$/ || a[i] ~ /^(\/usr\/bin\/)?time$/) i++
+    else if (a[i] ~ /^(\/usr\/bin\/)?timeout$/ && a[i + 1] ~ /^[0-9.]+[smhd]?$/) i += 2
+    else break
+  }
+  if (filtername(a[i])) return 1
+  if (a[i] == "git") {
+    for (i++; a[i] == "-C" || a[i] == "--no-pager"; i++) if (a[i] == "-C") i++
+    return a[i] == "grep"
+  }
+  if (a[i] == "gh") return x ~ /[ \t](-q|--jq)[ \t=]/
+  if (a[i] != "xargs") return 0
+  for (i++; i <= n && a[i] ~ /^-/; i++) if (a[i] ~ /^-[IdaEnPLs]$/) i++
+  return filtername(a[i])
+}
+# GROUPS: does what the line's searches and filters print stay out of every shell? They can print their quoted words (sed's and
+# awk's programs, jq's strings), and a shell that reads those has the group unquoted. So, over the whole line:
+# - a pipe leads only into a command that prints or counts what it is given: no shell, no `read`, no compound command;
+# - nothing gives a filter's name another meaning (a function, an alias, PATH), and no second shell is told to know such groups;
+# - when the line writes a file, it reads none back into a shell: no $(...), read, source or eval, and nothing is run that could be it.
+# What stands inside a $(...), a <(...) or a heredoc is never marked at all (lex).
+function stays(   n, a, j, w, p, x, files) {
+  if (defs || feeds || s ~ /extglob|BASHOPTS|ksh/) return 0
+  n = split(out, a, "\n"); files = wrote
+  for (j = 1; j <= n; j++) {
+    w = base(firstword(a[j])); x = " " words(a[j]) " "
+    if (x ~ /^ (function|alias|hash|enable|coproc|trap) / || x ~ / (PATH|BASH_ENV)=/) return 0
+    if (w == "tee" || (w ~ /^(g?sed|yq|gawk)$/ && x ~ / (-[A-Za-z]*i|--in-place)/) || (w ~ /sed$/ && x ~ /[^A-Za-z]w [^ ]/) \
+        || (w ~ /awk$/ && a[j] ~ />/)) files = 1
+    if (ssep[j] != "|" || filter(a[j + 1])) continue
+    p = words(a[j + 1]); while (sub(/^[A-Za-z_][A-Za-z0-9_]*=[^ ]* /, "", p)) { }
+    sub(/ .*/, "", p)
+    if (base(p) !~ /^(cat|tee|wc|head|tail|sort|uniq|cut|tr|column|fold|fmt|nl|tac|rev|paste|base64|md5sum|sha1sum|sha256sum|sha512sum|diff|cmp)$/) return 0
+  }
+  if (!files) return 1
+  if (subs) return 0
+  for (j = 1; j <= n; j++) {
+    p = firstword(a[j]); w = base(p)
+    if (runner(w) || w ~ /^(read|mapfile|readarray|select)$/ || p ~ /^\$/ || (p ~ /\// && p !~ /^\/(usr\/)?(local\/)?bin\//)) return 0
+  }
+  return 1
 }
 # Is this command a data sink for a heredoc it reads?
 function sink(x,   w) {
@@ -265,11 +302,15 @@ function targets(x,   n, a, i, w, t, tee, r) {
   }
   return r
 }
+# A command that runs a file it is named, or makes one ready to run.
+function runner(w) {
+  return w ~ /^(chmod|bash|sh|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|source|\.|python[0-9.]*|perl|ruby|node|nodejs|php|deno|bun|awk|gawk|mawk|nawk|crontab|at|batch|eval|xargs|install)$/
+}
 # Does this command run the file <t> (or hand it to something that does)?
 function executes(x, t,   n, a, i, w) {
   w = base(firstword(x))
   if (w == t) return 1
-  if (w !~ /^(chmod|bash|sh|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|source|\.|python[0-9.]*|perl|ruby|node|nodejs|php|deno|bun|awk|gawk|mawk|nawk|crontab|at|batch|eval|xargs|install)$/) return 0
+  if (!runner(w)) return 0
   n = split(words(x), a, " ")
   for (i = 2; i <= n; i++) if (base(a[i]) == t) return 1
   return 0
@@ -340,7 +381,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
   split("", st); split("", cf); split("", pc); split("", ac); split("", cl); split("", cur); split("", qt)
   split("", hd); split("", hq); split("", hs); split("", hid); split("", hseg); split("", hc); split("", ssep); split("", tg)
   d = 0; st[0] = "T"; cf[0] = 0; pc[0] = 0; cl[0] = 0; cur[0] = ""; qt[0] = 0; ws = 1; wb = 0; out = ""
-  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark)
+  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark); subs = 0; defs = 0; feeds = 0; wrote = 0
   for (li = 1; li <= nl; li++) {
     line = L[li]; m = length(line); cont = 0
     if (hact) {
@@ -357,7 +398,8 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       c = substr(line, ci, 1); nx = substr(line, ci + 1, 1); pv = ci > 1 ? substr(line, ci - 1, 1) : ""; t = st[d]
       # quoted text: a separator in one handed to a shell as code ends a command
       if (t == "S" || t == "Q" || t == "D") {
-        if (GROUPS && c == "(" && !cf[d] && pv ~ /[@?*+!]/ && filter(cur[cl[d]])) mark[li, ci] = 1
+        # a here-string is input, which a filter prints: its brackets, and any after it, stay
+        if (GROUPS && c == "(" && !cf[d] && !cl[d] && !hact && pv ~ /[@?*+!]/ && !index(cur[0], "<<<") && filter(cur[0])) mark[li, ci] = 1
         if (cf[d] && (c == ";" || c == "|" || c == "(" || c == ")" || (c == "&" && nx != ">" && pv != ">" && pv != "<"))) { brk(c); continue }
       }
       if (t == "S") { if (c == "\047") pop(); emit(c); continue }
@@ -441,8 +483,8 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == ";") { brk(";"); continue }
       if (c == "(" && TOP && pv == "=" && !ws) { emit(c); push("R", 0, ")"); continue }
       # a ( right after < or > opens a process substitution: a frame the ) of which closes like $(...) does, so a # after it is part of the word
-      if (c == "(" && (pv == "<" || pv == ">")) { push("C", 0, ")"); brk("("); continue }
-      if (c == "(") { pc[d]++; brk("("); continue }
+      if (c == "(" && (pv == "<" || pv == ">")) { if (pv == ">") feeds = 1; push("C", 0, ")"); brk("("); continue }
+      if (c == "(") { if (pv != "=" && substr(line, ci) ~ /^\([ \t]*\)/) defs = 1; pc[d]++; brk("("); continue }
       if (c == ")") {
         if (t == "C" && pc[d] == 0) { brk(")"); pop(); emit(c); ws = 0; continue }
         if (pc[d] > 0) pc[d]--
@@ -450,6 +492,8 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       }
       if (c == "[") wb++
       else if (c == "]" && wb > 0) wb--
+      # a file is written, unless it is /dev/null or the > only copies a descriptor
+      if (c == ">" && nx != ">" && (pv == "<" || substr(line, ci + 1) !~ /^(&[0-9-]+|[|&]?[ \t]*\/dev\/null)([ \t;&|)]|$)/)) wrote = 1
       emit(c)
       if (c == " " || c == "\t" || c == "<" || c == ">") { ws = 1; wb = 0 } else ws = 0
     }
@@ -483,9 +527,9 @@ function rerun(   n, a, h, nt, T, i, j, again) {
 END {
   nl = split(s, L, "\n")
   for (pass = 0; pass < 8; pass++) { lex(); if (!rerun()) break }
-  # GROUPS: the text itself, less the brackets marked in it; as it is when this reading is not sure of it
+  # GROUPS: the text itself, less the brackets marked in it; as it is when this reading is not sure of it, or of where they are printed
   if (GROUPS) {
-    if (!(bad || d != 0 || hact || pass == 8)) {
+    if (!(bad || d != 0 || hact || pass == 8) && stays()) {
       for (k in mark) { split(k, at, SUBSEP); L[at[1]] = substr(L[at[1]], 1, at[2] - 1) "\004" substr(L[at[1]], at[2] + 1) }
       s = L[1]; for (i = 2; i <= nl; i++) s = s "\n" L[i]
     }
@@ -518,11 +562,11 @@ _guard_lines() { # <command> [join] [top] -> the commands it runs, one per line
   printf '%s' "${s//[;&|()\`]/$'\n'}"
 }
 # THE TEXT WITHOUT THE BRACKETS OF A QUOTED PATTERN. Bash expands no glob inside quotes, so in `grep -E 'x.*(a b|c)' f` the `*(` is
-# the search's own. Its `(` is written \004 where the word is an argument of a search or a filter (awk's filter()), which reads it
-# and hands it to no shell. Every other quoted `*(` stays: a string for a second shell (bash -c, eval, ssh), a value given to a
-# name, or what echo prints can be read by a shell later, as a glob.
+# the search's own. Its `(` is written \004 where the word is an argument of a search or a filter (awk's filter()) and nothing in
+# the line hands what that prints to a shell (awk's stays()). Every other quoted `*(` stays: a string for a second shell (bash -c,
+# eval, ssh), a value given to a name, a here-string, or what echo prints can be read by a shell later, as a glob.
 _guard_quoted_groups() { # <text> -> _GQG
-  _GQG="$(printf '%s' "$1" | LC_ALL=C awk -v GROUPS=1 "$_GUARD_LINES_AWK" 2>/dev/null)" && [ -n "$_GQG" ] || _GQG="$1"
+  _GQG="$(printf '%s' "$1" | LC_ALL=C awk -v GROUPS=1 -v J=' ' "$_GUARD_LINES_AWK" 2>/dev/null)" && [ -n "$_GQG" ] || _GQG="$1"
 }
 # EVAL OF A NAME THE LINE SETS: `c="git push ..."; eval "$c && true"` runs the text the line gave c, in plain sight, so the reader
 # is handed eval's text with each $c and ${c} in it - wherever it stands, quoted or not, and in single quotes too (eval expands

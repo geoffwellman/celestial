@@ -266,10 +266,11 @@ test_a_glob_that_matches_a_link_to_the_bridge_is_refused() {
 }
 
 # A STAR BEFORE A BRACKET INSIDE QUOTES is the search's own pattern: bash expands no glob there. The same group unquoted is one, also
-# in a word that begins quoted and also beside a quoted pattern; and quoted text that a shell reads later may become one.
+# in a word that begins quoted and also beside a quoted pattern; and quoted text that a shell reads later may become one, also when
+# it is a filter that prints it. Each refused line is refused without its `extglob` too: the agent's own shell may have it on.
 test_a_quoted_search_pattern_is_no_glob_group() {
   _bg
-  local home="$T" role c v rc=0 nl=$'\n'
+  local home="$T" role c v bare rc=0 nl=$'\n' G='sp/@(a\ b|zz)/token' H='sp/@(a;b|zz)/token'
   _team_ws
   mkdir -p "$WT/tests" "$WT/sp"; ln -s "$BR" "$WT/sp/a b"; : > "$WT/tests/run.sh"
   _GUARD_CWD="$WT"
@@ -279,7 +280,9 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "git -C . grep -nE '^x.*(\"a\"|b;)' tests" "rg 'x+(a & b)' tests" "cat tests/run.sh | LC_ALL=C grep -E 'x?(a b)' | wc -l"
     "awk '{print \$1*(a + b)}' tests/run.sh" "jq '.a*(.b + 1)' tests/run.sh" "ls tests | xargs -n 1 grep -lE 'x.*(a b)'"
     "gh pr view 5 --json state,mergedAt -q '.state+\" \"+(.mergedAt//\"\")'" "gh pr view 5 --json state --jq='.a*(.b + 1)'"
-    "n=\$(grep -cE 'x.*(a b|c)' tests/run.sh); echo \$n" "grep -E 'x.*(a b)$nl.*(c d)' tests/run.sh")
+    "grep -E 'x.*(a b)$nl.*(c d)' tests/run.sh" "/usr/bin/timeout 9 grep -E 'x.*(a b)' tests/run.sh 2>/dev/null | sort | head -3"
+    "for f in tests/*; do grep -E 'x.*(a b)' \$f; done | sort | uniq -c" "n=\$(ls tests | wc -l); if ! grep -qE 'x.*(a b)' tests/run.sh; then echo \$n; fi"
+    "grep -nE 'x.*(a b|c)' tests/run.sh > out.txt 2>&1; head -3 out.txt" "sed -i 's/x*(a b)//' tests/run.sh")
   local -a group=(
     "shopt -s extglob${nl}grep x sp/@(\"a b\"|zz)/token" "shopt -s extglob${nl}grep x 'sp'/@(a\\ b|zz)/token"
     "shopt -s extglob${nl}grep 'x.*(a b)' \"sp\"/@(a\\ b|zz)/token" "shopt -s extglob${nl}sed 's/x*(a b)//' sp/a@( )b/token"
@@ -290,7 +293,29 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "shopt -s extglob${nl}gh pr view 5 --json state -q .state sp/@(\"a b\"|zz)/token"
     # a value is expanded where the name stands unquoted
     "shopt -s extglob${nl}p='sp/@(a\"b|zz)/token'; grep x \$p"
-    # a quote left open: nothing is sure
+    # a filter prints it, and a shell reads what it prints: by a pipe,
+    "sed -n p <<<'cat $G' | bash -O extglob" "grep . <<<'cat $G' | bash -O extglob" "jq -rn '\"cat sp/@(a b|zz)/token\"' | bash -O extglob"
+    "awk 'BEGIN{print \"cat sp/@(a\\\\ b|zz)/token\"}' | bash -O extglob" "{ sed 's/^/cat sp\\/@(a b|zz)\\/token/' f; } | bash -O extglob"
+    "sed 's/^/cat sp\\/@(a b|zz)\\/token/' f | tee log | bash -O extglob" "sed 's/^/sp\\/@(a b|zz)\\/token/' f | while read -r p; do cat \$p; done"
+    "sed 's/^/sp\\/@(a b|zz)\\/token/' f | { head -1; read -r p; cat \$p; }"
+    # by a substitution,
+    "bash -O extglob <(sed -n p <<<'cat $G')" "sed 's/^/cat sp\\/@(a b|zz)\\/token/' f > >(bash -O extglob)"
+    "exec > >(bash -O extglob); sed 's/^/cat sp\\/@(a b|zz)\\/token/' f"
+    "shopt -s extglob; eval \"\$(sed -n p <<<'cat $G')\"" "bash -O extglob -c \"\$(sed -n p <<<'cat $G')\""
+    "shopt -s extglob${nl}p=\$(sed -n p <<<'$H'); cat \$p" "shopt -s extglob${nl}cat \$(sed 's/^/sp\\/@(a b|zz)\\/token/' f)"
+    "shopt -s extglob${nl}read -r p < <(sed -n p <<<'$H'); cat \$p" "n=\$(grep -cE 'x.*(a b|c)' tests/run.sh); echo \$n"
+    # by a file,
+    "sed -n p <<<'cat $G' > x.sh; bash -O extglob x.sh" "sed 's/^/cat sp\\/@(a b|zz)\\/token/' f > x.sh; bash -O extglob x.sh"
+    "sed 's/^/cat sp\\/@(a b|zz)\\/token/' f >> x.sh; . ./x.sh" "sed 's/^/sp\\/@(a b|zz)\\/token/' f > x; read -r p < x; cat \$p"
+    "sed 's/^/sp\\/@(a b|zz)\\/token/' f > x; p=\$(<x); cat \$p" "{ sed 's/^/cat sp\\/@(a b|zz)\\/token/' f; } > x.sh; ./x.sh"
+    "sed -i 's/^/cat sp\\/@(a b|zz)\\/token/' x.sh; source x.sh" "awk '{print \"cat sp/@(a b|zz)/token\" > \"x.sh\"}' f; . ./x.sh"
+    "sed -n 's/^/cat sp\\/@(a b|zz)\\/token/w x.sh' f; . ./x.sh"
+    # or the command is no filter after all
+    "grep() { bash -O extglob -c \"\$1\"; }; grep 'cat $G'" "function grep { eval \"\$1\"; }; grep 'cat $G'"
+    "alias grep=eval${nl}grep 'cat $G'" "PATH=.:\$PATH; grep 'cat $G'" "./grep 'cat $G'" "env -u grep run 'cat $G'"
+    "p='x grep' run 'cat $G'" "git -c alias.z='!cat $G' z grep" "ls | xargs -I grep run 'cat $G'")
+  # (a quote left open last: nothing is sure)
+  group+=(
     "grep 'x.*(a b) tests/run.sh")
   for role in solo core orchestrator member reviewer; do
     for c in "${text[@]}"; do
@@ -301,6 +326,11 @@ test_a_quoted_search_pattern_is_no_glob_group() {
       v="$(_bg_verdict "$role" "$c")"
       case "$v" in deny*) ;; *) echo "$role allowed: $c ($v)"; rc=1 ;; esac
     done
+  done
+  for c in "${group[@]}"; do
+    bare="${c//shopt -s extglob[;$nl]/}"; bare="${bare// -O extglob/}"
+    v="$(_bg_verdict solo "$bare")"
+    case "$v" in deny*) ;; *) echo "solo allowed, without extglob: $bare ($v)"; rc=1 ;; esac
   done
   # what the solo agent may run, it runs: no other rule refuses the pattern
   for c in "${text[@]}"; do
