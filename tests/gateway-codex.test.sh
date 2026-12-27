@@ -390,7 +390,7 @@ test_native_omp_start_registers_the_gateway_provider_beside_the_launch_env() {
   local -a GATEWAY_ENV=(); local PROFILE_VIA=""
   # omp's own catalog is not on this box: the seam is the catalog file.
   export CEL_OMP_CATALOG_FILE="$T/catalog.json"
-  _run_profile_gateway_setup omp omp-worker 0 1 sess-1 || { _gwc_teardown; return 1; }
+  _run_profile_gateway_setup omp omp-worker 0 1 || { _gwc_teardown; return 1; }
   assert_eq "${#GATEWAY_ENV[@]}" 2
   assert_eq "$(yq -r '.providers | has("celgw-codex")' "$T/omp/models.yml")" true
   assert_eq "$(yq -r '.providers | has("celgw")' "$T/omp/models.yml")" true

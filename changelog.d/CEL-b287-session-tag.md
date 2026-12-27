@@ -1,0 +1,2 @@
+### Fixed
+- An agent `cel` starts sends its own name to the gateway as its session tag, whoever launched it. It used to send its launcher's: every Pi agent that core or another agent started said `core`, and as the gateway keeps one account per tag, they all used one Claude account until it was full. An agent keeps its tag, and so its account, through a restart. A Pi agent in a sandbox sends its name too; it sent none. It takes effect as each agent is next started.

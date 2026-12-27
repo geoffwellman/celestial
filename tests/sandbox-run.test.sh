@@ -594,7 +594,7 @@ test_sandbox_run_a_pi_agent_gets_no_host_hook_the_proxys_model_and_its_terminal(
   ! grep -q 'ompgw' "$TMUX_FAKE_DIR/args" || { echo "the host gateway's provider went in"; _srun_down; return 1; }
   grep -qx "PI_CODING_AGENT_DIR=$root/state/pi" "$TMUX_FAKE_DIR/env" || { cat "$TMUX_FAKE_DIR/env"; _srun_down; return 1; }
   jq -e '.providers["cel-proxy"] | .baseUrl == "http://127.0.0.1:8318" and .api == "anthropic-messages"
-      and .apiKey == "$ANTHROPIC_AUTH_TOKEN" and .authHeader == true
+      and .apiKey == "$ANTHROPIC_AUTH_TOKEN" and .authHeader == true and .headers == {"x-session-id": "widget-orch"}
       and ([.models[].id] | sort) == ["claude-opus-5-5", "m1"]' "$root/state/pi/models.json" >/dev/null \
     || { echo "models.json:"; cat "$root/state/pi/models.json"; _srun_down; return 1; }
   # The key it names is the capped token, which is on no argument.

@@ -1189,7 +1189,7 @@ YAML
 # exactly as they were: no door in the launch line.
 test_before_pools_apply_the_claude_words_name_the_gateway_and_its_key_file() {
   _claude_gw_ws
-  _run_gateway_env claude gcl 1 sess-before
+  _run_gateway_env claude gcl 1
   assert_eq "${GATEWAY_ENV[0]}" "ANTHROPIC_BASE_URL=http://127.0.0.1:8317" || { _pools_clean; return 1; }
   assert_eq "${GATEWAY_ENV[1]}" "ANTHROPIC_AUTH_TOKEN=\"\$(cat '$(_gateway_key_file)')\"" || { _pools_clean; return 1; }
   _pools_clean
@@ -1201,7 +1201,7 @@ test_applied_claude_words_name_the_door_and_the_workspace_token_file_never_its_v
   _claude_gw_ws; _pools_apply
   gateway_door_token_ensure alpha || { _pools_clean; return 1; }
   local tok; tok="$(cat "$(gateway_door_token_file alpha)")"
-  PROFILE_POOL_WS=alpha _run_gateway_env claude gcl 1 sess-after || { _pools_clean; return 1; }
+  PROFILE_POOL_WS=alpha _run_gateway_env claude gcl 1 || { _pools_clean; return 1; }
   assert_eq "${GATEWAY_ENV[0]}" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { _pools_clean; return 1; }
   assert_eq "${GATEWAY_ENV[1]}" "ANTHROPIC_AUTH_TOKEN=\"\$(cat '$(gateway_door_token_file alpha)')\"" || { _pools_clean; return 1; }
   ! grep -qF "$tok" <<<"${GATEWAY_ENV[*]}" || { echo "the door token is in the launch words"; _pools_clean; return 1; }
