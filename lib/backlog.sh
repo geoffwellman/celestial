@@ -508,18 +508,31 @@ _backlog_age() { # <iso-utc> -> "12m", "3h", "2d"
 # when the backend cannot answer, the cache with its age said on stderr. A
 # backend this cel does not have is refused outright - that is configuration,
 # not an outage.
-_backlog_items() { # <wsdir> <product> <verb> -> items JSON
-  local b out cached at
-  b="$(backlog_backend "$1" "$2")" || return 1
+# THE NAMING LINE of a list --all that cannot read one product's file or backend (b237): plain text, on stderr, the product and the
+# file that cannot be read - or the backend, where it keeps no file. A partial answer is status 1 (cel decide list's convention).
+_backlog_unread_say() { # <backlog|archive> <product> <file-or-"the X backend">
+  printf "cel backlog list: %s's %s (%s) cannot be read\n" "$2" "$1" "$3" >&2
+}
+
+_backlog_items() { # <wsdir> <product> <verb> -> items JSON; status 3 when `list --all` shows the cache of a product it cannot read
+  local b out cached at where
+  b="$(backlog_backend "$1" "$2")" || { [ "$3" != list ] || [ "${BL_ALL:-0}" != 1 ] || _backlog_unread_say backlog "$2" "its backlog backend in workspace.yaml"; return 1; }
   if out="$(backlog_op list "$1" "$2" '{}')"; then
     _backlog_cache_put "$1" "$2" "$b" "$out"
     printf '%s\n' "$out"; return 0
   fi
+  # the naming line of a list --all (BL_ALL): only the list verb reads so, and the status says the answer is partial
+  where="the $b backend"; [ "$b" != file ] || where="$(_backlog_file_path "$1" "$2")"
   cached="$(jq -c 'select(type == "object" and (.items | type) == "array")' "$(_backlog_cache_file "$1" "$2")" 2>/dev/null)" || cached=""
-  [ -n "$cached" ] || { printf "cel backlog %s: the %s backend did not answer for %s and there is no cache - nothing to show\n" "$3" "$b" "$2" >&2; return 1; }
+  if [ -z "$cached" ]; then
+    printf "cel backlog %s: the %s backend did not answer for %s and there is no cache - nothing to show\n" "$3" "$b" "$2" >&2
+    [ "$3" != list ] || [ "${BL_ALL:-0}" != 1 ] || _backlog_unread_say backlog "$2" "$where"
+    return 1
+  fi
   at="$(jq -r '.at // ""' <<<"$cached")"
   printf "cel backlog %s: the %s backend did not answer for %s - showing the cache from %s ago (%s)\n" "$3" "$b" "$2" "$(_backlog_age "$at")" "$at" >&2
   jq -c '.items' <<<"$cached"
+  if [ "$3" = list ] && [ "${BL_ALL:-0}" = 1 ]; then _backlog_unread_say backlog "$2" "$where"; return 3; fi
 }
 
 _backlog_refresh_cache() { # <wsdir> <product> - after a write; best-effort
@@ -900,7 +913,7 @@ _backlog_pos() { # <verb> <count> <usage>
 
 _backlog_do_list() {
   _backlog_pos list 0 "list [--status s[,s]] [--done] [--archived] [--all] [--json]"
-  local st='null' s p items all='[]' products shown=0 done_n what
+  local st='null' s p items all='[]' products shown=0 done_n what lrc unread=0
   if [ -n "$BL_STATUS" ] && [ "$BL_DONE" = 1 ]; then _backlog_fail "cel backlog list: --done and --status both choose statuses - pass one"; fi
   if [ -n "$BL_STATUS" ]; then
     for s in ${BL_STATUS//,/ }; do
@@ -914,8 +927,15 @@ _backlog_do_list() {
   if [ "$BL_ALL" = 1 ]; then products="$(ws_product_names "$BL_WS")"; else products="$BL_P"; fi
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    # One product's refusal is said and the rest are still listed.
-    items="$(_backlog_read_list "$BL_WS" "$p" "$BL_ARCHIVED")" || { [ "$BL_ALL" = 1 ] && continue; exit 1; }
+    # One product's refusal is said and the rest are still listed. A product whose file cannot be read is named on stderr
+    # (--all); its cache, when it has one, is listed too, and the answer is partial: status 1.
+    # (errexit: a failing substitution in an assignment would end the whole command, so the status is taken with ||)
+    lrc=0; items="$(_backlog_read_list "$BL_WS" "$p" "$BL_ARCHIVED")" || lrc=$?
+    case "$lrc" in
+      0) ;;
+      3) [ "$BL_ALL" = 1 ] && unread=1 ;;
+      *) if [ "$BL_ALL" = 1 ]; then unread=1; continue; fi; exit 1 ;;
+    esac
     done_n=0
     if [ -z "$BL_STATUS" ] && [ "$BL_DONE" = 0 ] && [ "$BL_ARCHIVED" = 0 ]; then
       done_n="$(jq '[.[] | select(.status == "accepted" or .status == "landed" or .status == "dropped")] | length' <<<"$items")"
@@ -940,6 +960,7 @@ _backlog_do_list() {
   [ "$BL_JSON" = 1 ] || [ "$BL_ALL" = 0 ] || [ "$shown" = 1 ] \
     || printf "no product in workspace '%s' has backlog items%s\n" "$(ws_name "$BL_WS")" "${BL_STATUS:+ that are $BL_STATUS}"
   [ "$BL_JSON" = 0 ] || printf '%s\n' "$all"
+  [ "$unread" = 0 ] || return 1
 }
 
 _backlog_do_show() {
@@ -988,15 +1009,23 @@ _backlog_do_sync() {
 
 # THE LIST OF ITEMS. A list reads the working file, or with --archived the
 # archive, which a backend without one refuses by name.
-_backlog_read_list() { # <wsdir> <product> <archived 0|1> -> items JSON
-  local out rc=0 b
+_backlog_read_list() { # <wsdir> <product> <archived 0|1> -> items JSON; status 1 when it cannot be read, 3 when --all shows its cache
+  local out rc=0 b what file
   if [ "$3" = 0 ]; then _backlog_items "$1" "$2" list; return; fi
   out="$(backlog_op archived "$1" "$2" '{}')" || rc=$?
   case "$rc" in
     0) printf '%s' "$out" ;;
     5) b="$(backlog_backend "$1" "$2" 2>/dev/null)" || b=backend
        printf 'cel backlog list: the %s backend keeps no archive\n' "$b" >&2; return 1 ;;
-    *) printf "cel backlog list: %s's archive could not be read\n" "$2" >&2; return 1 ;;
+    *) if [ "${BL_ALL:-0}" != 1 ]; then printf "cel backlog list: %s's archive could not be read\n" "$2" >&2; return 1; fi
+       # the archive is read after the working file, and cannot be read while that is broken: then the working file is the one named
+       b="$(backlog_backend "$1" "$2" 2>/dev/null)" || { _backlog_unread_say backlog "$2" "its backlog backend in workspace.yaml"; return 1; }
+       what=archive; file="the $b backend"
+       if [ "$b" = file ]; then
+         file="$(_backlog_archive_path "$1" "$2")"
+         if ! _backlog_doc_read "$(_backlog_file_path "$1" "$2")" "$2" >/dev/null 2>&1; then what=backlog; file="$(_backlog_file_path "$1" "$2")"; fi
+       fi
+       _backlog_unread_say "$what" "$2" "$file"; return 1 ;;
   esac
 }
 

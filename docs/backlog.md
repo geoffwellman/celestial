@@ -196,6 +196,25 @@ note) and the cache.
 
 A product with no items has no file, and reading it creates nothing.
 
+**A product that cannot be read.** A file that is not a backlog is refused
+for reads as well as writes. `cel backlog list --all` (with `--archived` and/or
+`--json`) then does not stop: it lists the other products, and names the one
+it cannot read on stderr, in one plain line with the file:
+
+```
+cel backlog list: shop's backlog (/ws/.cel/products/shop/backlog.yaml) cannot be read
+cel backlog list: shop's archive (/ws/.cel/products/shop/backlog.archive.yaml) cannot be read
+```
+
+The working list reads the archive only with `--archived`, so a broken archive
+is named by `--archived` alone; a broken working file is named by `--archived`
+too, as the archive cannot be read past it. The status is 1 for such a partial
+answer, as `cel decide list` and `cel inbox export --all-workspaces` give for
+one unreadable workspace. A product's cache is shown as its items were (see
+[the cache](#the-cache)) and it is named all the same. `--json` keeps its shape:
+the items as an array, with the named product's cached items when it has a
+cache. A refused backend is named the same way.
+
 **The backend seam.** Each backend implements six ops (`caps`, `list`, `get`,
 `create`, `update`, `link`). A backend may also implement three more for an
 archive: `archive`, `restore` and `archived`. Each op takes one JSON request and
