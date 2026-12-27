@@ -68,7 +68,17 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # to 9652 with that, and the proc root read inline in the pane lookup (run.sh) took it to 9632. A cut, not a fixture gap.
 # The rebase of this stack onto origin/main took it from 9632 to 9552 (three runs, the same each time): a measured
 # count at the rebased head, not a new cut.
-QP_BOUND=9552
+# THE REVIEW SWEEP SKIPS A REPO AS IT WAS (b281 part 5a): a repo's stamp (rust steps/review.rs: its workspace files,
+# its checkout's origin, its listing, its nudge records, the window, the installed build) holds from the pass that
+# sent nothing until the earliest time it read, so the steady state's counted pass asks no bridge question for it.
+# The third tick is counted (see the test): the second does the full work its stamps then record. A stamp holds an hour
+# at most (review.rs STAMP_MAX_SECS).
+# THE SOLO SWEEP'S LOOK (b281 part 5b, lib/steward-legacy.sh _steward_solo_owes): a solo repo's pass is not run when
+# nothing in it can send a nudge or write a state record - every approved PR's ready key recorded, every changes
+# verdict's key recorded or its idle set-aside inside its day. This same test on origin/main's code (7d009a4ba) and on this
+# head: solo_sweep 5796 -> 707 starts (most of the 707 are the look's own bash subshells, about 35 per repo over this
+# fixture's 20 repos), review_sweep 754 -> 574, everything else 3002 -> 3001. The bound fell from 9552 to 4282: a cut.
+QP_BOUND=4282
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
@@ -394,6 +404,10 @@ _qp_tally() {
 test_quiet_pass_on_a_made_up_box_starts_no_more_than_its_bound() {
   _qp_box || return 1
   _qp_shim || { echo "the image has no C compiler for the start counter" >&2; return 1; }
+  # THE COUNTED PASS IS THE THIRD (b281 part 5a): the first sends every nudge the box is owed, and the second
+  # does the full work its own repos' stamps then record (a stamp is kept only by a pass that sent nothing).
+  # The third is the steady state a box's passes are in.
+  _qp_tick
   _qp_tick
   : > "$QP_LOG"
   # THE STUB'S LIFE (b281): the stub answers for 60 s from when it starts (tests/lib/quota-stub.sh), so a counted

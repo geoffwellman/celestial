@@ -240,7 +240,9 @@ sp_snapshot() { # <out dir>
       # started and boot (b262) and watch (b268) are the runtime's own, with no bash before them: its unit tests have them
       jq -c 'del(.started, .boot, .watch) | .ts |= type | .load |= type | .mem_pct |= type | .swap_pct |= type' "$f" >> "$o/state"; continue ;;
     esac
-    awk -v now="$(date +%s)" '{
+    # review-stamp-* is the native review sweep's own record of a repo it passed over (b281 part 5a): the bash
+    # sweep it was ported from never wrote one, so it is no rule and is left out of the comparison.
+    awk -v now="$(date +%s)" '/^review-stamp-/ { next } {
       for (i = 1; i <= NF; i++) if (length($i) == 10 && $i ~ /^[0-9]+$/ && $i > now - 86400 && $i <= now + 60) $i = "<clock>"
       print
     }' "$f" >> "$o/state"

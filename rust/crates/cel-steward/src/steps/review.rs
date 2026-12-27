@@ -27,6 +27,13 @@
 //! and the nudge itself (`_steward_pr_nudge`, shared with the solo sweep).
 //! What the bash read with jq is read here, failing where jq failed: a jq
 //! error ended its stream there (the rows before it were read).
+//!
+//! A REPO AS IT WAS IS NOT ASKED AGAIN (b281 part 5a). Each repo's pass is
+//! stamped by its inputs (`read_inputs`, `stamp_of`: the workspace files, the
+//! checkout's origin, the listing, the nudge records, the window), read before
+//! any bridge call. A pass that sent nothing keeps its stamp until the earliest
+//! time it read (a nudge window's end, a ticket's day of grace); a pass that
+//! acted, or any repo whose stamp cannot be read, keeps none.
 
 use super::{tsv_rows, Step};
 use crate::state::window;
@@ -59,6 +66,7 @@ fn must(t: &mut Tick, argv: &[&str]) -> Step<String> {
 #[allow(clippy::too_many_arguments)]
 fn nudge(
     t: &mut Tick,
+    quiet: &mut Quiet,
     wsdir: &str,
     repo: &str,
     pr: &str,
@@ -69,10 +77,15 @@ fn nudge(
 ) -> Step<()> {
     // `_steward_pr_nudge` returns at once for a key recorded inside its window
     // (its held check and its due check change nothing on that path), so the
-    // window is read here and the call is not made.
+    // window is read here and the call is not made. Such a key is a time limit
+    // the repo's stamp must wait for: its window ends at the record plus the window.
     if t.state.recorded_within(key, window()) {
+        if let Some(at) = t.state.value(key).and_then(|v| v.parse::<i64>().ok()) {
+            quiet.until = quiet.until.min(at + window());
+        }
         return Ok(());
     }
+    quiet.acted = true;
     let ws = t.ask(&["ws_name", wsdir])?.out;
     t.b.run_env(
         crate::REUSE,
@@ -120,6 +133,18 @@ fn sweep(t: &mut Tick) -> Step<()> {
             continue;
         }
         for repo in t.words(&["ws_repo_names", &wsdir])? {
+            // A REPO AS IT WAS IS NOT ASKED AGAIN BEFORE ITS TIME (b281 part 5a): its stamp (repo_stamp) is
+            // computed from what the sweep reads of it, before any bridge call; while the stamp recorded by the
+            // last pass that ended well still holds and no time limit it read has passed, the repo is skipped.
+            let now = cel_format::time::epoch_secs();
+            let key = format!("review-stamp-{ws}-{repo}");
+            let stamp = repo_stamp(t, &ws, &wsdir, &repo);
+            if let Some(h) = stamp {
+                if stamp_holds(&t.state.record(&key), h, now) {
+                    continue;
+                }
+            }
+            let mut quiet = Quiet::default();
             let slug = slug(&must(t, &["ws_repo_get", &wsdir, &repo, "url"])?);
             if slug.is_empty() {
                 continue;
@@ -138,9 +163,12 @@ fn sweep(t: &mut Tick) -> Step<()> {
                 .collect::<Vec<_>>()
                 .join("|");
             let tcanon = must(t, &["ws_repo_get", &wsdir, &repo, "prefix"])?;
-            let linear = t.ask(&["ws_ticket", &wsdir, "system"])?.out == "linear";
+            let system = t.ask(&["ws_ticket", &wsdir, "system"])?;
+            // a setting that could not be read is not "no tickets": the pass leaves out the
+            // ticket nudges, and no stamp says that there was nothing to send
+            quiet.acted |= system.status != 0;
+            let linear = system.out == "linear";
             if linear && !tprefix.is_empty() {
-                let now = cel_format::time::epoch_secs();
                 for row in tsv_rows(&ticket_rows(&prs), 4) {
                     let [unum, ubranch, uage, uhead] = &row[..] else {
                         continue;
@@ -151,10 +179,13 @@ fn sweep(t: &mut Tick) -> Step<()> {
                     let born = cel_format::time::parse_iso(uage)
                         .unwrap_or_else(cel_format::time::epoch_secs);
                     if (now - born) / 86400 < 1 {
+                        // the grace ends a day after the PR was opened: a time limit the stamp waits for
+                        quiet.until = quiet.until.min(born + 86400);
                         continue;
                     }
                     nudge(
                         t,
+                        &mut quiet,
                         &wsdir,
                         &repo,
                         unum,
@@ -180,6 +211,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
                 if review == "APPROVED" {
                     nudge(
                         t,
+                        &mut quiet,
                         &wsdir,
                         &repo,
                         num,
@@ -193,6 +225,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
                 } else if review == "CHANGES_REQUESTED" {
                     nudge(
                         t,
+                        &mut quiet,
                         &wsdir,
                         &repo,
                         num,
@@ -206,6 +239,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
                 } else if test_int(failing).is_some_and(|n| n > 0) {
                     nudge(
                         t,
+                        &mut quiet,
                         &wsdir,
                         &repo,
                         num,
@@ -218,9 +252,189 @@ fn sweep(t: &mut Tick) -> Step<()> {
                     )?;
                 }
             }
+            // the repo's pass ended well and sent nothing: its stamp is kept, until the earliest time it read or
+            // an hour, whichever is first - and only if its inputs are the same once the pass has run (a file
+            // that changed during the pass leaves no stamp of the text before it)
+            if let Some(h) = stamp {
+                if !quiet.acted && settled(Some(h), repo_stamp(t, &ws, &wsdir, &repo)) {
+                    let (hex, until) = (
+                        format!("{h:016x}"),
+                        held_until(quiet.until, now).to_string(),
+                    );
+                    let _ = t.state.set(&key, &[hex.as_str(), until.as_str()]);
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// What one repo's pass read and did: whether it sent or started anything,
+/// and the earliest moment one of the time limits it read passes. Nothing it
+/// read is due before that moment.
+struct Quiet {
+    acted: bool,
+    until: i64,
+}
+
+impl Default for Quiet {
+    fn default() -> Quiet {
+        Quiet {
+            acted: false,
+            until: i64::MAX,
+        }
+    }
+}
+
+/// The inputs of one repo's pass, as its stamp reads them, each read where the
+/// sweep reads it: `workspace.yaml` and its gitignored `workspace.local.yaml`
+/// overlay (ws_repo_get, ws_repo_prefixes, ws_repo_prefix, ws_ticket,
+/// ws_repo_names, ws_name, and the merged view _yqr_ws reads); the checkout's
+/// `.git/config`, where the origin of a repo that declares no url is kept; the
+/// listing the prefetch handed to solo_owned_prs_put, so the PRs' heads, reviews,
+/// checks, labels and creation times; the nudge records of this repo's PRs in the
+/// state file (every line with a `#`: a nudge key is `<slug>#<n>-<kind>`); and the
+/// nudge window (CEL_STEWARD_WINDOW). The roster is not an input: it is read only
+/// when a nudge is attempted, and an attempt leaves no stamp.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Inputs {
+    /// The stamp's own format, and the installed cel (its build commit): the
+    /// same inputs can have another answer after an install.
+    format: u32,
+    build: String,
+    ws: String,
+    wsdir: String,
+    repo: String,
+    window: i64,
+    yaml: Vec<u8>,
+    local: Option<Vec<u8>>,
+    git: Option<Vec<u8>>,
+    listing: String,
+    nudges: String,
+}
+
+/// The format of a stamp: bump it when what a stamp reads changes.
+const STAMP_FORMAT: u32 = 1;
+
+/// FNV-1a over every input, each length-prefixed (so two different lists of
+/// inputs never make one byte string), with an absent file told from an empty one.
+fn stamp_of(i: &Inputs) -> u64 {
+    fn put(h: &mut u64, bytes: &[u8]) {
+        for c in (bytes.len() as u64).to_le_bytes().iter().chain(bytes) {
+            *h ^= *c as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    fn opt(h: &mut u64, b: &Option<Vec<u8>>) {
+        match b {
+            None => put(h, &[0]),
+            Some(b) => {
+                put(h, &[1]);
+                put(h, b);
+            }
+        }
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    put(&mut h, &i.format.to_le_bytes());
+    put(&mut h, i.build.as_bytes());
+    put(&mut h, i.ws.as_bytes());
+    put(&mut h, i.wsdir.as_bytes());
+    put(&mut h, i.repo.as_bytes());
+    put(&mut h, i.window.to_string().as_bytes());
+    put(&mut h, &i.yaml);
+    opt(&mut h, &i.local);
+    opt(&mut h, &i.git);
+    put(&mut h, i.listing.as_bytes());
+    put(&mut h, i.nudges.as_bytes());
+    h
+}
+
+/// A file read where its absence is an answer: Some(None) when it does not
+/// exist, None when it cannot be read.
+fn optional(path: &str) -> Option<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(b) => Some(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+/// The inputs of one repo's pass, or None where any of them cannot be read
+/// or stamped: a listing the prefetch did not hand over (a failed or partial
+/// forge answer), a checkout that is a worktree or a file (its origin is kept
+/// elsewhere), or a state file that cannot be read.
+fn read_inputs(
+    ws: &str,
+    wsdir: &str,
+    repo: &str,
+    listing: Option<&String>,
+    state: &std::path::Path,
+) -> Option<Inputs> {
+    let listing = listing?.clone();
+    // A mergeable still UNKNOWN is the forge working it out: a partial answer, never kept.
+    if listing.contains("\"mergeable\":\"UNKNOWN\"") {
+        return None;
+    }
+    let yaml = std::fs::read(format!("{wsdir}/workspace.yaml")).ok()?;
+    let local = optional(&format!("{wsdir}/workspace.local.yaml"))?;
+    let gitdir = format!("{wsdir}/repos/{repo}/.git");
+    let git = match std::fs::metadata(&gitdir) {
+        Err(_) => None,
+        Ok(m) if m.is_dir() => Some(std::fs::read(format!("{gitdir}/config")).ok()?),
+        Ok(_) => return None,
+    };
+    let text = match std::fs::read_to_string(state) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    let mut nudges: Vec<&str> = text.lines().filter(|l| l.contains('#')).collect();
+    nudges.sort_unstable();
+    Some(Inputs {
+        format: STAMP_FORMAT,
+        build: cel_format::build::COMMIT.to_string(),
+        ws: ws.to_string(),
+        wsdir: wsdir.to_string(),
+        repo: repo.to_string(),
+        window: window(),
+        yaml,
+        local,
+        git,
+        listing,
+        nudges: nudges.join("\n"),
+    })
+}
+
+/// The longest a stamp holds: an input that was missed costs a repo one full
+/// pass an hour, never a PR waiting for good.
+const STAMP_MAX_SECS: i64 = 3600;
+
+/// The time a stamp recorded at `now` holds to: the earliest time its pass read,
+/// and at most an hour on.
+fn held_until(until: i64, now: i64) -> i64 {
+    until.min(now + STAMP_MAX_SECS)
+}
+
+/// True when the stamp read before a pass is the one read after it: the pass
+/// changed none of what it stamps, so the stamp may be recorded.
+fn settled(before: Option<u64>, after: Option<u64>) -> bool {
+    before.is_some() && before == after
+}
+
+/// True when the record a pass left - the stamp and the earliest time it read -
+/// still holds: the same stamp, and now before that time.
+fn stamp_holds(record: &[String], stamp: u64, now: i64) -> bool {
+    let [hex, until, ..] = record else {
+        return false;
+    };
+    hex == &format!("{stamp:016x}") && until.parse::<i64>().is_ok_and(|u| now < u)
+}
+
+/// The stamp of one repo's pass as it stands, from the tick's listing and the
+/// state file; None where an input cannot be stamped.
+fn repo_stamp(t: &Tick, ws: &str, wsdir: &str, repo: &str) -> Option<u64> {
+    let listing = t.listed.get(&format!("{wsdir}\x1f{repo}"));
+    read_inputs(ws, wsdir, repo, listing, t.state.path()).map(|i| stamp_of(&i))
 }
 
 /// `jq -e '.result.agents | type == "array"'`: a roster that was read.
@@ -731,5 +945,205 @@ mod tests {
         assert!(!roster_ok(r#"{"result":"x"}"#));
         assert_eq!(test_int(" 3"), Some(3));
         assert_eq!(test_int("h7"), None);
+    }
+
+    fn base() -> Inputs {
+        Inputs {
+            format: STAMP_FORMAT,
+            build: "abc123".into(),
+            ws: "w".into(),
+            wsdir: "/d/w".into(),
+            repo: "r".into(),
+            window: 14400,
+            yaml: b"name: w\n".to_vec(),
+            local: None,
+            git: Some(b"[remote \"origin\"]\n".to_vec()),
+            listing: "[{\"number\":1}]".into(),
+            nudges: "r#1-approved 100".into(),
+        }
+    }
+
+    /// Changing one input, and only that one, makes the recorded stamp stop
+    /// holding - the repo's work is done again - while the unchanged stamp holds.
+    fn moves(f: impl FnOnce(&mut Inputs)) {
+        let b = base();
+        let mut c = b.clone();
+        f(&mut c);
+        let recorded = [format!("{:016x}", stamp_of(&b)), "2000".to_string()];
+        assert!(stamp_holds(&recorded, stamp_of(&b), 1000));
+        assert_ne!(stamp_of(&b), stamp_of(&c));
+        assert!(!stamp_holds(&recorded, stamp_of(&c), 1000));
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_workspace_yaml() {
+        moves(|i| i.yaml = b"name: w\nrepos: []\n".to_vec());
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_local_overlay() {
+        moves(|i| i.local = Some(b"policy: {merge: self}\n".to_vec()));
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_checkout_origin() {
+        moves(|i| i.git = Some(b"[remote \"origin\"]\n\turl = x\n".to_vec()));
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_listing() {
+        moves(|i| i.listing = "[{\"number\":2}]".into());
+    }
+
+    #[test]
+    fn a_stamp_moves_with_a_nudge_record() {
+        moves(|i| i.nudges = "r#1-approved 200".into());
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_window() {
+        moves(|i| i.window = 3600);
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_workspace_name() {
+        moves(|i| i.ws = "w2".into());
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_repo_name() {
+        moves(|i| i.repo = "r2".into());
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_workspace_directory() {
+        moves(|i| i.wsdir = "/d/w2".into());
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_installed_build() {
+        moves(|i| i.build = "def456".into());
+    }
+
+    #[test]
+    fn a_stamp_moves_with_its_own_format() {
+        moves(|i| i.format = STAMP_FORMAT + 1);
+    }
+
+    #[test]
+    fn a_torn_or_unreadable_stamp_record_holds_nothing() {
+        let s = stamp_of(&base());
+        assert!(!stamp_holds(
+            &["zz".to_string(), "2000".to_string()],
+            s,
+            1000
+        ));
+        assert!(!stamp_holds(&[format!("{s:016x}")], s, 1000));
+        assert!(!stamp_holds(&[], s, 1000));
+    }
+
+    #[test]
+    fn a_stamp_holds_at_most_an_hour() {
+        let stamp = stamp_of(&base());
+        let rec = [
+            format!("{stamp:016x}"),
+            held_until(i64::MAX, 1000).to_string(),
+        ];
+        assert!(stamp_holds(&rec, stamp, 1000 + 3599));
+        assert!(!stamp_holds(&rec, stamp, 1000 + 3601));
+    }
+
+    #[test]
+    fn a_stamp_read_across_a_change_is_not_recorded() {
+        let d = scratch("settled");
+        let wsdir = d.join("w").display().to_string();
+        let listing = "[{\"number\":1,\"mergeable\":\"MERGEABLE\"}]".to_string();
+        let state = d.join("state");
+        let before = read_inputs("w", &wsdir, "r", Some(&listing), &state).map(|i| stamp_of(&i));
+        assert!(settled(before, before));
+        std::fs::write(d.join("w/workspace.yaml"), "name: w\nrepos: []\n").unwrap();
+        let after = read_inputs("w", &wsdir, "r", Some(&listing), &state).map(|i| stamp_of(&i));
+        assert!(!settled(before, after));
+        assert!(!settled(None, None));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A row the prefetch makes from a GraphQL node, as the listing holds it: the same conversion, then the same
+    /// compact text the steward reads. Its spelling of an unknown mergeable is what read_inputs refuses.
+    #[test]
+    fn a_mergeable_still_unknown_leaves_no_stamp() {
+        let d = scratch("unknown");
+        let wsdir = d.join("w").display().to_string();
+        let row = |m: &str| {
+            let n = json::parse(&format!(
+                r#"{{"number":1,"state":"OPEN","headRefOid":"h","headRefName":"b","baseRefName":"main",
+                "isDraft":false,"mergeable":"{m}","mergeStateStatus":"CLEAN","reviewDecision":null}}"#
+            ))
+            .unwrap();
+            crate::forge::gh_pr_list_json(&n).unwrap()
+        };
+        let listed = |m: &str| json::Value::Arr(vec![row(m)]).compact();
+        assert!(
+            read_inputs("w", &wsdir, "r", Some(&listed("UNKNOWN")), &d.join("state")).is_none()
+        );
+        assert!(read_inputs(
+            "w",
+            &wsdir,
+            "r",
+            Some(&listed("MERGEABLE")),
+            &d.join("state")
+        )
+        .is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_stamp_holds_only_until_its_time() {
+        let rec = [format!("{:016x}", stamp_of(&base())), "2000".to_string()];
+        assert!(stamp_holds(&rec, stamp_of(&base()), 1999));
+        assert!(!stamp_holds(&rec, stamp_of(&base()), 2000));
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "cel-steward-review-{tag}-{}-{}",
+            std::process::id(),
+            cel_format::time::epoch_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("w/repos/r/.git")).unwrap();
+        std::fs::write(d.join("w/workspace.yaml"), "name: w\n").unwrap();
+        std::fs::write(d.join("w/repos/r/.git/config"), "[remote \"origin\"]\n").unwrap();
+        d
+    }
+
+    #[test]
+    fn an_unreadable_listing_leaves_no_stamp() {
+        let d = scratch("listing");
+        let state = d.join("state");
+        assert!(read_inputs("w", &d.join("w").display().to_string(), "r", None, &state).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_checkout_that_is_a_worktree_is_not_stamped() {
+        let d = scratch("worktree");
+        std::fs::remove_dir_all(d.join("w/repos/r/.git")).unwrap();
+        std::fs::write(d.join("w/repos/r/.git"), "gitdir: /elsewhere\n").unwrap();
+        let listing = "[]".to_string();
+        let wsdir = d.join("w").display().to_string();
+        assert!(read_inputs("w", &wsdir, "r", Some(&listing), &d.join("state")).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_absent_overlay_and_absent_state_are_stamped_as_absent() {
+        let d = scratch("absent");
+        let listing = "[]".to_string();
+        let wsdir = d.join("w").display().to_string();
+        let i = read_inputs("w", &wsdir, "r", Some(&listing), &d.join("state")).unwrap();
+        assert_eq!(i.local, None);
+        assert_eq!(i.nudges, "");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

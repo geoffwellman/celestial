@@ -88,6 +88,10 @@ solo_review_get() { # <wsdir> <repo> <pr> [slot] -> the verdict object, or nothi
   jq -c --arg k "$(_solo_review_key "$2" "$3" "${4:-}")" '.[$k] // empty' "$(_solo_reviews "$1")" 2>/dev/null || true
 }
 
+# The repos the solo sweep skips this tick, by <wsdir>|<repo> (steward-legacy.sh _steward_solo_owes): the ready list
+# reads it. Empty outside the sweep.
+declare -gA _STEWARD_SOLO_SKIP
+
 # THE RULE, IN ONE PLACE. Every answer about whether a PR is approved - the
 # plain reviewer's word, one extra agent's state, the extras' object, and a
 # reviewer's row in cel pr approvals - is a jq definition here. solo_plain_approval,
@@ -368,6 +372,7 @@ solo_ready_prs() { # <wsdir> <product>
   [ "$(ws_policy "$wsdir" merge)" = self ] || return 0
   while IFS= read -r repo; do
     [ -n "$repo" ] || continue
+    [ -z "${_STEWARD_SOLO_SKIP[$wsdir|$repo]+x}" ] || continue
     prs="$(solo_owned_prs "$wsdir" "$repo" 2>/dev/null)" || continue
     while IFS=$'\t' read -r word num head pr; do
       [ "$word" = approved ] || [ "$(solo_plain_approval "$wsdir" "$repo" "$num" "$head")" = approved ] || continue
