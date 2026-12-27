@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/react/dialog"
 import { useState } from "react"
-import { tooLargeNote, visualLabel, visualRank, type Visual } from "./prs"
+import { tooLargeNote, visualLabel, visualRank, type QaNote, type Visual } from "./prs"
 
 // THE PICTURES OF A PR'S CALL (the Risk screen, Home and the Inbox): up to four thumbnails at the top of the call, a video
 // playing inline (muted, with controls), and a thumbnail opening its picture large in a dialog. Every source is the
@@ -32,16 +32,29 @@ export function noVisualsLine(ui: boolean | null): string {
 
 export const READING_LINE = "Still reading this PR's details."
 
-export function VisualStrip({ label, visuals, ui, reading = false }: { label: string; visuals: Visual[] | null; ui: boolean | null; reading?: boolean }) {
+// the recording's sentence and the builder's answer for the head, in place of the equal pictures (the Risk screen, Home, the
+// Inbox, a PR's card and its page all show them the same way)
+export function QaLines({ qa }: { qa: QaNote }) {
+  return (
+    <>
+      {qa.text && <p className="meta visuals-qa">{qa.text}</p>}
+      {qa.builder.text && <p className="meta visuals-qa">{qa.builder.text}</p>}
+    </>
+  )
+}
+
+export function VisualStrip({ label, visuals, ui, reading = false, qa = null }: { label: string; visuals: Visual[] | null; ui: boolean | null; reading?: boolean; qa?: QaNote | null }) {
   const [open, setOpen] = useState<number | null>(null)
+  const note = qa && (qa.text || qa.builder.text) ? <QaLines qa={qa} /> : null
   if (reading && !visuals?.length) return <p className="meta visuals-none">{READING_LINE}</p>
   if (visuals === null) return <p className="meta visuals-none">Pictures unavailable</p>
-  if (visuals.length === 0) return <p className="meta visuals-none">{noVisualsLine(ui)}</p>
+  if (visuals.length === 0) return note ?? <p className="meta visuals-none">{noVisualsLine(ui)}</p>
   const fits = visuals.filter((v) => !v.too_large)
   const large = visuals.filter((v) => v.too_large)
   const at = open === null ? null : fits[open]
   return (
     <div className="visuals" role="group" aria-label={`Pictures of ${label}`}>
+      {note}
       {fits.length > 0 && (
         <ul className="visual-strip">
           {thumbsOf(fits).map((v) => (

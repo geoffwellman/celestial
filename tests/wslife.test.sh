@@ -76,7 +76,7 @@ _next_id() { printf 'w%s' "$(( $(jq 'length' "$W") + 1 ))"; }
 _set() { jq "$1" "$2" >"$2.tmp" && mv "$2.tmp" "$2"; }
 case "$1 $2" in
   "workspace list")
-    printf '{"result":{"workspaces":%s}}\n' "$(jq -c '[.[] | {workspace_id, label, cwd}]' "$W")" ;;
+    printf '{"result":{"workspaces":%s}}\n' "$(jq -c '[.[] | {workspace_id, label: .label, cwd}]' "$W")" ;;
   "workspace create")
     shift 2; _log "workspace create $*"
     id="$(_next_id)"

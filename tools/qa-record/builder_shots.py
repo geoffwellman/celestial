@@ -1,4 +1,12 @@
-"""Publish a complete set of builder images without following links in the QA tree."""
+"""Publish a complete set of builder images, or one line, without following links in the QA tree.
+
+    builder_shots.py <workspace> <repo> <number> <head> <image>...
+    builder_shots.py <workspace> <repo> <number> <head> --why <one line>
+
+Pictures go to the dashboard's qa-builder-<repo>.shots folder, named for the head. The line (--why) says why there is
+nothing to see at that head: it goes to qa-builder-<repo>.why-<head>.txt in the PR's folder, beside the shots and never in
+them. Both are bound to the head, so a later head shows neither (lib/qa-record.sh cel qa shots).
+"""
 import fcntl
 import os
 from pathlib import Path
@@ -8,6 +16,7 @@ import sys
 import tempfile
 
 MAX_BYTES = 25 * 1024 * 1024  # dashboard pr-media limit
+MAX_WHY = 200  # characters in the one line
 
 
 def copy_image(src, stage, stem):
@@ -29,8 +38,8 @@ def copy_image(src, stage, stem):
     (stage / f'{stem}.{ext}').write_bytes(data)
 
 
-def publish(workspace, repo, number, head, *files):
-    sources = [Path(p).absolute() for p in files]
+def enter_pr_folder(workspace, number):
+    """Make .cel/reviews/pr-<number> (every part a plain directory, never a link) and step into it."""
     os.umask(0o077)
     os.chdir(workspace)
     for part in ('.cel', 'reviews', f'pr-{number}'):
@@ -38,6 +47,11 @@ def publish(workspace, repo, number, head, *files):
         fd = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW)
         os.fchdir(fd)
         os.close(fd)
+
+
+def publish(workspace, repo, number, head, *files):
+    sources = [Path(p).absolute() for p in files]
+    enter_pr_folder(workspace, number)
     dest = Path(f'qa-builder-{repo}.shots')
     # Only the exact final name is visible to the dashboard. Validate all
     # inputs before replacing anything; serialize submissions for this PR.
@@ -65,8 +79,22 @@ def publish(workspace, repo, number, head, *files):
             raise
 
 
+def publish_why(workspace, repo, number, head, text):
+    if not text or len(text) > MAX_WHY or text != text.strip() or any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError(f'the line must be one line of 1 to {MAX_WHY} characters')
+    enter_pr_folder(workspace, number)
+    fcntl.flock(os.open('.', os.O_DIRECTORY), fcntl.LOCK_EX)
+    fd, tmp = tempfile.mkstemp(dir='.', prefix='.why-')
+    with os.fdopen(fd, 'w', encoding='utf-8') as file:
+        file.write(text + '\n')
+    os.replace(tmp, f'qa-builder-{repo}.why-{head}.txt')
+
+
 if __name__ == '__main__':
     try:
-        publish(*sys.argv[1:])
+        if len(sys.argv) == 7 and sys.argv[5] == '--why':
+            publish_why(*sys.argv[1:5], sys.argv[6])
+        else:
+            publish(*sys.argv[1:])
     except (OSError, ValueError) as error:
         sys.exit(f'cel qa shots: {error}')

@@ -187,18 +187,134 @@ _qa_ui_files() { # <wsdir> <repo> <pr>
 # A password for one recording: letters of both cases, digits and a dash, 52 characters (a bcrypt password may hold 72).
 _qa_secret() { local s; s="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"; [ "${#s}" = 48 ] && printf 'Rec-%s' "$s"; }
 
+# THE VERDICT of a capture's pages: each page's comparison (record.mjs: same, changed, unjudged with its cause, or failed with
+# why) as the names of each kind, and the one sentence the PR and the card say. Changed pages come first in the sentence; an
+# equal page is named as equal; an unjudged one with its cause; a comparison that failed is said in its own sentence and
+# changes nothing else.
+_qa_verdict() { # <pages JSON> -> {changed, same, unjudged, failed: [{name, why}], text}
+  jq -c '
+    (map(select(.compare.state == "changed") | .name)) as $c
+    | (map(select(.compare.state == "same") | .name)) as $s
+    | (map(select(.compare.state == "unjudged") | .name)) as $u
+    | (map(select(.compare.state == "unjudged") | {name, cause: (.compare.cause // "moving"), line: (.compare.numbers.line // "")})) as $ju
+    | ($ju | map(select(.cause == "moving") | .name)) as $um
+    | (map(select(.compare.state == "unjudged" and .compare.cause == "words")
+        | (.compare.words | (.after // 0) - (.before // 0)) as $d
+        | "\(.name) (\(if $d > 0 then "new" elif $d < 0 then "gone" else "moved" end): \(.compare.words.line // ""))")) as $uw
+    | ($ju | map(select(.cause == "numbers"))) as $un
+    | ($ju | map(select(.cause == "control") | .name)) as $uc
+    | (map(select(.compare.state == "failed") | {name, why: ((.compare.why // "unknown") | sub("\\.$"; ""))})) as $f
+    | {changed: $c, same: $s, unjudged: $u, failed: $f,
+       text: ([
+         (if ($c | length) > 0 then "Changed: \($c | join(", "))." + (if ($s | length) > 0 then " Equal: \($s | join(", "))." else "" end) else "" end),
+         (if ($c | length) == 0 and ($s | length) > 0 then "No visible difference on these pages: \($s | join(", "))." else "" end),
+         (if ($uw | length) > 0 then "Only words differ: \($uw | join(", "))." else "" end),
+         (if ($um | length) > 0 then "Changes by itself: \($um | join(", "))." else "" end),
+         (if ($un | length) > 0 then "Only numbers differ: \([$un[] | "\(.name) (\(.line))"] | join(", "))." else "" end),
+         (if ($uc | length) > 0 then "Could not be checked against a second look: \($uc | join(", "))." else "" end)
+       ] + ($f | map("The comparison could not be made for \(.name): \(.why).")))
+       | map(select(. != "")) | join(" ")}' <<<"$1"
+}
+
+# THE ASK (a2): a PR whose screen code changed and whose every page is the same asks its builder ONCE, by the way cel mails
+# the product's agent (`cel inbox send`, from the steward): a picture of the state that changed (cel qa shots <repo>#<n>
+# --head <head> <image>), or one line why there is nothing to see (--why). Asked once for the PR: a marker in the workspace's
+# qa-record folder keeps a later head from asking again. A send that fails leaves no marker, so the next recording asks.
+_qa_mail() { "${CEL_QA_MAIL_CMD:-$CEL_ROOT/bin/cel}" inbox send "$@"; }
+_qa_ask_builder() { # <wsdir> <repo> <pr> <head>
+  local wsdir="$1" repo="$2" pr="$3" head="$4" owner marker ws msg
+  marker="$(_qa_dir "$wsdir")/$repo-pr-$pr.asked"
+  [ -e "$marker" ] && return 0
+  ws="$(ws_name "$wsdir")"
+  owner="$(ws_repo_pr_owner "$wsdir" "$repo")"
+  msg="QA: $repo#$pr changes a screen, and no page of its recording at ${head:0:12} shows what changed. If the change shows somewhere else, send a picture of the state that changed: cel qa shots $repo#$pr --head $head <image.png>. If there is nothing to see, send one line why: cel qa shots $repo#$pr --head $head --why \"<line>\". This is asked once for the PR; a later head is not asked again."
+  if _qa_mail "$owner" "$msg" --from steward --workspace "$ws" --kind status >/dev/null 2>&1; then
+    mkdir -p -- "$(_qa_dir "$wsdir")" && printf '%s\n' "$head" > "$marker"
+    c_ok "qa record: asked $owner for a picture or a line for $repo#$pr"
+  else
+    c_warn "qa record: could not ask $owner for a picture or a line for $repo#$pr - the next recording asks"
+  fi
+  return 0
+}
+
 _qa_mark_checked() { # <wsdir> <repo> <pr> <head>: this head was looked at and holds no UI
   mkdir -p -- "$(_qa_dir "$1")" && printf '%s\n' "$4" > "$(_qa_checked_file "$1" "$2" "$3")"
 }
 
 # Both previews of a recording, stopped and removed. Quiet when there is none.
-_qa_teardown() { # <wsdir> <repo> <pr>
+_qa_teardown() { # <wsdir> <repo> <pr>: every preview of this recording, the control's too (one a killed recording left)
   local side
+  _qa_control_stop "$2" "$3"
   for side in base head; do
     _preview_teardown "$(_qa_name "$2" "$3" "$side")" >/dev/null 2>&1 \
       || c_warn "qa record: could not stop the $side preview of $2#$3 - cel serve stop $(_qa_name "$2" "$3" "$side") ends it" >&2
   done
 }
+
+# THE CONTROL (b280): the before commit a second time, on a preview of its own. It is started only when a page differs, and
+# stopped by its exact pid on every way out (the control pass, a failure, a TERM, INT or HUP while it runs). The base's and
+# the head's previews stay up until it is done: the differing pages are recorded on all three.
+_qa_control_name() { _qa_name "$1" "$2" control; }
+_qa_control_start() { # <wsdir> <repo> <pr> <slug> <repodir> <merge-base> <log> <user> <secret> -> the control's url, or nothing
+  local name url
+  name="$(_qa_control_name "$2" "$3")"
+  ( CEL_PREVIEW_SETUP_IN_SLOT=1 _preview_serve_at "$1" "$2" "$3" "$4" "$5" "$name" "$6" 0 3600 0 "" "$8" "$9" ) >>"$7" 2>&1 || return 1
+  url="$(jq -r '.urls[0] // ""' "$(_preview_meta "$name")" 2>/dev/null)"
+  [ -n "$url" ] || return 1
+  _qa_wait_up "$url" "${CEL_QA_UP_WAIT_SECS:-900}" || return 1
+  printf '%s\n' "$url"
+}
+_qa_control_stop() { # <repo> <pr>: the control preview removed, and its process stopped by its exact pid
+  local name pid
+  name="$(_qa_control_name "$1" "$2")"
+  pid="$(jq -r '.pid // empty' "$(_serve_file "$name")" 2>/dev/null || true)"
+  _preview_teardown "$name" >/dev/null 2>&1 || c_warn "qa record: could not stop the control preview of $1#$2 - cel serve stop $name ends it" >&2
+  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
+}
+# THE CONTROL PASS (b280): the pages that differ are recorded once more, against the before commit's control, and judged
+# against it (record.mjs judgeAgainstControl). No page differs: nothing is started. A control that cannot start leaves those
+# pages unjudged with the reason. Uses the recording's slug, repodir, merge-base, sign-in and log (dynamic scope).
+# <wsdir> <repo> <pr> <pages JSON> <config JSON> <log> -> the pages JSON, those pages replaced, on stdout.
+_qa_control_pass() {
+  local wsdir="$1" repo="$2" pr="$3" pages="$4" cfgjson="$5" log="$6" names ctl why cfg2 out json rc pages2
+  # every changed page is shot against the control again: its own moving parts are told apart in the recorder
+  names="$(jq -c '[.[] | select(.compare.state == "changed") | .name]' <<<"$pages")"
+  if [ "$(jq 'length' <<<"$names")" = 0 ]; then printf '%s' "$pages"; return 0; fi
+  # the trap is set before the control starts: a TERM while it waits to come up stops it too, with the other two
+  trap '_qa_teardown "$wsdir" "$repo" "$pr"; trap - TERM INT HUP; exit 143' TERM INT HUP
+  ctl="$(_qa_control_start "$wsdir" "$repo" "$pr" "$slug" "$repodir" "$mb" "$log" "$user" "$secret")" || ctl=""
+  if [ -z "$ctl" ]; then
+    trap - TERM INT HUP
+    why="the control could not start (log $log)"
+    jq -c --argjson n "$names" --arg why "$why" 'map(if (.name as $x | $n | any(. == $x)) then .compare = {state: "unjudged", cause: "control", why: $why} else . end)' <<<"$pages"
+    return 0
+  fi
+  cfg2="$(mktemp -- "$(_qa_dir "$wsdir")/.control.XXXXXX")" || cfg2=""
+  if [ -n "$cfg2" ]; then
+    jq -c --argjson n "$names" --arg co "$(_qa_origin "$ctl")" \
+      'def there: $co + sub("^https?://[^/]+"; "");
+       .pages = (.pages | map(select(.name as $x | $n | any(. == $x)) | . + {control: (.before | there)}))
+       | if .signin then .signin.control = (.signin.before | there) else . end' <<<"$cfgjson" > "$cfg2"
+    out="$(CEL_SIGNIN_USER="$user" CEL_SIGNIN_SECRET="$secret" _qa_capture "$cfg2" "$log")"; rc=$?
+    rm -f -- "$cfg2"
+  else
+    out=""; rc=1
+  fi
+  _qa_control_stop "$repo" "$pr"
+  trap - TERM INT HUP
+  json="$(tail -n 1 <<<"$out")"
+  if [ "$rc" -ne 0 ] || [ "$(jq -r '.ok // false' <<<"$json" 2>/dev/null)" != true ]; then
+    why="the control recording failed: $(jq -r '.why // "the recorder stopped"' <<<"$json" 2>/dev/null || echo "the recorder stopped")"
+    jq -c --argjson n "$names" --arg why "$why" 'map(if (.name as $x | $n | any(. == $x)) then .compare = {state: "unjudged", cause: "control", why: $why} else . end)' <<<"$pages"
+    return 0
+  fi
+  pages2="$(jq -c '.pages' <<<"$json")"
+  jq -c --argjson n "$names" --argjson p2 "$pages2" \
+    'map(. as $pg | if ($n | any(. == $pg.name)) then ($p2 | map(select(.name == $pg.name)) | .[0] // $pg) else $pg end)' <<<"$pages"
+}
+# THE OWED RULE: the builder is asked when no page changed or failed and at least one page is same or unjudged. The dashboard's
+# cards say what was given by the same rule (tools/dash/pulls.mjs qaOwed); tests/qa-owed-cases.json pins both on one table.
+_qa_owed() { jq -e '((.same // [] | length) > 0 or (.unjudged // [] | length) > 0) and ((.changed // [] | length) == 0) and ((.failed // [] | length) == 0)' <<<"$1" >/dev/null; }
 
 # THE RECORDING OF ONE PR HEAD. 0: recorded, or nothing to record (not open, moved on, no UI); 1: failed, and said on
 # the PR; 2: could not run (the lock is held, the forge cannot be read) - nothing written, the next tick tries again.
@@ -247,7 +363,7 @@ _qa_capture() { # <config> <log>
 # A UI head's recording: two previews, the capture, the outcome on the PR. Every path that starts a preview stops it.
 _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
   local wsdir="$1" repo="$2" pr="$3" head="$4" base="$5" changed="$6"
-  local tag repodir slug pages chosen mb log shots name_b name_h base_url head_url cfg out json rc secs commented n bad
+  local tag repodir slug pages chosen mb log shots name_b name_h base_url head_url cfg cfgjson out json rc secs commented n bad verdict
   local signin user="" secret="" signed=""
   tag="${head:0:12}"; repodir="$wsdir/repos/$repo"; shots="$(_qa_shots "$wsdir" "$repo" "$pr")"
   log="$(_qa_log_file "$wsdir" "$repo" "$pr")"; secs="${CEL_QA_SECONDS:-4}"
@@ -294,16 +410,20 @@ _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
 
   (umask 077 && mkdir -p -- "$shots") || { _qa_teardown "$wsdir" "$repo" "$pr"; c_err "qa record: cannot make $shots" >&2; return 1; }
   cfg="$(mktemp -- "$(_qa_dir "$wsdir")/.config.XXXXXX")" || { _qa_teardown "$wsdir" "$repo" "$pr"; return 1; }
+  # the page clock of this recording: one moment for the before, the after and the control (record.mjs clockScript)
+  local clock; clock="$(( $(date +%s) * 1000 ))"
   jq -n --arg shots "$shots" --arg tag "$tag" --argjson secs "$secs" --argjson w "$_QA_VIEW_W" --argjson h "$_QA_VIEW_H" \
     --arg bo "$(_qa_origin "$base_url")" --arg ho "$(_qa_origin "$head_url")" --argjson pages "$chosen" --argjson signin "${signin:-null}" \
-    '{shots: $shots, tag: $tag, seconds: $secs, width: $w, height: $h,
+    --argjson clock "$clock" \
+    '{shots: $shots, tag: $tag, seconds: $secs, width: $w, height: $h, clock: $clock,
       pages: ($pages | map({name: .name, before: ($bo + .path), after: ($ho + .path)}))}
       + (if $signin == null then {} else {signin: ($signin | {steps, done, before: ($bo + .path), after: ($ho + .path)})} end)' > "$cfg"
   out="$(CEL_SIGNIN_USER="$user" CEL_SIGNIN_SECRET="$secret" _qa_capture "$cfg" "$log")"; rc=$?
+  cfgjson="$(cat -- "$cfg" 2>/dev/null)"
   rm -f -- "$cfg"
-  _qa_teardown "$wsdir" "$repo" "$pr"
   json="$(tail -n 1 <<<"$out")"
   if [ "$rc" -ne 0 ] || [ "$(jq -r '.ok // false' <<<"$json" 2>/dev/null)" != true ]; then
+    _qa_teardown "$wsdir" "$repo" "$pr"
     local why stage
     why="$(jq -r '.why // empty' <<<"$json" 2>/dev/null)"; stage="$(jq -r '.stage // "capture"' <<<"$json" 2>/dev/null)"
     [ -n "$why" ] || { why="the recorder stopped with exit $rc"; stage=capture; }
@@ -312,11 +432,19 @@ _qa_record_ui() { # <wsdir> <repo> <pr> <head> <base> <changed-paths-text>
     return 1
   fi
   n="$(jq '.pages | length' <<<"$json")"
+  pages="$(_qa_control_pass "$wsdir" "$repo" "$pr" "$(jq -c '.pages' <<<"$json")" "$cfgjson" "$log")"
+  _qa_teardown "$wsdir" "$repo" "$pr"
+  verdict="$(_qa_verdict "$pages")"
   _qa_clear_visuals "$shots" "$tag"
-  commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at $tag (cel): $n page(s) loaded and drew something$signed - a before and an after shot of each, and a ${secs} s video of each after. Pages loaded; nobody judged them. Kept beside the work for the dashboard's pull requests screen; nothing is uploaded, GitHub cannot show it in a comment.")"
+  commented="$(_qa_say "$wsdir" "$repo" "$pr" "QA recording at $tag (cel): $n page(s) loaded and drew something$signed. $(jq -r .text <<<"$verdict") Pages loaded; nobody judged how they look. Kept beside the work for the dashboard's pull requests screen; nothing is uploaded, GitHub cannot show it in a comment.")"
+  if _qa_owed "$verdict"; then
+    _qa_ask_builder "$wsdir" "$repo" "$pr" "$head"
+  fi
   _qa_write_record "$wsdir" "$repo" "$pr" "$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$mb" \
-    --argjson pages "$(jq '.pages' <<<"$json")" --argjson secs "$secs" --arg at "$(date -u +%FT%TZ)" --argjson commented "$commented" \
-    '{repo: $repo, pr: $pr, head: $head, base: $base, status: "ok", pages: $pages, seconds: $secs, at: $at, commented: $commented}')" \
+    --argjson pages "$pages" --argjson verdict "$(jq -c 'del(.text)' <<<"$verdict")" --arg text "$(jq -r .text <<<"$verdict")" \
+    --argjson secs "$secs" --arg at "$(date -u +%FT%TZ)" --argjson commented "$commented" \
+    '{repo: $repo, pr: $pr, head: $head, base: $base, status: "ok", pages: $pages, verdict: $verdict, text: $text,
+      seconds: $secs, at: $at, commented: $commented}')" \
     || { c_err "qa record: could not write the QA status of $repo#$pr" >&2; return 1; }
   c_ok "qa record: $repo#$pr at $tag recorded - $n page(s) in $shots"
 }
@@ -400,20 +528,23 @@ qa_record_tick() {
 # Builder photos never set the recorder's status, even when no preview exists.
 # Their folder is per repo and their names include the full head, not a branch.
 _qa_builder_shots() {
-  local target="${1:-}" ws='' want='' repo pr wsdir product view head
+  local target="${1:-}" ws='' want='' repo pr wsdir product view head why=''
   local -a files=()
-  [[ "$target" =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]{0,120})#([1-9][0-9]{0,8})$ ]] || die 'cel qa shots: expected <repo>#<n> [--head sha] [--workspace W] <images...>'
+  [[ "$target" =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]{0,120})#([1-9][0-9]{0,8})$ ]] || die 'cel qa shots: expected <repo>#<n> [--head sha] [--workspace W] (<images...> | --why "<one line>")'
   repo="${BASH_REMATCH[1]}"; pr="${BASH_REMATCH[2]}"; shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --workspace) [ -n "${2:-}" ] || die 'cel qa shots: missing workspace'; ws="$2"; shift 2 ;;
       --head) [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] || die 'cel qa shots: --head needs a full commit SHA'; want="$2"; shift 2 ;;
+      --why) [ -n "${2:-}" ] || die 'cel qa shots: --why needs its one line'; why="$2"; shift 2 ;;
       --) shift; files+=("$@"); break ;;
       -*) die "cel qa shots: unknown option $1" ;;
       *) files+=("$1"); shift ;;
     esac
   done
-  (( ${#files[@]} >= 1 && ${#files[@]} <= 12 )) || die 'cel qa shots: give one to twelve screenshots'
+  # THE LINE OR THE PICTURES, NEVER BOTH: a line says why there is nothing to see (a2); pictures show what changed
+  if [ -n "$why" ] && [ "${#files[@]}" -gt 0 ]; then die 'cel qa shots: give pictures or --why, not both'; fi
+  if [ -z "$why" ]; then (( ${#files[@]} >= 1 && ${#files[@]} <= 12 )) || die 'cel qa shots: give one to twelve screenshots'; fi
   wsdir="$(_forge_cli_ws "$ws")" || return 1
   if cel_agent_marked >/dev/null; then
     case "${CEL_ROLE:-}:${CEL_TEAM_ROLE:-}" in
@@ -428,6 +559,11 @@ _qa_builder_shots() {
   view="$(forge_pr_view "$wsdir" "$repo" "$pr")" || die "cel qa shots: cannot read $target"
   head="$(jq -er 'select(.state == "open") | .head_sha' <<<"$view")" && [[ "$head" =~ ^[0-9a-f]{40}$ ]] || die "cel qa shots: no open head for $target"
   [ -z "$want" ] || [ "$head" = "$want" ] || die "cel qa shots: $target has moved to $head"
+  if [ -n "$why" ]; then
+    python3 "$CEL_ROOT/tools/qa-record/builder_shots.py" "$wsdir" "$repo" "$pr" "$head" --why "$why" || return 1
+    c_ok "cel qa shots: the line for $target at $head is kept"
+    return 0
+  fi
   python3 "$CEL_ROOT/tools/qa-record/builder_shots.py" "$wsdir" "$repo" "$pr" "$head" "${files[@]}" || return 1
   c_ok "cel qa shots: ${#files[@]} builder screenshot(s) for $target at $head"
 }
@@ -439,7 +575,7 @@ cmd_qa() {
   case "$verb" in
     shots) shift; _qa_builder_shots "$@"; return ;;
     record) ;;
-    *) die 'usage: cel qa record <repo>#<n> [--workspace W] [--head <full-40-char-sha>] | cel qa shots <repo>#<n> <images...>' ;;
+    *) die 'usage: cel qa record <repo>#<n> [--workspace W] [--head <full-40-char-sha>] | cel qa shots <repo>#<n> [--head <full-40-char-sha>] [--workspace W] (<images...> | --why "<one line>")' ;;
   esac
   shift
   while [ $# -gt 0 ]; do

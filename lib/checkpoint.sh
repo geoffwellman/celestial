@@ -1039,7 +1039,7 @@ _checkpoint_harvest() { # <wsdir> <file>
       | ([$c.calls[] | select(($o[.id] // [.outcome, .happened]) != [.outcome, .happened]) | .id]) as $changed
       | .labels |= map(select(.id as $i | $changed | index($i) | not))
       | ((.labels[] | $calls[.id] as $x
-          | {kind: "label", id, repo: $x.repo, pr: $x.pr, head: $x.head, label, by: $r.by,
+          | {kind: "label", id, repo: $x.repo, pr: $x.pr, head: $x.head, label: .label, by: $r.by,
              via: ($r.via // "unknown"), source: "owner", at: $at, note: $r.answer, card: $c.id}),
          {kind: "answer", card: $c.id, at: $at, by: $r.by, via: ($r.via // "unknown"),
           answer: ($r.answer // null), dropped: ($r.dropped // $r.withdrawn // null),

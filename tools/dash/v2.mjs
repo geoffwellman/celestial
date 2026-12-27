@@ -1406,14 +1406,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       }
     }
     const visuals = await pullCards.visualsAt(targets.map((t) => t.item));
-    const found = new Map(targets.map((t, i) => [t.p, { visuals: visuals[i], ui: t.ui, reading: t.reading }]));
-    return items.map((d) => (isRiskCard(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, ...(found.get(p) ?? { visuals: null, ui: null }) })) } : d));
+    const qas = await pullCards.qaAt(targets.map((t) => t.item));
+    const found = new Map(targets.map((t, i) => [t.p, { visuals: visuals[i], qa: qas[i], ui: t.ui, reading: t.reading }]));
+    return items.map((d) => (isRiskCard(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, ...(found.get(p) ?? { visuals: null, qa: null, ui: null }) })) } : d));
   };
   // an answer with a risk card whose PR is still being read is not kept (sharedOf): the pages are told when the list is in, and
   // the kept answer would then hide it from them for as long as it stands (b264)
   const riskRead = (v) => !(v?.items ?? []).some((d) => (d.prs ?? []).some((p) => p?.reading === true));
   // a failed visuals read says so on each risk card (visuals null: the strip says the pictures are unavailable, never none)
-  const withRiskVisuals = (items) => attachRisk(items).catch(() => items.map((d) => (isRiskCard(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, visuals: null, ui: null })) } : d)));
+  const withRiskVisuals = (items) => attachRisk(items).catch(() => items.map((d) => (isRiskCard(d) ? { ...d, prs: (d.prs ?? []).map((p) => ({ ...p, visuals: null, qa: null, ui: null })) } : d)));
 
   // The reader answers its `empty` [] when no read has ever succeeded: that is
   // no answer, never "nothing waiting", so it is unavailable here.

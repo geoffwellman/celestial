@@ -11,6 +11,7 @@ It also prints the password, as a careless app does, so a test can look for it i
 
   /login   the form         /away?<host>  a link to the form on another host
   /        signed in only   /once    always sends the browser back to the form
+  /checkout  signed in only, and shows the index.html of the checkout it runs in
   /secret, /secret-upper, /secret-shadow, /secret-bare, /secret-frame  signed in, and show the password: as it is, in
            capitals by a style, in an element of a component's shadow root, straight in the shadow root, in a frame
 It answers a request sent to it as a proxy too, whatever host that names.
@@ -77,6 +78,7 @@ class App(http.server.BaseHTTPRequestHandler):
             return self.go("/login")
         note("seen", path)
         shown = {
+            "/checkout": open("index.html", encoding="utf-8").read() if path == "/checkout" else "",
             "/secret": password,
             "/secret-upper": f'<b style="text-transform: uppercase">{password}</b>',
             "/secret-shadow": f'<span id="c"></span><script>c.attachShadow({{mode: "open"}}).innerHTML = "<i>{password}</i>"</script>',

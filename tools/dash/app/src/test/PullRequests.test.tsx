@@ -463,3 +463,40 @@ test("when a repo the screen covers is unread, the standalone merged list shows 
   expect(ended).not.toHaveTextContent("None.")
   expect(within(ended).getByText("-")).toBeInTheDocument()
 })
+
+test("a PR whose recording found nothing to show is not said to have no recording", async () => {
+  const qa = { text: "No visible difference on these pages: home.", changed: [], same: ["home"], failed: [], builder: { line: "", pictures: 0, given: false, text: "" } }
+  feed = pulls([
+    card({ repo: "celestial", number: 583, ui: true, visuals: [] }),
+    card({ repo: "celestial", number: 590, ui: true, visuals: [], qa }),
+    card({ repo: "celestial", number: 591, ui: true, visuals: [], qa }),
+  ])
+  render(<PullRequests ws="all" />)
+  expect(await screen.findByText("None of these PRs has visuals. celestial#583 changes a screen but has no recording. The cards of celestial#590, celestial#591 say what their recordings found.")).toBeInTheDocument()
+})
+
+// THE RECORDING'S VERDICT ON A CARD: the sentence the PR says, in place of the equal pictures, and the builder's answer.
+test("a card says the recording's verdict and what the builder gave, or that neither was given", async () => {
+  feed = pulls([
+    card({ repo: "celestial", number: 590, ui: true, visuals: [], qa: { text: "No visible difference on these pages: home, risk.", changed: [], same: ["home", "risk"], failed: [], builder: { line: "", pictures: 0, given: false, text: "Neither a picture nor a line was given." } } }),
+    card({ repo: "celestial", number: 591, ui: true, visuals: [], qa: { text: "Changed: risk. Equal: home.", changed: ["risk"], same: ["home"], failed: [], builder: { line: "", pictures: 0, given: false, text: "" } } }),
+  ])
+  render(<PullRequests ws="all" />)
+  const same = within(await cardOf("celestial#590"))
+  expect(same.getByText("No visible difference on these pages: home, risk.")).toBeVisible()
+  expect(same.getByText("Neither a picture nor a line was given.")).toBeVisible()
+  expect(same.queryByText(/No screenshots attached/)).toBeNull()
+  expect(within(await cardOf("celestial#591")).getByText("Changed: risk. Equal: home.")).toBeVisible()
+})
+
+// Every page of this head's recording was the same, so none is shown, and what is left are an older head's pictures: the
+// verdict stands, and the card does not ask for pictures of this head in the same breath.
+test("a verdict at this head is not contradicted by a line that asks for pictures of it", async () => {
+  feed = pulls([card({ repo: "celestial", number: 592, ui: true, visualsKind: "screenshot", visuals: [
+    { name: "after-bbbbbbbbbbbb.png", kind: "image", role: "after", source: "recording", head: "bbbbbbbbbbbb", headStatus: "older", src: PICTURE.before },
+  ], qa: { text: "No visible difference on these pages: home.", changed: [], same: ["home"], failed: [], builder: { line: "", pictures: 0, given: false, text: "" } } })])
+  render(<PullRequests ws="all" />)
+  const own = within(await cardOf("celestial#592"))
+  expect(own.getByText("No visible difference on these pages: home.")).toBeVisible()
+  expect(own.queryByText(/pictures are from an older version/)).toBeNull()
+})

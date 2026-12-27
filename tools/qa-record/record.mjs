@@ -26,7 +26,23 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
-import { findChrome, launchChrome, cdpConnect, sleep } from './chrome.mjs';
+import { findChrome, launchChrome, cdpConnect, sleep, stopAllChrome } from './chrome.mjs';
+import { PAGE_MASK, RULES, literalRules, maskableDuration, pageWords, railSettled } from './mask.mjs';
+import { comparePicture, judgeAgainstControl, largestStep } from './pixels.mjs';
+
+// THE PAGE CLOCK: each document's Date starts at the recording's own moment (cfg.clock, ms, set once by the caller for the
+// before, the after and the control; without it, the moment this recording starts) and runs on in real time from there. Both
+// sides and the control of one recording share it, and the owner's pictures get it too, so an age of a server time reads
+// what it is. The server's own clock is not changed.
+export const clockScript = (startMs) => `(() => { const RealDate = Date; const t0 = RealDate.now(); const now = () => ${Math.round(startMs)} + (RealDate.now() - t0); class FixedDate extends RealDate { constructor(...a) { if (a.length === 0) super(now()); else super(...a); } static now() { return now(); } } globalThis.Date = FixedDate; })();`;
+
+// THE RECORDER'S OWN STRINGS: each side's data folder (cfg.literals, from the caller) and each page's origin host and port,
+// on every side and the control. These read as one fixed text in the page's text and before the picture.
+const literalsOf = (cfg) => {
+  const set = new Set(cfg.literals ?? []);
+  for (const p of cfg.pages) for (const u of [p.before, p.after, p.control]) if (u) set.add(new URL(u).host);
+  return [...set];
+};
 
 const LOAD_MS = 30000;
 const SETTLE_MS = 1500;
@@ -58,6 +74,8 @@ const cleanup = () => {
     live.chrome = live.prof = live.scratch = live.child = null;
     if (child) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
     if (chrome) await stopChrome(chrome);
+    // a Chrome launched while the stop was waiting (launchChrome retries) is ended too: nothing a recording starts outlives it
+    stopAllChrome();
     // Chrome may still be writing into its profile (ENOTEMPTY): the exit handler in chrome.mjs takes what is left.
     if (prof) { try { rmSync(prof, { recursive: true, force: true }); } catch { /* left for cel gc */ } }
     if (scratch) rmSync(scratch, { recursive: true, force: true });
@@ -259,9 +277,75 @@ const fitToFilm = async (cdp, signin, name, side) => {
   if ((await ask(cdp, showsText, login.secret)) !== false) throw new Stop('signin', `the ${side} page ${name} shows the test login's secret, so it is not filmed`);
 };
 
-// One side at a time, so a sign-in holds for all of its pages.
+// THE RAIL, as the comparing picture waits for it: its count links' text, and whether the page has a rail at all.
+const railCounts = () => {
+  const links = Array.from(document.querySelectorAll('.rail .navlink'));
+  const counts = Array.from(document.querySelectorAll('.rail .navlink .count')).map((c) => c.textContent.trim());
+  return { has: links.length > 0, open: counts.some((c) => c === '' || c === '?'), text: links.map((a) => a.textContent.replace(/\s+/g, ' ').trim()).join(' | ') };
+};
+const RAIL_STILL_MS = 4500;
+const RAIL_SAMPLE_MS = 500;
+// The rail waits in two cases. While a count is still unread ('?' or empty) the comparing picture waits for it, on each
+// side, up to LOAD_MS: a count the feeds have not answered yet is not a picture. And once per recording the rail's counts must
+// hold the same text for RAIL_STILL_MS (railSettled): the first answers of a cold preview come late, and a page that shows no
+// '?' can still be a late answer. Later pages then wait only for a '?'. A page with no rail waits for nothing.
+const settleRail = async (cdp, rail) => {
+  const t0 = Date.now();
+  const samples = [];
+  for (;;) {
+    const r = await cdp.send('Runtime.evaluate', { expression: `(${railCounts.toString()})()`, returnByValue: true });
+    const v = r.result?.value ?? { has: false, open: false, text: '' };
+    if (!v.has) return true;
+    if (v.open) samples.length = 0;
+    else if (rail.held) return true;
+    else samples.push({ at: Date.now() - t0, text: v.text });
+    if (!v.open && railSettled(samples, RAIL_STILL_MS)) { rail.held = true; return true; }
+    if (Date.now() - t0 >= LOAD_MS) return false;
+    await sleep(RAIL_SAMPLE_MS);
+  }
+};
+// THE COMPARING PICTURE of the page as it is now, and its words for the second look: the rail settles, the words are read
+// (their times still there to be kinded), then the page is masked (its times and motion, mask.mjs) and shot into memory. It is
+// never written to the folder the owner's pictures go in: it is compared with the other side's and dropped. Throws when it
+// cannot be made.
+const MASK_SETTLE_MS = 200;
+const maskedShot = async (cdp, name, side, rail, literals) => {
+  if (!(await settleRail(cdp, rail))) throw new Error(`the ${side} page ${name}'s rail did not settle in ${LOAD_MS / 1000} s`);
+  const t = await cdp.send('Runtime.evaluate', { expression: 'document.body ? document.body.innerText : ""', returnByValue: true });
+  const words = pageWords(String(t.result?.value ?? ''), literals);
+  const r = await cdp.send('Runtime.evaluate', {
+    expression: `(${PAGE_MASK.toString()})(${JSON.stringify([...RULES, ...literalRules(literals)])}, ${maskableDuration.toString()})`, returnByValue: true,
+  });
+  if (r.exceptionDetails || r.result?.value !== true) throw new Error("the page's script refused the mask");
+  await sleep(MASK_SETTLE_MS);
+  const s = await cdp.send('Page.captureScreenshot', { format: 'png' });
+  return { png: Buffer.from(s.data, 'base64'), words };
+};
+
+// THE VERDICT OF ONE PAGE: its two comparing pictures compared pixel by pixel (comparePicture), then the page's words (the second
+// look): the pictures can agree where the words do not (a unit inside a sentence, text that does not show). Or why that cannot
+// be done. A page with no before has nothing to compare (null). Never throws: a comparison that fails is said, and the pictures stay.
+const compareSides = (page, still) => {
+  if (!page.before) return null;
+  for (const side of ['before', 'after']) {
+    if (!Buffer.isBuffer(still[side]?.png)) return { state: 'failed', why: `${side} page ${page.name} could not be masked: ${still[side]?.error ?? 'no picture'}` };
+  }
+  const verdict = comparePicture(still.before.png, still.after.png);
+  if (verdict.state === 'failed') return { state: 'failed', why: `${verdict.why}` };
+  const maxStep = largestStep(still.before.png, still.after.png);
+  if (verdict.state === 'same' && still.before.words !== still.after.words) {
+    return { state: 'changed', differing: 0, maxStep, why: "the page's words changed: a time changed in kind, or the words round it" };
+  }
+  return { ...verdict, maxStep };
+};
+
+// One side at a time, so a sign-in holds for all of its pages. Each page's owner pictures are as they always were; its
+// comparing pictures are taken after them, masked, and compared once both sides are in.
 const capture = async (cdp, state, cfg, scratch) => {
-  const out = cfg.pages.map((p) => ({ name: p.name, before: null, after: null, video: null }));
+  const out = cfg.pages.map((p) => ({ name: p.name, before: null, after: null, video: null, compare: null }));
+  const still = cfg.pages.map(() => ({}));
+  const rail = { held: false };
+  const literals = literalsOf(cfg);
   for (const side of ['before', 'after']) {
     if (cfg.signin && cfg.pages.some((p) => p[side])) await signIn(cdp, state, cfg.signin, side);
     for (const [i, page] of cfg.pages.entries()) {
@@ -270,12 +354,34 @@ const capture = async (cdp, state, cfg, scratch) => {
       if (cfg.signin) await fitToFilm(cdp, cfg.signin, page.name, side);
       out[i][side] = `${page.name}-${side}-${cfg.tag}.png`;
       await shot(cdp, join(cfg.shots, out[i][side]));
-      if (side === 'before') continue;
-      out[i].video = `${page.name}-${cfg.tag}.webm`;
-      await video(cdp, state, cfg, join(cfg.shots, out[i].video), scratch);
-      if (cfg.signin) await fitToFilm(cdp, cfg.signin, page.name, side);
+      if (side === 'after') {
+        out[i].video = `${page.name}-${cfg.tag}.webm`;
+        await video(cdp, state, cfg, join(cfg.shots, out[i].video), scratch);
+        if (cfg.signin) await fitToFilm(cdp, cfg.signin, page.name, side);
+      }
+      still[i][side] = await maskedShot(cdp, page.name, side, rail, literals).catch((e) => ({ error: e.message }));
     }
   }
+  cfg.pages.forEach((page, i) => { out[i].compare = compareSides(page, still[i]); });
+  // THE CONTROL: a page changed against the before commit is shot again from the control url (the before commit, a second
+  // start), and judged against it: a before that differs from itself makes the page unjudged. Only the changed pages are shot.
+  // TWO LOOKS AT THE CONTROL: each changed page is shot on the control, then every changed page a second time at the end of
+  // the pass, while the control preview is still up, so a figure that stands still for one moment moves in the other look.
+  // The pictures are compared in memory and never saved: the owner's folder holds only the before and after.
+  const pending = cfg.pages.map((page, i) => i).filter((i) => cfg.pages[i].control && out[i].compare?.state === 'changed'
+    && still[i].before?.png && still[i].after?.png);
+  const looks = new Map(pending.map((i) => [i, []]));
+  const cold = { held: false }; // the control has only just started, so its rail must hold like the first page's did
+  if (cfg.signin && pending.length > 0) await signIn(cdp, state, cfg.signin, 'control');
+  for (let look = 0; look < 2; look++) {
+    for (const i of pending) {
+      const page = cfg.pages[i];
+      await open(cdp, state, page.control, page.name, 'control');
+      if (cfg.signin) await fitToFilm(cdp, cfg.signin, page.name, 'control');
+      looks.get(i).push(await maskedShot(cdp, page.name, 'control', cold, literals).catch((e) => ({ error: e.message })));
+    }
+  }
+  for (const i of pending) out[i].compare = judgeAgainstControl(out[i].compare, still[i].before, still[i].after, looks.get(i));
   return out;
 };
 
@@ -325,6 +431,7 @@ const main = async () => {
       cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {});
     });
     await cdp.send('Page.enable');
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: clockScript(Number.isFinite(cfg.clock) ? cfg.clock : Date.now()) });
     await cdp.send('Network.enable');
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: cfg.width, height: cfg.height, deviceScaleFactor: 1, mobile: false });

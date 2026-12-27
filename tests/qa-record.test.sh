@@ -17,7 +17,7 @@ _qa_recorder_ready() {
   command -v ffprobe >/dev/null 2>&1 || missing="${missing:+$missing, }ffprobe"
   [ -z "$missing" ] && return 0
   if [ "${CI:-}" = true ]; then echo "FAIL: $missing missing on CI - the shard that runs qa-record.test.sh must install it"; return 1; fi
-  echo "SKIP: $missing missing on this box"; return 2
+  echo "SKIP (not proof): $missing missing on this box, so the real recording and comparison tests did not run here"; return 2
 }
 
 # The PR 7 folder: the dashboard reads every qa-<focus>.shots folder of a PR, and the repo keeps two repos' folders apart.
@@ -241,13 +241,19 @@ test_a_ui_pr_gets_before_after_shots_and_a_video_kept_for_the_dashboard() {
     [ -s "$shots/$r" ] || { echo "missing $r in $shots: $(ls "$shots" 2>&1 | tr '\n' ' ')"; _qa_down; return 1; }
   done
   if cmp -s "$shots/home-before-$h12.png" "$shots/home-after-$h12.png"; then echo "the before and after shots are the same picture"; _qa_down; return 1; fi
+  # nothing is stubbed between the first recording and the control's: the change is judged with all three previews up
+  assert_eq "$(jq -r '.pages[0].compare | "\(.state) \(.why // "")"' "$(_qa_status7)")" "changed " || { _qa_down; return 1; }
+  assert_eq "$(jq -r .text "$(_qa_status7)")" "Changed: home." || { _qa_down; return 1; }
   _qa_video_ok "$shots/home-$h12.webm" || { echo "the video is shorter than a second"; _qa_down; return 1; }
   assert_eq "$(jq -r .status "$(_qa_status7)")" ok || { _qa_down; return 1; }
   assert_eq "$(jq -r .head "$(_qa_status7)")" "$QA_HEAD" || { _qa_down; return 1; }
   assert_eq "$(jq -r '[.pages[].name] | join(",")' "$(_qa_status7)")" home || { _qa_down; return 1; }
   assert_contains "$(cat "$T/comments/7")" "QA recording at $h12 (cel): 1 page(s)" || { _qa_down; return 1; }
-  # each side's preview ran its setup once, in its own checkout, through the box's build slot: the base and the head
-  assert_eq "$(cat "$T/setup-ran" 2>/dev/null)" "$(printf 'ran\nran')" || { echo "the preview setup did not run once per side: $(tr '\n' ' ' < "$T/setup-ran" 2>/dev/null)"; _qa_down; return 1; }
+  # the control's comparing picture is never kept with the owner's: only the before, the after and the video are there
+  [ -z "$(ls "$shots" | grep -- '-control-' || true)" ] || { echo "a control picture was kept: $(ls "$shots" | tr '\n' ' ')"; _qa_down; return 1; }
+  # each side's preview ran its setup once, in its own checkout, through the box's build slot: the base and the head. The
+  # the control (b280) is a third preview of the base, started because home changed; it runs its setup too
+  assert_eq "$(cat "$T/setup-ran" 2>/dev/null)" "$(printf 'ran\nran\nran')" || { echo "the preview setup did not run once per side: $(tr '\n' ' ' < "$T/setup-ran" 2>/dev/null)"; _qa_down; return 1; }
   [ -d "$HOME/.local/share/cel/build-slot" ] || { echo "the setup did not go through the build slot"; _qa_down; return 1; }
   # both previews stopped and removed: no record and no worktree left behind
   [ -z "$(ls "$CEL_SERVE_STATE"/*.json "$CEL_SERVE_STATE"/previews/*.json 2>/dev/null)" ] || { echo "a preview record is left: $(ls "$CEL_SERVE_STATE" "$CEL_SERVE_STATE/previews" 2>/dev/null | tr '\n' ' ')"; _qa_down; return 1; }
@@ -284,7 +290,7 @@ YAML
 
 test_a_recording_signs_in_with_a_login_of_its_own_and_films_the_signed_in_page() {
   _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
-  _qa_setup; _qa_write_signin_ws "{host}"
+  _qa_setup; _qa_write_signin_ws "{host}" /checkout
   local out rc=0 h12="${QA_HEAD:0:12}" shots secret hit f
   out="$(CEL_QA_SECONDS=1 qa_record_pr "$T/ws" widget 7 "$QA_HEAD" 2>&1)" || rc=$?
   shots="$(_qa_shots7)"
@@ -292,9 +298,12 @@ test_a_recording_signs_in_with_a_login_of_its_own_and_films_the_signed_in_page()
   for f in "home-before-$h12.png" "home-after-$h12.png" "home-$h12.webm"; do
     [ -s "$shots/$f" ] || { echo "missing $f"; _qa_down; return 1; }
   done
-  # the page was served to a signed-in browser on both sides, after one sign-in each with the same password
-  assert_eq "$(sort "$T/notes/secrets" | uniq -c | awk '{print $1}')" 2 || { _qa_down; return 1; }
-  [ "$(grep -cx / "$T/notes/seen")" -ge 4 ] || { echo "the page was not opened after each sign-in: $(cat "$T/notes/seen")"; _qa_down; return 1; }
+  # the page was served to a signed-in browser on every side, after one sign-in each with the same password: the base and the
+  # head, and, since the page changed, both again beside the control
+  assert_eq "$(sort "$T/notes/secrets" | uniq -c | awk '{print $1}')" 5 || { _qa_down; return 1; }
+  [ "$(grep -cx /checkout "$T/notes/seen")" -ge 6 ] || { echo "the page was not opened after each sign-in: $(cat "$T/notes/seen")"; _qa_down; return 1; }
+  # the control was signed in to as well: its sign-in form would have been a page that differs all over
+  assert_eq "$(jq -r .text "$(_qa_status7)")" "Changed: home." || { jq -c '.pages[0].compare' "$(_qa_status7)"; _qa_down; return 1; }
   secret="$(head -n 1 "$T/notes/secrets")"
   assert_eq "$(cat "$T/notes/seeded")" "recorder@example.invalid" || { _qa_down; return 1; }
   assert_contains "$(cat "$T/comments/7")" "signed in with a test login made for this recording" || { _qa_down; return 1; }
@@ -729,5 +738,329 @@ test_the_guard_refuses_a_qa_status_write_through_eval() {
     out="$(source "$CEL_ROOT/lib/guard.sh"; guard_classify solo "$c")"
     [ "$out" = allow ] || { echo "refused: $c ($out)"; rc=1; }
   done
+  return "$rc"
+}
+
+# THE COMPARISON IN A REAL CHROME (tools/qa-record/record.mjs). Each case is a page pair served by python's http.server:
+# before and after are the same page at two moments or in two states. A clock, an age, a clock the page keeps writing and a
+# running animation are the same once their times are masked and their motion stopped; a word, a colour and a count that
+# changed are changes. Four pages a recording at most, so two recordings.
+_qa_cmp_page() { printf '<!doctype html><meta charset="utf-8"><title>fixture</title><body style="margin:0;background:#fff;font:20px sans-serif">%s</body>\n' "$2" > "$1"; }
+_qa_cmp_site() { # <dir>: a before and an after page for each case
+  local d="$1" ticker='<p id="t">00:00:00</p><script>setInterval(function(){document.getElementById("t").textContent=new Date().toISOString().slice(11,19)},100)</script>'
+  local spin='<p>Motion</p><div style="width:60px;height:60px;background:#345;animation:go 2s linear infinite"></div><style>@keyframes go{from{transform:translateX(0)}to{transform:translateX(400px)}}</style>'
+  mkdir -p "$d"
+  _qa_cmp_page "$d/clock-before.html" '<p>Updated 00:02:12</p>'
+  _qa_cmp_page "$d/clock-after.html" '<p>Updated 00:10:45</p>'
+  _qa_cmp_page "$d/age-before.html" '<p>Synced 8 s ago</p>'
+  _qa_cmp_page "$d/age-after.html" '<p>Synced 18 s ago</p>'
+  _qa_cmp_page "$d/spin-before.html" "$spin"
+  _qa_cmp_page "$d/spin-after.html" "$spin"
+  _qa_cmp_page "$d/tick-before.html" "$ticker"
+  _qa_cmp_page "$d/tick-after.html" "$ticker"
+  _qa_cmp_page "$d/word-before.html" '<h1>Agents</h1>'
+  _qa_cmp_page "$d/word-after.html" '<h1>Tasks</h1>'
+  _qa_cmp_page "$d/colour-before.html" '<p>Colour</p><div style="width:200px;height:100px;background:#2a6"></div>'
+  _qa_cmp_page "$d/colour-after.html" '<p>Colour</p><div style="width:200px;height:100px;background:#a62"></div>'
+  _qa_cmp_page "$d/count-before.html" '<p>Agents 4</p>'
+  _qa_cmp_page "$d/count-after.html" '<p>Agents 5</p>'
+}
+# A recording config of the named pages (their before and after files), served at <origin>.
+_qa_cmp_config() { # <shots> <origin> <name>... -> the config JSON on stdout
+  local shots="$1" origin="$2"; shift 2
+  jq -n --arg shots "$shots" --arg o "$origin" --argjson names "$(printf '%s\n' "$@" | jq -R . | jq -sc .)" \
+    '{shots: $shots, tag: "0123456789ab", seconds: 1, width: 1280, height: 800,
+      pages: ($names | map({name: ., before: ($o + "/" + . + "-before.html"), after: ($o + "/" + . + "-after.html")}))}'
+}
+test_the_comparison_in_a_real_chrome_calls_a_clock_an_age_and_a_running_page_the_same_and_a_word_a_colour_or_a_count_a_change() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  local T1 site shots port srv cfg out1 out2 rc=0 states
+  T1="$(mktemp -d)" || return 1
+  site="$T1/site"; shots="$T1/shots"; mkdir -p "$shots"
+  _qa_cmp_site "$site"
+  port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+  (cd "$site" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) & srv=$!
+  _qa_wait_up "http://127.0.0.1:$port/" 20 || { echo "the fixture server did not start"; kill "$srv" 2>/dev/null; rm -rf "$T1"; return 1; }
+  cfg="$T1/one.json"; _qa_cmp_config "$shots" "http://127.0.0.1:$port" clock age spin tick > "$cfg"
+  out1="$(node "$CEL_ROOT/tools/qa-record/record.mjs" "$cfg" 2>"$T1/err1")" || rc=$?
+  cfg="$T1/two.json"; _qa_cmp_config "$shots" "http://127.0.0.1:$port" word colour count > "$cfg"
+  out2="$(node "$CEL_ROOT/tools/qa-record/record.mjs" "$cfg" 2>"$T1/err2")" || rc=$?
+  kill "$srv" 2>/dev/null || true; wait "$srv" 2>/dev/null || true
+  if [ "$rc" -ne 0 ] || [ "$(jq -r .ok <<<"$out1")" != true ] || [ "$(jq -r .ok <<<"$out2")" != true ]; then
+    echo "the recorder failed: $(tail -n 1 <<<"$out1") $(tail -n 1 <<<"$out2") $(cat "$T1/err1" "$T1/err2" | tail -n 3)"; rm -rf "$T1"; return 1
+  fi
+  states="$(jq -r '.pages[] | "\(.name) \(.compare.state)"' <<<"$out1"; jq -r '.pages[] | "\(.name) \(.compare.state)"' <<<"$out2")"
+  assert_eq "$(tr '\n' ' ' <<<"$states")" "clock same age same spin same tick same word changed colour changed count changed " || rc=1
+  rm -rf "$T1"
+  return "$rc"
+}
+
+# THE SECOND LOOK AND THE RAIL, in a real Chrome. A unit changed inside a sentence: the masked pictures agree, the words do
+# not. A time where there was none, in text that does not show: the pictures agree, the words do not. A rail count that
+# answers late (? until 4 s, then 2, as a cold preview's counts do): its comparing picture waits for the rail, so the sides agree.
+_qa_cmp_site2() { # <dir>
+  local d="$1" rail2 rail0
+  mkdir -p "$d"
+  _qa_cmp_page "$d/unit-before.html" '<p>a run may take 5 min</p>'
+  _qa_cmp_page "$d/unit-after.html" '<p>a run may take 5 h</p>'
+  _qa_cmp_page "$d/hidden-before.html" '<p style="color:#fff">Oldest</p>'
+  _qa_cmp_page "$d/hidden-after.html" '<p style="color:#fff">Oldest 5 min</p>'
+  rail2='<aside class="rail"><a class="navlink" href="#">Pull requests <span class="count">2</span></a></aside>'
+  rail0='<aside class="rail"><a class="navlink" href="#">Pull requests <span class="count" id="c">?</span></a></aside><script>setTimeout(function(){document.getElementById("c").textContent="2"},4000)</script>'
+  _qa_cmp_page "$d/late-before.html" "$rail2"
+  _qa_cmp_page "$d/late-after.html" "$rail0"
+}
+test_the_comparison_reads_the_words_and_waits_for_a_late_rail_count_before_its_picture() {
+  _qa_recorder_ready || { [ $? -eq 2 ] && return 0; return 1; }
+  local T1 site shots port srv cfg out rc=0 states
+  T1="$(mktemp -d)" || return 1
+  site="$T1/site"; shots="$T1/shots"; mkdir -p "$shots"
+  _qa_cmp_site2 "$site"
+  port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+  (cd "$site" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) & srv=$!
+  _qa_wait_up "http://127.0.0.1:$port/" 20 || { echo "the fixture server did not start"; kill "$srv" 2>/dev/null; rm -rf "$T1"; return 1; }
+  cfg="$T1/words.json"; _qa_cmp_config "$shots" "http://127.0.0.1:$port" unit hidden late > "$cfg"
+  out="$(node "$CEL_ROOT/tools/qa-record/record.mjs" "$cfg" 2>"$T1/err")" || rc=$?
+  kill "$srv" 2>/dev/null || true; wait "$srv" 2>/dev/null || true
+  if [ "$rc" -ne 0 ] || [ "$(jq -r .ok <<<"$out")" != true ]; then
+    echo "the recorder failed: $(tail -n 1 <<<"$out") $(tail -n 3 "$T1/err")"; rm -rf "$T1"; return 1
+  fi
+  states="$(jq -r '.pages[] | "\(.name) \(.compare.state)"' <<<"$out" | tr '\n' ' ')"
+  assert_eq "$states" "unit changed hidden changed late same " || rc=1
+  rm -rf "$T1"
+  return "$rc"
+}
+
+# THE VERDICT ON THE PR (lib/qa-record.sh). The capture is stubbed with the comparison it reports (its pictures are made
+# here, as the real capture would make them), so what the PR says, what the status keeps and who is asked is the lib's own.
+_qa_verdict_setup() { # [products-yaml-lines]
+  _qa_setup
+  [ -z "${1:-}" ] || printf '%s\n' "$1" >> "$T/ws/workspace.yaml"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/mail"\n' "$T" > "$T/mail-bin"
+  chmod +x "$T/mail-bin"
+  export CEL_QA_MAIL_CMD="$T/mail-bin"
+  # the capture writes the pictures the report names, then prints the report
+  _qa_capture() {
+    local cfg="$1" shots tag n
+    shots="$(jq -r .shots "$cfg")"; tag="$(jq -r .tag "$cfg")"
+    for n in $(jq -r '.pages[].name' "$T/capture.json"); do
+      printf 'png' > "$shots/$n-before-$tag.png"; printf 'png' > "$shots/$n-after-$tag.png"; printf 'webm' > "$shots/$n-$tag.webm"
+    done
+    cat "$T/capture.json"
+  }
+}
+# A capture report for the pages named: each name:state, or name:failed:why. The report's files take the head's tag.
+_qa_report() { # <name:state | name:failed:why>...
+  local item n st why pages='[]' tag="${QA_HEAD:0:12}"
+  for item in "$@"; do
+    n="${item%%:*}"; st="${item#*:}"; why=""
+    case "$st" in failed:*) why="${st#failed:}"; st=failed ;; esac
+    pages="$(jq -c --arg n "$n" --arg s "$st" --arg w "$why" --arg t "$tag" '. + [{name: $n,
+      before: ($n + "-before-" + $t + ".png"), after: ($n + "-after-" + $t + ".png"), video: ($n + "-" + $t + ".webm"),
+      compare: (if $s == "failed" then {state: "failed", why: $w} else {state: $s} end)}]' <<<"$pages")"
+  done
+  jq -nc --argjson p "$pages" '{ok: true, pages: $p}' > "$T/capture.json"
+}
+
+test_the_verdict_names_the_changed_pages_first_and_names_the_equal_ones_as_equal() {
+  _qa_verdict_setup
+  _qa_report home:same risk:changed
+  local rc=0 h12="${QA_HEAD:0:12}"
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out"; _qa_down; return 1; }
+  assert_eq "$(jq -r '.verdict.changed | join(",")' "$(_qa_status7)")" risk || { _qa_down; return 1; }
+  assert_eq "$(jq -r '.verdict.same | join(",")' "$(_qa_status7)")" home || { _qa_down; return 1; }
+  assert_eq "$(jq -r .text "$(_qa_status7)")" "Changed: risk. Equal: home." || { _qa_down; return 1; }
+  assert_contains "$(cat "$T/comments/7")" "Changed: risk. Equal: home." || { echo "$(cat "$T/comments/7")"; _qa_down; return 1; }
+  [ -s "$(_qa_shots7)/home-after-$h12.png" ] || { echo "the equal page's picture was dropped from the folder"; _qa_down; return 1; }
+  _qa_down
+}
+
+test_when_no_page_differs_the_comment_and_the_status_say_no_visible_difference_on_these_pages() {
+  _qa_verdict_setup
+  _qa_report home:same risk:same
+  local rc=0
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out"; _qa_down; return 1; }
+  assert_eq "$(jq -r .text "$(_qa_status7)")" "No visible difference on these pages: home, risk." || { _qa_down; return 1; }
+  assert_contains "$(cat "$T/comments/7")" "No visible difference on these pages: home, risk." || { echo "$(cat "$T/comments/7")"; _qa_down; return 1; }
+  case "$(cat "$T/comments/7")" in *"Changed:"*) echo "a changed page is named where none changed"; _qa_down; return 1 ;; esac
+  _qa_down
+}
+
+test_a_comparison_that_fails_is_one_line_and_changes_nothing_else() {
+  _qa_verdict_setup
+  _qa_report home:failed:"the before picture is not a PNG" risk:same
+  local rc=0 lines
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out"; _qa_down; return 1; }
+  assert_eq "$(jq -r .status "$(_qa_status7)")" ok || { _qa_down; return 1; }
+  lines="$(grep -c 'comparison could not be made' "$T/comments/7")"
+  assert_eq "$lines" 1 || { echo "the comparison failure is not one line: $(cat "$T/comments/7")"; _qa_down; return 1; }
+  assert_contains "$(cat "$T/comments/7")" "The comparison could not be made for home: the before picture is not a PNG." || { _qa_down; return 1; }
+  [ -s "$(_qa_shots7)/home-after-${QA_HEAD:0:12}.png" ] || { echo "a failed comparison removed the pictures"; _qa_down; return 1; }
+  [ ! -s "$T/mail" ] || { echo "a failed comparison asked the builder: $(cat "$T/mail")"; _qa_down; return 1; }
+  _qa_down
+}
+
+# THE ASK (a2): a PR whose screen code changed and no page differs asks its builder once, for a picture or a line. A new head
+# is not asked again.
+test_the_builder_is_asked_once_for_the_pr_and_a_new_head_does_not_ask_again() {
+  _qa_verdict_setup 'products:
+  - {name: widget, repos: [widget]}'
+  _qa_report home:same
+  local rc=0 head2
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out"; _qa_down; return 1; }
+  assert_eq "$(wc -l < "$T/mail" 2>/dev/null | tr -d ' ')" 1 || { echo "the first head asked $(wc -l < "$T/mail" 2>/dev/null) times"; _qa_down; return 1; }
+  assert_contains "$(cat "$T/mail")" "widget-orch" || { _qa_down; return 1; }
+  assert_contains "$(cat "$T/mail")" "cel qa shots widget#7 --head $QA_HEAD" || { cat "$T/mail"; _qa_down; return 1; }
+  # true of a page that could not be judged as well: nothing says that it did not differ
+  assert_contains "$(cat "$T/mail")" "no page of its recording at ${QA_HEAD:0:12} shows what changed" || { cat "$T/mail"; _qa_down; return 1; }
+  git -C "$T/seed" checkout -q ui-change
+  printf '<!doctype html><title>fixture</title><h1>third heading</h1>\n' > "$T/seed/index.html"
+  git -C "$T/seed" commit -q -am "change the page again"
+  head2="$(git -C "$T/seed" rev-parse HEAD)"
+  git -C "$T/seed" push -q "$T/origin.git" HEAD:refs/pull/7/head
+  printf '%s' "$head2" > "$T/heads/7"
+  _qa_report home:same
+  qa_record_pr "$T/ws" widget 7 "$head2" >"$T/out2" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out2"; _qa_down; return 1; }
+  assert_eq "$(wc -l < "$T/mail" | tr -d ' ')" 1 || { echo "a new head asked again: $(cat "$T/mail")"; _qa_down; return 1; }
+  _qa_down
+}
+
+# cel qa shots --why: one line, bound to the head it names, no pictures with it, and no picture folder written. What the
+# dashboard makes of it, for its own head and no later one, is tools/dash/pulls.test.mjs.
+test_cel_qa_shots_why_takes_one_line_bound_to_its_head_and_no_pictures() {
+  _shots_setup
+  local f
+  f="$T/ws/.cel/reviews/pr-7/qa-builder-widget.why-$QA_HEAD.txt"
+  (cmd_qa shots widget#7 --head "$QA_HEAD" --why "Nothing on screen: the change is in a cron job.") || { echo "a one-line why was refused"; return 1; }
+  assert_eq "$(cat "$f")" "Nothing on screen: the change is in a cron job." || return 1
+  _shots_refused widget#7 --why "$(printf 'two\nlines')" || return 1
+  _shots_refused widget#7 --why "" || return 1
+  _shots_refused widget#7 --why "$(printf 'x%.0s' $(seq 1 201))" || return 1
+  _shots_refused widget#7 --why "a line" "$T/screen.png" || return 1
+  _shots_refused widget#7 --why "a line" --head "$QA_HEAD8" || return 1
+  [ ! -e "$dest" ] || { echo "a why line wrote a picture folder"; return 1; }
+}
+
+test_pixels_and_time_masks_compare_exactly_with_no_browser() {
+  node --test "$CEL_ROOT/tests/qa-record-pixels.test.mjs" "$CEL_ROOT/tests/qa-record-clock.test.mjs"
+}
+
+test_the_recorders_chrome_ends_with_the_recorder() {
+  node --test "$CEL_ROOT/tests/qa-record-chrome.test.mjs"
+}
+
+# THE CONTROL (b280): the before commit a second time, started only when a page differs, stopped by its exact pid on every
+# way out, and a page it cannot judge is said so. The control's start, capture and stop are stubbed here; what the recording
+# passes them, and what it says, is the lib's own.
+_qa_control_setup() { # <T1>: the stubs and the recording's names; the calls are written to $T1/calls
+  local T1="$1"
+  mkdir -p "$(_qa_dir "$T1")"
+  : > "$T1/calls"
+  slug=alpha repodir="$T1" mb=abc user="" secret=""
+  export CEL_SERVE_STATE="$T1/serve"
+  log="$T1/log"; : > "$log"
+  CTL_FAIL_START="${CTL_FAIL_START:-}"; CAP_RC=0
+}
+_qa_control_stubs() {
+  _qa_control_start() {
+    echo "start $1 $2 $3" >> "$T1/calls"
+    [ -z "$CTL_FAIL_START" ] || return 1
+    printf 'http://127.0.0.1:47999/\n'
+  }
+  _qa_control_stop() { echo "stop $1 $2" >> "$T1/calls"; }
+  _qa_capture() {
+    cp -- "$1" "$T1/cfg2.json"
+    echo "capture" >> "$T1/calls"
+    [ "$CAP_RC" = 0 ] || return "$CAP_RC"
+    [ -z "${CAP_SLEEP:-}" ] || sleep "$CAP_SLEEP"
+    if [ -n "${CAP_JSON:-}" ]; then printf '%s\n' "$CAP_JSON"; return 0; fi
+    printf '%s\n' '{"ok":true,"pages":[{"name":"a","compare":{"state":"unjudged","why":"x"}},{"name":"b","compare":{"state":"changed","differing":3}}]}'
+  }
+}
+test_the_control_is_not_started_when_no_page_differs() {
+  local T1 pages out rc=0
+  T1="$(mktemp -d)" || return 1
+  _qa_control_setup "$T1"; _qa_control_stubs
+  pages='[{"name":"home","compare":{"state":"same","differing":0}},{"name":"risk","compare":{"state":"failed","why":"x"}}]'
+  out="$(_qa_control_pass "$T1" widget 7 "$pages" '{"pages":[]}' "$log")"
+  assert_eq "$(cat "$T1/calls")" "" || rc=1
+  assert_eq "$out" "$pages" || rc=1
+  rm -rf "$T1"; return "$rc"
+}
+test_the_control_is_started_once_when_two_pages_differ_and_only_they_are_recorded_against_it() {
+  local T1 pages cfgjson out rc=0
+  T1="$(mktemp -d)" || return 1
+  _qa_control_setup "$T1"; _qa_control_stubs
+  pages='[{"name":"a","compare":{"state":"changed","differing":0}},{"name":"b","compare":{"state":"changed","differing":0}},{"name":"c","compare":{"state":"same","differing":0}}]'
+  cfgjson='{"shots":"'"$T1"'","tag":"0123456789ab","signin":{"steps":[],"before":"http://127.0.0.1:1/login","after":"http://127.0.0.1:2/login"},"pages":[{"name":"a","before":"http://127.0.0.1:1/a","after":"http://127.0.0.1:2/a"},{"name":"b","before":"http://127.0.0.1:1/b","after":"http://127.0.0.1:2/b"},{"name":"c","before":"http://127.0.0.1:1/c","after":"http://127.0.0.1:2/c"}]}'
+  out="$(_qa_control_pass "$T1" widget 7 "$pages" "$cfgjson" "$log")"
+  assert_eq "$(grep -c '^start' "$T1/calls")" 1 || rc=1
+  assert_eq "$(jq -r '[.pages[] | .control // "-"] | join(",")' "$T1/cfg2.json")" "http://127.0.0.1:47999/a,http://127.0.0.1:47999/b" || rc=1
+  assert_eq "$(jq -r .signin.control "$T1/cfg2.json")" "http://127.0.0.1:47999/login" || rc=1
+  assert_eq "$(jq -r '.[] | "\(.name) \(.compare.state)"' <<<"$out" | tr '\n' ' ')" "a unjudged b changed c same " || rc=1
+  rm -rf "$T1"; return "$rc"
+}
+test_the_control_is_stopped_after_a_failed_recording() {
+  local T1 pages out rc=0
+  T1="$(mktemp -d)" || return 1
+  _qa_control_setup "$T1"; _qa_control_stubs
+  CAP_RC=1
+  pages='[{"name":"a","compare":{"state":"changed","differing":0}}]'
+  out="$(_qa_control_pass "$T1" widget 7 "$pages" '{"pages":[{"name":"a","before":"http://127.0.0.1:1/a","after":"http://127.0.0.1:2/a"}]}' "$log")"
+  assert_eq "$(tail -n 1 "$T1/calls")" "stop widget 7" || rc=1
+  assert_eq "$(jq -r '.[0].compare.state' <<<"$out")" unjudged || rc=1
+  rm -rf "$T1"; return "$rc"
+}
+test_a_control_that_cannot_start_leaves_the_differing_pages_unjudged_with_the_reason() {
+  local T1 pages out rc=0
+  T1="$(mktemp -d)" || return 1
+  _qa_control_setup "$T1"; _qa_control_stubs
+  CTL_FAIL_START=1
+  pages='[{"name":"a","compare":{"state":"changed","differing":0}},{"name":"b","compare":{"state":"same","differing":0}}]'
+  out="$(_qa_control_pass "$T1" widget 7 "$pages" '{"pages":[]}' "$log")"
+  assert_eq "$(grep -c '^capture' "$T1/calls")" 0 || rc=1
+  assert_eq "$(jq -r '.[0] | "\(.compare.state) \(.compare.why)"' <<<"$out")" "unjudged the control could not start (log $log)" || rc=1
+  assert_eq "$(jq -r '.[1].compare.state' <<<"$out")" same || rc=1
+  rm -rf "$T1"; return "$rc"
+}
+test_the_control_is_stopped_by_a_term_while_it_records() {
+  local T1 pid rc=0
+  T1="$(mktemp -d)" || return 1
+  _qa_control_setup "$T1"; _qa_control_stubs
+  CAP_SLEEP=5
+  ( _qa_control_pass "$T1" widget 7 '[{"name":"a","compare":{"state":"changed","differing":0}}]' '{"pages":[{"name":"a","before":"http://127.0.0.1:1/a","after":"http://127.0.0.1:2/a"}]}' "$log" >/dev/null ) &
+  pid=$!
+  sleep 1; kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+  assert_eq "$(grep -c '^stop widget 7' "$T1/calls")" 1 || rc=1
+  rm -rf "$T1"; return "$rc"
+}
+test_the_verdict_sentence_names_the_pages_that_change_by_themselves() {
+  local v rc=0
+  v="$(_qa_verdict '[{"name":"risk","compare":{"state":"unjudged","why":"x"}},{"name":"home","compare":{"state":"same","differing":0}}]' | jq -r .text)"
+  assert_eq "$v" "No visible difference on these pages: home. Changes by itself: risk." || rc=1
+  v="$(_qa_verdict '[{"name":"risk","compare":{"state":"unjudged","cause":"words","words":{"line":"21 Dec: it called land","before":1,"after":0}}},{"name":"pulls","compare":{"state":"unjudged","cause":"words","words":{"line":"Merged","before":0,"after":1}}},{"name":"home","compare":{"state":"same","differing":0}}]')"
+  assert_eq "$(jq -r .text <<<"$v")" "No visible difference on these pages: home. Only words differ: risk (gone: 21 Dec: it called land), pulls (new: Merged)." || rc=1
+  v="$(_qa_verdict '[{"name":"risk","compare":{"state":"unjudged","cause":"words","words":{"line":"Bravo","before":1,"after":1}}}]')"
+  assert_eq "$(jq -r .text <<<"$v")" "Only words differ: risk (moved: Bravo)." || rc=1
+  _qa_owed "$v" || { echo "the builder is not asked for a picture of a change the pictures do not show"; rc=1; }
+  v="$(_qa_verdict '[{"name":"hosts","compare":{"state":"unjudged","cause":"moving","why":"x"}},{"name":"pulls","compare":{"state":"unjudged","cause":"numbers","why":"x","numbers":{"line":"Pull requests 2"}}},{"name":"risk","compare":{"state":"unjudged","cause":"control","why":"x"}},{"name":"home","compare":{"state":"same","differing":0}}]' | jq -r .text)"
+  assert_eq "$v" "No visible difference on these pages: home. Changes by itself: hosts. Only numbers differ: pulls (Pull requests 2). Could not be checked against a second look: risk." || rc=1
+  return "$rc"
+}
+# THE OWED RULE, one table for the question and the dashboard's cards (tests/qa-owed-cases.json; tests/qa-owed.test.mjs reads
+# the same table against pulls.mjs qaOwed).
+test_the_builder_is_owed_an_answer_by_the_same_table_as_the_dashboard() {
+  local rc=0 c want got
+  while IFS= read -r c; do
+    want="$(jq -r .owed <<<"$c")"
+    if _qa_owed "$(jq -c .verdict <<<"$c")"; then got=true; else got=false; fi
+    [ "$got" = "$want" ] || { echo "owed for $(jq -r .name <<<"$c"): got $got, want $want"; rc=1; }
+  done < <(jq -c '.[]' "$CEL_ROOT/tests/qa-owed-cases.json")
+  node --test "$CEL_ROOT/tests/qa-owed.test.mjs" || rc=1
   return "$rc"
 }

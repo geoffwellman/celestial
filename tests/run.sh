@@ -747,6 +747,11 @@ pulls-media.test.mjs   run by pulls-media.test.sh (the Pull requests visuals and
 bots-run.test.mjs      run by bots-run.test.sh
 bots.test.mjs          run by bots.test.sh
 qa-record-loaded.test.mjs  run by qa-record.test.sh (the QA recorder waiting for a loaded dashboard page)
+qa-record-pixels.test.mjs  run by qa-record.test.sh (comparing two pictures and two texts)
+qa-record-clock.test.mjs   run by qa-record.test.sh (the clock a recorded page starts with)
+qa-record-chrome.test.mjs  run by qa-record.test.sh (a real Chrome ends with the recorder; SKIP where there is none)
+qa-owed.test.mjs           run by qa-record.test.sh (when a builder is asked, as the dashboard reads it)
+qa-owed-cases.json         the table both sides of that rule are held to
 bots-session.test.mjs  run by bots-session.test.sh
 bots-readers.test.mjs  run by bots-readers.test.sh
 docker-keep.smoke.sh   opt-in, by hand: a real docker daemon (see its header)

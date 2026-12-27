@@ -938,8 +938,59 @@ since each side's preview is its own origin. A path with a host, a space, a cont
 `//`, or a second `#` is refused, and so is a `preview:` block with a key cel does not read. A recording of a Forgejo PR is
 the same as a GitHub one: the PR's head is fetched from the workspace's own remote and checked against the forge's head.
 A UI pull request in a repo with no `preview:` block gets a comment on the PR, "no preview declared for <repo>", at its
-head - not silence. An ok recording proves only that each page loaded (a 2xx or 3xx document) and drew something; nobody
-judged the pages, and the PR comment says so. A recording that is killed (its timeout, a unit stop) stops its Chrome,
+head - not silence. An ok recording proves that each page loaded (a 2xx or 3xx document) and drew something, and it says
+whether each page is the same as before. The comparison (tools/qa-record/record.mjs, mask.mjs, pixels.mjs) takes two more
+pictures of each page, in memory and never kept: the before's and the after's, each taken after the owner's pictures with the
+page's clock, running timers, ages and "updated" times set to one fixed text of their kind (a longer number does not move the
+layout), and its animations and transitions stopped. Only text that is such a time is changed: a whole text node that is one,
+or the time inside a sentence that says it is an age. A count, a price, a version, a load, a period ("Every 5 min") and every
+word stay, and so does every colour: nothing masks a colour. The two pictures are compared pixel by pixel. A pixel is the
+same when no channel moved by more than 8 of 255, a step nobody sees; above that, one pixel is a change, and no number or
+area of pixels is tolerated. A picture the reader cannot decode (node's zlib reads 8-bit PNG only, no image tool is needed)
+is not compared at all: the PR says that the comparison could not be made for that page, with why, and nothing else changes.
+
+The page's clock is the recording's own: every document's Date starts at the moment the recording started (one moment for the
+before, the after and the control, and for the owner's pictures too) and runs on in real time from there. An age of a server
+time therefore reads what it is ("updated 30 min ago"), and the server's own clock is not changed.
+
+The words are compared too (the second look). Each page's text is read before its times are masked, and a clock, a running
+timer and an age ("8 s ago") are taken to their kind, not their value. The two pages' texts must agree on that, line by line
+and in the same order. A duration keeps its value here, also where the picture masks it: a cell that went from "5 min" to "30
+min" may be a setting, so it is never called equal. A time that appeared where there was none is a difference even where it
+does not show, and so are rows sorted anew. Blank lines and the gaps between words are left out: they are the layout's. A
+page whose words alone differ, as in a line below what the picture shows, is not called changed beside two equal pictures:
+the PR names the line ("Only words differ: risk (gone: 21 Dec: it called land)."; "new" and "moved" the same way), and the
+builder is asked as for an equal page. Before the comparing picture each side's rail counts must have held the same text for
+4.5 s with no question mark, so a count the feeds answer late is read as its answer; a rail that does not settle within 30 s
+fails that page's comparison and says so, and nothing else changes.
+
+The PR comment and the status say the result, changed pages first: "Changed: risk. Equal: home." When no page differs it says
+"No visible difference on these pages: home, risk." The dashboard then shows that sentence in place of the equal pages'
+pictures, which are kept but not shown as pairs. Nobody judges how the pages look: the comparison says only whether they
+differ, and a clock or a timer that the masking misses shows as a change, never as the same.
+
+A page that changed is shot on the control: a second preview of the before commit, started only when a page changed, signed
+in to like the others, and stopped by its exact pid on every way out. The other two previews stay up until then, since the
+changed pages are recorded again on all three. Each changed page is shot on the control twice, as two looks: once each in
+turn, then every changed page again at the end of the pass while the control is still up, so a figure that stands still for
+one moment moves in the other look. The places where the before and its control differ in either look are the page's own
+moving parts (a figure, a timer, a live count), grown by 12 pixels each way. Widening a moving part to the whole text line
+was dropped: the 12 pixels are all the margin there is. A pixel that differs between before and after outside those places is
+a change, and only those pixels are counted. A line of words is held against the control looks in the same way. A difference
+only in numbers (each run of digits read as one sign), with no pixel outside the moving parts, is unjudged, not changed, so a
+live figure such as a memory use does not make a screen look changed. A page whose differences lie only in its moving parts
+is unjudged, not same, and so is a page the control cannot be shot for. The PR says each with its cause: "Changes by itself:
+hosts." "Only numbers differ: pulls (Pull requests 2)." "Could not be checked against a second look: risk." The limit: a
+change inside a moving part is not seen, so it shows as unjudged. The record keeps the pixel count outside, the box of the
+moving parts and the first differing line. No control picture is kept.
+
+When no page changed or failed and the PR changes a screen's code, the PR's builder (`ws_repo_pr_owner`, the product's agent)
+is asked once for the PR, by `cel inbox send`: a picture of the state that changed (`cel qa shots`), or one line why there is
+nothing to see (`cel qa shots --why`). A later head is not asked again. The line and the pictures are bound to the head they
+were given for, so a later head shows neither, and the risk card says "Neither a picture nor a line was given." when the
+builder gave none. A comparison that could not be made asks nobody.
+
+A recording that is killed (its timeout, a unit stop) stops its Chrome,
 removes its profile and scratch folders, and leaves the box's recording lock free.
 
 ### Screens behind a sign-in
@@ -988,7 +1039,9 @@ be refused.
 When no preview can run, the owner or a builder of that product (solo, lane or team
 builder) can attach the pictures they took to the open PR. From the workspace, run
 `cel qa shots widget#7 --head "$(git rev-parse HEAD)" home.png settings.jpg`.
-`--head` is optional; supplying it refuses a PR that has moved. Give one to twelve
+`--head` is optional; supplying it refuses a PR that has moved. `--why "<one line>"` says
+instead why there is nothing to see at this head: one line of at most 200 characters, kept beside the shots
+(`.cel/reviews/pr-7/qa-builder-widget.why-<head>.txt`), never with them. Give one to twelve
 PNG, JPEG or WebP screenshots, up to 25 MiB each, using test data, never a private
 session. Each submission replaces that PR's builder set under
 `.cel/reviews/pr-7/qa-builder-widget.shots/`. Nothing is uploaded. Pull requests

@@ -6,7 +6,7 @@ import { send, type Decision, type DecisionsState } from "./decisions"
 import { age } from "./format"
 import { NO_ANSWER } from "./press"
 import { Linked } from "./linked"
-import type { Visual } from "./prs"
+import type { QaNote, Visual } from "./prs"
 import { VisualStrip } from "./visuals"
 
 // THE CALLS THAT NEED YOU (the Risk page): every open risk-check question in the workspace filter, whatever product
@@ -58,6 +58,7 @@ interface Item {
   ref: string
   url?: string
   visuals: Visual[] | null
+  qa: QaNote | null
   ui: boolean | null
   reading: boolean
   // the call it asks about: null when the record has none, undefined until it is read
@@ -113,6 +114,7 @@ export function NeedsYou({ ws, version, feed }: { ws: string; version: string; f
         ref: p.ref,
         url: p.url,
         visuals: p.visuals ?? null,
+        qa: p.qa ?? null,
         ui: p.ui ?? null,
         reading: p.reading === true,
         row: part.data?.cards[d.id],
@@ -187,7 +189,7 @@ export function NeedsYou({ ws, version, feed }: { ws: string; version: string; f
                     {it.row ? `called ${it.row.call}` : it.row === null ? "call not in the record" : unread ? "reading its call" : "its call could not be read"} · {several ? `${it.product}${ws === "all" ? ` (${it.d.workspace})` : ""} · ` : ""}asked {age(it.d.age_secs)}
                   </span>
                 </h3>
-                <VisualStrip label={it.ref} visuals={it.visuals} ui={it.ui} reading={it.reading} />
+                <VisualStrip label={it.ref} visuals={it.visuals} ui={it.ui} reading={it.reading} qa={it.qa} />
                 {what.line && (
                   <p className="ck-what ck-line" title={what.line}>
                     {what.label && <b>What changed: </b>}

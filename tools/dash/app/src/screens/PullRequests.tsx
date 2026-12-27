@@ -7,6 +7,7 @@ import { LandAll } from "../landAll"
 import { CI, DEFAULT_DAYS, GROUPS, PULL_DAYS, PULL_STATES, REVIEW, callShown, coverOf, isCurrentVisual, endedLabel, groupOf, landHeld, orchestratorOf, prKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, type Group, type PullCard, type PullState } from "../prs"
 import type { Product } from "../api"
 import { failedWords } from "../press"
+import { QaLines } from "../visuals"
 import { productKey } from "../backlog"
 import { copyNote, heldWhile } from "../copied"
 import { Link, PR_PATH, PRODUCT_PATH, hrefFor, navigate, useLocation } from "../router"
@@ -338,13 +339,19 @@ function noVisuals(card: PullCard) {
   return "No visuals yet"
 }
 
-// the line a view with no picture in it says: none of its PRs changes a screen, or the UI PRs that have no recording, by name
+// the line a view with no picture in it says: none of its PRs changes a screen, or, by name, the UI PRs that have no recording
+// and those whose recording found nothing to show (their cards say what it found)
 function noPicturesLine(prs: PullCard[]) {
   if (prs.every((p) => p.ui === false)) return "None of these PRs has visuals: none of them changes a screen."
-  const missing = prs.filter((p) => p.ui === true).map((p) => `${p.repo}#${p.number}`)
-  if (missing.length === 0) return "None of these PRs has visuals, and none is known to change a screen."
-  const one = missing.length === 1
-  return `None of these PRs has visuals. ${missing.join(", ")} ${one ? "changes a screen but has" : "change a screen but have"} no recording.`
+  const ui = prs.filter((p) => p.ui === true)
+  if (ui.length === 0) return "None of these PRs has visuals, and none is known to change a screen."
+  const names = (list: PullCard[]) => list.map((p) => `${p.repo}#${p.number}`).join(", ")
+  const said = ui.filter((p) => p.qa?.text)
+  const missing = ui.filter((p) => !p.qa?.text)
+  const parts = ["None of these PRs has visuals."]
+  if (missing.length > 0) parts.push(`${names(missing)} ${missing.length === 1 ? "changes a screen but has" : "change a screen but have"} no recording.`)
+  if (said.length > 0) parts.push(said.length === 1 ? `The card of ${names(said)} says what its recording found.` : `The cards of ${names(said)} say what their recordings found.`)
+  return parts.join(" ")
 }
 
 // the actions a PR's card or row offers: an open PR can land or be asked to rebase, and every PR opens its page. A merged or
@@ -394,9 +401,10 @@ function Card({ card, ws, days, asking, bare, copyHeld, onLand, onAsk }: { card:
   const href = prHref(card, ws, days)
   const id = `pr-${prKey(card).replace(/[^A-Za-z0-9_-]/g, "-")}`
   const hasVideo = fits.some((v) => v.kind === "video" && isCurrentVisual(v))
-  // a UI PR whose pictures are all of an older head has none of this head: it says so, as it says a UI PR has none at all
+  // a UI PR whose pictures are all of an older head has none of this head: it says so, as it says a UI PR has none at all.
+  // One whose recording of this head has a verdict needs none: its pages were the same, and the verdict says that.
   const shown = callShown(card)
-  const olderOnly = card.ui === true && card.visuals.length > 0 && !card.visuals.some(isCurrentVisual)
+  const olderOnly = card.ui === true && card.visuals.length > 0 && !card.visuals.some(isCurrentVisual) && !card.qa?.text
   return (
     <li className="pr-card" data-group={card.state === "open" ? groupOf(card) : card.state}>
       <article aria-labelledby={`${id}-title`}>
@@ -416,7 +424,8 @@ function Card({ card, ws, days, asking, bare, copyHeld, onLand, onAsk }: { card:
             </Link>{" "}
             <span>{card.title}</span>
           </h3>
-          {card.visuals.length === 0 && (card.visuals_copied || !bare || card.ui === true) && <p className="pr-reason">{noVisuals(card)}</p>}
+          {card.qa && <QaLines qa={card.qa} />}
+          {card.visuals.length === 0 && !card.qa?.text && (card.visuals_copied || !bare || card.ui === true) && <p className="pr-reason">{noVisuals(card)}</p>}
           {olderOnly && <p className="pr-reason">The pictures are from an older version · UI PRs must add them for this head</p>}
           <p className="pr-line">{card.summary ?? "No summary yet."}</p>
           <ul className="pr-tags" aria-label="State">
@@ -462,7 +471,8 @@ function Row({ card, ws, days, asking, bare, copyHeld, onLand, onAsk }: { card: 
         {card.title}
       </span>
       <span className="meta">{card.state === "open" ? `${REVIEW[card.review] ?? "review pending"} · ${CI[card.checks]}` : endedLabel(card)}</span>
-      {card.visuals.length === 0 && (card.visuals_copied || !bare || card.ui === true) && <span className="meta">{noVisuals(card)}</span>}
+      {card.qa && <QaLines qa={card.qa} />}
+      {card.visuals.length === 0 && !card.qa?.text && (card.visuals_copied || !bare || card.ui === true) && <span className="meta">{noVisuals(card)}</span>}
       <span className="actions">
         <Actions card={card} ws={ws} days={days} asking={asking} copyHeld={copyHeld} onLand={onLand} onAsk={onAsk} />
       </span>
