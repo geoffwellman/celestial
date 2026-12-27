@@ -46,7 +46,8 @@ cel inbox - messages between agents that never type into a pane
       the steward's, root's and all's, orchestrators', leads' and live agents'
       mail, and a line that does not parse. Kept for 30 days from its own time,
       and then archived: a record its recipient has not read, and an ask nobody
-      resolved; a record that refers to a kept one stays with it. Everything
+      resolved; a record linked to a kept one stays with it, either way: what
+      refers to a kept one, and what a kept one refers to. Everything
       else is archived at once. It says what it would archive, by kind and by
       name, and how much of it is unread or open, then asks on a terminal; a
       yes is judged again under the lock, and only what was said goes. With
