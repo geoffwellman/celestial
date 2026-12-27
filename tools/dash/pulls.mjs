@@ -14,6 +14,8 @@
 import { execFile } from './childerr.mjs';
 import { pipeline } from 'node:stream';
 import { closeSync, constants, createReadStream, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { store } from './store.mjs';
 
@@ -81,6 +83,13 @@ const gitSize = async (dir, spec) => {
 };
 // a file's size and mtime; 0 when it cannot be read (it is then listed, and the server refuses it)
 const statOf = (path) => { try { const s = statSync(path); return { size: s.size, mtimeMs: s.mtimeMs }; } catch { return { size: 0, mtimeMs: 0 }; } };
+
+// THE OWED RULE (lib/qa-record.sh _qa_owed, the same rule): the builder is owed an answer when no page changed or failed and at
+// least one page is the same or unjudged. tests/qa-owed.test.mjs pins this against the shell rule on one table.
+export const qaOwed = (v) => {
+  const n = (x) => (Array.isArray(x) ? x.length : 0);
+  return (n(v.same) > 0 || n(v.unjudged) > 0) && n(v.changed) === 0 && n(v.failed) === 0;
+};
 
 // The first sentence of a PR's body, for a card with no explanation: markdown taken out (a heading goes with its text,
 // a list item keeps its words), the first paragraph that has words, capped at 160 characters.
@@ -379,6 +388,46 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
     return size;
   };
 
+  // THE QA RECORDING'S STATUS of a PR (lib/checkpoint.sh _qa_status_file, the same path): host state, one file per workspace
+  // folder, repo and PR. The recorder alone writes it; the dashboard only reads it.
+  const qaStatusOf = (ws, repo, number) => {
+    const state = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state');
+    const file = join(state, 'cel', 'qa-record', createHash('sha256').update(ws.path).digest('hex').slice(0, 16), `${repo}-pr-${number}.json`);
+    try {
+      const s = JSON.parse(readFileSync(file, 'utf8'));
+      return s && typeof s === 'object' && s.repo === repo && s.pr === number ? s : null;
+    } catch { return null; }
+  };
+  // THE VERDICT AT A HEAD: the status's sentence and lists when the status is this head's, and the builder's line and picture
+  // count for THIS head only (bound to it by name). When the builder is owed an answer (qaOwed) its text says what it gave,
+  // or that neither a picture nor a line was given.
+  const qaOf = (ws, repo, number, head) => {
+    if (!SHA.test(head || '')) return null;
+    const s = qaStatusOf(ws, repo, number);
+    if (!s || s.status !== 'ok' || s.head !== head) return null;
+    const v = s.verdict && typeof s.verdict === 'object' ? s.verdict : {};
+    const names = (x) => (Array.isArray(x) ? x.filter((n) => typeof n === 'string') : []);
+    const changed = names(v.changed), same = names(v.same), unjudged = names(v.unjudged), failed = Array.isArray(v.failed) ? v.failed : [];
+    const reviews = `.cel/reviews/pr-${number}`;
+    let line = '', pictures = 0;
+    if (plain(ws, reviews)) {
+      try { line = readFileSync(join(ws.path, reviews, `qa-builder-${repo}.why-${head}.txt`), 'utf8').split('\n')[0].slice(0, 300); } catch { line = ''; }
+      if (plain(ws, `${reviews}/qa-builder-${repo}.shots`)) {
+        try { pictures = readdirSync(join(ws.path, reviews, `qa-builder-${repo}.shots`)).filter((n) => new RegExp(`^[0-9]{2}-${head}\\.(png|jpg|webp)$`).test(n)).length; } catch { pictures = 0; }
+      }
+    }
+    const owed = qaOwed({ changed, same, unjudged, failed });
+    const given = line !== '' || pictures > 0;
+    let text = '';
+    if (owed && given) {
+      const parts = [];
+      if (pictures > 0) parts.push(`The builder sent ${pictures} picture(s) of the state.`);
+      if (line) parts.push(`The builder's line: ${line}`);
+      text = parts.join(' ');
+    } else if (owed) text = 'Neither a picture nor a line was given.';
+    return { text: typeof s.text === 'string' ? s.text : '', changed, same, failed, builder: { line, pictures, given, text } };
+  };
+
   // Current recording, reviewer, builder and other visuals precede history.
   // Keep the same order for risk calls and PR cards, before applying the strip limit.
   const visualsOf = async (ws, pr, dm, endedAt = null) => {
@@ -398,8 +447,18 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         src: srcOf(enc({ ws: ws.name, k: 'git', repo: pr.repo, head: dm.head, path: at.path })) });
     }
     const cut = Number.isFinite(endedAt) ? endedAt + ENDED_SLACK_MS : null;
+    // a page whose pictures the recording found the same is not shown as pictures: equal, or only its words differ. They are
+    // kept, and the verdict names the page.
+    const equalFiles = new Set();
+    const qaNow = qaStatusOf(ws, pr.repo, pr.number);
+    if (qaNow && qaNow.head === current && qaNow.verdict && Array.isArray(qaNow.verdict.same)) {
+      for (const pg of ckArr(qaNow.pages)) {
+        if (qaNow.verdict.same.includes(pg?.name) || pg?.compare?.cause === 'words') for (const f of [pg.before, pg.after, pg.video]) if (typeof f === 'string') equalFiles.add(f);
+      }
+    }
     for (const s of shotsOf(ws, pr.product, pr.branch, pr.number, pr.repo, current)) {
       if (cut !== null && s.mtimeMs > cut) continue;
+      if (s.source === 'recording' && equalFiles.has(s.name)) continue;
       // A superseded risk call can show its own (marked older) pictures, not
       // a different head's from a later push. A recording's head is its first 12 characters.
       if (s.head && pr.head !== current && (s.headStatus === 'current' || !pr.head.startsWith(s.head))) continue;
@@ -517,6 +576,7 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
         preview,
         visuals,
         visualsKind: visualsKind(visuals),
+        qa: ws ? qaOf(ws, pr.repo, pr.number, head) : null,
         item: it ? { id: it.id, title: it.title, status: it.status, verdict: it.verdict?.result ?? null, verdict_heads: it.verdict && it.verdict.heads && typeof it.verdict.heads === 'object' ? it.verdict.heads : {}, product: it.product, ws: it.ws } : null,
         criteria: it ? ckArr(it.acceptance).map((a) => ({ id: a.id, text: a.text, evidence: a.evidence })) : [],
       };
@@ -610,5 +670,13 @@ export const createPulls = ({ workspaces, homeOf, checkpointOf, backlogOf, withh
       return await visualsOf(ws, { repo: it.repo, number: it.number, head: it.head, currentHead: it.currentHead, product: it.product ?? null, branch: realBranch(it.branch) || branchOfPr(ws, it.repo, it.number, budget) }, dm);
     }));
   };
-  return { feed, media, visualsAt, settle };
+  // the QA verdict at the heads named by risk cards, in the order of visualsAt (null: no status for that head)
+  const qaAt = async (items) => {
+    const byName = new Map((await workspaces()).map((w) => [w.name, w]));
+    return items.map((it) => {
+      const ws = byName.get(it.ws);
+      return ws ? qaOf(ws, it.repo, it.number, it.head) : null;
+    });
+  };
+  return { feed, media, visualsAt, qaAt, settle };
 };

@@ -1,4 +1,4 @@
-import type { Visual } from "./prs"
+import type { QaNote, Visual } from "./prs"
 import { useCallback, useEffect, useState } from "react"
 import { onTalkLive, refreshMs } from "./liveTalk"
 import { sendControl, type Sent } from "./api"
@@ -46,7 +46,7 @@ export interface Decision {
   blocks?: string
   urgent?: boolean
   confirmed?: string
-  prs?: { ref: string; url?: string; media?: PrMedia[]; visuals?: Visual[] | null; ui?: boolean | null; reading?: boolean }[]
+  prs?: { ref: string; url?: string; media?: PrMedia[]; visuals?: Visual[] | null; qa?: QaNote | null; ui?: boolean | null; reading?: boolean }[]
   topic?: string
   route?: { role: string; product?: string; people: string[] }
   me?: string | null

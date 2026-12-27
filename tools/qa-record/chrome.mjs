@@ -45,6 +45,19 @@ process.once('exit', () => {
   }
 });
 
+// Every Chrome this process started and has not ended: a process that ends (on exit, or a stop that calls stopAllChrome) kills
+// their groups, so a Chrome launched while its script is killed cannot outlive the script. A signal the process does not
+// handle ends it without an 'exit' event, so the recorder (record.mjs) calls stopAllChrome on TERM, INT and HUP itself.
+const running = new Set();
+const killChrome = (chrome) => {
+  try { process.kill(chrome.spawnargs ? -chrome.pid : chrome.pid, 'SIGKILL'); } catch { /* already gone */ }
+};
+export const stopAllChrome = () => {
+  for (const chrome of running) killChrome(chrome);
+  running.clear();
+};
+process.once('exit', stopAllChrome);
+
 // detached: Chrome leads its own process group, so a caller that must end all of it (the QA recording) kills the group.
 export const launchChrome = async (bin, extra = [], { waitMs = chromeWaitMs(), tries = 2, detached = false } = {}) => {
   const tails = [];
@@ -53,6 +66,8 @@ export const launchChrome = async (bin, extra = [], { waitMs = chromeWaitMs(), t
     profiles.add(prof);
     const chrome = spawn(bin, ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0',
       `--user-data-dir=${prof}`, ...extra, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached });
+    running.add(chrome);
+    chrome.once('exit', () => running.delete(chrome));
     let err = '';
     chrome.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
     let exited = false;
@@ -65,7 +80,7 @@ export const launchChrome = async (bin, extra = [], { waitMs = chromeWaitMs(), t
       try { port = readFileSync(join(prof, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { /* not yet */ }
     }
     if (port) return { chrome, prof, port };
-    chrome.kill('SIGKILL');
+    killChrome(chrome);
     rmSync(prof, { recursive: true, force: true });
     tails.push(`attempt ${attempt} (${Date.now() - t0} ms):\n${err.split('\n').slice(-20).join('\n')}`);
   }

@@ -1,0 +1,9 @@
+[
+  {"name": "every page same", "verdict": {"changed": [], "same": ["home", "risk"], "unjudged": [], "failed": []}, "owed": true},
+  {"name": "only unjudged pages", "verdict": {"changed": [], "same": [], "unjudged": ["risk"], "failed": []}, "owed": true},
+  {"name": "same and unjudged", "verdict": {"changed": [], "same": ["home"], "unjudged": ["hosts"], "failed": []}, "owed": true},
+  {"name": "a changed page", "verdict": {"changed": ["home"], "same": ["risk"], "unjudged": [], "failed": []}, "owed": false},
+  {"name": "a changed page beside unjudged", "verdict": {"changed": ["home"], "same": [], "unjudged": ["risk"], "failed": []}, "owed": false},
+  {"name": "a failed comparison", "verdict": {"changed": [], "same": ["home"], "unjudged": [], "failed": [{"name": "x", "why": "unreadable"}]}, "owed": false},
+  {"name": "no page judged at all", "verdict": {"changed": [], "same": [], "unjudged": [], "failed": []}, "owed": false}
+]

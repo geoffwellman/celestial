@@ -777,11 +777,15 @@ cel - the celestial plane
   cel qa shots <repo>#<pr> [--workspace W] [--head sha] <images...>
                                 replace this head's builder screenshots (PNG,
                                 JPEG, WebP); does not count as QA approval
+  cel qa shots <repo>#<pr> [--workspace W] [--head sha] --why "<one line>"
+                                say why there is nothing to see at this head (the
+                                builder is asked once for a picture or this line)
   cel qa record <repo>#<pr> [--workspace W] [--head sha]
                                 a UI PR's head, recorded: a before and an after shot of each
                                 page its repo's preview declares, and a short video of the
-                                after; kept where the dashboard reads a PR's visuals, and the
-                                outcome said on the PR (the steward does this for each UI head)
+                                after; each page is compared pixel by pixel with its
+                                masked clock, timers and motion stopped, and the outcome
+                                said on the PR (the steward does this for each UI head)
   cel spike new <name>          throwaway repo in the current workspace
   cel spike promote <spike>     spike -> real repo + manifest entry
                                 (renamed: cel preview, cel spike <name> and

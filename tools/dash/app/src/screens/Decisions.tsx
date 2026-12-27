@@ -300,7 +300,7 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
       {isRiskCard(d) && (d.prs ?? []).map((p) => (
         <div className="part" key={p.ref}>
           <h3>Screenshots and video</h3>
-          <VisualStrip label={p.ref} visuals={p.visuals ?? null} ui={p.ui ?? null} reading={p.reading === true} />
+          <VisualStrip label={p.ref} visuals={p.visuals ?? null} ui={p.ui ?? null} reading={p.reading === true} qa={p.qa ?? null} />
         </div>
       ))}
       {!isRiskCard(d) && media.length > 0 && (

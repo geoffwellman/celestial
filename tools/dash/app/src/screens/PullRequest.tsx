@@ -7,6 +7,7 @@ import { copyNote, heldWhile } from "../copied"
 import { NOT_SURE_SENT, failedWords, usePress } from "../press"
 import { CI, REVIEW, callShown, endedLabel, isCurrentVisual, landHeld, orchestratorOf, parsePrKey, pullDays, pullState, sendToOrchestrator, tooLargeNote, usePulls, visualLabel, visualRank, type Preview, type Visual, type PullCard, type Risk } from "../prs"
 import { Link, hrefFor, useLocation } from "../router"
+import { QaLines } from "../visuals"
 
 // THE PR PAGE: one PR as the Pull requests screen opened it, open or merged or closed (the list's state and period are in
 // its address). Its summary, its visuals large (the QA video playable inline, before and after side by side), the backlog
@@ -176,6 +177,14 @@ function Visuals({ card, canAsk, busy, onAsk }: { card: PullCard; canAsk: boolea
       </section>
     )
   }
+  if (!card.visuals.length && card.qa?.text) {
+    return (
+      <section className="card" aria-labelledby="pr-visuals-h">
+        <h2 id="pr-visuals-h">What it looks like</h2>
+        <QaLines qa={card.qa} />
+      </section>
+    )
+  }
   if (!card.visuals.length) {
     return (
       <section className="card" aria-labelledby="pr-visuals-h">
@@ -202,11 +211,12 @@ function Visuals({ card, canAsk, busy, onAsk }: { card: PullCard; canAsk: boolea
   // Pair and promote videos only within one evidence tier. A past
   // reviewer's after.png must never become “After (this PR)”.
   const tiers = [...new Set(card.visuals.map(visualRank))].sort((a, b) => a - b)
-  const olderOnly = card.ui === true && card.state === "open" && !card.visuals.some(isCurrentVisual)
+  const olderOnly = card.ui === true && card.state === "open" && !card.visuals.some(isCurrentVisual) && !card.qa?.text
   return (
     <section className="card" aria-labelledby="pr-visuals-h">
       <h2 id="pr-visuals-h">What it looks like</h2>
       {olderOnly && <p className="meta pr-reason">The pictures are from an older version. This PR changes what users see, so it needs pictures of this head.</p>}
+      {card.qa && <QaLines qa={card.qa} />}
       {tiers.map((rank) => <VisualTier key={rank} visuals={card.visuals.filter((v) => visualRank(v) === rank)} />)}
     </section>
   )

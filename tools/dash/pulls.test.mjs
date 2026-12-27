@@ -1,6 +1,7 @@
 // The risk calls' pictures (pulls.mjs visualsAt): a call whose PR adds an image gets a token /api/v2/pr-media serves, and a
 // path the PR's diffmedia record does not name is refused. Run: node --test tools/dash/pulls.test.mjs
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -337,4 +338,95 @@ test("an older head's recording is listed as older after the current head's, and
     [[`after-${head.slice(0, 12)}.png`, 'current'], [`after-${old.slice(0, 12)}.png`, 'older']]);
   assert.equal(visuals[0].name, `after-${head.slice(0, 12)}.png`, 'the current head\'s picture comes first');
   assert.deepEqual(bare, [], 'a PR with no pictures has an empty list, not unknown');
+});
+
+// THE RECORDING'S VERDICT ON THE DASHBOARD (lib/qa-record.sh writes the status): a page the comparison found the same is not
+// shown as pictures, the changed ones are; and the card carries the verdict and the builder's line for its own head only.
+const qaStatus = (root, head, extra = {}) => {
+  const state = join(root, 'state');
+  const folder = createHash('sha256').update(root).digest('hex').slice(0, 16);
+  mkdirSync(join(state, 'cel', 'qa-record', folder), { recursive: true });
+  writeFileSync(join(state, 'cel', 'qa-record', folder, 'widget-pr-12.json'), JSON.stringify({
+    repo: 'widget', pr: 12, head, status: 'ok', base: 'c'.repeat(40),
+    pages: ['home', 'risk'].map((name) => ({ name, before: `${name}-before-${head.slice(0, 12)}.png`, after: `${name}-after-${head.slice(0, 12)}.png`, video: `${name}-${head.slice(0, 12)}.webm` })),
+    verdict: { changed: ['risk'], same: ['home'], failed: [] }, text: 'Changed: risk. Equal: home.', ...extra,
+  }));
+  return state;
+};
+
+test('a page the recording found the same is not shown, the changed page is, and the card carries the verdict', async () => {
+  const { ws, head } = fixture();
+  const h12 = head.slice(0, 12);
+  const folder = join(ws.path, '.cel', 'reviews', 'pr-12', 'qa-auto-widget.shots');
+  mkdirSync(folder, { recursive: true });
+  for (const n of ['home', 'risk']) {
+    writeFileSync(join(folder, `${n}-before-${h12}.png`), PNG);
+    writeFileSync(join(folder, `${n}-after-${h12}.png`), PNG);
+    writeFileSync(join(folder, `${n}-${h12}.webm`), PNG);
+  }
+  const saved = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = qaStatus(ws.path, head);
+  try {
+    const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, withheldPr: async () => false });
+    const [visuals] = await pulls.visualsAt([{ ws: 'alpha', product: 'widget', repo: 'widget', number: 12, branch: '', head, currentHead: head }]);
+    const names = visuals.map((v) => v.name);
+    assert.ok(names.every((n) => !n.startsWith('home-')), `an equal page is not shown: ${names}`);
+    assert.ok(names.includes(`risk-after-${h12}.png`) && names.includes(`risk-${h12}.webm`), 'the changed page is shown');
+    const [qa] = await pulls.qaAt([{ ws: 'alpha', repo: 'widget', number: 12, head }]);
+    assert.equal(qa.text, 'Changed: risk. Equal: home.');
+    assert.deepEqual(qa.changed, ['risk']);
+    assert.deepEqual(qa.same, ['home']);
+    assert.equal(qa.builder.given, false);
+  } finally {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = saved;
+  }
+});
+
+test('a page whose words alone differ is not shown as two equal pictures; one that changes by itself is', async () => {
+  const { ws, head } = fixture();
+  const h12 = head.slice(0, 12);
+  const folder = join(ws.path, '.cel', 'reviews', 'pr-12', 'qa-auto-widget.shots');
+  mkdirSync(folder, { recursive: true });
+  const page = (name, compare) => {
+    for (const side of ['before', 'after']) writeFileSync(join(folder, `${name}-${side}-${h12}.png`), PNG);
+    return { name, before: `${name}-before-${h12}.png`, after: `${name}-after-${h12}.png`, compare };
+  };
+  const saved = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = qaStatus(ws.path, head, {
+    pages: [page('home', { state: 'unjudged', cause: 'words' }), page('risk', { state: 'unjudged', cause: 'moving' })],
+    verdict: { changed: [], same: [], unjudged: ['home', 'risk'], failed: [] }, text: 'Only words differ: home (new: Reading them.). Changes by itself: risk.',
+  });
+  try {
+    const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, withheldPr: async () => false });
+    const [visuals] = await pulls.visualsAt([{ ws: 'alpha', product: 'widget', repo: 'widget', number: 12, branch: '', head, currentHead: head }]);
+    assert.deepEqual(visuals.filter((v) => v.source === 'recording').map((v) => v.name).sort(), [`risk-after-${h12}.png`, `risk-before-${h12}.png`]);
+  } finally {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = saved;
+  }
+});
+
+test("the card's builder line is for its own head only, and neither a picture nor a line is said when the builder gave none", async () => {
+  const { ws, head } = fixture();
+  const older = 'd'.repeat(40);
+  const folder = join(ws.path, '.cel', 'reviews', 'pr-12');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `qa-builder-widget.why-${older}.txt`), 'The change is in the poller.\n');
+  const saved = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = qaStatus(ws.path, head, { verdict: { changed: [], same: ['home', 'risk'], failed: [] }, text: 'No visible difference on these pages: home, risk.' });
+  try {
+    const pulls = createPulls({ workspaces: async () => [ws], homeOf: async () => null, checkpointOf: async () => null, backlogOf: async () => null, withheldPr: async () => false });
+    const [qa] = await pulls.qaAt([{ ws: 'alpha', repo: 'widget', number: 12, head }]);
+    assert.equal(qa.builder.line, '', 'a later head does not read the line of an older one');
+    assert.equal(qa.builder.given, false);
+    assert.equal(qa.builder.text, 'Neither a picture nor a line was given.');
+    writeFileSync(join(folder, `qa-builder-widget.why-${head}.txt`), 'Nothing on screen: the change is in a cron job.\n');
+    const [own] = await pulls.qaAt([{ ws: 'alpha', repo: 'widget', number: 12, head }]);
+    assert.equal(own.builder.line, 'Nothing on screen: the change is in a cron job.');
+    assert.equal(own.builder.given, true);
+    assert.equal(own.builder.text, "The builder's line: Nothing on screen: the change is in a cron job.");
+    const [elsewhere] = await pulls.qaAt([{ ws: 'alpha', repo: 'widget', number: 12, head: older }]);
+    assert.equal(elsewhere, null, 'a head the status does not name has no verdict');
+  } finally {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = saved;
+  }
 });

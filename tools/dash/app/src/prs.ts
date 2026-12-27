@@ -88,6 +88,16 @@ export interface Preview {
   note: string | null
 }
 
+// THE RECORDING'S VERDICT at this head (pulls.mjs qaOf; lib/qa-record.sh writes the status): the sentence the PR says, the
+// pages by verdict, and the builder's answer for this head - its line and picture count, bound to the head they answer.
+export interface QaNote {
+  text: string
+  changed: string[]
+  same: string[]
+  failed: { name: string; why: string }[]
+  builder: { line: string; pictures: number; given: boolean; text: string }
+}
+
 export interface PullCard extends PullRequest {
   // a copy's PR (b272): its pictures are left out of the copy, and the live list has them. Until it is read again, it says so.
   visuals_copied?: boolean
@@ -99,6 +109,8 @@ export interface PullCard extends PullRequest {
   preview: Preview | null
   visuals: Visual[]
   visualsKind: "before/after" | "screenshot" | "video" | null
+  // the recording's verdict and the builder's answer at this head; null when the status is not this head's
+  qa?: QaNote | null
   item: ItemRef | null
   criteria: Criterion[]
   // the state the card was listed under, and when a merged or closed PR ended (null for an open PR)
