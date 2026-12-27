@@ -31,6 +31,7 @@ import { liveTtl } from './livetalk.mjs';
 import { botsDir, stateDir } from '../bots/dirs.mjs';
 import { dayOf, readStore } from '../bots/store.mjs';
 import { nextOf } from '../bots/schedule.mjs';
+import { loopOn, readLoops } from './loops.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -1357,6 +1358,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       a.pool = r && typeof r.pool === 'string' ? r.pool : null;
       a.pool_applied = !!(r && r.pool_applied === true);
       if (!a.since && r && typeof r.started === 'number') a.since = isoSecs(r.started);
+    }
+    // the loop each agent has on, as the steward's loops step keeps it in its state file (loops.mjs)
+    const loops = readLoops(join(STATE_DIR, 'loops.json'));
+    for (const a of agentsOut) {
+      const l = loopOn(loops, a.name, a.ws);
+      if (l) a.loop = l;
     }
     const box = doc && doc.box ? { host: hostname(), total_mb: doc.box.total_mb ?? null, used_pct: doc.box.used_pct ?? null,
       agents_rss_mb: doc.box.agents_rss_mb ?? null } : { host: hostname() };

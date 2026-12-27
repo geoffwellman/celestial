@@ -14,6 +14,7 @@ use cel_proc::bridge::Reply;
 pub(crate) mod boot;
 pub(crate) mod dead;
 pub(crate) mod hooks;
+pub(crate) mod loops;
 pub(crate) mod mail_sweep;
 pub(crate) mod mailbox;
 pub(crate) mod mem_restart;

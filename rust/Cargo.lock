@@ -192,6 +192,7 @@ dependencies = [
  "cel-gc",
  "cel-inbox",
  "cel-proc",
+ "rusqlite",
  "sha2",
 ]
 

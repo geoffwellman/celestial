@@ -75,6 +75,14 @@ export interface AgentError {
   since: string | null
 }
 
+export interface AgentLoop {
+  kind: "accident" | "wish" | "gated"
+  until: string | null
+  runs: number
+  cost: number
+  partial: boolean
+}
+
 export interface Agent {
   name: string
   ws: string
@@ -93,6 +101,8 @@ export interface Agent {
   focus?: string
   title?: string
   error?: AgentError | null
+  // the loop the agent has on (the steward's loops step): its kind, when a bounded one ends, its runs and its cost
+  loop?: AgentLoop | null
   // what cel says the agent is and where it runs: its class, its host (the box or its sandbox), its
   // Rex window or Herdr pane, its memory, its gateway pool and whether that pool is applied yet
   class?: string | null

@@ -89,6 +89,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-index-{}",
     "cel-journal-{tag}-{}",
     "cel-lock-{}",
+    "cel-loops-{name}-{nanos}-{}",
     "cel-mail-{}",
     "cel-mbs-{tag}-{}",
     "cel-mbx-{}",

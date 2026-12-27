@@ -664,6 +664,11 @@ cel - the celestial plane
                                 run one step now, under the tick's claim; with
                                 --wait it waits for a running tick rather than
                                 exiting 75 (gc's own timer runs --step gc --wait)
+  cel steward --step loops --replay-days <n>
+                                what the loops step would have said over the last
+                                n days (1 to 30), tick by tick, printed in UTC.
+                                It reads omp's history and sessions and changes
+                                nothing: no state, no mail, no notice
   cel steward --install         run it every 5 min via a systemd user timer,
                                 and gc on a timer of its own at the same
                                 interval, between ticks - without this NOTHING

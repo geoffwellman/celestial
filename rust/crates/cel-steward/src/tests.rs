@@ -101,6 +101,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "afk_sweep",
             "blocked_agents",
             "mail_sweep",
+            "loops",
             "stores",
             "decide_return",
             "page_feedback",
@@ -509,4 +510,23 @@ fn a_background_child_lets_the_tick_end_and_release_its_claim() {
         .arg(std::fs::read_to_string(&pid).unwrap().trim())
         .status();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// `--replay-days <n>` goes with `--step loops` and a day count from 1 to 30, and with nothing else: every other form is
+/// refused before a claim, a bridge or a file is touched, so this needs no fixture.
+#[test]
+fn replay_days_is_refused_unless_it_goes_with_the_loops_step_and_a_day_count() {
+    let cases: [&[&str]; 7] = [
+        &["--replay-days", "7"],
+        &["--step", "gc", "--replay-days", "7"],
+        &["--step", "loops", "--replay-days", "0"],
+        &["--step", "loops", "--replay-days", "31"],
+        &["--step", "loops", "--replay-days", "seven"],
+        &["--step", "loops", "--replay-days"],
+        &["--step", "loops", "--replay-days", "-3"],
+    ];
+    for case in cases {
+        let args: Vec<String> = case.iter().map(|s| s.to_string()).collect();
+        assert_eq!(main(&args), 1, "refused: {case:?}");
+    }
 }
