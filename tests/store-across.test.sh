@@ -292,7 +292,8 @@ _across_prune() { # <switch|back>
   _across_box || return 1
   local sib; sib="$(_across_sums)"
   _across_rec 1700000000000000071 w-wg-1-live status bo "to the living" > "$I/w.jsonl"
-  _across_rec 1700000000000000072 w-wg-2-dead status bo "to the departed" >> "$I/w.jsonl"
+  # the gone worker's line is old and unread: the rule takes it once it is past 30 days (it stays until then)
+  _across_rec 1700000000000000072 w-wg-2-dead status bo "to the departed" '{"ts":"2026-10-01T10:00:00+11:00"}' >> "$I/w.jsonl"
   _across_rec 1700000000000000073 root status bo "to root" >> "$I/w.jsonl"
   _across_rec 1700000000000000074 w-orch status bo "to the orchestrator" >> "$I/w.jsonl"
   # the roster: the live worker is listed, the dead one is not (as tests/inbox.test.sh's _prune_fixture)
@@ -304,7 +305,7 @@ SH
   chmod +x "$D/bin/herdr" || return 1
   export PATH="$D/bin:$PATH"
   _across_moment "$1" w || return 1
-  _across_start prune inbox prune --workspace w
+  _across_start prune inbox prune --workspace w --apply
   _across_waits prune || { echo "the prune did not wait for the $1"; return 1; }
   _across_release || return 1
   _across_clean prune || return 1

@@ -332,10 +332,12 @@ test_conformance_prune_under_a_reader_rewrites_in_place() {
   local f ino before
   f="$CEL_INBOX_DIR/demo.jsonl"
   _cel_inbox send gone-worker "for nobody" --from w1 --workspace demo >/dev/null 2>&1
+  # CHANGED (b296): unread mail to a gone worker stays 30 days now; the worker has read it, so the prune takes it
+  CEL_INBOX_ME=gone-worker _cel_inbox read --workspace demo >/dev/null 2>&1
   ino="$(stat -c %i "$f")"
   flock "$f" sleep 2 & local reader=$!
   sleep 0.3
-  _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-lane-a _cel_inbox prune --workspace demo >"$T/prune" 2>&1 & local pruner=$!
+  _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-lane-a _cel_inbox prune --workspace demo --apply >"$T/prune" 2>&1 & local pruner=$!
   sleep 0.3
   ( _old _inbox_send widget-lane-a "sent during the prune" --from w1 --workspace demo >/dev/null 2>&1 ) & local sender=$!
   sleep 0.3
@@ -539,13 +541,14 @@ test_conformance_a_prune_under_a_live_watch_re_announces_nothing() {
   _conf_box
   export XDG_RUNTIME_DIR="$T/run"; mkdir -p "$XDG_RUNTIME_DIR"
   _cel_inbox send gone-worker "for nobody" --from w1 --workspace demo >/dev/null 2>&1
+  CEL_INBOX_ME=gone-worker _cel_inbox read --workspace demo >/dev/null 2>&1
   sleep 60 & local parent=$!
   CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 _cel_inbox watch --for root --workspace demo --parent "$parent" > "$T/watch" 2>&1 &
   local w=$! slow=()
   command -v strace >/dev/null 2>&1 \
     && slow=(strace -f -qq -o /dev/null -e trace=pwrite64 -e inject=pwrite64:delay_enter=800000)
   sleep 1
-  _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-lane-a "${slow[@]}" "$CEL_ROOT/bin/cel" inbox prune --workspace demo >/dev/null 2>&1
+  _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-lane-a "${slow[@]}" "$CEL_ROOT/bin/cel" inbox prune --workspace demo --apply >/dev/null 2>&1
   sleep 1
   _cel_inbox send root "after the prune" --kind escalation --from w2 --workspace demo >/dev/null 2>&1
   sleep 1.5

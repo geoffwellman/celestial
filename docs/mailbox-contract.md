@@ -214,17 +214,41 @@ does not finish a journal.
 
 ## Prune rewrites in place
 
-`cel inbox prune` keeps every line addressed to `all`, `root`, a
-name ending in `-orch`, a live agent, or no recipient at all (a line that
-does not parse is kept as it is). Every other line is appended verbatim to
-`<ws>.archive.jsonl`, and the kept lines are written back over the mailbox
-**in place** (same inode), all under one hold of the lock: Rust writes them
+`cel inbox prune` says what it would take before it moves anything: by kind
+and by name, and how much of it is unread or open. On a terminal it then asks,
+with no lock held, so mail sent while the question stands is delivered at
+once. On a yes it takes the lock, lists the agents again, reads the mailbox
+again and moves only what was said and is still taken: a line that has become
+kept meanwhile stays, and a line that was not said is not taken. With
+`--apply` there is no question: one reading, under one hold, is what is moved.
+With no terminal and no `--apply` it moves nothing; a dry run says the same and
+writes nothing.
+
+A line is kept, and every other line is taken:
+
+- a line that does not parse, and a line with no recipient (`to`);
+- a recipient that stays whatever the age: `all`, `root`, `owner`,
+  `steward`, a name ending in `-orch` or `-lead`, and a live agent;
+- a line whose time (`ts`, read as `date -Is` writes it) cannot be read;
+- a line younger than 30 days, counted from its own `ts`, that its recipient
+  has not read (the recipient's cursor, read by the rule under "Cursors"; no
+  cursor, or one that cannot be read, is unread), or that is an open ask: a
+  `decision` or `blocked` line that no `resolution` names in `ref`, which is
+  what `cel inbox open` lists;
+- a line that refers to a kept line: its `ref`, `answer_id` or `reasked_from`
+  is the `id` of a kept line. This is followed until nothing changes, so a
+  resolution stays while the item it closes stays, and an item is never open
+  again because its resolution went.
+
+Every other line is appended verbatim to `<ws>.archive.jsonl`, and the kept
+lines are written back over the mailbox **in place** (same inode), under that
+same hold: the archive first, then the rewrite. Rust writes the kept lines
 over the start of the file and only then cuts the file to their length, so
-the mailbox never looks empty to a watcher, and a crash between the two
-steps leaves every kept line on disk. Lines are copied raw, never
-re-serialised. Mail sent while a prune runs waits on the lock and lands
-after the rewrite. A prune moves the mailbox's generation, which
-invalidates every unread index (below).
+the mailbox never looks empty to a watcher, and a crash between the two steps
+leaves every kept line on disk. Lines are copied raw, never re-serialised.
+Mail sent while a prune waits for the lock lands after the rewrite; mail sent
+while it asks is not held back. A prune moves the mailbox's generation, which invalidates every
+unread index (below).
 
 ## Cursors: mark, holes, `#merged`
 

@@ -345,8 +345,9 @@ impl Filed {
 /// What came since is the store's own and no difference: its new records, the lines
 /// prune moved to the archive, the places readers moved forward, resolutions. Not
 /// compared: a record prune moved to the archive since the switch, whether or not it was
-/// open or unread when it moved (prune moves whatever is addressed to an agent with no
-/// live session, and verify has no roster to say whether that agent is back); the readers'
+/// open or unread when it moved (prune moves a record its recipient has read, and one it
+/// has not read or that is an open ask only after 30 days, when its recipient has no live
+/// session, and verify has no roster to say whether that agent is back); the readers'
 /// unread and open items, which follow from the records and the cursors; and the
 /// `#merged` lines of a cursor.
 fn check_switched(

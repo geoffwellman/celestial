@@ -20,6 +20,12 @@ test_a_named_set_of_mail_tests_passes_on_a_switched_workspace() {
   for t in test_inbox_read_is_once_per_recipient test_inbox_addresses_all_and_filters_by_recipient \
            test_inbox_all_does_not_consume test_resolve_clears_it_and_only_it \
            test_open_decision_survives_being_read test_prune_dry_run_changes_nothing \
+           test_prune_without_a_terminal_moves_nothing_and_says_what_it_would_take \
+           test_prune_apply_moves_exactly_what_was_said \
+           test_prune_keeps_unread_mail_for_a_departed_worker_for_thirty_days \
+           test_prune_leaves_the_owners_cards_and_the_stewards_mail_as_they_were \
+           test_prune_asks_without_the_lock_and_judges_the_yes_again \
+           test_prune_keeps_what_a_recipient_that_came_alive_during_the_question_still_has \
            test_read_shows_an_update_as_one_line_not_a_second_item test_inbox_watch_is_single_per_parent_and_reader \
            test_concurrent_sends_of_one_fingerprint_open_one_item test_inbox_open_fp_lists_every_open_item_of_one_condition \
            test_inbox_append_files_records_exactly_as_given_under_the_lock \
@@ -614,9 +620,14 @@ echo '{"result":{"agents":[{"name":"widget-wg-1-live"}]}}'
 EOS
   chmod +x "$STUB"; export PATH="$T:$PATH"
 }
-test_prune_archives_mail_for_workers_that_no_longer_exist() {
+# The departed worker has read its mail: the rule takes a record its recipient has read at once.
+_prune_departed_reads() { CEL_INBOX_ME=widget-wg-2-dead _cel_inbox read --workspace w >/dev/null; }
+# CHANGED (b296): this test read the departed worker's fresh, unread mail and expected it archived. Unread
+# mail to a worker that is gone now stays for 30 days, so the fixture has that worker read its mail first.
+test_prune_archives_read_mail_for_workers_that_no_longer_exist() {
   _prune_fixture
-  _cel_inbox prune --workspace w >/dev/null
+  _prune_departed_reads
+  _cel_inbox prune --workspace w --apply >/dev/null
   local left; left="$(rt_mail_filed w | jq -r '.to' | sort -u | tr '\n' ' ')"
   assert_contains "$left" "widget-wg-1-live"
   assert_contains "$left" "root"
@@ -630,7 +641,7 @@ test_prune_archives_mail_for_workers_that_no_longer_exist() {
 # the way back up.
 test_prune_never_touches_root_or_an_orchestrator() {
   _prune_fixture
-  _cel_inbox prune --workspace w >/dev/null
+  _cel_inbox prune --workspace w --apply >/dev/null
   assert_contains "$(rt_mail_filed w)" "to root"
   assert_contains "$(rt_mail_filed w)" "to the orchestrator"
   rm -rf "$T"
@@ -639,7 +650,7 @@ test_prune_never_touches_root_or_an_orchestrator() {
 test_prune_refuses_when_the_roster_is_unreadable() {
   _prune_fixture
   printf '#!/usr/bin/env bash\necho "{}"\n' > "$T/herdr"; chmod +x "$T/herdr"
-  _cel_inbox prune --workspace w >/dev/null 2>&1
+  _cel_inbox prune --workspace w --apply >/dev/null 2>&1
   assert_contains "$(rt_mail_filed w)" "to the departed"
   rm -rf "$T"
 }
@@ -648,6 +659,146 @@ test_prune_dry_run_changes_nothing() {
   local before; before="$(rt_mail_filed w | wc -l)"; assert_eq "$before" 4 || return 1
   _cel_inbox prune --workspace w --dry-run >/dev/null
   assert_eq "$(rt_mail_filed w | wc -l)" "$before"
+  rm -rf "$T"
+}
+# No terminal and no --apply: nothing moves, and the summary says what would.
+test_prune_without_a_terminal_moves_nothing_and_says_what_it_would_take() {
+  _prune_fixture
+  _prune_departed_reads
+  local before out rc=0
+  before="$(rt_mail_filed w)"
+  out="$(_cel_inbox prune --workspace w </dev/null 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed w)" "$before" || { echo "prune moved mail with no terminal and no --apply"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "would archive 1 record(s), to 1 name(s), by kind: 1 status" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "nothing moved: there is no terminal to ask on" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# --apply moves exactly the records the summary counts, and no others.
+test_prune_apply_moves_exactly_what_was_said() {
+  _prune_fixture
+  _prune_departed_reads
+  local out
+  out="$(_cel_inbox prune --workspace w --apply 2>&1)" || { echo "prune --apply failed: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "archived 1 message(s)" || { rm -rf "$T"; return 1; }
+  assert_eq "$(rt_mail_filed w | wc -l)" 3 || { rm -rf "$T"; return 1; }
+  ! rt_mail_filed w | grep -qF 'to the departed' || { echo "the departed worker's read mail was kept"; rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_archived w)" "to the departed" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Unread mail to a worker that is gone stays 30 days from its own time, then goes.
+test_prune_keeps_unread_mail_for_a_departed_worker_for_thirty_days() {
+  _prune_fixture
+  local young old
+  young="$(date -Is -d '29 days ago')"; old="$(date -Is -d '31 days ago')"
+  { printf '{"id":"1780000000000000001","ts":"%s","to":"widget-wg-2-dead","from":"t","kind":"status","message":"29 days unread"}\n' "$young"
+    printf '{"id":"1780000000000000002","ts":"%s","to":"widget-wg-2-dead","from":"t","kind":"status","message":"31 days unread"}\n' "$old"; } \
+    | _cel_inbox append --workspace w || { rm -rf "$T"; return 1; }
+  _cel_inbox prune --workspace w --apply >/dev/null </dev/null
+  assert_contains "$(rt_mail_filed w)" "29 days unread" || { rm -rf "$T"; return 1; }
+  ! rt_mail_filed w | grep -qF '31 days unread' || { echo "a 31-day unread record was kept"; rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_archived w)" "31 days unread" || { rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_filed w)" "to the departed" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# a1 (b296): a prune leaves the owner's cards, their answers, updates and confirmations, a to-do, a notice and the
+# steward's mail where they were. Compared: cel decide list (text and JSON, age counters left out), and cel inbox
+# open and read for the owner and for the steward. Red on main: the owner's records went with the dead worker's.
+_a1_records() {
+  local old; old="$(date -Is -d '60 days ago')"
+  cat <<EOS
+{"id":"1780000000000000101","ts":"$old","to":"owner","from":"w-orch","kind":"decision","title":"open card","message":"open card","fp":"decide:open card","asker":"w-orch","options":[],"context":"fixture"}
+{"id":"1780000000000000102","ts":"$old","to":"owner","from":"w-orch","kind":"decision","title":"answered card","message":"answered card","fp":"decide:answered card","asker":"w-orch","options":[],"context":"fixture"}
+{"id":"1780000000000000103","ts":"$old","kind":"resolution","ref":"1780000000000000102","by":"owner","to":"owner","message":"resolved by owner"}
+{"id":"1780000000000000104","ts":"$old","to":"owner","from":"w-orch","kind":"decision","title":"a to-do","message":"a to-do","todo":true,"action":"do it","asker":"w-orch","options":[],"context":"fixture"}
+{"id":"1780000000000000105","ts":"$old","to":"owner","from":"w-orch","kind":"decision","title":"a notice","message":"a notice","routine":true,"notice":"landed","asker":"w-orch","options":[],"context":"fixture"}
+{"id":"1780000000000000106","ts":"$old","to":"owner","from":"w-orch","kind":"update","ref":"1780000000000000101","title":"open card, re-asked","message":"re-asked","options":[],"context":"fixture"}
+{"id":"1780000000000000107","ts":"$old","to":"owner","from":"w-orch","kind":"confirm","ref":"1780000000000000101","message":"still needed"}
+{"id":"1780000000000000108","ts":"$old","to":"steward","from":"steward","kind":"blocked","message":"steward mail"}
+{"id":"1780000000000000109","ts":"$old","to":"gone-x","from":"t","kind":"status","message":"dead worker's status"}
+EOS
+}
+_a1_views() { # what the owner and the steward see, as the decide list and the inbox read and open say it
+  "$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -S 'walk(if type == "object" then with_entries(select(.key | endswith("_secs") | not)) else . end)'
+  "$CEL_ROOT/bin/cel" decide list 2>/dev/null
+  _cel_inbox open --for owner --workspace w --json
+  _cel_inbox read --for owner --all --workspace w --json
+  _cel_inbox open --for steward --workspace w --json
+  _cel_inbox read --for steward --all --workspace w --json
+}
+test_prune_leaves_the_owners_cards_and_the_stewards_mail_as_they_were() {
+  _inbox_sandbox
+  _a1_records | _cel_inbox append --workspace w || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  local before after
+  before="$(_a1_views)"
+  assert_contains "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null)" "open card" || { echo "decide list does not show the card"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  assert_contains "$before" "open card" || { echo "the card is not seen: $before"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  assert_contains "$before" "steward mail" || { echo "the steward's mail is not seen"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-wg-1-live _cel_inbox prune --workspace w --apply >/dev/null </dev/null
+  after="$(_a1_views)"
+  assert_eq "$after" "$before" || { echo "a prune changed what the owner or the steward sees"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  assert_contains "$(rt_mail_archived w)" "dead worker's status" || { echo "the dead worker's record was not archived"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  rm -rf "$CEL_INBOX_DIR"
+}
+
+# The agents listed are the names in $T/live: the herdr stub reads that file at each call.
+_prune_live_roster() {
+  printf '%s\n' "$@" > "$T/live"
+  cat > "$T/herdr" <<EOS
+#!/usr/bin/env bash
+out=""; while read -r n; do [ -n "\$n" ] && out="\${out:+\$out,}{\"name\":\"\$n\"}"; done < "$T/live"
+echo "{\"result\":{\"agents\":[\$out]}}"
+EOS
+  chmod +x "$T/herdr"
+}
+# A prune on a terminal (script) that stops at its question. Its answer goes in through fd 3, a FIFO this test
+# holds open; its pid is QPID. Returns once the question is on the terminal's record.
+_prune_question() {
+  mkfifo "$T/answer" || return 1
+  exec 3<>"$T/answer"
+  script -qefc "$CEL_ROOT/bin/cel inbox prune --workspace w" "$T/typescript" < "$T/answer" >/dev/null 2>&1 & QPID=$!
+  local i
+  for i in $(seq 100); do grep -qa 'Move these' "$T/typescript" 2>/dev/null && return 0; sleep 0.1; done
+  echo "the question was not asked: $(cat "$T/typescript" 2>/dev/null)"
+  kill "$QPID" 2>/dev/null; return 1
+}
+# b296: the question is asked with no lock held, so mail sent while it stands is delivered at once and what a
+# recipient reads meanwhile is not taken (it was not said). A yes is judged again, with the agents listed again.
+test_prune_asks_without_the_lock_and_judges_the_yes_again() {
+  _prune_fixture
+  _prune_live_roster widget-wg-1-live
+  _prune_departed_reads
+  printf '{"id":"1780000000000000091","ts":"%s","to":"gone-q","from":"t","kind":"status","message":"gone-q young"}\n' "$(date -Is -d '2 days ago')" \
+    | _cel_inbox append --workspace w || { rm -rf "$T"; return 1; }
+  _prune_question || { rm -rf "$T"; return 1; }
+  CEL_INBOX_ME=t /usr/bin/timeout 20 "$CEL_ROOT/bin/cel" inbox send root 'sent during the question' --workspace w >/dev/null 2>&1 \
+    || { echo "a send waited for the question"; kill "$QPID"; exec 3>&-; rm -rf "$T"; return 1; }
+  CEL_INBOX_ME=gone-q _cel_inbox read --workspace w >/dev/null
+  printf 'y\n' >&3
+  local rc=0; wait "$QPID" || rc=$?
+  exec 3>&-
+  assert_eq "$rc" 0 || { echo "prune failed: $(cat "$T/typescript")"; rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_archived w)" "to the departed" || { rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_filed w)" "sent during the question" || { echo "mail sent during the question was lost"; rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_filed w)" "gone-q young" || { echo "a record that was not said was taken"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/typescript")" "archived 1 message(s)" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The departed worker comes back while the question stands: its record was said, and is kept now. Nothing moves.
+test_prune_keeps_what_a_recipient_that_came_alive_during_the_question_still_has() {
+  _prune_fixture
+  _prune_live_roster widget-wg-1-live
+  _prune_departed_reads
+  _prune_question || { rm -rf "$T"; return 1; }
+  _prune_live_roster widget-wg-1-live widget-wg-2-dead
+  printf 'y\n' >&3
+  local rc=0; wait "$QPID" || rc=$?
+  exec 3>&-
+  assert_eq "$rc" 0 || { echo "prune failed: $(cat "$T/typescript")"; rm -rf "$T"; return 1; }
+  assert_contains "$(rt_mail_filed w)" "to the departed" || { echo "the returned worker's mail was taken"; rm -rf "$T"; return 1; }
+  ! rt_mail_archived w | grep -qF 'to the departed' || { echo "the returned worker's mail was archived"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/typescript")" "nothing moved - none of the 1 said is still to be taken" || { cat "$T/typescript"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -671,11 +822,14 @@ test_inbox_discovers_both_backends_and_prune_keeps_rex_mail() {
   _prune_fixture
   _inbox_rex_reader rex-reader
   ( CEL_INBOX_ME=t _cel_inbox send rex-reader 'for Rex' --workspace w ) >/dev/null
-  _cel_inbox prune --workspace w >/dev/null
+  _prune_departed_reads
+  _cel_inbox prune --workspace w --apply >/dev/null
   assert_contains "$(rt_mail_filed w)" 'for Rex' || { kill "$REXP"; rm -rf "$T"; return 1; }
   assert_contains "$(rt_mail_archived w)" 'to the departed' || { kill "$REXP"; rm -rf "$T"; return 1; }
-  # a roster the caller holds is the answer: there the Rex reader is gone
-  _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-wg-1-live _cel_inbox prune --workspace w >/dev/null
+  # a roster the caller holds is the answer: there the Rex reader is gone. Its mail is read first, so
+  # what goes is what it has read: unread mail for a gone reader stays 30 days now.
+  CEL_INBOX_ME=rex-reader _cel_inbox read --workspace w >/dev/null
+  _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-wg-1-live _cel_inbox prune --workspace w --apply >/dev/null
   assert_contains "$(rt_mail_archived w)" 'for Rex'
   kill "$REXP"; rm -rf "$T"
 }
@@ -685,11 +839,11 @@ test_inbox_prune_keeps_every_message_when_merged_discovery_fails() {
   # herdr answers; a Rex receipt that does not read makes the whole roster unknown
   export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
   printf '{"name":"rex-reader"}\n' > "$CEL_REX_STATE/rex-reader.json"
-  _cel_inbox prune --workspace w >/dev/null 2>&1
+  _cel_inbox prune --workspace w --apply >/dev/null 2>&1
   assert_contains "$(rt_mail_filed w)" 'to the departed'
   [ -z "$(rt_mail_archived w)" ] || { echo 'pruned on failed discovery'; return 1; }
   # a caller that could not ask says so, and nothing is pruned either
-  _INBOX_ROSTER_OK=0 _cel_inbox prune --workspace w >/dev/null 2>&1
+  _INBOX_ROSTER_OK=0 _cel_inbox prune --workspace w --apply >/dev/null 2>&1
   [ -z "$(rt_mail_archived w)" ] || { echo 'pruned on a held "could not ask"'; return 1; }
   rm -rf "$T"
 }
@@ -697,8 +851,9 @@ test_inbox_prune_keeps_every_message_when_merged_discovery_fails() {
 # In the store there is no archive file to stop prune on: prune and a send are both started while another writer has the
 # store, and both go through once it lets go, in either order.
 _prune_and_send_in_the_store() {
+  _prune_departed_reads
   _hold_mail w || return 1
-  _cel_inbox prune --workspace w >/dev/null 2>&1 & local pruner=$!
+  _cel_inbox prune --workspace w --apply >/dev/null 2>&1 & local pruner=$!
   ( CEL_INBOX_ME=t _cel_inbox send widget-wg-1-live 'sent during prune' --workspace w ) >/dev/null 2>&1 & local sender=$!
   sleep 1
   kill -0 "$pruner" && kill -0 "$sender" || { echo "a writer did not wait for the store"; kill "$HELD"; return 1; }
@@ -719,8 +874,9 @@ _prune_and_send_in_the_store() {
 test_prune_keeps_mail_sent_while_it_runs() {
   _prune_fixture
   if [ -e "$T/w.db" ]; then _prune_and_send_in_the_store; return; fi
+  _prune_departed_reads
   mkfifo "$T/w.archive.jsonl"
-  _cel_inbox prune --workspace w >/dev/null 2>&1 & local pruner=$!
+  _cel_inbox prune --workspace w --apply >/dev/null 2>&1 & local pruner=$!
   local i
   for i in $(seq 50); do [ "$(_inbox_lock_holders "$T/w.jsonl")" -ge 1 ] && break; sleep 0.1; done
   ( CEL_INBOX_ME=t _cel_inbox send widget-wg-1-live 'sent during prune' --workspace w ) >/dev/null 2>&1 & local sender=$!
