@@ -201,7 +201,7 @@ _real_runtime() { # <name> -> the installed binary's path, never the fence's sen
 # The REAL installed Pi, in an isolated root, discovers every bundle skill from
 # inside the bundle through rpc get_commands: no session, no model call.
 test_optional_plugin_pi_real_cli_discovers_every_bundle_skill() (
-  local bin; bin="$(_real_runtime pi)" || { echo "pi not installed - skipped"; return 0; }
+  local bin; bin="$(_real_runtime pi)" || { echo "note: stepped aside: the real pi is not installed here"; return 0; }
   export PATH="${bin%/*}:$PATH" # node + pi without a HOME-bound version-manager shim
   _optional_fixture
   unset PI_CODING_AGENT_DIR
@@ -314,7 +314,7 @@ test_optional_plugin_opencode_refuses_conflicts_and_leaves_config_unchanged() (
 # subagents through its serve API, unscoped and under a Celestial-style
 # OPENCODE_CONFIG_CONTENT whose default_agent must still win. No model call.
 test_optional_plugin_opencode_real_serve_lists_bundle_skills_and_subagents() (
-  local bin; bin="$(_real_runtime opencode || ls "$HOME/.opencode/bin/opencode" 2>/dev/null)" || { echo "opencode not installed - skipped"; return 0; }
+  local bin; bin="$(_real_runtime opencode || ls "$HOME/.opencode/bin/opencode" 2>/dev/null)" || { echo "note: stepped aside: the real opencode is not installed here"; return 0; }
   _opencode_fixture
   unset -f opencode
   export PATH="${bin%/*}:$PATH" XDG_CACHE_HOME="$OPT_T/cache" XDG_STATE_HOME="$OPT_T/state"

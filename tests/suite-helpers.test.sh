@@ -55,6 +55,13 @@ test_a1c_whether_git_writes_relative_worktrees_does_not_hang_on_the_folder() {
   assert_eq "$there" "$here"
 }
 
+# A test that passes for want of a program says so (tests/lib/needs.sh): `|| return 0` alone reads as a test that ran.
+test_a1d_no_test_steps_aside_without_a_word() {
+  local silent
+  silent="$(grep -nE '(^|[ {(!])(command -v|have|type|docker info) [^|;]*\|\| *return 0' "$CEL_ROOT"/tests/*.test.sh || true)"
+  [ -z "$silent" ] || { printf 'these return 0 and say nothing of why:\n%s\n' "$silent"; return 1; }
+}
+
 # Under the suite a helper sourced by a test loads, as it always did.
 test_a1b_a_helper_sourced_under_the_suite_still_loads() {
   source "$CEL_ROOT/tests/lib/assert.sh"

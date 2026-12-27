@@ -7,6 +7,15 @@
 # sent, can be cut and takes a resumed session back. The browser is headless,
 # so its talks are test talks: kept on the dashboard's side, never mailed.
 source "$CEL_ROOT/tests/lib/talk-fixture.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
+
+# The headless Chrome these talks run in, found before the fixture moves HOME (a box's own Chrome is under it), into $chrome.
+# Without one the test steps aside in the sandbox image (2) and fails anywhere else (1): a talk nobody tried is not tried unseen.
+_tb_chrome() {
+  needs_chrome || return 2
+  chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+  [ -n "$chrome" ] || { echo "no headless Chrome here - set CEL_TEST_CHROME"; return 1; }
+}
 
 # One talk across the Backlog, Inbox and Home screens, back and
 # forward, and a cut connection: one session on the server, one voice talk
@@ -16,16 +25,8 @@ source "$CEL_ROOT/tests/lib/talk-fixture.sh"
 # contexts. A second talk whose page leaves for good (a link out of the app)
 # is ended by the page's own closing word, not by the sweep.
 test_talk_goes_on_across_screens_and_end_switches_the_microphone_off_in_a_real_browser() {
-  # found before the fixture moves HOME: a box's own Chrome is under it
   local chrome out
-  chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
-  if [ -z "$chrome" ]; then
-    echo "SKIP: no headless chrome on this box - set CEL_TEST_CHROME" >&2
-    # a box with no Chrome skips; CI has one, and a skip there would hide
-    # that nothing was tested
-    [ -z "${CI:-}" ] && return 0
-    return 1
-  fi
+  _tb_chrome || { [ $? -eq 2 ] && return 0; return 1; }
   _tk_boot
   mkdir -p "$T/shots"
   out="$(CEL_TEST_CHROME="$chrome" node "$CEL_ROOT/tests/lib/dash-talk-browser.mjs" "http://127.0.0.1:$DASH_PORT" "$TK_GOOGLE" "$T/shots")" || { echo "$out"; return 1; }
@@ -92,12 +93,7 @@ test_talk_goes_on_across_screens_and_end_switches_the_microphone_off_in_a_real_b
 # page sends, with its time, and the page's own transcript shows the answer.
 test_talk_voice_answers_one_turns_reads_together_in_a_real_browser() {
   local chrome out
-  chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
-  if [ -z "$chrome" ]; then
-    echo "SKIP: no headless chrome on this box - set CEL_TEST_CHROME" >&2
-    [ -z "${CI:-}" ] && return 0
-    return 1
-  fi
+  _tb_chrome || { [ $? -eq 2 ] && return 0; return 1; }
   _tk_boot
   printf reads > "$T/google.mode"
   out="$(CEL_TEST_CHROME="$chrome" node "$CEL_ROOT/tests/lib/dash-talk-reads.mjs" "http://127.0.0.1:$DASH_PORT" "$TK_GOOGLE")" || { echo "$out"; return 1; }
@@ -122,12 +118,7 @@ test_talk_voice_answers_one_turns_reads_together_in_a_real_browser() {
 # so the voice answers once and the talk goes on listening.
 test_talk_voice_waiting_model_gets_its_one_batched_reply_within_the_bound_in_a_real_browser() {
   local chrome out
-  chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
-  if [ -z "$chrome" ]; then
-    echo "SKIP: no headless chrome on this box - set CEL_TEST_CHROME" >&2
-    [ -z "${CI:-}" ] && return 0
-    return 1
-  fi
+  _tb_chrome || { [ $? -eq 2 ] && return 0; return 1; }
   _tk_boot
   printf reads-wait > "$T/google.mode"
   out="$(CEL_TEST_CHROME="$chrome" node "$CEL_ROOT/tests/lib/dash-talk-reads.mjs" "http://127.0.0.1:$DASH_PORT" "$TK_GOOGLE")" || { echo "$out"; return 1; }

@@ -838,7 +838,7 @@ test_the_fake_focus_flow_refuses_what_focus_flow_refuses() {
   got="$(python3 "$CEL_ROOT/tests/lib/fake_focus_flow.py" --check <<< "$cards")"
   assert_eq "$(jq -c '[.[] | length > 0]' <<< "$got")" "[false,false,false,false$(printf ',true%.0s' {1..23})]" || { echo "$got"; return 1; }
   assert_eq "$(jq -r '.[4][0]' <<< "$got")" "action is ≤ 160 characters" || return 1
-  [ -n "${CEL_TEST_FOCUS_FLOW_CARDS:-}" ] || { echo "SKIP (not proof): CEL_TEST_FOCUS_FLOW_CARDS names no copy of Focus Flow's inbox-cards.ts"; return 0; }
+  [ -n "${CEL_TEST_FOCUS_FLOW_CARDS:-}" ] || { echo "note: stepped aside: CEL_TEST_FOCUS_FLOW_CARDS names no copy of Focus Flow's inbox-cards.ts"; return 0; }
   real="$(node "$CEL_ROOT/tests/lib/focus_flow_check.mjs" "$CEL_TEST_FOCUS_FLOW_CARDS" <<< "$cards")"
   assert_eq "$(jq -c . <<< "$got")" "$(jq -c . <<< "$real")"
 }

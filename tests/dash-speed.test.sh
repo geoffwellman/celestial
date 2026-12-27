@@ -58,7 +58,7 @@ test_speed_screens_hold_their_budgets() {
 
 # The table for the brief (see the header). DASH_SPEED_BUTTONS names some buttons only (a comma list, as in dash-speed-buttons.test.sh).
 test_speed_writes_the_table() {
-  [ -n "${DASH_SPEED_TABLE:-}" ] || return 0
+  [ -n "${DASH_SPEED_TABLE:-}" ] || { echo "note: stepped aside: it only writes a table, where DASH_SPEED_TABLE names the file"; return 0; }
   _speed_box || return 1
   local only=()
   [ -z "${DASH_SPEED_BUTTONS:-}" ] || only=(--buttons "$DASH_SPEED_BUTTONS")

@@ -1737,8 +1737,9 @@ _run_file() { # <n> <file>
         "$t" "$TEST_TIMEOUT" "$(printf '%s' "$out" | sed 's/^/       /')" >> "$rep"
     elif [ "$rc" -eq 0 ]; then
       p=$((p+1)); printf '  \033[32mok\033[0m   %s\n' "$t" >> "$rep"
-      # what a passing test says it checked: its `note: ` lines, shown under its name (CONTRIBUTING.md, "Tests")
-      printf '%s\n' "$out" | sed -n 's/^note: /       note: /p' >> "$rep"
+      # what a passing test says it checked: its `note: ` lines, shown under its name (CONTRIBUTING.md, "Tests"). A line that
+      # begins SKIP is one that stepped aside, however it says so: it is shown and counted as such, never dropped.
+      printf '%s\n' "$out" | sed -n -e 's/^note: /       note: /p' -e 's/^SKIP\([^[:alnum:]_].*\)*$/       note: stepped aside\1/p' >> "$rep"
     else
       fl=$((fl+1))
       printf '  \033[31mFAIL\033[0m %s\n%s\n' "$t" "$(printf '%s' "$out" | sed 's/^/       /')" >> "$rep"

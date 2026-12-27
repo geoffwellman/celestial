@@ -45,7 +45,7 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
 # dark, as painted in a real browser: text 4.5:1, control edges, focus
 # indicators, state fills and graphics 3:1 (tests/lib/dash-contrast.mjs).
 test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   _da_contrast_pass "$T/c.json"
   assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
@@ -65,7 +65,7 @@ test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
 # The Agents screen and one agent's detail, and the product's Agents tab, in light and dark: the same measure as the
 # full pass, on its own so its views stay inside the suite's wall limit.
 test_dash_app_agents_screens_pass_contrast_in_light_and_dark() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   CONTRAST_ONLY=agents,agents-detail,product-agents CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/g.json"
   assert_eq "$(jq -c .errors "$T/g.json")" "[]" || { _da_down; return 1; }
@@ -85,7 +85,7 @@ test_dash_app_agents_screens_pass_contrast_in_light_and_dark() {
 # The Bots page under Settings > Agents & models, and one bot's detail, in light and dark: the same measure as the full
 # pass, on its own so its views stay inside the suite's wall limit. The measure reads focus in keyboard mode too.
 test_dash_app_bots_screens_pass_contrast_in_light_and_dark() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   CONTRAST_ONLY=bots,bots-detail CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/b.json"
   assert_eq "$(jq -c .errors "$T/b.json")" "[]" || { _da_down; return 1; }
@@ -108,7 +108,7 @@ test_dash_app_bots_screens_pass_contrast_in_light_and_dark() {
 # How many presses that takes depends on where the view's focus starts, so the test asserts that the
 # walk pressed past the dropped key, not how many presses it took.
 test_dash_app_contrast_presses_tab_again_when_its_first_key_is_lost() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=1 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
   assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
@@ -125,7 +125,7 @@ test_dash_app_contrast_presses_tab_again_when_its_first_key_is_lost() {
 
 # Two keys lost in a row: the walk presses past both and still reads the focus as the keyboard user's.
 test_dash_app_contrast_recovers_after_two_lost_keys() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=2 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
   assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
@@ -144,7 +144,7 @@ test_dash_app_contrast_recovers_after_two_lost_keys() {
 # measured in keyboard mode with no focus failures. Run over every view, so a screen whose probe is a
 # text field, or any other control, cannot report focus failures that are the page's modality.
 test_dash_app_contrast_with_no_key_never_reports_false_focus_failures() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   _da_contrast_pass "$T/n.json" CONTRAST_DROP_KEYS=3
   assert_eq "$(jq -c .errors "$T/n.json")" "[]" || { _da_down; return 1; }
@@ -159,7 +159,7 @@ test_dash_app_contrast_with_no_key_never_reports_false_focus_failures() {
 # When no key reaches the page through three presses, the walk refuses each view with
 # "keyboard mode not set": it never reports those focus reads as focus failures.
 test_dash_app_contrast_refuses_a_view_that_never_gets_keyboard_mode() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   CONTRAST_ONLY=risk,risk-detail CONTRAST_DROP_KEYS=3 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/k.json"
   assert_eq "$(jq -c .errors "$T/k.json")" "[]" || { _da_down; return 1; }
@@ -178,7 +178,7 @@ test_dash_app_contrast_refuses_a_view_that_never_gets_keyboard_mode() {
 # opaque surface and sits beside the list, never over it. The harness reads both boxes in
 # a real browser; jsdom has no layout to measure.
 test_dash_app_skills_pane_never_covers_the_list_at_1365x768() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   CONTRAST_ONLY=skills-open-1365 CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/l.json"
   assert_eq "$(jq -c .errors "$T/l.json")" "[]" || { _da_down; return 1; }
@@ -199,7 +199,7 @@ test_dash_app_skills_pane_never_covers_the_list_at_1365x768() {
 # timed on a 1,600-skill feed at 1512 wide: the feed's JSON to the first painted row, headless
 # Chrome. DASH_SHOTS_DIR, when set, keeps each view's screenshot there.
 test_dash_app_skills_list_fits_and_clamps_at_1365_1512_1920() {
-  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  needs_chrome || return 0
   _da_boot
   local fails=0 w s got
   [ -z "${DASH_SHOTS_DIR:-}" ] || mkdir -p "$DASH_SHOTS_DIR"

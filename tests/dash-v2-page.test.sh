@@ -5,6 +5,7 @@
 # and recorded, so nothing here reaches a real inbox or decision.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 
 _vp_boot() {
   # found under the real HOME, before the fixture replaces it
@@ -36,18 +37,16 @@ _vp_down() {
   _dash_stop_group "${DASH_PID:-}"
   DASH_PID=""; if [ -n "${T:-}" ]; then rm -rf "$T"; fi; T=""; trap - EXIT
 }
-# run one scenario; a missing browser fails in CI and says so loudly elsewhere
-# (a skip that reads as a pass is how a browser test went unrun before)
+# run one scenario; a missing browser is a failure (each test asked needs_chrome first)
 _vp_run() { # <scenario> [fixture-dir]
   OUT="$(CEL_TEST_CHROME="$V2_CHROME" node "$CEL_ROOT/tests/lib/dash-v2-browser.mjs" \
     "http://127.0.0.1:$DASH_PORT" "${2:-$CEL_ROOT/tests/fixtures/dash-v2}" "$1" "$T/shots")"
   if printf '%s' "$OUT" | jq -e .skip >/dev/null 2>&1; then
-    echo "SKIP: $(printf '%s' "$OUT" | jq -r .skip) - set CEL_TEST_CHROME" >&2
-    [ -z "${CI:-}" ] && return 2
+    echo "$(printf '%s' "$OUT" | jq -r .skip) - set CEL_TEST_CHROME" >&2
     return 1
   fi
   echo "v2 $1: $OUT" >&2
-  assert_eq "$(printf '%s' "$OUT" | jq -r .loaded)" "true"
+  assert_eq "$(printf '%s' "$OUT" | jq -r .loaded)" "true" || return 1
   assert_eq "$(printf '%s' "$OUT" | jq -c .errors)" "[]"
 }
 _vpj() { printf '%s' "$OUT" | jq -r "$1"; }
@@ -70,8 +69,9 @@ test_dash_v2page_is_served_at_classic_beside_the_app() {
 
 
 test_dash_v2page_filter_changes_every_card() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run filter || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run filter || return 1
   assert_eq "$(_vpj '.unchanged | length')" "0"
   assert_eq "$(_vpj '.alphaAfter | length')" "0"
   [ "$(_vpj .alphaBefore)" -ge 5 ] || { echo "too few cards carried alpha rows before: $OUT"; return 1; }
@@ -81,8 +81,9 @@ test_dash_v2page_filter_changes_every_card() {
 }
 
 test_dash_v2page_drag_and_resize_survive_a_reload() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run layout || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run layout || return 1
   assert_contains "$(_vpj .orderDragged)" "activity,since"
   assert_eq "$(_vpj .orderAfterReload)" "$(_vpj .orderDragged | sed 's/,heat//')"
   assert_contains "$(_vpj .prsClass)" "full"
@@ -93,8 +94,9 @@ test_dash_v2page_drag_and_resize_survive_a_reload() {
 }
 
 test_dash_v2page_needs_you_answers_once_with_two_clicks() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run decide || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run decide || return 1
   assert_eq "$(_vpj .afterOne)" "0"
   assert_eq "$(_vpj .armed)" "true"
   # the option goes with the label shown beside it (cel decide answer --label)
@@ -105,8 +107,9 @@ test_dash_v2page_needs_you_answers_once_with_two_clicks() {
 }
 
 test_dash_v2page_needs_you_shows_every_option_without_a_click() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run unopened || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run unopened || return 1
   assert_eq "$(_vpj '.cards|length>0')" "true"
   local want; want="$(jq -c '[.. | objects | select(has("options") and has("id")) | {id:(.id|tostring), labels:[.options[].label]}] | unique_by(.id) | sort_by(.id)' "$CEL_ROOT/tests/fixtures/dash-v2/state.json")"
   assert_eq "$(_vpj '[.cards[]|{id,labels}]|sort_by(.id)|tostring')" "$want"
@@ -115,8 +118,9 @@ test_dash_v2page_needs_you_shows_every_option_without_a_click() {
 }
 
 test_dash_v2page_needs_you_is_a_board_grouped_by_urgency_then_the_owners_pick() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run board || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run board || return 1
   # fixed columns stay, empty ones too, so "nothing urgent" is visible
   assert_eq "$(_vpj '.byUrgency|map("\(.col)=\(.ids|join(","))")|join(" ")')" \
     "urgent=1759800000000000001 blocks= wait=1759800000000000003,1759800000000000002"
@@ -129,8 +133,9 @@ test_dash_v2page_needs_you_is_a_board_grouped_by_urgency_then_the_owners_pick() 
 }
 
 test_dash_v2page_refresh_keeps_what_the_owner_is_doing() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run refresh || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run refresh || return 1
   assert_eq "$(_vpj .refreshed)" "true"
   assert_eq "$(_vpj .state.focused)" "true"
   assert_eq "$(_vpj .state.caret)" "4"
@@ -143,8 +148,9 @@ test_dash_v2page_refresh_keeps_what_the_owner_is_doing() {
 }
 
 test_dash_v2page_palette_finds_a_decision_and_opens_it() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run palette || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run palette || return 1
   assert_eq "$(_vpj .paletteOpen)" "true"
   assert_contains "$(_vpj .first)" "ship the gadget beta now?"
   assert_eq "$(_vpj .paletteClosed)" "true"
@@ -156,8 +162,9 @@ test_dash_v2page_palette_finds_a_decision_and_opens_it() {
 }
 
 test_dash_v2page_expand_opens_and_escape_closes() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run expand || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run expand || return 1
   assert_eq "$(_vpj .open)" "true"
   assert_eq "$(_vpj .title)" "Activity"
   assert_eq "$(_vpj .search)" "true"
@@ -173,8 +180,9 @@ test_dash_v2page_expand_opens_and_escape_closes() {
 # A feed that fails says so - "unavailable (404) - retrying" - rather than
 # "loading" forever, and the cards around it still draw.
 test_dash_v2page_a_failing_feed_is_unavailable_and_the_rest_still_draw() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; V2_MISSING=heat _vp_run missing || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  V2_MISSING=heat _vp_run missing || return 1
   assert_contains "$(_vpj .heat)" "unavailable (404) - retrying"
   assert_contains "$(_vpj .cycle)" "widget"
   assert_contains "$(_vpj .activity)" "widget#11 merged"
@@ -187,8 +195,9 @@ test_dash_v2page_a_failing_feed_is_unavailable_and_the_rest_still_draw() {
 # and the cards around it still draw. Before, one hung request held its
 # round open, and every later round returned that same stuck round.
 test_dash_v2page_a_hung_feed_never_stops_the_refresh() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; V2_HANG=heat V2_FETCH_MS=1500 _vp_run hang || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  V2_HANG=heat V2_FETCH_MS=1500 _vp_run hang || return 1
   assert_eq "$(_vpj '.rounds | join(",")')" "settled,settled,settled"
   [ "$(_vpj .refreshed)" -ge 3 ] || { echo "only $(_vpj .refreshed) refreshes landed"; _vp_down; return 1; }
   [ "$(_vpj .hungAsks)" -ge 3 ] || { echo "the hung feed was asked $(_vpj .hungAsks) times"; _vp_down; return 1; }
@@ -198,8 +207,9 @@ test_dash_v2page_a_hung_feed_never_stops_the_refresh() {
 }
 
 test_dash_v2page_working_now_lists_only_working_and_blocked() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run working || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run working || return 1
   assert_eq "$(_vpj .working)" "widget-abc-12-colour,gadget-wg-7-beta"
   _vp_down
 }
@@ -207,6 +217,7 @@ test_dash_v2page_working_now_lists_only_working_and_blocked() {
 # In solo the agents at work are the product's own: its main agent, its lanes
 # and the reviewers they start are watched, by name.
 test_dash_v2page_working_now_lists_solo_agents_lanes_and_reviewers() {
+  needs_chrome || return 0
   _vp_boot
   cp -r "$CEL_ROOT/tests/fixtures/dash-v2" "$T/fix"
   jq '.orchestrators += [
@@ -215,7 +226,7 @@ test_dash_v2page_working_now_lists_solo_agents_lanes_and_reviewers() {
       {name: "gadget-api", ws: "bundle", status: "idle", pane: "w3:p3", mode: "solo", product: "gadget", lane: "api"}]
     | .reviewers = [{name: "gadget-pr-7-review", ws: "bundle", status: "working", pane: "w3:p4", repo: "gadget", pr: 7}]' \
     "$CEL_ROOT/tests/fixtures/dash-v2/fleet.json" > "$T/fix/fleet.json"
-  local rc=0; _vp_run working "$T/fix" || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run working "$T/fix" || return 1
   assert_eq "$(_vpj .working)" "widget-abc-12-colour,gadget-orch,gadget-pr-7-review,gadget-wg-7-beta,gadget-ui"
   _vp_down
 }
@@ -225,8 +236,9 @@ test_dash_v2page_working_now_lists_solo_agents_lanes_and_reviewers() {
 # who-uses-it tags, merged pay-as-you-go rows, and per-window history when
 # expanded.
 test_dash_v2page_usage_card_is_structured_from_the_mockup() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run usage || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run usage || return 1
   assert_eq "$(_vpj .oldCards)" "0"
   assert_eq "$(_vpj .summary)" '1 at risk|1 of 2|2 dry|$22.54'
   assert_eq "$(_vpj .groups)" "claude,codex"
@@ -245,8 +257,9 @@ test_dash_v2page_usage_card_is_structured_from_the_mockup() {
 }
 
 test_dash_v2page_room_opens_from_the_grid_with_transcript_composer_and_status() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run room || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run room || return 1
   assert_eq "$(_vpj .opened)" "true"
   assert_eq "$(_vpj .hash)" "#room=alpha-orch"
   assert_eq "$(_vpj .gridHidden)" "true"
@@ -273,8 +286,9 @@ test_dash_v2page_room_opens_from_the_grid_with_transcript_composer_and_status() 
 # A repo orchestrator's room lists only its repo's PRs, renders markdown, and
 # lists decisions without repeating the grid's decisions chrome.
 test_dash_v2page_room_is_scoped_to_its_repo_renders_markdown_and_lists_decisions_plainly() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run room || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run room || return 1
   assert_eq "$(_vpj '.repoScope | map(tostring) | join(",")')" "true,false,false"
   assert_eq "$(_vpj .md.strong)" "1"
   assert_eq "$(_vpj .md.code)" "1"
@@ -289,8 +303,9 @@ test_dash_v2page_room_is_scoped_to_its_repo_renders_markdown_and_lists_decisions
 
 # A room loaded from its URL holds its decisions panel, not the grid's.
 test_dash_v2page_room_opened_from_its_url_lists_its_decisions() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run roomdirect || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run roomdirect || return 1
   assert_eq "$(_vpj .decisions)" "2"
   _vp_down
 }
@@ -300,8 +315,9 @@ test_dash_v2page_room_opened_from_its_url_lists_its_decisions() {
 # for that candidate, and who owes next; a team whose files do not read says
 # so; the workspace filter applies.
 test_dash_v2page_feature_teams_card_renders_a_fixture_team() {
+  needs_chrome || return 0
   _vp_boot
-  local rc=0; _vp_run teams || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run teams || return 1
   assert_eq "$(_vpj .title)" "Feature teams"
   assert_eq "$(_vpj '[.teams[] | "\(.ws)/\(.feature)"] | join(",")')" "alpha/checkout-v2,bundle/gadget-api,bundle/broken"
   assert_eq "$(_vpj '.teams[0].members | join(",")')" \
@@ -325,6 +341,7 @@ test_dash_v2page_feature_teams_card_renders_a_fixture_team() {
 # Rex orchestrator opens its room like any other; the drawer offers "open
 # pane" (a Herdr focus) for a Herdr lane and never for a Rex one.
 test_dash_v2page_rex_agents_show_beside_herdr_ones_in_every_workspace() {
+  needs_chrome || return 0
   _vp_boot
   cp -r "$CEL_ROOT/tests/fixtures/dash-v2" "$T/fx"
   jq '.orchestrators += [
@@ -332,7 +349,7 @@ test_dash_v2page_rex_agents_show_beside_herdr_ones_in_every_workspace() {
       {name: "widget-ui", ws: "alpha", status: "working", backend: "rex", pane: "rex/session:u/block:u", mode: "solo", product: "widget", lane: "ui"}]
     | .reviewers = [{name: "widget-pr-12-review", ws: "alpha", status: "working", backend: "rex", pane: "rex/session:r/block:r", repo: "widget", pr: 12}]' \
     "$CEL_ROOT/tests/fixtures/dash-v2/fleet.json" > "$T/fx/fleet.json"
-  local rc=0; _vp_run backends "$T/fx" || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
+  _vp_run backends "$T/fx" || return 1
   assert_eq "$(_vpj '.filter | join(",")')" "alpha,bundle,delta,plane"
   assert_contains "$(_vpj .tagline)" "9 orchestrators · 4 workspaces"
   assert_eq "$(_vpj '.rooms | join(",")')" "alpha-orch,bundle-orch,celestial-orch,delta-orch"

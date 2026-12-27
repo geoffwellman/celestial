@@ -117,7 +117,6 @@ _steward_barrier_run() { # <n> <fn>
 # Writers on different keys, released together, lose none of each other's
 # records - and leave no temp file behind.
 test_steward_concurrent_due_on_different_keys_loses_none() {
-  have flock || return 0
   local T i missing=0; T="$(mktemp -d)"
   CEL_STEWARD_STATE="$T/state" _STEWARD_STATE="$T/state"
   _due_key() { _steward_due "repo#$1-changes"; }
@@ -151,7 +150,6 @@ test_steward_state_edit_sweeps_stale_temps_only() {
 # The same for every other shared writer: first-noted records (the team
 # sweep's), forgets and the service down-counts, interleaved.
 test_steward_concurrent_note_forget_and_service_writes_lose_none() {
-  have flock || return 0
   local T i bad=0; T="$(mktemp -d)"
   CEL_STEWARD_STATE="$T/state" _STEWARD_STATE="$T/state"
   for i in $(seq 1 24); do printf 'old-%s 100\n' "$i"; done > "$T/state"
@@ -447,7 +445,6 @@ test_steward_raises_no_pool_item_while_pools_are_not_applied() {
 # still holds the lock, starts a read that waits behind it: none is queued. Once the
 # first has finished, one read's requests went out.
 test_steward_tick_with_no_stored_reading_starts_one_read_and_none_while_it_runs() {
-  have flock || return 0
   _quota_setup
   _quota_stub_server "$(_claude_body 16)" "$(_codex_body 9 62)" "$(_claude_body 30 45)"
   printf '3000\n' > "$T/delay"
@@ -1124,7 +1121,6 @@ test_steward_tick_exits_when_another_holds_the_lock() {
 # the flock (within 5s) has not synchronised with whoever holds it, so it must
 # not claim - whatever the pidfile says - and goes.
 test_regression_steward_tick_does_not_claim_without_the_flock() {
-  have flock || return 0
   local T holder i rc=0; T="$(mktemp -d)"
   _stk_fixture
   : > "$CEL_STEWARD_LOCK"
@@ -1274,7 +1270,7 @@ test_steward_tick_logs_each_step_on_stderr() {
 # would really run, so the case cannot be set up there.)
 test_steward_tick_ends_at_a_failing_step() {
   local avail; avail="$(awk '/MemAvailable/ { print $2 }' /proc/meminfo)"
-  [ "${avail:-0}" -ge 4194304 ] || { echo "skipped: under 4 GiB available, the tick would override the reap window and run gc"; return 0; }
+  [ "${avail:-0}" -ge 4194304 ] || { echo "note: stepped aside: under 4 GiB available, the tick would override the reap window and run gc"; return 0; }
   local T rc=0 n; T="$(mktemp -d)"
   _stk_fixture
   printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/docker"; chmod +x "$T/bin/docker"

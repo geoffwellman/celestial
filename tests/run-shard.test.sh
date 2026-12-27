@@ -56,6 +56,24 @@ test_the_summary_counts_the_tests_that_stepped_aside() {
   rm -rf "$T"
 }
 
+# A test that passes and says SKIP checked nothing: the run shows its words under its name and counts it, on either stream. A word
+# that only begins that way, or SKIP within a line, is none.
+test_a_passing_tests_skip_is_shown_and_counted_never_dropped() {
+  local T out
+  T="$(mktemp -d)"
+  _rs_suite "$T" alpha bravo
+  cat > "$T/tests/alpha.test.sh" <<'SH'
+test_alpha_colon() { echo "SKIP: no widget here"; }
+test_alpha_stderr() { echo "SKIP (not proof): no gadget here" >&2; }
+test_alpha_other() { echo "SKIPPED_ROWS=3"; echo "read 3, SKIP 1"; }
+SH
+  out="$(bash "$T/tests/run.sh" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+  assert_contains "$out" "       note: stepped aside: no widget here" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "       note: stepped aside (not proof): no gadget here" || { rm -rf "$T"; return 1; }
+  assert_eq "$(tail -n 1 <<<"$out")" "4 passed, 0 failed - 2 of the passed stepped aside and checked nothing" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 test_shards_balance_by_recorded_seconds_not_file_count() {
   local T one two
   T="$(mktemp -d)"

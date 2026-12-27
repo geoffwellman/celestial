@@ -795,9 +795,9 @@ test_the_omp_fixture_is_the_shape_the_tool_answers() {
   # the identity fields the mapping depends on live under .metadata
   assert_eq "$(jq -r '[.reports[] | select(.metadata.accountId != null)] | length >= 5' "$(fixture omp-usage.json)")" true
   assert_eq "$(jq -r '[.reports[].limits[]? | select(.amount.usedFraction != null)] | length >= 10' "$(fixture omp-usage.json)")" true
-  command -v omp >/dev/null 2>&1 || return 0
+  command -v omp >/dev/null 2>&1 || { echo "note: no omp here, so the fixture was not compared with its own answer"; return 0; }
   local live; live="$(omp usage --json 2>/dev/null | jq -r 'keys | sort | join(",")' 2>/dev/null || true)"
-  [ -n "$live" ] || return 0
+  [ -n "$live" ] || { echo "note: omp gave no usage here, so the fixture was not compared with its own answer"; return 0; }
   assert_eq "$live" "$keys"
 }
 

@@ -17,6 +17,7 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/sandbox-image.sh"
 source "$CEL_ROOT/tests/lib/ports.sh"
+source "$CEL_ROOT/tests/lib/needs.sh"
 
 _dk_kept() { # <image> -> 0 when it carries cel.keep
   [ -n "$(docker image inspect -f '{{index .Config.Labels "cel.keep"}}' "$1" 2>/dev/null)" ]
@@ -56,10 +57,7 @@ _dk_image() { # -> tag in $tag, or a failure that says why
 }
 
 test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
-  if ! docker info >/dev/null 2>&1; then
-    echo "skipped: Docker is not usable here (docker info failed)"
-    return 0
-  fi
+  needs_docker || return 0
   rt_fixture_install || return 1
   _dk_sweep
   (
@@ -163,10 +161,7 @@ test_sandbox_docker_waits_for_a_slow_proxy_and_gateway() {
 }
 
 test_sandbox_docker_agent_mail_terminal_the_proxy_and_an_open_network() {
-  if ! docker info >/dev/null 2>&1; then
-    echo "skipped: Docker is not usable here (docker info failed)"
-    return 0
-  fi
+  needs_docker || return 0
   rt_fixture_install || return 1
   (
     T="$(mktemp -d)"
@@ -254,7 +249,7 @@ PY
     if curl -s -o /dev/null -m 10 https://github.com/; then
       assert_contains "$stdout" "reached github"
     else
-      echo "skipped: no outside network"
+      echo "note: no outside network here, so the sandbox's own way out was not checked"
     fi
     jq -e --arg id "$id" 'select(.sandbox == $id and .decision == "forward")' "$XDG_DATA_HOME/cel/sandbox/audit.jsonl" >/dev/null
 
@@ -268,10 +263,7 @@ PY
 # (state/wake.json). The pi API it uses is there: idle, the composer's text,
 # and a message that starts a turn.
 test_sandbox_docker_pi_loads_the_in_sandbox_inbox_wake() {
-  if ! docker info >/dev/null 2>&1; then
-    echo "skipped: Docker is not usable here (docker info failed)"
-    return 0
-  fi
+  needs_docker || return 0
   rt_fixture_install || return 1
   (
     T="$(mktemp -d)"
@@ -321,10 +313,7 @@ test_sandbox_docker_pi_loads_the_in_sandbox_inbox_wake() {
 # (CLAUDE_CODE_MESSAGING_SOCKET), and the watcher says it is watching
 # (state/wake.json). Print mode: no terminal, and no model is reached.
 test_sandbox_docker_claude_takes_the_in_sandbox_inbox_wake() {
-  if ! docker info >/dev/null 2>&1; then
-    echo "skipped: Docker is not usable here (docker info failed)"
-    return 0
-  fi
+  needs_docker || return 0
   rt_fixture_install || return 1
   (
     T="$(mktemp -d)"
