@@ -9,7 +9,10 @@
 //!   no snapshot to make one from.
 //! * [`run`]: one sandbox per repo (`purpose` `offload`, the repo its host
 //!   checkout), used again while it lives: a running one at once, one this
-//!   host stopped for idleness resumed. The checkout's commit goes in as a
+//!   host stopped for idleness resumed. One its provider says it deleted
+//!   (Daytona does that to an idle one, soon after its stop) is recorded as
+//!   lost and a new one made; offloads of one repo take turns to do so, so
+//!   two at once make one. The checkout's commit goes in as a
 //!   git bundle of what the sandbox lacks - never a token - and is checked
 //!   out in `/cel/work` (ignored build output kept, so builds are
 //!   incremental); one run at a time there, by a lock in the sandbox. The
@@ -95,6 +98,8 @@ pub struct Check {
     pub why: String,
     /// The repo's sandbox to use: running, or stopped by this host's idle stop.
     pub sandbox: Option<Receipt>,
+    /// The repo's sandboxes recorded live that their provider says it deleted.
+    pub deleted: Vec<String>,
 }
 
 fn no(why: impl Into<String>) -> Result<Check> {
@@ -102,7 +107,33 @@ fn no(why: impl Into<String>) -> Result<Check> {
         ok: false,
         why: why.into(),
         sandbox: None,
+        deleted: Vec::new(),
     })
+}
+
+/// The provider's own word for a sandbox it no longer has (Daytona v2, and the
+/// API before it). It is never coming back, so it can only be replaced. One
+/// still on its way out, or that the provider cannot be asked about, is not.
+fn is_deleted(word: &str) -> bool {
+    matches!(word, "deleted" | "destroyed")
+}
+
+/// This repo's turn to choose or make its sandbox, held until dropped: a second
+/// offload at the same moment waits, and then finds the one the first made.
+fn turn(provider: &str, repo: &str) -> Result<std::fs::File> {
+    let dir = crate::paths::receipts();
+    std::fs::create_dir_all(&dir)?;
+    let key = util::sha256_hex(format!("{provider}\0{repo}").as_bytes());
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("offload-{}.lock", &key[..16])))?;
+    if f.try_lock().is_err() {
+        eprintln!("cel box offload: another offload of this repo is choosing its sandbox - waiting for it");
+        f.lock()?;
+    }
+    Ok(f)
 }
 
 /// The repo's live offload sandboxes of `provider`, newest first.
@@ -152,7 +183,7 @@ pub async fn check(
         return no(e.0);
     }
     let now = util::now();
-    let (mut running, mut stopped) = (None, None);
+    let (mut running, mut stopped, mut deleted) = (None, None, Vec::new());
     for r in sandboxes(provider, repo) {
         if agentlife::owner_stopped(&r) {
             return no(agentlife::owner_stop_text(&r));
@@ -176,6 +207,10 @@ pub async fn check(
         // The provider's own word: Daytona folds `stopping` and `archived`
         // into `stopped`, and only a plain stop is resumed.
         let word = i.native.as_deref().unwrap_or(&i.state);
+        if is_deleted(word) {
+            deleted.push(r.id);
+            continue;
+        }
         match (r.state, i.state.as_str()) {
             (State::Running, "running") => {
                 if running.is_none() {
@@ -225,6 +260,7 @@ pub async fn check(
         ok: true,
         why: String::new(),
         sandbox,
+        deleted,
     })
 }
 
@@ -324,9 +360,23 @@ fn image_note(r: &Receipt, provider: &str, asked: Option<&str>) -> Option<String
 async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
     let repo = o.repo.display().to_string();
     out.commit = crate::cli::git_out(o.repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let turn = turn(o.provider, &repo)?;
     let c = check(o.provider, &repo, o.workspace, o.image.as_deref()).await?;
     if !c.ok {
         bail!("{}", c.why);
+    }
+    for id in &c.deleted {
+        receipt::update(id, |x| {
+            if matches!(x.state, State::Running | State::Stopped) {
+                x.state = State::Lost;
+                x.note = Some(format!("deleted at {}", o.provider));
+            }
+            Ok(())
+        })?;
+        eprintln!(
+            "cel box offload: {} deleted the repo's sandbox {id}: it is recorded as lost, and not used again",
+            o.provider
+        );
     }
     let r = match c.sandbox {
         Some(r) if r.state == State::Running => {
@@ -377,6 +427,7 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
             r
         }
     };
+    drop(turn);
     out.sandbox = Some(r.id.clone());
     // Every later call goes to the provider, and the API, that made it.
     let p = Any::of(&r)?;

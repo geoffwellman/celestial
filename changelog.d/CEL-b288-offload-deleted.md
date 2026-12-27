@@ -1,0 +1,2 @@
+### Fixed
+- `cel box offload` makes a new sandbox when Daytona has deleted the repo's idle one, records the old one as lost, and says so in a line. It used to refuse every run from that worktree until the reaper noted the deletion, up to ten minutes. Any other answer still leaves the sandbox as it is, and an agent's own sandbox is never judged this way. Offloads started together from one worktree make one sandbox, not one each.
