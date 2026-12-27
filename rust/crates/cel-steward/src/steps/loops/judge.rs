@@ -23,7 +23,7 @@
 //! The state file, `loops.json` beside the steward's own, is written from [`State::to_json`] and read by the dashboard's
 //! Agents page. Its shape is fixed by the functions here: `rows` (history row id to `[created_at, use_count]`) and
 //! `sessions` (session id to its entry), which holds the loop (`lp`), any open word to core (`alarm`) and the reader's
-//! place in the session file (`file`, `offset`).
+//! place in the session file (`file`, `offset`, and `waiting` while its next line is held for its turn).
 
 use cel_format::json::Value;
 use std::collections::BTreeMap;
@@ -240,6 +240,15 @@ pub struct Alarm {
     pub last_hit: i64,
 }
 
+/// Why a session's read waits: its next line runs past its share of a pass, and the read resumes on the session's turn
+/// with the whole budget. `Line`: the read starts at a line. `Mid`: it starts inside a line (a first look's window), and
+/// that first partial line is dropped on the turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    Line,
+    Mid,
+}
+
 /// One session's state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sess {
@@ -275,6 +284,9 @@ pub struct Sess {
     pub read_at: i64,
     /// Off the roster on the last pass as well as this one: a session missing on one pass only is not gone.
     pub missing: bool,
+    /// Set while its next line runs past its share of a pass: the session keeps its place (its offset stays before the
+    /// line), and has the whole budget on its turn (see `loops::read_pass`). Nothing is stepped over while it is set.
+    pub waiting: Option<Wait>,
 }
 
 /// What the look knows so far, kept between passes.
@@ -368,7 +380,11 @@ pub fn unsend(st: &mut State, before: &State, f: &Finding) -> bool {
         return true;
     };
     let was = before.sessions.get(sid);
-    e.alarm = was.and_then(|w| w.alarm);
+    // a word refused goes back to the alarm it had before; a notice does not touch the alarm, so a word sent earlier in
+    // the same pass stays open
+    if !matches!(f, Finding::Notice(_)) {
+        e.alarm = was.and_then(|w| w.alarm);
+    }
     if let Finding::Notice(n) = f {
         if !n.start && e.lp.as_ref().is_none_or(|l| l.started != n.lp.started) {
             if e.prev.is_some() {
@@ -604,15 +620,15 @@ fn apply_row(e: &mut Sess, sid: &str, at: i64, row: i64, cmd: Cmd, early: &mut V
                     l.last_act = at;
                 }
             } else {
-                // The loop it replaces has ended. Its end is not said yet when its start was said and its end is not: that
-                // end is held in `prev` until notice_checks says it, so the owner hears the loops in the order they ended.
-                // A third loop in the same pass finds `prev` held already: that older end is said now, into this pass's
-                // findings and before the newer loop's start, so it is never dropped. A loop whose start was never said
-                // has no end the owner was told of, so nothing is held for it.
+                // The loop it replaces has ended. Its end is not said yet: that end is held in `prev` until notice_checks
+                // says it, so the owner hears the loops in the order they ended. A third loop in the same pass finds `prev`
+                // held already: that older end is said now, into this pass's findings and before the newer loop's start, so
+                // it is never dropped. Its start may not have been said (refused, or not yet in this pass): its end is still
+                // told, with its runs and cost. A first look still open is no news, so its loop is not held.
                 if let Some(old) = e.lp.take() {
                     if old.kind != Kind::Accident
                         && old.end.is_some()
-                        && old.said_start
+                        && (old.said_start || !e.open_first)
                         && !old.said_end
                     {
                         if let Some(held) = e.prev.replace(old) {
@@ -1188,6 +1204,21 @@ fn alarm_of(v: &Value) -> Option<Alarm> {
     })
 }
 
+fn wait_value(w: Wait) -> Value {
+    Value::str(match w {
+        Wait::Line => "line",
+        Wait::Mid => "mid",
+    })
+}
+
+fn wait_of(s: &str) -> Option<Wait> {
+    match s {
+        "line" => Some(Wait::Line),
+        "mid" => Some(Wait::Mid),
+        _ => None,
+    }
+}
+
 fn sess_value(e: &Sess) -> Value {
     let hits = Value::obj(
         e.hits
@@ -1217,6 +1248,7 @@ fn sess_value(e: &Sess) -> Value {
         ("offset", int(e.offset as i64)),
         ("read", int(e.read_at)),
         ("missing", Value::Bool(e.missing)),
+        ("waiting", e.waiting.map_or(Value::Null, wait_value)),
     ])
 }
 
@@ -1267,6 +1299,7 @@ fn sess_of(v: &Value) -> Sess {
         offset: get_i(v, "offset").unwrap_or(0).max(0) as u64,
         read_at: get_i(v, "read").unwrap_or(0),
         missing: get_b(v, "missing"),
+        waiting: v.get_str("waiting").and_then(wait_of),
     }
 }
 
@@ -2947,6 +2980,112 @@ mod tests {
             matches!(notices(&fs).as_slice(), [e] if e.start),
             "only the new start, not the old end again: {fs:?}"
         );
+    }
+
+    #[test]
+    fn a_refused_start_notice_leaves_the_word_sent_in_the_same_pass_open() {
+        let mut st = State::default();
+        // five repeats of one text within ten minutes, with no loop to explain them: a word to core. In the same pass a
+        // loop with its request starts, and its start notice is refused.
+        let msgs: Vec<(i64, u64)> = (0..5).map(|i| (T0 + 10 * i, OTHER)).collect();
+        let before = st.clone();
+        let rows = [row(70, T0 + 100, 1, Cmd::Request(Bound::Open))];
+        let fs = tick(&mut st, T0 + 110, &rows, &[seen("alpha-orch", &msgs, &[])]);
+        assert_eq!(told(&fs).len(), 1, "the repeats are told: {fs:?}");
+        let refused = fs
+            .iter()
+            .find(|f| matches!(f, Finding::Notice(_)))
+            .expect("the loop's start notice");
+        assert!(unsend(&mut st, &before, refused), "the notice goes back");
+        // the repeats stop: the word told in that pass is taken back, though its notice was refused
+        let fs = tick(
+            &mut st,
+            T0 + 110 + QUIET + 1,
+            &[],
+            &[seen("alpha-orch", &[], &[])],
+        );
+        assert_eq!(
+            taken(&fs).len(),
+            1,
+            "taken back when the repeats stop: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_loop_whose_start_was_refused_is_told_its_end_when_a_new_loop_replaces_it() {
+        let mut st = State::default();
+        let r1 = [row(80, T0, 1, Cmd::Request(Bound::Open))];
+        let before = st.clone();
+        let fs = tick(
+            &mut st,
+            T0 + 5,
+            &r1,
+            &[seen("alpha-orch", &[(T0 + 10, WISH)], &[])],
+        );
+        assert_eq!(notices(&fs).len(), 1, "the start is due: {fs:?}");
+        assert!(unsend(&mut st, &before, &fs[0]), "the start is refused");
+        // a bare /loop ends that loop, and a new request follows in the same pass: the old loop's end is still told
+        let rows = [
+            row(81, T0 + 100, 2, Cmd::Bare),
+            row(82, T0 + 101, 3, Cmd::Request(Bound::Open)),
+        ];
+        let fs = tick(&mut st, T0 + 110, &rows, &[seen("alpha-orch", &[], &[])]);
+        let n = notices(&fs);
+        assert!(
+            n.len() == 2
+                && !n[0].start
+                && n[0].lp.started == T0
+                && n[1].start
+                && n[1].lp.started == T0 + 101,
+            "the old loop's end, then the new loop's start: {fs:?}"
+        );
+        let (_, happened) = notice_text(n[0], &|t| t.to_string());
+        assert!(
+            happened.contains("runs from") && happened.contains("cost $"),
+            "with its runs and cost: {happened}"
+        );
+        let fs = tick(&mut st, T0 + 120, &[], &[seen("alpha-orch", &[], &[])]);
+        assert!(notices(&fs).is_empty(), "said once: {fs:?}");
+    }
+
+    #[test]
+    fn a_session_waiting_for_its_turn_says_so_in_the_state_and_reads_back() {
+        let mut st = State::default();
+        st.sessions.insert(
+            SID.into(),
+            Sess {
+                label: "alpha-orch".into(),
+                file: "/x/s.jsonl".into(),
+                offset: 4_096,
+                waiting: Some(Wait::Mid),
+                ..Sess::default()
+            },
+        );
+        let text = st.to_json();
+        assert!(text.contains("\"waiting\":\"mid\""), "{text}");
+        assert_eq!(State::from_json(&text), st, "the state reads back whole");
+    }
+
+    #[test]
+    fn a_state_file_from_before_the_waiting_field_reads_with_no_session_waiting() {
+        let mut st = State::default();
+        st.sessions.insert(
+            SID.into(),
+            Sess {
+                label: "alpha-orch".into(),
+                offset: 4_096,
+                ..Sess::default()
+            },
+        );
+        let text = st.to_json();
+        assert!(
+            text.contains("\"waiting\":null"),
+            "the field is written as null: {text}"
+        );
+        let old = text.replacen(",\"waiting\":null", "", 1);
+        let back = State::from_json(&old);
+        assert_eq!(back.sessions[SID].waiting, None);
+        assert_eq!(back.sessions[SID].offset, 4_096);
     }
 
     #[test]

@@ -607,13 +607,16 @@ mailed or shown: a pass reads it only to hash it.
   was over before the look first saw it is not reported. A word the mailbox
   refuses is tried again on the next pass; a state the look cannot save sends
   nothing. (A refused word whose state then cannot be saved a second time is the
-  one case that can lose it; the look logs a warning when that happens.)
+  one case that can lose it; the look logs a warning when that happens.) A
+  refused notice does not take back a word sent in the same pass.
 - **The owner's notice** (`cel decide notice`, kind `loop`). A loop turned on
   with its request is his wish: one routine notice when it starts and one when it
   ends, with how often it ran and the cost of the turns it started. A loop that
   was already over when the look first read its session gets no notice. A loop
   that began before the look's first read of its session says so, and its cost
-  is counted from that read.
+  is counted from that read. A loop whose start did not reach him (the send was
+  refused, or a new loop replaced it in the same pass) is still told its end,
+  with its runs and cost.
 - **Cel's own mail is not a repeat.** Mail from cel reaches an omp agent as a
   custom message through the inbox hook, which the look does not count. Cel types
   nothing else into an omp session (`lib/run.sh` types only the launch line and
@@ -625,10 +628,13 @@ mailed or shown: a pass reads it only to hash it.
 A pass reads at most 8 MB of session files in all, shared out between the live
 sessions (the ones read longest ago first), and at most 4 MB of any one file on
 its first look; the rest is read by the passes after, so a first look over a long
-history takes several passes. A session the pass did not read to its end is not
-judged by silence, and a session missing from the roster is judged gone only
-when it is missing on two passes in a row. `cel steward --step loops` runs one
-pass.
+history takes several passes. A line longer than a session's share of the 8 MB is
+not stepped over: the session keeps its place and has the whole 8 MB on its turn,
+so a typed message with a picture is counted and told like any other. Only a line
+longer than the whole 8 MB is stepped over, and counted. A session the pass did
+not read to its end is not judged by silence, and a session missing from the
+roster is judged gone only when it is missing on two passes in a row. `cel steward
+--step loops` runs one pass.
 
 `cel steward --step loops --replay-days <n>` (n from 1 to 30; any other step, or
 no step, is refused) prints what the rules would have said over the last n days,

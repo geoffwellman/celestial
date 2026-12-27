@@ -8,9 +8,11 @@
 //! /loop are selected: `prompt >= '/loop' AND prompt < '/looq'` is exactly that prefix, and it is a range on the unique
 //! index (EXPLAIN QUERY PLAN is checked in the tests). A session is read from the offset kept in state. On a first look
 //! only the last [`FIRST_LOOK`] bytes are read, never the whole file, so the cost of a loop that began before that is
-//! counted from the first read and its notice says so. A pass reads at most [`PASS_CAP`] of a session and the rest on
-//! later passes. A line is parsed only when it carries a typed message or an assistant turn; a typed message's text is
-//! hashed and dropped on the spot. No text reaches state, a log, a mail or a notice.
+//! counted from the first read and its notice says so. A pass shares [`PASS_BYTES`] out among the sessions (see
+//! [`read_pass`]): a line longer than a session's share waits, keeping its place, for that session's turn with the whole
+//! budget, and only a line longer than the whole budget is stepped over. A line is parsed only when it carries a typed
+//! message or an assistant turn; a typed message's text is hashed and dropped on the spot. No text reaches state, a log,
+//! a mail or a notice.
 //!
 //! `cel steward --step loops --replay-days <n>` (n from 1 to 30) is a replay: the sessions of the last n days are read
 //! whole and the rules run tick by tick, as a look at each steward tick would have run them, and what they would have
@@ -22,7 +24,7 @@ use crate::say::Inbox;
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
 use cel_format::time::{epoch_secs, iso_local, iso_utc, parse_iso};
-use judge::{Finding, Msg, Row, Seen, Spend, State};
+use judge::{Finding, Msg, Row, Seen, Spend, State, Wait};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -163,10 +165,13 @@ pub(crate) struct Reading {
     pub file: String,
     /// The byte the next read continues from (always at the start of a line).
     pub offset: u64,
-    /// The bytes this read took: a pass's budget counts them.
+    /// The bytes this read read from the file: a pass's budget counts them.
     pub bytes: u64,
-    /// A line longer than the read's cap was stepped over whole, unread: any typed message in it is not counted.
-    pub stepped: bool,
+    /// The read began inside a line (a first look's window): its first partial line is dropped.
+    pub mid: bool,
+    /// The first line from the read's start runs past the cap, with no line end in the read. Nothing is taken (the offset
+    /// stays at the start): the pass decides whether the read waits for its turn or steps over the line.
+    pub long: bool,
     /// Whether the read reached the end of the file: a first look is done once it has.
     pub reached_end: bool,
 }
@@ -186,12 +191,13 @@ pub(crate) fn key_of(text: &str) -> u64 {
     u64::from_be_bytes(d[..8].try_into().expect("eight bytes"))
 }
 
-/// Reads a session file from where the last pass left it (`prior`: the file and its offset), or, for a file not read
-/// before, another file, or one shorter than its offset, from `first` bytes before its end. At most `cap` bytes.
+/// Reads a session file from where the last pass left it (`prior`: the file, its offset, and whether the offset is inside
+/// a line), or, for a file not read before, another file, or one shorter than its offset, from `first` bytes before its
+/// end. At most `cap` bytes.
 /// Only typed messages (role user, attribution user) and, when `need_spend`, assistant turns are parsed out of it.
 pub(crate) fn read_session(
     path: &Path,
-    prior: Option<(&str, u64)>,
+    prior: Option<(&str, u64, bool)>,
     first: u64,
     cap: u64,
     need_spend: bool,
@@ -200,7 +206,7 @@ pub(crate) fn read_session(
     let mut f = File::open(path)?;
     let size = f.metadata()?.len();
     let (start, reset) = match prior {
-        Some((p, off)) if p == file && off <= size => (off, false),
+        Some((p, off, mid)) if p == file && off <= size => (off, mid),
         _ => (size.saturating_sub(first), true),
     };
     let mut out = Reading {
@@ -217,31 +223,24 @@ pub(crate) fn read_session(
     let more_after = size - start > want;
     let mut buf = Vec::new();
     f.take(want).read_to_end(&mut buf)?;
-    // a read that starts mid-file drops its first, partial line
-    let mut from = 0usize;
-    if reset && start > 0 {
-        match buf.iter().position(|&b| b == b'\n') {
-            Some(p) => from = p + 1,
-            None => {
-                out.stepped = more_after;
-                out.offset = if more_after { start + want } else { size };
-                out.bytes = out.offset - start;
-                out.reached_end = out.offset >= size;
-                return Ok(out);
-            }
+    out.bytes = want;
+    out.mid = reset && start > 0;
+    // a read that starts inside a line drops its first, partial line: its lines begin after the first line end
+    let Some(first_end) = buf.iter().position(|&b| b == b'\n') else {
+        if more_after {
+            // the line runs past the read: nothing is taken, and the pass decides whether it waits or is stepped over
+            out.long = true;
+        } else if out.mid {
+            // the rest of the file is the end of a line that began before the read: it is dropped with its first part
+            out.offset = size;
         }
-    }
-    let end = match buf.iter().rposition(|&b| b == b'\n') {
-        Some(p) => p + 1,
-        // a line longer than the cap is skipped whole; a partial line at the end of the file waits for its newline
-        None if more_after => {
-            out.stepped = true;
-            buf.len()
-        }
-        None => from,
+        // else the last line has no newline yet: it is not taken, and the offset stays before it
+        out.reached_end = out.offset >= size;
+        return Ok(out);
     };
+    let from = if out.mid { first_end + 1 } else { 0 };
+    let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
     out.offset = start + end as u64;
-    out.bytes = out.offset - start;
     out.reached_end = out.offset >= size;
     let mut covered = None;
     for line in buf[from..end].split(|&b| b == b'\n') {
@@ -293,7 +292,7 @@ pub(crate) fn read_session(
     }
     // a read that begins mid-file says where its coverage begins; a resumed read (the pass before read on from there)
     // says nothing, so the first read's coverage is kept
-    if reset && start > 0 {
+    if out.mid {
         out.covered_from = covered;
     }
     Ok(out)
@@ -421,7 +420,7 @@ pub(crate) fn run(t: &mut Tick) -> End {
     let (seen, ids, stepped) = read_pass(&mut st, live.as_deref().unwrap_or(&[]), now, PASS_BYTES);
     if stepped > 0 {
         crate::say::warn(&format!(
-            "steward: loops: {stepped} line(s) longer than a session's share of this pass were stepped over unread, and any typed message in them is not counted"
+            "steward: loops: {stepped} line(s) longer than the whole budget of a pass were stepped over unread, and any typed message in them is not counted"
         ));
     }
     // a roster that was not read says nothing about who is live: no session is judged gone by it
@@ -437,14 +436,18 @@ pub(crate) fn run(t: &mut Tick) -> End {
 /// The reads of one pass, the live omp sessions' files from where the last pass left them. `budget` bytes are shared
 /// out in turn to the sessions read longest ago first (never read: first of all): each takes an equal part of what is
 /// left, and what one does not use goes to the rest, so one session that writes a lot takes its share and no more. A
-/// session the budget does not reach this pass is not in the result, and a later pass reads it first. Returns what was
-/// read and the ids of every live session that has a file.
+/// session whose next line runs past its part is held: its offset stays before the line and it is marked `waiting`. On
+/// its turn it has the whole budget, so any line that fits the whole budget is read then; while an earlier session has
+/// spent part of the budget, its turn waits for a later pass. Only a line longer than the whole budget is stepped over,
+/// and counted. Returns what was read, the ids of every live session that has a file, and the lines stepped over.
 pub(crate) fn read_pass(
     st: &mut State,
     live: &[Live],
     now: i64,
-    mut budget: u64,
+    budget: u64,
 ) -> (Vec<Seen>, Vec<String>, u64) {
+    let whole = budget.min(PASS_CAP);
+    let mut left = budget;
     let mut todo: Vec<(&Live, String)> = live
         .iter()
         .filter_map(|l| session_id(&l.session).map(|id| (l, id)))
@@ -454,22 +457,48 @@ pub(crate) fn read_pass(
     let mut seen = Vec::new();
     let mut stepped = 0;
     for (i, (l, id)) in todo.iter().enumerate() {
-        let slice = (budget / (todo.len() - i) as u64).min(PASS_CAP);
+        // a session waiting for its turn is passed over while an earlier one has spent part of the budget: it keeps its
+        // place, and its turn comes in a later pass, with the whole budget
+        let waiting = st.sessions.get(id).and_then(|s| s.waiting);
+        let slice = match waiting {
+            Some(_) if left < whole => continue,
+            Some(_) => whole,
+            None => (left / (todo.len() - i) as u64).min(PASS_CAP),
+        };
         if slice == 0 {
             continue;
         }
         let first = st.sessions.get(id).is_none_or(|s| s.open_first);
-        let prior = st.sessions.get(id).map(|s| (s.file.clone(), s.offset));
-        let prior = prior.as_ref().map(|(f, o)| (f.as_str(), *o));
+        let prior = st
+            .sessions
+            .get(id)
+            .map(|s| (s.file.clone(), s.offset, s.waiting == Some(Wait::Mid)));
+        let prior = prior.as_ref().map(|(f, o, m)| (f.as_str(), *o, *m));
         let Ok(read) = read_session(&l.session, prior, FIRST_LOOK, slice, true) else {
             continue;
         };
-        budget -= read.bytes;
-        stepped += u64::from(read.stepped);
+        left -= read.bytes;
+        // a line that runs past the read waits for its turn when the read was short of the whole budget; a read that was
+        // the whole budget and still has no line end steps over that line, as it always did
+        let wait = read.long && slice < whole;
+        let step = read.long && !wait;
+        stepped += u64::from(step);
         let e = st.sessions.entry(id.clone()).or_default();
         e.file = read.file.clone();
-        e.offset = read.offset;
-        e.read_at = now;
+        e.offset = if step {
+            read.offset + read.bytes
+        } else {
+            read.offset
+        };
+        e.waiting = match (wait, read.mid) {
+            (false, _) => None,
+            (true, false) => Some(Wait::Line),
+            (true, true) => Some(Wait::Mid),
+        };
+        // a session that waits keeps its place in the order: only a read that took its bytes moves it to the back
+        if !wait {
+            e.read_at = now;
+        }
         seen.push(Seen {
             id: id.clone(),
             label: l.name.clone(),
@@ -650,6 +679,7 @@ fn describe(f: &Finding) -> String {
 mod tests {
     use super::*;
     use judge::{Bound, Cmd, Kind, Lp, Notice, Why};
+    use std::io::Write;
 
     const SENTINEL: &str = "SENTINEL-OWNER-TEXT-7f3a";
     const SID: &str = "01a134fd-e4ae-7487-9aaf-f08de53c3559";
@@ -844,7 +874,7 @@ mod tests {
         fs::write(&path, format!("{text}{head}")).expect("append");
         let second = read_session(
             &path,
-            Some((&first.file, first.offset)),
+            Some((&first.file, first.offset, false)),
             FIRST_LOOK,
             u64::MAX,
             false,
@@ -858,7 +888,7 @@ mod tests {
         fs::write(&path, format!("{text}{partial}")).expect("finish");
         let third = read_session(
             &path,
-            Some((&second.file, second.offset)),
+            Some((&second.file, second.offset, false)),
             FIRST_LOOK,
             u64::MAX,
             false,
@@ -879,7 +909,7 @@ mod tests {
         let p = path.to_string_lossy().to_string();
         let short = read_session(
             &path,
-            Some((p.as_str(), 10_000_000)),
+            Some((p.as_str(), 10_000_000, false)),
             FIRST_LOOK,
             u64::MAX,
             false,
@@ -892,7 +922,7 @@ mod tests {
         );
         let other = read_session(
             &path,
-            Some(("/some/other.jsonl", 5)),
+            Some(("/some/other.jsonl", 5, false)),
             FIRST_LOOK,
             u64::MAX,
             false,
@@ -1088,7 +1118,7 @@ mod tests {
             "a first look over the end of a long session is partial"
         );
         fs::write(&path, [line.repeat(40), line.clone()].concat()).expect("grow");
-        let prior = (first.file.as_str(), first.offset);
+        let prior = (first.file.as_str(), first.offset, false);
         let resumed = read_session(&path, Some(prior), 200, u64::MAX, false).expect("read");
         assert_eq!(
             resumed.covered_from, None,
@@ -1131,7 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_longer_than_its_share_is_stepped_over_and_counted() {
+    fn a_line_longer_than_the_whole_budget_is_stepped_over_and_counted() {
         let dir = scratch("stepped");
         let path = dir.join(format!("2026-12-27T02-00-00-000Z_{SID}.jsonl"));
         fs::write(&path, format!("{}\n", "x".repeat(300))).expect("session");
@@ -1141,12 +1171,260 @@ mod tests {
             session: path,
         }];
         let mut st = State::default();
-        // a share of 200 bytes, and one line of 300 bytes: the line is stepped over, and the read says so
+        // a budget of 200 bytes for one session, and a line of 300 bytes: the line is longer than the whole budget
         let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_000, 200);
         assert_eq!(
             stepped, 1,
-            "the line longer than its share is stepped over and counted"
+            "the line longer than the whole budget is stepped over and counted"
         );
+    }
+
+    /// A session file's second name: its id is not SID.
+    const OTHER_FILE: &str = "2026-12-27T02-00-00-000Z_0f6a1c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b.jsonl";
+
+    fn live_of(name: &str, session: PathBuf) -> Live {
+        Live {
+            name: name.into(),
+            ws: "sandbox".into(),
+            session,
+        }
+    }
+
+    #[test]
+    fn a_loop_of_a_message_longer_than_a_share_is_counted_and_told_like_any_other() {
+        let dir = scratch("picture");
+        let looping = dir.join(format!("2026-12-27T02-00-00-000Z_{SID}.jsonl"));
+        let other = dir.join(OTHER_FILE);
+        // one message with a picture: a line of 299 bytes, typed three times. A share of 200 bytes cannot take a line;
+        // the whole budget of 400 bytes can.
+        let picture = user_line("2026-12-27T02:00:10.000Z", &"p".repeat(150));
+        fs::write(&looping, picture.repeat(3)).expect("looping session");
+        fs::write(&other, user_line("2026-12-27T02:00:00.000Z", "y")).expect("other session");
+        let live = [live_of("loop-orch", looping), live_of("other-orch", other)];
+        let rows = [Row {
+            id: 1,
+            at: T0,
+            uses: 1,
+            session: SID.into(),
+            cwd: "/x/widget".into(),
+            cmd: Cmd::Bare,
+        }];
+        let base = parse_iso("2026-12-27T02:00:00.000Z").expect("a time");
+        let mut st = State::default();
+        let mut found = Vec::new();
+        for pass in 0..6 {
+            let now = base + 100 + pass * 10;
+            let (seen, ids, stepped) = read_pass(&mut st, &live, now, 400);
+            assert_eq!(stepped, 0, "nothing is stepped over");
+            found.extend(judge::judge(
+                now,
+                &mut st,
+                &rows,
+                &seen,
+                Some(ids.as_slice()),
+            ));
+        }
+        assert!(
+            found
+                .iter()
+                .any(|f| matches!(f, Finding::Told(t) if t.fp == judge::fp_of(SID))),
+            "the loop is told to core: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_line_past_its_share_waits_for_its_turn_and_is_read_with_the_whole_budget() {
+        let dir = scratch("waits");
+        let big = dir.join(format!("2026-12-27T02-00-00-000Z_{SID}.jsonl"));
+        let small = dir.join(OTHER_FILE);
+        fs::write(&big, format!("{}\n", "x".repeat(300))).expect("big");
+        fs::write(&small, user_line("2026-12-27T02:00:00.000Z", "y")).expect("small");
+        let live = [live_of("big-orch", big), live_of("small-orch", small)];
+        let mut st = State::default();
+        // a budget of 400 bytes for two sessions: a share of 200 cannot take the 300-byte line, the whole budget can
+        let (seen, _, stepped) = read_pass(&mut st, &live, 1_800_000_000, 400);
+        assert_eq!(stepped, 0, "nothing is stepped over");
+        assert_eq!(
+            st.sessions[SID].waiting,
+            Some(Wait::Line),
+            "the state says it waits"
+        );
+        assert_eq!(st.sessions[SID].offset, 0, "and it keeps its place");
+        assert!(
+            seen.iter().any(|s| s.label == "small-orch" && s.complete),
+            "the other session has its share"
+        );
+        let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_300, 400);
+        assert_eq!(stepped, 0);
+        assert_eq!(st.sessions[SID].waiting, None, "read on its turn");
+        assert_eq!(st.sessions[SID].offset, 301, "the whole line is taken");
+    }
+
+    #[test]
+    fn a_line_longer_than_the_whole_budget_is_stepped_over_once_and_not_before_its_turn() {
+        let dir = scratch("stepped-turn");
+        let big = dir.join(format!("2026-12-27T02-00-00-000Z_{SID}.jsonl"));
+        let small = dir.join(OTHER_FILE);
+        fs::write(&big, format!("{}\n", "x".repeat(499))).expect("big");
+        fs::write(&small, user_line("2026-12-27T02:00:00.000Z", "y")).expect("small");
+        let live = [live_of("big-orch", big), live_of("small-orch", small)];
+        let mut st = State::default();
+        // a budget of 400 bytes for two sessions: the 500-byte line is longer than the whole budget
+        let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_000, 400);
+        assert_eq!(stepped, 0, "not stepped over before its turn");
+        assert_eq!(st.sessions[SID].waiting, Some(Wait::Line));
+        let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_300, 400);
+        assert_eq!(stepped, 1, "stepped over on its turn, and counted");
+        assert_eq!(st.sessions[SID].waiting, None);
+        assert_eq!(
+            st.sessions[SID].offset, 400,
+            "the whole budget is stepped over"
+        );
+    }
+
+    #[test]
+    fn several_lines_past_their_share_take_their_turns_and_a_writer_is_read_in_every_pass() {
+        let dir = scratch("turns");
+        // the writer is first in the roster: a session that waits keeps its place even when it ties on its last read
+        let writer =
+            dir.join("2026-12-27T02-00-00-000Z_00000009-0000-4000-8000-000000000000.jsonl");
+        let line = user_line("2026-12-27T02:00:00.000Z", "w");
+        fs::write(&writer, &line).expect("writer");
+        let mut live = vec![live_of("writer-orch", writer.clone())];
+        let mut longs = Vec::new();
+        for i in 1..=3u32 {
+            let p = dir.join(format!(
+                "2026-12-27T02-00-00-000Z_{i:08x}-0000-4000-8000-000000000000.jsonl"
+            ));
+            fs::write(&p, format!("{}\n", "x".repeat(350))).expect("long session");
+            longs.push(format!("{i:08x}-0000-4000-8000-000000000000"));
+            live.push(live_of(&format!("long{i}-orch"), p));
+        }
+        let mut st = State::default();
+        for pass in 0..4i64 {
+            // four sessions in a budget of 1000 bytes: a share of 250 cannot take a 281-byte line, the whole budget can
+            let (seen, _, stepped) = read_pass(&mut st, &live, 1_800_000_000 + pass * 300, 1_000);
+            assert_eq!(stepped, 0, "nothing is stepped over in pass {pass}");
+            assert!(
+                seen.iter().any(|s| s.label == "writer-orch" && s.complete),
+                "the writer is read in pass {pass}"
+            );
+            // one turn a pass: the long line whose turn has come is read, and the rest keep their places
+            for (k, id) in longs.iter().enumerate() {
+                let want = if (k as i64) < pass { 351 } else { 0 };
+                assert_eq!(st.sessions[id].offset, want, "pass {pass}: long line {k}");
+            }
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&writer)
+                .expect("writer");
+            f.write_all(line.as_bytes())
+                .expect("a line for the next pass");
+        }
+    }
+
+    #[test]
+    fn a_last_line_without_its_newline_yet_is_neither_stepped_over_nor_held_on_its_turn() {
+        let dir = scratch("unfinished");
+        let big = dir.join(format!("2026-12-27T02-00-00-000Z_{SID}.jsonl"));
+        let small = dir.join(OTHER_FILE);
+        let line = format!("{}\n", "x".repeat(280));
+        // the line is still being written: its newline is not there yet
+        fs::write(&big, &line[..line.len() - 1]).expect("big, unfinished");
+        fs::write(&small, user_line("2026-12-27T02:00:00.000Z", "y")).expect("small");
+        let live = [
+            live_of("big-orch", big.clone()),
+            live_of("small-orch", small),
+        ];
+        let mut st = State::default();
+        let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_000, 400);
+        assert_eq!(stepped, 0);
+        let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_300, 400);
+        assert_eq!(stepped, 0, "on its turn it is not stepped over");
+        assert_eq!(
+            st.sessions[SID].waiting, None,
+            "and not held: it is neither long nor finished"
+        );
+        assert_eq!(st.sessions[SID].offset, 0, "its offset stays before it");
+        fs::write(&big, &line).expect("finished");
+        for pass in 2..4 {
+            read_pass(&mut st, &live, 1_800_000_000 + pass * 300, 400);
+        }
+        assert_eq!(
+            st.sessions[SID].offset,
+            line.len() as u64,
+            "read once whole"
+        );
+    }
+
+    #[test]
+    fn a_first_look_that_starts_inside_a_long_line_waits_and_then_reads_past_it() {
+        let dir = scratch("mid");
+        let big = dir.join(format!("2026-12-27T02-00-00-000Z_{SID}.jsonl"));
+        let small = dir.join(OTHER_FILE);
+        let ordinary = user_line("2026-12-27T02:00:00.000Z", "ord");
+        // about a megabyte of ordinary lines, a 4.5 MB picture line, then 200 KB of ordinary lines: the first look's window
+        // (the last 4 MB) starts inside the picture
+        let picture = user_line("2026-12-27T02:01:00.000Z", &"p".repeat(4_500_000));
+        let mut text = ordinary.repeat(6_500);
+        text.push_str(&picture);
+        text.push_str(&ordinary.repeat(1_250));
+        fs::write(&big, &text).expect("big");
+        fs::write(&small, user_line("2026-12-27T02:00:00.000Z", "y")).expect("small");
+        let live = [live_of("big-orch", big), live_of("small-orch", small)];
+        let mut st = State::default();
+        let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_000, 4_096);
+        assert_eq!(stepped, 0);
+        assert_eq!(
+            st.sessions[SID].waiting,
+            Some(Wait::Mid),
+            "its window starts inside a line: it waits"
+        );
+        let (seen, _, stepped) = read_pass(&mut st, &live, 1_800_000_300, 8 << 20);
+        assert_eq!(stepped, 0);
+        let read = seen
+            .iter()
+            .find(|s| s.label == "big-orch")
+            .expect("read on its turn");
+        assert_eq!(
+            read.msgs.len(),
+            1_250,
+            "the lines after the picture; the picture's partial line is dropped"
+        );
+        assert!(
+            read.covered_from.is_some(),
+            "a mid-file read says where its coverage begins"
+        );
+        assert_eq!(st.sessions[SID].waiting, None);
+        assert_eq!(st.sessions[SID].offset, text.len() as u64);
+    }
+
+    #[test]
+    fn a_waiting_session_whose_file_is_cut_short_starts_over_and_is_no_longer_waiting() {
+        let dir = scratch("cut");
+        let big = dir.join(format!("2026-12-27T02-00-00-000Z_{SID}.jsonl"));
+        let other = dir.join(OTHER_FILE);
+        let short = user_line("2026-12-27T02:00:00.000Z", "one");
+        fs::write(&big, format!("{short}{}\n", "x".repeat(280))).expect("big");
+        fs::write(&other, user_line("2026-12-27T02:00:00.000Z", "y")).expect("other");
+        let live = [
+            live_of("big-orch", big.clone()),
+            live_of("other-orch", other),
+        ];
+        let mut st = State::default();
+        read_pass(&mut st, &live, 1_800_000_000, 400);
+        read_pass(&mut st, &live, 1_800_000_300, 400);
+        assert_eq!(st.sessions[SID].waiting, Some(Wait::Line));
+        assert_eq!(st.sessions[SID].offset, short.len() as u64);
+        // the file is cut short, to less than the place it waits at
+        fs::write(&big, "one\n").expect("cut short");
+        let (_, _, stepped) = read_pass(&mut st, &live, 1_800_000_600, 400);
+        assert_eq!(stepped, 0);
+        assert_eq!(
+            st.sessions[SID].waiting, None,
+            "a file shorter than its place starts over"
+        );
+        assert_eq!(st.sessions[SID].offset, 4);
     }
 
     #[test]
