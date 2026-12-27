@@ -121,20 +121,20 @@ fn mailbox_fp(ctx: &Ctx, ws: &str) -> String {
     }
 }
 
-/// The moment a told trouble began, when the record is this trouble's (`fp`, the mailbox as it
-/// is now) and is less than a day old. Any other record is removed: a record can never silence
-/// a reader for good. A moment in the future (the clock went back) is not trusted either.
-fn read_record(p: &Path, fp: &str) -> Option<SystemTime> {
+/// The moment a told trouble began, and the mailbox as it was when told, from a record less than a
+/// day old. An older record, or one whose moment is in the future (the clock went back), is removed:
+/// a record can never silence a reader for good.
+fn read_record(p: &Path) -> Option<(SystemTime, String)> {
     let text = std::fs::read_to_string(p).ok()?;
     let mut fields = text.split_whitespace();
     let secs: u64 = fields.next()?.parse().ok()?;
-    let told_fp = fields.next().unwrap_or("");
+    let fp = fields.next().unwrap_or("").to_string();
     let since = UNIX_EPOCH + Duration::from_secs(secs);
     let young = SystemTime::now()
         .duration_since(since)
         .is_ok_and(|age| age < RECORD_DAY);
-    if young && told_fp == fp {
-        return Some(since);
+    if young {
+        return Some((since, fp));
     }
     let _ = std::fs::remove_file(p);
     None
@@ -709,10 +709,13 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
     let limit = trouble_limit();
     // A trouble an earlier wait told of is kept in cel's state folder: this wait is quiet
     // about it while it lasts, and ends once the mailbox reads again.
-    // The record is this trouble's only while the mailbox is still as it was when told (see
-    // `mailbox_fp`): a repair and a new break after it is another trouble, told afresh.
+    // A reader told before is quiet while the mailbox fails as it did when told (`mailbox_fp`); a
+    // failing look of another mailbox state is a new trouble, and a readable one says again.
     let record = trouble_record(&ws, &who);
-    let mut told = read_record(&record, &mailbox_fp(ctx, &ws));
+    let (mut told, told_fp) = match read_record(&record) {
+        Some((since, fp)) => (Some(since), fp),
+        None => (None, String::new()),
+    };
     // When this wait's looks began to fail (monotonic for the limit, wall for the words), and how
     // long until the next look.
     let mut failing: Option<(Instant, SystemTime)> = None;
@@ -776,6 +779,12 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
                     // A failed look keeps no count: the next look counts again, so a repair that
                     // puts the mark back as it was is seen (`none_at` would hide it).
                     none_at = None;
+                    // A trouble the record is not of (the mailbox is not as it was when told) is a new
+                    // trouble: it is told afresh after its own limit.
+                    if told.is_some() && told_fp != mailbox_fp(ctx, &ws) {
+                        told = None;
+                        let _ = std::fs::remove_file(&record);
+                    }
                     let (began, wall) = *failing.get_or_insert_with(clocks);
                     if told.is_none() && elapsed(began) >= limit {
                         let t = Trouble {
