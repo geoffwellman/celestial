@@ -40,12 +40,16 @@ pub(crate) fn write_pending(dir: &Path, ws: &str, map: &Value, bak: &Path) -> io
 }
 
 /// Finishes the journal when there is one, then removes it.
-pub(crate) fn finish_pending(dir: &Path, ws: &str) -> io::Result<()> {
+pub(crate) fn finish_pending(
+    dir: &Path,
+    ws: &str,
+    open: crate::mailboxes::OpenFile,
+) -> io::Result<()> {
     let p = pending_path(dir, ws);
     if !p.exists() {
         return Ok(());
     }
-    run(dir, ws)?;
+    run(dir, ws, open)?;
     match fs::remove_file(&p) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -109,7 +113,7 @@ pub(crate) fn rewrite(bytes: &[u8], map: &[(String, String)]) -> Vec<u8> {
     out
 }
 
-fn run(dir: &Path, ws: &str) -> io::Result<()> {
+fn run(dir: &Path, ws: &str, open: crate::mailboxes::OpenFile) -> io::Result<()> {
     let pend = pending_path(dir, ws);
     let f = mailbox_path(dir, ws);
     let journal = fs::read_to_string(&pend)?;
@@ -175,7 +179,7 @@ fn run(dir: &Path, ws: &str) -> io::Result<()> {
     let groups = migration_groups(&names, &map);
     let mut first = true;
     for (t, rd) in groups {
-        group(dir, ws, &f, &map, &t, &rd, first)?;
+        group(dir, ws, &f, &map, &t, &rd, first, open)?;
         first = false;
     }
     fail_point("cursors");
@@ -333,19 +337,26 @@ fn group(
     t: &str,
     rd: &str,
     first: bool,
+    open: crate::mailboxes::OpenFile,
 ) -> io::Result<()> {
     let reader = (!rd.is_empty()).then_some(rd);
     let tfile = cursor_path(dir, ws, t, reader);
-    let target = Cursor::read(&tfile, |p| std::fs::File::open(p))?;
+    let target = Cursor::read(&tfile, open)?;
     let srcs: Vec<&String> = map.iter().filter(|(_, v)| v == t).map(|(k, _)| k).collect();
     let mut legacy: Vec<(&str, Option<Cursor>)> = Vec::with_capacity(srcs.len());
     for n in &srcs {
         legacy.push((
             n.as_str(),
-            Cursor::read(&cursor_path(dir, ws, n, reader), |p| std::fs::File::open(p))?,
+            Cursor::read(&cursor_path(dir, ws, n, reader), open)?,
         ));
     }
-    if let Some(out) = fold_cursor(&mut || fs::read(f), map, t, target, &legacy)? {
+    if let Some(out) = fold_cursor(
+        &mut || crate::mailboxes::read_bytes(open, f),
+        map,
+        t,
+        target,
+        &legacy,
+    )? {
         let tmp = tfile.with_extension(format!("cursor.{}", std::process::id()));
         fs::write(&tmp, out.render())?;
         fs::rename(&tmp, &tfile)?; // the one atomic step
@@ -424,7 +435,7 @@ mod tests {
         let map = Value::obj([("old", Value::str("old-"))]);
         write_pending(&d, "w", &map, &bak).unwrap();
         assert_eq!(crate::mailbox::generation(&d, "w"), Some(0));
-        finish_pending(&d, "w").unwrap();
+        finish_pending(&d, "w", |p| std::fs::File::open(p)).unwrap();
         // the mailbox was rewritten in place: every unread index is stale
         assert!(crate::mailbox::generation(&d, "w").unwrap() > 0);
         assert!(!pending_path(&d, "w").exists());
