@@ -1587,8 +1587,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   const BL_TTL = () => liveTtl(Number(process.env.CEL_DASH_BACKLOG_TTL_MS) || 15000);
   const BL_STALE = () => Number(process.env.CEL_DASH_BACKLOG_STALE_MS) || 300000;
   // a backlog file is changed by a person, not every second as a run's record is: a change is read this soon after the last read
-  // (b237: the page shows a mended file within 5 s), not after the shared re-read floor
-  const BL_FLOOR = () => Number(process.env.CEL_DASH_BACKLOG_FLOOR_MS) || 1000;
+  // (b237: the page shows a mended file within 5 s), and never later than the shared re-read floor allows
+  const BL_FLOOR = () => Math.min(REREAD_FLOOR(), 1000);
   // For local files even an empty list has a reliable stamp: the first
   // file appearing changes it. Trackers still need their periodic read.
   const fileTtl = (override) => Number(process.env[override]) || Number(process.env.CEL_DASH_KEYED_TTL_MS) || Infinity;
