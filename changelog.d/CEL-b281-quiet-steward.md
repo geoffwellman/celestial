@@ -1,0 +1,2 @@
+### Changed
+- A steward pass starts fewer processes. A nudge already sent inside its window is answered from the state file without rewriting it; the owner and lane of a PR are read only when the nudge is due. A YAML read whose cache entry this process already holds starts no subshell for its path. A workspace reader asked again in the same pass answers from memory while its workspace.yaml is unchanged. On a made-up box a warm pass starts about 36% fewer processes (4,367 to 2,794, counted by an LD_PRELOAD counter); the rest of the cut is not yet made.
