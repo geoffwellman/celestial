@@ -39,12 +39,19 @@ _yaml_text() { # <file> <var>: the file's whole text, or fail
   # a NUL ends `read` early (status 0): such a text is never remembered
   { if IFS= read -r -d '' _yt; then return 1; fi; } < "$1" 2>/dev/null
 }
+# The memo's answer for a file, into _YAML_MEMO_PATH, with no process: the entry this
+# shell remembers, when the text reads the same now and the entry is still there.
+# Status 1 when there is none, and the caller converts the file.
+_yaml_memo_path() { # <file>
+  local before=""
+  _YAML_MEMO_PATH=""
+  [ -n "$1" ] && [ -n "${_YAML_MEMO_OUT[$1]+x}" ] && _yaml_text "$1" before \
+    && [ "$before" = "${_YAML_MEMO_TEXT[$1]}" ] && _yaml_mark "${_YAML_MEMO_OUT[$1]}" \
+    && _YAML_MEMO_PATH="${_YAML_MEMO_OUT[$1]}"
+}
 _yaml_json() { # <file> -> path of the cached JSON
   local f="$1" dir key sum fresh="" before="" after=""
-  if [ -n "$f" ] && [ -n "${_YAML_MEMO_OUT[$f]+x}" ] && _yaml_text "$f" before \
-    && [ "$before" = "${_YAML_MEMO_TEXT[$f]}" ] && _yaml_mark "${_YAML_MEMO_OUT[$f]}"; then
-    printf '%s' "${_YAML_MEMO_OUT[$f]}"; return 0
-  fi
+  if _yaml_memo_path "$f"; then printf '%s' "$_YAML_MEMO_PATH"; return 0; fi
   _yaml_text "$f" before || before=""
   dir="${CEL_YAML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel/yaml-json}"
   # THE KEY IS THE TEXT. Inode, mtime and size do not identify it: an in-place
@@ -83,7 +90,13 @@ _yaml_mark() { { read -r -N 1 _yaml_byte <"$1"; } 2>/dev/null; }
 _yaml_pin() { # <producer> <file>
   local try
   for try in 1 2; do
-    _YAML_PIN_PATH="$("$1" "$2")" || return 1
+    # a memo hit is answered without the producer's subshell (the same answer
+    # _yaml_json prints); a miss, or a second try, runs the producer as before
+    if [ "$1" = _yaml_json ] && _yaml_memo_path "$2"; then
+      _YAML_PIN_PATH="$_YAML_MEMO_PATH"
+    else
+      _YAML_PIN_PATH="$("$1" "$2")" || return 1
+    fi
     if { exec {_YAML_PIN_FD}< "$_YAML_PIN_PATH"; } 2>/dev/null; then return 0; fi
   done
   return 1
