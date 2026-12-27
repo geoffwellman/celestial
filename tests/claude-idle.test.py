@@ -115,6 +115,57 @@ class IdleMailTests(unittest.TestCase):
             (inbox / "demo.lane.cursor").write_text(message["id"])
             self.assertIsNone(idle.unread(str(ROOT), self.target))
 
+    def test_an_idle_session_is_woken_across_a_switch_to_the_store_and_back(self):
+        # The workspace's mail moves to its store while the session is idle with
+        # mail it was already woken for. The move is no new mail: it is not woken
+        # again. Mail sent to the store wakes it, and a read quiets it. The mailbox
+        # file is only a sealed copy meanwhile, so a watcher that looked at it would
+        # hear nothing. Bringing the mail back to the files is no new mail either,
+        # and mail sent after that wakes it again.
+        inbox = self.path / "inbox"
+        inbox.mkdir()
+
+        def cel(*args, role=None):
+            env = {k: v for k, v in os.environ.items() if k != "CEL_ROLE"}
+            env.update({"CEL_ROLE": role} if role else {})
+            done = subprocess.run([str(ROOT / "bin/cel"), *args], capture_output=True, text=True, timeout=60, env=env)
+            self.assertEqual(done.returncode, 0, " ".join(args) + ": " + done.stderr)
+
+        def send_mail(text):
+            cel("inbox", "send", "lane", text, "--from", "sender", "--workspace", "demo")
+
+        def tick(now):
+            idle.tick(str(ROOT), str(self.record), self.state_path, self.target, self.state, now)
+
+        with patch.dict(os.environ, {"CEL_INBOX_DIR": str(inbox), "CEL_INBOX_ME": "lane", "CEL_INBOX_NOTIFY": "0"}), \
+                patch.object(idle, "send_wake") as send:
+            send_mail("before the switch")
+            before = idle.unread(str(ROOT), self.target)
+            tick(1000)
+            self.assertEqual(send.call_count, 1)
+
+            cel("store", "switch", "demo", role="core")
+            self.assertTrue((inbox / "demo.db").exists())
+            self.assertEqual(idle.unread(str(ROOT), self.target), before, "the switch is no new mail")
+            tick(1005)
+            self.assertEqual(send.call_count, 1)
+
+            size = (inbox / "demo.jsonl").stat().st_size
+            send_mail("into the store")
+            self.assertEqual((inbox / "demo.jsonl").stat().st_size, size, "the file is only the sealed copy")
+            tick(1010)
+            self.assertEqual(send.call_count, 2)
+            cel("inbox", "read", "--for", "lane", "--workspace", "demo")
+            tick(1015)
+            self.assertEqual((send.call_count, self.state["status"]), (2, "idle"))
+
+            cel("store", "back", "demo", role="core")
+            tick(1020)
+            self.assertEqual((send.call_count, self.state["status"]), (2, "idle"))
+            send_mail("back in the files")
+            tick(1025)
+            self.assertEqual(send.call_count, 3)
+
     def test_native_queue_receipt_suppresses_retry_after_native_dedup_expiry(self):
         with patch.object(idle, "send_wake") as send:
             self.tick("one", 1000)
