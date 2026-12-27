@@ -97,6 +97,22 @@ test_steward_due_rate_limits_per_key() {
   rm -rf "$T"
 }
 
+# A key recorded inside its window is answered with no process (b281). Whatever the record holds, the answer is the edit's own.
+test_steward_due_recorded_answers_as_the_edit_does() {
+  local T rec edit fast; T="$(mktemp -d)"
+  local _STEWARD_STATE="$T/state"
+  for rec in 'k 999990' 'k 999001' 'k 999000' 'k 990000' 'k 1000500' 'k' 'k soon' 'k 12.5' 'k1 999990' '' \
+    $'k 990000\nk 999990' $'k 999990\nk 990000' $'k 999990\nother 1'; do
+    printf '%s\n' "$rec" > "$T/state"
+    edit=due; _steward_state_due k 1000000 1000 < "$T/state" > /dev/null || edit=held
+    fast=due; ! _steward_due_recorded k 1000000 1000 || fast=held
+    assert_eq "[$rec] $fast" "[$rec] $edit" || { rm -rf "$T"; return 1; }
+  done
+  rm "$T/state"
+  assert_fails _steward_due_recorded k 1000000 1000
+  rm -rf "$T"
+}
+
 # Runs "<fn> <i>" for i = 1..n in parallel, every writer released at the same
 # instant: each reports ready, then blocks on a lock the test holds until all
 # n have reported. A barrier, not a sleep, so the overlap is the point of the

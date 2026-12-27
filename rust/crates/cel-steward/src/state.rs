@@ -453,6 +453,35 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// The read that spares a nudge its call says "recorded" only where the
+    /// full check would hold the key back, whatever the record holds.
+    #[test]
+    fn recorded_within_agrees_with_due() {
+        let d = tmp("within");
+        let p = d.join("state");
+        let s = State::new(p.clone());
+        let now = epoch_secs();
+        let records = [
+            format!("k {}", now - 10),
+            format!("k {}", now - 5000),
+            format!("k {}", now + 500),
+            "k".to_string(),
+            "k soon".to_string(),
+            "k 12.5".to_string(),
+            format!("k1 {}", now - 10),
+            format!("k {}\nk {}", now - 5000, now - 10),
+            format!("k {}\nk {}", now - 10, now - 5000),
+            String::new(),
+        ];
+        for r in &records {
+            std::fs::write(&p, format!("{r}\n")).unwrap();
+            let recorded = s.recorded_within("k", 1000);
+            assert_eq!(recorded, !s.due("k", 1000), "{r:?}");
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert!(!s.recorded_within("k", 1000));
+        std::fs::remove_dir_all(d).unwrap();
+    }
     #[test]
     fn forget_unseen_keeps_the_named_keys() {
         let d = tmp("unseen");
