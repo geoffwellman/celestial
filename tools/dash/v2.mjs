@@ -1780,7 +1780,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       for (const it of read.done.filter(valid)) done[it.product] = (done[it.product] || 0) + 1;
       for (const it of archive) archived[it.product] = (archived[it.product] || 0) + 1;
       const reviews = list.length ? soloReviews(ws) : {};
-      const names = [...new Set([...ws.products.map((p) => p.name), ...list.map((it) => it.product)])];
+      // a product named unreadable has no items here, but it is still a product of the workspace (b237: its state is unavailable)
+      const named = (state === 'read' || state === 'stale') && c?.v ? (c.v.unreadable || []).map((u) => u.product) : [];
+      const names = [...new Set([...ws.products.map((p) => p.name), ...list.map((it) => it.product), ...named])];
       const order = (it) => names.indexOf(it.product);
       list.sort((a, b) => order(a) - order(b) || (Number.isFinite(a.rank) ? a.rank : Infinity) - (Number.isFinite(b.rank) ? b.rank : Infinity));
       const links = await prLinks(ws, list);

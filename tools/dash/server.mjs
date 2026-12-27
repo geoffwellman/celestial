@@ -23,6 +23,7 @@ import { controlSecurity, internalError } from '../http-security.mjs';
 import { listenPort } from '../under-suite.mjs';
 import { createLive } from './live.mjs';
 import { createV2 } from './v2.mjs';
+import { listAnswerOf } from './backlog.mjs';
 import { compressing, feedRoute } from './compress.mjs';
 import { createShell } from './shell.mjs';
 import { agentMarkOf, createActions } from './actions.mjs';
@@ -431,8 +432,11 @@ const SVC_RE = /^\/svc\/(\d{1,5})(\/[^?]*)?(\?.*)?$/;
 // here. A flat list of items, each tagged with its product; null when no
 // product has an item, as before any backlog existed.
 const backlog = (w) => cached(`backlog:${w.name}`, 15000, async () => {
-  const out = await run(join(CEL_ROOT, 'bin/cel'), ['backlog', 'list', '--all', '--json', '--workspace', w.name], 10000);
-  try { const doc = JSON.parse(out); return Array.isArray(doc) ? (doc.length ? doc : null) : undefined; } catch { return undefined; }
+  // a partial answer (status 1, b237) keeps the other products: its status is read here, not taken as no answer
+  const r = await new Promise((resolve) => execFile(join(CEL_ROOT, 'bin/cel'), ['backlog', 'list', '--all', '--json', '--workspace', w.name],
+    { timeout: 10000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => resolve({ code: err ? (err.killed || err.signal ? null : err.code) : 0, out: out || '' })));
+  const doc = listAnswerOf(r);
+  return doc === null ? undefined : doc.length ? doc : null;
 }, null);
 
 // The joined view the page actually renders. A worktree and a PR on the same

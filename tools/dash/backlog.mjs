@@ -6,6 +6,13 @@ import { createHash } from 'node:crypto';
 // them, and each product's counts; the finished items, the archive, one item whole and the search are asked for when they are
 // wanted (v2.mjs routes). Pure functions of the feed: nothing here reads a file, runs cel or counts a label.
 
+// THE ANSWER OF `cel backlog list --all --json` (b237): status 0 is the whole answer; status 1 is a partial one - the other products
+// are on stdout, and the named unreadable products are on stderr. Anything else (killed, not run, not JSON) is no answer: null.
+export const listAnswerOf = ({ code, out }) => {
+  if (code !== 0 && code !== 1) return null;
+  try { const doc = JSON.parse(out); return Array.isArray(doc) ? doc : null; } catch { return null; }
+};
+
 // statuses that are finished: not in the open list (lib/backlog.sh BACKLOG_STATUSES; the page's DONE_STATUSES)
 export const DONE_STATUS = new Set(['accepted', 'landed', 'dropped']);
 const WEEK_MS = 7 * 86400000;
