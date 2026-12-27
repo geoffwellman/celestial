@@ -178,11 +178,16 @@ pub fn clocks() -> (Instant, SystemTime) {
 }
 
 /// What a failed read of `path` says: the file, and what the system said. An error
-/// that already names the file is kept as it is.
+/// that already names the file, or another of its folder (a cursor, the archive, the
+/// store), is kept as it is: it names the one that failed.
 pub fn named_error(path: &std::path::Path, e: &io::Error) -> String {
     let said = e.to_string();
     let p = path.display().to_string();
-    if said.contains(&p) {
+    let beside = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .is_some_and(|d| said.contains(&format!("{}/", d.display())));
+    if beside || said.contains(&p) {
         said
     } else {
         format!("{p}: {said}")

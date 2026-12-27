@@ -9,6 +9,7 @@ use crate::mail::{self, count_cursors};
 use crate::open::open_items;
 use crate::{die, sys, Arg, Args};
 use cel_format::json::Value;
+use cel_format::mailboxes::named_error;
 
 /// `cel inbox path [--workspace w | --dir] [--json]`.
 pub fn path(ctx: &Ctx, args: &[String]) -> i32 {
@@ -137,14 +138,14 @@ pub fn mail(ctx: &Ctx, args: &[String]) -> i32 {
                 let rows = match mail::unread_rows(ctx, &wsname, who) {
                     Ok(r) => r.map(|(r, _)| r).unwrap_or_default(),
                     Err(e) => {
-                        sys::err(format!("cel inbox look: {}: {e}\n", f.display()).as_bytes());
+                        sys::err(format!("cel inbox mail: {}\n", named_error(&f, &e)).as_bytes());
                         return 1;
                     }
                 };
                 let count = match mail::unread(ctx, &wsname, who, &count_cursors(ctx, who)) {
                     Ok(u) => u.map_or(0, |u| u.items.len()),
                     Err(e) => {
-                        sys::err(format!("cel inbox look: {}: {e}\n", f.display()).as_bytes());
+                        sys::err(format!("cel inbox mail: {}\n", named_error(&f, &e)).as_bytes());
                         return 1;
                     }
                 };
