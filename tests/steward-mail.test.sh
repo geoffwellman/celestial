@@ -122,8 +122,8 @@ test_mail_reports_a_corrupt_mailbox_as_unknown_not_empty() {
 }
 
 # A read-only mailbox with no store beside it is a sealed one whose store is
-# gone. The sweep says so in the refusal's own words, never calls it corrupt, and
-# reminds nobody of mail it cannot vouch for.
+# gone, or one that lost its permissions. The sweep says so in the refusal's own
+# words, never calls it corrupt, and reminds nobody of mail it cannot vouch for.
 test_mail_names_a_sealed_mailbox_whose_store_is_gone() {
   _mail_box || { sp_teardown; return 1; }
   local out
@@ -132,7 +132,7 @@ test_mail_names_a_sealed_mailbox_whose_store_is_gone() {
   _item 9 2020-01-01T00:00:00Z w beta-orch blocked "beta is fine" > "$CEL_INBOX_DIR/beta.jsonl"
   chmod 444 "$F"
   out="$(CEL_STEWARD_WINDOW=0 _mail 2>&1)"
-  assert_contains "$out" "$F: it is sealed read-only, but" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "$F: its owner may not write it, as after a switch to a store, but there is no" || { echo "$out"; sp_teardown; return 1; }
   assert_contains "$out" "its mail is unknown, not empty" || { echo "$out"; sp_teardown; return 1; }
   [[ "$out" != *"is corrupt"* && "$out" != *bundle-orch* ]] || { echo "$out"; sp_teardown; return 1; }
   assert_contains "$out" "beta/beta-orch: 1 unread" || { echo "the next workspace was skipped"; echo "$out"; sp_teardown; return 1; }

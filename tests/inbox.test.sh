@@ -2048,6 +2048,34 @@ test_wait_is_quiet_about_a_told_cursor_fault_while_mail_arrives() {
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
 
+# b279: a cursor that cannot be read is named itself, not the mailbox beside it, with what it means for the reader; and the
+# line does not say that core is told, since the steward reads mailboxes. The same from a read. A folder in its place, and a
+# file its owner may not read (0200: at 000 cel takes it for a file it closed itself, and opens it).
+test_wait_and_read_name_the_cursor_that_cannot_be_read() {
+  rt_mail_cannot_switch "puts a folder in a cursor file's place" && return 0
+  _inbox_sandbox
+  _cel_inbox send widget-b "seed" --from w1:p1 --workspace demo >/dev/null 2>&1
+  local out bad="" WRC how c="$CEL_INBOX_DIR/demo.root.cursor"
+  out="$(mktemp)"
+  for how in folder permission; do
+    rm -rf "$c"
+    case "$how" in
+      folder) mkdir "$c" ;;
+      permission) [ "$(id -u)" != 0 ] || continue; printf '1\n' > "$c"; chmod 200 "$c" ;;
+    esac
+    rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/cel/inbox-trouble"
+    _trouble_wait_run "$out" 1 8
+    [ "$WRC" = 4 ] || bad="${bad:-$how: the wait did not tell (rc $WRC): $(cat "$out")}"
+    CEL_INBOX_ME=root "$CEL_ROOT/bin/cel" inbox read --for root --workspace demo >/dev/null 2>>"$out" && bad="${bad:-$how: the read did not fail}"
+    [ "$(grep -c "$c: " "$out")" = 2 ] || bad="${bad:-$how: want the cursor named by the wait and by the read: $(cat "$out")}"
+    ! grep -q 'demo.jsonl' "$out" || bad="${bad:-$how: the mailbox file is named: $(cat "$out")}"
+    [ "$(grep -c 'may be told again once the file is mended' "$out")" = 2 ] || bad="${bad:-$how: what it means is not said: $(cat "$out")}"
+    ! grep -q 'core is told' "$out" || bad="${bad:-$how: the wait says that core is told: $(cat "$out")}"
+  done
+  rm -rf "$c"; rm -f "$out"; rm -rf "$CEL_INBOX_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
 # b279 review: a reader that has read its mail knows the trouble is over, so the next one is told, though the mailbox file
 # is just as it was at the first.
 test_wait_tells_a_new_cursor_fault_after_the_reader_has_read() {
