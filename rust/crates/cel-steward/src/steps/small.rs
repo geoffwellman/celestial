@@ -475,12 +475,55 @@ fn roster_sessions(agents: &str) -> Vec<Vec<String>> {
     rows
 }
 
+/// `_run_sessions_file` (lib/rex.sh): where the box remembers each folder's last
+/// session, read here the way the shell reads it.
+fn sessions_record() -> PathBuf {
+    if let Some(f) = env("CEL_ORCH_SESSIONS") {
+        return PathBuf::from(f);
+    }
+    if env("CEL_TESTING").is_some() {
+        let tmp = env("TMPDIR").unwrap_or_else(|| "/tmp".into());
+        return PathBuf::from(tmp).join("cel-orch-sessions.json");
+    }
+    xdg("XDG_STATE_HOME", ".local/state").join("cel/orch-sessions.json")
+}
+
+/// Whether the record already holds every row `_run_sessions_record` would
+/// write (b281): each row's folder keys an object with the same session and
+/// runtime. Then the writes would leave the record as it is, so nothing is
+/// written. No record, or one that is not an object, holds nothing: the rows
+/// are written as they always were. A repeated key is the one jq keeps (the last).
+fn record_holds(rows: &[Vec<String>], doc: Option<&Value>) -> bool {
+    let Some(Value::Obj(pairs)) = doc else {
+        return false;
+    };
+    rows.iter().all(|r| {
+        pairs
+            .iter()
+            .find(|(k, _)| *k == r[0])
+            .is_some_and(|(_, e)| {
+                e.get_str("session") == Some(r[1].as_str())
+                    && e.get_str("runtime") == Some(r[2].as_str())
+            })
+    })
+}
+
 fn note_roster(t: &mut Tick) -> Step<()> {
-    let agents = t.agents.clone();
-    for r in roster_sessions(&agents) {
-        if !r[0].is_empty() && !r[1].is_empty() {
-            t.ok(&["_run_sessions_record", &r[0], &r[1], &r[2]])?;
-        }
+    let rows: Vec<Vec<String>> = roster_sessions(&t.agents)
+        .into_iter()
+        .filter(|r| !r[0].is_empty() && !r[1].is_empty())
+        .collect();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let doc = std::fs::read_to_string(sessions_record())
+        .ok()
+        .and_then(|s| json::parse(&s).ok());
+    if record_holds(&rows, doc.as_ref()) {
+        return Ok(());
+    }
+    for r in &rows {
+        t.ok(&["_run_sessions_record", &r[0], &r[1], &r[2]])?;
     }
     Ok(())
 }
@@ -690,5 +733,72 @@ mod tests {
     fn a_roster_session_row_keeps_its_empty_cwd_and_runtime_in_place() {
         let a = r#"{"result":{"agents":[{"name":"w-orch","agent_session":{"value":"s1"}}]}}"#;
         assert_eq!(roster_sessions(a), vec![vec!["", "s1", ""]]);
+    }
+
+    fn rows(v: &[(&str, &str, &str)]) -> Vec<Vec<String>> {
+        v.iter()
+            .map(|(c, s, r)| vec![c.to_string(), s.to_string(), r.to_string()])
+            .collect()
+    }
+
+    fn record(text: &str) -> Option<Value> {
+        json::parse(text).ok()
+    }
+
+    /// The rows the record holds, extra folders and all, are left alone.
+    #[test]
+    fn a_record_holding_every_row_is_left_alone() {
+        let doc = record(
+            r#"{"/w":{"session":"s1","runtime":"omp"},"/c":{"session":"s3","runtime":""},"/x":{"session":"x","runtime":"omp"}}"#,
+        );
+        assert!(record_holds(
+            &rows(&[("/w", "s1", "omp"), ("/c", "s3", "")]),
+            doc.as_ref()
+        ));
+    }
+
+    /// Each input alone: a changed session, a changed runtime, a folder the
+    /// record lacks, an entry in the old bare form, one without its runtime.
+    #[test]
+    fn a_row_the_record_does_not_hold_is_written() {
+        let doc = record(r#"{"/w":{"session":"s1","runtime":"omp"}}"#);
+        assert!(!record_holds(&rows(&[("/w", "s2", "omp")]), doc.as_ref()));
+        assert!(!record_holds(
+            &rows(&[("/w", "s1", "claude")]),
+            doc.as_ref()
+        ));
+        assert!(!record_holds(&rows(&[("/c", "s1", "omp")]), doc.as_ref()));
+        let bare = record(r#"{"/w":"s1"}"#);
+        assert!(!record_holds(&rows(&[("/w", "s1", "omp")]), bare.as_ref()));
+        let no_runtime = record(r#"{"/w":{"session":"s1"}}"#);
+        assert!(!record_holds(
+            &rows(&[("/w", "s1", "omp")]),
+            no_runtime.as_ref()
+        ));
+    }
+
+    /// No record, a record that is not JSON, and one that is not an object,
+    /// hold nothing.
+    #[test]
+    fn a_record_that_cannot_be_read_holds_nothing() {
+        assert!(!record_holds(&rows(&[("/w", "s1", "omp")]), None));
+        assert!(!record_holds(
+            &rows(&[("/w", "s1", "omp")]),
+            record("[]").as_ref()
+        ));
+        assert!(!record_holds(
+            &rows(&[("/w", "s1", "omp")]),
+            record("{").as_ref()
+        ));
+    }
+
+    /// Of a repeated folder, the last pair is the one the record means.
+    #[test]
+    fn a_repeated_folder_answers_with_its_last_pair() {
+        let doc = record(
+            r#"{"/w":{"session":"old","runtime":"omp"},"/w":{"session":"s1","runtime":"omp"}}"#,
+        );
+        assert!(record_holds(&rows(&[("/w", "s1", "omp")]), doc.as_ref()));
+        assert!(!record_holds(&rows(&[("/w", "old", "omp")]), doc.as_ref()));
     }
 }

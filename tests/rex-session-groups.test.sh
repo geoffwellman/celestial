@@ -314,6 +314,33 @@ test_rex_closing_the_last_agent_window_closes_the_empty_product_session_only() {
   done
 }
 
+# A PASS READS A BUSY SESSION ONCE (b281): the receipt check inspects the session of each live agent's terminal, and
+# the sweep takes that reading for a session a live agent is in - not idle either way - instead of inspecting it again.
+# A session with no agent is still judged by the sweep (inspected, and kept: its terminal has no receipt), and nothing
+# is closed.
+test_rex_pass_inspects_a_busy_product_session_once_and_still_judges_an_idle_one() {
+  _sg_setup
+  _sg_host
+  _sg_host gadget-orch "$WS" gadget
+  local S G I idle_json
+  S="$(_sg_field widget-orch .rex_session)"
+  G="$(_sg_field gadget-orch .rex_session)"
+  rex_product_session_write alpha widget "$S" widget adopted
+  rex_product_session_write alpha gadget "$G" gadget adopted
+  idle_json="$("$CEL_REX_BIN" new idle-shell --cwd "$RT" -- sleep 300)" || { _sg_down; return 1; }
+  I="$(jq -r .session_id <<<"$idle_json")"
+  rex_product_session_write alpha idle "$I" idle adopted
+  local -A seen=()
+  : > "$FAKE_REX_DIR/calls"
+  _rex_follow_receipts seen || { echo "the receipt check failed"; _sg_down; return 1; }
+  _rex_sweep_sessions seen || { echo "the sweep failed"; _sg_down; return 1; }
+  assert_eq "$(grep -cx "session inspect $S --json" "$FAKE_REX_DIR/calls")" 1 || { cat "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
+  assert_eq "$(grep -cx "session inspect $G --json" "$FAKE_REX_DIR/calls")" 1 || { cat "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
+  assert_eq "$(grep -cx "session inspect $I --json" "$FAKE_REX_DIR/calls")" 1 || { cat "$FAKE_REX_DIR/calls"; _sg_down; return 1; }
+  ! grep -q '^kill ' "$FAKE_REX_DIR/calls" || { echo "a session was closed"; _sg_down; return 1; }
+  _sg_down
+}
+
 # After a Rex server restart the product agent comes back in a new session
 # (its recorded line); a reviewer or member never resumes from its receipt,
 # and its door - cel agent start reviewer, cel team add - opens it as a window in the

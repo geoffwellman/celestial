@@ -47,7 +47,8 @@ YAML
   }
   # Rex's production identity check reads /proc directly. This fixture supplies
   # the same start identity from our controlled proc, never the host process.
-  _rex_pid_start() { cat "$PROC/$1/start" 2>/dev/null; }
+  # the one reader of a process's start (lib/rex.sh): _rex_pid_start and _rex_live_is both ask it
+  _rex_pid_start_into() { local at; at="$(cat "$PROC/$2/start" 2>/dev/null)" || return 1; printf -v "$1" '%s' "$at"; }
 }
 
 _rv_local() {
