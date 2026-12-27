@@ -7,6 +7,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/manifest.sh"
 source "$CEL_ROOT/lib/rex.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
 AGY_CONV=4a5c02de-f0a0-41b0-93aa-663583ecf701
 AGY_GUARD_HOOK="$CEL_ROOT/tools/hooks/agy-guard.sh"
