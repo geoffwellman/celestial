@@ -31,6 +31,8 @@ test_ws_current_walks_up() {
   mkdir -p "$tmp/repos/deep/er"; printf 'name: t\n' > "$tmp/workspace.yaml"
   assert_eq "$(ws_current "$tmp/repos/deep/er")" "$tmp"
   assert_fails ws_current /
+  assert_fails ws_current //
+  assert_fails ws_current "${tmp%/*}"
   rm -rf "$tmp"
 }
 # env: values must survive an eval unmangled - spaces, quotes and all - and

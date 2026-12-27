@@ -17,9 +17,10 @@ _wsy() { # _wsy <wsdir> <program>  - yq over the workspace file, "" for absent
 
 ws_current() {
   local d; d="$(cd "${1:-$PWD}" 2>/dev/null && pwd)" || return 1
+  # no process a level: a deep folder would start as many as it is deep
   while [ "$d" != "/" ]; do
     [ -f "$d/workspace.yaml" ] && { printf '%s' "$d"; return 0; }
-    d="$(dirname "$d")"
+    d="${d%/*}"; d="${d:-/}"
   done
   return 1
 }
