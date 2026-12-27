@@ -605,3 +605,71 @@ test_mail_takes_back_the_word_when_the_mailbox_reads_but_does_not_parse() {
   sp_teardown
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
+
+# b279 review: the word told about alpha is in the root mailbox of the workspace it went through. Each test below
+# names what it does to that workspace; the steward's own record of the word must follow it.
+_told_in() { # <ws> - the steward's items about alpha's mailbox in <ws>'s root mailbox
+  jq -c 'select(.from == "steward" and .to == "root" and ((.message // "") | test("the mailbox of alpha cannot be read")))' "$CEL_INBOX_DIR/$1.jsonl" 2>/dev/null | grep -c . || true
+}
+_add_ws() { # <ws> - registers another workspace, readable (no mailbox yet)
+  mkdir -p "$SP_FX/$1"
+  printf 'name: %s\n' "$1" > "$SP_FX/$1/workspace.yaml"
+  printf '  %s: {path: "%s/%s"}\n' "$1" "$SP_FX" "$1" >> "$CEL_REGISTRY"
+}
+_drop_ws() { # <ws> - takes a workspace out of the registry
+  grep -v "^  $1: " "$CEL_REGISTRY" > "$CEL_REGISTRY.tmp" && mv "$CEL_REGISTRY.tmp" "$CEL_REGISTRY"
+}
+
+# The word went through beta; beta leaves the registry. The steward tells core again, once, through gamma.
+test_mail_tells_core_again_through_another_when_the_one_it_went_through_is_gone() {
+  _mail_box || { sp_teardown; return 1; }
+  _add_ws gamma
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 700
+  _mail >/dev/null 2>&1
+  _drop_ws beta
+  _mail >/dev/null 2>&1
+  local bad="" n
+  n="$(_told_in gamma)"
+  [ "$n" = 1 ] || bad="core is told again once, through gamma: $n"
+  chmod 644 "$F"; sp_teardown
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# The word went through beta; alpha, the workspace it is about, leaves the registry. The word is taken back in
+# beta, saying so, and both of the steward's records of alpha are dropped.
+test_mail_takes_back_the_word_and_its_records_when_the_workspace_it_is_about_is_gone() {
+  _mail_box || { sp_teardown; return 1; }
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 700
+  _mail >/dev/null 2>&1
+  _drop_ws alpha
+  _mail >/dev/null 2>&1
+  local bad="" taken
+  taken="$(jq -c 'select(.from == "steward" and .to == "root" and .message == "cleared: the mailbox of alpha is not registered any more")' "$CEL_INBOX_DIR/beta.jsonl" | grep -c . || true)"
+  [ "$taken" = 1 ] || bad="the word is taken back in beta once, saying alpha is not registered any more: $taken"
+  grep -q '^mailbox-unreadable-told-alpha ' "$CEL_STEWARD_STATE" && bad="${bad:-the word's record is forgotten}"
+  grep -q '^mailbox-unreadable-since-alpha ' "$CEL_STEWARD_STATE" && bad="${bad:-the trouble's first sight is forgotten}"
+  sp_teardown
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# The word went through beta; beta then stays broken. Core is told once more, through gamma, and not again while gamma reads.
+test_mail_tells_core_once_more_through_another_when_the_one_it_went_through_stays_broken() {
+  _mail_box || { sp_teardown; return 1; }
+  _add_ws gamma
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  chmod 000 "$F"
+  _trouble_since 700
+  _mail >/dev/null 2>&1
+  chmod 000 "$CEL_INBOX_DIR/beta.jsonl"
+  _mail >/dev/null 2>&1
+  _mail >/dev/null 2>&1
+  local bad="" n
+  n="$(_told_in gamma)"
+  [ "$n" = 1 ] || bad="core is told once more, through gamma, and only once: $n"
+  chmod 644 "$CEL_INBOX_DIR/beta.jsonl" "$F"; sp_teardown
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
