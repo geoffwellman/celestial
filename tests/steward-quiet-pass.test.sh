@@ -35,7 +35,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # while workspace.yaml reads the same) brought it from 5406 to 5166.
 # The forge kept answer (b281: forge_repo's answer for a repo is kept with the workspace.yaml
 # text it was read from) brought it from 5166 to 4886.
-QP_BOUND=4886
+# The here-string jq answers (b281: forge's checks and PR list read theirs from here-strings,
+# so no printf pipe starts per call) brought it from 4886 to 4786.
+QP_BOUND=4786
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 

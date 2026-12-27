@@ -487,7 +487,7 @@ _forge_github_pr_list() { # <wsdir> <slug> <state> [--author L] [--head B] [--li
     if [ "$_FL_STATE" = merged ]; then args+=(--search "merged:>=$_FL_SINCE"); else args+=(--search "updated:>=$_FL_SINCE"); fi
   fi
   out="$(_forge_gh "$wsdir" "${args[@]}" --limit "$_FL_LIMIT" --json "$_FORGE_GH_PR_FIELDS")" || return 1
-  printf '%s' "$out" | jq -c "$_FORGE_JQ_GH"' if type == "array" then map(gh_pr) else error("not a list") end'
+  jq -c "$_FORGE_JQ_GH"' if type == "array" then map(gh_pr) else error("not a list") end' <<<"$out"
 }
 
 # issue_list's argument, one reading for both backends: sets _IL_LIMIT.
@@ -519,13 +519,13 @@ _forge_github_pr_checks() { # <wsdir> <slug> <number>
   _forge_number_ok pr_checks "${3:-}" || return 1
   local wsdir="$1" slug="$2" pr base gate='{"protection":"unknown","required":[]}'
   pr="$(_forge_gh "$wsdir" pr view "$3" --repo "$slug" --json headRefOid,baseRefName,statusCheckRollup)" || return 1
-  base="$(printf '%s' "$pr" | jq -r '.baseRefName // ""')" || return 1
+  base="$(jq -r '.baseRefName // ""' <<<"$pr")" || return 1
   [ -z "$base" ] || gate="$(_forge_github_base_required "$wsdir" "$slug" "$base")"
-  printf '%s' "$pr" | jq -c --argjson g "$gate" "$CEL_JQ_LATEST_CHECKS$_FORGE_JQ_GH"'
+  jq -c --argjson g "$gate" "$CEL_JQ_LATEST_CHECKS$_FORGE_JQ_GH"'
     if type == "object" then . else error("not a pull request") end
     | { head_sha: (.headRefOid | _s), base_ref: (.baseRefName | _s),
         checks: [(.statusCheckRollup // []) | latest_checks[] | gh_check],
-        required: $g.required, protection: $g.protection }'
+        required: $g.required, protection: $g.protection }' <<<"$pr"
 }
 
 # {protection: protected|unprotected|unknown, required: [name, ...]} for a
