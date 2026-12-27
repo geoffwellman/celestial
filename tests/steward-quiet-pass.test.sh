@@ -34,10 +34,10 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # The review memo (b281: review_extra_entries answers a repo's entries from its kept read
 # while workspace.yaml reads the same) brought it from 5406 to 5166.
 # The forge kept answer (b281: a repo's provider and slug are kept for the tick beside
-# forge_repo's JSON, and a forge call reads them there) brought it from 5166 to 4886.
-# The here-string jq answers (b281: forge's checks and PR list read theirs from here-strings,
-# so no printf pipe starts per call) brought it from 4886 to 4786.
-QP_BOUND=4786
+# forge_repo's JSON, and a forge call reads them there) and the here-string jq answers (b281:
+# forge's checks and PR list read theirs from here-strings, so no printf pipe starts per call)
+# together brought it from 5166 to 4746.
+QP_BOUND=4746
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
