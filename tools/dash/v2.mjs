@@ -1586,6 +1586,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // and within it is shown as read; it is `stale` only once the refresh behind it has failed.
   const BL_TTL = () => liveTtl(Number(process.env.CEL_DASH_BACKLOG_TTL_MS) || 15000);
   const BL_STALE = () => Number(process.env.CEL_DASH_BACKLOG_STALE_MS) || 300000;
+  // a backlog file is changed by a person, not every second as a run's record is: a change is read this soon after the last read
+  // (b237: the page shows a mended file within 5 s), not after the shared re-read floor
+  const BL_FLOOR = () => Number(process.env.CEL_DASH_BACKLOG_FLOOR_MS) || 1000;
   // For local files even an empty list has a reliable stamp: the first
   // file appearing changes it. Trackers still need their periodic read.
   const fileTtl = (override) => Number(process.env[override]) || Number(process.env.CEL_DASH_KEYED_TTL_MS) || Infinity;
@@ -1594,6 +1597,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // every status an item of the working list can have (lib/backlog.sh BACKLOG_STATUSES; tests/dash-v2.test.sh holds them equal)
   const BL_STATUSES = ['proposed', 'ready', 'building', 'built', 'accepted', 'rejected', 'landed', 'dropped'];
   const blReads = {};
+  // One `cel backlog list --all` read: its items (null when cel gave no answer) and the products it names on stderr as unreadable
+  // (`cel backlog list: <p>'s <backlog|archive> (<file>) cannot be read`, b237). A partial answer is status 1 with the items of the
+  // others on stdout, so the status is not the test: jsonOf keeps the answer, and the named products are what is not known.
+  const UNREAD_LINE = /^cel backlog list: (\S+?)'s (backlog|archive) \(.+\) cannot be read$/gm;
+  const blList = async (ws, args) => {
+    const r = await celIn(ws, args, 20000);
+    return { items: jsonOf(r), unreadable: [...String(r.err || '').matchAll(UNREAD_LINE)].map((m) => ({ product: m[1], part: m[2] })) };
+  };
   // the workspace's read: { v: last good list or null, good: its time, failed: whether the last refresh failed, probe: the product files' stamp the last read began at, goodProbe: the same for the last GOOD read (the answer's own stamp) }
   const backlogRead = (ws, changed = false) => {
     const c = blReads[ws.name] || (blReads[ws.name] = { v: null, good: 0, failed: false, hold: 0, tried: 0, probe: null, goodProbe: null, p: null, saved: false, loaded: false });
@@ -1601,7 +1612,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       c.loaded = true;
       const s = saved.read('backlog', ws.name);
       if (s && Array.isArray(s.v.open) && Array.isArray(s.v.done)) {
-        c.v = { ...s.v, archived: Array.isArray(s.v.archived) ? s.v.archived : [], archiveFailed: s.v.archiveFailed === true };
+        c.v = { ...s.v, archived: Array.isArray(s.v.archived) ? s.v.archived : [], archiveFailed: s.v.archiveFailed === true, unreadable: Array.isArray(s.v.unreadable) ? s.v.unreadable : [] };
         c.good = Date.parse(s.at); c.saved = true;
       }
     }
@@ -1625,32 +1636,36 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       const edited = c.goodProbe !== null && c.goodProbe !== probe;
       const archKept = edited && fileBacked(ws) && !!c.v && c.v.archiveFailed !== true && c.archProbe === archProbe;
       // the archive: the done items that moved out of the working list, read for the Archived filter
-      const archiveList = () => run(CEL(), ['backlog', 'list', '--all', '--archived', '--json', '--workspace', ws.name], 20000);
+      const archiveList = () => blList(ws, ['backlog', 'list', '--all', '--archived', '--json', '--workspace', ws.name]);
       // cel's archive list leaves out an item still in the working file, and an archive move writes the archive first: one
       // read between the two writes lacks the item with the archive's stamp already the new one. So an item gone from the
       // working list has the archive read, whatever its stamp says.
-      const gone = (working) => {
-        let all; try { all = JSON.parse(working || ''); } catch { return false; }
+      const gone = (all) => {
         if (!Array.isArray(all)) return false;
         const id = (it) => `${it?.product}/${it?.id}`;
         const now = new Set(all.map(id));
         return [...c.v.open, ...c.v.done].some((it) => !now.has(id(it)));
       };
-      const list = run(CEL(), ['backlog', 'list', '--all', '--status', BL_STATUSES.join(','), '--json', '--workspace', ws.name], 20000);
+      const list = blList(ws, ['backlog', 'list', '--all', '--status', BL_STATUSES.join(','), '--json', '--workspace', ws.name]);
       // after the working list, never beside it: an archive move writes the archive, then the working file, so an item that
       // list no longer has is in the archive by then. Side by side, each could miss it (the stamp would say all was read).
-      const archive = list.then((w) => (!archKept || gone(w) ? archiveList() : undefined));
+      const archive = list.then((w) => (!archKept || gone(w.items) ? archiveList() : undefined));
       return Promise.all([list, archive]).then(([working, archived]) => {
         let v = null;
-        try {
-          const all = JSON.parse(working || '');
+        // what each read names as unreadable: the working list's, and the archive's (or the last archive read's, kept when not read)
+        const named = [...working.unreadable, ...(archived === undefined ? (c.v?.unreadable || []).filter((u) => u.part === 'archive') : archived.unreadable)];
+        const unreadable = named.filter((u, i) => named.findIndex((x) => x.product === u.product && x.part === u.part) === i);
+        const shutOpen = new Set(unreadable.filter((u) => u.part === 'backlog').map((u) => u.product));
+        const shutAll = new Set(unreadable.map((u) => u.product));
+        // a product whose working file cannot be read has its open and done items unknown; its archive is unknown too
+        const isDone = (it) => isObj(it) && DONE_STATUS.has(it.status);
+        if (Array.isArray(working.items)) {
           // an archive that cannot be read keeps the last one read, and the feed names it
-          let arch = null;
-          if (archived === undefined) arch = c.v.archived || [];
-          else try { const x = JSON.parse(archived || ''); if (Array.isArray(x)) arch = x; } catch { /* no archive read */ }
-          const isDone = (it) => isObj(it) && DONE_STATUS.has(it.status);
-          if (Array.isArray(all)) v = { open: all.filter((it) => !isDone(it)), done: all.filter(isDone), archived: arch ?? (c.v ? c.v.archived || [] : []), archiveFailed: arch === null };
-        } catch { /* a failed read */ }
+          const arch = archived === undefined ? (c.v ? c.v.archived || [] : []) : Array.isArray(archived.items) ? archived.items : (c.v ? c.v.archived || [] : []);
+          const all = working.items;
+          v = { open: all.filter((it) => !isDone(it) && !shutOpen.has(it?.product)), done: all.filter((it) => isDone(it) && !shutOpen.has(it?.product)),
+            archived: arch.filter((it) => !shutAll.has(it?.product)), archiveFailed: archived !== undefined && !Array.isArray(archived.items), unreadable };
+        }
         if (v) { c.v = v; c.good = Date.now(); c.goodProbe = probe; c.archProbe = v.archiveFailed ? null : archProbe; c.failed = false; c.hold = 0; c.saved = false; saved.write('backlog', ws.name, v, c.good); }
         else { c.failed = true; c.hold = Date.now() + Math.min(blTtl(ws), 60000); }
         return c;
@@ -1670,8 +1685,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     // The stamp covers the inputs of list, not review badges added by backlogFeed.
     const files = productFilesOf(ws);
     if (c.tried > 0 && stampOf(files) !== c.probe) {
-      if (c.p || Date.now() - c.tried >= REREAD_FLOOR()) return afterChange().then(() => c, () => c);
-      if (!c.failed) owed(`backlog:${ws.name}`, c.tried + REREAD_FLOOR());
+      if (c.p || Date.now() - c.tried >= BL_FLOOR()) return afterChange().then(() => c, () => c);
+      if (!c.failed) owed(`backlog:${ws.name}`, c.tried + BL_FLOOR());
     }
     // the read of a change is already running: it is joined, as slow() joins its own, so the list from before the change is
     // never given as the whole answer (b108). A copy saved before a restart (no goodProbe) still shows while it is read.
@@ -1772,6 +1787,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       return { ws, state, behind: r?.behind === true, as_of: state === 'stale' ? new Date(c.good).toISOString() : null, reviews: reviews !== null, names, done, archived,
         known: c && c.v ? { open: openCount(c.v), at: new Date(c.good).toISOString() } : null,
         archiveFailed: read.archiveFailed === true,
+        // the products whose working file or archive cannot be read (b237): their items are not in this answer
+        unreadable: (state === 'read' || state === 'stale') && c?.v ? (c.v.unreadable || []).map((u) => ({ ws: ws.name, product: u.product, part: u.part })) : [],
         items: list.map((it) => ({ ...blItem(ws, it, reviews, links), ...(it.archived === true ? { archived: true } : {}) })) };
     }));
     // the rail's count: the last good read's unfinished items, kept however old that read is - the Backlog screen above
@@ -1783,8 +1800,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     return {
       at: new Date(now).toISOString(),
       workspaces: wss.map((w) => w.name),
-      products: per.flatMap((p) => p.names.map((name) => ({ ws: p.ws.name, name, state: p.state, as_of: p.as_of, done: p.done[name] || 0, archived: p.archived[name] || 0 }))),
+      products: per.flatMap((p) => p.names.map((name) => ({ ws: p.ws.name, name,
+        state: p.unreadable.some((u) => u.part === 'backlog' && u.product === name) ? 'unavailable' : p.state,
+        as_of: p.as_of, done: p.done[name] || 0, archived: p.archived[name] || 0 }))),
       items: per.flatMap((p) => p.items),
+      unreadable: per.flatMap((p) => p.unreadable),
       loading: per.filter((p) => p.state === 'loading' || p.behind).map((p) => `backlog:${p.ws.name}`),
       // an archive that could not be read is named; the last one read stays shown (backlogRead)
       unavailable: [...per.filter((p) => p.state === 'unavailable').map((p) => `backlog:${p.ws.name}`),
@@ -1840,7 +1860,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       at,
       words,
       items: searchRows(b, words),
-      unavailable: (b.unavailable || []).filter((u) => /^(backlog|archive):/.test(u)),
+      // a product whose backlog or archive cannot be read is not searched: its workspace's part is named, as a workspace's own is
+      unavailable: [...new Set([...(b.unavailable || []).filter((u) => /^(backlog|archive):/.test(u)),
+        ...(b.unreadable || []).map((u) => `${u.part}:${u.ws}`)])],
       loading: (b.loading || []).filter((u) => u.startsWith('backlog:')),
     };
   };
