@@ -39,8 +39,8 @@ provider_balance() { # <provider> <key>
 # variable - from ONE read of the provider's entry, separated by a unit separator (no field is ever empty by collapse).
 _quota_facts() { # <provider>
   _mq -r --arg p "$1" '.providers[$p] as $e
-    | [($e.balance.url // "" | tostring), ($e.balance.jq // "" | tostring),
-       ($e.balance.available // "" | tostring), ($e.key_env // "" | tostring)] | join("\u001f")'
+    | [$e.balance.url, $e.balance.jq, $e.balance.available, $e.key_env]
+    | map(. // "" | tostring | sub("\n+\\z"; "")) | join("\u001f")' # no newline at an end, as $( ) leaves none
 }
 
 # Read the provider key with workspace overrides in a subshell. The caller's

@@ -57,7 +57,13 @@ fn receipts(dir: &Path) -> Vec<(PathBuf, Value)> {
     };
     let mut paths: Vec<PathBuf> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json") && p.is_file())
+        .filter(|p| {
+            // as the bash's `*.json`: a name that starts with a dot is not one of them
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                && p.extension().is_some_and(|x| x == "json")
+                && p.is_file()
+        })
         .collect();
     paths.sort();
     paths
@@ -145,15 +151,17 @@ pub(super) fn owned(
     if !valid(&v) || !live_in(Path::new("/proc"), &text(&v, "pid"), &text(&v, "pid_start")) {
         return false;
     }
-    let session = text(&v, "rex_session");
-    let block = text(&v, "rex_block");
-    text(&v, "agent") == rt
-        && text(&v, "name") == name
-        && text(&v, "backend") == "rex"
-        && text(&v, "pane_id") == pane
-        && text(&v, "cwd") == cwd
+    // strings by type, as the bash's jq compares them: a number that reads the same is not the same
+    let is = |k: &str, want: &str| v.get_str(k).is_some_and(|s| s == want);
+    let session = v.get_str("rex_session").unwrap_or_default();
+    let block = v.get_str("rex_block").unwrap_or_default();
+    is("agent", rt)
+        && is("name", name)
+        && is("backend", "rex")
+        && is("pane_id", pane)
+        && is("cwd", cwd)
         && text(&v, "pid") == pid
-        && text(&v, "pid_start") == start
+        && is("pid_start", start)
         && !session.is_empty()
         && !block.is_empty()
         && pane == format!("rex/{session}/{block}")
@@ -301,5 +309,42 @@ mod tests {
         assert_eq!(pane_pid(&d.0, PANE, "pi", "/p/a"), Pane::Missing);
         assert_eq!(pane_pid(&d.0, PANE, "omp", "/p/b"), Pane::Missing);
         assert!(!owned(&d.0, "omp", "../a-orch", PANE, "/p/a", &pid, &start));
+    }
+
+    // The bash's jq wants strings: a session and a block written as numbers
+    // own nothing. Red when they are read as text.
+    #[test]
+    fn a_receipt_whose_session_is_a_number_owns_nothing() {
+        let d = dir("number");
+        let (pid, start) = me();
+        receipt(&d.0, "a-orch", &pid, &start);
+        let p = d.0.join("a-orch.json");
+        let body = |s: &str, b: &str| {
+            fs::read_to_string(&p)
+                .unwrap()
+                .replace(r#""s:1""#, s)
+                .replace(r#""b:1""#, b)
+                .replace(PANE, "rex/1/2")
+        };
+        let (strings, numbers) = (body(r#""1""#, r#""2""#), body("1", "2"));
+        fs::write(&p, strings).unwrap();
+        assert!(owned(
+            &d.0, "omp", "a-orch", "rex/1/2", "/p/a", &pid, &start
+        ));
+        fs::write(&p, numbers).unwrap();
+        assert!(!owned(
+            &d.0, "omp", "a-orch", "rex/1/2", "/p/a", &pid, &start
+        ));
+    }
+
+    // A half-written `.x.json` beside the receipts is none of them, as for the
+    // bash's `*.json`. Red when it is read: the pane then has two.
+    #[test]
+    fn a_dotfile_is_not_a_receipt() {
+        let d = dir("dot");
+        let (pid, start) = me();
+        receipt(&d.0, "a-orch", &pid, &start);
+        receipt(&d.0, ".a-orch", &pid, &start);
+        assert_eq!(pane_pid(&d.0, PANE, "omp", "/p/a"), Pane::Found(pid));
     }
 }

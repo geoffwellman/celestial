@@ -2812,14 +2812,15 @@ test_b281_quota_remaining_finds_the_key_by_the_name_its_manifest_entry_gives() {
   assert_eq "$(quota_remaining nokeyhere "$T")" unknown || { _quota_teardown; return 1; }
   _quota_teardown
 }
-# A filter written over two lines reaches jq whole, and the key named after it is still found.
+# A filter written over two lines reaches jq whole, and the key named after it is still found. An address written as a block of its
+# own is asked without the newline that ends it.
 test_b281_a_balance_filter_over_two_lines_stays_whole() {
   _quota_setup
   export CEL_MANIFEST="$T/two-lines.yaml" WIDGET_TEST_KEY=fixture-widget
-  printf 'providers:\n  widget:\n    key_env: WIDGET_TEST_KEY\n    balance:\n      url: https://balance.invalid/account\n      jq: |\n        .total\n        - .used\n      unit: usd\n      floor: 1\nagents: {}\n' > "$CEL_MANIFEST"
+  printf 'providers:\n  widget:\n    key_env: WIDGET_TEST_KEY\n    balance:\n      url: |\n        https://balance.invalid/account\n      jq: |\n        .total\n        - .used\n      unit: usd\n      floor: 1\nagents: {}\n' > "$CEL_MANIFEST"
   . "$CEL_ROOT/lib/quota.sh"
   unset CEL_QUOTA_STUB
-  curl() { printf '{"total": 50, "used": 8}'; }
+  curl() { case " $* " in *" https://balance.invalid/account "*) printf '{"total": 50, "used": 8}' ;; *) return 1 ;; esac; }
   assert_eq "$(quota_remaining widget "$T")" 42 || { unset WIDGET_TEST_KEY; _quota_teardown; return 1; }
   unset WIDGET_TEST_KEY
   _quota_teardown
