@@ -228,53 +228,102 @@ function firstword(x,   n, a, i) {
   return i <= n ? a[i] : ""
 }
 function base(w) { sub(/^.*\//, "", w); return w }
-# A search or a filter by the name it is run as: bare, or in a system folder.
-function filtername(w) { return w ~ /^(\/(usr\/)?(local\/)?bin\/)?([ezf]?grep|rg|g?sed|[gmn]?awk|jq|yq)$/ }
-# GROUPS: is this command, as far as it is read, one that takes a quoted word as a pattern or a program of its own: a search or a
-# filter, also behind xargs, or gh with a jq program? Only a plain spelling is: with a quote before the name, an option of a
-# wrapper's (`env -u grep bash`) or one of git's that sets something (`git -c alias.z=... z grep`), it is not.
-function filter(x,   n, a, i) {
-  sub(/^[ \t]+/, "", x); n = split(x, a, /[ \t]+/); i = 1
-  while (i <= n) {
-    if (a[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=[^\047"\\]*$/ || a[i] ~ /^(if|then|else|elif|do|while|until|!|\{|command|nohup)$/ || a[i] ~ /^(\/usr\/bin\/)?time$/) i++
-    else if (a[i] ~ /^(\/usr\/bin\/)?timeout$/ && a[i + 1] ~ /^[0-9.]+[smhd]?$/) i += 2
-    else break
+# GROUPS, and the functions down to stays(): which quoted brackets are a search's own text. Each reads by a CLOSED LIST: what is not
+# named here, or not spelled plainly, is not vouched for, and the bracket stays as it was. So a gap in a list costs a false refusal.
+# The command of <x>: CW its word and REST what follows, past keywords, `time`, `command`, `timeout 9` and assignments. 1 when there
+# is one, 0 when nothing runs (an assignment, `for f in ...`, `done`), -1 when it is not plain: a name that steers programs (PATH), or
+# a value that could stand for an option.
+function lead(x,   w, v) {
+  CW = ""; REST = ""
+  for (;;) {
+    sub(/^[ \t]+/, "", x)
+    if (x == "") return 0
+    if (match(x, /^([a-z_][a-z0-9_]*|[A-Z][A-Z0-9]?|LC_[A-Z]+|LANG|TZ)=("[^"\\]*"|\047[^\047]*\047|[^\047"\\ \t])*([ \t]+|$)/)) {
+      v = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1)
+      if (v ~ /[= \t"\047]-/) return -1
+      continue
+    }
+    match(x, /^[^ \t]+/); w = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1)
+    if (w ~ /^(done|fi|\})$/) return 0
+    if (w == "for") return x ~ /[ \t"\047]-/ ? -1 : 0
+    if (w ~ /^(\/usr\/bin\/)?timeout$/ && match(x, /^[ \t]+[0-9.]+[smhd]?[ \t]/)) x = substr(x, RLENGTH)
+    else if (w !~ /^(if|then|else|elif|do|while|until|!|\{|command|(\/usr\/bin\/)?time)$/) { CW = w; REST = x; return 1 }
   }
-  if (filtername(a[i])) return 1
-  if (a[i] == "git") {
-    for (i++; a[i] == "-C" || a[i] == "--no-pager"; i++) if (a[i] == "-C") i++
-    return a[i] == "grep"
-  }
-  if (a[i] == "gh") return x ~ /[ \t](-q|--jq)[ \t=]/
-  if (a[i] != "xargs") return 0
-  for (i++; i <= n && a[i] ~ /^-/; i++) if (a[i] ~ /^-[IdaEnPLs]$/) i++
-  return filtername(a[i])
 }
-# GROUPS: does what the line's searches and filters print stay out of every shell? They can print their quoted words (sed's and
-# awk's programs, jq's strings, a here-string), and a shell that reads those has the group unquoted. So, over the whole line:
-# - a pipe leads only into a command that prints or counts what it is given: no shell, no `read`, no compound command;
-# - nothing gives a filter's name another meaning (a function, an alias, PATH), and no second shell is told to know such groups;
-# - when the line writes a file, it reads none back into a shell: no $(...), read, source or eval, and nothing is run that could be it.
-# What stands inside a $(...), a <(...) or a heredoc is never marked at all (lex).
-function stays(   n, a, j, w, p, x, files) {
-  if (defs || s ~ /extglob|BASHOPTS|ksh/) return 0
-  n = split(out, a, "\n"); files = wrote
-  for (j = 1; j <= n; j++) {
-    w = base(firstword(a[j])); x = " " words(a[j]) " "
-    if (x ~ /^ (function|alias|hash|enable|coproc|trap) / || x ~ / (PATH|BASH_ENV)=/) return 0
-    if (w == "tee" || (w ~ /^(g?sed|yq|gawk)$/ && x ~ / (-[A-Za-z]*i|--in-place)/) || (w ~ /sed$/ && x ~ /[^A-Za-z]w [^ ]/) \
-        || (w ~ /awk$/ && a[j] ~ />/)) files = 1
-    if (ssep[j] != "|" || filter(a[j + 1])) continue
-    p = words(a[j + 1]); while (sub(/^[A-Za-z_][A-Za-z0-9_]*=[^ ]* /, "", p)) { }
-    sub(/ .*/, "", p)
-    if (base(p) !~ /^(cat|tee|wc|head|tail|sort|uniq|cut|tr|column|fold|fmt|nl|tac|rev|paste|base64|md5sum|sha1sum|sha256sum|sha512sum|diff|cmp)$/) return 0
+# Does this command, as far as it is read, take a quoted word as a pattern or a program of its own? A search or a filter, by its bare
+# name or in a system folder; `git grep`; grep behind xargs; gh with a jq program.
+function filter(x) {
+  if (lead(x) != 1) return 0
+  sub(/^\/(usr\/)?bin\//, "", CW)
+  if (CW ~ /^([ef]?grep|rg|g?sed|[gmn]?awk|jq|yq)$/) return 1
+  if (CW == "git") return REST ~ /^([ \t]+(--no-pager|-C[ \t]+("[^"\\]*"|[^ \t\047"\\]+)))*[ \t]+grep([ \t]|$)/
+  if (CW == "gh") return REST ~ /^[ \t]+(pr|api|run|issue|repo|release)[ \t]/ && REST ~ /[ \t](-q|--jq)[ \t=]/
+  return CW == "xargs" && REST ~ /^([ \t]+(-[0rt]+|-[nPL][ \t]*[0-9]+|-I[ \t]*\{\}))*[ \t]+[ef]?grep([ \t]|$)/
+}
+# A sed program of addresses, s with plain flags, and the one-letter commands that print, delete or hold: no e, w, r, label or text.
+function sedplain(t,   c, k, n, sep) {
+  for (;;) {
+    sub(/^[ \t;{}]+/, "", t)
+    if (t == "") return 1
+    while (match(t, /^([0-9]+|\$|\/([^\/\\]|\\.)*\/I?)[ \t]*[,!]?[ \t]*/)) t = substr(t, RLENGTH + 1)
+    c = substr(t, 1, 1); t = substr(t, 2)
+    if (c == "s") {
+      sep = substr(t, 1, 1)
+      if (sep !~ /[\/|#,@:%~+!_]/) return 0
+      for (k = 2; n < 2; k++) {
+        if (k > length(t)) return 0
+        c = substr(t, k, 1)
+        if (c == "\\") k++; else if (c == sep) n++
+      }
+      n = 0; t = substr(t, k)
+      if (!match(t, /^[gpiIm0-9]*/)) return 0
+      t = substr(t, RLENGTH + 1)
+    } else if (c !~ /^[pdqDPgGhHxnNl=]$/) return 0
+    if (t !~ /^([ \t;}]|$)/) return 0
   }
-  if (!files) return 1
-  if (subs) return 0
-  for (j = 1; j <= n; j++) {
-    p = firstword(a[j]); w = base(p)
-    if (runner(w) || w ~ /^(read|mapfile|readarray|select)$/ || p ~ /^\$/ || (p ~ /\// && p !~ /^\/(usr\/)?(local\/)?bin\//)) return 0
+}
+# The words after <w>, which has spellings that start a program: is each word in one piece, and none of them such a spelling?
+function careful(w, x,   t, q, seen, want, u) {
+  for (;;) {
+    sub(/^[ \t]+/, "", x)
+    if (x == "") return 1
+    if (!match(x, /^(-[Ft])?(\047[^\047]*\047|"[^"\\]*"|[^ \t\047"\\]+)([ \t]+|$)/)) return 0
+    t = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1); sub(/[ \t]+$/, "", t)
+    q = t ~ /^\047/; if (t ~ /^[\047"]/) t = substr(t, 2, length(t) - 2)
+    if (w == "sort") { if (t ~ /^--/) return 0 }
+    else if (w == "rg") { if (t ~ /^--(pre|hostname-bin)/) return 0 }
+    else if (w == "git") { if (t ~ /^(-[A-Za-z]*O|--(open|text|ext))/) return 0 }
+    else if (want == "arg") want = ""
+    else if (want == "program" || (!seen && t !~ /^-/)) {
+      if (!q && t ~ /[$`]/) return 0
+      u = t; gsub(/\|\|/, "", u)
+      if (w ~ /sed$/ ? !sedplain(t) : u ~ /system|getline|[@|]/) return 0
+      seen = 1; want = ""
+    } else if (t ~ /^-/) {
+      if (w ~ /sed$/) { if (t ~ /^-[nErsuz]*e$/) want = "program"; else if (t !~ /^-[nErsuz]*i?$/) return 0 }
+      else if (t ~ /^-[Fv]$/) want = "arg"
+      else if (t !~ /^-F/) return 0
+    }
   }
+}
+# Is this command one of the few that only print, count or look? None can run a file or a program, or put what it reads into a name.
+# What one writes to a file does not matter: nothing on the list runs it, or reads it into the shell.
+function harmless(x,   r) {
+  r = lead(x)
+  if (r < 1) return r == 0
+  sub(/^\/(usr\/)?bin\//, "", CW)
+  if (CW ~ /^(cat|head|tail|wc|cut|tr|uniq|nl|echo|printf|ls|cd|pwd|sleep|date|stat|true|false|:|test|\[|\[\[)$/) return 1
+  if (CW == "sort") return careful(CW, REST)
+  return filter(x) && (CW !~ /^(rg|git|g?sed|[gmn]?awk)$/ || careful(CW, REST))
+}
+# Does what the line's searches and filters print stay out of every shell? They can print their quoted words (a sed or awk program, a
+# jq string, a here-string), and a shell that reads those has the group unquoted. It does when every command of the line is a
+# harmless() one, no output is made into words of the line ($(...), <(...), `...`), and no function takes a filter's name.
+function stays(   n, a, j) {
+  for (j in mark) n = 1
+  if (!n || defs || subs) return 0
+  n = split(out, a, "\n")
+  for (j = 1; j <= n; j++) if (!harmless(a[j])) return 0
   return 1
 }
 # Is this command a data sink for a heredoc it reads?
@@ -302,15 +351,11 @@ function targets(x,   n, a, i, w, t, tee, r) {
   }
   return r
 }
-# A command that runs a file it is named, or makes one ready to run.
-function runner(w) {
-  return w ~ /^(chmod|bash|sh|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|source|\.|python[0-9.]*|perl|ruby|node|nodejs|php|deno|bun|awk|gawk|mawk|nawk|crontab|at|batch|eval|xargs|install)$/
-}
 # Does this command run the file <t> (or hand it to something that does)?
 function executes(x, t,   n, a, i, w) {
   w = base(firstword(x))
   if (w == t) return 1
-  if (!runner(w)) return 0
+  if (w !~ /^(chmod|bash|sh|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|source|\.|python[0-9.]*|perl|ruby|node|nodejs|php|deno|bun|awk|gawk|mawk|nawk|crontab|at|batch|eval|xargs|install)$/) return 0
   n = split(words(x), a, " ")
   for (i = 2; i <= n; i++) if (base(a[i]) == t) return 1
   return 0
@@ -381,7 +426,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
   split("", st); split("", cf); split("", pc); split("", ac); split("", cl); split("", cur); split("", qt)
   split("", hd); split("", hq); split("", hs); split("", hid); split("", hseg); split("", hc); split("", ssep); split("", tg)
   d = 0; st[0] = "T"; cf[0] = 0; pc[0] = 0; cl[0] = 0; cur[0] = ""; qt[0] = 0; ws = 1; wb = 0; out = ""
-  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark); subs = 0; defs = 0; wrote = 0
+  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark); subs = 0; defs = 0
   for (li = 1; li <= nl; li++) {
     line = L[li]; m = length(line); cont = 0
     if (hact) {
@@ -398,8 +443,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       c = substr(line, ci, 1); nx = substr(line, ci + 1, 1); pv = ci > 1 ? substr(line, ci - 1, 1) : ""; t = st[d]
       # quoted text: a separator in one handed to a shell as code ends a command
       if (t == "S" || t == "Q" || t == "D") {
-        # only the line's own commands: what a $(...) prints becomes words of the command around it, a filter's too
-        if (GROUPS && c == "(" && !cf[d] && !cl[d] && !hact && pv ~ /[@?*+!]/ && filter(cur[0])) mark[li, ci] = 1
+        if (GROUPS && c == "(" && !cf[d] && pv ~ /[@?*+!]/ && filter(cur[cl[d]])) mark[li, ci] = 1
         if (cf[d] && (c == ";" || c == "|" || c == "(" || c == ")" || (c == "&" && nx != ">" && pv != ">" && pv != "<"))) { brk(c); continue }
       }
       if (t == "S") { if (c == "\047") pop(); emit(c); continue }
@@ -492,8 +536,6 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       }
       if (c == "[") wb++
       else if (c == "]" && wb > 0) wb--
-      # a file is written (or a command fed, by >( )), unless it is /dev/null or the > only copies a descriptor
-      if (c == ">" && nx != ">" && (pv == "<" || substr(line, ci + 1) !~ /^(&[0-9-]+|[|&]?[ \t]*\/dev\/null)([ \t;&|)]|$)/)) wrote = 1
       emit(c)
       if (c == " " || c == "\t" || c == "<" || c == ">") { ws = 1; wb = 0 } else ws = 0
     }
