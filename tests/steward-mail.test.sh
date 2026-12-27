@@ -511,6 +511,25 @@ test_mail_tells_core_once_through_another_workspace_after_ten_minutes_unreadable
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
 
+# gamma's trouble is first seen in this tick, seconds after the tick began: alpha's word waits for the lock of beta's
+# mailbox before gamma is looked at. A first sight is never ten minutes old.
+test_mail_does_not_tell_core_at_a_first_sight_later_in_a_slow_tick() {
+  _mail_box || { sp_teardown; return 1; }
+  _add_ws gamma
+  _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
+  : >> "$CEL_INBOX_DIR/beta.jsonl"; : >> "$CEL_INBOX_DIR/gamma.jsonl"
+  chmod 000 "$F" "$CEL_INBOX_DIR/gamma.jsonl"
+  _trouble_since 700
+  local lock n
+  flock "$CEL_INBOX_DIR/beta.jsonl" sleep 4 & lock=$!
+  sleep 0.3
+  _mail >/dev/null 2>&1
+  wait "$lock" || true
+  n="$(jq -c 'select(.from == "steward" and ((.message // "") | test("the mailbox of gamma cannot be read")))' "$CEL_INBOX_DIR/beta.jsonl" 2>/dev/null | grep -c . || true)"
+  chmod 644 "$F" "$CEL_INBOX_DIR/gamma.jsonl"; sp_teardown
+  assert_eq "$n" 0 "core is told of gamma at its first failed look"
+}
+
 test_mail_does_not_tell_core_before_ten_minutes_unreadable() {
   _mail_box || { sp_teardown; return 1; }
   _item 1 2020-01-01T00:00:00Z w root status "hello" > "$F"
