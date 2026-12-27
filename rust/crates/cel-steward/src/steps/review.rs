@@ -29,6 +29,7 @@
 //! error ended its stream there (the rows before it were read).
 
 use super::{tsv_rows, Step};
+use crate::state::window;
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
 use std::cmp::Ordering;
@@ -66,6 +67,12 @@ fn nudge(
     key: &str,
     msg: &str,
 ) -> Step<()> {
+    // `_steward_pr_nudge` returns at once for a key recorded inside its window
+    // (its held check and its due check change nothing on that path), so the
+    // window is read here and the call is not made.
+    if t.state.recorded_within(key, window()) {
+        return Ok(());
+    }
     let ws = t.ask(&["ws_name", wsdir])?.out;
     t.b.run_env(
         crate::REUSE,

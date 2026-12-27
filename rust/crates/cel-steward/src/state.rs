@@ -274,6 +274,20 @@ impl State {
         v
     }
 
+    /// `_steward_due_recorded`: the key's last record is a whole time inside
+    /// `window` seconds of now. False without such a record, and the caller
+    /// then asks the full check.
+    pub fn recorded_within(&self, key: &str, window: i64) -> bool {
+        let Some(v) = self.value(key) else {
+            return false;
+        };
+        let whole = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+        match v.parse::<i64>() {
+            Ok(t) if whole && window >= 0 => epoch_secs() - t < window,
+            _ => false,
+        }
+    }
+
     /// `_steward_state_has <key>`.
     pub fn has(&self, key: &str) -> bool {
         std::fs::read_to_string(&self.path).is_ok_and(|t| t.lines().any(|l| key_of(l) == key))
