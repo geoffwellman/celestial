@@ -404,6 +404,129 @@ test_store_a_late_line_is_taken_once_and_said_once() {
   rm -rf "$F"
 }
 
+# A switched workspace is verified against what its switch sealed. The fixture is switched into the box folder I, its
+# files beside it: F is the fixture's folder. The store is then damaged by one statement, python doing the store's own write.
+_store_switched_box() {
+  _store_fixture
+  I="$(_store_box)"
+  cp "$F"/widget.* "$I/"
+  _store_core switch widget >/dev/null
+}
+
+_store_db() { # one statement on the box's store file of widget
+  python3 -c 'import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute(sys.argv[2])' "$I/widget.db" "$1"
+}
+
+# Mail that came since the switch is whole: the command exits 0 and says how many records of the switch are identical.
+test_store_verify_of_a_switched_workspace_with_mail_since_is_whole() {
+  _store_switched_box || { rm -rf "$F"; return 1; }
+  "$CEL_ROOT/bin/cel" inbox send ana "came since" --from steward --workspace widget >/dev/null || { rm -rf "$F"; return 1; }
+  "$CEL_ROOT/bin/cel" inbox send bo "came since too" --from steward --workspace widget >/dev/null || { rm -rf "$F"; return 1; }
+  local out rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "widget: the 7 records of the switch are identical, 2 came since; 2 cursors, none behind their place" || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "total: 1 mailboxes, 7 records, 2 cursors - identical" || { echo "$out"; rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# A reader's place moved forward and a mail resolved since the switch are not differences.
+test_store_verify_of_a_switched_workspace_with_a_read_and_a_resolution_since_is_whole() {
+  _store_switched_box || { rm -rf "$F"; return 1; }
+  "$CEL_ROOT/bin/cel" inbox read --for ana --workspace widget >/dev/null || { rm -rf "$F"; return 1; }
+  _store_db "INSERT INTO mail (off, raw, rec, nl) SELECT (SELECT off + length(CAST(raw AS BLOB)) + nl FROM mail ORDER BY seq DESC LIMIT 1), '{\"id\":\"1700000000000000050\",\"ts\":\"2026-12-02T12:00:00+11:00\",\"to\":\"ana\",\"from\":\"steward\",\"kind\":\"decision\",\"message\":\"approve the gizmo?\"}', 1, 1" || { rm -rf "$F"; return 1; }
+  "$CEL_ROOT/bin/cel" inbox resolve 1700000000000000050 --by ana --workspace widget >/dev/null || { rm -rf "$F"; return 1; }
+  local out rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$F"; return 1; }
+  # the read gave its reader a place of its own since the switch: a reader that came since, not a difference
+  assert_contains "$out" "widget: the 7 records of the switch are identical, 2 came since; 3 cursors, none behind their place" || { echo "$out"; rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# A record of before the switch that the store changed, lost or doubled is DIFFERENT, and the command exits 1.
+test_store_verify_of_a_switched_workspace_names_a_changed_record() {
+  _store_switched_box || { rm -rf "$F"; return 1; }
+  _store_db "UPDATE mail SET raw = replace(raw, 'id 3 steps back', 'id 3 was changed') WHERE raw LIKE '%steps back%'" || { rm -rf "$F"; return 1; }
+  local out rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: a record of before the switch is changed in the store: the files have" || { echo "$out"; rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+test_store_verify_of_a_switched_workspace_names_a_missing_record() {
+  _store_switched_box || { rm -rf "$F"; return 1; }
+  _store_db "DELETE FROM mail WHERE raw LIKE '%steps back%'" || { rm -rf "$F"; return 1; }
+  local out rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: a record of before the switch is missing from the store" || { echo "$out"; rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+test_store_verify_of_a_switched_workspace_names_a_doubled_record() {
+  _store_switched_box || { rm -rf "$F"; return 1; }
+  _store_db "INSERT INTO mail (off, raw, rec, nl) SELECT (SELECT off + length(CAST(raw AS BLOB)) + nl FROM mail ORDER BY seq DESC LIMIT 1), raw, rec, nl FROM mail WHERE raw LIKE '%steps back%'" || { rm -rf "$F"; return 1; }
+  local out rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: a record of before the switch is doubled in the store" || { echo "$out"; rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# A reader's place that went back is DIFFERENT; one the store lost is too.
+test_store_verify_of_a_switched_workspace_names_a_position_gone_back_or_lost() {
+  _store_switched_box || { rm -rf "$F"; return 1; }
+  _store_db "UPDATE cursor SET body = '1700000000000000003' WHERE name = 'ana'" || { rm -rf "$F"; return 1; }
+  local out rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: cursor ana went back" || { echo "$out"; rm -rf "$F"; return 1; }
+  _store_db "DELETE FROM cursor WHERE name = 'ana'" || { rm -rf "$F"; return 1; }
+  rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: cursor ana is in the files but not in the store" || { echo "$out"; rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# A late writer's line, written after the seal, is DIFFERENT until reconcile takes it, and then the workspace is whole.
+test_store_verify_of_a_switched_workspace_is_different_for_a_late_line_until_reconcile_takes_it() {
+  _store_fixture
+  I="$(_store_box)"
+  cp "$F"/widget.* "$I/"
+  exec 7>>"$I/widget.jsonl"
+  _store_core switch widget >/dev/null || { exec 7>&-; rm -rf "$F"; return 1; }
+  printf '%s\n' '{"id":"1700000000000000042","ts":"2026-12-02T10:00:00+11:00","to":"ana","from":"late","kind":"status","message":"a late writer"}' >&7
+  exec 7>&-
+  local out rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$F"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: a line the files gained after the switch sealed them is not in the store" || { echo "$out"; rm -rf "$F"; return 1; }
+  _store_core reconcile widget >/dev/null || { rm -rf "$F"; return 1; }
+  rc=0
+  out="$(_store verify --from "$I" --workspace widget 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; rm -rf "$F"; return 1; }
+  rm -rf "$F"
+}
+
+# A workspace the files hold keeps the strict comparison: a line only the store has is DIFFERENT, and the store is named.
+test_store_verify_of_a_workspace_the_files_hold_names_a_line_only_the_store_has() {
+  _store_fixture
+  local S out rc=0; S="$(mktemp -d)"
+  _store import --from "$F" --to "$S" >/dev/null || { rm -rf "$F" "$S"; return 1; }
+  python3 -c 'import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("INSERT INTO mail (off, raw, rec, nl) SELECT (SELECT off + length(CAST(raw AS BLOB)) + nl FROM mail ORDER BY seq DESC LIMIT 1), ?, 1, 1 FROM mail LIMIT 1", (sys.argv[2],))' "$S/widget.db" '{"id":"1700000000000000011","ts":"2026-12-02T11:00:00+11:00","to":"ana","from":"steward","kind":"status","message":"store only"}' || { rm -rf "$F" "$S"; return 1; }
+  out="$(_store verify --from "$F" --to "$S" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; rm -rf "$F" "$S"; return 1; }
+  assert_contains "$out" "DIFFERENT widget: the store has line 9" || { echo "$out"; rm -rf "$F" "$S"; return 1; }
+  rm -rf "$F" "$S"
+}
+
 # A store that is damaged is refused by every reader, and comes back from its copy with the mail that was in its log alone.
 test_store_a_damaged_store_is_restored_from_its_copy_and_a_whole_one_is_left() {
   _store_fixture

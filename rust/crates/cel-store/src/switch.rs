@@ -224,6 +224,7 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     // store is in charge, or a restore could put that mail back.
     copy::forget(dir, ws)?;
     let undo = seal(dir, &store, ws)?;
+    let sealed = sealed_mode_keys(ws, &undo);
     // The import recorded each file's length and hash, and a back compares them:
     // a file that lost its last lines to a power cut would refuse every back.
     if let Err(e) = durable::sync(dir, ws) {
@@ -232,7 +233,7 @@ pub fn switch(dir: &Path, ws: &str) -> io::Result<Result<String, String>> {
     }
     kill_at("sealed");
     pause_at("sealed");
-    if let Err(e) = set_store_in_charge(&store, ws) {
+    if let Err(e) = set_store_in_charge(&store, ws, &sealed) {
         // The commit may have taken effect although it reported an error. The
         // holder is asked before anything is undone: the store's own answer
         // decides whether the files are unsealed.
@@ -339,7 +340,7 @@ fn record_cursor_modes(store: &Store, ws: &str, modes: &[(PathBuf, u32)]) -> io:
     commit_or_roll_back(&conn, done, "modes")
 }
 
-fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
+fn set_store_in_charge(store: &Store, ws: &str, sealed: &[String]) -> io::Result<()> {
     let conn = store.open_write(ws)?;
     conn.execute_batch("BEGIN IMMEDIATE").io()?;
     let done = (|| -> io::Result<()> {
@@ -349,6 +350,16 @@ fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
         db::meta_put(&conn, "authority", "store")?;
         conn.execute("DELETE FROM meta WHERE key = 'written'", [])
             .io()?;
+        // A cursor record whose file this seal did not seal is stale: a migrate removed the
+        // file after a back, and nothing else ever clears the record. It goes here, in the
+        // transaction that sets the store in charge, so a switch that fails before this
+        // commit keeps every record it found.
+        for key in db::meta_keys(&conn, "mode:")? {
+            if !sealed.contains(&key) {
+                conn.execute("DELETE FROM meta WHERE key = ?1", [&key])
+                    .io()?;
+            }
+        }
         Ok(())
     })();
     commit_or_roll_back(&conn, done, "store in charge")?;
@@ -357,6 +368,18 @@ fn set_store_in_charge(store: &Store, ws: &str) -> io::Result<()> {
         return Err(io::Error::other("the commit reported an I/O error"));
     }
     Ok(())
+}
+
+/// The `mode:` keys of the cursor files a seal sealed: the mode records a switch keeps. A
+/// mailbox's and an archive's records are the import's, which keeps them in step with their
+/// files (it removes one when its file is gone), so they are not in this list.
+fn sealed_mode_keys(ws: &str, sealed: &[(PathBuf, u32)]) -> Vec<String> {
+    sealed
+        .iter()
+        .filter_map(|(p, _)| p.file_name().and_then(|n| n.to_str()))
+        .map(|name| mode_key(ws, name))
+        .filter(|k| k.starts_with("mode:"))
+        .collect()
 }
 
 /// Ends a transaction. `what` names the commit in a test's trace: one that

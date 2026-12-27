@@ -47,7 +47,9 @@ A closed file is opened by a reader for a moment, with its owner's read bit
 added, under a lock on the inbox folder itself (`flock` on the folder, taken for
 a chmod and an open only). Every change of a mailbox, archive or cursor mode
 takes that lock too. No reader keeps the read bit on for longer, `cel store
-verify` included: it opens each file the same way.
+verify` included: it opens each file the same way. A verify of a switched
+workspace compares the store with what the switch sealed, not with what came
+since (inbox.md, `cel store verify`).
 A reconcile during a back takes the line and leaves the back open: the store
 stays in charge until `cel store back <ws>` finishes it.
 

@@ -18,8 +18,9 @@ const USAGE: &str = "cel store - the inbox's mailboxes, one SQLite file per work
                                 time; a workspace changed in the store since its last import is refused,
                                 unless --replace names it: the files win
   cel store verify [--from DIR] [--to DIR] [--workspace WS]...
-                                check the store files against the files, workspace by workspace: each
-                                record, then what the readers see
+                                check the store files against the files, workspace by workspace: a switched
+                                workspace against what its switch sealed (what came since is no difference);
+                                any other record by record, then what the readers see
   cel store export [--from DIR] --to DIR [--workspace WS]...
                                 write the store back as files, byte for byte
   cel store switch <ws>         the store takes one workspace's mail in charge: import, verify, seal the

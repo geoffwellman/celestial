@@ -27,8 +27,9 @@
 
 use crate::switch::kill_at;
 use cel_format::lock;
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -36,7 +37,7 @@ use std::path::Path;
 /// A missing file is `NotFound`, and one of another mode that its owner may not
 /// read is `PermissionDenied`, as a plain open says.
 pub(crate) fn open_read(path: &Path) -> io::Result<File> {
-    match File::open(path) {
+    match open_quiet(path) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
         opened => return opened,
     }
@@ -45,10 +46,10 @@ pub(crate) fn open_read(path: &Path) -> io::Result<File> {
     if mode & 0o777 != 0 {
         // Not closed: a back has given it its mode meanwhile, or somebody set a
         // mode that keeps its owner out, and a plain open answers for both.
-        return File::open(path);
+        return open_quiet(path);
     }
     fs::set_permissions(path, Permissions::from_mode(mode | 0o400))?;
-    let opened = File::open(path);
+    let opened = open_quiet(path);
     // A kill here is the test of this window: the file is left at 0400, which is
     // readable by its owner and not writable, and the next look closes it.
     kill_at("open-closed");
@@ -72,6 +73,35 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// `O_NOATIME` (Linux): a read through the descriptor leaves the file's access time as it
+/// was. The kernel allows it to the file's owner and refuses others with EPERM.
+#[cfg(target_os = "linux")]
+const O_NOATIME: i32 = 0o1_000_000;
+#[cfg(not(target_os = "linux"))]
+const O_NOATIME: i32 = 0;
+
+/// The errno of a refused `O_NOATIME`.
+const EPERM: i32 = 1;
+
+/// Opens `path` for reading without moving its access time, where the kernel lets the
+/// owner do so. Where it refuses (EPERM: another owner, or a file system that keeps no
+/// such flag), the file is opened as a plain open does, so no reader fails for it.
+/// Cel's readers of a closed file come here, so the access time that core watches is
+/// moved only by somebody else's read.
+pub(crate) fn open_quiet(path: &Path) -> io::Result<File> {
+    open_quiet_with(path, |p, flags| {
+        OpenOptions::new().read(true).custom_flags(flags).open(p)
+    })
+}
+
+/// [`open_quiet`] with the open made by `open`, which takes the flags to open with.
+fn open_quiet_with(path: &Path, open: impl Fn(&Path, i32) -> io::Result<File>) -> io::Result<File> {
+    match open(path, O_NOATIME) {
+        Err(e) if e.raw_os_error() == Some(EPERM) => open(path, 0),
+        opened => opened,
+    }
 }
 
 /// Sets `path`'s mode, under the folder's lock (see the module comment).
@@ -198,6 +228,101 @@ mod tests {
             t.join().unwrap();
         }
         assert_eq!(bits(&p), 0o000);
+    }
+
+    /// Whether an ordinary read moves an access time in this folder's file system. Where it
+    /// does not (a mount with noatime, say), nothing the access-time tests check can fail, so
+    /// they step aside and say so, as the root tests do.
+    fn probe_moves_atime(tag: &str) -> bool {
+        let p = file(tag, "{}\n", 0o644);
+        touch_m(&p, "3 days ago");
+        touch_a(&p, "4 days ago");
+        let was = atime(&p);
+        std::fs::read(&p).unwrap();
+        atime(&p) != was
+    }
+
+    /// `touch -m -d <when> <p>`, run by the owner.
+    fn touch_m(p: &Path, when: &str) {
+        let ok = std::process::Command::new("/usr/bin/touch")
+            .args(["-m", "-d", when])
+            .arg(p)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "touch -m -d {when} {}", p.display());
+    }
+
+    /// A closed file read by cel leaves its access time as it was: the read is made with
+    /// O_NOATIME, which the owner may use.
+    #[test]
+    fn a_cel_read_of_a_closed_file_leaves_its_access_time_as_it_was() {
+        if !probe_moves_atime("probe-quiet") {
+            eprintln!(
+                "(an ordinary read moves no access time on this file system: not asked here)"
+            );
+            return;
+        }
+        let p = file("quiet", "{}\n", 0o000);
+        touch_a(&p, "2 days ago");
+        let was = atime(&p);
+        let mut text = String::new();
+        open_read(&p).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "{}\n");
+        assert_eq!(atime(&p), was, "cel's read does not move the access time");
+        assert_eq!(bits(&p), 0o000, "and the file is closed again");
+    }
+
+    /// An ordinary read moves the access time (relatime: the access time is older than the
+    /// modification time, so the read must set it), and cel's read of the same file does not.
+    #[test]
+    fn an_ordinary_read_moves_the_access_time_and_a_cel_read_does_not() {
+        if !probe_moves_atime("probe-ordinary") {
+            eprintln!(
+                "(an ordinary read moves no access time on this file system: not asked here)"
+            );
+            return;
+        }
+        let p = file("ordinary", "{}\n", 0o644);
+        touch_m(&p, "3 days ago");
+        touch_a(&p, "4 days ago");
+        let was = atime(&p);
+        std::fs::read(&p).unwrap();
+        assert!(atime(&p) > was, "an ordinary read moves it");
+        touch_a(&p, "4 days ago");
+        let was = atime(&p);
+        let mut text = String::new();
+        open_read(&p).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(atime(&p), was, "cel's read leaves it");
+    }
+
+    /// Where the kernel refuses O_NOATIME (EPERM), the file is opened as a plain open does,
+    /// once more; any other refusal is returned as it is, from one attempt.
+    #[test]
+    fn where_the_kernel_refuses_o_noatime_the_open_is_a_plain_one() {
+        let p = file("refused", "{}\n", 0o644);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let opened = open_quiet_with(&p, |path, flags| {
+            seen.borrow_mut().push(flags);
+            if flags != 0 {
+                return Err(io::Error::from_raw_os_error(EPERM));
+            }
+            File::open(path)
+        });
+        assert!(opened.is_ok(), "the plain open still answers");
+        assert_eq!(*seen.borrow(), vec![O_NOATIME, 0]);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let e = open_quiet_with(&p, |_, flags| {
+            seen.borrow_mut().push(flags);
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        })
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            *seen.borrow(),
+            vec![O_NOATIME],
+            "one attempt for any other error"
+        );
     }
 
     #[test]

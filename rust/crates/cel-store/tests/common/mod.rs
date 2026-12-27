@@ -341,6 +341,25 @@ pub fn run(dir: &Path, verb: &str) -> Ran {
 
 pub const WS: &str = "w";
 
+/// Line 2 of the seed's mailbox: a record of before the switch that a test may move.
+pub const STEPS_BACK: &str =
+    r#"{"id":"900","ts":"t","to":"root","from":"ana","kind":"decision","message":"steps back"}"#;
+
+/// Moves the seed's `steps back` record from the mailbox to the archive, as `cel inbox
+/// prune` does: the archive gets the line, the mailbox loses it.
+pub fn prune_steps_back(d: &Path) {
+    let mb = mixed::open(d);
+    let held = mb.hold(WS).unwrap();
+    held.archive(format!("{STEPS_BACK}\n").as_bytes()).unwrap();
+    let kept: String = String::from_utf8(mb.bytes(WS).unwrap())
+        .unwrap()
+        .lines()
+        .filter(|l| *l != STEPS_BACK)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    held.rewrite(kept.as_bytes()).unwrap();
+}
+
 pub fn folder(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("cel-store-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);

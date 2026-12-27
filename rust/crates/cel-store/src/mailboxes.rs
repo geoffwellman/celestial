@@ -38,7 +38,7 @@ pub(crate) fn cursor_name(recipient: &str, reader: Option<&str>) -> String {
 /// Every cursor name of the workspace, in the order the files sort: by the
 /// file name `<ws>.<name>.cursor`, which is `<name>.cursor` once `<ws>.` is
 /// set aside.
-fn cursor_names(c: &Connection) -> io::Result<Vec<String>> {
+pub(crate) fn cursor_names(c: &Connection) -> io::Result<Vec<String>> {
     let mut st = c.prepare("SELECT name FROM cursor").io()?;
     let mut names = st
         .query_map([], |r| r.get::<_, String>(0))
@@ -57,6 +57,17 @@ pub(crate) fn cursor_body(c: &Connection, name: &str) -> io::Result<Option<Strin
     )
     .optional()
     .io()
+}
+
+/// Every cursor of the store with its place, by name, in the order [`cursor_names`] gives.
+pub(crate) fn cursor_places(c: &Connection) -> io::Result<Vec<(String, Cursor)>> {
+    cursor_names(c)?
+        .into_iter()
+        .map(|n| {
+            let body = cursor_body(c, &n)?.unwrap_or_default();
+            Ok((n, Cursor::parse(&body)))
+        })
+        .collect()
 }
 
 /// The lines of `bytes` as text, each with whether a newline ended it: the
