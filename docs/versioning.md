@@ -97,9 +97,17 @@ update starts - stops before it writes, fetches or logs anything, and exits 1.
 Its last line names who placed the hold, why, until when and who can lift it.
 An agent, core, a script and a timer are refused alike. `--check` and `--check --agents` go on and
 name the hold. `--rollback` goes on too and says that the hold stands, since a
-rollback is a repair. A line that names two modes (`--check --rollback`, `--rollback --components`)
+rollback is a repair. When it goes back to a build from before holds existed, that
+build would update over the hold, so each agent that may update is told by mail
+before the move, and the rollback's last line says it too: do not run `cel update`
+until the hold's end. A line that names two modes (`--check --rollback`, `--rollback --components`)
 is refused with or without a hold: a line takes one mode. `cel setup` installs no other version of cel while a hold
 stands either; it stops at that step, so the steps after it do not run.
+
+A hold can be placed while an update runs. The update looks again as the last thing
+before it moves the plane, and stops there when a hold stands: nothing has moved, and
+what it fetched or built stays for the next one. An update that has already moved the
+plane finishes. `cel update hold` says so when it finds an update running.
 
 Only the owner updates in spite of a hold, and only by naming it:
 `cel update --despite <id>`, the id the refusal shows. That update is recorded in

@@ -65,6 +65,9 @@ _update_move() { # <target commit> <ff|reset>
   fi
   _update_before_wait
   rt_switch_hold || return 1
+  # THE LAST LOOK (update-hold.sh _uh_move_refusal): a hold placed while this update ran stops it here, before the plane moves.
+  # A rollback is a repair and does not come here.
+  if [ "$2" = ff ] && ! _uh_move_refusal; then rt_switch_release; return 1; fi
   if [ "$(git -C "$CEL_ROOT" rev-parse HEAD)" != "$before" ] || [ -n "$(git -C "$CEL_ROOT" status --porcelain 2>/dev/null)" ]; then
     rt_switch_release
     c_err "the plane changed while the runtime for $short was built, so nothing moved - rerun cel update (the build is kept)"
@@ -1160,7 +1163,7 @@ _update_check_version() { # read-only; exit 1 when behind so scripts can test it
 }
 
 _update_rollback() {
-  local prev
+  local prev stranded=0
   _uh_rollback_line
   prev="$(tr -d '[:space:]' <"$(_update_dir)/previous" 2>/dev/null)" || true
   if [ -z "$prev" ] && [ ! -s "$(_update_dir)/agents-previous.json" ]; then die "no previous build recorded in $(_update_dir)/previous - nothing to roll back to"; fi
@@ -1168,6 +1171,8 @@ _update_rollback() {
     _update_require_pristine
     _update_mail_before_rollback "$prev" || return 1
     _update_disk_before_rollback "$prev" || return 1
+    # A build that knows no hold would install over one that stands: it is said to each agent before the move, and last below
+    if _uh_rollback_strands "$prev"; then stranded=1; _uh_rollback_strand_mail; fi
     # The kept folder for that commit is switched to with the checkout, in
     # one step: no network, no rebuild unless the folder was pruned (then it
     # is built first, and a failed build moves nothing). The pass runs in
@@ -1180,6 +1185,7 @@ _update_rollback() {
     c_ok "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD) (v$(cel_version))"
   fi
   _update_agents_rollback || return 1
+  if [ "$stranded" = 1 ]; then _uh_rollback_last_line; fi
   return 0
 }
 

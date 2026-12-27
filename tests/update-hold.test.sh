@@ -24,6 +24,8 @@ _uh_fixture() { # -> T, ROOT (the plane, in a workspace), ORIGIN, LOG; CEL_ROOT 
   git -C "$ROOT" config user.name tester
   printf '# Changelog\n\n## [0.1.0] - 2026-01-01\n\n### Added\n- alpha groundwork\n' >"$ROOT/CHANGELOG.md"
   printf '0.1.0\n' >"$ROOT/VERSION"
+  # the first release carries the hold library only when a test asks for a previous build that knows holds (_UH_PREV_HAS_HOLD=1)
+  [ -z "${_UH_PREV_HAS_HOLD:-}" ] || { mkdir -p "$ROOT/lib" && cp "$_UH_REPO/lib/update-hold.sh" "$ROOT/lib/update-hold.sh"; }
   git -C "$ROOT" add -A
   git -C "$ROOT" commit -qm 'release 0.1.0'
   git -C "$ROOT" tag v0.1.0
@@ -713,5 +715,218 @@ test_p5_the_dashboard_says_only_the_time_when_the_hold_ends_today() {
   page="$(_uh_p5_page "$e")" || { echo "the dashboard did not start"; _uh_cleanup; return 1; }
   assert_contains "$page" "update held until 23:59" || { echo "no time on a hold ending today"; _uh_cleanup; return 1; }
   case "$page" in *"update held until $(date +%Y-%m-%d)"*) echo "a date on a hold ending today"; _uh_cleanup; return 1 ;; esac
+  _uh_cleanup
+}
+
+# p6: A ROLLBACK TO A BUILD THAT KNOWS NO HOLD. The build a rollback goes back to has no lib/update-hold.sh, and a hold stands:
+# the rollback goes on under the hold (rc 0, the plane moves), each agent that may update is told once BEFORE the move, and the
+# rollback's last line says the hold is no longer kept.
+test_p6_a_rollback_to_a_build_without_the_hold_file_is_told_before_the_move_and_said_last() {
+  _uh_fixture
+  cmd_update >/dev/null 2>&1 || { _uh_cleanup; return 1; } # v0.2.0; its previous, v0.1.0, has no lib/update-hold.sh
+  _as_owner; _uh_place "quiet day" +2h
+  local id out rc=0
+  id="$(_uh_id)"
+  : >"$MAIL"
+  eval "$(declare -f _update_move | sed '1s/^_update_move /_update_move_real /')"
+  _update_move() { cp "$MAIL" "$T/mail.at-move"; _update_move_real "$@"; }
+  _as_script
+  out="$(cmd_update --rollback 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "the rollback was refused: $out"; _uh_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$(git -C "$ROOT" rev-parse v0.1.0^{commit})" || { echo "the rollback did not move"; _uh_cleanup; return 1; }
+  assert_eq "$(grep -c "fp update-hold-$id-rollback" "$T/mail.at-move")" 4 || { echo "not each told once before the move:"; cat "$T/mail.at-move"; _uh_cleanup; return 1; }
+  assert_eq "$(grep -c "fp update-hold-$id-rollback" "$MAIL")" 4 || { echo "told more than once:"; cat "$MAIL"; _uh_cleanup; return 1; }
+  assert_contains "$(_uh_last "$out")" "no longer kept by cel" || { echo "the last line: $(_uh_last "$out")"; _uh_cleanup; return 1; }
+  assert_contains "$(_uh_last "$out")" "do not run cel update until" || { _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+# p6: a previous build that has the hold file: the rollback says nothing of the kind and tells nobody.
+test_p6_a_rollback_to_a_build_with_the_hold_file_says_nothing_and_tells_nobody() {
+  _UH_PREV_HAS_HOLD=1 _uh_fixture
+  cmd_update >/dev/null 2>&1 || { _uh_cleanup; return 1; }
+  _as_owner; _uh_place "quiet day" +2h
+  local out rc=0
+  : >"$MAIL"
+  _as_script
+  out="$(cmd_update --rollback 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { _uh_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$(git -C "$ROOT" rev-parse v0.1.0^{commit})" || { _uh_cleanup; return 1; }
+  case "$out" in *"no longer kept"*) echo "said for a build that knows holds: $out"; _uh_cleanup; return 1 ;; esac
+  [ ! -s "$MAIL" ] || { echo "mail for a build that knows holds: $(cat "$MAIL")"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+# p6: an unreadable hold file at a rollback to a build without the file: told as unreadable, once each, and said last.
+test_p6_an_unreadable_hold_rolled_back_to_a_build_without_the_file_is_told_and_said_last() {
+  _uh_fixture
+  cmd_update >/dev/null 2>&1 || { _uh_cleanup; return 1; }
+  mkdir -p "$CEL_UPDATE_DIR" && printf 'not a hold\n' >"$CEL_UPDATE_DIR/hold.json"
+  : >"$MAIL"
+  local out rc=0
+  _as_script
+  out="$(cmd_update --rollback 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { _uh_cleanup; return 1; }
+  assert_eq "$(grep -c 'fp update-hold-unreadable-rollback' "$MAIL")" 4 || { echo "not each told once: $(cat "$MAIL")"; _uh_cleanup; return 1; }
+  assert_contains "$(_uh_last "$out")" "cannot be read" || { _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+
+# p7: A HOLD PLACED WHILE AN UPDATE RUNS. The update reads the hold at its start; the build takes minutes. The last look before the
+# plane moves, under the switch lock, refuses a hold that stands then (nothing moved; what was built stays), and lets an accepted
+# --despite of this hold through. The build is stubbed: nothing is compiled or installed.
+_uh_p7_stub_build() { # <what the build does, as a shell command>: the runtime steps of the move, with the build's own work replaced
+  eval "rt_build() { $1; return 0; }"
+  rt_install_folder() { return 0; }
+  rt_switch() { return 0; }
+}
+test_p7_a_hold_placed_while_an_update_builds_stops_it_before_the_plane_moves() {
+  _uh_fixture
+  _uh_p7_stub_build '( _as_core; cmd_update hold --why "core'"'"'s quiet day" --until +3h ) >/dev/null 2>&1'
+  _as_owner
+  local out rc=0 head
+  head="$(git -C "$ROOT" rev-parse HEAD)"
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "the update went on under a hold placed during it: $out"; _uh_cleanup; return 1; }
+  assert_contains "$out" "placed while this update ran" || { echo "$out"; _uh_cleanup; return 1; }
+  assert_contains "$out" "what was fetched or built stays in place" || { _uh_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$head" || { echo "the plane moved"; _uh_cleanup; return 1; }
+  [ ! -s "$LOG" ] || { echo "the update ran past the refusal: $(cat "$LOG")"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+test_p7_an_accepted_despite_is_stopped_by_a_second_hold_placed_during_the_update() {
+  _uh_fixture
+  _as_owner; _uh_place "first" +2h
+  local id1 out rc=0 head
+  id1="$(_uh_id)"
+  _uh_p7_stub_build '( _as_core; cmd_update lift; cmd_update hold --why "second" --until +3h ) >/dev/null 2>&1'
+  head="$(git -C "$ROOT" rev-parse HEAD)"
+  _as_owner
+  out="$(cmd_update --despite "$id1" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "the update went on past a second hold: $out"; _uh_cleanup; return 1; }
+  assert_contains "$out" "second" || { echo "$out"; _uh_cleanup; return 1; }
+  assert_eq "$(jq -r .why "$CEL_UPDATE_DIR/hold.json")" second || { _uh_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$head" || { echo "the plane moved"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+test_p7_an_unreadable_hold_file_at_the_move_stops_it() {
+  _uh_fixture
+  _uh_p7_stub_build 'mkdir -p "$CEL_UPDATE_DIR"; printf "not a hold\n" >"$CEL_UPDATE_DIR/hold.json"'
+  _as_owner
+  local out rc=0 head
+  head="$(git -C "$ROOT" rev-parse HEAD)"
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "the update went on past an unreadable hold: $out"; _uh_cleanup; return 1; }
+  assert_contains "$out" "cannot be read" || { echo "$out"; _uh_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$head" || { _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+test_p7_a_hold_placed_after_the_move_does_not_stop_the_update() {
+  _uh_fixture
+  _update_reapply() { ( _as_core; cmd_update hold --why "after the move" --until +3h ) >/dev/null 2>&1; printf 'reapply\n' >>"$LOG"; }
+  _as_owner
+  local rc=0
+  cmd_update >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { echo "a hold placed after the move stopped the update"; _uh_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$(git -C "$ROOT" rev-parse v0.2.0^{commit})" || { echo "the update did not finish"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+
+# p8: THE HOLD'S COUNTS ARE DECIMAL. +08h is eight hours and +010h ten (a leading zero was read as octal).
+test_p8_the_counts_are_decimal_in_hours_and_days() {
+  _uh_fixture
+  local now
+  now="$(_uh_now)"
+  assert_eq "$(_uh_parse_until +08h)" $((now + 8 * 3600)) || { _uh_cleanup; return 1; }
+  assert_eq "$(_uh_parse_until +010h)" $((now + 10 * 3600)) || { _uh_cleanup; return 1; }
+  assert_eq "$(_uh_parse_until +08d)" $((now + 8 * 86400)) || { _uh_cleanup; return 1; }
+  assert_eq "$(_uh_parse_until +010d)" $((now + 10 * 86400)) || { _uh_cleanup; return 1; }
+  assert_eq "$(_uh_parse_until +0h)" "$now" || { _uh_cleanup; return 1; }
+  _as_owner
+  cmd_update hold --why "ten hours" --until +010h >/dev/null 2>&1 || { echo "a +010h hold was refused"; _uh_cleanup; return 1; }
+  assert_eq "$(jq -r .until_epoch "$CEL_UPDATE_DIR/hold.json")" $((now + 10 * 3600)) || { _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+
+# p8: AN UNWRITABLE HISTORY does not fail a change: the hold file is what counts. Placed, lifted and ended, each is in place,
+# told to the agents, and the history's failure is said.
+test_p8_an_unwritable_history_is_said_and_the_hold_still_stands_placed_lifted_and_ended() {
+  _uh_fixture
+  mkdir -p "$CEL_UPDATE_DIR" && mkdir "$(_uh_history_file)" # the history file is a directory: every append fails
+  _as_owner
+  local out rc=0 id now
+  out="$(cmd_update hold --why "quiet day" --until +2h 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "placing failed: $out"; _uh_cleanup; return 1; }
+  assert_contains "$out" "history" || { echo "the history failure is not said: $out"; _uh_cleanup; return 1; }
+  id="$(_uh_id)"
+  assert_eq "$(jq -r .placed_by "$CEL_UPDATE_DIR/hold.json")" owner || { _uh_cleanup; return 1; }
+  assert_eq "$(grep -c "fp update-hold-$id-placed" "$MAIL")" 4 || { echo "placed not told to each: $(cat "$MAIL")"; _uh_cleanup; return 1; }
+  rc=0; out="$(cmd_update lift 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "lifting failed: $out"; _uh_cleanup; return 1; }
+  [ ! -e "$CEL_UPDATE_DIR/hold.json" ] || { echo "the lift left the hold"; _uh_cleanup; return 1; }
+  assert_contains "$out" "history" || { _uh_cleanup; return 1; }
+  assert_eq "$(grep -c "fp update-hold-$id-lifted" "$MAIL")" 4 || { echo "lifted not told to each"; _uh_cleanup; return 1; }
+  _as_owner; cmd_update hold --why "ends" --until +2h >/dev/null 2>&1
+  id="$(_uh_id)"; now="$(_uh_now)"
+  out="$(CEL_UPDATE_HOLD_NOW=$((now + 3 * 3600)) _update_hold_sweep 2>&1)"
+  [ ! -e "$CEL_UPDATE_DIR/hold.json" ] || { echo "the ended hold is still there"; _uh_cleanup; return 1; }
+  assert_eq "$(grep -c "fp update-hold-$id-ended" "$MAIL")" 4 || { echo "ended not told to each"; _uh_cleanup; return 1; }
+  assert_contains "$out" "history" || { echo "$out"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+
+# p8: A LIFT THAT FINDS ANOTHER HOLD STANDING says so and tells no lift: the hold it named was lifted by someone else while the
+# look was made, and a newer one is in its place.
+test_p8_a_lift_that_finds_another_hold_standing_tells_no_lift() {
+  _uh_fixture
+  _as_owner; _uh_place "first" +2h
+  local id1 out rc=0
+  id1="$(_uh_id)"
+  eval "$(declare -f _uh_edit | sed '1s/^_uh_edit /_uh_edit_real /')"
+  _uh_edit() {
+    if [ -z "${_P8_RACED:-}" ]; then _P8_RACED=1; ( _as_core; cmd_update lift; cmd_update hold --why "second" --until +3h ) >/dev/null 2>&1; fi
+    _uh_edit_real "$@"
+  }
+  _as_owner
+  out="$(cmd_update lift 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "the lift of a hold that is gone went through: $out"; _uh_cleanup; return 1; }
+  assert_contains "$out" "not lifted" || { echo "$out"; _uh_cleanup; return 1; }
+  assert_eq "$(jq -r .why "$CEL_UPDATE_DIR/hold.json")" second || { _uh_cleanup; return 1; }
+  assert_eq "$(grep -c "fp update-hold-$id1-lifted" "$MAIL")" 4 || { echo "a lift was told for the hold that was not lifted here:"; cat "$MAIL"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+# p8: AN END THAT FINDS A NEWER HOLD STANDING tells no "ended": the expired hold it named was replaced while the sweep looked.
+test_p8_an_end_that_finds_a_newer_hold_standing_tells_no_ended() {
+  _uh_fixture
+  _as_owner; _uh_place "first" +2h
+  local id1 now
+  id1="$(_uh_id)"; now="$(_uh_now)"
+  eval "$(declare -f _uh_edit | sed '1s/^_uh_edit /_uh_edit_real /')"
+  _uh_edit() {
+    if [ -z "${_P8_RACED:-}" ]; then _P8_RACED=1; rm -f "$CEL_UPDATE_DIR/hold.json"; ( _as_core; cmd_update hold --why "newer" --until +3h ) >/dev/null 2>&1; fi
+    _uh_edit_real "$@"
+  }
+  CEL_UPDATE_HOLD_NOW=$((now + 3 * 3600)) _update_hold_sweep >/dev/null 2>&1
+  assert_eq "$(jq -r .why "$CEL_UPDATE_DIR/hold.json")" newer || { echo "the newer hold went"; _uh_cleanup; return 1; }
+  assert_eq "$(grep -c "fp update-hold-$id1-ended" "$MAIL")" 0 || { echo "an end was told for the hold that was replaced:"; cat "$MAIL"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
+
+# p9: `cel update hold` says it when an update is running as the hold is placed: it stops before it moves the plane, or finishes
+# once it has moved (lib/rt.sh _rt_update_pids names the running updates).
+test_p9_placing_a_hold_while_an_update_runs_says_what_the_update_does() {
+  _uh_fixture
+  local out
+  _rt_update_pids() { printf '4242\n'; }
+  _as_owner
+  out="$(cmd_update hold --why "quiet day" --until +2h 2>&1)" || true
+  assert_contains "$out" "a cel update is running now" || { echo "$out"; _uh_cleanup; return 1; }
+  assert_contains "$out" "stops before it does" || { _uh_cleanup; return 1; }
+  assert_contains "$out" "once it has moved, it finishes" || { _uh_cleanup; return 1; }
+  _uh_cleanup
+  _uh_fixture
+  _rt_update_pids() { :; }
+  _as_owner
+  out="$(cmd_update hold --why "quiet day" --until +2h 2>&1)" || true
+  case "$out" in *"a cel update is running now"*) echo "said with no update running: $out"; _uh_cleanup; return 1 ;; esac
+  assert_contains "$out" "placed" || { echo "$out"; _uh_cleanup; return 1; }
   _uh_cleanup
 }

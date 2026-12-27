@@ -56,8 +56,9 @@ _uh_parse_until() { # <text> -> epoch seconds
   [ -n "$t" ] || return 1
   now="$(_uh_now)"
   case "$t" in
-    +[0-9]*[hH]) n="${t#+}"; n="${n%[hH]}"; [[ $n =~ ^[0-9]+$ ]] || return 1; printf '%s' $((now + n * 3600)) ;;
-    +[0-9]*[dD]) n="${t#+}"; n="${n%[dD]}"; [[ $n =~ ^[0-9]+$ ]] || return 1; printf '%s' $((now + n * 86400)) ;;
+    # 10# reads the count as decimal: a leading zero is not octal (+010h is ten hours, +08h is eight)
+    +[0-9]*[hH]) n="${t#+}"; n="${n%[hH]}"; [[ $n =~ ^[0-9]+$ ]] || return 1; printf '%s' $((now + 10#$n * 3600)) ;;
+    +[0-9]*[dD]) n="${t#+}"; n="${n%[dD]}"; [[ $n =~ ^[0-9]+$ ]] || return 1; printf '%s' $((now + 10#$n * 86400)) ;;
     [0-9][0-9]:[0-9][0-9])
       e="$(date -d "$t" +%s 2>/dev/null)" || return 1
       [ "$e" -gt "$now" ] || e=$((e + 86400))
@@ -154,12 +155,17 @@ _uh_write() { # <json object>
   rm -f "$tmp"; return 1
 }
 # One line of history: <event> <id> <by> <why> <until> [an object of more fields].
+# THE HISTORY NEVER FAILS A CHANGE. The hold file is what counts: once it is written the hold is in place, and a history line
+# that cannot be written is said, not turned into "could not write hold.json".
 _uh_history() {
   local line
   line="$(jq -nc --arg e "$1" --arg id "$2" --arg by "$3" --arg why "$4" --arg u "$5" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson x "${6:-"{}"}" \
-    '{at: $at, event: $e, id: $id, by: $by, why: $why, until: $u} + $x')" || return 1
-  printf '%s\n' "$line" >>"$(_uh_history_file)"
+    '{at: $at, event: $e, id: $id, by: $by, why: $why, until: $u} + $x')" \
+    || { c_warn "the $1 line of the update hold history could not be built - the hold itself is as it says"; return 0; }
+  ( printf '%s\n' "$line" >>"$(_uh_history_file)" ) 2>/dev/null \
+    || c_warn "the $1 line could not be written to $(_uh_history_file) - the hold itself is in place; tell whoever keeps the history"
+  return 0
 }
 _uh_new_id() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
 
@@ -292,6 +298,10 @@ _uh_hold_verb() {
   _uh_tell "$id-placed" "update hold $id placed by $_UH_WHO: cel update is refused on this box until $(_uh_when "$until_e") ($why). cel update lift lifts it (who placed it, core or the owner); cel update hold shows it."
   c_ok "update hold $id placed: cel update is refused until $(_uh_when "$until_e") (about $(_uh_span $((until_e - $(_uh_now))))): $why"
   c_ok "who may lift it: $(_uh_may_lift_words "$_UH_WHO") (cel update lift)"
+  # a running update reads the hold again before it moves the plane (_uh_move_refusal), so this says what it will do
+  if [ -n "$(_rt_update_pids | head -n1)" ]; then
+    printf '  a cel update is running now: if it has not moved the plane yet, it stops before it does; once it has moved, it finishes\n'
+  fi
   printf '  update.hold in the box config pins single agent programs and is not this hold; this is what keeps cel update off the box\n'
 }
 _uh_iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -340,14 +350,26 @@ _uh_lift_verb() {
   if [ "$_UH_KIND" != core ] && [ "$_UH_KIND" != owner ] && { [ "$_UH_KIND" != agent ] || [ "$_UH_WHO" != "$_UH_BY" ]; }; then
     die "cel update lift: only $(_uh_who_may_lift) lift $(_uh_describe) - this is ${_UH_WHO:-nobody cel knows}; nothing changed"
   fi
-  _uh_edit _uh_lift_locked "$_UH_ID" "$_UH_WHO" "$why" "$_UH_WHY" \
-    || die "cel update lift: could not write $(_uh_file); nothing changed"
-  _uh_tell "$_UH_ID-lifted" "update hold $_UH_ID lifted by $_UH_WHO${why:+: $why}. cel update is open again on this box."
-  c_ok "update hold $_UH_ID lifted by $_UH_WHO - cel update is open again"
+  local old="$_UH_ID" lrc=0
+  _uh_edit _uh_lift_locked "$old" "$_UH_WHO" "$why" "$_UH_WHY" || lrc=$?
+  case "$lrc" in
+    0) ;;
+    # nothing removed under the lock: the hold this lift named is gone, and no lift is told
+    2) _uh_read
+       if [ "$_UH_STATE" = held ]; then
+         c_warn "update hold $old was not lifted: it is no longer the one that stands - $(_uh_describe) stands (cel update lift lifts it)"
+         return 1
+       fi
+       c_ok "no update hold stands - nothing to lift"; return 0 ;;
+    *) die "cel update lift: could not write $(_uh_file); nothing changed" ;;
+  esac
+  _uh_tell "$old-lifted" "update hold $old lifted by $_UH_WHO${why:+: $why}. cel update is open again on this box."
+  c_ok "update hold $old lifted by $_UH_WHO - cel update is open again"
 }
+# 2 when nothing was removed (the hold changed since the look): the caller tells no lift
 _uh_lift_locked() { # <id> <who> <why> <placed reason>
   _uh_read
-  [ "$_UH_STATE" = held ] && [ "$_UH_ID" = "$1" ] || return 0
+  [ "$_UH_STATE" = held ] && [ "$_UH_ID" = "$1" ] || return 2
   rm -f "$(_uh_file)" || return 1
   _uh_history lifted "$1" "$2" "$3" "" "{\"placed_reason\": $(jq -nc --arg r "$4" '$r')}"
 }
@@ -412,15 +434,62 @@ _update_hold_sweep() {
   _uh_read
   [ "$_UH_STATE" = expired ] || return 0
   id="$_UH_ID"
-  _uh_edit _uh_end_locked "$id" || return 0
+  local erc=0
+  _uh_edit _uh_end_locked "$id" || erc=$?
+  # nothing removed under the lock (a newer hold stands, or this one is gone): no "ended" is told
+  [ "$erc" = 0 ] || return 0
   _uh_tell "$id-ended" "update hold $id has ended: cel update is open again on this box (it ran until $(_uh_when "$_UH_EPOCH"))."
   c_ok "update hold $id ended; told each agent that may update"
 }
-_uh_end_locked() { # <id>: the hold file goes, if it is still this hold and still expired
+_uh_end_locked() { # <id>: the hold file goes, if it is still this hold and still expired; 2 when it removed nothing
   _uh_read
-  [ "$_UH_STATE" = expired ] && [ "$_UH_ID" = "$1" ] || return 0
+  [ "$_UH_STATE" = expired ] && [ "$_UH_ID" = "$1" ] || return 2
   _uh_history ended "$1" steward "" "$_UH_UNTIL" "{\"placed_reason\": $(jq -nc --arg r "$_UH_WHY" '$r')}"
   rm -f "$(_uh_file)"
+}
+
+# THE LAST LOOK BEFORE THE PLANE MOVES (update.sh _update_move, called under the switch lock, before the checkout moves). A hold
+# that stands now, or a file that cannot be read, stops the update: nothing has moved, and what was fetched or built stays in
+# place. An accepted --despite names THIS hold's id and goes on; another hold placed since stops it too. A rollback does not
+# come here. After the move nothing stops an update: half an update is worse than a whole one. 0 when the move may go on.
+_uh_move_refusal() {
+  _uh_read
+  case "$_UH_STATE" in
+    none | expired) return 0 ;;
+    held)
+      if [ -n "$_UH_DESPITE" ] && [ "$_UH_DESPITE" = "$_UH_ID" ]; then return 0; fi
+      c_err "cel update: refused, nothing changed - $(_uh_describe); $(_uh_who_may_lift) can lift it (cel update lift) - it was placed while this update ran, so the plane did not move; what was fetched or built stays in place"
+      return 1 ;;
+    *)
+      c_err "cel update: refused, nothing changed - the hold file $(_uh_file) cannot be read or parsed; it was not so when this update began, so the plane did not move; what was fetched or built stays in place. Fix or remove it by hand (the owner), then rerun"
+      return 1 ;;
+  esac
+}
+
+# A ROLLBACK TO A BUILD THAT KNOWS NO HOLD (update.sh _update_rollback). A build with no lib/update-hold.sh never reads hold.json,
+# so the next plain cel update of anybody would install over a hold that stands. A rollback still goes on under a hold (it is
+# a repair), and says so: before the move each agent that may update is told once, by this code, which still knows the hold;
+# and the output's last line says it again. 0 when a rollback to <commit> strands a hold; the hold is kept in _UH_STRAND_*.
+_uh_rollback_strands() { # <commit>
+  _uh_read
+  case "$_UH_STATE" in held | unreadable) ;; *) return 1 ;; esac
+  git -C "$CEL_ROOT" cat-file -e "$1:lib/update-hold.sh" 2>/dev/null && return 1
+  _UH_STRAND_STATE="$_UH_STATE" _UH_STRAND_ID="$_UH_ID" _UH_STRAND_EPOCH="$_UH_EPOCH"
+  return 0
+}
+_uh_rollback_strand_mail() { # before the move: told once to each agent that may update (fingerprint update-hold-<id>-rollback)
+  if [ "$_UH_STRAND_STATE" = held ]; then
+    _uh_tell "$_UH_STRAND_ID-rollback" "hold $_UH_STRAND_ID is no longer kept by cel, because the box goes back to a build that knows no holds: do not run cel update until $(_uh_when "$_UH_STRAND_EPOCH"), whatever it says."
+  else
+    _uh_tell "unreadable-rollback" "the update hold file $(_uh_file) cannot be read, and the box goes back to a build that knows no holds: do not run cel update until it is fixed by hand, whatever it says."
+  fi
+}
+_uh_rollback_last_line() { # after the move: the rollback's own last line, after "rolled back to"
+  if [ "$_UH_STRAND_STATE" = held ]; then
+    c_warn "update hold $_UH_STRAND_ID is no longer kept by cel, because the box is at a build that knows no holds: do not run cel update until $(_uh_when "$_UH_STRAND_EPOCH"), whatever it says"
+  else
+    c_warn "the update hold file $(_uh_file) cannot be read, and the box is at a build that knows no holds: do not run cel update until it is fixed by hand, whatever it says"
+  fi
 }
 
 # cel setup installs the runtime of the checkout when the installed one is another commit (lib/install.sh setup_runtime).
