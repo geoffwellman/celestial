@@ -273,7 +273,9 @@ pub fn standing(dir: &Path, ws: &str) -> Option<(bool, String)> {
     if let Ok(why) = fs::read_to_string(failed_file(dir, ws)) {
         return Some((
             false,
-            format!("{ws}: its mail store could not be copied: {why} - cel store copy {ws} tries again"),
+            format!(
+                "{ws}: its mail store could not be copied: {why} - cel store copy {ws} tries again"
+            ),
         ));
     }
     let path = copy_file(dir, ws);
