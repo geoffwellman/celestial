@@ -20,7 +20,7 @@ let planReply: { status: number; body: string } | null = null
 // cel's apply answer as the dashboard passes it on: its words, the list, the sum, and whether the list needs the owner's word or moved
 const applyAnswer = (over: Record<string, unknown>) => ({
   ok: true, saved: false, applied: false, faults: [], warnings: [], changed: [], refused: null,
-  affected: { runs: [], sandboxes: [], agents: [], unread: [] }, confirm: "0000000000000000", needs_confirm: false, list_changed: false,
+  affected: { runs: [], sandboxes: [], agents: [], unread: [], programs: [], requests: null, cannot_tell: null }, confirm: "0000000000000000", needs_confirm: false, list_changed: false,
   ...over,
 })
 // cel's answer to a save: its words, whether the saved pools wait for an apply (apply_waits), and cel's list and sum when it has them
@@ -269,7 +269,7 @@ test("Apply waits for a saved draft, asks first, and posts to the owner's apply 
 })
 
 test("Apply asks with cel's own list: each line as cel words it, and the button accepts that list by its sum", async () => {
-  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [runLine], sandboxes: [sandboxLine], agents: [agentLine], unread: [] }, confirm: "0123456789abcdef", needs_confirm: true })) }
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [runLine], sandboxes: [sandboxLine], agents: [agentLine], unread: [], programs: [], requests: null, cannot_tell: null }, confirm: "0123456789abcdef", needs_confirm: true })) }
   feed = accountsFeed({ applied: false })
   const user = userEvent.setup()
   await open()
@@ -286,9 +286,27 @@ test("Apply asks with cel's own list: each line as cel words it, and the button 
   expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
 })
 
+test("a program cel did not start is named in the list; the requests and what cannot be told sit under it as paragraphs, and Apply asks for it", async () => {
+  const programLine = { name: "example-mesh.service", pid: 2001, folder: "/home/someone/mesh", text: "example-mesh.service (pid 2001, folder /home/someone/mesh) is running and is not started by cel." }
+  const requests = { count: 3, models: [{ model: "claude-opus-5-5", count: 3 }], unknown_model: 0, unsure: 0, first: "2026-12-01 09:14:02", last: "2026-12-27 22:05:51", log_from: "2026-11-20 08:00:01", text: "3 Claude requests without a pool came from programs cel did not start: claude-opus-5-5 (3)." }
+  const cannot = "Cel cannot tell from the log which program sent which request."
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [], unread: [], programs: [programLine], requests, cannot_tell: cannot }, confirm: "5555555555555555", needs_confirm: true })) }
+  feed = accountsFeed({ applied: false })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(within(within(dialog).getByRole("list", { name: "What Apply would stop serving" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([programLine.text])
+  expect(dialog).toHaveTextContent(requests.text)
+  expect(dialog).toHaveTextContent(cannot)
+  await user.click(within(dialog).getByRole("button", { name: "Apply and accept these" }))
+  await waitFor(() => expect(applies()).toHaveLength(1))
+  expect(applies()[0].body).toEqual({ confirm: "5555555555555555" })
+})
+
 test("when cel says the list moved since it was shown, the question shows the list as it now stands and accepts that one", async () => {
-  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [sandboxLine], agents: [], unread: [] }, confirm: "1111111111111111", needs_confirm: true })) }
-  applyReply = { status: 409, body: JSON.stringify(applyAnswer({ refused: "nothing applied: the list changed", affected: { runs: [runLine], sandboxes: [sandboxLine], agents: [], unread: [] }, confirm: "2222222222222222", needs_confirm: true, list_changed: true })) }
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [sandboxLine], agents: [], unread: [], programs: [], requests: null, cannot_tell: null }, confirm: "1111111111111111", needs_confirm: true })) }
+  applyReply = { status: 409, body: JSON.stringify(applyAnswer({ refused: "nothing applied: the list changed", affected: { runs: [runLine], sandboxes: [sandboxLine], agents: [], unread: [], programs: [], requests: null, cannot_tell: null }, confirm: "2222222222222222", needs_confirm: true, list_changed: true })) }
   feed = accountsFeed({ applied: false })
   const user = userEvent.setup()
   await open()
@@ -306,7 +324,7 @@ test("when cel says the list moved since it was shown, the question shows the li
 })
 
 test("with box agents alone the question names each restart and asks nothing: Apply pools sends no sum", async () => {
-  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [agentLine], unread: [] }, confirm: "3333333333333333", needs_confirm: false })) }
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [agentLine], unread: [], programs: [], requests: null, cannot_tell: null }, confirm: "3333333333333333", needs_confirm: false })) }
   feed = accountsFeed({ applied: false })
   const user = userEvent.setup()
   await open()
@@ -761,7 +779,7 @@ test("a pool that is only cooling or full for its window shows no block and Appl
 
 test("a save whose answer says the re-apply waits says the saved pools are not in force yet, and that Apply puts them in force", async () => {
   feed = accountsFeed({ applied: true })
-  saveReply = { status: 200, body: JSON.stringify(saveAnswer({ saved: true, applied: true, apply_waits: true, affected: { runs: [], sandboxes: [sandboxLine], agents: [], unread: [] }, confirm: "4444444444444444" })) }
+  saveReply = { status: 200, body: JSON.stringify(saveAnswer({ saved: true, applied: true, apply_waits: true, affected: { runs: [], sandboxes: [sandboxLine], agents: [], unread: [], programs: [], requests: null, cannot_tell: null }, confirm: "4444444444444444" })) }
   const user = userEvent.setup()
   await open()
   await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))

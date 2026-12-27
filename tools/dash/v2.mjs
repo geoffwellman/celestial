@@ -2423,6 +2423,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // WHAT AN APPLY WOULD STOP SERVING, as cel gives it (lib/gateway.sh _gateway_affected_compute): the runs, sandbox agents,
   // box agents and sources cel cannot read, each with cel's own words in text. Passed on by name; nothing here words them.
   const TEXT_OF = (x) => strOf(x.text) || '';
+  const COUNT_OF = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
   const AFFECTED = (a) => (isObj(a) ? {
     runs: ckArr(a.runs).filter(isObj).map((r) => ({ product: strOf(r.product), id: strOf(r.id), step: strOf(r.step), agent: strOf(r.agent),
       sandbox: strOf(r.sandbox), model: strOf(r.model), stops_by: strOf(r.stops_by), text: TEXT_OF(r) })),
@@ -2431,6 +2432,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     agents: ckArr(a.agents).filter(isObj).map((g) => ({ name: strOf(g.name), runtime: strOf(g.runtime), workspace: strOf(g.workspace),
       model: strOf(g.model), restart: strOf(g.restart), text: TEXT_OF(g) })),
     unread: ckArr(a.unread).filter(isObj).map((u) => ({ line: strOf(u.line), why: strOf(u.why), text: TEXT_OF(u) })),
+    // the programs running now that cel did not start: name, pid and folder (the pid is not in the owner's sum)
+    programs: ckArr(a.programs).filter(isObj).map((p) => ({ name: strOf(p.name), pid: typeof p.pid === 'number' ? p.pid : null,
+      folder: strOf(p.folder), text: TEXT_OF(p) })),
+    // what the gateway's log shows those programs sending, or null when the log cannot be read
+    requests: isObj(a.requests) ? { count: COUNT_OF(a.requests.count),
+      models: ckArr(a.requests.models).filter(isObj).map((m) => ({ model: strOf(m.model), count: COUNT_OF(m.count) })),
+      unknown_model: COUNT_OF(a.requests.unknown_model), unsure: COUNT_OF(a.requests.unsure), first: strOf(a.requests.first),
+      last: strOf(a.requests.last), log_from: strOf(a.requests.log_from), text: TEXT_OF(a.requests) } : null,
+    cannot_tell: strOf(a.cannot_tell),
   } : null);
   // cel's answer to an apply or to its dry run: the write's own words, the list, the sum to confirm, and whether the list
   // needs the owner's word (needs_confirm) or moved since it was shown (list_changed)

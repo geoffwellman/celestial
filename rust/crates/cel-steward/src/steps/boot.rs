@@ -21,6 +21,7 @@
 use super::{done, Step};
 use crate::say::{err, ok, warn};
 use crate::{End, Tick};
+use std::path::{Path, PathBuf};
 
 pub(crate) fn gateway_catalog(t: &mut Tick) -> End {
     done(relay(t, "gateway_catalog_tick", "gateway-catalog"))
@@ -28,6 +29,31 @@ pub(crate) fn gateway_catalog(t: &mut Tick) -> End {
 
 pub(crate) fn tailnet_binds(t: &mut Tick) -> End {
     done(relay(t, "tailnet_binds_tick", "tailnet"))
+}
+
+/// THE GATEWAY'S OTHER CALLERS (lib/gateway.sh gateway_callers_tick): once pools are applied, a look an hour, and its mail to core once
+/// per apply. Before the apply nothing is started: the applied file is checked here, so a box that has not applied pays for no bash.
+pub(crate) fn gateway_callers(t: &mut Tick) -> End {
+    if !gateway_pools_applied_in(&gateway_state_dir()) {
+        return done(Ok(()));
+    }
+    if !t.state.due("gateway-callers", 3600) {
+        return done(Ok(()));
+    }
+    done(relay(t, "gateway_callers_tick", "gateway-callers"))
+}
+
+/// The gateway's state directory (lib/gateway.sh gateway_state_dir): CEL_GATEWAY_STATE, else $XDG_DATA_HOME/cel/gateway.
+fn gateway_state_dir() -> PathBuf {
+    match std::env::var_os("CEL_GATEWAY_STATE").filter(|s| !s.is_empty()) {
+        Some(s) => PathBuf::from(s),
+        None => crate::data_dir().join("cel/gateway"),
+    }
+}
+
+/// True when the apply has written its record in `dir` (lib/gateway.sh gateway_pools_applied_file). Only the file is stat'ed.
+pub(crate) fn gateway_pools_applied_in(dir: &Path) -> bool {
+    dir.join("pools-applied.json").is_file()
 }
 
 fn relay(t: &mut Tick, f: &str, group: &str) -> Step<()> {

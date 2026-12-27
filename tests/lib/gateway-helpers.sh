@@ -141,11 +141,39 @@ case "\$url" in
 esac
 EOF
   chmod +x "$T/bin/cli-proxy-api" "$T/bin/omp" "$T/bin/herdr" "$T/bin/curl"
+  # THE CALLER LOOK'S SEAMS (lib/gateway-callers.sh), fixtures always. The gateway's journal is journal.log (journal.fail makes
+  # it unreadable); the TCP table is ss.out (ss.fail makes it unreadable); the process table is CEL_PROC_DIR, empty unless a
+  # test fills it; the user manager says the gateway is a unit unless unit.inactive is there. Each stub logs its argv, so a
+  # test can say what the look ran and what it did not.
+  printf '[2026-11-20 08:00:01] [--------] [info ] [events.go:141] started\n' >"$T/journal.log"
+  export CEL_PROC_DIR="$T/proc" CEL_SYSTEMD_DIR="$T/units"
+  mkdir -p "$CEL_PROC_DIR" "$CEL_SYSTEMD_DIR"
+  cat >"$T/bin/journalctl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/journalctl.argv"
+[ ! -e "$T/journal.fail" ] || exit 1
+[ ! -f "$T/journal.log" ] || cat "$T/journal.log"
+exit 0
+EOF
+  cat >"$T/bin/ss" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/ss.argv"
+[ ! -e "$T/ss.fail" ] || exit 1
+[ ! -f "$T/ss.out" ] || cat "$T/ss.out"
+exit 0
+EOF
+  cat >"$T/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/systemctl.argv"
+case "\$*" in *is-active*cel-auth-gateway.service) [ ! -e "$T/unit.inactive" ]; exit \$? ;; esac
+exit 0
+EOF
+  chmod +x "$T/bin/journalctl" "$T/bin/ss" "$T/bin/systemctl"
   PATH="$T/bin:$PATH"
 }
 _gw_teardown() {
   rm -rf "$T"
-  unset CEL_CONFIG_FILE CEL_GATEWAY_STATE CEL_PI_AGENT_DIR CEL_SERVICES_D CEL_SERVICES_STATE CEL_PI_CODEX_CATALOG_FILE CEL_REX_STATE
+  unset CEL_CONFIG_FILE CEL_GATEWAY_STATE CEL_PI_AGENT_DIR CEL_SERVICES_D CEL_SERVICES_STATE CEL_PI_CODEX_CATALOG_FILE CEL_REX_STATE CEL_PROC_DIR CEL_SYSTEMD_DIR
   if [ "${_GW_XDG_SAVED-__unset__}" = __unset__ ]; then unset XDG_DATA_HOME; else export XDG_DATA_HOME="$_GW_XDG_SAVED"; fi
 }
 
@@ -398,3 +426,43 @@ _gw_question_case() { # <row json> -> 0 when the verb asks the row's question
   _gw_teardown
 }
 
+
+# ONE LINE OF THE JOURNAL, as the gateway writes it. A selector line is a request that got an account; an LCP line is one
+# that got an account by the other binding; a refusal is the 400 line, which names neither model nor session.
+_gwc_line() { printf '%s\n' "$1" >>"$T/journal.log"; }
+_gwc_sel() { # <ts> <request id> <session> [model]
+  local m=""
+  [ -z "${4:-}" ] || m=" model=$4"
+  _gwc_line "[$1] [$2] [info ] [selector.go:1190] session-affinity: cache hit | session=$3 auth=AUTH provider=mixed$m"
+}
+_gwc_lcp() { # <ts> <request id> <session> [model]
+  local m=""
+  [ -z "${4:-}" ] || m=" model=$4"
+  _gwc_line "[$1] [$2] [info ] [selector.go:1394] session-affinity: LCP cache miss, new binding | session=$3 auth=AUTH provider=mixed$m"
+}
+_gwc_refused() { # <ts> <request id>
+  _gwc_line "[$1] [$2] [warn ] [gin_logger.go:106] 400 |           2ms |       127.0.0.1 | POST    \"/v1/messages\""
+}
+
+# A process of this user in the fixture process table: its parent, its program name, its folder (its cwd), the unit it runs in
+# ("-" for none) and its environment items.
+_gwc_proc() { # <pid> <ppid> <program> <folder> <unit or -> [env item...]
+  local pid="$1" ppid="$2" prog="$3" folder="$4" unit="$5" item d="$T/proc/$1"
+  shift 5
+  mkdir -p "$d" "$folder"
+  printf '%s (%s) S %s 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' "$pid" "$prog" "$ppid" >"$d/stat"
+  printf '%s\n' "$prog" >"$d/comm"
+  if [ "$unit" = - ]; then printf '0::/user.slice/user-1000.slice/session-2.scope\n' >"$d/cgroup"
+  else printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/%s\n' "$unit" >"$d/cgroup"; fi
+  ln -sfn "$folder" "$d/cwd"
+  : >"$d/environ"
+  for item in "$@"; do printf '%s\0' "$item" >>"$d/environ"; done
+}
+# A connection to the gateway's port held by a process, as the TCP table (ss -tnpH) shows it.
+_gwc_connect() { # <pid> <program>
+  printf 'ESTAB 0 0 127.0.0.1:%s 127.0.0.1:%s users:(("%s",pid=%s,fd=7))\n' "$((40000 + $1 % 20000))" "$(gateway_port)" "$2" "$1" >>"$T/ss.out"
+}
+# A row of `cel agent list --json` for a live agent of the given pid (a fixture pid: the look reads no more than its number).
+_gwc_row() { # <name> <pid>
+  jq -nc --arg n "$1" --argjson p "$2" '{name: $n, agent: "pi", backend: "rex", pid: $p, pane_id: ("rex/s/" + $n)}'
+}

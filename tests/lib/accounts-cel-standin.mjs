@@ -23,7 +23,7 @@ const claudeIds = () => new Set(FX.accounts.filter((a) => a.provider === 'claude
 // the list an apply shows, and the sum the owner confirms: this stand-in has no run, sandbox, box agent or unread source, so
 // the list is always empty and its sum is fixed
 const EMPTY_LIST_SUM = '0123456789abcdef';
-const EMPTY_LIST = { runs: [], sandboxes: [], agents: [], unread: [] };
+const EMPTY_LIST = { runs: [], sandboxes: [], agents: [], unread: [], programs: [], requests: null, cannot_tell: null };
 // the saved pools wait for an apply when the state file says so while they are applied: a re-apply would change a prefix
 const waitsOf = (s) => !!(s.applied && s.waits === true);
 
@@ -120,7 +120,7 @@ if (applyArgs) {
   }
   const changed = Object.entries(s.config.pools).flatMap(([pool, ids]) => ids.map((id) => `claude ${id}: prefix '${pool}'`));
   if (confirm && confirm !== EMPTY_LIST_SUM) out(applyAnswer({ refused: 'nothing applied: the list changed, or --confirm does not match it', list_changed: true }), 1);
-  if (dry) out(applyAnswer({ ok: true, applied: !!s.applied, changed }));
+  if (dry) out(applyAnswer({ ok: true, applied: !!s.applied, changed, affected: s.list ?? EMPTY_LIST }));
   s.applied = true;
   delete s.waits; // an apply puts the saved pools in force, so nothing waits
   store(s);

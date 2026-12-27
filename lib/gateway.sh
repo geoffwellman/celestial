@@ -706,6 +706,50 @@ gateway_models_catalog_tick() {
   jq -n --argjson s "$now" '{said: $s}' > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f"
 }
 
+# THE STEWARD'S LOOK AT THE GATEWAY'S OTHER CALLERS (b286 a3, lib/gateway-callers.sh). Once pools are applied: the refusals before an
+# account was picked since the apply, and the programs cel did not start that send Claude requests. Core is mailed once per apply, at
+# the first refusal: the owner confirmed the programs by name before he applied. It prints say and notice lines, which the steward's step relays (as
+# gateway_catalog_tick's do). Its record of what it mailed is callers-said.json, which holds no key. Before the apply it reads
+# nothing and prints nothing: the step checks for the applied file before it starts this.
+gateway_callers_tick() {
+  local file at since keep box rep refused n requests names unread mailed=false text when title before
+  title="Programs that call the gateway for Claude and that cel did not start"
+  file="$(gateway_pools_applied_file)"
+  [ -f "$file" ] || return 0
+  at="$(jq -r '.applied_at // ""' "$file" 2>/dev/null)" || at=""
+  [ -n "$at" ] || return 0
+  since="$(date -d "$at" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" || since=""
+  [ -n "$since" ] || return 0
+  keep="$(jq -r '(.pools // {}) | keys | join(" ")' "$file" 2>/dev/null)" || keep=""
+  if ! box="$(_gateway_box_rows)"; then
+    printf 'say\twarn\tcannot tell which programs are cel'"'"'s own: cel agent list cannot be read, so the gateway'"'"'s other callers are not looked at this time\n'
+    return 0
+  fi
+  declare -F _gwc_report >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway-callers.sh"
+  rep="$(_gwc_report "$keep" "$since" "$box")" || return 0
+  refused="$(jq -c '.refused_before_account // null' <<<"$rep")"
+  n="$(jq -r '.count // 0' <<<"$refused")"
+  names="$(jq -r '.programs[].name' <<<"$rep" | LC_ALL=C sort -u)"
+  unread="$(jq -r '[.unread[].text] | join("; ")' <<<"$rep")"
+  requests="$(jq -c '.requests // null' <<<"$rep")"
+  if [ "$(jq -r '.applied_at // ""' "$(_gwc_said_file)" 2>/dev/null)" = "$at" ]; then
+    mailed="$(jq -r '.mailed // false' "$(_gwc_said_file)")"
+  fi
+  if [ "$mailed" != true ] && [ "$n" -gt 0 ]; then
+    when="$(date -d "$at" '+%Y-%m-%d %H:%M')"
+    text="Since the pools were applied at $when, the gateway has refused $(_gwc_plural "$n" "Claude request") before an account was picked (the first at $(jq -r '.first' <<<"$refused"), the last at $(jq -r '.last' <<<"$refused")). The log does not tell which model a refused request named, nor which program sent it."
+    before="$(_gwc_before_text "$requests" "$since")"; text+="${before:+ $before}"
+    if [ -n "$names" ]; then
+      text+=" These programs that cel did not start are running now and send Claude requests to the gateway: $(_gwc_program_list "$rep" "$names"). Their settings need a Claude model with a pool before it; cel does not change them."
+    fi
+    [ -z "$unread" ] || text+=" Cel cannot tell: $unread."
+    printf 'notice\t%s\t%s\n' "$title" "$text"
+    printf 'say\twarn\ttold core about the gateway'"'"'s other Claude callers since the apply\n'
+    jq -nc --arg at "$at" '{applied_at: $at, mailed: true}' >"$(_gwc_said_file).tmp" && mv -f "$(_gwc_said_file).tmp" "$(_gwc_said_file)"
+  fi
+  [ -z "$unread" ] || printf 'say\twarn\tcannot tell about the gateway'"'"'s other callers: %s\n' "$unread"
+}
+
 gateway_catalog_tick() {
   gateway_installed && gateway_ready || return 0
   gateway_models_catalog_tick
@@ -2873,26 +2917,44 @@ _gateway_affected_compute() { # <plan json>
     esac
   done <<<"$sbx"
 
+  # THE PROGRAMS THAT CEL DID NOT START (lib/gateway-callers.sh): the ones running now, which the owner confirms by name and folder,
+  # and the Claude requests without a pool that the gateway's log shows them sending. What cannot be read is an unread line, as the
+  # others are, and never a count of none.
+  declare -F _gwc_report >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway-callers.sh"
+  local rep rl j_progs j_req j_cannot
+  rep="$(_gwc_report "$keep" "" "$box")" \
+    || rep='{"requests":null,"programs":[],"unread":[{"line":"the programs that call the gateway","why":"they cannot be read","text":"cannot tell about the programs that call the gateway: they cannot be read"}],"cannot_tell":null}'
+  while IFS= read -r rl; do [ -n "$rl" ] && _GWA_UNREAD+=("$rl"); done < <(jq -c '.unread[]' <<<"$rep")
+  j_progs="$(jq -c '.programs' <<<"$rep")"
+  j_req="$(jq -c '.requests' <<<"$rep")"
+  j_cannot="$(jq -c '.cannot_tell' <<<"$rep")"
+
   local j_runs j_sbx j_agt j_unr
   j_runs="$(_gwa_arr_json "${_GWA_RUNS[@]+"${_GWA_RUNS[@]}"}")"
   j_sbx="$(_gwa_arr_json "${_GWA_SBX[@]+"${_GWA_SBX[@]}"}")"
   j_agt="$(_gwa_arr_json "${_GWA_AGT[@]+"${_GWA_AGT[@]}"}")"
   j_unr="$(_gwa_arr_json "${_GWA_UNREAD[@]+"${_GWA_UNREAD[@]}"}")"
   _GWP_AFFECTED="$(jq -nc --argjson runs "$j_runs" --argjson sandboxes "$j_sbx" --argjson agents "$j_agt" --argjson unread "$j_unr" \
-    '{runs: $runs, sandboxes: $sandboxes, agents: $agents, unread: $unread}')"
-  # the sum leaves out each sandbox's state: an idle stop is not a change to the list the owner was shown (it stays in the JSON)
-  _GWP_CONFIRM="$(jq -Sc '{runs, sandboxes: [.sandboxes[] | del(.state)], unread}' <<<"$_GWP_AFFECTED" | sha256sum | cut -c1-16)"
+    --argjson programs "$j_progs" --argjson requests "$j_req" --argjson cannot "$j_cannot" \
+    '{runs: $runs, sandboxes: $sandboxes, agents: $agents, unread: $unread, programs: $programs, requests: $requests, cannot_tell: $cannot}')"
+  # the sum leaves out each sandbox's state (an idle stop is not a change to the list the owner was shown) and each program's pid and
+  # the requests' count (both change by the minute); a program is confirmed by its name and its folder
+  _GWP_CONFIRM="$(jq -Sc '{runs, sandboxes: [.sandboxes[] | del(.state)], unread, programs: [.programs[] | {name, folder}]}' <<<"$_GWP_AFFECTED" \
+    | sha256sum | cut -c1-16)"
   _GWP_NEEDS=false
-  if jq -e '(.runs | length) + (.sandboxes | length) + (.unread | length) > 0' >/dev/null <<<"$_GWP_AFFECTED"; then _GWP_NEEDS=true; fi
+  if jq -e '(.runs | length) + (.sandboxes | length) + (.unread | length) + (.programs | length) > 0' >/dev/null <<<"$_GWP_AFFECTED"; then _GWP_NEEDS=true; fi
   return 0
 }
 
-# The list in words, one line each - runs, sandbox agents, sources that cannot be read, then box agents - under a heading.
+# The list in words, one line each - runs, sandbox agents, programs cel did not start, sources that cannot be read, then box agents -
+# under a heading; then what the requests show and what cannot be told, once, with no heading.
 _gwa_say_list() { # <heading>
   local t
-  [ "$(jq '[.runs, .sandboxes, .unread, .agents] | map(length) | add' <<<"$_GWP_AFFECTED")" -gt 0 ] || return 0
-  _gwp_say "$1"
-  while IFS= read -r t; do _gwp_say "  $t"; done < <(jq -r '(.runs + .sandboxes + .unread + .agents)[].text' <<<"$_GWP_AFFECTED")
+  if [ "$(jq '[.runs, .sandboxes, .programs, .unread, .agents] | map(length) | add' <<<"$_GWP_AFFECTED")" -gt 0 ]; then
+    _gwp_say "$1"
+    while IFS= read -r t; do _gwp_say "  $t"; done < <(jq -r '(.runs + .sandboxes + .programs + .unread + .agents)[].text' <<<"$_GWP_AFFECTED")
+  fi
+  while IFS= read -r t; do _gwp_say "$t"; done < <(jq -r '(.requests.text // empty), (.cannot_tell // empty)' <<<"$_GWP_AFFECTED")
 }
 
 # The box agents that need a restart, by name with the restart each needs - before the apply and after it.

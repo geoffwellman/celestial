@@ -1,5 +1,16 @@
 use super::*;
 
+/// The steward's gateway look waits for the apply: its gate is the applied file, checked without starting anything.
+#[test]
+fn gateway_callers_waits_for_an_applied_pools_file() {
+    let dir = std::env::temp_dir().join(format!("gwc-applied-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!steps::boot::gateway_pools_applied_in(&dir));
+    std::fs::write(dir.join("pools-applied.json"), "{}").unwrap();
+    assert!(steps::boot::gateway_pools_applied_in(&dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The bash tick's order, every line it timed (lib/steward.sh cmd_steward
 /// before the port), plus the untimed reap-window check and the native-only
 /// ci_runners after the ready tickets, mem_restart after the memory sweep and
@@ -56,6 +67,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "suite_lock",
             "servers",
             "gateway_catalog",
+            "gateway_callers",
             "tailnet_binds",
             "orphan_servers",
             "orchestrators",
