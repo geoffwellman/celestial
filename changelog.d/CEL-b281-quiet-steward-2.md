@@ -1,0 +1,2 @@
+### Changed
+- A quiet steward pass starts fewer processes: the solo sweep asks for each repo's review policy and forge answer once per tick while the repo's workspace.yaml reads the same (a changed file is read at once), and the forge checks and PR list read their jq answers without a printf pipe per call. On the quiet-pass fixture the warm pass goes from 5406 to 4786 process starts; the answers are unchanged.
