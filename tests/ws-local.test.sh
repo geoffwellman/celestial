@@ -79,7 +79,7 @@ test_yaml_cache_concurrent_first_reads_all_succeed_and_leave_no_temps() {
   done
   assert_eq "$(cat "$T/plain.ps")" $'racy\n rc=0\nracy\n rc=0'
   assert_eq "$(cat "$T/merged.ps")" $'local\n rc=0\nlocal\n rc=0'
-  assert_eq "$(find "$T/cache" -name '*tmp*' | wc -l)" 0
+  assert_eq "$(find "$T/cache" -name '*.tmp.??????' | wc -l)" 0
   rm -rf "$T"
 }
 
@@ -97,7 +97,7 @@ test_yaml_cache_lost_rename_with_a_valid_entry_is_success() {
   rm -f "$j"
   if _yaml_json "$T/w.yaml" >/dev/null 2>&1; then printf 'lost rename with no entry succeeded\n' >&2; unset -f mv; return 1; fi
   unset -f mv
-  assert_eq "$(find "$T/cache" -name '*tmp*' | wc -l)" 0
+  assert_eq "$(find "$T/cache" -name '*.tmp.??????' | wc -l)" 0
   rm -rf "$T"
 }
 
@@ -134,7 +134,7 @@ test_yaml_cache_without_md5sum_never_serves_an_older_entry_on_a_lost_rename() {
   PATH="$OLD_PATH"
   [ "$rc" -ne 0 ] || { printf 'lost rename served [%s] for cccc\n' "$out" >&2; rm -rf "$T"; return 1; }
   [ "$merged" != one ] || { printf 'lost merge rename served the older local env\n' >&2; rm -rf "$T"; return 1; }
-  assert_eq "$(find "$T/cache" -name '*tmp*' | wc -l)" 0
+  assert_eq "$(find "$T/cache" -name '*.tmp.??????' | wc -l)" 0
   rm -rf "$T"
 }
 

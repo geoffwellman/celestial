@@ -57,6 +57,49 @@ _yc_setup() { # -> T: a fresh cache folder and a workspace with a YAML file
 
 _yc_down() { rm -rf "$T"; unset CEL_YAML_CACHE; }
 
+# THE MEMO FILE IS PRIVATE AND WHOLE (b281): it is written as an entry is, through a temp file of its own that is renamed
+# into place, so it is 0600 whatever the umask, and no temp file is left beside it.
+test_yaml_cache_the_memo_file_is_private_and_leaves_no_temp() {
+  _yc_setup || return 1
+  local f="$T/ws/workspace.yaml" mm mode left
+  _yc_entry "$f" >/dev/null || { _yc_down; return 1; }
+  mm="$CEL_YAML_CACHE/memo-${f//\//%}"
+  [ -f "$mm" ] || { echo "no memo file was written" >&2; _yc_down; return 1; }
+  mode="$(stat -c %a "$mm")"
+  assert_eq "$mode" 600 || { _yc_down; return 1; }
+  left="$(find "$CEL_YAML_CACHE" -name '*.tmp.*' | wc -l)"
+  assert_eq "$left" 0 || { _yc_down; return 1; }
+  _yc_down
+}
+
+# ANOTHER PROCESS TAKES AN ENTRY FOR ITS OWN TEXT ONLY (b281): a fresh process converts a file and leaves its memo file; the
+# same file edited in place, at the same size, must read as its new text in a fresh process, never as the old entry; and a
+# fresh process that reads the same text again gets the entry for it.
+test_yaml_cache_another_process_takes_an_entry_for_its_own_text_only() {
+  _yc_setup || return 1
+  local f="$T/ws/workspace.yaml" got again
+  _yc_entry "$f" >/dev/null || { _yc_down; return 1; }
+  printf 'role_profiles:\n  x: 2\nname: demo\n' >"$f"
+  got="$(_yc_entry "$f")" || { _yc_down; return 1; }
+  assert_eq "$(jq -r '.role_profiles.x' "$got")" 2 || { _yc_down; return 1; }
+  again="$(_yc_entry "$f")" || { _yc_down; return 1; }
+  assert_eq "$again" "$got" || { _yc_down; return 1; }
+  _yc_down
+}
+
+# A CACHE THAT CANNOT BE WRITTEN STILL ANSWERS (b281): the entry is there, its memo file is not and cannot be made. The read gives
+# the entry, also in a caller that ends at the first failed command.
+test_yaml_cache_a_memo_that_cannot_be_written_does_not_end_the_read() {
+  _yc_setup || return 1
+  local f="$T/ws/workspace.yaml" got again
+  got="$(_yc_entry "$f")" || { _yc_down; return 1; }
+  rm -f "$CEL_YAML_CACHE/memo-"*
+  again="$(/bin/bash -c 'set -e; source "$1"; source "$2"; mktemp() { return 1; }; _yaml_json "$3" >/dev/null; printf "%s" "$_YAML_JSON_PATH"' \
+    _ "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/yaml.sh" "$f")" || { echo "the read ended the caller"; _yc_down; return 1; }
+  assert_eq "$again" "$got" || { _yc_down; return 1; }
+  _yc_down
+}
+
 # The entry the cache holds for a file (its path), made if it is not there: the same call a read makes.
 _yc_entry() { # <file>
   /bin/bash -c 'source "$1"; source "$2"; _yaml_json "$3"' _ "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/yaml.sh" "$1"

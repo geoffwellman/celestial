@@ -1202,7 +1202,8 @@ test_a_sign_in_reading_that_cannot_be_made_is_unknown_for_every_account_it_would
   workspace_pools:
     alpha: work"
   local d; d="$(. "$CEL_ROOT/lib/quota.sh"; _sub_cache_dir)"
-  mkdir -p "${d%/*}"; : >"$d"
+  # the setup's own reads may have made the folder already
+  mkdir -p "${d%/*}"; [ ! -e "$d" ] || mv "$d" "$d.before"; : >"$d"
   local js
   js="$(cmd_gateway pools --json)"
   # a cache that is not a folder also breaks the yaml reads (the registry says so too): the sign-in fault is among the faults

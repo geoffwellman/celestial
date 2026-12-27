@@ -52,10 +52,25 @@ _yaml_memo_path() { # <file>
 # _yaml_json <file>: the path of the cached JSON, printed, and left in _YAML_JSON_PATH too, so a caller
 # in this shell takes the answer with no subshell (_yaml_pin does).
 _yaml_json() { # <file> -> path of the cached JSON
-  local f="$1" dir key sum fresh="" before="" after=""
+  local f="$1" dir key sum fresh="" before="" after="" mm=""
   if _yaml_memo_path "$f"; then _YAML_JSON_PATH="$_YAML_MEMO_PATH"; printf '%s' "$_YAML_JSON_PATH"; return 0; fi
   _yaml_text "$f" before || before=""
   dir="${CEL_YAML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel/yaml-json}"
+  # ANOTHER PROCESS, THE SAME TEXT (b281): a read in a process with no memo of its own (the detached quota refresh, a
+  # cel subcommand) takes the entry its text was made under, from a memo file beside the cache. The file holds the
+  # entry's path, a newline, and the text; the whole text is compared with the one read now, with builtins only, so
+  # an entry is never served for another text. A memo file is written only after a conversion whose text read the same
+  # on both sides, and only for a whole path that fits a file name: `memo-%<path>`, which is how gc knows it.
+  [[ "$f" == /* ]] && [ "${#f}" -le 200 ] && mm="$dir/memo-${f//\//%}"
+  if [ -n "$mm" ] && [ -n "$before" ] && [ -f "$mm" ]; then
+    local rec="" ent=""
+    { IFS= read -r -d '' rec <"$mm"; } 2>/dev/null || true
+    ent="${rec%%$'\n'*}"
+    if [ -n "$ent" ] && [ "${rec#*$'\n'}" = "$before" ] && _yaml_mark "$ent"; then
+      _YAML_MEMO_TEXT["$f"]="$before" _YAML_MEMO_OUT["$f"]="$ent" # this shell and those it starts need not read it again
+      _YAML_JSON_PATH="$ent"; printf '%s' "$ent"; return 0
+    fi
+  fi
   # THE KEY IS THE TEXT. Inode, mtime and size do not identify it: an in-place
   # edit within one second, or a restored mtime, keeps all three. md5sum reads
   # through a symlink, so editing the target is a new key too.
@@ -75,6 +90,8 @@ _yaml_json() { # <file> -> path of the cached JSON
   # remembered only when the text read the same on both sides of the hash
   if [ -z "$fresh" ] && [ -n "$f" ] && _yaml_text "$f" after && [ "$after" = "$before" ]; then
     _YAML_MEMO_TEXT["$f"]="$after" _YAML_MEMO_OUT["$f"]="$out"
+    # a cache that cannot be written costs the next process a hash, never this read
+    if [ -n "$mm" ] && [ -n "$after" ]; then _yaml_cache_put "$mm" 1 printf '%s\n%s' "$out" "$after" || true; fi
   fi
   _YAML_JSON_PATH="$out"
   printf '%s' "$out"

@@ -375,6 +375,26 @@ test_an_old_shared_reading_is_carried_for_one_account_and_used_for_neither_of_tw
   _quota_teardown
 }
 
+# THE SETTLING LOOKS AT THE SIGN-IN FILES THEMSELVES, TWICE (b281). It is done once a box and removes readings, so a listing kept
+# from before must not stand in for either look, and a look that was cut short settles nothing.
+test_the_settling_of_old_names_looks_at_the_files_twice_and_never_on_half_a_look() {
+  _quota_setup
+  export CEL_CPA_AUTH_DIR="$T/cpa-auth"
+  mkdir -p "$CEL_CPA_AUTH_DIR" "$CEL_CACHE"; chmod 700 "$CEL_CPA_AUTH_DIR"
+  jq -nc '{type: "claude", access_token: "fixture", account: {email_address: "solo@alpha.test"}}' > "$CEL_CPA_AUTH_DIR/claude-cccc3333-solo@alpha.test.json"
+  . "$CEL_ROOT/lib/quota.sh"
+  eval "$(declare -f _cpa_accounts_read | sed '1s/_cpa_accounts_read/_real_accounts_read/')"
+  _cpa_accounts >/dev/null # a listing is kept
+  _cpa_accounts_read() { _real_accounts_read; return 3; }
+  _sub_migrate_vault
+  [ ! -e "$CEL_CACHE/.sign-in-names" ] || { echo "half a look settled the names" >&2; return 1; }
+  _cpa_accounts_read() { echo look >> "$T/looks"; _real_accounts_read; }
+  _sub_migrate_vault
+  assert_eq "$(grep -c . "$T/looks")" 2 || return 1
+  [ -e "$CEL_CACHE/.sign-in-names" ] || { echo "two whole looks did not settle the names" >&2; return 1; }
+  _quota_teardown
+}
+
 # OMP'S OWN READING KEEPS ITS NAME (b256). omp's login for an account is kept under the provider and
 # account alone, the name a vault sign-in had before. Settling the old names must not take it for one,
 # the first time or on any later call, nor drop the saved reading with it.
@@ -400,7 +420,7 @@ test_an_omp_reading_under_an_old_name_is_never_moved_or_dropped() {
   # and once settled, a file with an old name is nobody's to settle again: the vault is not even listed for it
   old="$(_cpa_legacy_name solo@alpha.test)"
   jq '.source = "cliproxy"' "$old" > "$T/r" && cat "$T/r" > "$old"
-  assert_eq "$(_cpa_accounts() { echo listed >&2; }; _sub_migrate_vault 2>&1)" "" || return 1
+  assert_eq "$(_cpa_accounts() { echo listed >&2; }; _cpa_accounts_read() { echo listed >&2; }; _sub_migrate_vault 2>&1)" "" || return 1
   assert_eq "$(cd "$CEL_CACHE" && stat -c '%n %i' subscription-*.json quota-reading.json)" "$before" || return 1
   _quota_teardown
 }

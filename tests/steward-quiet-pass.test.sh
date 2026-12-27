@@ -10,7 +10,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # workspaces of two solo products and two repos a product, every repo with two
 # open PRs that are approved and green, fifteen agents on the roster, and three
 # subscription accounts with a fresh usage reading each (the credential files
-# HOME holds are the only accounts the steward can see). The tick runs twice:
+# HOME holds are the only accounts the steward can see), and, as the box has them
+# (b281), four Claude and four Codex sign-ins in the vault, two Claude seats in each of
+# two applied pools, and each product bound to a profile through the gateway. The tick runs twice:
 # the first sends every nudge the box is owed, the second is the pass counted.
 #
 # THE COUNT IS OF PROCESS STARTS, every one: a fork (bash subshells and pipes
@@ -37,7 +39,36 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # forge_repo's JSON, and a forge call reads them there) and the here-string jq answers (b281:
 # forge's checks and PR list read theirs from here-strings, so no printf pipe starts per call)
 # together brought it from 5166 to 4746, and reading the provider and slug without jq to 4666.
-QP_BOUND=4666
+# THE READY PATH DOES ITS WORK (b281): the fake gh answered no check, protection or rule, so no approved PR
+# reached land_ci_gate and the solo sweep's ready path stopped at forge_pr_checks. Now a PR's checks read
+# as its head and base do (`pr view`), and the base's protection and rules name the one check, ci. The
+# bound rose from 4666 to 8746 with that: a fixture gap, not a cut.
+# THE SUBSCRIPTIONS STEP DOES ITS WORK (b281): the made-up box had no vault and no pools, so the step read no pool view
+# and its gateway checks had nothing to check (139 starts). Now the vault holds six sign-ins as the box's does (four
+# Claude and two Codex, three of them switched off), two applied pools of two Claude seats each, and every product is
+# bound to a profile through the gateway. The counted tick also gets a stub of its own: the stub answers for 60 s from
+# when it starts, and a tick that ran past that could be counted with the provider gone (one traced run counted 10319
+# starts where the same fixture counted 11119). The bound rose from
+# 8746 to 10735 with that (the subscriptions step: 139 to 1948), a fixture gap, not a cut. The box has four workspaces
+# and about three products to our five and ten, so this step is heavier here than on the box.
+# THE VAULT LISTINGS ARE READ ONCE PER VAULT (b281): the sign-in listing (_cpa_accounts) and the gateway's account list
+# (gateway_accounts_json) read every sign-in file, and a pass asked them six and seven times. Each reading is kept under
+# the stamp of the vault (every file's change time, size and inode, the directory's, and the config the pools are read
+# from), so an edit, a pool change or a failed read is never answered from the kept one. The bound fell from 10735 to
+# 10056 with that (the subscriptions step: 1948 to 1244): a cut, and the uncached readers are the test's reference.
+# THE INBOX STEP DOES ITS WORK (b281): the roster's agents had no runtime, so an empty runtime cell collapsed into the
+# cwd (hooks.rs read_fields) and the step asked for a hook of a directory: no pane was ever looked up, so herdr's
+# process-info was never asked and no process was found. Now each product orchestrator is an omp under its pane's shell
+# (pid 4242, the process-info the fake herdr answers), with its inbox hook on the command line, in a fake process root
+# the tick reads (CEL_PROC_ROOT). The inbox step's starts rose from 337 to 487, and the orchestrators' from 193 to 209
+# (their panes answer process-info now too). The bound rose from 10056 to 10102 with that: a fixture gap, not a cut.
+# THE YAML READS ARE TAKEN ACROSS PROCESSES, AND A PANE LOOKUP STARTS NO SUBSHELL FOR THE PROC ROOT (b281): the detached
+# quota refresh reads each workspace's YAML in a process with an empty memo, and made 70 of the pass's 77 misses. A memo
+# file beside the cache now answers a read in another process for the same text, with builtins; the total fell from 10102
+# to 9652 with that, and the proc root read inline in the pane lookup (run.sh) took it to 9632. A cut, not a fixture gap.
+# The rebase of this stack onto origin/main took it from 9632 to 9552 (three runs, the same each time): a measured
+# count at the rebased head, not a new cut.
+QP_BOUND=9552
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
@@ -115,8 +146,49 @@ _qp_pr() { # <number> <branch> <head>
      author: {login: "me"}, isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
      mergedAt: null, closedAt: null, url: "https://github.com/someone/x/pull/\($n)", labels: [],
      createdAt: "2020-01-01T00:00:00Z", reviewDecision: "APPROVED",
-     statusCheckRollup: [{conclusion: "SUCCESS"}],
+     statusCheckRollup: [{__typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS",
+                          workflowName: "ci", startedAt: "2020-01-01T00:00:00Z", completedAt: "2020-01-01T00:00:00Z", detailsUrl: ""}],
      reviews: [{state: "APPROVED", submittedAt: "2020-01-02T00:00:00Z", commit: {oid: $h}}]}'
+}
+
+# THE AGENTS' PANES AND PROCESSES, AS THE BOX HAS THEM (b281). Each product orchestrator's pane shell is pid 4242,
+# and its omp runs under that shell in its product directory with its inbox hook on the command line, so the inbox
+# step finds each pane's process as the box does. The steward reads them through CEL_PROC_ROOT (set by the tick).
+_qp_herdr() {
+  cat > "$T/bin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "agent list") if [ -f "$SP_ROSTER" ]; then cat "$SP_ROSTER"; else echo '{"result":{"agents":[]}}'; fi ;;
+  "workspace list") echo '{"result":{"workspaces":[]}}' ;;
+  "pane process-info") printf '{"result":{"process_info":{"pane_id":"%s","shell_pid":4242,"foreground_process_group_id":4242,"foreground_processes":[{"pid":4242,"name":"zsh"}]}}}\n' "$4" ;;
+  *) echo '{}' ;;
+esac
+SH
+  chmod +x "$T/bin/herdr"
+}
+
+# One process of the fake /proc: <proc root> <pid> <ppid> <argv0> [<argument>...], the files the steward reads.
+_qp_proc() {
+  local d="$1/$2" zeros
+  mkdir -p "$d/task/$2"
+  zeros="$(printf '0 %.0s' $(seq 1 17))"
+  printf '%s (x) S %s %s1000 0\n' "$2" "$3" "$zeros" > "$d/stat"
+  printf 'Name:\tx\nPPid:\t%s\n' "$3" > "$d/status"
+  printf '%s\0' "$4" "${@:5}" > "$d/cmdline"
+  : > "$d/task/$2/children"
+}
+
+_qp_procs() {
+  local pr="$T/proc" i=0 w p hook="$CEL_ROOT/tools/hooks/inbox.omp.ts"
+  rm -rf "$pr"; mkdir -p "$pr"; printf '100000.50 1.00\n' > "$pr/uptime"
+  _qp_proc "$pr" 4242 1 zsh
+  for w in $QP_WS; do
+    for p in p1 p2; do
+      i=$((i + 1))
+      _qp_proc "$pr" "$((5000 + i))" 4242 omp "--extension=$hook"
+      ln -s "$SP_FX/$w/products/$w-$p" "$pr/$((5000 + i))/cwd"
+    done
+  done
 }
 
 # The made-up box.
@@ -158,9 +230,51 @@ if [ "$1 $2" = "pr list" ] && [ "$author" = 0 ]; then
   if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi
   exit 0
 fi
+if [ "$1 $2" = "pr view" ]; then
+  # the PR as gh shows it, by number (forge_pr_checks reads its head, base and checks)
+  n="$3" repo=""; shift 3
+  while [ $# -gt 0 ]; do [ "$1" = --repo ] && repo="$2"; shift; done
+  printf '%s\n' "pr view" >> "$SP_FX/gh.log"
+  jq -c --argjson n "$n" '.[] | select(.number == $n)' "$SP_FX/gh/${repo%%/*}__${repo#*/}.json"
+  exit 0
+fi
+if [ "$1" = api ]; then
+  # the base's classic protection and its rules: the one required check, named ci, and no rule beside it
+  case "$2" in
+    repos/*/branches/*/protection) printf '%s\n' "api protection" >> "$SP_FX/gh.log"
+      printf '%s\n' '{"required_status_checks":{"contexts":["ci"]}}'; exit 0 ;;
+    repos/*/rules/branches/*) printf '%s\n' "api rules" >> "$SP_FX/gh.log"
+      printf '%s\n' '[[]]'; exit 0 ;;
+  esac
+fi
 exec "${0%/*}/../gh-fixture" "$@"
 SH
   chmod +x "$T/bin/gh"
+  # THE VAULT AND THE POOLS, AS THE BOX HAS THEM (b281): four Claude and four Codex sign-ins in the gateway's
+  # auth dir, and two pools, work and personal, of two Claude seats each, applied (pools-applied.json). Every
+  # workspace bills the pool its map names, so the steward's subscriptions step reads the pool view. Account
+  # ids are as lib/gateway.sh names them: six hex of the sha256 of the account uuid. Made-up names only.
+  export CEL_GATEWAY_STATE="$SP_FX/gateway"
+  mkdir -p "$CEL_GATEWAY_STATE/auth"; chmod 700 "$CEL_GATEWAY_STATE/auth"
+  # Claude 1 and 2 are usable and 3 and 4 are switched off; Codex 1 is usable and 2 is switched off: the box's own
+  # split of its six sign-ins (disabled: true on three of them).
+  local s u d
+  for s in 1 2 3 4; do
+    u="uuid-fixture-claude-$s"; d=false; [ "$s" -lt 3 ] || d=true
+    jq -nc --arg u "$u" --arg e "seat$s@example.invalid" --arg t "fixture-vault-claude-$s" --argjson d "$d" \
+      '{type: "claude", access_token: $t, refresh_token: "fixture-refresh", account_uuid: $u, email: $e, disabled: $d,
+        expired: "2099-01-01T00:00:00Z", account: {uuid: $u, email_address: $e}}' \
+      > "$CEL_GATEWAY_STATE/auth/claude-aa0000$s-seat$s@example.invalid.json"
+  done
+  for s in 1 2; do
+    u="uuid-fixture-codex-$s"; d=false; [ "$s" != 2 ] || d=true
+    jq -nc --arg u "$u" --arg e "codex$s@example.invalid" --arg t "fixture-vault-codex-$s" --argjson d "$d" \
+      '{type: "codex", access_token: $t, refresh_token: "fixture-refresh", account_id: $u, email: $e, disabled: $d,
+        expired: "2099-01-01T00:00:00Z", tokens: {account_id: $u, email: $e}}' \
+      > "$CEL_GATEWAY_STATE/auth/codex-bb0000$s-codex$s@example.invalid-plus.json"
+  done
+  chmod 600 "$CEL_GATEWAY_STATE"/auth/*.json
+  printf '{"applied": true}\n' > "$CEL_GATEWAY_STATE/pools-applied.json"
   local w p r n=0 roster="" pref i verd=""
   printf 'workspaces:\n' > "$CEL_REGISTRY"
   for w in $QP_WS; do
@@ -179,11 +293,12 @@ SH
             "$w" "$p" "$r" "$w" "$p" "$r" "${w#w}" "${p#p}" "$r"
         done
       done
+      printf 'worker_profiles:\n  gw-opus: { runtime: claude, model: claude-opus-5-5, via: gateway }\n  gw-sonnet: { runtime: claude, model: claude-sonnet-5-5, via: gateway }\nrole_profiles:\n  orchestrator: gw-opus\n  solo: gw-sonnet\n'
     } > "$SP_FX/$w/workspace.yaml"
     for p in p1 p2; do
       pref="$w-$p"
       mkdir -p "$SP_FX/$w/products/$pref"
-      roster="$roster${roster:+,}{\"name\":\"$pref-orch\",\"agent_status\":\"idle\",\"pane_id\":\"$w:$p\",\"cwd\":\"$SP_FX/$w/products/$pref\"}"
+      roster="$roster${roster:+,}{\"name\":\"$pref-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"pane_id\":\"$w:$p\",\"cwd\":\"$SP_FX/$w/products/$pref\"}"
       for r in a b; do
         mkdir -p "$SP_FX/$w/repos/$pref-$r"
         n=$((n + 1))
@@ -206,19 +321,35 @@ SH
     done
     printf '{%s}\n' "$verd" > "$SP_FX/$w/.cel/solo-reviews.json"
   done
+  # THE POOLS' CONFIG: work and personal, each with two of the Claude seats above; each workspace maps to one of them.
+  local a1 a2 a3 a4 pool
+  a1="$(printf '%s' "uuid-fixture-claude-1" | sha256sum | cut -c1-6)"
+  a2="$(printf '%s' "uuid-fixture-claude-2" | sha256sum | cut -c1-6)"
+  a3="$(printf '%s' "uuid-fixture-claude-3" | sha256sum | cut -c1-6)"
+  a4="$(printf '%s' "uuid-fixture-claude-4" | sha256sum | cut -c1-6)"
+  {
+    printf 'gateway:\n  pools:\n    work: { accounts: ["%s", "%s"] }\n    personal: { accounts: ["%s", "%s"] }\n' "$a1" "$a3" "$a2" "$a4"
+    printf '  default_pool: work\n  workspace_pools:\n'
+    for w in $QP_WS; do
+      pool=work; [ $(( ${w#w} % 2 )) -eq 0 ] && pool=personal
+      printf '    %s: %s\n' "$w" "$pool"
+    done
+  } > "$CEL_CONFIG_FILE"
   # fifteen agents: the ten product orchestrators above and five more, as a box
   # keeps (a core, and lanes the steward only counts)
   for i in 1 2 3 4 5; do
-    roster="$roster,{\"name\":\"lane-$i\",\"agent_status\":\"idle\",\"pane_id\":\"x:$i\",\"cwd\":\"$SP_FX/w1/products/w1-p1\"}"
+    roster="$roster,{\"name\":\"lane-$i\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"pane_id\":\"x:$i\",\"cwd\":\"$SP_FX/w1/products/w1-p1\"}"
   done
   printf '{"result":{"agents":[%s]}}' "$roster" > "$T/roster.json"
+  _qp_herdr
+  _qp_procs
   : > "$QP_LOG"
 }
 
 # One whole tick, with the steps in QP_SKIP not run. The shim and the tick's
 # `steward step <name>` lines write to $QP_LOG in order.
 _qp_tick() {
-  env LD_PRELOAD="$T/qp-shim.so" QP_LOG="$QP_LOG" CEL_STEWARD_TEST_SKIP="$QP_SKIP" \
+  env LD_PRELOAD="$T/qp-shim.so" QP_LOG="$QP_LOG" CEL_STEWARD_TEST_SKIP="$QP_SKIP" CEL_PROC_ROOT="$T/proc" \
     CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$CEL_ROOT/bin/cel" steward --no-gc 2>&1 |
     while IFS= read -r line; do
       case "$line" in "steward step "*)
@@ -265,15 +396,21 @@ test_quiet_pass_on_a_made_up_box_starts_no_more_than_its_bound() {
   _qp_shim || { echo "the image has no C compiler for the start counter" >&2; return 1; }
   _qp_tick
   : > "$QP_LOG"
+  # THE STUB'S LIFE (b281): the stub answers for 60 s from when it starts (tests/lib/quota-stub.sh), so a counted
+  # pass that began after the first tick took longer than that was read with the provider gone. The counted tick
+  # gets a stub of its own, started here, so every read it makes is answered.
+  _quota_stub_stop
+  _quota_stub_server "$(_claude_body 16)" "$(_codex_body 9 62)" "$(_claude_body 30 45)" || return 1
   _qp_tick
   _qp_tally
-  echo "warm pass, by step (forks = process starts; bare = forks that did not exec):" >&2
-  cat "$T/per-step.txt" >&2
-  # the steps' columns shift with the refresh that runs beside them; these totals do not
-  echo "programs started, whole pass: $(awk '{ n[$3] += $2 } END { for (k in n) print k, n[k] }' "$T/names.txt" | sort | paste -sd, -)" >&2
-  echo "programs most started, by step (count name):" >&2
-  sort -k1,1 -k2,2rn "$T/names.txt" | awk '{ c[$1]++; if (c[$1] <= 5) print }' >&2
-  echo "warm pass total: $QP_PASS process starts (bound $QP_BOUND)" >&2
+  # note: lines show on a pass too (tests/run.sh), so the count is read from any run
+  echo "note: warm pass, by step (forks = process starts; bare = forks that did not exec):" >&2
+  sed 's/^/note: /' "$T/per-step.txt" >&2
+  echo "note: programs started, whole pass: $(awk '{ n[$3] += $2 } END { for (k in n) print k, n[k] }' "$T/names.txt" | sort | paste -sd, -)" >&2
+  sort -k1,1 -k2,2rn "$T/names.txt" | awk '{ c[$1]++; if (c[$1] <= 5) print "note: " $0 }' >&2
+  echo "note: warm pass total: $QP_PASS process starts (bound $QP_BOUND)" >&2
+  # the ready path's forge reads over both ticks: a PR's checks, and the base's protection and rules
+  echo "note: forge reads over both ticks: $(grep -c '^pr view$' "$SP_FX/gh.log") pr view, $(grep -c '^api protection$' "$SP_FX/gh.log") protection, $(grep -c '^api rules$' "$SP_FX/gh.log") rules" >&2
   sp_teardown
   [ "$QP_PASS" -le "$QP_BOUND" ]
 }
@@ -389,6 +526,98 @@ repos:
   solo_owned_prs_reset
   (forge_repo() { printf '{"provider":"github"}\n'; }
    _SOLO_OWNED_REUSE=1; ! forge_repo_keep "$d" r1 "$r" && ! _forge_repo_held "$d" r1 "$r") || { echo "half an answer was kept" >&2; ok=0; }
+  sp_teardown
+  [ "$ok" = 1 ]
+}
+
+# THE VAULT MEMOS AND THEIR READERS, SIDE BY SIDE (b281). Each step compares a memo with its uncached reader on the same
+# vault, status and output, in order: a first read, a repeat (a memo hit), a sign-in edited in place (same size and inode,
+# so only its change time says so), a changed pool, and a failed read after an edit, which the memo must not keep: the
+# reader answers again after it.
+_b281_vault_step() { # <step> <memo fn> <reader fn>: the same status and output as the reader, now
+  local a="$T/vault-reader.$1" b="$T/vault-memo.$1" ra rb
+  "$3" > "$a" 2>/dev/null; ra=$?
+  "$2" > "$b" 2>/dev/null; rb=$?
+  [ "$ra" = "$rb" ] && cmp -s "$a" "$b" || { echo "vault step $1: status $ra vs $rb, output differs: $(cmp "$a" "$b" 2>&1)" >&2; return 1; }
+}
+test_b281_vault_memos_answer_what_their_readers_answer() {
+  sp_setup || return 1
+  # the libraries are a copy of this checkout's lib, so a library step touches the copy and never the checkout
+  cp -r "$CEL_ROOT/lib" "$T/lib" || { sp_teardown; return 1; }
+  # shellcheck source=/dev/null
+  . "$T/lib/gateway.sh"
+  # shellcheck source=/dev/null
+  . "$T/lib/quota.sh"
+  local ok=1 sign body tgt
+  export CEL_GATEWAY_STATE="$T/gw" CEL_CPA_AUTH_DIR="$T/gw/auth" CEL_CONFIG_FILE="$T/config.yaml"
+  sign="$T/gw/auth/claude-aa000001-seat1@example.invalid.json"
+  mkdir -p "$T/gw/auth"
+  jq -nc '{type: "claude", access_token: "fixture", account_uuid: "uuid-a", email: "seat1@example.invalid", disabled: false, expired: "2099-01-01T00:00:00Z", account: {uuid: "uuid-a", email_address: "seat1@example.invalid"}}' > "$sign"
+  printf 'gateway:\n  pools:\n    work: { accounts: ["%s"] }\n' "$(printf '%s' uuid-a | sha256sum | cut -c1-6)" > "$CEL_CONFIG_FILE"
+  _b281_vault_step 1a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  _b281_vault_step 1b _gateway_accounts_memo _gateway_accounts_read || ok=0
+  _b281_vault_step 1c _cpa_accounts _cpa_accounts_read || ok=0
+  _b281_vault_step 1d _cpa_accounts _cpa_accounts_read || ok=0
+  # 2: a sign-in edited in place: same size, same inode, a new change time
+  sleep 0.05
+  body="$(cat "$sign")"; printf '%s' "${body//seat1@/seat2@}" > "$sign"
+  _b281_vault_step 2a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  _b281_vault_step 2b _cpa_accounts _cpa_accounts_read || ok=0
+  # 3: the pools' config changed (its change time moves too)
+  sleep 0.05
+  printf 'gateway:\n  pools:\n    personal: { accounts: ["%s"] }\n' "$(printf '%s' uuid-a | sha256sum | cut -c1-6)" > "$CEL_CONFIG_FILE"
+  _b281_vault_step 3a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  # 4: edited again, then the reader fails: the memo answers the failure and keeps nothing
+  sleep 0.05
+  body="$(cat "$sign")"; printf '%s' "${body//seat2@/seat3@}" > "$sign"
+  ( _gateway_accounts_read() { return 1; }; _gateway_accounts_memo >/dev/null 2>&1 ) \
+    && { echo "vault step 4a: the memo answered a failed read, and it had kept an answer" >&2; ok=0; }
+  _b281_vault_step 4a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  # a look cut short: jq dies on the sign-in files once, or the pools cannot be read once. What it gave is not kept.
+  sleep 0.05
+  body="$(cat "$sign")"; printf '%s' "${body//seat3@/seat4@}" > "$sign"
+  ( jq() { case "${!#}" in "$T"/gw/auth/*) return 137 ;; esac; command jq "$@"; }; _gateway_accounts_memo; _cpa_accounts ) >/dev/null 2>&1
+  _b281_vault_step 4b _gateway_accounts_memo _gateway_accounts_read || ok=0
+  _b281_vault_step 4c _cpa_accounts _cpa_accounts_read || ok=0
+  sleep 0.05
+  body="$(cat "$sign")"; printf '%s' "${body//seat4@/seat5@}" > "$sign"
+  ( cel_config_get_json() { return 1; }; _gateway_accounts_memo ) >/dev/null 2>&1
+  _b281_vault_step 4d _gateway_accounts_memo _gateway_accounts_read || ok=0
+  # a file that is no JSON is an answer, and kept: the same again without reading it
+  printf 'not json' > "$T/gw/auth/claude-aa000007-seat7@example.invalid.json"
+  _b281_vault_step 4e _cpa_accounts _cpa_accounts_read || ok=0
+  [ "$( _cpa_accounts_read() { echo "read again"; }; _cpa_accounts )" != "read again" ] || { echo "vault step 4f: a listing with a broken file is not kept" >&2; ok=0; }
+  rm -f "$T/gw/auth/claude-aa000007-seat7@example.invalid.json"
+  # a cache that is no folder: the same answer, and not a word
+  [ -z "$( ( export CEL_CACHE="$CEL_CONFIG_FILE"; _cpa_accounts; _gateway_accounts_memo ) 2>&1 >/dev/null )" ] || { echo "vault step 4g: a cache that cannot be written is spoken of" >&2; ok=0; }
+  # 5: a sign-in that is a link: the edit is made behind the link, to its target (only its own change time says so)
+  mkdir -p "$T/elsewhere"
+  tgt="$T/elsewhere/claude-aa000009-seat9@example.invalid.json"
+  jq -nc '{type: "claude", access_token: "fixture", account_uuid: "uuid-9", email: "seat9@example.invalid", disabled: true, expired: "2099-01-01T00:00:00Z", account: {uuid: "uuid-9", email_address: "seat9@example.invalid"}}' > "$tgt"
+  ln -s "$tgt" "$T/gw/auth/claude-aa000009-seat9@example.invalid.json"
+  _b281_vault_step 5a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  sleep 0.05
+  body="$(cat "$tgt")"; printf '%s' "${body//true/false}" > "$tgt"
+  _b281_vault_step 5b _gateway_accounts_memo _gateway_accounts_read || ok=0
+  # 6: a config that is a link: the pools are changed in its target, behind the link
+  printf 'gateway:\n  pools:\n    work: { accounts: ["%s"] }\n' "$(printf '%s' uuid-a | sha256sum | cut -c1-6)" > "$T/elsewhere/config.yaml"
+  ln -sf "$T/elsewhere/config.yaml" "$T/config-link.yaml"
+  export CEL_CONFIG_FILE="$T/config-link.yaml"
+  _b281_vault_step 6a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  sleep 0.05
+  printf 'gateway:\n  pools:\n    personal: { accounts: ["%s"] }\n' "$(printf '%s' uuid-a | sha256sum | cut -c1-6)" > "$T/elsewhere/config.yaml"
+  _b281_vault_step 6b _gateway_accounts_memo _gateway_accounts_read || ok=0
+  # 7: a sign-in file added; 8: one removed
+  jq -nc '{type: "claude", access_token: "fixture", account_uuid: "uuid-8", email: "seat8@example.invalid", disabled: false, expired: "2099-01-01T00:00:00Z", account: {uuid: "uuid-8", email_address: "seat8@example.invalid"}}' \
+    > "$T/gw/auth/claude-aa000008-seat8@example.invalid.json"
+  _b281_vault_step 7a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  rm -f "$T/gw/auth/claude-aa000008-seat8@example.invalid.json"
+  _b281_vault_step 8a _gateway_accounts_memo _gateway_accounts_read || ok=0
+  # 9: a library file touched (the copy): the reader it defines is the one the memo must answer with
+  libtouch="_gateway_accounts_read() { printf '%s' '[{\"lib\":\"touched\"}]'; }"
+  printf '%s\n' "$libtouch" >> "$T/lib/gateway.sh"
+  # in a subshell: the override it defines must not outlive this step (gateway.sh is source-guarded)
+  ( eval "$libtouch"; _b281_vault_step 9a _gateway_accounts_memo _gateway_accounts_read ) || ok=0
   sp_teardown
   [ "$ok" = 1 ]
 }

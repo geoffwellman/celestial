@@ -456,18 +456,79 @@ _cpa_auth_dir() {
   expand "$d"
 }
 
+# THE VAULT LISTINGS, READ ONCE WHILE THE VAULT STANDS (b281). The sign-in listing (_cpa_accounts) and the gateway's
+# account list (gateway_accounts_json) each read every sign-in file, several processes a file, and a steward pass asks
+# them six and seven times, each through a command substitution. A reading is kept under the STAMP it was read under,
+# in the cache directory (a file, so a read in one subshell serves the next): the name and the change time to the
+# nanosecond of each sign-in file, of the config file the pools are read from, and of the library files that make the
+# text, so an update of cel starts afresh. An edit, an add, a removal or a rename changes the stamp, so a reading under
+# another stamp is never served. A reading that failed, or of which a process did not run to its end (the readers' status
+# 3), is never kept: the next ask reads again. The uncached readers (_cpa_accounts_read, _gateway_accounts_read) stay
+# callable: the test compares each memo with its reader after each such change.
+_vault_stamp() { # <vault dir> [<config file>] -> the stamp, one line
+  # -L: an edit behind a linked sign-in file or config changes the file's time, not the link's
+  local lib="${BASH_SOURCE[0]%/*}"
+  stat -L --printf='%n %z;' -- "$1"/*.json "${2:-}" "$lib/quota.sh" "$lib/gateway.sh" "$lib/config.sh" 2>/dev/null || true
+}
+
+# The reading kept under <name> when <stamp> is the one it was read under: REPLY holds it, status 0; else status 1.
+_vault_memo_get() { # <name> <stamp>
+  local f s=""
+  REPLY=""
+  [ -n "$2" ] || return 1
+  f="$(_sub_cache_dir)/vault-$1.memo"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  { IFS= read -r s; IFS= read -r -d '' REPLY; } < "$f" || true
+  [ "$s" = "$2" ] && return 0
+  REPLY=""; return 1
+}
+
+# Keeps <text> under <name> for <stamp>, when there is a stamp to keep it under. A cache that cannot be written is no word to anyone:
+# the next ask reads the vault again.
+_vault_memo_put() { # <name> <stamp> <text>
+  [ -n "$2" ] || return 0
+  _sub_cache_put "$(_sub_cache_dir)/vault-$1.memo" "$2"$'\n'"$3" 2>/dev/null || true
+}
+
+# THE GATEWAY'S ACCOUNT LIST, from its memo while its vault and the config its pools are read from stand (gateway.sh
+# gateway_accounts_json). A failed read answers its failure, a partial one its text, and neither is kept.
+_gateway_accounts_memo() {
+  local d stamp out text rc
+  d="$(gateway_auth_dir)"
+  stamp="$(_vault_stamp "$d" "$(cel_config_file)")"
+  if _vault_memo_get gateway-accounts "$stamp"; then printf '%s' "$REPLY"; return 0; fi
+  # the reader's text with its final newline, and its status after a final x that the text cannot reach (the last x is ours)
+  out="$(s=0; _gateway_accounts_read || s=$?; printf 'x%s' "$s")"
+  rc="${out##*x}"; text="${out%x*}"
+  case "$rc" in 0) _vault_memo_put gateway-accounts "$stamp" "$text" ;; 3) ;; *) return "$rc" ;; esac
+  printf '%s' "$text"
+}
+
+# The sign-in listing, from its memo while the vault stands (see above). Its text keeps its final newline: callers read it
+# line by line.
+_cpa_accounts() {
+  local d stamp out text
+  d="$(_cpa_auth_dir)"
+  stamp="$(_vault_stamp "$d")"
+  if _vault_memo_get cpa-accounts "$stamp"; then printf '%s' "$REPLY"; return 0; fi
+  out="$(s=0; _cpa_accounts_read || s=$?; printf 'x%s' "$s")"; text="${out%x*}"
+  [ "${out##*x}" != 0 ] || _vault_memo_put cpa-accounts "$stamp" "$text"
+  printf '%s' "$text"
+}
+
 # provider<TAB>account<TAB>label<TAB>file, one line per credential file in the
 # vault. The identity comes out of the FILE (`account.uuid`,
 # `account.email_address`), never the filename: CLIProxyAPI names the file
-# `claude-<hash>-<email>.json` and the hash is not an account.
-_cpa_accounts() {
+# `claude-<hash>-<email>.json` and the hash is not an account. Status 3 when a process of the look did not run to its end:
+# the lines are then what could be read, and not the vault's own.
+_cpa_accounts_read() {
   local d; d="$(_cpa_auth_dir)"
   [ -d "$d" ] || return 0
-  local f base p acct label
+  local f base p acct label part=0
   for f in "$d"/*.json; do
     [ -f "$f" ] || continue
     base="${f##*/}"
-    p="$(jq -r '.type // .provider // empty' "$f" 2>/dev/null || true)"
+    p="$(_cpa_file_word '.type // .provider // empty' "$f")" || part=3
     if [ -z "$p" ]; then
       case "$base" in claude-*) p=claude ;; codex-*) p=codex ;; *) p="" ;; esac
     fi
@@ -479,13 +540,21 @@ _cpa_accounts() {
       # correct - `cel gateway status` is where the whole vault is listed.
       *) continue ;;
     esac
-    acct="$(jq -r '.account.uuid // .account_id // .tokens.account_id // .account.email_address // .email // empty' "$f" 2>/dev/null || true)"
-    label="$(jq -r '.account.email_address // .email // .tokens.email // .account.uuid // empty' "$f" 2>/dev/null || true)"
-    [ -n "$acct" ] || acct="$(_sub_fp "$base")"
+    acct="$(_cpa_file_word '.account.uuid // .account_id // .tokens.account_id // .account.email_address // .email // empty' "$f")" || part=3
+    label="$(_cpa_file_word '.account.email_address // .email // .tokens.email // .account.uuid // empty' "$f")" || part=3
+    [ -n "$acct" ] || acct="$(_sub_fp "$base")" || part=3
     [ -n "$label" ] || label="$acct"
     printf '%s\t%s\t%s\t%s\n' "$p" "$acct" "$label" "$f"
   done
-  return 0
+  return "$part"
+}
+
+# What <filter> gives for a sign-in file, or nothing; status 3 when jq did not run to its end. Its own 2 and 5 are its answer for a
+# file that is no JSON or has another shape.
+_cpa_file_word() { # <filter> <file>
+  local rc=0
+  jq -r "$1" "$2" 2>/dev/null || rc=$?
+  case "$rc" in 0|2|5) return 0 ;; *) return 3 ;; esac
 }
 
 # THE LABEL A VAULT ROW SHOWS (b256). The email, unless another sign-in in the vault has the same provider and
@@ -1225,12 +1294,13 @@ subscription_list() { # [--cached]
 # steward read must not fold a shared reading in before the first live read.
 # NOTHING IS SETTLED WHILE A SIGN-IN FILE CANNOT BE READ, nor while the vault is changing: the file that says nothing
 # may be the other half of a shared email, and the reading would go to the wrong one for good. The next call looks again.
+# Both looks are at the files themselves (_cpa_accounts_read): a kept listing would confirm itself.
 _sub_migrate_vault() {
   local raw done_file; done_file="$(_sub_cache_dir)/.sign-in-names"
   [ ! -e "$done_file" ] || return 0
-  raw="$(_cpa_accounts)"
+  raw="$(_cpa_accounts_read)" || return 0
   [ -n "$raw" ] || return 0
-  _cpa_vault_whole && [ "$(_cpa_accounts)" = "$raw" ] || return 0
+  _cpa_vault_whole && [ "$(_cpa_accounts_read)" = "$raw" ] || return 0
   _sub_cache_locked _sub_migrate_apply "$raw" "$done_file"
 }
 
@@ -1652,7 +1722,7 @@ quota_sign_in() {
   command -v _gateway_accounts_read >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway.sh"
   local accts cdir cstate vp va vf id file acct f fs rs mt since state why line lines=""
   local -A vacct=()
-  accts="$(_gateway_accounts_read)" \
+  accts="$(_gateway_accounts_memo)" \
     || { jq -nc '{readable: false, why: "the gateway account list cannot be read", accounts: {}}'; return 0; }
   cdir="$(_sub_cache_dir)"
   cstate="$(_sign_path_state "$cdir")"
