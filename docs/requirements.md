@@ -1,8 +1,8 @@
 # Requirements
 
-GNU/Linux with Bash, GNU coreutils, `/proc`, Git, jq, Python 3 and
-curl **7.55.0 or newer**. CI runs the tests and Node services on Node
-**24.x**; YAML processing uses Python `yq` (the jq wrapper), not the Go
+GNU/Linux with Bash, GNU coreutils, `/proc`, Git, jq **1.7 or newer**,
+Python 3 and curl **7.55.0 or newer**. CI runs the tests and Node services on
+Node **24.x**; YAML processing uses Python `yq` (the jq wrapper), not the Go
 program of the same name. [herdr](https://herdr.dev) supplies panes (Rex is
 optional, installed from its own apt source). A systemd user session is
 required only for the optional steward timer and per-agent Rex memory
@@ -13,6 +13,12 @@ The Rust runtime ([runtime](runtime.md)) needs the toolchain
 with the `x86_64-unknown-linux-musl` target), installed by `cel setup` through
 the pinned rustup, plus room for its build cache in `~/.cache/cel/target` and
 its binaries in `~/.local/share/cel/bin/`.
+
+jq 1.6, which Debian 12 has, gives some of cel's filters a wrong answer
+without an error. `cel setup` leaves it in place and puts the pinned jq before
+it, in `/usr/local/bin` (with `sudo`). `cel doctor` is red while an older one
+comes first on PATH, or first in the system directories: `cel pr`, `ci`,
+`repo` and `team` run the system's jq whatever PATH says.
 
 `cel setup` installs missing prerequisites (git, jq, curl, tar, gzip, a C
 compiler, and musl-tools - the musl C compiler the release build uses for C

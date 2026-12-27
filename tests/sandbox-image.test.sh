@@ -314,10 +314,16 @@ PY
     if [ -e /w/celtiny-1.0-py3-none-any.whl ]; then
       pip install --user --no-index /w/celtiny-1.0-py3-none-any.whl >/dev/null && python3 -c "import celtiny; print(\"user install\", celtiny.X)"
     fi
+    # with /usr/bin alone on PATH too, and by the two filters an old jq gets wrong
+    for p in "$PATH" /usr/bin:/bin; do
+      printf "{\"a\":1}\n{\"a\":2}\n" | PATH="$p" jq -e "select(.a == 1)" >/dev/null &&
+        PATH="$p" jq -ne "{label: 1} | {label}" >/dev/null && echo "jq ok $(PATH="$p" jq --version)"
+    done
     echo "home $HOME path $PATH"' 2>&1)" || { echo "failed in the image: $out"; rm -rf "$d"; return 1; }
   rm -rf "$d"
   case "$out" in *missing*) echo "the image lacks a tool: $out"; return 1 ;; esac
   assert_contains "$out" "venv ok" || return 1
+  assert_eq "$(grep -c "^jq ok jq-$(yq -r '.base_tools.jq.version' "$CEL_ROOT/agents.yaml")\$" <<<"$out")" 2 || { echo "$out"; return 1; }
   [ "$wheel" = 0 ] || assert_contains "$out" "user install 42" || return 1
   assert_contains "$out" "/home/agent/.local/bin" || return 1
 }
@@ -366,6 +372,12 @@ test_sandbox_image_agent_cli_pins_are_agents_yamls() {
     got="$(sed -n "s/^ARG $arg=//p" "$df")"
     [ "$got" = "$want" ] || { echo "the image's $rt is $got, agents.yaml pins $want"; return 1; }
   done
+}
+
+test_sandbox_image_jq_pin_is_agents_yamls() {
+  local df="$CEL_ROOT/docker/sandbox-base/Dockerfile" want
+  want="$(yq -r '.base_tools.jq | "\(.version) \(.assets.x64.sha256)"' "$CEL_ROOT/agents.yaml")"
+  assert_eq "$(sed -n 's/^ARG JQ_VERSION=//p' "$df") $(sed -n 's/^ARG JQ_SHA256=//p' "$df")" "$want"
 }
 
 test_sandbox_image_builds_rust_offline_at_the_toolchain_files_version() {

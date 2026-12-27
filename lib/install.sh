@@ -91,6 +91,14 @@ install_gh_supported() {
   (( 10#${BASH_REMATCH[1]} > 2 || (10#${BASH_REMATCH[1]} == 2 && 10#${BASH_REMATCH[2]} >= 90) ))
 }
 
+# Is the installed <base tool> new enough to keep? Only these have a floor.
+install_base_supported() {
+  case "$1" in
+    gh) install_gh_supported ;;
+    jq) ! jq_trouble >/dev/null ;;
+  esac
+}
+
 install_base() {
   c_hd "Base tools"
   export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
@@ -122,15 +130,20 @@ install_base() {
   local names cmd version
   names="$(yq -r '.base_tools | keys_unsorted[]' "$CEL_MANIFEST")" || return
   for b in $names; do
-    if have "$b"; then
-      if [ "$b" != gh ] || install_gh_supported; then
-        c_ok "$b already installed (retained)"
-        continue
-      fi
+    if have "$b" && install_base_supported "$b"; then
+      c_ok "$b already installed (retained)"
+      continue
     fi
     cmd="$(yq -er --arg b "$b" '.base_tools[$b].install' "$CEL_MANIFEST")" || return
     version="$(yq -er --arg b "$b" '.base_tools[$b].version' "$CEL_MANIFEST")" || return
+    # The distribution's own can be older than cel's filters run on (Debian 12
+    # has 1.6): it stays where it is, and the pinned one goes before it, in
+    # /usr/local/bin - a system directory, since cel pr takes no other jq.
+    [ "$b" != jq ] || c_warn "$(jq_trouble). Putting jq $version in /usr/local/bin"
     install_command "$b" "$cmd" "$version" || return
+    hash -r
+    [ "$b" != jq ] || ! jq_trouble >/dev/null \
+      || { c_err "$(jq_trouble), and it still comes before the $version now in /usr/local/bin: take it away, then retry"; return 1; }
     [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
     have "$b" || { c_err "$b still missing after installation"; return 1; }
   done

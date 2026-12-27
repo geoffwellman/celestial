@@ -594,6 +594,40 @@ yq_ok() {
   return 0
 }
 
+# The oldest jq cel's filters run on. jq 1.6 answers `jq -e` over several
+# records for the last one alone, and reads the word `label` as a keyword: a
+# question still open is "already answered" to cel decide withdraw, a risk
+# label is not filed, and neither says why.
+JQ_MIN=1.7
+jq_version() { # <jq> -> 1.8.1, or 1 when it names no version
+  local v
+  v="$("$1" --version 2>/dev/null)" || return 1
+  [[ "$v" =~ ^jq-([0-9]+\.[0-9]+(\.[0-9]+)*) ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+jq_new_enough() { # <jq>
+  local v major minor
+  v="$(jq_version "$1")" || return 1
+  IFS=. read -r major minor _ <<<"$v"
+  (( 10#$major > ${JQ_MIN%.*} || (10#$major == ${JQ_MIN%.*} && 10#$minor >= ${JQ_MIN#*.}) ))
+}
+# cel runs two: the first on PATH, and the system's, which cel pr, ci, repo
+# and team take whatever PATH says (cel_tool_bin). Either can be the old one.
+jq_trouble() { # -> what is wrong with the first of them cel cannot run on, in one line; 1 when both are good
+  local at v
+  for at in "$(type -P jq)" "$(cel_tool_bin jq --system)"; do
+    [ -n "$at" ] || continue
+    ! jq_new_enough "$at" || continue
+    if v="$(jq_version "$at")"; then
+      printf 'jq %s (%s) is too old: cel needs %s or newer' "$v" "$at" "$JQ_MIN"
+    else
+      printf 'jq (%s) names no version cel can read: cel needs jq %s or newer' "$at" "$JQ_MIN"
+    fi
+    return 0
+  done
+  return 1
+}
+
 # Resolve the locally known origin default; never guess past a broken
 # authoritative origin/HEAD. Reuse main/master only when that symbolic ref
 # is absent, and require a real commit before returning any answer.

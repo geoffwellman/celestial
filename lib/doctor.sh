@@ -1365,6 +1365,18 @@ doctor_agent_bin_line() { # <agent>
   c_ok "$a ($(printf '%s\n' "$out" | head -1 | cut -c1-30))"
 }
 
+doctor_base_tool_lines() { # -> 1 when one is missing, or not one cel runs on
+  local b rc=0
+  for b in git jq yq gh node herdr cargo bun lazygit; do
+    if ! have "$b"; then c_err "$b MISSING"; rc=1
+    elif [ "$b" = jq ] && jq_trouble >/dev/null; then
+      c_err "$(jq_trouble). Fix: cel setup (it puts a newer one in /usr/local/bin)"; rc=1
+    else c_ok "$b $($b --version 2>/dev/null | head -1 | cut -c1-40)"; fi
+  done
+  yq_ok || { c_err "yq is the Go build - scripts need the Python one (jq syntax)"; rc=1; }
+  return "$rc"
+}
+
 # EVERY OTHER DEAD MISE SHIM, by the npm package that put it there: an npm
 # tool the plane installs (externals.yaml npm_tools) is a failure fixed by
 # `cel setup`; any other (graphite's gt, say) a warning naming the exact
@@ -1685,10 +1697,7 @@ cmd_doctor() {
   _doctor_sandbox_lines
 
   c_hd "Base tools"
-  for b in git jq yq gh node herdr cargo bun lazygit; do
-    have "$b" && c_ok "$b $($b --version 2>/dev/null | head -1 | cut -c1-40)" || { c_err "$b MISSING"; fail=1; }
-  done
-  yq_ok || { c_err "yq is the Go build - scripts need the Python one (jq syntax)"; fail=1; }
+  doctor_base_tool_lines || fail=1
 
   c_hd "Agents"
   for a in $(agent_names); do
