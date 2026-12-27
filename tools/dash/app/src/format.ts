@@ -71,6 +71,20 @@ function dayLabel(t: Date, now: number) {
   const year = t.getFullYear() === new Date(now).getFullYear() ? "" : ` ${t.getFullYear()}`
   return `${t.getDate()} ${MONTHS[t.getMonth()]}${year}`
 }
+// When a bounded loop ends, on an agent's row: the clock alone today, "tomorrow" the day after, else the day and the clock.
+export function untilAt(at: string, now = Date.now()) {
+  const t = new Date(at)
+  const today = new Date(now)
+  const days = Math.round(
+    (new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime() -
+      new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) /
+      86_400_000,
+  )
+  if (days === 0) return hhmm(at)
+  if (days === 1) return `${hhmm(at)} tomorrow`
+  return resetAt(at, now)
+}
+
 // A day alone, `21 Dec` (`21 Dec 2025` in any other year): for a day with no time beside it.
 export function dayOnly(at: DateInput, now = Date.now()) {
   if (!at) return ""

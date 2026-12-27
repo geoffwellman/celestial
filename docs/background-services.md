@@ -589,6 +589,53 @@ exits until the address appears), and the gateway's LAN socket when its
 user unit, `cel-gateway-lan.socket`, listens on a tailnet address. It is not
 said again until the address has come and gone again.
 
+## Loops — a `/loop` that repeats a message
+
+The steward's **loops** step reads omp's prompt history for the `/loop` lines
+typed in it (only lines that begin with `/loop`) and, for each live omp agent,
+the part of its session file written since the last pass. It keeps, per
+session, a hash of each typed message with its count and times, and the cost of
+the turns that followed one of the loop's sends. No message text is kept, logged,
+mailed or shown: a pass reads it only to hash it.
+
+- **A word to root** (`cel inbox send root`, once per loop). A loop that repeats
+  a message typed after its `/loop`, or any message that reaches one session five
+  times within ten minutes with no loop to explain it, is told while its repeats
+  go on: the agent, how often it ran, since when, the cost of the turns it
+  started, and how to turn it off (a bare `/loop`, which ends a loop on every
+  version seen). The word is taken back when the repeats stop, and a loop that
+  was over before the look first saw it is not reported. A word the mailbox
+  refuses is tried again on the next pass; a state the look cannot save sends
+  nothing. (A refused word whose state then cannot be saved a second time is the
+  one case that can lose it; the look logs a warning when that happens.)
+- **The owner's notice** (`cel decide notice`, kind `loop`). A loop turned on
+  with its request is his wish: one routine notice when it starts and one when it
+  ends, with how often it ran and the cost of the turns it started. A loop that
+  was already over when the look first read its session gets no notice. A loop
+  that began before the look's first read of its session says so, and its cost
+  is counted from that read.
+- **Cel's own mail is not a repeat.** Mail from cel reaches an omp agent as a
+  custom message through the inbox hook, which the look does not count. Cel types
+  nothing else into an omp session (`lib/run.sh` types only the launch line and
+  its environment, once, at start).
+- **The Agents page** shows on an agent's row while a loop is on: "Loop on until
+  08:30 tomorrow, 12 runs, $3.10", or for an accident "Loop on by accident, 57
+  repeats, $7.50". The page reads the steward's state through the dashboard feed.
+
+A pass reads at most 8 MB of session files in all, shared out between the live
+sessions (the ones read longest ago first), and at most 4 MB of any one file on
+its first look; the rest is read by the passes after, so a first look over a long
+history takes several passes. A session the pass did not read to its end is not
+judged by silence, and a session missing from the roster is judged gone only
+when it is missing on two passes in a row. `cel steward --step loops` runs one
+pass.
+
+`cel steward --step loops --replay-days <n>` (n from 1 to 30; any other step, or
+no step, is refused) prints what the rules would have said over the last n days,
+tick by tick, in UTC. It reads omp's history and sessions and changes nothing: no
+state, no mail, no notice, no stamp. Use it to check the rules on a week of real
+sessions before a change to them.
+
 ## Hooks — session-bound actions
 
 `cel setup` installs Claude's global `UserPromptSubmit` drain and its

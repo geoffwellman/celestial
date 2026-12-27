@@ -58,11 +58,13 @@ pub enum Filed {
 /// each USD 50 step) and what agents report (`landed`, `rebased`; `talk` -
 /// `cel talk reply`, a product's lead telling the owner what it made of a voice
 /// talk; `choice` - a decision made within the agent's existing authority;
-/// `disk` - cel disk, a system log that grows faster than 2 GiB a day).
+/// `disk` - cel disk, a system log that grows faster than 2 GiB a day;
+/// `loop` - the steward, a loop turned on with its own request, told once when
+/// it starts and once when it ends, with how often it ran and what it cost).
 /// Anything else - blocked, down, ceiling, escalation - needs a person
 /// and is a question or root mail, never a notice.
 pub const KINDS: &[&str] = &[
-    "landed", "rebased", "restart", "session", "spend", "talk", "choice", "disk",
+    "landed", "rebased", "restart", "session", "spend", "talk", "choice", "disk", "loop",
 ];
 
 pub fn kind_ok(k: &str) -> bool {
@@ -212,7 +214,7 @@ fn open_ref(s: &Scan, asker: &str, title: &str) -> Option<(String, bool)> {
 }
 
 pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
-    const USAGE: &str = "usage: cel inbox notice <landed|rebased|restart|session|spend|talk|choice> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]";
+    const USAGE: &str = "usage: cel inbox notice <landed|rebased|restart|session|spend|talk|choice|disk|loop> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]";
     let Some((kind, rest)) = args.split_first() else {
         return die(USAGE);
     };

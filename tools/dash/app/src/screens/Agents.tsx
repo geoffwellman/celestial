@@ -4,10 +4,10 @@ import { Textarea } from "@ui-sdk/react/textarea"
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle"
 import { useEffect, useState } from "react"
 import { Attach, type Open } from "../attach"
-import { sendControl, type Agent, type Home, type Sent } from "../api"
+import { sendControl, type Agent, type AgentLoop, type Home, type Sent } from "../api"
 import { NO_ANSWER, failedWords, usePress } from "../press"
 import { copiedLine, heldWhile } from "../copied"
-import { ago, resetAt } from "../format"
+import { ago, resetAt, untilAt } from "../format"
 import { ListDetail, type Row } from "../listDetail"
 import { Link, hrefFor, navigate, useLocation } from "../router"
 
@@ -50,6 +50,17 @@ export function doingOf(a: Agent, recent: Recent | null) {
 // A model's name as the page shows it: a gateway route's last part (celgw/omp/claude-opus-5-5 is claude-opus-5-5).
 // The route itself is shown only in the detail, as the Route line.
 export const modelName = (model: string) => model.split("/").pop() || model
+
+// The loop an agent has on, as its row says it: until when a bounded loop ends, how often it ran (an accident repeats its
+// message; a wish runs its request), what it cost, and when the look only read part of it. Pure: the clock is `now`.
+export function loopLine(loop: AgentLoop, now = Date.now()): string {
+  const head = ["Loop on", loop.kind === "accident" ? "by accident" : "", loop.until ? `until ${untilAt(loop.until, now)}` : ""]
+    .filter(Boolean)
+    .join(" ")
+  const count = loop.kind === "accident" ? `${loop.runs} repeats` : `${loop.runs} ${loop.runs === 1 ? "run" : "runs"}`
+  const partial = loop.partial ? ", counted from the look's first read" : ""
+  return `${head}, ${count}, $${loop.cost.toFixed(2)}${partial}`
+}
 
 function runsOn(a: Agent) {
   const host = a.sandbox ? `sandbox ${a.sandbox}` : a.host === "box" ? "the box" : "host not reported"
@@ -396,6 +407,7 @@ export function AgentsPanel({
           <span className="meta">
             {roleOf(a)} · {a.runtime ?? "runtime not reported"} · {a.model ? modelName(a.model) : "model not reported"}
           </span>
+          {a.loop ? <span className="meta" data-loop>{loopLine(a.loop)}</span> : null}
         </>
       ),
     }

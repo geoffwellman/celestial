@@ -6,7 +6,7 @@ cel inbox - messages between agents that never type into a pane
       same sentence said twenty-four times is one condition, not twenty-four.
       An agent's mail is signed with the name its launch gave it: --from is for
       a person or a service, and an agent that names anyone else is refused.
-  cel inbox notice <landed|rebased|restart|session|spend|talk|choice> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
+  cel inbox notice <landed|rebased|restart|session|spend|talk|choice|disk|loop> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
       a ROUTINE NOTICE for the owner (also `cel decide notice`): a `cel decide`
       record with routine: true and notice: <kind> and no options - he is
       told, never asked to choose, and it never counts as needing him. Only

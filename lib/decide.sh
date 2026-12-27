@@ -606,7 +606,7 @@ cel decide - the owner's one queue of decisions, across every workspace
       is open updates it, and a question or notice open under that title
       refuses it (withdraw that first). --pr, --urgent, --topic and
       --group-key are as for ask.
-  cel decide notice <landed|rebased|restart|session|spend|talk|choice> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
+  cel decide notice <landed|rebased|restart|session|spend|talk|choice|disk|loop> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
       tell the owner something he need not decide - a ROUTINE NOTICE, one
       of those kinds. Use choice for a decision already made within your
       authority, never for something needing the owner's approval. It

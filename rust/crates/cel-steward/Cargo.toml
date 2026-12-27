@@ -12,3 +12,4 @@ cel-gc = { path = "../cel-gc" }
 cel-inbox = { path = "../cel-inbox" }
 cel-proc = { path = "../cel-proc" }
 sha2 = "0.10"
+rusqlite = { version = "0.37", features = ["bundled"] }

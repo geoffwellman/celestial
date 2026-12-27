@@ -146,6 +146,7 @@ pub enum Native {
     GatewayCatalog,
     GatewayCallers,
     TailnetBinds,
+    Loops,
 }
 
 /// A step's own timer (lib/steward_timer.sh): `cond` is the bridge check that it is
@@ -317,6 +318,10 @@ pub const STEPS: &[Step] = {
             .beside(),
         // STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER.
         n("mail_sweep", Native::MailSweep).uses(&[Config, Roster], &[Shell, State, Mail]),
+        // THE OWNER'S LOOPS (steps/loops.rs, b290): an omp agent's /loop that repeats a message it was not asked to
+        // repeat is told to root once, and a loop turned on with its request is the owner's, so he hears of its start
+        // and its end. Read from omp's history and session files, which only this step reads.
+        n("loops", Native::Loops).uses(&[Roster], &[Mail, State]),
         // a mailbox kept in the store: late lines taken in, and its hourly copy
         n("stores", Native::Stores).uses(&[Config], &[Shell, State, Mail]),
         // DEFERRED OWNER CARDS (cel decide defer): each one whose time has come, or
@@ -496,11 +501,13 @@ fn die(msg: &str) -> i32 {
 
 /// `cel steward <args>`: the exit status.
 pub fn main(args: &[String]) -> i32 {
-    let Some(root) = std::env::var_os("CEL_ROOT").filter(|r| !r.is_empty()) else {
-        return die("cel steward: CEL_ROOT is not set - run it as cel steward");
-    };
-    let root = PathBuf::from(root);
+    let root = std::env::var_os("CEL_ROOT")
+        .filter(|r| !r.is_empty())
+        .map(PathBuf::from);
     if args.first().map(String::as_str) == Some("--install") {
+        let Some(root) = root else {
+            return die("cel steward: CEL_ROOT is not set - run it as cel steward");
+        };
         let rest: Vec<&str> = std::iter::once("_steward_install")
             .chain(args[1..].iter().map(String::as_str))
             .collect();
@@ -519,11 +526,18 @@ pub fn main(args: &[String]) -> i32 {
     let mut gc = true;
     let mut wait = false;
     let mut only: Option<&'static Step> = None;
+    let mut replay: Option<i64> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--no-gc" => gc = false,
             "--wait" => wait = true,
+            "--replay-days" => {
+                match it.next().and_then(|d| d.parse::<i64>().ok()) {
+                    Some(d) if (1..=30).contains(&d) => replay = Some(d),
+                    _ => return die("cel steward: --replay-days wants a number of days from 1 to 30"),
+                }
+            }
             "--step" => {
                 let Some(name) = it.next() else {
                     return die("cel steward: --step needs a step name");
@@ -545,7 +559,7 @@ pub fn main(args: &[String]) -> i32 {
             }
             _ => {
                 return die(&format!(
-                    "cel steward: unknown argument '{a}' (want --no-gc, --step <name> [--wait] or --install)"
+                    "cel steward: unknown argument '{a}' (want --no-gc, --step <name> [--wait], --step loops --replay-days <n> or --install)"
                 ))
             }
         }
@@ -553,6 +567,17 @@ pub fn main(args: &[String]) -> i32 {
     if wait && only.is_none() {
         return die("cel steward: --wait goes with --step <name>");
     }
+    // A replay reads omp's history and sessions and changes nothing: it needs no claim, no bridge and no root.
+    if let Some(days) = replay {
+        if only.map(|s| s.name) != Some("loops") {
+            return die("cel steward: --replay-days goes with --step loops, and nothing else");
+        }
+        steps::loops::replay(days, cel_format::time::epoch_secs());
+        return 0;
+    }
+    let Some(root) = root else {
+        return die("cel steward: CEL_ROOT is not set - run it as cel steward");
+    };
     // Who a run waits for, rather than exiting: a tick waits for a run of
     // one step (gc on its own timer), never for another tick; `--step
     // --wait` waits for whatever holds the claim; a plain `--step` for none.
@@ -805,6 +830,7 @@ impl Tick {
                         | Native::OrphanServers
                         | Native::Sample
                         | Native::SessionsNoteRoster
+                        | Native::Loops
                 )
         );
         if roster {
@@ -1034,6 +1060,7 @@ impl Tick {
             Kind::Native(Native::Subscriptions) => steps::subs::subscriptions(self),
             Kind::Native(Native::UsagePace) => steps::subs::usage_pace(self),
             Kind::Native(Native::SessionsNoteRoster) => steps::small::sessions_note_roster(self),
+            Kind::Native(Native::Loops) => steps::loops::run(self),
             Kind::Native(Native::FleetCacheWarm) => steps::small::fleet_cache_warm(self),
             Kind::Native(Native::ReapWindow) => End::Ok,
         }
