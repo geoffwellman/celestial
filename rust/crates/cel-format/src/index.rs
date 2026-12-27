@@ -195,13 +195,17 @@ fn line_start_before(bytes: &[u8], end: usize) -> usize {
 
 /// The index for `<dir>/<ws>.jsonl`, refreshed; None when there is no
 /// mailbox. A torn tail is settled as every lock-free reader settles it.
-pub(crate) fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
+pub(crate) fn load(
+    dir: &Path,
+    ws: &str,
+    open: crate::mailboxes::OpenFile,
+) -> io::Result<Option<Index>> {
     let path = mailbox::mailbox_path(dir, ws);
     // Read BEFORE the mailbox: a rewrite that begins after this moves it, so
     // what this look saves is not trusted once that rewrite has begun. None
     // (a generation that does not read): nothing is trusted or saved.
     let generation = mailbox::generation(dir, ws);
-    let mut f = match File::open(&path) {
+    let mut f = match open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -304,8 +308,12 @@ fn save(cache: &Path, path: &Path, s: &Saved) {
 }
 
 /// The record at `offset`: the object on the line starting there.
-pub(crate) fn record_at(path: &Path, offset: u64) -> Option<Value> {
-    let f = File::open(path).ok()?;
+pub(crate) fn record_at(
+    path: &Path,
+    offset: u64,
+    open: crate::mailboxes::OpenFile,
+) -> Option<Value> {
+    let f = open(path).ok()?;
     let mut line = Vec::new();
     let mut buf = [0u8; 4096];
     let mut at = offset;
@@ -492,7 +500,9 @@ mod tests {
             ["a", "b"]
         );
         assert_eq!(
-            record_at(&f, i.items[1].seq).unwrap().get_str("id"),
+            record_at(&f, i.items[1].seq, |p| File::open(p))
+                .unwrap()
+                .get_str("id"),
             Some("3")
         );
         // an in-place rewrite that grows the file moves the last line

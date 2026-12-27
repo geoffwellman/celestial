@@ -157,8 +157,12 @@ impl Scan {
 }
 
 /// The whole mailbox, read and scanned; None when there is no file.
-pub(crate) fn load(path: &Path, we_hold_the_lock: bool) -> io::Result<Option<Scan>> {
-    let bytes = match std::fs::read(path) {
+pub(crate) fn load(
+    path: &Path,
+    we_hold_the_lock: bool,
+    open: crate::mailboxes::OpenFile,
+) -> io::Result<Option<Scan>> {
+    let bytes = match crate::mailboxes::read_bytes(open, path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),

@@ -336,11 +336,14 @@ fn group(
 ) -> io::Result<()> {
     let reader = (!rd.is_empty()).then_some(rd);
     let tfile = cursor_path(dir, ws, t, reader);
-    let target = Cursor::read(&tfile)?;
+    let target = Cursor::read(&tfile, |p| std::fs::File::open(p))?;
     let srcs: Vec<&String> = map.iter().filter(|(_, v)| v == t).map(|(k, _)| k).collect();
     let mut legacy: Vec<(&str, Option<Cursor>)> = Vec::with_capacity(srcs.len());
     for n in &srcs {
-        legacy.push((n.as_str(), Cursor::read(&cursor_path(dir, ws, n, reader))?));
+        legacy.push((
+            n.as_str(),
+            Cursor::read(&cursor_path(dir, ws, n, reader), |p| std::fs::File::open(p))?,
+        ));
     }
     if let Some(out) = fold_cursor(&mut || fs::read(f), map, t, target, &legacy)? {
         let tmp = tfile.with_extension(format!("cursor.{}", std::process::id()));

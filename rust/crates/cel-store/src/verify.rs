@@ -33,7 +33,7 @@ pub struct Verdict {
 /// Every workspace of `src` and of `store` (or those named in `only`), each
 /// checked once.
 pub fn verify(src: &Path, store: &Store, only: &BTreeSet<String>) -> io::Result<Verdict> {
-    let files = Files::open(src);
+    let files = Files::open_with(src, crate::modes::open_read);
     let mut wss = file_workspaces(src)?;
     wss.extend(store.names()?);
     let (mut boxes, mut records, mut cursors, mut checked) = (0usize, 0usize, 0usize, 0usize);
@@ -216,7 +216,6 @@ fn check_one(
         }
     }
     // The meaning, from both sides.
-    let _readable = crate::modes::readable(src, ws)?;
     crate::switch::pause_at("verify-reading");
     let fm = semantics::of_files(files, ws)?;
     let sm = semantics::of_store(store, ws)?;
@@ -239,7 +238,7 @@ fn check_one(
 /// matches, its difference when it does not. The switch checks each workspace
 /// it is about to put in the store's charge this way, under its locks.
 pub(crate) fn check_ws(src: &Path, store: &Store, ws: &str) -> Result<String, String> {
-    let files = Files::open(src);
+    let files = Files::open_with(src, crate::modes::open_read);
     match db::naming(&store.file(ws), check_one(src, &*files, store, ws)) {
         Ok(Ok(c)) => Ok(c.line),
         Ok(Err(diff)) => Err(diff),
