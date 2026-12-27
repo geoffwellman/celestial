@@ -4,6 +4,7 @@
 // no size or count of pixels is tolerated. A picture it cannot read - not a PNG, a bit depth or interlacing it does not decode - is not
 // compared at all: comparePicture says so ("failed"), and nothing is called the same.
 import { inflateSync } from 'node:zlib';
+import { timesOf } from './mask.mjs';
 
 export class PixelError extends Error {}
 
@@ -126,8 +127,9 @@ export const largestStep = (a, b) => {
 // THE CONTROL (b280): the BEFORE commit shot a second time. Where the before and its control differ are the page's own moving
 // parts (a figure, a timer, a live count): a change there is not a change of the screen. Outside them, every pixel that differs
 // between before and after is a change. A line of words that differs and that the control does not also differ at is a change
-// the picture does not show (it is below the picture, or a masked time took another unit): it is named. A page whose
-// differences lie only inside its moving parts is unjudged, not same. Limit: a change inside a moving part is not seen; it is
+// the picture does not show (it is below the picture): it is named. A time in the words is judged by its value (judgeWords).
+// A page whose differences lie only inside its moving parts is unjudged, not same. Limit: a change inside a moving part is not
+// seen; it is
 // unjudged, and the docs say so. The moving parts grow by MOVING_MARGIN pixels each way, so a figure that grows a digit and
 // pushes its neighbours still counts as moving.
 export const MOVING_MARGIN = 12;
@@ -179,47 +181,92 @@ const judgePixels = (before, after, controls) => {
   return { outside, inside, maxOutside, box: x1 < 0 ? null : { x0, y0, x1, y1 } };
 };
 
-const countLines = (text, key = (line) => line) => {
+// A page's words as the second look judges them: each line's skeleton and its times (mask.mjs timesOf), in the page's order.
+const linesOf = (text) => text.split('\n').map((raw) => ({ raw, ...timesOf(raw) }));
+const countBy = (lines, key) => {
   const m = new Map();
-  for (const line of text.split('\n')) m.set(key(line), (m.get(key(line)) ?? 0) + 1);
+  for (const l of lines) m.set(key(l), (m.get(key(l)) ?? 0) + 1);
   return m;
 };
+const groupBy = (lines, key) => {
+  const m = new Map();
+  for (const l of lines) {
+    const list = m.get(key(l));
+    if (list) list.push(l);
+    else m.set(key(l), [l]);
+  }
+  return m;
+};
+const skeletonOf = (l) => l.skeleton;
+const digitsOnly = (l) => l.skeleton.replace(/\d+/g, '#');
+// A line as a person reads it: as the page wrote it, cut to 120 characters.
+const asRead = (line) => line.slice(0, 120);
 
-const digitsOnly = (line) => line.replace(/\d+/g, '#');
+// THE TIME BETWEEN THE TWO PICTURES (b280, round 2). A clock, a running timer or an age is the page's own motion: its clock runs
+// on in real time from the recording's moment, so between the two word reads a time moves by itself by about the seconds
+// between them. Each shown time stands for the moments from its value up to one unit of its display later (8 s is [8, 9), 3 min
+// is [180, 240)), so two shown times are the same motion when some moments they stand for are no further apart than those
+// seconds. "3 min ago" to "4 min ago" a few seconds later is rounding; "8 s ago" to "1 min ago" in ten seconds is a change. No
+// fixed tolerance is used: the time between the shots is the only motion there is, and the shown unit is the only rounding.
+const gapOf = (x, y) => Math.max(0, y.value - (x.value + x.unit), x.value - (y.value + y.unit));
+const sameTimes = (xs, ys) => xs.length === ys.length && xs.every((x, i) => x.value === ys[i].value && x.unit === ys[i].unit);
 
-// A line as a person reads it: a time that was taken to its kind (mask.mjs kindText) is dots, with its unit where it has one.
-const asRead = (line) => line.replace(/⟨(?:\w+:(\w+)|\w+)⟩/g, (_, unit) => (unit ? `… ${unit}` : '…')).slice(0, 120);
-
-// THE WORDS, four ways. Changed: the lines differ beyond their numbers (each run of digits read as one sign), and no control
-// look shares that difference. Numbers: the lines differ only in their numbers, which no control look shares either. Moving:
-// a difference that a control look shares. Otherwise the lines agree. One line of each is named: a new one before one that is
-// gone. The same lines in another order (rows sorted anew, two values swapped) are a change too, named by the first line that
-// is out of its place, unless the control has that order or changes its own.
-const judgeWords = (before, after, controls) => {
-  const b = countLines(before), a = countLines(after), cs = controls.map((c) => countLines(c));
-  const bn = countLines(before, digitsOnly), an = countLines(after, digitsOnly), cn = controls.map((c) => countLines(c, digitsOnly));
+// THE WORDS, line by line on each line's skeleton (its words, each time as its kind). Changed: a line whose words (not its
+// numbers) differ, and no control look shares that difference. Numbers: lines that differ only in a number (each run of digits
+// read as one sign), which no control look shares either. Moving: a difference that a control look shares. A time: a line whose
+// words agree and whose time differs from before by more than the time between the two pictures (gap, in seconds), unless a
+// control look shows that same time differs from before too: that time moved by itself, and is not compared. The same lines in
+// another order (rows sorted anew, two values swapped) are a change too, named by the first line out of its place, unless the
+// control has that order or changes its own.
+const judgeWords = (before, after, controls, gap = 0) => {
+  const B = linesOf(before), A = linesOf(after), C = controls.map(linesOf);
+  const b = countBy(B, skeletonOf), a = countBy(A, skeletonOf), cs = C.map((c) => countBy(c, skeletonOf));
+  const bn = countBy(B, digitsOnly), an = countBy(A, digitsOnly), cn = C.map((c) => countBy(c, digitsOnly));
+  const readOf = (key, keyOf) => [...A, ...B].find((l) => keyOf(l) === key)?.raw ?? key;
   let changed = null, numbers = null, moving = false;
   for (const key of new Set([...bn.keys(), ...an.keys(), ...cn.flatMap((m) => [...m.keys()])])) {
     const dA = (an.get(key) ?? 0) - (bn.get(key) ?? 0);
     if (dA === 0 || cn.some((m) => (m.get(key) ?? 0) - (bn.get(key) ?? 0) === dA)) continue;
     if (changed && !(dA > 0 && changed.after < changed.before)) continue;
-    const line = [...a.keys(), ...b.keys()].find((l) => digitsOnly(l) === key) ?? key;
-    changed = { line: asRead(line), before: bn.get(key) ?? 0, after: an.get(key) ?? 0 };
+    changed = { line: asRead(readOf(key, digitsOnly)), before: bn.get(key) ?? 0, after: an.get(key) ?? 0 };
   }
-  for (const line of new Set([...a.keys(), ...b.keys(), ...cs.flatMap((m) => [...m.keys()])])) {
-    const dA = (a.get(line) ?? 0) - (b.get(line) ?? 0);
+  for (const key of new Set([...a.keys(), ...b.keys(), ...cs.flatMap((m) => [...m.keys()])])) {
+    const dA = (a.get(key) ?? 0) - (b.get(key) ?? 0);
     if (dA === 0) continue;
-    if (cs.some((m) => (m.get(line) ?? 0) - (b.get(line) ?? 0) === dA)) moving = true;
-    else numbers ??= { line: asRead(line), before: b.get(line) ?? 0, after: a.get(line) ?? 0 };
+    if (cs.some((m) => (m.get(key) ?? 0) - (b.get(key) ?? 0) === dA)) moving = true;
+    else numbers ??= { line: asRead(readOf(key, skeletonOf)), before: b.get(key) ?? 0, after: a.get(key) ?? 0 };
   }
-  if (!changed && !numbers && !moving && before !== after) {
-    const sorted = (text) => text.split('\n').sort().join('\n');
-    moving = controls.some((c) => c === after || (c !== before && sorted(c) === sorted(before)));
-    const from = before.split('\n'), to = after.split('\n');
-    const line = to.find((l, i) => l !== from[i]);
-    if (!moving) changed = { line: asRead(line), before: b.get(line), after: a.get(line) };
+  if (!changed) {
+    const bg = groupBy(B, skeletonOf), ag = groupBy(A, skeletonOf), cg = C.map((c) => groupBy(c, skeletonOf));
+    for (const [key, bl] of bg) {
+      const al = ag.get(key) ?? [];
+      if (al.length !== bl.length) continue;
+      bl.forEach((line, j) => {
+        if (cg.some((m) => m.get(key)?.[j] && !sameTimes(m.get(key)[j].times, line.times))) return;
+        if (!changed && line.times.some((t, i) => gapOf(t, al[j].times[i]) > gap)) changed = { line: asRead(al[j].raw), before: 1, after: 1 };
+      });
+    }
+  }
+  const from = B.map(skeletonOf), to = A.map(skeletonOf);
+  if (!changed && !numbers && !moving && from.join('\n') !== to.join('\n')) {
+    const sorted = (xs) => [...xs].sort().join('\n');
+    moving = C.some((c) => {
+      const s = c.map(skeletonOf);
+      return s.join('\n') === to.join('\n') || (s.join('\n') !== from.join('\n') && sorted(s) === sorted(from));
+    });
+    if (!moving) {
+      const i = to.findIndex((l, k) => l !== from[k]);
+      changed = { line: asRead(A[i].raw), before: b.get(to[i]) ?? 0, after: a.get(to[i]) ?? 0 };
+    }
   }
   return { changed, numbers: changed ? null : numbers, moving };
+};
+
+// Whether two pages' words differ beyond the page's own motion. Only then is the page judged against the control: a page whose
+// words differ by no more than the time between the pictures has the same words (a clock that moved in that time is no difference).
+export const wordsDiffer = (before, after, gap) => {
+  const w = judgeWords(before.words, after.words, [], gap);
+  return Boolean(w.changed || w.numbers);
 };
 
 // The verdict of a page that differs: changed (a pixel differs outside the moving parts), unjudged with its cause (only its
@@ -242,7 +289,8 @@ export const judgeAgainstControl = (verdict, before, after, controls) => {
   }
   if (a.width !== b.width || a.height !== b.height || cs.some((c) => c.width !== b.width || c.height !== b.height)) return verdict;
   const px = judgePixels(b, a, cs);
-  const wd = judgeWords(before.words, after.words, controls.map((c) => c.words));
+  const gap = Number.isFinite(before.at) && Number.isFinite(after.at) ? (after.at - before.at) / 1000 : 0;
+  const wd = judgeWords(before.words, after.words, controls.map((c) => c.words), gap);
   const detail = { differing: px.outside, maxStep: px.outside > 0 ? px.maxOutside : null, box: px.box, words: wd.changed };
   if (px.outside > 0) return { state: 'changed', ...detail };
   if (wd.changed) return { state: 'unjudged', cause: 'words', why: `the pictures agree and a line of its words differs: ${wd.changed.line}`, ...detail };

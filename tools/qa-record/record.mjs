@@ -28,7 +28,7 @@ import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { findChrome, launchChrome, cdpConnect, sleep, stopAllChrome } from './chrome.mjs';
 import { PAGE_MASK, RULES, literalRules, maskableDuration, pageWords, railSettled } from './mask.mjs';
-import { comparePicture, judgeAgainstControl, largestStep } from './pixels.mjs';
+import { comparePicture, judgeAgainstControl, largestStep, wordsDiffer } from './pixels.mjs';
 
 // THE PAGE CLOCK: each document's Date starts at the recording's own moment (cfg.clock, ms, set once by the caller for the
 // before, the after and the control; without it, the moment this recording starts) and runs on in real time from there. Both
@@ -304,22 +304,23 @@ const settleRail = async (cdp, rail) => {
     await sleep(RAIL_SAMPLE_MS);
   }
 };
-// THE COMPARING PICTURE of the page as it is now, and its words for the second look: the rail settles, the words are read
-// (their times still there to be kinded), then the page is masked (its times and motion, mask.mjs) and shot into memory. It is
-// never written to the folder the owner's pictures go in: it is compared with the other side's and dropped. Throws when it
-// cannot be made.
+// THE COMPARING PICTURE of the page as it is now, and its words for the second look: the rail settles, the words are read (each
+// time as its value, mask.mjs timesOf) and stamped with the moment they were read, then the page is masked (its times and motion,
+// mask.mjs) and shot into memory. It is never written to the folder the owner's pictures go in: it is compared with the other
+// side's and dropped. Throws when it cannot be made.
 const MASK_SETTLE_MS = 200;
 const maskedShot = async (cdp, name, side, rail, literals) => {
   if (!(await settleRail(cdp, rail))) throw new Error(`the ${side} page ${name}'s rail did not settle in ${LOAD_MS / 1000} s`);
   const t = await cdp.send('Runtime.evaluate', { expression: 'document.body ? document.body.innerText : ""', returnByValue: true });
   const words = pageWords(String(t.result?.value ?? ''), literals);
+  const at = Date.now();
   const r = await cdp.send('Runtime.evaluate', {
     expression: `(${PAGE_MASK.toString()})(${JSON.stringify([...RULES, ...literalRules(literals)])}, ${maskableDuration.toString()})`, returnByValue: true,
   });
   if (r.exceptionDetails || r.result?.value !== true) throw new Error("the page's script refused the mask");
   await sleep(MASK_SETTLE_MS);
   const s = await cdp.send('Page.captureScreenshot', { format: 'png' });
-  return { png: Buffer.from(s.data, 'base64'), words };
+  return { png: Buffer.from(s.data, 'base64'), words, at };
 };
 
 // THE VERDICT OF ONE PAGE: its two comparing pictures compared pixel by pixel (comparePicture), then the page's words (the second
@@ -333,8 +334,9 @@ const compareSides = (page, still) => {
   const verdict = comparePicture(still.before.png, still.after.png);
   if (verdict.state === 'failed') return { state: 'failed', why: `${verdict.why}` };
   const maxStep = largestStep(still.before.png, still.after.png);
-  if (verdict.state === 'same' && still.before.words !== still.after.words) {
-    return { state: 'changed', differing: 0, maxStep, why: "the page's words changed: a time changed in kind, or the words round it" };
+  const gap = (still.after.at - still.before.at) / 1000;
+  if (verdict.state === 'same' && wordsDiffer(still.before, still.after, gap)) {
+    return { state: 'changed', differing: 0, maxStep, why: "the page's words changed: a line, a number, or a time that moved further than the time between the two pictures" };
   }
   return { ...verdict, maxStep };
 };

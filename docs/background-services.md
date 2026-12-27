@@ -953,12 +953,19 @@ The page's clock is the recording's own: every document's Date starts at the mom
 before, the after and the control, and for the owner's pictures too) and runs on in real time from there. An age of a server
 time therefore reads what it is ("updated 30 min ago"), and the server's own clock is not changed.
 
-The words are compared too (the second look). Each page's text is read before its times are masked, and a clock, a running
-timer and an age ("8 s ago") are taken to their kind, not their value. The two pages' texts must agree on that, line by line
-and in the same order. A duration keeps its value here, also where the picture masks it: a cell that went from "5 min" to "30
-min" may be a setting, so it is never called equal. A time that appeared where there was none is a difference even where it
-does not show, and so are rows sorted anew. Blank lines and the gaps between words are left out: they are the layout's. A
-page whose words alone differ, as in a line below what the picture shows, is not called changed beside two equal pictures:
+The words are compared too (the second look). Each page's text is read before its times are masked. A clock, a running timer and
+an age ("8 s ago") keep their value in the words, not their kind: "Timeout 1m 30s" that became "Timeout 5m 00s" is a change of
+words. A duration keeps its value here, also where the picture masks it: a cell that went from "5 min" to "30 min" may be a
+setting, so it is never called equal. A time that appeared where there was none is a difference even where it does not show, and
+so are rows sorted anew. Blank lines and the gaps between words are left out: they are the layout's.
+A time that moved by itself is not a change. The page's clock runs on from the recording's moment, so a time can move by about the
+seconds between the two pictures, and each time is shown to one unit (a second for "8 s", a minute for "3 min" or for a clock shown
+to the minute). A time whose two shown values are no further apart than those seconds, unit by unit, is the same: "3 min ago" to
+"4 min ago" a few seconds later is rounding, and "8 s ago" to "1 min ago" in ten seconds is not. A time further apart is held
+against the control (below): where the control shows it differs from the before too, it moved by itself and its line is not
+compared; where the control agrees with the before and the after differs, it is a change of words and its line is named ("Backup
+at 02:00" that became "Backup at 14:00"). A one-unit change of a clock shown to the minute is inside that rounding and is not
+named. A page whose words alone differ, as in a line below what the picture shows, is not called changed beside two equal pictures:
 the PR names the line ("Only words differ: risk (gone: 21 Dec: it called land)."; "new" and "moved" the same way), and the
 builder is asked as for an equal page. Before the comparing picture each side's rail counts must have held the same text for
 4.5 s with no question mark, so a count the feeds answer late is read as its answer; a rail that does not settle within 30 s

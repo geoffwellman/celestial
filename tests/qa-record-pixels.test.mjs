@@ -4,9 +4,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateSync } from 'node:zlib';
-import { readPng, comparePng, comparePicture, largestStep, judgeAgainstControl, PixelError } from '../tools/qa-record/pixels.mjs';
+import { readPng, comparePng, comparePicture, largestStep, judgeAgainstControl, wordsDiffer, PixelError } from '../tools/qa-record/pixels.mjs';
 
-import { maskText, kindText, pageWords, railSettled, replaceLiterals } from '../tools/qa-record/mask.mjs';
+import { maskText, pageWords, railSettled, replaceLiterals, timesOf } from '../tools/qa-record/mask.mjs';
 
 // THE CONTROL (b280): the before commit shot twice (two looks). A change where before and its control differ is the page's own
 // moving part; a change anywhere else is a change of the screen; a change only in moving parts is unjudged. Made pictures,
@@ -77,7 +77,7 @@ test('a page whose words alone changed is not called changed beside two equal pi
   assert.equal(gone.cause, 'words');
   assert.deepEqual(gone.words, { line: '21 Dec: it called land', before: 1, after: 0 });
   assert.equal(judge('Risk\nold', 'Risk\nnew').words.line, 'new');
-  assert.equal(judge('read ⟨age:min⟩ at ⟨clock⟩', 'read ⟨age:h⟩ at ⟨clock⟩').words.line, 'read … h at …');
+  assert.equal(judge('read 3 min ago at 12:36', 'read 3 h ago at 12:36').words.line, 'read 3 h ago at 12:36');
   const seen = judgeAgainstControl({ state: 'changed', differing: 1 }, { png: pic, words: 'a' }, { png: stepped([[3, 3]], 9), words: 'b' }, [{ png: pic, words: 'a' }, { png: pic, words: 'a' }]);
   assert.equal(seen.state, 'changed', 'a change the picture shows is a change');
 });
@@ -267,6 +267,57 @@ test('a pair that cannot be compared is failed, with why - never same, and never
   assert.equal(comparePicture(good, encodePng(4, 4, picture(4, 4, 9))).state, 'changed');
 });
 
+// THE WORDS KEEP EACH TIME'S VALUE (b280, round 2): a clock, a running timer and an age are compared by what they show, not by
+// their kind. A time that differs between before and control moves by itself and is not compared; a time that agrees there and
+// differs after is a change of words, unless it is an age or a timer that moved no further than the time between the two
+// pictures (pixels.mjs says why). The words are read as pageWords reads them.
+const wordsOf = (text) => pageWords(text, []);
+const timed = (png, text, at) => ({ png, words: wordsOf(text), at });
+test('a timer that went from 1m 30s to 5m 00s is a change of words, named with its line', () => {
+  const pic = stepped([], 0), look = timed(pic, 'Timeout 1m 30s');
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, 'Timeout 1m 30s', 0), timed(pic, 'Timeout 5m 00s', 30000), [look, look]);
+  assert.equal(v.state, 'unjudged');
+  assert.equal(v.cause, 'words');
+  assert.equal(v.words.line, 'Timeout 5m 00s');
+});
+test('a time of day that went from 02:00 to 14:00 is a change of words, named with its line', () => {
+  const pic = stepped([], 0), look = timed(pic, 'Backup at 02:00');
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, 'Backup at 02:00', 0), timed(pic, 'Backup at 14:00', 30000), [look, look]);
+  assert.equal(v.cause, 'words');
+  assert.equal(v.words.line, 'Backup at 14:00');
+});
+test('a time that differs between before and control moves by itself and is not compared, however far it moves', () => {
+  const pic = stepped([], 0);
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, 'Updated 12:36:02', 0), timed(pic, 'Updated 12:41:09', 300000),
+    [timed(pic, 'Updated 12:36:05', 0), timed(pic, 'Updated 12:36:05', 0)]);
+  assert.equal(v.state, 'same');
+});
+test('an age that grew one minute in the few seconds between two pictures is not a change', () => {
+  const pic = stepped([], 0), look = timed(pic, 'Synced 3 min ago');
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, 'Synced 3 min ago', 0), timed(pic, 'Synced 4 min ago', 4000), [look, look]);
+  assert.equal(v.state, 'same');
+});
+test('an age that grew by more than the time between the two pictures is a change of words', () => {
+  const pic = stepped([], 0), look = timed(pic, 'Synced 3 min ago');
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, 'Synced 3 min ago', 0), timed(pic, 'Synced 9 min ago', 4000), [look, look]);
+  assert.equal(v.cause, 'words');
+  assert.equal(v.words.line, 'Synced 9 min ago');
+});
+test('the time between the two pictures decides: 8 s to 1 min is a change in ten seconds, not in a minute', () => {
+  const pic = stepped([], 0), look = timed(pic, 'Synced 8 s ago');
+  assert.equal(judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, 'Synced 8 s ago', 0), timed(pic, 'Synced 1 min ago', 10000), [look, look]).cause, 'words');
+  assert.equal(judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, 'Synced 8 s ago', 0), timed(pic, 'Synced 1 min ago', 60000), [look, look]).state, 'same');
+});
+test('a page whose pictures and words are unchanged, its times too, is the same', () => {
+  const pic = stepped([], 0), text = 'Backup at 02:00\nSynced 3 min ago\nUpdated 12:36:02';
+  const v = judgeAgainstControl({ state: 'changed', differing: 0 }, timed(pic, text, 0), timed(pic, text, 4000), [timed(pic, text, 0), timed(pic, text, 0)]);
+  assert.equal(v.state, 'same');
+});
+test('the page words keep each time as its value: a timer or a clock that changed is not the same words', () => {
+  assert.notEqual(wordsOf('Timeout 1m 30s'), wordsOf('Timeout 5m 00s'));
+  assert.notEqual(wordsOf('Backup at 02:00'), wordsOf('Backup at 14:00'));
+});
+
 // THE TIME RULES: a clock, a running timer, an age or an updated time is one fixed text of its kind, wherever it is. A
 // number that is not a time (a count, a price, a version, a load, a period) is left as it is.
 test('a clock that moved, an age that grew a digit and a duration in a sentence are the same text once masked', () => {
@@ -309,15 +360,15 @@ test('masking is idempotent: a page the observer masks again reads the same', ()
 });
 
 // THE SECOND LOOK (the page's words): the masked picture of a cell that says "5 min" and of one that says "5 h" or "30 min" is
-// the same. The words can tell them apart, and the words round a time, and a time where there was none. Only the value of a
-// clock, a running timer and an age is no difference.
+// the same. The words can tell them apart, and the words round a time, and a time where there was none. A time keeps its value
+// in the words, so a unit that changed is a difference of words here (whether a time counts is judged, not read here).
 test('a time that changed in kind is a change of words, even where its masked picture is the same', () => {
   assert.notEqual(maskText('a run may take 5 min'), maskText('a run may take 5 h'), 'a duration in prose keeps its unit');
-  assert.notEqual(kindText('a run may take 5 min'), kindText('a run may take 5 h'), 'another unit');
-  assert.notEqual(kindText('a run may take 5 min'), kindText('a run may take 5 days'), 'another unit');
-  assert.notEqual(kindText('a run may take 5 min'), kindText('a run may take 5 min, then rerun'), 'another sentence round it');
-  assert.notEqual(kindText('Oldest'), kindText('Oldest 5 min'), 'a time where there was none');
-  assert.notEqual(kindText('Synced 8 s ago'), kindText('Synced 8 min ago'), 'an age in another unit');
+  assert.notEqual(wordsOf('a run may take 5 min'), wordsOf('a run may take 5 h'), 'another unit');
+  assert.notEqual(wordsOf('a run may take 5 min'), wordsOf('a run may take 5 days'), 'another unit');
+  assert.notEqual(wordsOf('a run may take 5 min'), wordsOf('a run may take 5 min, then rerun'), 'another sentence round it');
+  assert.notEqual(wordsOf('Oldest'), wordsOf('Oldest 5 min'), 'a time where there was none');
+  assert.notEqual(wordsOf('Synced 8 s ago'), wordsOf('Synced 8 min ago'), 'an age in another unit');
 });
 
 // THE DURATIONS IN PROSE (the owner's rule): a duration is masked only as an age or a running timer - beside a word that says
@@ -329,7 +380,7 @@ test('a duration in a sentence without an age word keeps its value: 5 to 9 min a
   assert.notEqual(maskText('Every 5 min'), maskText('Every 30 min'), 'a period in a short label');
   assert.notEqual(maskText('Wait 10 seconds'), maskText('Wait 20 seconds'));
   assert.notEqual(maskText('5 m'), maskText('6 m'), 'five of something');
-  assert.notEqual(kindText('a run may take 5 min'), kindText('a run may take 9 min'));
+  assert.notEqual(wordsOf('a run may take 5 min'), wordsOf('a run may take 9 min'));
 });
 
 test('a duration that is an age, or alone in a row meta line, is masked: 25 to 26 min, 2 to 3 min as of, Oldest 24 to 25 h', () => {
@@ -342,27 +393,38 @@ test('a duration that is an age, or alone in a row meta line, is masked: 25 to 2
 });
 
 test("a duration's value is kept in the words, also where the mask covers it: a setting that changed is never equal", () => {
-  assert.notEqual(kindText('5 min'), kindText('30 min'), 'a cell with a setting');
-  assert.notEqual(kindText('Kept for 5 min'), kindText('Kept for 30 min'));
+  assert.notEqual(wordsOf('5 min'), wordsOf('30 min'), 'a cell with a setting');
+  assert.notEqual(wordsOf('Kept for 5 min'), wordsOf('Kept for 30 min'));
   const pic = stepped([], 0);
   const v = judgeAgainstControl({ state: 'changed', differing: 0 }, { png: pic, words: 'Timeout\n5 min' }, { png: pic, words: 'Timeout\n30 min' }, [{ png: pic, words: 'Timeout\n5 min' }, { png: pic, words: 'Timeout\n5 min' }]);
   assert.equal(v.cause, 'numbers');
   assert.equal(v.numbers.line, '30 min');
 });
 
-test('a clock, a running timer or an age whose value moved is no difference of the words', () => {
-  assert.equal(kindText('Updated 00:02:12'), kindText('Updated 00:10:45'));
-  assert.equal(kindText('Synced 8 s ago'), kindText('Synced 18 s ago'));
-  assert.equal(kindText('as of 2 min ago'), kindText('as of 12 min ago'));
-  assert.equal(kindText('Running 1h 25m'), kindText('Running 2h 03m'));
-  assert.equal(kindText('Agents 4 · updated 00:02:12'), kindText('Agents 4 · updated 00:10:45'));
-  assert.notEqual(kindText('Agents 4'), kindText('Agents 5'), 'a count is a word of the page, not a time');
+// A clock, a running timer or an age that moved no further than the time between the two pictures is no difference of the words:
+// its value is kept, so the words differ as text, and wordsDiffer says they are the same beyond the page's own motion.
+test('a clock, a running timer or an age whose value moved within the time between the pictures is no difference of the words', () => {
+  const same = (x, y, gap) => !wordsDiffer({ words: wordsOf(x) }, { words: wordsOf(y) }, gap);
+  assert.equal(same('Updated 12:36:02', 'Updated 12:36:09', 10), true, 'a clock');
+  assert.equal(same('Synced 8 s ago', 'Synced 18 s ago', 10), true, 'an age');
+  assert.equal(same('as of 2 min ago', 'as of 3 min ago', 60), true, 'an age in minutes');
+  assert.equal(same('Running 1h 25m', 'Running 1h 26m', 60), true, 'a running timer');
+  assert.equal(same('Synced 8 s ago', 'Synced 18 s ago', 5), false, 'more than the time between the pictures is a difference');
+  assert.equal(same('Agents 4 · updated 00:02:12', 'Agents 5 · updated 00:02:12', 60), false, 'a count is a word of the page, not a time');
+});
+test('a time is read as its value and unit, and its line as its words with each time as its kind', () => {
+  assert.deepEqual(timesOf('Timeout 1m 30s').times, [{ kind: 'timer', value: 90, unit: 1 }]);
+  assert.equal(timesOf('Timeout 1m 30s').skeleton, 'Timeout ⟨timer⟩');
+  assert.deepEqual(timesOf('Synced 3 min ago').times, [{ kind: 'age', value: 180, unit: 60 }]);
+  assert.deepEqual(timesOf('Backup at 14:00').times, [{ kind: 'clock', value: 50400, unit: 60 }]);
+  assert.deepEqual(timesOf('Synced 1.5 h ago').times, [{ kind: 'age', value: 5400, unit: 360 }]);
+  assert.equal(timesOf('a run may take 5 min').skeleton, 'a run may take 5 min', 'a duration is not a time here');
 });
 
 // #893's risk page read "Changed" on 27 December for one blank line more in its text, with no pixel different.
 test('a blank line or a wider gap is not a word of the page; a line of words is', () => {
   const before = pageWords('Risk\n\nCalls\t14\nUpdated 00:02:12.', []);
-  assert.equal(pageWords('Risk\n\n\nCalls  14 \n \nUpdated 00:10:45.', []), before);
+  assert.equal(pageWords('Risk\n\n\nCalls  14 \n \nUpdated 00:02:12.', []), before);
   assert.notEqual(pageWords('Risk\n\nCalls 14\nMisses\nUpdated 00:02:12.', []), before);
   assert.equal(pageWords('from http://127.0.0.1:1\n', ['http://127.0.0.1:1']), pageWords('from http://127.0.0.1:2', ['http://127.0.0.1:2']));
 });
