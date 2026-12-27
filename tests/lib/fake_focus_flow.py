@@ -11,15 +11,13 @@ query) and, for a POST, its body.
 
   POST   /gateway/inbox/cards                {cards: [...]}, at most 50
          -> {posted: [{source, ref, id, updated}], skipped: [{ref, reason, error?}]}
-         A card already answered is skipped `answered`; one that breaks the
-         contract (no source/ref/title, a kind other than decision,
-         approval, action or fyi, a title over 200 or a summary over 2000,
-         a decision with more than 9 options, or none with allow_text
-         false, a label over 120 or a detail over 400, options, recommended
-         or allow_text on a card that is not a decision, or an action over
-         200) is skipped `invalid`. While <state dir>/strict exists a
-         decision also needs 2 options, so a test can see a card refused.
-         Reposting an open card updates it.
+         A card already answered is skipped `answered`; one that breaks a
+         rule is skipped `invalid`, with every rule it breaks in `error`. The
+         rules are Focus Flow's own, in its words and its order (problems()
+         here, cardProblems there). While <state dir>/strict exists a
+         decision also needs 2 options, and a card whose title has "nope" in
+         it is refused for the text in <state dir>/strict, so a test can see
+         a card refused. Reposting an open card updates it.
   DELETE /gateway/inbox/cards/<source>/<ref>
          -> 200 {withdrawn: true} for an open card; {withdrawn: false} for one
          already answered or withdrawn, or no such card (never a 404).
@@ -33,9 +31,15 @@ query) and, for a POST, its body.
 <state dir>/cards.json holds every card: {"<source>/<ref>": {card..., status}},
 status open | answered | withdrawn. A test marks one answered by writing it.
 While <state dir>/down exists every request is 503.
+
+    fake_focus_flow.py --check < cards.json
+
+prints, for a JSON list of cards, the list of each one's problems and ends:
+what a test compares with Focus Flow's own check.
 """
 import json
 import os
+import re
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,31 +67,67 @@ def save(name, value):
     os.replace(tmp, path(name))
 
 
-def invalid(card):
-    for k in ("source", "ref", "kind", "title"):
-        if not isinstance(card.get(k), str) or not card[k]:
-            return f"{k} is required"
-    if card["kind"] not in ("decision", "approval", "action", "fyi"):
-        return "kind must be decision, approval, action or fyi"
-    if len(card["title"]) > 200 or len(card.get("summary", "")) > 2000:
-        return "the title or summary is too long"
-    if card["kind"] != "decision":
-        for k in ("options", "recommended", "allow_text"):
-            if k in card:
-                return f"{k} is for a decision, not an {card['kind']} card"
-    if card["kind"] == "action" and len(card.get("action", "")) > 200:
-        return "the action is too long"
-    if card["kind"] == "decision":
-        opts = card.get("options", [])
-        least = 2 if os.path.exists(path("strict")) else 0
-        if not isinstance(opts, list) or not least <= len(opts) <= 9:
-            return f"a decision needs {least}-9 options"
-        if not opts and card.get("allow_text") is False:
-            return "a decision without options needs allow_text"
+def within(card, key, most, required=False):
+    """A length is JavaScript's: a character past U+FFFF counts as two."""
+    if key not in card:
+        return not required
+    v = card[key]
+    return isinstance(v, str) and len(v.encode("utf-16-le")) // 2 <= most and (not required or bool(v.strip()))
+
+
+def problems(card):
+    """Focus Flow's cardProblems (packages/store-types/src/inbox-cards.ts)."""
+    if not isinstance(card, dict):
+        return ["a card must be an object"]
+    out = []
+
+    def say(ok, text):
+        if not ok:
+            out.append(text)
+
+    say(isinstance(card.get("source"), str) and re.fullmatch(r"[a-z0-9._:-]{1,60}", card["source"]), "source must be 1–60 of a-z 0-9 . _ : -")
+    say(within(card, "ref", 300, True), "ref is required, ≤ 300 characters")
+    say(card.get("kind") in ("decision", "approval", "action", "fyi"), "kind must be one of decision, approval, action, fyi")
+    say(within(card, "title", 200, True), "title is required, ≤ 200 characters")
+    for key, most in (("summary", 2000), ("action", 160), ("asker", 80), ("blocks", 200)):
+        say(within(card, key, most), f"{key} is ≤ {most} characters")
+    for key in ("urgent", "allow_text"):
+        say(isinstance(card.get(key, True), bool), f"{key} must be true or false")
+    say("due" not in card or (isinstance(card["due"], str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", card["due"])), "due must be YYYY-MM-DD")
+    say("link" not in card or (within(card, "link", 1000) and re.fullmatch(r"https://\S+", card["link"])), "link must be an https URL")
+    if card.get("kind") != "decision":
+        say("options" not in card, "only a decision has options")
+        return out
+    opts = card.get("options", [])
+    rec = card.get("recommended")
+    if not isinstance(opts, list) or len(opts) > 9:
+        out.append("options must be a list of at most 9")
+    elif not opts:
+        if card.get("allow_text") is False:
+            out.append("a decision with no options is answered in words: allow_text must not be false")
+        elif "recommended" in card:
+            out.append("recommended must be one of the option ids")
+    else:
+        ids = []
         for o in opts:
-            if len(o.get("label", "")) > 120 or len(o.get("detail", "")) > 400:
-                return "an option's label or detail is too long"
-    return None
+            if not isinstance(o, dict) or not (within(o, "id", 40, True) and within(o, "label", 120, True) and within(o, "detail", 400)):
+                out.append("each option needs an id (≤ 40) and a label (≤ 120); detail ≤ 400")
+                break
+            ids.append(o["id"])
+        say(len(set(ids)) == len(opts), "option ids must differ")
+        say("recommended" not in card or rec in ids, "recommended must be one of the option ids")
+    return out
+
+
+def invalid(card):
+    out = problems(card)
+    if not out and os.path.exists(path("strict")):
+        if card["kind"] == "decision" and len(card.get("options", [])) < 2:
+            out.append("a decision needs 2 options")
+        if "nope" in card["title"]:
+            with open(path("strict")) as f:
+                out.append(f.read().strip() or "nope")
+    return "; ".join(out)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -191,4 +231,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if STATE == "--check":
+        json.dump([problems(c) for c in json.load(sys.stdin)], sys.stdout, ensure_ascii=False)
+    else:
+        main()

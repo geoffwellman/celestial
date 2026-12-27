@@ -596,7 +596,10 @@ cel decide - the owner's one queue of decisions, across every workspace
       words ("Add the production payments key"), --happened says what
       happened and why only he can do it (at least 40 characters of prose;
       a URL does not count), --action the suggested action (a Focus Flow
-      task is named after it). It reaches Focus Flow as an action card and
+      task is named after it). Keep the action to one line of at most 160
+      characters: a longer one goes whole into the card's text, under "What
+      to do", and one over 1900 is refused. It reaches Focus Flow as an
+      action card and
       the dashboard as a to-do. He answers it task (made it a task of his),
       not_for_me (with his reason) or done, and you hear `TO-DO "<title>":
       ...`. The asker is who you are, never a flag; the same title while it
@@ -911,6 +914,10 @@ _decide_pr_urls() { # <ws> <prs json [{ref}]> -> the same, each with its url whe
 # task, not_for_me or done (_decide_answer_todo) - by a person, never an
 # agent, core included.
 _DECIDE_TODO_MIN=40
+# The longest action filed. Focus Flow's card holds 2000 characters of text,
+# and an action is steps to follow: never cut, so one that cannot fit whole is
+# refused here, to the one who can shorten it.
+_DECIDE_ACTION_MAX=1900
 _decide_todo() {
   local title="" happened="" action="" link="" ws="" urgent=false prs="[]" topic=owner gkey=""
   while [ $# -gt 0 ]; do
@@ -936,6 +943,12 @@ _decide_todo() {
   done
   ! _decide_blank "$title" || die "cel decide todo: --title is required and cannot be blank - the task, in the owner's words. Nothing was sent."
   case "$title$action$gkey" in *$'\n'*) die "cel decide todo: --title, --action and --group-key are one line each" ;; esac
+  if [ "${#action}" -gt "$_DECIDE_ACTION_MAX" ]; then
+    # counted as Focus Flow counts, whatever this shell's locale
+    local n; n="$(jq -rn --arg a "$action" '[$a | explode[] | if . > 65535 then 2 else 1 end] | add')"
+    [ "$n" -le "$_DECIDE_ACTION_MAX" ] \
+      || die "cel decide todo: --action is $n characters, and Focus Flow has room for $_DECIDE_ACTION_MAX - shorten it. Nothing was sent."
+  fi
   # THE OWNER ACTS ON WHAT HAPPENED, so a to-do without it in plain words is
   # refused: a URL may ride along, but it does not count toward the minimum.
   local prose

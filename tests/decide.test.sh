@@ -1065,6 +1065,11 @@ test_a_todo_is_filed_as_its_own_kind_and_needs_a_title_and_what_happened() {
     && { echo "a bare URL counted as what happened"; rm -rf "$T"; return 1; }
   ( CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED" \
     --link http://example.invalid/plain >/dev/null 2>&1 ) && { echo "a plain http link was taken"; rm -rf "$T"; return 1; }
+  # an action is never cut on its way to him, so one with no room is refused,
+  # with its length - an emoji is two, as Focus Flow counts
+  out="$( ( CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED" \
+    --action "$(printf '%01899d' 0)😀" ) 2>&1)" && { echo "an action with no room was filed"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "--action is 1901 characters, and Focus Flow has room for 1900" || { rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
   local id; id="$(_todo_as alpha-orch alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED" \
     --action "Open the payment dashboard and finish the three production steps" \

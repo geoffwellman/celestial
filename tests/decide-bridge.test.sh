@@ -575,8 +575,9 @@ test_bridge_keeps_the_token_off_argv_and_logs_each_error_once() {
 }
 
 # Every owner question is a card, whatever its options: none is a question he
-# answers in words, one is one choice, and more than nine are cut to the
-# first nine with words allowed and a note that the rest are in Celestial.
+# answers in words, one is one choice, and more than nine are cut to nine, the
+# recommended one always among them under its own number, with words allowed
+# and a note that the rest are in Celestial.
 test_bridge_mirrors_questions_with_any_number_of_options() {
   _fb || { _fb_done; return 1; }
   local none one many i
@@ -589,7 +590,7 @@ test_bridge_mirrors_questions_with_any_number_of_options() {
   card() { _reqs '.method == "POST"' | jq -c --arg r "$1" '.body.cards[] | select(.ref == $r)'; }
   assert_eq "$(card "$none" | jq -c '[.options, .allow_text, has("recommended")]')" '[[],true,false]' || { card "$none"; _fb_done; return 1; }
   assert_eq "$(card "$one" | jq -c '[(.options | length), .recommended]')" '[1,"1"]' || { card "$one"; _fb_done; return 1; }
-  assert_eq "$(card "$many" | jq -c '[(.options | length), .options[8].label, .allow_text, has("recommended")]')" '[9,"choice 9",true,false]' \
+  assert_eq "$(card "$many" | jq -c '[(.options | length), .options[7].label, .options[8].label, .allow_text, .recommended]')" '[9,"choice 8","choice 11",true,"11"]' \
     || { card "$many"; _fb_done; return 1; }
   assert_contains "$(card "$many" | jq -r .summary)" "$DECIDE_CTX" || { _fb_done; return 1; }
   assert_contains "$(card "$many" | jq -r .summary)" "3 more options" || { card "$many"; _fb_done; return 1; }
@@ -699,6 +700,168 @@ test_bridge_mirrors_a_todo_as_an_action_card() {
   _tick || { _fb_done; return 1; }
   assert_eq "$(_posts)" 2 || { _fb_done; return 1; }
   assert_eq "$(_reqs '.method == "POST"' | tail -1 | jq -c '[.body.cards[] | [.ref, .action]]')" "[[\"$p\",\"Paste it into the repo's secrets\"]]" || { _fb_done; return 1; }
+  _fb_done
+}
+
+# WHAT FOCUS FLOW TAKES. One field over its limit and it refuses the whole
+# card: on 2026-12-27 that was sixteen of the owner's nineteen open to-dos,
+# every one for an action over 160 characters.
+_chars() { local s; printf -v s '%*s' "$1" ''; printf '%s' "${s// /$2}"; } # <n> <character>
+_summary_of() { _card_of "$1" | jq -r .summary; }
+_open_refused() { # <ws> <id> <alias> - how many open items say that card was refused
+  cmd_inbox open --fp "decide-refused:$2" --from decide-bridge --for "$3" --workspace "$1" 2>/dev/null | grep -c . || true
+}
+# Every card posted, by Focus Flow's rules: the fake's copy, and Focus Flow's
+# own file where the run names one (CEL_TEST_FOCUS_FLOW_CARDS=<inbox-cards.ts>).
+_cards_pass() {
+  local all got
+  all="$(_reqs '.method == "POST"' | jq -cs '[.[].body.cards[]]')"
+  got="$(python3 "$CEL_ROOT/tests/lib/fake_focus_flow.py" --check <<< "$all")"
+  assert_eq "$(jq -c 'add' <<< "$got")" '[]' || { echo "$got"; return 1; }
+  [ -n "${CEL_TEST_FOCUS_FLOW_CARDS:-}" ] || return 0
+  got="$(node "$CEL_ROOT/tests/lib/focus_flow_check.mjs" "$CEL_TEST_FOCUS_FLOW_CARDS" <<< "$all")"
+  assert_eq "$(jq -c 'add' <<< "$got")" '[]' || { echo "Focus Flow's own check: $got"; return 1; }
+}
+
+# The action is steps, often a command to paste: never cut. Past 160
+# characters it goes whole to the end of the text, and what happened gives
+# way to it.
+test_bridge_sends_a_long_action_whole_in_the_text() {
+  _fb || { _fb_done; return 1; }
+  local fits long emoji both steps
+  fits="$(_todo_as alpha-orch alpha --title "fits" --action "$(_chars 160 a)")"
+  long="$(_todo_as alpha-orch alpha --title "long" --action "$(_chars 161 a)")"
+  # 160 characters to bash and jq, 161 to Focus Flow
+  emoji="$(_todo_as alpha-orch alpha --title "emoji" --action "$(_chars 159 a)😀")"
+  steps="1) $(_chars 890 s) END"
+  both="$(CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "both" --action "$steps" \
+    --happened "Why this is yours: $(_chars 1500 h)" 2>/dev/null)"
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  assert_eq "$(_posted_refs | wc -l)" 4 || { _fb_done; return 1; }
+  _cards_pass || { _fb_done; return 1; }
+  assert_eq "$(_card_of "$fits" | jq -c '[(.action | length), .summary]')" "[160,\"$TODO_HAPPENED\"]" || { _fb_done; return 1; }
+  assert_eq "$(_card_of "$long" | jq -c 'has("action")')" false || { _fb_done; return 1; }
+  assert_eq "$(_summary_of "$long")" "$(printf '%s\n\nWhat to do:\n%s' "$TODO_HAPPENED" "$(_chars 161 a)")" || { _fb_done; return 1; }
+  assert_eq "$(_card_of "$emoji" | jq -c 'has("action")')" false || { _fb_done; return 1; }
+  local s; s="$(_summary_of "$both")"
+  assert_eq "${s#*What to do:$'\n'}" "$steps" || { echo "the steps were cut: ${s: -120}"; _fb_done; return 1; }
+  case "$s" in
+    "Why this is yours: hhh"*"hhh … (cut: the rest is in Celestial)"$'\n\n'"What to do:"*) ;;
+    *) echo "what happened was not cut with a word: $s"; _fb_done; return 1 ;;
+  esac
+  assert_eq "$(jq -rn --arg s "$s" '$s | length')" 2000 || { _fb_done; return 1; }
+  # a task he makes of it, when Focus Flow sends no name, is named after the title
+  _batch 1 "[$(_todo_ans "$long" task ia_1 '{"task": {"id": "t_1"}}')]"
+  _tick || { _fb_done; return 1; }
+  assert_eq "$(_resolutions alpha "$long" | jq -r .task.name)" long || { _resolutions alpha "$long"; _fb_done; return 1; }
+  _fb_done
+}
+
+# Every other field: cut to fit, with a word that says so. An option is never
+# lost to it - a long label is given again in the detail - and past nine
+# options the recommended one is still among those sent, under its own number.
+test_bridge_cuts_every_field_to_what_focus_flow_takes() {
+  _fb || { _fb_done; return 1; }
+  local q t c l11 i; local -a o=()
+  l11="Eleven, the one to pick: $(_chars 130 L)"
+  for i in 1 2 3 4 5 6 7 8 9 10; do o+=(--option "option $i::$(_chars 500 d)"); done
+  q="$(_ask_as alpha-orch alpha --title "😀$(_chars 220 t)" "${o[@]}" --option "$l11::why it is best" --recommend 11 \
+    --blocks "$(_chars 250 b)" --happened "What happened: $(_chars 1900 h)" --choice "Which of the eleven?" --if-ignored "Nothing ships.")"
+  t="$(_todo_as alpha-orch alpha --title "link" --link "https://example.invalid/$(_chars 1000 x)" --pr widget#7)"
+  [ -n "$q" ] && [ -n "$t" ] || { echo "not filed"; _fb_done; return 1; }
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  _cards_pass || { _fb_done; return 1; }
+  c="$(_card_of "$q")"
+  assert_eq "$(jq -c '[(.options | length), .recommended, .options[8].id, .options[7].id]' <<< "$c")" '[9,"11","11","8"]' || { _fb_done; return 1; }
+  assert_contains "$(jq -r '.options[8].label' <<< "$c")" "LLL … (cut)" || { _fb_done; return 1; }
+  assert_eq "$(jq -r '.options[8].detail' <<< "$c")" "$l11 - why it is best" || { _fb_done; return 1; }
+  assert_contains "$(jq -r '.options[0].detail' <<< "$c")" "ddd … (cut)" || { _fb_done; return 1; }
+  assert_contains "$(jq -r .title <<< "$c")" "ttt … (cut)" || { _fb_done; return 1; }
+  assert_contains "$(jq -r .blocks <<< "$c")" "bbb … (cut)" || { _fb_done; return 1; }
+  c="$(jq -r .summary <<< "$c")"
+  assert_contains "$c" "$(printf 'hhh … (cut: the rest is in Celestial)\n\nThe choice: Which of the eleven?\n\nIf ignored: Nothing ships.\n\n(2 more options in Celestial: cel decide list.)')" \
+    || { _fb_done; return 1; }
+  # a link it would refuse gives way to the next one
+  assert_eq "$(_card_of "$t" | jq -r .link)" "https://github.com/someone/widget/pull/7" || { _fb_done; return 1; }
+  # he picks the one whose label was cut: recorded as that option, not as words
+  _batch 1 "[$(_ans "$q" option 11 "$(_card_of "$q" | jq -r '.options[8].label')" "" ia_2)]"
+  _tick || { _fb_done; return 1; }
+  assert_contains "$(_resolutions alpha "$q" | jq -r .answer)" "$l11" || { _resolutions alpha "$q"; _fb_done; return 1; }
+  _fb_done
+}
+
+# The fake's rules are Focus Flow's: a card at each limit and one past it. With
+# Focus Flow's own file at hand the two answers are compared word for word.
+test_the_fake_focus_flow_refuses_what_focus_flow_refuses() {
+  local cards got real
+  cards="$(jq -cn '
+    def s($n): [range($n)] | map("a") | join("");
+    {source: "celestial", ref: "1", kind: "action", title: "t"} as $a
+    | ($a + {kind: "decision", allow_text: true}) as $d
+    | [ $a, $a + {title: s(200), summary: s(2000), action: s(160), asker: s(80), blocks: s(200)}, $d + {options: []},
+        $d + {options: [{id: "1", label: s(120), detail: s(400)}], recommended: "1"},
+        $a + {action: s(161)}, $a + {action: (s(159) + "😀")}, $a + {title: s(201)}, $a + {title: " "}, $a + {summary: s(2001)},
+        $a + {asker: s(81)}, $a + {blocks: s(201)}, $a + {link: "https://a b"}, $a + {link: ("https://" + s(993))}, $a + {link: "http://a"},
+        $a + {options: []}, $a + {urgent: "yes"}, $a + {kind: "nudge"}, $a + {source: "Not This"}, $a + {ref: ""}, $a + {due: "soon"},
+        $d + {options: [{id: "1", label: s(121)}]}, $d + {options: [{id: "1", label: "a", detail: s(401)}]},
+        $d + {options: [{id: "1", label: "a"}, {id: "1", label: "b"}]}, $d + {options: [{id: "1", label: "a"}], recommended: "2"},
+        $d + {options: [range(10) | {id: tostring, label: "a"}]}, $d + {allow_text: false}, $d + {recommended: "1"} ]')"
+  got="$(python3 "$CEL_ROOT/tests/lib/fake_focus_flow.py" --check <<< "$cards")"
+  assert_eq "$(jq -c '[.[] | length > 0]' <<< "$got")" "[false,false,false,false$(printf ',true%.0s' {1..23})]" || { echo "$got"; return 1; }
+  assert_eq "$(jq -r '.[4][0]' <<< "$got")" "action is ≤ 160 characters" || return 1
+  [ -n "${CEL_TEST_FOCUS_FLOW_CARDS:-}" ] || { echo "SKIP (not proof): CEL_TEST_FOCUS_FLOW_CARDS names no copy of Focus Flow's inbox-cards.ts"; return 0; }
+  real="$(node "$CEL_ROOT/tests/lib/focus_flow_check.mjs" "$CEL_TEST_FOCUS_FLOW_CARDS" <<< "$cards")"
+  assert_eq "$(jq -c . <<< "$got")" "$(jq -c . <<< "$real")"
+}
+
+# A card refused all the same: its asker and root are told once for each
+# reason, doctor is red and names it, and when the card gets through both are
+# told so and nothing stays open. A routine notice is no card and says nothing.
+test_bridge_tells_a_refusal_once_and_takes_it_back() {
+  _fb || { _fb_done; return 1; }
+  source "$CEL_ROOT/lib/doctor.sh"
+  local now id gone doc rc day=86400; now="$(date +%s)"
+  printf 'the owner is on holiday' > "$FF/strict"
+  id="$(_todo_as alpha-orch alpha --title "nope one")"
+  gone="$(_todo_as root alpha --title "nope two")"
+  CEL_INBOX_ME=alpha-orch cmd_decide notice landed --title "nope notice" --workspace alpha >/dev/null 2>&1 || { echo "no notice filed"; _fb_done; return 1; }
+  CEL_DECIDE_BRIDGE_NOW="$now" _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  assert_eq "$(_open_refused alpha "$id" alpha-orch) $(_open_refused alpha "$id" root) $(_open_refused alpha "$gone" root)" "1 1 1" || { cat "$T/tick.err"; _fb_done; return 1; }
+  local mail; mail="$(_mail_for alpha alpha-orch)"
+  assert_contains "$mail" "The owner does not see your to-do \"nope one\" ($id) on his phone: Focus Flow refused it (the owner is on holiday)." || { _fb_done; return 1; }
+  mail="$(_mail_for alpha root)"
+  assert_contains "$mail" "The owner does not see alpha-orch's to-do \"nope one\" ($id)" || { _fb_done; return 1; }
+  case "$mail" in *"nope notice"*) echo "a notice was said to be refused: $mail"; _fb_done; return 1 ;; esac
+  rc=0; doc="$(CEL_DECIDE_BRIDGE_NOW="$now" doctor_decide_bridge_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$doc"; _fb_done; return 1; }
+  doc="$(sed 's/\x1b\[[0-9;]*m//g' <<< "$doc")"
+  assert_contains "$doc" "✗ decide bridge: the owner does not see alpha-orch's to-do \"nope one\" ($id, in alpha) in Focus Flow, which refused it: the owner is on holiday" \
+    || { _fb_done; return 1; }
+  # the next pass, and the daily try refused for the same reason: not a word more
+  local said; said="$(rt_mail_filed alpha | grep -c 'does not see')"
+  CEL_DECIDE_BRIDGE_NOW="$((now + 60))" _tick || { _fb_done; return 1; }
+  CEL_DECIDE_BRIDGE_NOW="$((now + day))" _tick || { _fb_done; return 1; }
+  assert_eq "$(rt_mail_filed alpha | grep -c 'does not see')" "$said" || { echo "said again for the same reason"; _fb_done; return 1; }
+  # another reason is news, on the same open item
+  printf 'the text is too sad' > "$FF/strict"
+  CEL_DECIDE_BRIDGE_NOW="$((now + 2 * day))" _tick || { _fb_done; return 1; }
+  assert_contains "$(_mail_for alpha alpha-orch)" "refused it (the text is too sad)" || { _fb_done; return 1; }
+  assert_eq "$(_open_refused alpha "$id" alpha-orch)" 1 || { _fb_done; return 1; }
+  # one withdrawn here: its item just goes
+  CEL_INBOX_ME=root cmd_decide withdraw "$gone" --why "not needed" >/dev/null 2>"$T/withdraw.err" || { echo "not withdrawn:"; cat "$T/withdraw.err"; _fb_done; return 1; }
+  CEL_DECIDE_BRIDGE_NOW="$((now + 2 * day + 60))" _tick || { _fb_done; return 1; }
+  assert_eq "$(_open_refused alpha "$gone" root)" 0 || { _fb_done; return 1; }
+  case "$(_mail_for alpha root)" in *"cleared:"*) echo "a withdrawn to-do was said to have reached him"; _fb_done; return 1 ;; esac
+  # Focus Flow takes the other
+  rm -f "$FF/strict"
+  CEL_DECIDE_BRIDGE_NOW="$((now + 3 * day))" _tick || { _fb_done; return 1; }
+  assert_eq "$(_ff_card "$id" | jq -r .status)" open || { _fb_done; return 1; }
+  assert_eq "$(_open_refused alpha "$id" alpha-orch) $(_open_refused alpha "$id" root)" "0 0" || { _fb_done; return 1; }
+  assert_contains "$(_mail_for alpha alpha-orch)" "cleared: Focus Flow has the to-do \"nope one\" ($id) now" || { _fb_done; return 1; }
+  assert_contains "$(_mail_for alpha root)" "cleared: Focus Flow has the to-do \"nope one\" ($id) now" || { _fb_done; return 1; }
+  rc=0; doc="$(CEL_DECIDE_BRIDGE_NOW="$((now + 3 * day))" doctor_decide_bridge_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$doc"; _fb_done; return 1; }
+  case "$doc" in *"does not see"*) echo "still named: $doc"; _fb_done; return 1 ;; esac
   _fb_done
 }
 
