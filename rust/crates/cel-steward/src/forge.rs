@@ -189,15 +189,14 @@ fn prs_of(t: &mut Tick, repos: &[Repo]) -> Step<()> {
             };
             prs.extend(ns.iter().filter_map(gh_pr_list_json));
         }
-        t.ok_env(
+        let listing = Value::Arr(prs).compact();
+        if t.ok_env(
             crate::REUSE,
-            &[
-                "solo_owned_prs_put",
-                &r.wsdir,
-                &r.repo,
-                &Value::Arr(prs).compact(),
-            ],
-        )?;
+            &["solo_owned_prs_put", &r.wsdir, &r.repo, &listing],
+        )? {
+            t.listed
+                .insert(format!("{}\x1f{}", r.wsdir, r.repo), listing);
+        }
     }
     Ok(())
 }
@@ -209,7 +208,7 @@ fn s(v: Option<&Value>) -> Value {
 /// One PR node as `gh pr list --json` gives it: the author's login as gh
 /// shows it (`app/<name>` for an App), an absent review decision as "",
 /// labels, reviews and the last commit's check rollup flattened to arrays.
-fn gh_pr_list_json(n: &Value) -> Option<Value> {
+pub(crate) fn gh_pr_list_json(n: &Value) -> Option<Value> {
     if !matches!(n.get("number"), Some(Value::Num(_))) {
         return None;
     }

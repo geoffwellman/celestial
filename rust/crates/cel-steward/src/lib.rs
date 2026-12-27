@@ -635,6 +635,9 @@ pub(crate) struct Tick {
     /// The answers of the workspace readers (steps/mod.rs `ask`), by call: the
     /// bytes of the workspace file each was asked of, then its status and output.
     pub(crate) reads: std::collections::HashMap<String, (Vec<u8>, i32, String)>,
+    /// The listing each repo's PRs were handed to `solo_owned_prs_put` as, by
+    /// `<wsdir>\x1f<repo>`: the bytes the sweeps' stamps read (steps/review.rs).
+    pub(crate) listed: std::collections::HashMap<String, String>,
 }
 
 /// How a step ended.
@@ -775,6 +778,7 @@ impl Tick {
             samples: steps::small::samples_file(),
             look: None,
             reads: std::collections::HashMap::new(),
+            listed: std::collections::HashMap::new(),
         }
     }
 
