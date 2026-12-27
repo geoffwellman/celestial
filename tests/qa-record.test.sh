@@ -750,10 +750,14 @@ _qa_cmp_site() { # <dir>: a before and an after page for each case
   local d="$1" ticker='<p id="t">00:00:00</p><script>setInterval(function(){document.getElementById("t").textContent=new Date().toISOString().slice(11,19)},100)</script>'
   local spin='<p>Motion</p><div style="width:60px;height:60px;background:#345;animation:go 2s linear infinite"></div><style>@keyframes go{from{transform:translateX(0)}to{transform:translateX(400px)}}</style>'
   mkdir -p "$d"
-  _qa_cmp_page "$d/clock-before.html" '<p>Updated 00:02:12</p>'
-  _qa_cmp_page "$d/clock-after.html" '<p>Updated 00:10:45</p>'
-  _qa_cmp_page "$d/age-before.html" '<p>Synced 8 s ago</p>'
-  _qa_cmp_page "$d/age-after.html" '<p>Synced 18 s ago</p>'
+  local clock='<p>Updated <span id="c"></span></p><script>document.getElementById("c").textContent=new Date().toISOString().slice(11,19)</script>'
+  _qa_cmp_page "$d/clock-before.html" "$clock"
+  _qa_cmp_page "$d/clock-after.html" "$clock"
+  _qa_cmp_page "$d/backup-before.html" '<p>Backup at 02:00</p>'
+  _qa_cmp_page "$d/backup-after.html" '<p>Backup at 14:00</p>'
+  local age='<p id="a">Synced 0 s ago</p><script>var t0=Date.now();setInterval(function(){document.getElementById("a").textContent="Synced "+Math.floor((Date.now()-t0)/1000)+" s ago"},100)</script>'
+  _qa_cmp_page "$d/age-before.html" "$age"
+  _qa_cmp_page "$d/age-after.html" "$age"
   _qa_cmp_page "$d/spin-before.html" "$spin"
   _qa_cmp_page "$d/spin-after.html" "$spin"
   _qa_cmp_page "$d/tick-before.html" "$ticker"
@@ -783,14 +787,14 @@ test_the_comparison_in_a_real_chrome_calls_a_clock_an_age_and_a_running_page_the
   _qa_wait_up "http://127.0.0.1:$port/" 20 || { echo "the fixture server did not start"; kill "$srv" 2>/dev/null; rm -rf "$T1"; return 1; }
   cfg="$T1/one.json"; _qa_cmp_config "$shots" "http://127.0.0.1:$port" clock age spin tick > "$cfg"
   out1="$(node "$CEL_ROOT/tools/qa-record/record.mjs" "$cfg" 2>"$T1/err1")" || rc=$?
-  cfg="$T1/two.json"; _qa_cmp_config "$shots" "http://127.0.0.1:$port" word colour count > "$cfg"
+  cfg="$T1/two.json"; _qa_cmp_config "$shots" "http://127.0.0.1:$port" word colour count backup > "$cfg"
   out2="$(node "$CEL_ROOT/tools/qa-record/record.mjs" "$cfg" 2>"$T1/err2")" || rc=$?
   kill "$srv" 2>/dev/null || true; wait "$srv" 2>/dev/null || true
   if [ "$rc" -ne 0 ] || [ "$(jq -r .ok <<<"$out1")" != true ] || [ "$(jq -r .ok <<<"$out2")" != true ]; then
     echo "the recorder failed: $(tail -n 1 <<<"$out1") $(tail -n 1 <<<"$out2") $(cat "$T1/err1" "$T1/err2" | tail -n 3)"; rm -rf "$T1"; return 1
   fi
   states="$(jq -r '.pages[] | "\(.name) \(.compare.state)"' <<<"$out1"; jq -r '.pages[] | "\(.name) \(.compare.state)"' <<<"$out2")"
-  assert_eq "$(tr '\n' ' ' <<<"$states")" "clock same age same spin same tick same word changed colour changed count changed " || rc=1
+  assert_eq "$(tr '\n' ' ' <<<"$states")" "clock same age same spin same tick same word changed colour changed count changed backup changed " || rc=1
   rm -rf "$T1"
   return "$rc"
 }
