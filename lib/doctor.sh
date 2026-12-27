@@ -642,6 +642,14 @@ doctor_people_lines() { # <wsdir> <name> -> 1 when the declaration is broken
   return "$fail"
 }
 
+# A workspace whose mail is in its store has an hourly copy (docs/inbox.md, "The copy of a store"). A quiet store's copy is old
+# and good, so the line has both times: when the copy was last checked against the store, which must be recent, and when it changed.
+doctor_store_copy_line() { # <ws> -> its line, or nothing when files hold its mail; 1 when the check is old, or the copy bad or gone
+  local d="${CEL_INBOX_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox}"
+  [ -e "$d/$1.db" ] || { [ -e "$d/$1.jsonl" ] && [ ! -r "$d/$1.jsonl" ]; } || return 0
+  "$CEL_ROOT/bin/cel" store copies "$1" 2>&1
+}
+
 # Per-registered-workspace audit. Warnings (local-only, uncloned
 # repos, missing gate binaries) never fail the pass; only c_err findings do.
 check_workspaces() {
@@ -692,6 +700,10 @@ check_workspaces() {
       *"cannot be read - "*) c_err "${mailline#  }"; fail=1 ;;
       *) c_warn "${mailline#  }" ;;
     esac
+
+    local copyline
+    if copyline="$(doctor_store_copy_line "$n")"; then [ -z "$copyline" ] || c_ok "$copyline"
+    else c_err "$copyline"; fail=1; fi
 
     local pi_authline
     pi_authline="$(doctor_pi_anthropic_lines "$path" "$n")"

@@ -7,7 +7,8 @@
 //! store: a file copy would miss the mail that is still in the store's log. It is
 //! checked before it takes the last one's place, so a store that is damaged keeps
 //! its last good copy. A store that has not changed since its copy is not copied
-//! again.
+//! again: the file's time is then set to now, so it is always when the copy was last
+//! seen to be the store's, and the copy itself says when it was taken ([`standing`]).
 //!
 //! A COPY OF EACH DAY, `<inbox>/copies/<date>/<ws>.db`, is kept for a week: the first
 //! of that day. The last copy guards against a damaged file, not against a fault of
@@ -28,7 +29,7 @@
 //! finished by running it again. The table of kill points is in the tests.
 
 use crate::db::{self, IoExt, Store};
-use crate::holder::{holder_by, sealed, Holder};
+use crate::holder::{holder, holder_by, sealed, Holder};
 use crate::switch::{fails, kill_at, reconcile_held, Locks};
 use cel_format::time::{epoch_secs, iso_local, iso_now, iso_utc};
 use rusqlite::backup::{Backup, StepResult};
@@ -38,7 +39,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How long a copy waits for a switch, a bring-back or a restore of the workspace.
 const TURN: Duration = Duration::from_secs(10);
@@ -231,6 +232,45 @@ fn read_copy(path: &Path, ws: &str) -> io::Result<Copy> {
     })
 }
 
+/// How old a check of a copy may be, in seconds. The steward makes one every hour.
+const LATE: i64 = 2 * 3600;
+
+/// What a person should know of the copy of `ws`: whether all is well, and a line
+/// with when it was last checked against the store and when it last changed. A quiet
+/// store has an old copy, and that is right; an old check is not. None when the files
+/// hold the mail.
+pub fn standing(dir: &Path, ws: &str) -> Option<(bool, String)> {
+    match holder(dir, ws) {
+        Ok(Holder::Store) => {}
+        Ok(Holder::Files) => return None,
+        Err(e) => return Some((false, format!("{ws}: its mail store cannot be read: {e}"))),
+    }
+    let path = copy_file(dir, ws);
+    let checked = fs::metadata(&path).map(|m| m.mtime());
+    let (copy, checked) = match (read_copy(&path, ws), checked) {
+        (Ok(c), Ok(t)) => (c, t),
+        (Err(e), _) | (_, Err(e)) => {
+            return Some((
+                false,
+                format!("{ws}: there is no good copy of its mail store: {e} - cel store copy {ws} takes one, or says why it cannot"),
+            ))
+        }
+    };
+    let line = format!(
+        "{ws}: the copy of its mail store was checked at {}, and last changed at {}",
+        iso_local(checked),
+        copy.when
+    );
+    let age = epoch_secs() - checked;
+    if age <= LATE {
+        return Some((true, line));
+    }
+    Some((
+        false,
+        format!("{line} - that check is {} h old, and the steward makes one every hour: cel store copy {ws} makes it now, or says why it cannot", age / 3600),
+    ))
+}
+
 /// Removes the copy of `ws`, before a switch puts the store in charge: what is
 /// there is of an earlier switch.
 pub(crate) fn forget(dir: &Path, ws: &str) -> io::Result<()> {
@@ -315,6 +355,9 @@ pub(crate) fn copy_held(store: &Store, ws: &str) -> io::Result<String> {
     let of = stamp(store, ws);
     if let Ok(c) = read_copy(&path, ws) {
         if c.of == of {
+            File::open(&path)
+                .and_then(|f| f.set_modified(SystemTime::now()))
+                .map_err(|e| at(&path, e))?;
             return Ok(format!("{ws}: not changed since its copy of {}", c.when));
         }
     }
