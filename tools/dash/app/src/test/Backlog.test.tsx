@@ -1104,6 +1104,15 @@ test("the product page's Backlog tab can act too", async () => {
   expect(acts[0]).toMatchObject({ id: "b3", action: "rank", rank: 2 })
 })
 
+// b237: a product cel names as unreadable is named on the page with its own line, the others stay, and its archive's count is unknown
+test("a product whose backlog or archive cel names as unreadable is named on the page, and the rest stay", async () => {
+  feed = backlogFeed({ unreadable: [{ ws: "alpha", product: "widget", part: "backlog" }, { ws: "beta", product: "gadget", part: "archive" }] })
+  await open()
+  expect(await screen.findByText("Couldn't read widget's backlog in alpha, so what's in it is unknown.")).toBeInTheDocument()
+  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read gadget's archive in beta, so its archived items may be missing or out of date.")
+  expect(screen.getByRole("radio", { name: "Archived unknown" })).toBeInTheDocument()
+})
+
 test("an archive that could not be read is named, and its count reads unknown rather than zero", async () => {
   feed = backlogFeed({ unavailable: ["archive:alpha"] })
   await open()

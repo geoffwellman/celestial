@@ -73,6 +73,13 @@ export interface BacklogProduct {
   top_rank?: number
 }
 
+// a product whose backlog (its working file) or its archive cannot be read: its items are not in the feed (cel backlog list --all names it)
+export interface BacklogUnread {
+  ws: string
+  product: string
+  part: "backlog" | "archive"
+}
+
 export interface BacklogFeed {
   at: string
   // a short hash of the whole feed's items, which every part is cut from: a part is read again when it moves (not for each `at`)
@@ -82,6 +89,7 @@ export interface BacklogFeed {
   items: Row[]
   loading: string[]
   unavailable: string[]
+  unreadable: BacklogUnread[]
 }
 
 // a list part: the finished items (done), the archive (archived), or every item (all, the palette's)
