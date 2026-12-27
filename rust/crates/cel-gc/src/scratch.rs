@@ -126,6 +126,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-steward-gwc-mail-{}",
     "cel-steward-mem-{}",
     "cel-steward-meminfo-{}",
+    "cel-steward-rex-{}-{tag}",
     "cel-steward-ring-{}",
     "cel-steward-repo-cmp-{}",
     "cel-steward-review-{tag}-{}-{}",
