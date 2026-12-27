@@ -102,8 +102,7 @@ impl Tick {
         // answer not yet written must never stand for the rest of the tick.
         let same = std::fs::read(&file).ok().as_deref() == Some(before.as_slice());
         if r.ok() && !r.out.is_empty() && same {
-            self.reads
-                .insert(key, (before, r.status, r.out.clone()));
+            self.reads.insert(key, (before, r.status, r.out.clone()));
         }
         Ok(r)
     }
