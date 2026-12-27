@@ -6,7 +6,6 @@
 
 mod common;
 
-use cel_format::mailboxes::Mailboxes;
 use cel_store::mixed;
 use cel_store::switch::reconcile;
 use common::*;
