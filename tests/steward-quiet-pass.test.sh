@@ -36,8 +36,8 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # The forge kept answer (b281: a repo's provider and slug are kept for the tick beside
 # forge_repo's JSON, and a forge call reads them there) and the here-string jq answers (b281:
 # forge's checks and PR list read theirs from here-strings, so no printf pipe starts per call)
-# together brought it from 5166 to 4746, and reading the provider and slug without jq to 4706.
-QP_BOUND=4706
+# together brought it from 5166 to 4746, and reading the provider and slug without jq to 4666.
+QP_BOUND=4666
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
