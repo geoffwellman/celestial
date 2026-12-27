@@ -36,17 +36,30 @@ fn sweep(t: &mut Tick) -> Step<()> {
         t.b.get("CEL_MANIFEST")
             .map_err(|e| End::Fail(crate::died(e)))?;
     let mut seen: Vec<String> = Vec::new();
+    // The manifest's providers are the same for every workspace: asked once a pass, at the first workspace that has a path.
+    let mut providers: Option<Vec<String>> = None;
     for ws in t.registry_names()? {
         let Some(wsdir) = t.registry_path(&ws)? else {
             continue;
         };
-        let providers = t.ask_quiet(&[
-            "_yqr",
-            "-r",
-            ".providers | to_entries[] | select(.value.balance != null) | .key",
-            &manifest,
-        ])?;
-        for p in split_words(&providers.out) {
+        let names = match &providers {
+            Some(kept) => kept.clone(),
+            None => {
+                let listed = t.ask_quiet(&[
+                    "_yqr",
+                    "-r",
+                    ".providers | to_entries[] | select(.value.balance != null) | .key",
+                    &manifest,
+                ])?;
+                // a read that failed is asked again at the next workspace, never kept
+                let names = split_words(&listed.out);
+                if listed.ok() {
+                    providers = Some(names.clone());
+                }
+                names
+            }
+        };
+        for p in names {
             // r="$(quota_remaining "$p" "$wsdir" 2>/dev/null || printf unknown)"
             let q = t.ask_quiet(&["quota_remaining", &p, &wsdir])?;
             let r = if q.ok() {

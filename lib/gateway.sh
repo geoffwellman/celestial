@@ -2006,7 +2006,13 @@ _gateway_unchecked_line() {
 # review block's, pool: or overflow: that names another pool than the mapped
 # one is a fault, as the launch would refuse it. rc 1 when the config is
 # unreadable.
+# THE POOLS ONLY (--pools-only): the pools, their accounts and whether they are applied, which is what the steward's
+# pool view reads. The registry is not read, so the per-workspace checks (settings, profiles, faults, warnings) run zero
+# times, and the core block is skipped. The pools, their accounts and the applied state are the same as the full answer's:
+# the same base, the same accounts and the same sign-in reading.
 gateway_pools_json() {
+  local pools_only=0
+  [ "${1:-}" != --pools-only ] || pools_only=1
   local base names wmap dp dov set_on applied accounts sign corepool corefrom="" ws_rows="" contra="" warns="" unp="" cunb="" pwarn="" mapwarn="" chk=""
   local name path kind mapped pool from p pp po why wrc look c u w errf ovl="" out waits=false
   base="$(_gateway_pools_base_json)" || return 1
@@ -2016,10 +2022,14 @@ gateway_pools_json() {
   wmap="$(jq -c '.workspace_pools // {}' <<<"$base")"
   dp="$(jq -r '.default_pool // empty' <<<"$base")"
   dov="$(jq -r '.default_overflow // empty' <<<"$base")"
-  # a registry that cannot be read names no workspace: nothing would be checked, so that is said
-  names="$( { registry_names 2>/dev/null || true; } | jq -Rc 'select(length > 0)' | jq -sc '.')"
-  registry_names >/dev/null 2>&1 \
-    || chk="$(printf 'workspace.registry\t%s' "workspace.registry: the workspace registry cannot be read, so no workspace is checked - fix or restore it, then run --check again")"$'\n'
+  if [ "$pools_only" = 1 ]; then
+    names='[]'
+  else
+    # a registry that cannot be read names no workspace: nothing would be checked, so that is said
+    names="$( { registry_names 2>/dev/null || true; } | jq -Rc 'select(length > 0)' | jq -sc '.')"
+    registry_names >/dev/null 2>&1 \
+      || chk="$(printf 'workspace.registry\t%s' "workspace.registry: the workspace registry cannot be read, so no workspace is checked - fix or restore it, then run --check again")"$'\n'
+  fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     path="$(registry_path "$name" 2>/dev/null)" || path=""
@@ -2071,11 +2081,14 @@ gateway_pools_json() {
   # core launches on core.pool, else gateway.default_pool (run.sh _run_core_default): with neither, it would get no pool
   # core.pool is the box config's, else agents.yaml defaults.core.pool - the same two places a launch reads
   local core_pool core_from=""
-  core_pool="$(cel_config_get core pool)"
-  if [ -n "$core_pool" ]; then core_from="core.pool"
+  if [ "$pools_only" = 1 ]; then core_pool=""
   else
-    core_pool="$(manifest_default core 2>/dev/null | jq -r '.pool // empty' 2>/dev/null)" || core_pool=""
-    [ -z "$core_pool" ] || core_from="agents.yaml default"
+    core_pool="$(cel_config_get core pool)"
+    if [ -n "$core_pool" ]; then core_from="core.pool"
+    else
+      core_pool="$(manifest_default core 2>/dev/null | jq -r '.pool // empty' 2>/dev/null)" || core_pool=""
+      [ -z "$core_pool" ] || core_from="agents.yaml default"
+    fi
   fi
   if [ "$set_on" = true ] && [ -z "$core_pool" ] && [ -z "$dp" ]; then
     unp="$unp"$'core.pool\tcore.pool: core would get no pool - set core.pool, or set gateway.default_pool\n'
