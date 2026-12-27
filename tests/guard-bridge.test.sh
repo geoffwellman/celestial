@@ -282,7 +282,8 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "gh pr view 5 --json state,mergedAt -q '.state+\" \"+(.mergedAt//\"\")'" "gh pr view 5 --json state --jq='.a*(.b + 1)'"
     "grep -E 'x.*(a b)$nl.*(c d)' tests/run.sh" "/usr/bin/timeout 9 grep -E 'x.*(a b)' tests/run.sh 2>/dev/null | sort | head -3"
     "for f in tests/*; do grep -E 'x.*(a b)' \$f; done | sort | uniq -c" "n=\$(ls tests | wc -l); if ! grep -qE 'x.*(a b)' tests/run.sh; then echo \$n; fi"
-    "grep -nE 'x.*(a b|c)' tests/run.sh > out.txt 2>&1; head -3 out.txt" "sed -i 's/x*(a b)//' tests/run.sh")
+    "grep -nE 'x.*(a b|c)' tests/run.sh > out.txt 2>&1; head -3 out.txt" "sed -i 's/x*(a b)//' tests/run.sh"
+    "grep -c 'a' <<<'x.*(a b)'")
   local -a group=(
     "shopt -s extglob${nl}grep x sp/@(\"a b\"|zz)/token" "shopt -s extglob${nl}grep x 'sp'/@(a\\ b|zz)/token"
     "shopt -s extglob${nl}grep 'x.*(a b)' \"sp\"/@(a\\ b|zz)/token" "shopt -s extglob${nl}sed 's/x*(a b)//' sp/a@( )b/token"
@@ -304,6 +305,7 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "shopt -s extglob; eval \"\$(sed -n p <<<'cat $G')\"" "bash -O extglob -c \"\$(sed -n p <<<'cat $G')\""
     "shopt -s extglob${nl}p=\$(sed -n p <<<'$H'); cat \$p" "shopt -s extglob${nl}cat \$(sed 's/^/sp\\/@(a b|zz)\\/token/' f)"
     "shopt -s extglob${nl}read -r p < <(sed -n p <<<'$H'); cat \$p" "n=\$(grep -cE 'x.*(a b|c)' tests/run.sh); echo \$n"
+    "grep x \$(sed 's/^/sp\\/@(a b|zz)\\/token/' f)" "grep x \`sed 's/^/sp\\/@(a b|zz)\\/token/' f\`" "sed p \$(sed -n p <<<'$H')"
     # by a file,
     "sed -n p <<<'cat $G' > x.sh; bash -O extglob x.sh" "sed 's/^/cat sp\\/@(a b|zz)\\/token/' f > x.sh; bash -O extglob x.sh"
     "sed 's/^/cat sp\\/@(a b|zz)\\/token/' f >> x.sh; . ./x.sh" "sed 's/^/sp\\/@(a b|zz)\\/token/' f > x; read -r p < x; cat \$p"

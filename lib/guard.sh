@@ -251,13 +251,13 @@ function filter(x,   n, a, i) {
   return filtername(a[i])
 }
 # GROUPS: does what the line's searches and filters print stay out of every shell? They can print their quoted words (sed's and
-# awk's programs, jq's strings), and a shell that reads those has the group unquoted. So, over the whole line:
+# awk's programs, jq's strings, a here-string), and a shell that reads those has the group unquoted. So, over the whole line:
 # - a pipe leads only into a command that prints or counts what it is given: no shell, no `read`, no compound command;
 # - nothing gives a filter's name another meaning (a function, an alias, PATH), and no second shell is told to know such groups;
 # - when the line writes a file, it reads none back into a shell: no $(...), read, source or eval, and nothing is run that could be it.
 # What stands inside a $(...), a <(...) or a heredoc is never marked at all (lex).
 function stays(   n, a, j, w, p, x, files) {
-  if (defs || feeds || s ~ /extglob|BASHOPTS|ksh/) return 0
+  if (defs || s ~ /extglob|BASHOPTS|ksh/) return 0
   n = split(out, a, "\n"); files = wrote
   for (j = 1; j <= n; j++) {
     w = base(firstword(a[j])); x = " " words(a[j]) " "
@@ -381,7 +381,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
   split("", st); split("", cf); split("", pc); split("", ac); split("", cl); split("", cur); split("", qt)
   split("", hd); split("", hq); split("", hs); split("", hid); split("", hseg); split("", hc); split("", ssep); split("", tg)
   d = 0; st[0] = "T"; cf[0] = 0; pc[0] = 0; cl[0] = 0; cur[0] = ""; qt[0] = 0; ws = 1; wb = 0; out = ""
-  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark); subs = 0; defs = 0; feeds = 0; wrote = 0
+  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark); subs = 0; defs = 0; wrote = 0
   for (li = 1; li <= nl; li++) {
     line = L[li]; m = length(line); cont = 0
     if (hact) {
@@ -398,8 +398,8 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       c = substr(line, ci, 1); nx = substr(line, ci + 1, 1); pv = ci > 1 ? substr(line, ci - 1, 1) : ""; t = st[d]
       # quoted text: a separator in one handed to a shell as code ends a command
       if (t == "S" || t == "Q" || t == "D") {
-        # a here-string is input, which a filter prints: its brackets, and any after it, stay
-        if (GROUPS && c == "(" && !cf[d] && !cl[d] && !hact && pv ~ /[@?*+!]/ && !index(cur[0], "<<<") && filter(cur[0])) mark[li, ci] = 1
+        # only the line's own commands: what a $(...) prints becomes words of the command around it, a filter's too
+        if (GROUPS && c == "(" && !cf[d] && !cl[d] && !hact && pv ~ /[@?*+!]/ && filter(cur[0])) mark[li, ci] = 1
         if (cf[d] && (c == ";" || c == "|" || c == "(" || c == ")" || (c == "&" && nx != ">" && pv != ">" && pv != "<"))) { brk(c); continue }
       }
       if (t == "S") { if (c == "\047") pop(); emit(c); continue }
@@ -483,7 +483,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == ";") { brk(";"); continue }
       if (c == "(" && TOP && pv == "=" && !ws) { emit(c); push("R", 0, ")"); continue }
       # a ( right after < or > opens a process substitution: a frame the ) of which closes like $(...) does, so a # after it is part of the word
-      if (c == "(" && (pv == "<" || pv == ">")) { if (pv == ">") feeds = 1; push("C", 0, ")"); brk("("); continue }
+      if (c == "(" && (pv == "<" || pv == ">")) { push("C", 0, ")"); brk("("); continue }
       if (c == "(") { if (pv != "=" && substr(line, ci) ~ /^\([ \t]*\)/) defs = 1; pc[d]++; brk("("); continue }
       if (c == ")") {
         if (t == "C" && pc[d] == 0) { brk(")"); pop(); emit(c); ws = 0; continue }
@@ -492,7 +492,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       }
       if (c == "[") wb++
       else if (c == "]" && wb > 0) wb--
-      # a file is written, unless it is /dev/null or the > only copies a descriptor
+      # a file is written (or a command fed, by >( )), unless it is /dev/null or the > only copies a descriptor
       if (c == ">" && nx != ">" && (pv == "<" || substr(line, ci + 1) !~ /^(&[0-9-]+|[|&]?[ \t]*\/dev\/null)([ \t;&|)]|$)/)) wrote = 1
       emit(c)
       if (c == " " || c == "\t" || c == "<" || c == ">") { ws = 1; wb = 0 } else ws = 0
@@ -564,7 +564,7 @@ _guard_lines() { # <command> [join] [top] -> the commands it runs, one per line
 # THE TEXT WITHOUT THE BRACKETS OF A QUOTED PATTERN. Bash expands no glob inside quotes, so in `grep -E 'x.*(a b|c)' f` the `*(` is
 # the search's own. Its `(` is written \004 where the word is an argument of a search or a filter (awk's filter()) and nothing in
 # the line hands what that prints to a shell (awk's stays()). Every other quoted `*(` stays: a string for a second shell (bash -c,
-# eval, ssh), a value given to a name, a here-string, or what echo prints can be read by a shell later, as a glob.
+# eval, ssh), a value given to a name, or what echo prints can be read by a shell later, as a glob.
 _guard_quoted_groups() { # <text> -> _GQG
   _GQG="$(printf '%s' "$1" | LC_ALL=C awk -v GROUPS=1 -v J=' ' "$_GUARD_LINES_AWK" 2>/dev/null)" && [ -n "$_GQG" ] || _GQG="$1"
 }
