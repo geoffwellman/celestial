@@ -124,6 +124,14 @@ A talk from the owner
   talks about your product, so it is sent to the voice provider: put no
   secret, token or private path in it, and write it to stand on its own.
 
+Holding updates, when your product is the plane itself (celestial)
+- To keep the box still for a while: `cel update hold --why "<reason>" --until
+  <when>` (`+2h`, `14:50` or a full time, seven days at most). `cel update`
+  is then refused to everyone but the owner, and each agent that may update
+  is told. `cel update hold` shows the hold; the same line with a new `--why`
+  or `--until` changes yours; `cel update lift` ends it.
+- No other form of `cel update` is yours. Another product's lead asks core.
+
 What you never do
 - Write code, commit, push, or edit anything in a repository - the
   workspace's own included. Your files are notes and drafts in your own

@@ -6086,11 +6086,15 @@ _guard_lead_where() { # -> where a lead may write, for a refusal
 # THE CEL VERBS A LEAD RUNS: its backlog, mail, the owner questions and
 # to-dos it files (never answers), and reads. Everything else - a setting
 # (mode, learn add, release, update), a preview, another agent's verbs - is refused.
+# Of `cel update` it runs the two that keep an update OFF the box, hold and
+# lift (b293), and no form that updates or looks for one. Which lead may place
+# a hold is cel's own test: the plane product's (lib/update-hold.sh _uh_hold_verb).
 _guard_lead_cel_ok() { # <normalised segment> -> 0 when allowed
   [ "$1" = cel ] \
   || [[ "$1" =~ ^cel\ (backlog|inbox|fleet|version|help|people)(\ |$) \
   || "$1" =~ ^cel\ decide\ (ask|todo|list|withdraw|confirm|help)(\ |$) \
   || "$1" =~ ^cel\ box\ budget(\ |$) \
+  || "$1" =~ ^cel\ update\ (hold|lift)(\ |$) \
   || "$1" =~ ^cel\ agent\ list(\ |$) \
   || "$1" =~ ^cel\ team\ (status|help)(\ |$) \
   || "$1" =~ ^cel\ talk\ (reply|help)(\ |$) \
@@ -6139,7 +6143,7 @@ _guard_lead() { # <command> -> allow | deny <reason>
         [ -z "$d" ] || { printf 'deny the product lead writes no repository, the workspace'"'"'s own included (%s) - the backlog changes through cel backlog, code through %s-orch' "$seg" "$p"; return 0; } ;;
       cel|"cel "*)
         _guard_lead_cel_ok "$seg" \
-          || { printf 'deny the product lead runs only cel backlog, inbox, talk reply, decide ask|todo|list|withdraw|confirm, fleet, box budget, agent list, team status, people, learn list and forge reads (repo info|whoami, pr view|checks|reviews|list|approvals, ci list|view|logs|runners) - not: %s' "$seg"; return 0; } ;;
+          || { printf 'deny the product lead runs only cel backlog, inbox, talk reply, decide ask|todo|list|withdraw|confirm, fleet, box budget, update hold|lift, agent list, team status, people, learn list and forge reads (repo info|whoami, pr view|checks|reviews|list|approvals, ci list|view|logs|runners) - not: %s' "$seg"; return 0; } ;;
     esac
   done
   # Every shell write target, from every directory the command may run in.
