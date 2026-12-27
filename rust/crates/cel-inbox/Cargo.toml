@@ -8,3 +8,8 @@ publish.workspace = true
 
 [dependencies]
 cel-format = { path = "../cel-format" }
+
+# The rule's tests take the store as well as the files; a dev-dependency is not
+# part of the fence (rust/deny-deps.toml walks normal and build dependencies).
+[dev-dependencies]
+cel-store = { path = "../cel-store" }

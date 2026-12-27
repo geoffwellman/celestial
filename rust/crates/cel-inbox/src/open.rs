@@ -7,6 +7,7 @@ use crate::{die, err_line, ok_line, sys, Arg, Args};
 use cel_format::json::Value;
 use cel_format::mailbox::{self, Scan};
 use cel_format::time::{id_now, iso_now};
+use std::collections::HashSet;
 
 pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
     let mut a = Args::new("open", args);
@@ -190,20 +191,33 @@ fn open_fp(ctx: &Ctx, ws: &str, fp: &str, from: &str, to: &str) -> i32 {
     0
 }
 
+/// The keys (`Value::compact`) of every id a resolution names (its `ref`): the
+/// asks that are closed.
+pub(crate) fn resolved_ids(all: &[&Value]) -> HashSet<String> {
+    all.iter()
+        .filter(|m| m.get_str("kind") == Some("resolution"))
+        .filter_map(|m| m.get("ref"))
+        .map(Value::compact)
+        .collect()
+}
+
+/// THE definition of an open ask, the one `cel inbox open` lists and `prune`
+/// keeps: a decision or a blocker that no resolution names. `resolved` is
+/// [`resolved_ids`] of the same records.
+pub(crate) fn is_open_ask(m: &Value, resolved: &HashSet<String>) -> bool {
+    matches!(m.get_str("kind"), Some("decision" | "blocked"))
+        && !m.get("id").is_some_and(|i| resolved.contains(&i.compact()))
+}
+
 /// The open items for `who`, each with `count` (1 + its updates) and
 /// `last_ts` (when it was last said).
 pub(crate) fn open_items(scan: &Scan, who: &str) -> Vec<Value> {
     let all: Vec<&Value> = scan.entries.iter().map(|e| &e.value).collect();
-    let done: Vec<&Value> = all
-        .iter()
-        .filter(|m| m.get_str("kind") == Some("resolution"))
-        .filter_map(|m| m.get("ref"))
-        .collect();
+    let done = resolved_ids(&all);
     let (who_v, all_v) = (Value::str(who), Value::str("all"));
     all.iter()
-        .filter(|m| matches!(m.get_str("kind"), Some("decision" | "blocked")))
+        .filter(|m| is_open_ask(m, &done))
         .filter(|m| m.get("to") == Some(&who_v) || m.get("to") == Some(&all_v))
-        .filter(|m| !done.iter().any(|d| Some(*d) == m.get("id")))
         .map(|m| {
             let i = m.get("id").cloned().unwrap_or(Value::Null);
             let u: Vec<&&Value> = all

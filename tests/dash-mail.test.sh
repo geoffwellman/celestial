@@ -54,9 +54,10 @@ test_mail_a_prune_on_a_switched_workspace_is_seen_once_and_the_new_line_too() {
   _v2_wait_for 10 _mail_n_is 4 || { echo "before the switch the card is $(_mail_ids)"; _v2_down; return 1; }
   CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch alpha >/dev/null || { echo "the switch failed"; _v2_down; return 1; }
   assert_eq "$(_mail_ids | tr ',' '\n' | wc -l | tr -d ' ')" 4 || { _v2_down; return 1; }
-  # the prune: only root is live, so the mail for alpha-orch and widget-orch is archived out of the store
+  # the prune: only root is live. The gone worker's line is read by it first (unread mail stays 30 days now)
+  CEL_INBOX_ME=widget-wg-9-dead "$CEL_ROOT/bin/cel" inbox read --workspace alpha >/dev/null 2>&1 || { echo "the gone worker did not read its line"; _v2_down; return 1; }
   local pruned
-  pruned="$(_INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=root "$CEL_ROOT/bin/cel" inbox prune --workspace alpha 2>&1)" || { echo "the prune failed: $pruned"; _v2_down; return 1; }
+  pruned="$(_INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=root "$CEL_ROOT/bin/cel" inbox prune --workspace alpha --apply 2>&1)" || { echo "the prune failed: $pruned"; _v2_down; return 1; }
   _v2_wait_for 10 _mail_is "1000000000000000001,1000000000000000003,1000000000000000004" || { echo "after the prune ($pruned) the card is $(_mail_ids)"; _v2_down; return 1; }
   CEL_INBOX_ME=t "$CEL_ROOT/bin/cel" inbox send root "gizmo wedged" --from steward --kind blocked --workspace alpha >/dev/null 2>&1 || { echo "the new line was not sent"; _v2_down; return 1; }
   _v2_wait_for 10 _mail_shows "gizmo wedged" || { echo "the new line did not reach the card: $(_mail_ids)"; _v2_down; return 1; }

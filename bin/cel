@@ -572,9 +572,9 @@ cel - the celestial plane
   cel inbox wait [--for who] [--parent pid] [--check]
                                 internal (agy's wake, started by its hooks):
                                 block until unread mail, print one notice
-  cel inbox prune [--workspace w] [--dry-run]
-                                archive mail to a worker that no longer exists
-                                (root and orchestrators are never pruned)
+  cel inbox prune [--workspace w] [--dry-run] [--apply]
+                                archive mail nobody needs any more; says what
+                                it would take and asks first (--apply goes on)
   cel inbox migrate [--apply]   one-time repair: fold mail and cursors filed
                                 under a legacy split alias into the canonical
                                 mailbox; a dry run unless --apply

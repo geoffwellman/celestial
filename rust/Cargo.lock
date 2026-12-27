@@ -131,6 +131,7 @@ name = "cel-inbox"
 version = "0.0.0"
 dependencies = [
  "cel-format",
+ "cel-store",
 ]
 
 [[package]]

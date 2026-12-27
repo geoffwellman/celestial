@@ -41,9 +41,16 @@ cel inbox - messages between agents that never type into a pane
       A mailbox holding a line that does not parse is CORRUPT, not empty:
       the read fails naming the file and moves no cursor; --json says
       {state: corrupt, file: ...}. `open` and `resolve` fail the same way.
-  cel inbox prune [--workspace w] [--dry-run]
-      archive mail addressed to a WORKER that no longer exists. Long-lived
-      recipients (root, <repo>-orch) are never pruned - they come back.
+  cel inbox prune [--workspace w] [--dry-run] [--apply]
+      archive mail nobody needs any more. Kept whatever its age: the owner's,
+      the steward's, root's and all's, orchestrators', leads' and live agents'
+      mail, and a line that does not parse. Kept for 30 days from its own time,
+      and then archived: a record its recipient has not read, and an ask nobody
+      resolved; a record that refers to a kept one stays with it. Everything
+      else is archived at once. It says what it would archive, by kind and by
+      name, and how much of it is unread or open, then asks on a terminal; a
+      yes is judged again under the lock, and only what was said goes. With
+      no terminal it moves nothing unless --apply; --dry-run only says it.
   cel inbox count [--for <who>] [--workspace w|--all-workspaces]  unread count
       stdout is the number; the state behind a 0 is said on stderr.
       A corrupt mailbox exits 1 naming the file; stdout is still a number,

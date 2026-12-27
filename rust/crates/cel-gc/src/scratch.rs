@@ -106,6 +106,7 @@ const RUST_TEMPLATES: &[&str] = &[
     "cel-proc-daemon-{tag}-{}",
     "cel-proc-hosts-{}",
     "cel-proc-look-{}",
+    "cel-prune-{tag}-{kind}-{}",
     "cel-proxy-ka-{}",
     "cel-recurring-{}-{name}",
     "cel-relay-{tag}-{}",
