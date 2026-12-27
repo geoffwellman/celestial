@@ -326,7 +326,7 @@ _steward_team_sweep() {
         _steward_forget "team-bad/$ws/$feature"
       fi
       lead=""
-      # every field is non-empty ("-" for an unknown time): IFS tab is
+      # every field is non-empty ("-" for an unknown time or repo): IFS tab is
       # whitespace to `read`, so an empty field would shift the next one
       while IFS=$'\t' read -r kind a b c; do
         case "$kind" in
@@ -394,7 +394,7 @@ _steward_team_read() { # <dir> <feature> <now>
           | [$vs[] | select($cand[.repo] != null)]
           | group_by([.repo, (.role // ""), (.focus // "")]) | map(sort_by(.at | ep // 0) | last)
           | map(select(.head != $cand[.repo])) | group_by(.repo)[]
-          | "stale\t\(.[0].repo)\t\($cand[.[0].repo])\t"
+          | "stale\t\(.[0].repo | if . == "" then "-" else . end)\t\($cand[.[0].repo])\t"
             + (map("\(.role // "?")\(if (.focus | type) == "string" and .focus != "" then "/" + .focus else "" end) \(.verdict // "?") at \(.head[0:12])") | join(", ")))
       end)
     end' 2>/dev/null || printf 'bad\tteam.json could not be read'

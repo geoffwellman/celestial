@@ -1927,6 +1927,21 @@ test_steward_team_nudges_the_lead_once_per_candidate_about_a_stale_verdict() {
   rm -rf "$T"
 }
 
+# b292: a stale row whose repo is empty keeps its candidate and verdicts in their cells (the writer puts `-`
+# for the repo): the lead hears the candidate it was given and the verdict it was outdated by.
+test_steward_team_stale_verdict_with_no_repo_keeps_its_head_in_place() {
+  _team_fixture
+  _tm_team checkout open "$(_tm_member bundle-checkout-qa qa working 3600)"
+  _tm_event checkout candidate.updated "{\"repo\":\"\",\"head\":\"$TM_H2\"}" 100
+  jq -n --arg h1 "$TM_H1" --arg a "$(_tm_iso 2000)" '[
+    {role: "qa", focus: "browser", repo: "", head: $h1, verdict: "pass", by: "bundle-checkout-qa", at: $a, evidence: []}]' \
+    > "$(_tm_dir checkout)/verdicts.json"
+  _steward_team_sweep >/dev/null
+  local mail; mail="$(_tm_lead_mail)"
+  assert_contains "$mail" "candidate is now ${TM_H2:0:12}, but these verdicts are for older heads: qa/browser pass at ${TM_H1:0:12}"
+  rm -rf "$T"
+}
+
 # A team file the steward cannot read is reported to root - not skipped as if
 # the team were healthy - once per change, and taken down when it reads again.
 # One broken team does not stop the sweep over the others.

@@ -19,7 +19,7 @@
 //! per-process measurement the restart step uses too ([`Proc::mem_kib`]),
 //! as lib/memory.sh's walk sums them.
 
-use super::{done, orch_dir, read_fields, tsv_rows, Step};
+use super::{blank_fields, done, orch_dir, tab_rows, Step};
 use crate::say::{err, warn};
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
@@ -100,7 +100,7 @@ pub(crate) fn run(t: &mut Tick) -> End {
 
 fn run_(t: &mut Tick) -> Step<()> {
     let r = t.ask(&["mem_box"])?;
-    let f = read_fields(&r.out, ' ', 3);
+    let f = blank_fields(&r.out, 3);
     let num = |s: &str| s.parse::<i64>().ok();
     // `[ "${total:-0}" -gt 0 ]`: a total that is not a number is no answer
     let (Some(total), avail) = (num(&f[0]), num(&f[1]).unwrap_or(0)) else {
@@ -240,7 +240,7 @@ fn trees(t: &mut Tick) -> Step<Vec<(String, i64)>> {
     }
     let list = t.ask_quiet(&["orphans_list"])?.out;
     let tot = t.ask(&["cel_bridge_feed", &list, "orphans_totals"])?.out;
-    let f = read_fields(&tot, ' ', 2);
+    let f = blank_fields(&tot, 2);
     if let (Ok(n), Ok(mb)) = (f[0].parse::<i64>(), f[1].parse::<i64>()) {
         if n > 0 && mb > 0 {
             rows.push(("orphans".into(), mb));
@@ -275,7 +275,7 @@ fn pressure(t: &mut Tick) -> Step<()> {
     let home = std::env::var("HOME").unwrap_or_default();
     let base = format!("{home}/.herdr/worktrees/");
     let mut top = Vec::new();
-    for r in tsv_rows(&t.ask_quiet(&["boxguard_top_trees", "5"])?.out, 2) {
+    for r in top_tree_rows(&t.ask_quiet(&["boxguard_top_trees", "5"])?.out) {
         if r[1].is_empty() {
             continue;
         }
@@ -343,6 +343,11 @@ fn pressure(t: &mut Tick) -> Step<()> {
         }
     }
     Ok(())
+}
+
+/// The `<mb>\t<dir>` rows of `boxguard_top_trees`, biggest first.
+fn top_tree_rows(text: &str) -> Vec<Vec<String>> {
+    tab_rows(text, 2)
 }
 
 #[cfg(test)]
@@ -414,5 +419,11 @@ mod tree_tests {
         assert_eq!(tree_mb(&snap, "/w/ABC"), 0);
         assert_eq!(tree_mb(&snap, ""), 0);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // A tree row with no megabytes: the directory stays in the directory cell.
+    #[test]
+    fn a_top_tree_row_with_no_megabytes_keeps_its_directory_in_place() {
+        assert_eq!(top_tree_rows("\t/w/tree"), [["", "/w/tree"]]);
     }
 }

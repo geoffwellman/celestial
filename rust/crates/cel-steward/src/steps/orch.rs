@@ -14,7 +14,7 @@
 //! document (`_sub_omp_usage`), the launch-line comparison
 //! (`run_stale_orchestrators`) and the build (`cel_build_sha`).
 
-use super::{read_fields, split_words, Step};
+use super::{split_words, tab_cells, Step};
 use crate::say::{err, ok, warn};
 use crate::state::window;
 use crate::{End, Tick};
@@ -403,6 +403,13 @@ fn alt<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
     cur.truthy().then_some(cur)
 }
 
+/// One row of `run_stale_orchestrators`: `name ws detail command status role
+/// product`, of which the first four are read here. An empty detail is an
+/// empty cell and keeps the command in its place.
+fn stale_cells(l: &str) -> Vec<String> {
+    tab_cells(l, 4)
+}
+
 /// `(x // [])[]?`.
 fn each(v: Option<&Value>) -> Vec<&Value> {
     match v {
@@ -672,7 +679,7 @@ fn stale_(t: &mut Tick) -> Step<()> {
     let mut actionable: Vec<[String; 4]> = Vec::new();
     let mut covered: Vec<(String, String)> = Vec::new();
     for l in rows.split('\n') {
-        let f = read_fields(l, '\t', 4);
+        let f = stale_cells(l);
         let (agent, ws) = (&f[0], &f[1]);
         if agent.is_empty() {
             continue;
@@ -826,5 +833,20 @@ mod tests {
         assert_eq!(cut("a\tb\tc", 2), "b");
         assert_eq!(cut("abc", 2), "abc");
         assert_eq!(cut("a\t\tc", 2), "");
+    }
+
+    // A stale orchestrator with no detail: its command stays the command.
+    #[test]
+    fn a_stale_row_with_no_detail_keeps_its_command_in_place() {
+        let f = stale_cells(
+            "x-orch\talpha\t\tcel agent start orchestrator --restart\tidle\tmanaged\tx",
+        );
+        assert_eq!(f[0], "x-orch");
+        assert_eq!(f[1], "alpha");
+        assert_eq!(f[2], "");
+        assert_eq!(
+            f[3].split('\t').next(),
+            Some("cel agent start orchestrator --restart")
+        );
     }
 }

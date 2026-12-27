@@ -15,7 +15,7 @@
 //! fixture tree (`CEL_SERVE_PROC_ROOT`) is honoured only under this
 //! checkout's own suite ([`proc_root`]).
 
-use super::{done, read_fields, tsv_rows, Step};
+use super::{blank_fields, done, tab_rows, Step};
 use crate::say::warn;
 use crate::state::window;
 use crate::{End, Tick};
@@ -90,6 +90,12 @@ pub(crate) fn orphans(t: &mut Tick) -> End {
     done(orphans_(t))
 }
 
+/// The orphan rows `orphans_list` writes: six cells, the first two naming the
+/// process to end. An empty first cell is not the second cell moved up into it.
+fn orphan_rows(rows: &str) -> Vec<Vec<String>> {
+    tab_rows(rows, 6)
+}
+
 /// THE ORPHANS, ONCE PER TICK, AND ONE LINE ABOUT IT. Unlike the memory sweep,
 /// this one ACTS: nothing in the four orphan classes has work to lose. ONE
 /// ROLLED-UP LINE, AND ONLY WHEN SOMETHING WENT; ONCE PER BOX (the first
@@ -101,7 +107,7 @@ fn orphans_(t: &mut Tick) -> Step<()> {
         return Ok(());
     }
     let rows = r.out;
-    for f in tsv_rows(&rows, 6) {
+    for f in orphan_rows(&rows) {
         if f[0].is_empty() {
             continue;
         }
@@ -376,7 +382,7 @@ fn held_since(seen: &Path, key: &str, start: Option<i64>, now: i64) -> i64 {
     let line = std::fs::read_to_string(seen)
         .map(|s| s.split('\n').next().unwrap_or("").to_string())
         .unwrap_or_default();
-    let f = read_fields(&line, ' ', 3);
+    let f = blank_fields(&line, 3);
     let num = |s: &str| digits(s).then(|| s.parse::<i64>().ok()).flatten();
     let since = match num(&f[1]) {
         Some(s) if f[0] == key => s,
@@ -516,7 +522,7 @@ fn suite_lock_(t: &mut Tick) -> Step<()> {
         }
         marker_expand(t, &raised)?;
         let text = std::fs::read_to_string(&raised).unwrap_or_default();
-        for f in tsv_rows(&text, 2) {
+        for f in tab_rows(&text, 2) {
             if f[0].is_empty() || f[1].is_empty() {
                 continue;
             }
@@ -811,7 +817,7 @@ fn build_daemons_(t: &mut Tick) -> Step<()> {
     // What the last tick saw of each: cpu, first seen, idle since, reported.
     let mut prev: HashMap<String, Vec<String>> = HashMap::new();
     for l in std::fs::read_to_string(&file).unwrap_or_default().lines() {
-        let f = read_fields(l, ' ', 5);
+        let f = blank_fields(l, 5);
         let key_ok = f[0]
             .split_once(':')
             .is_some_and(|(a, b)| digits(a) && digits(b));
@@ -1065,5 +1071,13 @@ mod tests {
         );
         assert_eq!(with("bash\0-c\0other/gradlew\0"), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    // An orphan row with no first cell must not hand the second cell to the kill.
+    #[test]
+    fn an_orphan_row_with_no_first_cell_does_not_move_the_second_up() {
+        let rows = orphan_rows("\tws-1\tproc\tdetail\t12\twhy");
+        assert_eq!(rows[0][0], "");
+        assert_eq!(rows[0][1], "ws-1");
     }
 }

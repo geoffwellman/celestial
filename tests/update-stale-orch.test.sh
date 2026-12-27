@@ -211,6 +211,17 @@ test_stripped_orchestrator_is_found_from_the_pane_shell() {
   orch_stub_teardown
 }
 
+# b292: an agent whose roster row has no runtime writes `-` for it (not an empty cell, which read would
+# move the folder into). The row then falls back to the configured runtime, and the stripped agent is named.
+test_stripped_orchestrator_with_no_roster_runtime_is_named_from_the_config() {
+  orch_stub_setup omp
+  printf '{"result":{"agents":[{"name":"widget-orch","cwd":"%s","pane_id":"w1:p1","agent_status":"idle","agent_session":{"kind":"path","value":"%s"}}]}}\n' \
+    "$T/ws/repos/widget" "$T/s.jsonl" > "$T/roster.json"
+  orch_stub_bare_proc 100 omp "--resume=$T/s.jsonl"
+  assert_contains "$(run_stripped_orchestrators)" "widget-orch	alpha	widget	w1:p1	idle	stripped	cel agent start orchestrator --product widget --workspace alpha --restart"
+  orch_stub_teardown
+}
+
 # The hook in argv is not the watcher it runs: an agent up past the grace
 # with no `cel inbox watch --parent <pid>` child is DEAF, and a watcher child
 # makes it ok again. No uptime (or anything unreadable) stays ok.

@@ -35,7 +35,7 @@
 //! (lib/version.sh), the box config (`cel_config_get`) and the session record
 //! (`_run_sessions_record`).
 
-use super::{done, read_fields, Step};
+use super::{done, tab_cells, Step};
 use crate::say::{ok, warn};
 use crate::state::num;
 use crate::{End, Tick};
@@ -470,7 +470,7 @@ fn roster_sessions(agents: &str) -> Vec<Vec<String>> {
             super::mailbox::tsv(&text(Some(&sess))),
             super::mailbox::tsv(&rt)
         );
-        rows.push(read_fields(&line, '\t', 3));
+        rows.push(tab_cells(&line, 3));
     }
     rows
 }
@@ -682,5 +682,13 @@ mod tests {
             vec![vec!["/w", "s1", "omp"], vec!["/c", "s3", ""]]
         );
         assert!(roster_sessions("").is_empty());
+    }
+
+    // An agent with no cwd and no runtime writes two empty cells of the row
+    // `roster_sessions` builds; its session must stay in the session cell.
+    #[test]
+    fn a_roster_session_row_keeps_its_empty_cwd_and_runtime_in_place() {
+        let a = r#"{"result":{"agents":[{"name":"w-orch","agent_session":{"value":"s1"}}]}}"#;
+        assert_eq!(roster_sessions(a), vec![vec!["", "s1", ""]]);
     }
 }

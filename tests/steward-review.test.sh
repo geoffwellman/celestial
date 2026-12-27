@@ -416,6 +416,28 @@ test_a_failed_send_does_not_spend_the_lane_down_note() {
 #   gadget: its listing fails                 -> a warning, nothing else
 #   slots (lane ui, down): red                -> bundle-orch, with the note
 #   beta (no ticket system): gizmo #5 unticketed and red -> red only
+# #937 (b281 fourth part) named no test for its line that keeps a pass with an unreadable ticket setting from leaving a
+# stamp: such a repo is not steady, so it is worked through again on the next pass (b292 names it).
+test_b292_an_unreadable_ticket_setting_leaves_no_stamp_and_the_next_pass_works_the_repo() {
+  _rv_box || { sp_teardown; return 1; }
+  _rv_list someone/widget
+  local ws="$SP_FX/alpha/workspace.yaml" good
+  good="$(cat "$ws")"
+  sed -i 's/^tickets: .*/tickets: [oops]/' "$ws"
+  _rv >/dev/null 2>&1
+  if grep -q '^review-stamp-alpha-widget ' "$CEL_STEWARD_STATE" 2>/dev/null; then
+    echo "a pass whose ticket setting could not be read left a stamp" >&2
+    sp_teardown; return 1
+  fi
+  printf '%s\n' "$good" > "$ws"
+  _rv >/dev/null 2>&1
+  grep -q '^review-stamp-alpha-widget ' "$CEL_STEWARD_STATE" || {
+    echo "the next pass did not work the repo through and stamp it" >&2
+    sp_teardown; return 1
+  }
+  sp_teardown
+}
+
 test_review_sweep_rust_matches_the_bash() {
   _rv_box || { sp_teardown; return 1; }
   local cr="CHANGES_REQUESTED" ap=APPROVED d1=2020-01-02T00:00:00Z d2=2020-01-03T00:00:00Z

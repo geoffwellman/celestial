@@ -35,7 +35,7 @@
 //! time it read (a nudge window's end, a ticket's day of grace); a pass that
 //! acted, or any repo whose stamp cannot be read, keeps none.
 
-use super::{tsv_rows, Step};
+use super::{tab_rows, Step};
 use crate::state::window;
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
@@ -169,7 +169,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
             quiet.acted |= system.status != 0;
             let linear = system.out == "linear";
             if linear && !tprefix.is_empty() {
-                for row in tsv_rows(&ticket_rows(&prs), 4) {
+                for row in ticket_cells(&prs) {
                     let [unum, ubranch, uage, uhead] = &row[..] else {
                         continue;
                     };
@@ -200,7 +200,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
             }
             // THE PR'S OWN AGENT opened it and fixes it on the branch: the
             // nudge goes to it, never to a worker it does not have.
-            for row in tsv_rows(&review_rows(&prs), 5) {
+            for row in review_cells(&prs) {
                 let [num, branch, review, failing, head] = &row[..] else {
                     continue;
                 };
@@ -622,6 +622,16 @@ fn rows(prs: &[Value], f: impl Fn(&Value, &mut String) -> Jq<()>) -> String {
     out
 }
 
+/// The unticketed-PR rows of the review sweep: `number branch created head`.
+fn ticket_cells(prs: &[Value]) -> Vec<Vec<String>> {
+    tab_rows(&ticket_rows(prs), 4)
+}
+
+/// The review rows of the review sweep: `number branch review failing head`.
+fn review_cells(prs: &[Value]) -> Vec<Vec<String>> {
+    tab_rows(&review_rows(prs), 5)
+}
+
 /// `.[] | select(.isDraft | not) | [.number, .headRefName, .createdAt,
 /// (.headRefOid // "-")] | @tsv`.
 fn ticket_rows(prs: &[Value]) -> String {
@@ -811,6 +821,15 @@ fn eq(a: &Value, b: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A PR with no branch name: its created time stays in the created cell.
+    #[test]
+    fn a_pr_row_with_no_branch_keeps_its_created_time_in_place() {
+        let p = prs(
+            r#"[{"number":5,"createdAt":"2020-01-01T00:00:00Z","headRefOid":"abc","isDraft":false}]"#,
+        );
+        assert_eq!(ticket_cells(&p), [["5", "", "2020-01-01T00:00:00Z", "abc"]]);
+    }
 
     fn prs(text: &str) -> Vec<Value> {
         kept(&json::parse(text).unwrap()).unwrap()
