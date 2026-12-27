@@ -6,7 +6,7 @@
 //! its mailboxes are kept ([`keep`]); everything else asks [`open`].
 
 use crate::cursor::{self, Cursor};
-use crate::follow::{file_after, file_all, file_mark, merge, read_lines, Track};
+use crate::follow::{file_after, file_all, file_mark, merge, Track};
 use crate::index::{self, Index};
 pub use crate::journal::{fold_cursor, migrate_line, migration_groups, migration_pairs};
 use crate::json::Value;
