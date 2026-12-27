@@ -325,7 +325,8 @@ function careful(w, x,   t, q, seen, want, u) {
   }
 }
 # Is this command one of the few that only print, count or look? None can run a file or a program, or put what it reads into a name.
-# What one writes to a file does not matter: nothing on the list runs it, or reads it into the shell.
+# What one writes to a file does not matter: nothing on the list runs it, or reads it into the shell - but for git and gh, whose
+# settings name programs (stays()).
 function harmless(x,   r) {
   if (!plain(x)) return 0
   r = lead(x)
@@ -336,16 +337,26 @@ function harmless(x,   r) {
   if (CW == "sort") return careful(CW, REST)
   return filter(x) && (CW !~ /^(rg|git|g?sed|[gmn]?awk)$/ || careful(CW, REST))
 }
+# Could this command write a file, other than to nowhere?
+function writes(x) {
+  gsub(/[0-9&]?>(&[0-9]|[ \t]*\/dev\/null)/, "", x)
+  return x ~ />|uniq|(sed|sort)[ \t](.*[ \t])?-[A-Za-z]*[io]/
+}
 # Does what the line's searches and filters print stay out of every shell? They can print their quoted words (a sed or awk program, a
 # jq string, a here-string), and a shell that reads those has the group unquoted. It does when every command of the line is a
-# harmless() one and no function takes a filter's name. An output made into words of the line, $(...), <(...) or `...`, is not vouched
-# for: what closes it stands first in the text after it, as a command no list has.
-function stays(   n, a, j) {
+# harmless() one. An output made into words of the line, $(...), <(...) or `...`, is not vouched for: what closes it stands first in
+# the text after it, as a command no list has. A function that takes a filter's name does no harm: its body is held to the same list,
+# and the words it is given ($1) are no plain names.
+function stays(   n, a, j, git, wrote) {
   for (j in mark) n = 1
-  if (!n || defs) return 0
+  if (!n) return 0
   n = split(out, a, "\n")
-  for (j = 1; j <= n; j++) if (!harmless(a[j])) return 0
-  return 1
+  for (j = 1; j <= n; j++) {
+    if (!harmless(a[j])) return 0
+    if (CW ~ /^(git|gh)$/) git = 1
+    if (writes(a[j])) wrote = 1
+  }
+  return !(git && wrote)
 }
 # Is this command a data sink for a heredoc it reads?
 function sink(x,   w) {
@@ -447,7 +458,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
   split("", st); split("", cf); split("", pc); split("", ac); split("", cl); split("", cur); split("", qt)
   split("", hd); split("", hq); split("", hs); split("", hid); split("", hseg); split("", hc); split("", ssep); split("", tg)
   d = 0; st[0] = "T"; cf[0] = 0; pc[0] = 0; cl[0] = 0; cur[0] = ""; qt[0] = 0; ws = 1; wb = 0; out = ""
-  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark); defs = 0
+  nh = 0; hn = 0; hact = 0; bad = 0; nseg = 0; split("", mark)
   for (li = 1; li <= nl; li++) {
     line = L[li]; m = length(line); cont = 0
     if (hact) {
@@ -549,7 +560,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == "(" && TOP && pv == "=" && !ws) { emit(c); push("R", 0, ")"); continue }
       # a ( right after < or > opens a process substitution: a frame the ) of which closes like $(...) does, so a # after it is part of the word
       if (c == "(" && (pv == "<" || pv == ">")) { push("C", 0, ")"); brk("("); continue }
-      if (c == "(") { if (pv != "=" && substr(line, ci) ~ /^\([ \t]*\)/) defs = 1; pc[d]++; brk("("); continue }
+      if (c == "(") { pc[d]++; brk("("); continue }
       if (c == ")") {
         if (t == "C" && pc[d] == 0) { brk(")"); pop(); emit(c); ws = 0; continue }
         if (pc[d] > 0) pc[d]--

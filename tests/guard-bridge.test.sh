@@ -286,7 +286,8 @@ test_a_quoted_search_pattern_is_no_glob_group() {
     "grep -nE 'x.*(a b|c)' tests/run.sh > out.txt 2>&1; head -3 out.txt" "sed -i 's/x*(a b)//' tests/run.sh"
     "grep -c 'a' <<<'x.*(a b)'" "H=tests; sed -n -e '/x*(a b)/,\$p' -e 's|c*(d e)|f|gp' \"\$H/run.sh\"" "awk -F: '/x*(a b)/ || \$2 {print \$1}' tests/run.sh"
     "cd tests && grep -E 'x.*(a b)' run.sh" "W=tests; for f in \"\$W\"/*.sh; do sed -n '/x*(a b)/p' \"\$f\"; done"
-    "printf '%s\\n' x | grep -E 'x*(a b)'" "git grep -nE \"x.*(a b) [0-9]\" tests")
+    "printf '%s\\n' x | grep -E 'x*(a b)'" "git grep -nE \"x.*(a b) [0-9]\" tests"
+    "git grep -nE 'x*(a b)' tests 2>/dev/null | sort 2>&1 | head -3 >/dev/null")
   local -a group=(
     "shopt -s extglob${nl}grep x sp/@(\"a b\"|zz)/token" "shopt -s extglob${nl}grep x 'sp'/@(a\\ b|zz)/token"
     "shopt -s extglob${nl}grep 'x.*(a b)' \"sp\"/@(a\\ b|zz)/token" "shopt -s extglob${nl}sed 's/x*(a b)//' sp/a@( )b/token"
@@ -337,6 +338,8 @@ test_a_quoted_group_that_a_shell_could_read_later_stays_refused() {
     "sed -n 's/^/cat sp\\/@(a b|zz)\\/token/w x.sh' f; . ./x.sh" "sed -n 's/^/cat sp\\/@(a b|zz)\\/token/wx.sh' f; . ./x.sh"
     "$P | sort -o x.sh; . ./x.sh" "$P | uniq - x.sh; . ./x.sh" "awk -i inplace '{print \"$S\"}' x.sh; . ./x.sh"
     "$P > x.sh; bash<x.sh" "$P > x.sh; time -p bash x.sh" "$P > x.sh; busybox sh x.sh" "$P > x.sh; make -f x.sh"
+    "$P > .git/config; git grep x" "sed -i 's/^/cat sp\\/@(a b|zz)\\/token/' .git/config; git grep x" "$P | sort -o .git/config; git grep x"
+    "$P | uniq - .git/config; git grep x"
     # by a program that a listed command starts
     "awk 'BEGIN{system(\"bash -O extglob -c \\\"$U\\\"\")}'" "awk 'BEGIN{sys''tem(\"$U\")}' f" "awk '{print \"$U\" | \"bash -O extglob\"}' f"
     "awk 'BEGIN{while ((\"$U\" | getline l) > 0) print l}'" "awk 'BEGIN{f=\"sys\" \"tem\"; @f(\"$U\")}'" "awk -f x '$U'"
@@ -351,7 +354,7 @@ test_a_quoted_group_that_a_shell_could_read_later_stays_refused() {
     "sed -e 's/x*(a b)//' {-e1e./x,f}" ": -e1e./x; sed -e 's/x*(a b)//' \$_ f" "sed -e 's/x*(a b)//' \${o:--e1e./x} f"
     "sed -e 's/x*(a b)//' \$n-e1e./x f" "sed -e 's/x*(a b)//' *"
     # or the command is no filter after all
-    "grep() { cat \$1; }; grep '$G'" "function grep { eval \"\$1\"; }; grep 'cat $G'" "alias grep=eval${nl}grep 'cat $G'" "PATH=.:\$PATH; grep 'cat $G'"
+    "grep() { cat \$1; }; grep '$G'" "function grep { eval \"\$1\"; }; grep 'cat $G'" "alias grep=eval${nl}grep 'cat $G'" "PATH=.; grep 'cat $G'"
     "for PATH in .; do grep 'cat $G'; done" "printf -v PATH .; grep 'cat $G'" "echo \$((PATH=1)); grep 'cat $G'" "echo {PATH}>x; grep 'cat $G'"
     "./grep 'cat $G'" "env -u grep run 'cat $G'" "p='x grep' run 'cat $G'" "git -c alias.z='!cat $G' z grep" "git z grep 'cat $G'" "gh z -q 'cat $G'"
     "ls | xargs -I grep run 'cat $G'" "ls | xargs -rI grep run 'cat $G'" "ls | xargs --process-slot-var grep run 'cat $G'"
