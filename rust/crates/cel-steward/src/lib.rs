@@ -658,8 +658,9 @@ pub(crate) struct Tick {
     /// the bytes read, then the parse.
     pub(crate) ws_json:
         std::collections::HashMap<String, (Vec<u8>, std::rc::Rc<cel_format::json::Value>)>,
-    /// The listing each repo's PRs were handed to `solo_owned_prs_put` as, by
-    /// `<wsdir>\x1f<repo>`: the bytes the sweeps' stamps read (steps/review.rs).
+    /// The listing each repo's PRs were cut to (forge.rs `cut_of`, handed to
+    /// `solo_owned_prs_put`), by `<wsdir>\x1f<repo>`: the bytes the sweeps' stamps
+    /// read (steps/review.rs).
     pub(crate) listed: std::collections::HashMap<String, String>,
     /// Whether this tick has asked for the PR listings (forge::prefetch_all).
     pub(crate) prefetched: bool,

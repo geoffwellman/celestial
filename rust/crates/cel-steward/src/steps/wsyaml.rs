@@ -153,6 +153,87 @@ pub(crate) fn product_repos(root: &Value, product: &str) -> Option<Vec<String>> 
     }
 }
 
+/// `ws_repo_names`: the repos in file order, each name as `ws_repo_names` writes it (a
+/// plain name, every repo of the file, a duplicate kept). A doubt for any odd shape.
+pub(crate) fn repo_names(root: &Value) -> Option<Vec<String>> {
+    Some(
+        repos_of(root)?
+            .iter()
+            .filter_map(|r| r.get_str("name"))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// The text `.k // ""` gives, as `tostring` writes it for the values these fields hold:
+/// absent, null and false are the empty text, text is itself; anything else is a doubt.
+fn text_of(v: Option<&Value>) -> Option<String> {
+    match v {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Some(String::new()),
+        Some(Value::Str(s)) => Some(s.clone()),
+        Some(_) => None,
+    }
+}
+
+/// `ws_repo_get <wsdir> <repo> <key>`: the first repo of that name's key as text, "" when
+/// there is no such repo or no such key. A doubt for an odd shape.
+pub(crate) fn repo_text(root: &Value, repo: &str, key: &str) -> Option<String> {
+    let repos = repos_of(root)?;
+    let mine = repos.iter().find(|r| r.get_str("name") == Some(repo));
+    text_of(mine.and_then(|r| r.get(key)))
+}
+
+/// `ws_github_user` and `ws_github_ssh_host`: the workspace's `github.<key>` as text. The
+/// `github` block absent or null is no account; any other shape of it is a doubt.
+pub(crate) fn github_text(root: &Value, key: &str) -> Option<String> {
+    let Value::Obj(_) = root else {
+        return None;
+    };
+    match root.get("github") {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(g @ Value::Obj(_)) => text_of(g.get(key)),
+        Some(_) => None,
+    }
+}
+
+/// `ws_repo_pr_authors <wsdir> <repo>`: each login the repo's `pr_authors` lists that the
+/// forge reports (`app/<name>` or a plain login), in order. A list that is not a list names
+/// nobody, as the shell's `if type == "array"` does. A login with a newline is a doubt: the
+/// shell's regex reads its end of line differently.
+pub(crate) fn pr_authors(root: &Value, repo: &str) -> Option<Vec<String>> {
+    let repos = repos_of(root)?;
+    let mine = repos.iter().find(|r| r.get_str("name") == Some(repo));
+    let Some(Value::Arr(list)) = mine.and_then(|r| r.get("pr_authors")) else {
+        return Some(Vec::new());
+    };
+    let mut out = Vec::new();
+    for v in list {
+        let Value::Str(s) = v else {
+            continue;
+        };
+        if s.contains('\n') {
+            return None;
+        }
+        if login_ok(s) {
+            out.push(s.clone());
+        }
+    }
+    Some(out)
+}
+
+/// `_WS_LOGIN_RE`: `^(app/)?[A-Za-z0-9][A-Za-z0-9._-]{0,38}$`.
+fn login_ok(s: &str) -> bool {
+    let b = s.strip_prefix("app/").unwrap_or(s).as_bytes();
+    let [first, rest @ ..] = b else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && rest.len() <= 38
+        && rest
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
 /// `.mode` of a product or repo as `ws_build_mode` reads it through `// ""`: absent,
 /// null and false are the empty text; text is itself; anything else is a doubt.
 fn mode_of(v: &Value) -> Option<&str> {
@@ -610,6 +691,139 @@ done
             if *plain && !doubt.is_empty() {
                 bad.push(format!(
                     "{name}: a plain shape doubted: {}",
+                    doubt.join(", ")
+                ));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// Each fixture of the repo readers: its name, whether its shape is plain (no reader may doubt), and its text.
+    const REPO_FIXTURES: &[(&str, bool, &str)] = &[
+        ("plain", true, "name: a\ngithub:\n  user: acct-a\n  ssh_host: gh-alias\nrepos:\n  - name: widget\n    url: \"git@github.com:someone/widget.git\"\n    pr_authors: [\"app/helper-bot\", \"someone-else\"]\n  - name: gadget\n    url: \"https://github.com/someone/gadget\"\n    forge: github\n  - name: lone\n    url: \"ssh://git@github.com/someone/lone.git\"\n    host: github.com\n"),
+        ("no_repos", true, "name: a\n"),
+        ("repos_null", true, "name: a\nrepos:\n"),
+        ("pr_authors_not_a_list", true, "repos:\n  - name: widget\n    url: \"git@github.com:someone/widget.git\"\n    pr_authors: someone\n"),
+        ("pr_authors_odd_logins", true, "repos:\n  - name: widget\n    pr_authors: [\"bad name\", \"Good-1\", 7, \"app/x\", \"-leading\", \"ok.dot_under\", \"a012345678901234567890123456789123456789\", \"a01234567890123456789012345678912345678\"]\n"),
+        ("declared_false", true, "repos:\n  - name: widget\n    url: \"git@github.com:someone/widget.git\"\n    forge: false\n    host: false\ngithub:\n  user: false\n"),
+        ("duplicate_repo_name", false, "repos:\n  - name: widget\n    url: a\n  - name: widget\n    url: b\n"),
+        ("url_is_a_number", false, "repos:\n  - name: widget\n    url: 7\n"),
+        ("github_is_text", false, "github: acct\nrepos:\n  - name: widget\n"),
+        ("user_is_a_number", false, "github:\n  user: 42\n"),
+        ("author_with_newline", false, "repos:\n  - name: widget\n    pr_authors: [\"a\\nb\"]\n"),
+        ("not_a_map", false, "- widget\n"),
+        ("empty_file", false, ""),
+    ];
+
+    /// The repo readers' probe: each shell reader over the file, one answer a line (`J` the file as
+    /// JSON, `N` a repo name, `U` the account, `H` the ssh alias, `G` a repo's url, forge or host, and
+    /// `A` each PR author a repo lists), for the repos named.
+    const REPO_PROBE: &str = r#"CEL_ROOT="$1"; ws="$2"; shift 2
+. "$CEL_ROOT/lib/review-policy.sh" || exit 3
+printf 'J\t%s\n' "$(_yqr -c . "$ws/workspace.yaml" 2>/dev/null)"
+while IFS= read -r n; do printf 'N\t%s\n' "$n"; done < <(ws_repo_names "$ws" 2>/dev/null)
+printf 'U\t%s\n' "$(ws_github_user "$ws" 2>/dev/null)"
+printf 'H\t%s\n' "$(ws_github_ssh_host "$ws" 2>/dev/null)"
+for r in "$@"; do
+  for k in url forge host; do printf 'G\t%s\t%s\t%s\n' "$r" "$k" "$(ws_repo_get "$ws" "$r" "$k" 2>/dev/null)"; done
+  while IFS= read -r a; do printf 'A\t%s\t%s\n' "$r" "$a"; done < <(ws_repo_pr_authors "$ws" "$r" 2>/dev/null)
+done
+"#;
+
+    /// The repo readers answer what the shell's readers answer, or doubt - never another answer - and a
+    /// plain file never doubts.
+    #[test]
+    fn the_repo_readers_answer_what_the_shell_answers_or_doubt() {
+        let probes = ["widget", "gadget", "lone", "zzz"];
+        let base =
+            std::env::temp_dir().join(format!("cel-steward-repo-cmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../");
+        let mut bad = Vec::new();
+        for (name, plain, text) in REPO_FIXTURES {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("workspace.yaml"), text).unwrap();
+            let out = std::process::Command::new("/bin/bash")
+                .arg("-c")
+                .arg(REPO_PROBE)
+                .arg("probe")
+                .arg(root_dir)
+                .arg(&dir)
+                .args(probes)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.code() != Some(3),
+                "the shell libraries did not source"
+            );
+            let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let shell_rows = |tag: &str| -> Vec<String> {
+                lines
+                    .iter()
+                    .filter_map(|l| l.strip_prefix(tag).map(str::to_string))
+                    .collect()
+            };
+            let shell_one = |tag: &str| shell_rows(tag).into_iter().next().unwrap_or_default();
+            let Some(root) = lines
+                .iter()
+                .find_map(|l| l.strip_prefix("J\t"))
+                .and_then(|j| json::parse(j).ok())
+            else {
+                if *plain {
+                    bad.push(format!("{name}: a plain file has no JSON"));
+                }
+                continue;
+            };
+            let mut doubt = Vec::new();
+            match repo_names(&root) {
+                Some(names) if names != shell_rows("N\t") => bad.push(format!(
+                    "{name}: names {names:?} vs shell {:?}",
+                    shell_rows("N\t")
+                )),
+                Some(_) => {}
+                None => doubt.push("names".to_string()),
+            }
+            for (key, tag) in [("user", "U\t"), ("ssh_host", "H\t")] {
+                match github_text(&root, key) {
+                    Some(v) if v != shell_one(tag) => bad.push(format!(
+                        "{name}: github {key} {v:?} vs shell {:?}",
+                        shell_one(tag)
+                    )),
+                    Some(_) => {}
+                    None => doubt.push(format!("github {key}")),
+                }
+            }
+            for r in probes {
+                for k in ["url", "forge", "host"] {
+                    let shell = shell_rows(&format!("G\t{r}\t{k}\t"))
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                    match repo_text(&root, r, k) {
+                        Some(v) if v != shell => {
+                            bad.push(format!("{name}: {r} {k} {v:?} vs shell {shell:?}"))
+                        }
+                        Some(_) => {}
+                        None => doubt.push(format!("{r} {k}")),
+                    }
+                }
+                let shell = shell_rows(&format!("A\t{r}\t"));
+                match pr_authors(&root, r) {
+                    Some(a) if a != shell => {
+                        bad.push(format!("{name}: authors of {r} {a:?} vs shell {shell:?}"))
+                    }
+                    Some(_) => {}
+                    None => doubt.push(format!("authors of {r}")),
+                }
+            }
+            if *plain && !doubt.is_empty() {
+                bad.push(format!(
+                    "{name}: a plain file doubted: {}",
                     doubt.join(", ")
                 ));
             }

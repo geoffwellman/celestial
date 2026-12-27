@@ -403,6 +403,15 @@ forge_repo_keep() { # <wsdir> <repo> <repodir> -> 0 kept, now or before; 1 it ca
   d="$(forge_repo "$1" "$2" "$3" 2>/dev/null)" && _forge_repo_parts "$d" || return 1
   _FORGE_REPO_KEPT[$k]="$d" _FORGE_REPO_KEPT_PARTS[$k]="$_FORGE_PARTS"
 }
+# forge_repo_keep's answer for a repo the steward read in Rust (rust/crates/cel-steward/src/forge.rs,
+# github_plain): <forge_repo's JSON> is what forge_repo prints for it, kept the same way. Assigned, never
+# asked; a JSON that does not read as a forge_repo answer is not kept, and the caller asks forge_repo.
+forge_repo_put() { # <wsdir> <repo> <repodir> <forge_repo JSON> -> 0 kept, now or before; 1 not kept
+  local k="$1|$2|$3"
+  [ -z "${_FORGE_REPO_KEPT[$k]+x}" ] || return 0
+  _forge_repo_parts "$4" || return 1
+  _FORGE_REPO_KEPT[$k]="$4" _FORGE_REPO_KEPT_PARTS[$k]="$_FORGE_PARTS"
+}
 forge_repo() { # <wsdir> <repo> [repodir]
   if _forge_repo_held "$1" "$2" "${3:-}"; then
     printf '%s\n' "$_FORGE_HELD_DESC"; return 0
