@@ -19,6 +19,41 @@ fn child() {
     child_main();
 }
 
+/// The read-time trap: closing a file and looking at its metadata move no access
+/// time, and the owner can set one back at mode 000 (`touch -a`), so a script that
+/// read a closed file before is still seen by the access time.
+#[test]
+fn closing_a_file_and_looking_at_it_move_no_access_time() {
+    let d = folder("atime");
+    seed(&d, WS);
+    switch_it(&d, WS);
+    let p = d.join("w.jsonl");
+    let set = std::process::Command::new("/usr/bin/touch")
+        .args(["-a", "-d", "2 days ago"])
+        .arg(&p)
+        .status()
+        .unwrap();
+    assert!(
+        set.success(),
+        "the owner sets the access time of a closed file"
+    );
+    assert_eq!(mode(&p), 0o000, "the file is closed");
+    let then = std::fs::metadata(&p).unwrap().accessed().unwrap();
+    assert!(
+        then < std::time::SystemTime::now() - std::time::Duration::from_secs(86_400),
+        "touch -a set the access time two days back"
+    );
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let _ = std::fs::metadata(&p).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        std::fs::metadata(&p).unwrap().accessed().unwrap(),
+        then,
+        "a chmod and a stat move no access time"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// The modes a switched and brought-back workspace has, as `seed` gave them.
 fn assert_modes_as_seeded(d: &std::path::Path) {
     assert_eq!(mode(&d.join("w.jsonl")), 0o644, "the mailbox's mode");

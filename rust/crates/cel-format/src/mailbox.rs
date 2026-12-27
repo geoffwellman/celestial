@@ -255,7 +255,7 @@ pub(crate) fn lock_mailbox(
     let path = mailbox_path(dir, ws);
     let file = lock::open_append(&path)?;
     lock::lock(&file)?;
-    journal::finish_pending(dir, ws)?;
+    journal::finish_pending(dir, ws, open)?;
     Ok(Locked { file, path, open })
 }
 
@@ -354,9 +354,21 @@ mod tests {
         std::fs::write(&p, "{\"id\":\"1\"}\n{\"id\":\"9").unwrap();
         let held = lock::open_append(&p).unwrap();
         lock::lock(&held).unwrap();
-        assert!(load(&p, false, |p| std::fs::File::open(p)).unwrap().unwrap().corrupt.is_none());
+        assert!(load(&p, false, |p| std::fs::File::open(p))
+            .unwrap()
+            .unwrap()
+            .corrupt
+            .is_none());
         drop(held);
-        assert_eq!(load(&p, false, |p| std::fs::File::open(p)).unwrap().unwrap().corrupt.unwrap().line, 2);
+        assert_eq!(
+            load(&p, false, |p| std::fs::File::open(p))
+                .unwrap()
+                .unwrap()
+                .corrupt
+                .unwrap()
+                .line,
+            2
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 
