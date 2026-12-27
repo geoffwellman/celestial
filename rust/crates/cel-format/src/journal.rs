@@ -351,7 +351,7 @@ fn group(
         ));
     }
     if let Some(out) = fold_cursor(
-        &mut || crate::mailboxes::read_bytes(open, f),
+        &mut || crate::mailboxes::read_bytes(open, &f),
         map,
         t,
         target,
