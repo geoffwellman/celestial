@@ -261,7 +261,7 @@ _forge_tools_ok() {
 _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
   local op="$1"
   [ $# -ge 3 ] || { printf 'forge %s: usage: forge_%s <wsdir> <repo> ...\n' "$op" "$op" >&2; return 1; }
-  local wsdir="$2" repo="$3" desc provider
+  local wsdir="$2" repo="$3" desc parts provider slug
   shift 3
   # a read-only repo is written by no agent (repos[].read_only): no PR opened, merged, closed, marked ready or commented on, no job rerun
   case "$op" in
@@ -269,11 +269,17 @@ _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
     pr_merge|pr_close|pr_comment|pr_ready) ws_repo_read_only_refuse "pr ${op#pr_}" "$wsdir" "$repo" || return 1 ;;
     run_rerun) ws_repo_read_only_refuse "ci rerun" "$wsdir" "$repo" || return 1 ;;
   esac
-  desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
-  provider="$(printf '%s' "$desc" | jq -r .provider)"
+  # the repo's descriptor, provider and slug: the tick's kept answer while workspace.yaml reads the same, else forge_repo
+  if [ "${_SOLO_OWNED_REUSE:-0}" = 1 ] && _forge_repo_held "$wsdir" "$repo" "$wsdir/repos/$repo"; then
+    desc="$_FORGE_HELD_DESC" parts="$_FORGE_HELD_PARTS"
+  else
+    desc="$(forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo")" || return 1
+    parts="$(jq -r '[.provider, "\(.owner)/\(.repo)"] | @tsv' <<<"$desc")"
+  fi
+  IFS=$'\t' read -r provider slug <<<"$parts"
   case "$provider" in
     github)
-      "_forge_github_$op" "$wsdir" "$(printf '%s' "$desc" | jq -r '"\(.owner)/\(.repo)"')" "$@" ;;
+      "_forge_github_$op" "$wsdir" "$slug" "$@" ;;
     forgejo)
       "_forge_forgejo_$op" "$wsdir" "$desc" "$@" ;;
     *)

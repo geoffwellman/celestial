@@ -33,7 +33,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # 5406 - and to the same count wherever the checkout is (CI's is deeper than a sandbox's).
 # The review memo (b281: review_extra_entries answers a repo's entries from its kept read
 # while workspace.yaml reads the same) brought it from 5406 to 5166.
-QP_BOUND=5166
+# The forge kept answer (b281: forge_repo's answer for a repo is kept with the workspace.yaml
+# text it was read from) brought it from 5166 to 4886.
+QP_BOUND=4886
 QP_WS="w1 w2 w3 w4 w5"
 QP_SKIP="orphans orphan_servers memory mem_restart old_watchers suite_lock build_daemons services servers serve_sweep preview_sweep gateway_catalog tailnet_binds rex_upgrade images update_check ci_runners checkpoint_labels"
 
@@ -314,6 +316,51 @@ repos:
   printf '%s\n' "$valid" > "$d/workspace.yaml"; _b281_memo_pair "$d" 2c || ok=0
   # 3: no review policy at all answers []
   printf '%s\n' "$none" > "$d/workspace.yaml"; _b281_memo_pair "$d" 3a || ok=0
+  sp_teardown
+  [ "$ok" = 1 ]
+}
+
+# THE KEPT FORGE ANSWER AND forge_repo, SIDE BY SIDE (b281): a repo's answer is kept only where its url is declared in
+# workspace.yaml, and then it reads as forge_repo reads now while the file reads the same. Each step runs forge_repo
+# and the kept answer on the file as it reads then: kept (held, and the same JSON), unkept (resolved, not held), or failed.
+_b281_forge_step() { # <wsdir> <repo> <repodir> <step> <kept|unkept|failed>
+  local fresh="$T/forge-fresh.$4" rc=0 held=no
+  forge_repo "$1" "$2" "$3" > "$fresh" 2>/dev/null || rc=$?
+  forge_repo_keep "$1" "$2" "$3" 2>/dev/null || true
+  _forge_repo_held "$1" "$2" "$3" && held=yes
+  case "$5" in
+    kept) [ "$rc" = 0 ] && [ "$held" = yes ] && [ "$_FORGE_HELD_DESC" = "$(cat "$fresh")" ] ;;
+    unkept) [ "$rc" = 0 ] && [ "$held" = no ] ;;
+    failed) [ "$rc" != 0 ] && [ "$held" = no ] ;;
+  esac || { echo "forge step $4 ($5): rc=$rc held=$held fresh=$(cat "$fresh" 2>/dev/null) kept=${_FORGE_HELD_DESC:-}" >&2; return 1; }
+}
+test_b281_kept_forge_answer_matches_forge_repo() {
+  # shellcheck source=lib/workspace.sh
+  . "$CEL_ROOT/lib/workspace.sh"
+  # shellcheck source=lib/forge.sh
+  . "$CEL_ROOT/lib/forge.sh"
+  sp_setup || return 1
+  local d="$T/fwork" r="$T/fwork/origin-repo" ok=1 yaml yaml2 bogus undeclared
+  mkdir -p "$d" "$r"
+  git -C "$r" init -q && git -C "$r" remote add origin git@github.com:someone/origin-repo.git
+  yaml='name: w
+repos:
+  - name: r1
+    url: "git@github.com:someone/one.git"'
+  yaml2="${yaml/someone\/one.git/someone\/two.git}"
+  bogus='name: w
+repos:
+  - name: r1
+    url: "git@github.com:someone/one.git"
+    forge: bogus'
+  undeclared='name: w
+repos:
+  - name: r1'
+  printf '%s\n' "$yaml" > "$d/workspace.yaml"; _b281_forge_step "$d" r1 "$d/repos/r1" a kept || ok=0
+  _b281_forge_step "$d" r1 "$d/repos/r1" b kept || ok=0
+  printf '%s\n' "$yaml2" > "$d/workspace.yaml"; _b281_forge_step "$d" r1 "$d/repos/r1" c kept || ok=0
+  printf '%s\n' "$bogus" > "$d/workspace.yaml"; _b281_forge_step "$d" r1 "$d/repos/r1" d failed || ok=0
+  printf '%s\n' "$undeclared" > "$d/workspace.yaml"; _b281_forge_step "$d" r1 "$r" e unkept || ok=0
   sp_teardown
   [ "$ok" = 1 ]
 }

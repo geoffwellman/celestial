@@ -382,15 +382,31 @@ ws_github_clone_url() { # <wsdir> <url>
 # tick's own shell keeps what it found (forge_repo_keep), and with the tick's
 # _SOLO_OWNED_REUSE=1 the same question is answered from that, by it and by every
 # subshell it starts; the tick drops them all as it starts (solo_owned_prs_reset).
-declare -gA _FORGE_REPO_KEPT=()
-forge_repo_keep() { # <wsdir> <repo> <repodir> -> 0 kept, now or before; 1 it cannot be resolved (nothing kept)
-  [ -z "${_FORGE_REPO_KEPT[$1|$2|$3]+x}" ] || return 0
-  local d; d="$(forge_repo "$1" "$2" "$3" 2>/dev/null)" || return 1
-  _FORGE_REPO_KEPT[$1|$2|$3]="$d"
+# THE KEPT ANSWER (b263; stamped b281). A tick's sweeps ask forge_repo for every PR of a repo. Once the repo declares
+# its url in workspace.yaml, the answer is a function of that file's text alone (a url from the repo's own git origin
+# is not in it, so such an answer is never kept). So it is kept with the text it was read from, and answered again only
+# while the file reads the same now: _forge_repo_held reads the file on every call, so an edit is seen at once.
+# _FORGE_HELD_DESC is forge_repo's JSON; _FORGE_HELD_PARTS is "<provider>\t<owner>/<repo>".
+declare -gA _FORGE_REPO_KEPT=() _FORGE_REPO_KEPT_TEXT=() _FORGE_REPO_KEPT_PARTS=()
+_forge_repo_held() { # <wsdir> <repo> <repodir> -> 0, with _FORGE_HELD_* set, when the kept answer reads the same text now
+  local k="$1|$2|$3" now
+  [ -n "${_FORGE_REPO_KEPT[$k]+x}" ] || return 1
+  IFS= read -r -d '' now < "$1/workspace.yaml" 2>/dev/null || true
+  [ "$now" = "${_FORGE_REPO_KEPT_TEXT[$k]}" ] || return 1
+  _FORGE_HELD_DESC="${_FORGE_REPO_KEPT[$k]}" _FORGE_HELD_PARTS="${_FORGE_REPO_KEPT_PARTS[$k]}"
+}
+forge_repo_keep() { # <wsdir> <repo> <repodir> -> 0 kept (or resolved, and not kept), 1 it cannot be resolved
+  local k="$1|$2|$3" text d
+  _forge_repo_held "$1" "$2" "$3" && return 0
+  IFS= read -r -d '' text < "$1/workspace.yaml" 2>/dev/null || true
+  d="$(forge_repo "$1" "$2" "$3" 2>/dev/null)" || return 1
+  [ -n "$(ws_repo_get "$1" "$2" url)" ] || return 0
+  _FORGE_REPO_KEPT[$k]="$d" _FORGE_REPO_KEPT_TEXT[$k]="$text"
+  _FORGE_REPO_KEPT_PARTS[$k]="$(jq -r '[.provider, "\(.owner)/\(.repo)"] | @tsv' <<<"$d")"
 }
 forge_repo() { # <wsdir> <repo> [repodir]
-  if [ "${_SOLO_OWNED_REUSE:-0}" = 1 ] && [ -n "${_FORGE_REPO_KEPT[$1|$2|${3:-}]+x}" ]; then
-    printf '%s\n' "${_FORGE_REPO_KEPT[$1|$2|${3:-}]}"; return 0
+  if [ "${_SOLO_OWNED_REUSE:-0}" = 1 ] && _forge_repo_held "$1" "$2" "${3:-}"; then
+    printf '%s\n' "$_FORGE_HELD_DESC"; return 0
   fi
   local wsdir="$1" repo="$2" repodir="${3:-}" url forge host gh_alias provider web_host ssh_host api url_web web_scheme=https
   local FORGE_URL_SCHEME FORGE_URL_USER FORGE_URL_HOST FORGE_URL_PORT FORGE_URL_PATH
