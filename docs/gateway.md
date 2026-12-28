@@ -320,7 +320,10 @@ counts as cannot tell, never as fine. What is named, with cel's own words:
 - a sandbox agent whose receipt still names an id the apply would stop serving, with the
   same words. A run's agent judges every live sandbox of that name in the run's workspace,
   and names the refused ones; a sandbox that is only unknown is listed on its own;
-- a box agent, with the restart it needs. That line works as it is printed: a launch puts a
+- a box agent, with the restart it needs. An omp or pi agent is judged by the model its session
+  has answered on since its process began, and by its launch only until it has: a model chosen in
+  an open session is what it runs, and its restart line then names that model, so the restart
+  does not take the choice back. That line works as it is printed: a launch puts a
   gateway id that names no pool on the workspace's own (for Claude Code a bare id and an alias
   too), and a stale pool in the id (`celgw/omp/...`) is taken out of the line. Where no launch
   would take the model (`opusplan`), the line says so. A Claude Code agent on the box's own login

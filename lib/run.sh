@@ -17,6 +17,8 @@ _CEL_RUN=1
 . "${BASH_SOURCE[0]%/*}/profiles.sh"
 # shellcheck source=lib/gateway.sh
 . "${BASH_SOURCE[0]%/*}/gateway.sh"
+# shellcheck source=lib/session-model.sh
+. "${BASH_SOURCE[0]%/*}/session-model.sh"
 # shellcheck source=lib/config.sh
 . "${BASH_SOURCE[0]%/*}/config.sh"     # cel_config_get: the box's own core: settings
 # shellcheck source=lib/boxguard.sh
@@ -3607,36 +3609,7 @@ _run_argv_drop() { # <NUL-delimited-argv-file> <flag>
   printf '%s\0' "${out[@]}" > "$1"
 }
 
-# THE MODEL A SAVED SESSION RUNS NOW (omp and pi native JSONL): the later in
-# the file of its last model_change and its last assistant message's own
-# provider/model - a session can switch model without a model_change. Only
-# those two count: a model_usage entry is a helper model's call (omp's find
-# and title helpers), never the session's own model. The thinking level is
-# the last thinking_level_change: its effective level, and what was
-# configured when that is set (`auto`). Three lines - model, level,
-# configured - or nothing when no model is recorded or the file is unreadable.
-# A torn last line (a session mid-write) is skipped, not fatal.
-run_session_model() { # <session-file>
-  [ -n "$1" ] && [ -r "$1" ] || return 0
-  jq -Rrn '
-    reduce (inputs | fromjson? | select(type == "object")) as $e ({};
-      if $e.type == "model_change" then
-        (if ($e.model | type) == "string" then $e.model
-         elif ($e.modelId | type) == "string" then ([($e.provider | strings), $e.modelId] | join("/"))
-         else null end) as $m
-        | if $m == null then . else .m = $m end
-      elif $e.type == "message" then
-        if ($e.message | type) == "object" and $e.message.role == "assistant"
-           and ($e.message.model | type) == "string"
-        then .m = ([($e.message.provider | strings), $e.message.model] | join("/"))
-        else . end
-      elif $e.type == "thinking_level_change" then
-        .t = (($e.thinkingLevel | strings) // "") | .c = (($e.configured | strings) // "")
-      else . end)
-    | if .m == null then empty else .m, (.t // ""), (.c // "") end' "$1" 2>/dev/null || true
-}
-
-# What a session says it runs, as one cache-safe word: s:model|level|configured,
+# What a session says it runs (run_session_model, lib/session-model.sh), as one cache-safe word: s:model|level|configured,
 # or s:- when the agent has no session recorded yet.
 _run_session_token() { # <session-file|->
   local m="" t="" c=""

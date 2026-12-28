@@ -62,6 +62,18 @@ _ga_rex() { # <name> <runtime> <workspace dir> <launch words json array> [gatewa
     fi
   fi
 }
+# The native session of a receipt's agent, with these lines in it; the receipt names it as the hook does.
+_ga_session() { # <name> <line>...
+  local n="$1" f="$T/$1.jsonl"; shift
+  printf '%s\n' "$@" >"$f"
+  jq -c --arg f "$f" '.agent_session = {value: $f}' "$CEL_REX_STATE/$n.json" >"$T/r" && mv "$T/r" "$CEL_REX_STATE/$n.json"
+}
+# An answer of a session, from its running process (a minute from now) or, with a time, from before it began.
+_ga_said() { # <provider> <model> [when, as date reads it]
+  jq -nc --arg p "$1" --arg m "$2" --arg t "$(date -u -d "${3:-+1 minute}" +%Y-%m-%dT%H:%M:%S.000Z)" \
+    '{type: "message", timestamp: $t, message: {role: "assistant", provider: $p, model: $m, content: []}}'
+}
+
 # A sandbox's receipt as the sandbox keeps it under XDG_DATA_HOME: its agent, its state and the models its token may use.
 _ga_sbx() { # <id> <agent> <state> <models json array> [workspace: alpha by default]
   local d="$XDG_DATA_HOME/cel/sandbox/receipts"
@@ -156,6 +168,53 @@ LINES
 )" || { _ga_teardown; return 1; }
   assert_eq "$(jq -r '.affected.agents[] | select(.name == "a-omp") | .restart' <<<"$js")" \
     "cel agent start orchestrator --product alpha --model celgw/claude-opus-5-6 --thinking low --restart" || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A MODEL CHOSEN IN THE SESSION IS WHAT THE AGENT RUNS, whatever its launch line and receipt still name. The line of a-switch
+# starts it on a model of the Codex accounts, which the apply does not touch, and its session has been on a claude one since: it
+# is listed, and its restart line names the model it is on. b-switch went the other way and is not cut off. c-dark's receipt
+# names no model at all, and its session does: it is listed, not one that cannot be told.
+test_gateway_apply_judges_an_agent_by_the_model_its_session_runs() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' js
+  _ga_rex a-switch pi "$T/ws-none" "[$start,\"--model\",\"ompgw-codex/gpt-6-sol\"]"
+  _ga_session a-switch "$(_ga_said ompgw-codex gpt-6-sol '-2 days')" "$(_ga_said ompgw-claude claude-opus-5-6)"
+  _ga_rex b-switch omp "$T/ws-none" "[$start,\"--model\",\"celgw/omp/claude-opus-5-6\"]"
+  _ga_session b-switch "$(_ga_said celgw omp/claude-opus-5-6)" "$(_ga_said celgw-codex gpt-6-sol)"
+  _ga_rex c-dark pi "$T/ws-none" "[$start]"
+  _ga_session c-dark "$(_ga_said ompgw-claude claude-opus-5-6)"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents[] | [.name, .model, .restart]] | sort' <<<"$js")" \
+    '[["a-switch","ompgw-claude/claude-opus-5-6","cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart"],["c-dark","ompgw-claude/claude-opus-5-6","cel agent start orchestrator --product alpha --restart"]]' \
+    || { _ga_teardown; return 1; }
+  assert_eq "$(jq -c .affected.unread <<<"$js")" '[]' || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# AN ANSWER FROM BEFORE THE RESTART IS NOT WHAT IT RUNS: the session of an agent that was restarted on its pool ends on the old
+# model until its next turn, and it is not listed again for it.
+test_gateway_apply_takes_no_model_from_before_the_process_began() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' js
+  _ga_rex b-pi pi "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/claude-opus-5-6\"]" ompgw-claude/work/claude-opus-5-6
+  _ga_session b-pi "$(_ga_said ompgw-claude claude-opus-5-6 '-1 hour')"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents, .affected.unread]' <<<"$js")" '[[],[]]' || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A LONG SESSION IS READ FROM ITS END, and whole only when its last part names no model.
+test_a_sessions_model_is_found_behind_a_long_tail_without_one() {
+  _ga_setup
+  . "$CEL_ROOT/lib/session-model.sh"
+  local f="$T/long.jsonl" pad
+  pad="$(jq -nc --arg x "$(printf '%0600000d' 0)" '{type: "custom", data: $x}')"
+  { _ga_said ompgw-claude claude-opus-5-6; for _ in 1 2 3 4 5 6 7 8; do printf '%s\n' "$pad"; done; } >"$f"
+  assert_eq "$(session_model_now "$f" "$(date +%s)")" ompgw-claude/claude-opus-5-6 || { _ga_teardown; return 1; }
+  _ga_said ompgw-codex gpt-6-sol >>"$f"
+  assert_eq "$(session_model_now "$f" "$(date +%s)")" ompgw-codex/gpt-6-sol || { _ga_teardown; return 1; }
+  assert_eq "$(session_model_now "$f" "$(date -d '+1 hour' +%s)")" "" || { _ga_teardown; return 1; }
   _ga_teardown
 }
 

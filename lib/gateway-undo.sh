@@ -107,7 +107,8 @@ _gwu_kept() {
 }
 
 # THE AGENTS TO RESTART, from the box's live agents and the sandboxes, judged on the prefixes kept after the undo. Each line is
-# the agent's own launch words with --restart, its --model respelled (_gwu_respell) when the line names a pool. A lane's model is
+# the agent's own launch words with --restart, its --model respelled (_gwu_respell) when the line names a pool. The model its
+# session runs comes before the one its line names (_gateway_row_spelling). A lane's model is
 # read from its folder's launch-model file by _gateway_row_spelling; the respelled --model on its line is read first (as
 # _gateway_row_named reads it). Sets _GWU_RESTARTS: [{name, core, text}], core first.
 _gwu_restarts() { # <kept prefixes json>

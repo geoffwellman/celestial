@@ -2899,6 +2899,43 @@ _gateway_row_route() { # <row json> <the profile its line names, or ""> <workspa
   if [ "$via" = gateway ]; then printf gateway; else printf own; fi
 }
 
+# The model an omp or pi agent's running process has shown in its session (session_model_now), or nothing: another runtime, a
+# session that cannot be read, a process that has answered nothing yet, or a row that does not say when its process began.
+_gateway_row_session() { # <row json>
+  local rt f ticks boot
+  IFS=$'\x1f' read -r rt f ticks < <(jq -r '[(.agent // ""), (.agent_session | if type == "object" then (.value // "") else "" end | tostring),
+    (.pid_start // "" | tostring)] | join("\u001f")' <<<"$1")
+  case "$rt" in omp|pi) ;; *) return 0 ;; esac
+  [ -n "$f" ] && [[ "$ticks" =~ ^[0-9]+$ ]] || return 0
+  boot="$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null)"; [ -n "$boot" ] || return 0
+  declare -F session_model_now >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/session-model.sh"
+  # a second less: the kernel gives the time of its boot in whole seconds
+  session_model_now "$f" "$((boot + ticks / $(getconf CLK_TCK) - 1))"
+}
+
+# What a box agent runs, in the words of _gateway_row_line_spelling. THE SESSION COMES BEFORE THE LINE: the owner can choose
+# another model in an open session, and its requests are on that one, while the receipt and the launch line go on naming the
+# model it was started with. The line answers only where no session does. A session on a direct provider is not the gateway's.
+_gateway_row_spelling() { # <row json>
+  local m; m="$(_gateway_row_session "$1")"
+  [ -n "$m" ] || { _gateway_row_line_spelling "$1"; return 0; }
+  case "$(gateway_model_route "$m")" in
+    gateway*) printf 'gw\t%s' "$m" ;;
+    -*) _gateway_row_line_spelling "$1" ;;
+    *) printf 'direct\t' ;;
+  esac
+}
+
+# The session's model when the agent's line would start it on another one, so that the restart line has to name it; nothing
+# when the line starts the same model, or when it cannot be told which one it starts.
+_gateway_row_switched() { # <row json>
+  local m kind line
+  m="$(_gateway_row_session "$1")"; [ -n "$m" ] || return 0
+  IFS=$'\t' read -r kind line < <(_gateway_row_line_spelling "$1")
+  [ "$kind" = gw ] && [ -n "$line" ] || return 0
+  [ "$(gateway_model_bare_id "$m")" = "$(gateway_model_bare_id "$line")" ] || printf '%s' "$m"
+}
+
 # A box agent's model spelling, from its receipt: "gw<TAB><spelling>" for a launch
 # through the gateway, "direct<TAB>" for one that runs on the box's own login
 # (its profile is not via gateway), or "unknown<TAB>" when the receipt names no
@@ -2906,7 +2943,7 @@ _gateway_row_route() { # <row json> <the profile its line names, or ""> <workspa
 # with, else the model its restart line names, else its profile's model. Once the
 # pools apply, a claude profile launch names its pool: a receipt from before cel
 # kept that does not say which, so that is unknown too.
-_gateway_row_spelling() { # <row json>
+_gateway_row_line_spelling() { # <row json>
   local row="$1" gm kind model profile ws via pm
   declare -F profile_get >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
   gm="$(jq -r '.gateway_model // ""' <<<"$row")"
@@ -3020,7 +3057,7 @@ _gwa_launch_model() { # <spelling> <runtime>
 # once: a run's step is listed with its run, and its agent is not listed again on its own.
 _gateway_affected_compute() { # <plan json>
   declare -F claude_route_read >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
-  local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp named refused row name rt ws wsn words text
+  local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp named switched refused row name rt ws wsn words text
   local line stops sbrs sid sag sws sst smodels rids rmodels unk what to
   keep="$(_gateway_plan_pools "$plan")"
   # the owner's settings file, before the agents: one that takes its route from it is judged on his new lines too
@@ -3105,10 +3142,15 @@ _gateway_affected_compute() { # <plan json>
     case "$verdict" in
       unknown) _gwa_unread_add "agent $name" "its model is not recorded" ;;
       refused)
-        # the model its line starts it on is respelled in the line when the launch would refuse it as it stands
-        IFS=$'\t' read -r _ named < <(_gateway_row_named "$row")
-        to="$(_gwa_launch_model "$named" "$rt")"
-        words="$(_gwa_restart_of "$row" "$([ "$to" = "$named" ] || printf '%s' "$to")")"
+        # the model its line starts it on is respelled in the line when the launch would refuse it as it stands; a model that
+        # was chosen in the session is put in the line, or the restart would take the choice back
+        switched="$(_gateway_row_switched "$row")"
+        if [ -n "$switched" ]; then named="$switched"; to="$(_gwa_launch_model "$named" "$rt")"; words="$(_gwa_restart_of "$row" "$to")"
+        else
+          IFS=$'\t' read -r _ named < <(_gateway_row_named "$row")
+          to="$(_gwa_launch_model "$named" "$rt")"
+          words="$(_gwa_restart_of "$row" "$([ "$to" = "$named" ] || printf '%s' "$to")")"
+        fi
         text="agent $name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${words:+: $words}"
         if [ -n "$named" ] && [ -z "$to" ]; then text+="; that line starts it on $named again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi
         _GWA_AGT+=("$(jq -nc --arg n "$name" --arg rt "$rt" --arg ws "$ws" --arg m "$sp" --arg r "$words" --arg t "$text" \

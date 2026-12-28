@@ -451,6 +451,22 @@ test_gateway_pools_apply_refuses_while_an_undo_is_in_progress() {
 
 # --- a4: the agents to restart, core first, each with its line respelled for the pools being off ---
 
+# A model chosen in the session is what the agent runs (tests/gateway-pools-affected.test.sh has the apply's half): the line that
+# starts it on a Codex model would leave it unnamed, or take the choice back.
+test_gateway_pools_undo_judges_an_agent_by_the_model_its_session_runs() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_agent switched pi '["agent","start","switched","--model","ompgw-codex/gpt-6-sol"]'
+  jq -nc --arg t "$(date -u -d '+1 minute' +%Y-%m-%dT%H:%M:%S.000Z)" \
+    '{type: "message", timestamp: $t, message: {role: "assistant", provider: "ompgw-claude", model: "work/claude-opus-5-5", content: []}}' >"$T/s.jsonl"
+  jq -c --arg f "$T/s.jsonl" '.agent_session = {value: $f}' "$CEL_REX_STATE/switched.json" >"$T/r" && mv "$T/r" "$CEL_REX_STATE/switched.json"
+  local out rc=0
+  out="$(cmd_gateway pools --undo --dry-run 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "cel agent start switched --model ompgw-claude/claude-opus-5-5 --restart" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 test_gateway_pools_undo_names_each_agent_to_restart_core_first_with_its_own_line() {
   _gu_setup
   _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
