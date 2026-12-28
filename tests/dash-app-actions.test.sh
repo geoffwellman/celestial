@@ -822,7 +822,7 @@ test_dash_app_accounts_apply_question_reads_cels_list_and_a_moved_list_applies_n
   # the list an apply would stop serving, as cel's dry run answers it: the stand-in has none, and its sum is fixed
   assert_eq "$(_da_pl_post /api/v2/accounts/apply-plan "" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
   assert_eq "$(jq -c '[.ok, .applied, .affected, .confirm, .needs_confirm, .list_changed]' "$T/body")" \
-    '[true,false,{"runs":[],"sandboxes":[],"agents":[],"unread":[],"programs":[],"requests":null,"cannot_tell":null},"0123456789abcdef",false,false]' || { _da_down; return 1; }
+    '[true,false,{"runs":[],"sandboxes":[],"agents":[],"unread":[],"programs":[],"requests":null,"cannot_tell":null,"claude":[],"refusals":[]},"0123456789abcdef",false,false]' || { _da_down; return 1; }
   assert_eq "$(jq -c .applied "$st")" false || { _da_down; return 1; }
   # a sum for a list that is no longer the one shown: nothing applied, and the answer carries the list as it now stands
   assert_eq "$(_da_pl_post /api/v2/accounts/apply '{"confirm":"ffffffffffffffff"}' "$tok")" 409 || { cat "$T/body"; _da_down; return 1; }

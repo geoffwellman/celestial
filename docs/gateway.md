@@ -304,8 +304,20 @@ counts as cannot tell, never as fine. What is named, with cel's own words:
   lane's runtime; a file that cannot be read or parsed is cannot tell. Once pools apply,
   every launch in Rex records the id it runs on with its pool in it, and the agent is judged
   by that: one restarted from its line is not listed by the next apply;
+- a Claude Code agent that another account would pay for: on the box's own login, at another
+  address, or straight at the gateway with another pool's id. An alias is read by the line that
+  says what it stands for (`ANTHROPIC_DEFAULT_OPUS_MODEL`), and an agent that takes its model
+  from the owner's settings file is judged on that file's new lines too. The apply refuses
+  while there is one;
 - a source that cannot be read (a sandbox receipt that is not JSON, or `cel agent list`
   that fails), named in `unread` with why.
+
+It also says how the owner's own Claude Code stands. When his settings file sends to the
+gateway it prints the lines as they are and as they have to be on `gateway.default_pool`,
+with the token and key as dots, and asks for his word until the file has them. A file that
+sends to his own login, another address or another provider is said to be left alone, and
+gets no lines: an id on a pool is refused there. His running sessions are named by folder;
+one that would be refused asks for his word too. Nothing writes his file.
 
 A run or sandbox that is over is not listed. On a terminal the apply prints the list and
 asks one plain yes or no question, default no. Without a terminal and without a

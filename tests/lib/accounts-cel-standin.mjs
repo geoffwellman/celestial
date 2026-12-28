@@ -23,7 +23,7 @@ const claudeIds = () => new Set(FX.accounts.filter((a) => a.provider === 'claude
 // the list an apply shows, and the sum the owner confirms: this stand-in has no run, sandbox, box agent or unread source, so
 // the list is always empty and its sum is fixed
 const EMPTY_LIST_SUM = '0123456789abcdef';
-const EMPTY_LIST = { runs: [], sandboxes: [], agents: [], unread: [], programs: [], requests: null, cannot_tell: null };
+const EMPTY_LIST = { runs: [], sandboxes: [], agents: [], unread: [], programs: [], requests: null, cannot_tell: null, claude: [], refusals: [] };
 // the saved pools wait for an apply when the state file says so while they are applied: a re-apply would change a prefix
 const waitsOf = (s) => !!(s.applied && s.waits === true);
 

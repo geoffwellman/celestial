@@ -1837,24 +1837,33 @@ _quota_claude_agents() {
   roster="$(cel_agent_list 2>/dev/null)" || { printf null; return 0; }
   _quota_claude_routes "$roster" 2>/dev/null || printf null
 }
-_quota_claude_routes() { # <roster json> -> {direct, gateway, other}
+_quota_claude_routes() { # <roster json> -> {rows, direct, gateway, other}; fails when the roster cannot be read
+  # The steward asks on every pass, so a whole roster that names no claude is answered by the shell alone. Any other is listed
+  # by one jq and answered by one, and an agent costs only the read of its route.
+  local rows row pid cwd rd routes="" none='{"rows":[],"direct":[],"gateway":[],"other":[]}'
+  if [[ "$1" == *'"agents"'*'}' && "$1" != *claude* ]]; then printf '%s\n' "$none"; return 0; fi
+  rows="$(jq -r '.result.agents[]? | objects | select(.agent == "claude" and (.sandbox // "") == "")
+    | {name: (.name // .pane_id // "?"), pid, cwd, gateway_model}
+    | "\(.pid // "")\u001f\(.cwd // "")\u001f\(tojson)"' <<<"$1")" || return 1
+  [ -n "$rows" ] || { printf '%s\n' "$none"; return 0; }
+  declare -F gateway_door_url >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway.sh"
   declare -F claude_route_of_pid >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
-  local row name pid cwd gm rd routes='[]'
-  while IFS= read -r row; do
-    name="$(jq -r .name <<<"$row")"; pid="$(jq -r '.pid // empty' <<<"$row")"; cwd="$(jq -r '.cwd // ""' <<<"$row")"
-    gm="$(jq -r '.gateway_model // ""' <<<"$row")"
-    rd='{"route":"unknown","model":null,"blocked_by":"its process is not known"}'
+  while IFS=$'\x1f' read -r pid cwd row; do
+    rd=""
     [ -z "$pid" ] || rd="$(claude_route_of_pid "$pid" "$cwd")"
-    routes="$(jq -c --argjson r "$rd" --arg n "$name" --arg gm "$gm" \
-      '. + [{name: $n, route: $r.route, model: ($r.model // (if $gm == "" then null else $gm end)), blocked_by: $r.blocked_by, provider: $r.provider}]' <<<"$routes")"
-  done < <(jq -c '.result.agents[]? | objects | select(.agent == "claude" and (.sandbox // "") == "")
-    | {name: (.name // .pane_id // "?"), pid, cwd, gateway_model}' <<<"$roster")
-  jq -nc --argjson r "$routes" '{
+    [ -n "$rd" ] || rd='{"route":"unknown","model":null,"blocked_by":"its process is not known"}'
+    routes+="{\"a\":$row,\"r\":$rd}"$'\n'
+  done <<<"$rows"
+  # a pool is named by the id asked for; omp/ is the gateway's omp route, which is no pool
+  jq -sc --arg omp "$GATEWAY_OMP_PREFIX" '
+    map({name: .a.name, route: .r.route, model: (.r.model // (if (.a.gateway_model // "") == "" then null else .a.gateway_model end)),
+         blocked_by: .r.blocked_by, provider: .r.provider}
+      | .pool = ((.model // "") | if contains("/") then split("/")[0] else null end | if . == $omp then null else . end)) as $r | {
     rows: $r,
     direct: ($r | map(select(.route == "own") | {name, runtime: "claude"}) | unique_by(.name)),
     gateway: ($r | map(select(.route == "door" or .route == "gateway")
-      | {name, model, pool: (if .model == null then null elif (.model | contains("/")) then (.model | split("/")[0]) else null end)}) | unique_by(.name)),
-    other: ($r | map(select(.route == "elsewhere" or .route == "unknown") | {name, route, blocked_by, provider}))}'
+      | {name, model, pool}) | unique_by(.name)),
+    other: ($r | map(select(.route == "elsewhere" or .route == "unknown") | {name, route, blocked_by, provider}))}' <<<"$routes"
 }
 
 # --- THE ANSWER -------------------------------------------------------------

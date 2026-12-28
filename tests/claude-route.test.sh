@@ -161,12 +161,18 @@ test_quota_does_not_call_an_owner_file_gateway_route_the_own_login() {
 
 # THE ROUTE IS NOT "UNKNOWN" WHEN IT IS KNOWN, AND THE POOLS' CHECK SAYS IT: each Claude Code agent's line names where it goes.
 test_pools_check_says_where_each_claude_code_really_goes() {
+  # a roster with no Claude Code in it is empty; one that cannot be read is not known, never empty
+  assert_eq "$(_quota_claude_routes '{"result":{"agents":[{"name":"x-orch","agent":"pi","pid":1}]}}')" \
+    '{"rows":[],"direct":[],"gateway":[],"other":[]}' || return 1
+  assert_eq "$(_quota_claude_routes '{"result":{"agents":[{"name":"x-orch","agent":"pi","cwd":"/w/claude"}]}}')" \
+    '{"rows":[],"direct":[],"gateway":[],"other":[]}' || return 1
+  assert_eq "$(cel_agent_list() { printf 'not json'; }; _quota_claude_agents)" null || return 1
   _cr_setup
   _cr_rex widget-lead "$WS" '["agent","start","solo","--product","widget"]' >/dev/null
   _cr_env "$CR_PID" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_MODEL=work/claude-opus-5-6"
   local out
   out="$(cmd_gateway pools --check 2>&1)" || true
-  assert_contains "$out" "claude widget-lead: goes to the gateway directly" || { printf '%s\n' "$out"; _cr_teardown; return 1; }
+  assert_contains "$out" "claude widget-lead: goes to the gateway directly on pool work; a restart puts it behind the door" || { printf '%s\n' "$out"; _cr_teardown; return 1; }
   _cr_teardown
 }
 
@@ -222,22 +228,156 @@ test_list_sum_does_not_change_with_a_second_session_in_a_folder() {
   _cr_setup
   local one two
   mkdir -p "$T/owner-folder" "$T/elsewhere"
-  _gwc_claude 4321 "$T/owner-folder" "" "" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_MODEL=work/claude-opus-5-6"
+  _gwc_claude 4321 "$T/owner-folder" "" "" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_MODEL=claude-opus-5-6"
   one="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$one"; _cr_teardown; return 1; }
-  _gwc_claude 4322 "$T/owner-folder" "" "" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_MODEL=work/claude-opus-5-6"
+  _gwc_claude 4322 "$T/owner-folder" "" "" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_MODEL=claude-opus-5-6"
   _gwc_claude 4323 "$T/elsewhere" "" "" "ANTHROPIC_BASE_URL=$(_cr_gateway)"
   sed -i 's/ S 1 / S 4322 /' "$T/proc/4323/stat"
   two="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$two"; _cr_teardown; return 1; }
   assert_eq "$(jq -c '[.affected.claude_sessions[].folder] | unique' <<<"$two")" "[\"$T/owner-folder\"]" || { _cr_teardown; return 1; }
   assert_eq "$(jq -r .confirm <<<"$two")" "$(jq -r .confirm <<<"$one")" || { _cr_teardown; return 1; }
+  # and it is in the sum: with none of his sessions the sum is another
+  rm -rf "$T"/proc/432[123]
+  [ "$(cmd_gateway pools --apply --dry-run --json | jq -r .confirm)" != "$(jq -r .confirm <<<"$one")" ] || { echo "his session is not in the sum"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# NO LINES FOR A FILE THAT DOES NOT SEND TO THE GATEWAY. On his own login, at another address or with another provider an id on a pool
+# would be refused, so cel says to leave the file as it is, and asks him for nothing.
+test_list_gives_no_lines_for_a_file_that_does_not_send_to_the_gateway() {
+  _cr_setup
+  local file js want
+  while IFS=$'\t' read -r want file; do
+    _cr_owner "$file"
+    js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+    assert_eq "$(jq -c '[.affected.owner_file.wants, .needs_confirm, (.affected.owner_file | .before == .after and .top_model == .top_after)]' <<<"$js")" \
+      '[null,false,true]' || { echo "$file"; _cr_teardown; return 1; }
+    assert_eq "$(jq -r '.affected.claude[0].text' <<<"$js")" \
+      "Your Claude Code settings file $CLAUDE_CONFIG_DIR/settings.json sends to $want, which the apply does not touch: leave it as it is." || { _cr_teardown; return 1; }
+  done <<EOF
+Anthropic on its own login	{"model":"opus","env":{"ANTHROPIC_DEFAULT_HAIKU_MODEL":"claude-haiku-5-5"}}
+another address	{"model":"opus","env":{"ANTHROPIC_BASE_URL":"https://example.test/v1"}}
+another provider (CLAUDE_CODE_USE_BEDROCK)	{"model":"opus","env":{"ANTHROPIC_BASE_URL":"$(_cr_gateway)","CLAUDE_CODE_USE_BEDROCK":"1"}}
+EOF
+  _cr_teardown
+}
+
+# HIS WORD IS ASKED FOR WHAT HE HAS TO CHANGE, ONCE. With the lines cel gave him in the file there is nothing left to say yes to.
+test_list_asks_for_his_word_until_his_lines_are_on_the_pool() {
+  _cr_setup
+  local js after
+  _cr_owner "{\"model\":\"opus\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\"}}"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+  assert_eq "$(jq -c '[.needs_confirm, .affected.owner_file.wants, .affected.claude[0].asks]' <<<"$js")" '[true,"lines",true]' || { _cr_teardown; return 1; }
+  after="$(jq -r '.affected.claude[1].block' <<<"$js")"
+  assert_eq "$(jq -r .model <<<"$after")" "work/$(gateway_claude_alias_id opus)" || { _cr_teardown; return 1; }
+  _cr_owner "$after"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+  assert_eq "$(jq -c '[.needs_confirm, .affected.owner_file.wants]' <<<"$js")" '[false,null]' || { echo "$js"; _cr_teardown; return 1; }
+  # a file that sends there, with no default pool to name: said, and asked for
+  jq '.default_pool = null' <<<"$(gateway_pool_settings_json)" >"$T/none.json"
+  gateway_pool_settings_json() { cat "$T/none.json"; }
+  _cr_owner "{\"model\":\"opus\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\"}}"
+  assert_eq "$(claude_route_owner_report "" | jq -r .wants)" pool || { _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# A RE-APPLY THAT WAITS SHOWS HIM HIS LINES, as the apply does: the sum it asks him to confirm holds them.
+test_a_waiting_re_apply_shows_the_lines_it_asks_him_to_confirm() {
+  _cr_setup
+  local out
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "the first apply failed"; _cr_teardown; return 1; }
+  _cr_owner "{\"model\":\"opus\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\"}}"
+  printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\",\"$SOLO\"],\"personal\":[]},\"default_pool\":\"work\"}" >"$T/move.json"
+  out="$(cmd_gateway pools set --file "$T/move.json" 2>&1)" || true
+  assert_contains "$out" "--confirm " || { printf '%s\n' "$out"; _cr_teardown; return 1; }
+  assert_contains "$out" "\"model\": \"work/$(gateway_claude_alias_id opus)\"" || { printf '%s\n' "$out"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# A PASSWORD IN AN ADDRESS IS NO ARGUMENT OF A PROCESS: any program of the box may read those. jq is wrapped, and writes down
+# what it is called with, for an address in the launch's settings, a project file, the owner's file and a live environment.
+test_a_password_in_an_address_reaches_no_command_line() {
+  _cr_setup
+  local real addr; real="$(command -v jq)"
+  mkdir -p "$T/seen" "$WS/.claude"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$@" >>%q\nexec %q "$@"\n' "$T/seen/argv" "$real" >"$T/seen/jq"; chmod +x "$T/seen/jq"
+  addr="$(printf 'http://me:%s%s127.0.0.1:9101/v1?key=%s' "$_cr_secret" @ "$_cr_secret")"
+  printf '{"env":{"ANTHROPIC_BASE_URL":"%s"}}' "$addr" >"$WS/.claude/settings.json"
+  _cr_owner "{\"env\":{\"ANTHROPIC_BASE_URL\":\"$addr\"}}"
+  _gwc_claude 4321 "$WS" "" "" "ANTHROPIC_BASE_URL=$addr"
+  _cr_rex widget-lead "$WS" '["agent","start","solo","--product","widget"]' >/dev/null
+  _cr_env "$CR_PID" "ANTHROPIC_BASE_URL=$addr"
+  ( export PATH="$T/seen:$PATH"; hash -r
+    claude_route_read "$WS" "{\"env\":{\"ANTHROPIC_BASE_URL\":\"$addr\"}}" "" '{"state":"absent"}'
+    claude_route_of_pid 4321 "$WS"; claude_route_owner_report work; claude_route_project_report "$WS"
+    cmd_gateway pools --apply --dry-run --json; cmd_gateway pools --check ) >"$T/seen/out" 2>&1 || true
+  [ -s "$T/seen/argv" ] || { echo "the wrapped jq was not used"; _cr_teardown; return 1; }
+  ! grep -qF "$_cr_secret" "$T/seen/argv" || { echo "in an argument:"; grep -F "$_cr_secret" "$T/seen/argv" | sed "s/$_cr_secret/<the password>/g" | head -3; _cr_teardown; return 1; }
+  ! grep -qF "$_cr_secret" "$T/seen/out" || { echo "the password was printed"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# AN ALIAS IS WHAT ITS LINE SAYS. A gateway agent on opus asks for the id its ANTHROPIC_DEFAULT_OPUS_MODEL names: another pool's is
+# refused, its own is left alone, and with no line it is a bare id, which the gateway refuses from then on (listed).
+test_an_alias_is_judged_by_the_id_its_line_names() {
+  _cr_setup
+  local js line want
+  while read -r line want; do
+    _cr_rex widget-lead "$WS" '["agent","start","solo","--product","widget","--model","opus"]' >/dev/null
+    if [ "$line" = - ]; then _cr_env "$CR_PID" "ANTHROPIC_BASE_URL=$(_cr_gateway)"
+    else _cr_env "$CR_PID" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_DEFAULT_OPUS_MODEL=$line"; fi
+    js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+    assert_eq "$(jq -c '[(.affected.refusals | length), (.affected.agents | length)]' <<<"$js")" "$want" || { echo "opus as $line"; _cr_teardown; return 1; }
+  done <<'EOF'
+personal/claude-opus-5-6 [1,0]
+work/claude-opus-5-6 [0,0]
+- [0,1]
+EOF
+  _cr_teardown
+}
+
+# AN AGENT THAT TAKES ITS MODEL FROM HIS FILE IS JUDGED ON HIS NEW LINES TOO. Refused by the gateway today, it would work again once
+# he has changed them, on his pool: another account would pay for its work, so the apply refuses and says so.
+test_apply_refuses_an_agent_that_his_new_lines_would_move_to_his_pool() {
+  _cr_setup
+  local js
+  _cr_owner "{\"model\":\"opus\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\"}}"
+  _cr_rex widget-lead "$WS" '["agent","start","solo","--product","widget"]' >/dev/null
+  jq '.workspace_pools = {widget: "personal"}' <<<"$(gateway_pool_settings_json)" >"$T/mapped.json"
+  gateway_pool_settings_json() { cat "$T/mapped.json"; }
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.refusals[0].text // ""' <<<"$js")" \
+    "widget-lead would be paid for by pool work once your settings file has its new lines, and its workspace bills personal" || { jq -c '.affected | {refusals, agents, unread}' <<<"$js"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# omp/ is the gateway's own route, on no pool: the pools' check and quota do not call it one.
+test_an_omp_model_is_on_no_pool() {
+  _cr_setup
+  _cr_rex widget-lead "$WS" '["agent","start","solo","--product","widget","--model","omp/claude-opus-5-6"]' >/dev/null
+  _cr_env "$CR_PID" "ANTHROPIC_BASE_URL=$(_cr_gateway)"
+  local out; out="$(cmd_gateway pools --check 2>&1)" || true
+  assert_contains "$out" "claude widget-lead: goes to the gateway directly on no pool" || { printf '%s\n' "$out"; _cr_teardown; return 1; }
+  assert_eq "$(_quota_claude_agents | jq -c '.gateway | map(.pool)')" '[null]' || { _cr_teardown; return 1; }
   _cr_teardown
 }
 
 # The address is said and compared without what is private in it, and localhost is this box.
 test_an_address_is_shown_without_its_user_info_and_localhost_is_this_box() {
   _cr_setup
-  local got
-  assert_eq "$(_claude_route_shown "$(_cr_gateway | sed 's/127.0.0.1/localhost/')/?k=1")" "$(_cr_gateway)" || { _cr_teardown; return 1; }
+  local got addr want at=@
+  _crs() { jq -rn --arg a "$1" "$_CLAUDE_ROUTE_SHOWN_JQ"' $a | shown // "none"'; }
+  assert_eq "$(_crs "$(_cr_gateway | sed 's/127.0.0.1/localhost/')/?k=1")" "$(_cr_gateway)" || { _cr_teardown; return 1; }
+  while read -r addr want; do
+    assert_eq "$(_crs "$addr")" "$want" || { _cr_teardown; return 1; }
+  done <<EOF
+me:pw${at}127.0.0.1:1/v1 127.0.0.1:1/v1
+http://me:p${at}w${at}example.test/ http://example.test
+http://me:p?w${at}example.test/v1 http://example.test/v1
+https://example.test:8/v1/?a=me${at}b https://example.test:8/v1
+EOF
+  assert_eq "$(_crs "http://me:p/w${at}example.test")" "an address that cel does not show" || { _cr_teardown; return 1; }
   mkdir -p "$WS/.claude"
   printf '{"env":{"ANTHROPIC_BASE_URL":"https://me:%s%sexample.test/v1?k=%s"}}' "$_cr_secret" @ "$_cr_secret" >"$WS/.claude/settings.json"
   got="$(claude_route_project_report "$WS")"

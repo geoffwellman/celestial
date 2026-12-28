@@ -2448,6 +2448,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       unknown_model: COUNT_OF(a.requests.unknown_model), unsure: COUNT_OF(a.requests.unsure), first: strOf(a.requests.first),
       last: strOf(a.requests.last), log_from: strOf(a.requests.log_from), text: TEXT_OF(a.requests) } : null,
     cannot_tell: strOf(a.cannot_tell),
+    // the owner's own Claude Code, and the agents an apply is refused for
+    claude: ckArr(a.claude).filter(isObj).map((c) => ({ text: TEXT_OF(c), block: strOf(c.block), asks: c.asks === true })),
+    refusals: ckArr(a.refusals).filter(isObj).map((x) => ({ text: TEXT_OF(x) })),
   } : null);
   // cel's answer to an apply or to its dry run: the write's own words, the list, the sum to confirm, and whether the list
   // needs the owner's word (needs_confirm) or moved since it was shown (list_changed)

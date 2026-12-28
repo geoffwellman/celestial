@@ -402,6 +402,11 @@ export interface ApplyList {
     first: string | null; last: string | null; log_from: string | null; text: string } | null
   // what cannot be told, said once under the list; null when there is nothing to tell about
   cannot_tell: string | null
+  // the owner's own Claude Code, in cel's words: his settings file with its lines now and after (block), his running sessions, the
+  // project files that set a route. `asks` marks what needs his word; the rest only says that the apply leaves it alone.
+  claude: { text: string; block: string | null; asks: boolean }[]
+  // the agents another account would pay for: cel refuses the apply while there is one
+  refusals: { text: string }[]
 }
 
 // cel's answer to an apply, or to its dry run: the write's own words, the list, the sum the owner confirms, and whether the
@@ -430,10 +435,10 @@ export function applyNotes(list: ApplyList | null): string[] {
   return [...(list.requests ? [list.requests.text] : []), ...(list.cannot_tell ? [list.cannot_tell] : [])]
 }
 
-// Whether the owner has something to confirm: a run, a sandbox agent, a program cel did not start or a source that cannot be read. Box
-// agents never need it.
+// Whether the owner has something to confirm: a run, a sandbox agent, a program cel did not start, a source that cannot be read, or
+// something of his own Claude Code that he has to change. Box agents never need it.
 export function needsConfirm(list: ApplyList | null): boolean {
-  return !!list && list.runs.length + list.sandboxes.length + list.programs.length + list.unread.length > 0
+  return !!list && (list.runs.length + list.sandboxes.length + list.programs.length + list.unread.length > 0 || list.claude.some((entry) => entry.asks))
 }
 
 // cel's answer to an apply or its dry run: its answer, a list it refused included; its words otherwise.

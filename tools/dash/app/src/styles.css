@@ -3497,6 +3497,25 @@ td.meta {
   overflow-wrap: anywhere;
 }
 
+.ac-own {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  max-height: 45vh;
+  overflow-y: auto;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.ac-own p {
+  margin: 0;
+}
+
+.ac-own pre {
+  margin: calc(var(--ui-spacing) * 1) 0 0;
+  overflow-x: auto;
+  font-size: 0.75rem;
+}
+
 .accounts .ac-pools-tools,
 .accounts .ac-add,
 .accounts .ac-pool-edit {
