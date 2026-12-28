@@ -709,14 +709,43 @@ gateway_models_catalog_tick() {
   jq -n --argjson s "$now" '{said: $s}' > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f"
 }
 
+# THE CUT APPLY'S MAIL (b309 a5): once per cut, keyed by the record's own time (applied_at of pools-applying.json). The steward records it
+# only once the mailbox took it (gateway_callers_mailed), so a mail that was not taken is tried again at the next look. Which accounts were
+# moved is read from the vault, each account against its pool: moved when its prefix is its pool.
+_gwc_cut_mail() {
+  local file at when vault moved notmoved text
+  file="$(gateway_pools_applying_file)"
+  at="$(jq -r '.applied_at // ""' "$file" 2>/dev/null)" || return 0
+  [ -n "$at" ] || return 0
+  when="$(date -d "$at" '+%Y-%m-%d %H:%M' 2>/dev/null)" || when="$at"
+  declare -F _gwc_said_file >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/gateway-callers.sh"
+  if [ "$(jq -r '.applied_at // ""' "$(_gwc_said_file)" 2>/dev/null)" = "$at" ] \
+      && [ "$(jq -r '.mailed // false' "$(_gwc_said_file)" 2>/dev/null)" = true ]; then
+    return 0
+  fi
+  if ! vault="$(_gateway_pools_plan '{"pools":[]}' 2>/dev/null)"; then
+    printf 'say\twarn\tthe accounts cannot be read, so which of them the cut apply moved is not known\n'
+    vault='[]'
+  fi
+  moved="$(jq -r --argjson v "$vault" '[.accounts[] | . as $a | select(any($v[]; .id == $a.id and .prefix == $a.pool)) | $a.id] | join(", ")' "$file")"
+  notmoved="$(jq -r --argjson v "$vault" '[.accounts[] | . as $a | select(any($v[]; .id == $a.id and .prefix == $a.pool) | not) | $a.id] | join(", ")' "$file")"
+  text="The apply of the gateway pools that began at $when was cut off, and it has not been finished or undone since. Moved to their pools: ${moved:-none}. Not moved yet: ${notmoved:-none}. An old omp/ name still reaches each account not yet moved, whatever pool it belongs to, until the apply is finished or undone. Both ways out are the owner's to run, not core's: finish it with cel gateway pools --apply, or undo it with cel gateway pools --undo."
+  printf 'mail\t%s\t%s\t%s\n' "$at" "Gateway pools: an apply was cut off" "$text"
+  printf 'say\twarn\tan apply of the gateway pools was cut off at %s: core is told\n' "$when"
+}
+
 # THE STEWARD'S LOOK AT THE GATEWAY'S OTHER CALLERS (b286 a3, lib/gateway-callers.sh). Once pools are applied: the refusals before an
 # account was picked since the apply, and the programs cel did not start that send Claude requests. Core is mailed once per apply, at
 # the first refusal: the owner confirmed the programs by name before he applied. It prints say and notice lines, which the steward's step relays (as
 # gateway_catalog_tick's do). Its record of what it mailed is callers-said.json, which holds no key. Before the apply it reads
-# nothing and prints nothing: the step checks for the applied file before it starts this.
+# nothing and prints nothing: the step checks for the applied file before it starts this. A cut apply is the other case it looks at
+# (_gwc_cut_mail, and the look reads nothing while an apply runs).
 gateway_callers_tick() {
   local file at since keep box rep refused n requests names unread mailed=false text when title before
   title="Programs that call the gateway for Claude and that cel did not start"
+  # A CUT APPLY is mailed at once, not at the hourly look; an apply or an undo that runs is not looked at until it ends.
+  if gateway_pools_applying_cut; then _gwc_cut_mail; return 0; fi
+  gateway_pools_locked && return 0
   file="$(gateway_pools_applied_file)"
   [ -f "$file" ] || return 0
   at="$(jq -r '.applied_at // ""' "$file" 2>/dev/null)" || at=""
