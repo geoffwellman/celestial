@@ -313,8 +313,9 @@ counts as cannot tell, never as fine. What is named, with cel's own words:
   that fails), named in `unread` with why.
 
 It also says how the owner's own Claude Code stands. When his settings file sends to the
-gateway it prints the lines as they are and as they have to be on `gateway.default_pool`,
-with the token and key as dots, and asks for his word until the file has them. A file that
+gateway it prints the lines that change, as they are and as they have to be on
+`gateway.default_pool`, and asks for his word until the file has them. The address, the token
+and the key are in neither block, so that nothing he copies can go over them. A file that
 sends to his own login, another address or another provider is said to be left alone, and
 gets no lines: an id on a pool is refused there. His running sessions are named by folder;
 one that would be refused asks for his word too. Nothing writes his file.
