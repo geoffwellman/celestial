@@ -296,6 +296,11 @@ account with the prefix it has and the pool it would get, and changes nothing.
 - forgets the steward's kept model catalog: the bare claude ids become pool ids
   on purpose.
 
+A cut apply is finished by the next `cel gateway pools --apply`: it says in one line that it
+finishes the apply that was cut off, and each account keeps the first prefix it had before
+the pools (the cut record holds it, and an account only the applied record holds keeps its
+own). An unreadable record refuses it before anything is changed.
+
 It refuses, changing nothing, while `--check` has a fault (a workspace or core
 with no pool included) or a claude account is in no pool (it would serve whatever
 an agent asks for), and a PATCH that fails
@@ -391,11 +396,6 @@ named. What cannot be read is said as an unread line. What cel cannot tell is sa
 under the list: which program sent a request, a bare Claude id, and a program that hides
 its environment from its own user, whose key cannot be compared. cel does not change
 their settings: a Claude model needs the pool before it, such as `<pool>/claude-...`.
-
-A cut apply is finished by the next `cel gateway pools --apply`: it says in one line that it
-finishes the apply that was cut off, and each account keeps the first prefix it had before
-the pools (the cut record holds it, and an account only the applied record holds keeps its
-own). An unreadable record refuses it before anything is changed.
 
 After the apply, the steward looks at most once an hour, and only once `pools-applied.json`
 exists; before that it reads nothing. It mails core the refusals before an account was
