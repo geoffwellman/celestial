@@ -196,8 +196,9 @@ claude_route_of_pid() { # <pid> <cwd>
 # What a request bills, from its route and its model spelling. The workspace's pool answers for the door; a model names its pool
 # (gateway_model_pool); the omp/ spelling is the gateway's omp route, which no pool keeps. A plain id of the Codex accounts is
 # unpooled: they are in no pool, and the gateway serves it after the apply as before. A claude id on a pool that is not there is gone:
-# the gateway serves it to nobody. Any other name is strange: a spelling cel does not know. It is never passed over (the list says that
-# cel cannot tell, and the apply refuses).
+# the gateway serves it to nobody. So is a pool in front of an alias, of another prefix or of an id of the Codex accounts (work/opus,
+# work/omp/<id>): behind a pool it lists full claude ids only. Any other name is strange, behind a pool too: a spelling cel does
+# not know. It is never passed over (the list says that cel cannot tell, and the apply refuses).
 claude_route_billing() { # <route> <model> <workspace pool>
   declare -F gateway_model_pool >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway.sh"
   local route="$1" model="$2" pool
@@ -208,7 +209,14 @@ claude_route_billing() { # <route> <model> <workspace pool>
       elif [[ "$model" == "$GATEWAY_OMP_PREFIX"/* ]]; then printf omp
       else
         pool="$(gateway_model_pool "$model")"
-        if [ -n "$pool" ]; then printf 'pool:%s' "$pool"
+        if [ -n "$pool" ]; then
+          local rest="${model#*"$pool"/}"; rest="${rest%"[1m]"}"; [[ "$rest" != *"("*")" ]] || rest="${rest%"("*}"
+          case "$rest" in
+            */*|opus|sonnet|haiku|fable|opusplan|best|default|inherit|gpt-*|codex-*|o[0-9]*) printf gone ;;
+            claude-fable-5-dd-*) printf strange ;;
+            claude-*) printf 'pool:%s' "$pool" ;;
+            *) printf strange ;;
+          esac
         else
           local bare="${model%"[1m]"}"; [[ "$bare" != *"("*")" ]] || bare="${bare%"("*}"
           if [[ "$bare" =~ ^[A-Za-z0-9._-]+/claude-[A-Za-z0-9._:-]+$ && "${bare%%/*}" != "$GATEWAY_OMP_PROVIDER" && "${bare%%/*}" != ompgw-claude ]]; then
@@ -265,8 +273,8 @@ claude_route_judge() { # <route> <billing> <workspace pool>
 #   null   nothing: the lines are on a pool already, or it sends to its own login, another address or another provider. An id on
 #          a pool means nothing there and would be refused, so no line is ever given for such a file.
 # An alias he does not set is added, on the pool, with the id cel's own launches give that alias. The address is shown without
-# user info or a query, a token, a key and a helper as dots. layer_after is the file with the new lines, as a layer of the
-# reading. Nothing is written.
+# user info or a query; of a token, a key and a helper only the names are given, never a value. layer_after is the file with the
+# new lines, as a layer of the reading. Nothing is written.
 claude_route_owner_report() { # <default pool, may be empty>
   declare -F gateway_claude_alias_id >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway.sh"
   local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" pool="${1:-}" ids
@@ -278,21 +286,29 @@ claude_route_owner_report() { # <default pool, may be empty>
     --arg h "$(gateway_claude_alias_id haiku)" --arg f "$(gateway_claude_alias_id fable)" '{opus: $o, sonnet: $s, haiku: $h, fable: $f}')"
   local out m odd=()
   out="$(jq -c --arg pool "$pool" --arg p "$f" --arg prov "$GATEWAY_OMP_PROVIDER" --argjson mk "$_CLAUDE_ROUTE_MODEL_KEYS" --argjson sk "$_CLAUDE_ROUTE_SECRET_KEYS" \
-    --argjson ids "$ids" --argjson lines "$_CLAUDE_ROUTE_ALIAS_LINES" --argjson elsewhere "$(_claude_route_elsewhere)" \
+    --argjson ids "$ids" --argjson pools "$(_gateway_pool_names_json)" --argjson lines "$_CLAUDE_ROUTE_ALIAS_LINES" --argjson elsewhere "$(_claude_route_elsewhere)" \
     --arg door "$(gateway_door_url)" --arg gateway "$(gateway_url)" "$_CLAUDE_ROUTE_SHOWN_JQ$_CLAUDE_ROUTE_PLAIN_JQ"'
     # a claude id goes on the pool; an alias as the id it stands for, since the gateway serves no <pool>/opus; opusplan and best
     # stay, since Claude Code takes them through the alias lines, which stand in the lines on the pool. What other runtimes put
-    # before an id (their provider for the gateway) and omp/ come off whatever is behind them: the gateway serves neither after
-    # the apply, and a line that kept one would be given to him as good. A level in brackets and [1m] stay behind the id.
+    # before an id (their provider for the gateway) and omp/ come off, however many there are and on both sides of a pool: the
+    # gateway serves none of them after the apply, and a line that kept one would be given to him as good. A pool he named
+    # himself stays his choice, for an alias too. A level in brackets and [1m] stay behind the id. A name that is written
+    # backwards and could not be turned round (plain) gets no pool: it would then look like one that cel can read.
+    def bared: sub("^((" + $prov + "|ompgw-claude|ompgw/claude|omp)/)+"; "");
     def conv($v):
       ($v | tostring | plain) as $said
-      | ($said | sub("^(" + $prov + "/|ompgw-claude/|ompgw/claude/)"; "") | sub("^omp/"; "")) as $b
-      | ($b | capture("^(?<id>.*?)(\\([^()]*\\))?(\\[1m\\])?$") | .id) as $bare
+      | ($said | bared) as $b
+      | ([$pools[] | select(. as $p | $b | startswith($p + "/"))] | .[0]) as $his
+      | (if $his == null then $b else $b[($his | length) + 1:] | bared end) as $rest
+      | ($rest | capture("^(?<id>.*?)(\\([^()]*\\))?(\\[1m\\])?$") | .id) as $bare
       | $ids[$bare] as $id
-      | if $id != null then $pool + "/" + $id + $b[($bare | length):]
-        elif ($bare | startswith("claude-")) and ($bare | index("/") == null) then $pool + "/" + $b
-        elif $said != $b then $b
-        else $v end;
+      | (if $id != null then ($his // $pool) + "/" + $id + $rest[($bare | length):]
+         elif ($bare | startswith("claude-") and (startswith("claude-fable-5-dd-") | not)) and ($bare | index("/") == null) then ($his // $pool) + "/" + $rest
+         elif $his == null then $rest
+         elif $his == $pool and ($bare | IN("opusplan", "best", "default", "inherit")) then $rest
+         elif $bare | test("^(gpt-|codex-|o[0-9])[^/]*$") then $rest
+         else $his + "/" + $rest end) as $to
+      | if $to == $said then $v else $to end;
     (.env // {}) as $env
     | ($env.ANTHROPIC_BASE_URL | shown) as $base
     | ([$elsewhere[] | select((($env[.] // "") | tostring | length) > 0)] | .[0]) as $provider
@@ -313,7 +329,7 @@ claude_route_owner_report() { # <default pool, may be empty>
     | {path: $p, state: "ok", route: $route, provider: $provider, pool: (if $pool == "" then null else $pool end), address: $base,
        secrets: $secrets, helper: $helper, before: $before, after: $after, top_model: $top, top_after: $top_after,
        wants: (if $ours and $pool == "" then "pool" elif $before != $after or $top != $top_after then "lines" else null end),
-       models: (if $ours then [$env[$have[]], $top, $after[$have[]], $top_after | values | tostring | plain | select(. != "")] | unique else [] end),
+       models: (if $ours then [$after[$have[]], $top_after | values | tostring | plain | select(. != "")] | unique else [] end),
        layer_after: {state: "ok", address: $base, env_model: ($after.ANTHROPIC_MODEL // null | plain), top_model: ($top_after | plain), provider: $provider,
          auth: ($helper or ($secrets | length) > 0), alias: ($lines | map_values($after[.] // null | plain))}}' "$f" 2>/dev/null)" && [ -n "$out" ] || return 1
   while IFS= read -r m; do

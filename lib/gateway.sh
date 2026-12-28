@@ -2990,7 +2990,7 @@ _gateway_affected_compute() { # <plan json>
   # his own file or session on a model name that cel cannot read: refused as an agent's is, since nothing can be said of it; and
   # his file on a pool that is not there, which cel reads well: no line can be given for it
   j_refusals="$(jq -nc --argjson r "$j_refusals" --argjson o "$ownr" --argjson s "$sess" '
-    def why($models): ($models | map(select(test("^[^/]+/claude-")))) as $gone | ($models - $gone) as $odd
+    def why($models): ($models | map(select(test("^[^/]+/claude-") and (test("^[^/]+/claude-fable-5-dd-") | not)))) as $gone | ($models - $gone) as $odd
       | " asks for " + ([(if ($gone | length) > 0 then "\($gone | join(", ")), on a pool that this gateway does not have" else empty end),
           (if ($odd | length) > 0 then "\($odd | join(", ")), a model name that cel cannot read: it cannot tell whether the gateway serves it after the apply" else empty end)]
         | join(", and for ")) + ".";
@@ -3149,7 +3149,11 @@ _gwa_claude_words() {
     before="$(jq "$shape .owner_file | changed(.before; .after; .top_model; .top_after)" <<<"$_GWP_AFFECTED")"
     after="$(jq "$shape .owner_file | changed(.after; .before; .top_after; .top_model)" <<<"$_GWP_AFFECTED")"
   fi
-  jq -c --arg before "$before" --arg after "$after" '
+  jq -c --arg before "$before" --arg after "$after" --argjson lines "$_CLAUDE_ROUTE_ALIAS_LINES" '
+    # nothing of his changes and only alias lines are added: the aliases he has no line for, by name
+    def missing: .owner_file.before as $has | [$lines | to_entries[] | select($has[.value] == null) | .key]
+      | if length == 1 then "no line for the alias \(.[0]): it is" else "no lines for the aliases \(.[:-1] | join(", ")) and \(.[-1]): they are" end;
+    missing as $missing |
     def said($text): {text: $text, block: null, asks: false, key: null};
     def asked($text; $key): {text: $text, block: null, asks: true, key: $key};
     (.owner_file | ("Your Claude Code settings file " + (.path // "")) as $file
@@ -3159,7 +3163,7 @@ _gwa_claude_words() {
         elif .wants == "pool" then asked("\($file) sends to the gateway, and no default pool is set (gateway.default_pool), so cel cannot name its lines: your own Claude Code is refused from then on."; "file:no pool")
         elif .wants == "lines" then
           (asked("\($file) sends to the gateway, which refuses these models of it from then on:"; "file:\([.path, .before, .after, .top_model, .top_after] | tojson)")
-            | if $before == "{}" then .text = "\($file) sends to the gateway and does not say what its aliases stand for: opus, sonnet and the others are refused from then on." else .block = $before end),
+            | if $before == "{}" then .text = "\($file) sends to the gateway and has \($missing) refused from then on." else .block = $before end),
           (said("Give it these lines after the apply, on pool \(.pool), and leave every other line, the token and the key too, as it is:") | .block = $after),
           said("An open session on the alias opus (/model opus, before the apply) takes these lines by itself at its next message. In one on a full name, choose the model once after the apply with /model \(.pool)/<id>, or start a new one. /model also writes that choice into this file as your default.")
         elif .route == "door" or .route == "gateway" then said("\($file) has its lines already: the apply changes nothing for it.")

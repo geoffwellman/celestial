@@ -399,11 +399,57 @@ ompgw/claude/claude-opus-5-6(high) work/claude-opus-5-6(high)
 celgw/omp/claude-opus-5-6 work/claude-opus-5-6
 celgw/personal/claude-opus-5-6 personal/claude-opus-5-6
 omp/work/claude-opus-5-6 work/claude-opus-5-6
+omp/celgw/claude-opus-5-6 work/claude-opus-5-6
+work/omp/claude-opus-5-6 work/claude-opus-5-6
+celgw/work/omp/claude-opus-5-6[1m] work/claude-opus-5-6[1m]
+work/opus work/$opus
+celgw/work/opus work/$opus
+work/opus[1m] work/$opus[1m]
+work/opus(high)[1m] work/$opus(high)[1m]
+personal/opus personal/$opus
+work/omp/opus work/$opus
+work/gpt-6-sol(high) gpt-6-sol(high)
 opus(high) work/$opus(high)
 opus(high)[1m] work/$opus(high)[1m]
 omp/gpt-6-sol gpt-6-sol
 gpt-6-sol(high) gpt-6-sol(high)
 EOF
+  _cr_teardown
+}
+
+# A POOL IN FRONT OF AN ALIAS OR OF ANOTHER PREFIX IS NO POOL'S REQUEST: the gateway lists full ids only and serves it to nobody.
+test_a_pool_before_an_alias_or_a_prefix_is_served_to_nobody() {
+  _cr_setup
+  local said want
+  while read -r said want; do
+    assert_eq "$(claude_route_billing gateway "$said" work)" "$want" || { echo "$said"; _cr_teardown; return 1; }
+  done <<'EOF'
+work/opus gone
+work/opus(high)[1m] gone
+celgw/personal/sonnet gone
+work/omp/claude-opus-5-6 gone
+work/gpt-6-sol gone
+work/who-knows strange
+work/claude-fable-5-dd- strange
+work/claude-opus-5-6 pool:work
+celgw/personal/claude-opus-5-6(high)[1m] pool:personal
+EOF
+  _cr_teardown
+}
+
+# ONLY THE ALIASES HE HAS NO LINE FOR ARE CALLED REFUSED: the lines he has on the pool already go on being served.
+test_the_words_name_only_the_aliases_without_a_line() {
+  _cr_setup
+  local env text
+  env="$(jq -nc --arg u "$(_cr_gateway)" --arg o "work/$(gateway_claude_alias_id opus)" --arg s "work/$(gateway_claude_alias_id sonnet)" --arg h "work/$(gateway_claude_alias_id haiku)" \
+    '{ANTHROPIC_BASE_URL: $u, ANTHROPIC_DEFAULT_OPUS_MODEL: $o, ANTHROPIC_DEFAULT_SONNET_MODEL: $s, ANTHROPIC_DEFAULT_HAIKU_MODEL: $h}')"
+  _cr_owner "$(jq -nc --argjson e "$env" '{env: $e}')"
+  text="$(cmd_gateway pools --apply --dry-run --json | jq -r '.affected.claude[0].text')"
+  assert_eq "$text" "Your Claude Code settings file $CLAUDE_CONFIG_DIR/settings.json sends to the gateway and has no line for the alias fable: it is refused from then on." \
+    || { _cr_teardown; return 1; }
+  _cr_owner "$(jq -nc --arg u "$(_cr_gateway)" '{env: {ANTHROPIC_BASE_URL: $u}}')"
+  text="$(cmd_gateway pools --apply --dry-run --json | jq -r '.affected.claude[0].text')"
+  assert_contains "$text" "has no lines for the aliases opus, sonnet, haiku and fable: they are refused from then on." || { _cr_teardown; return 1; }
   _cr_teardown
 }
 
@@ -421,6 +467,8 @@ test_a_model_name_cel_cannot_read_refuses_the_apply() {
     ! cmd_gateway pools --apply --confirm "$(jq -r .confirm <<<"$js")" >/dev/null 2>&1 || { echo "applied with $file"; _cr_teardown; return 1; }
   done <<'EOF'
 claude-fable-5-dd- {"model":"claude-fable-5-dd-"}
+work/claude-fable-5-dd- {"model":"work/claude-fable-5-dd-"}
+work/who-knows {"env":{"ANTHROPIC_MODEL":"work/who-knows"}}
 nopool/claude-opus-5-6 {"model":"nopool/claude-opus-5-6"}
 who-knows {"model":"opus","env":{"ANTHROPIC_SMALL_FAST_MODEL":"who-knows"}}
 who-knows {"env":{"CLAUDE_CODE_SUBAGENT_MODEL":"claude-fable-5-dd-swonk-ohw"}}
