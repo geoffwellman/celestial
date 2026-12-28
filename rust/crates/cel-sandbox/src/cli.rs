@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::daytona::Api;
-use crate::provider::{Any, Size, Spec};
+use crate::provider::{Any, Limits, Size, Spec};
 use crate::receipt::{self, Caps, Receipt, State, Usage};
 use crate::window::{self, Next};
 use crate::{bail, bundle, ledger, paths, reaper, util, Error, Result};
@@ -541,7 +541,13 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         ttl_secs: 60 * nb.ttl_min,
         idle_secs: 60 * nb.idle_min,
         size,
-        keep: crate::agentlife::is_agent(&r),
+        limits: if crate::agentlife::is_agent(&r) {
+            Limits::Agent
+        } else if r.purpose == crate::offload::PURPOSE {
+            Limits::Offload
+        } else {
+            Limits::Job
+        },
     };
     let made = async {
         let pid = p.create(&spec).await?;

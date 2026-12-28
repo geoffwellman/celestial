@@ -20,7 +20,7 @@
 //!   refuses too.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -30,6 +30,9 @@ use crate::{bail, boxconfig, ledger, paths, receipt, util, Error, Result};
 
 pub const STEP_USD: f64 = 50.0;
 pub const CEILING_DEFAULT_USD: f64 = 100.0;
+/// `sandbox.offload_daily_usd`'s default: the sandbox spend of offloaded runs
+/// in a UTC day that tells root and the agents who ran them.
+pub const OFFLOAD_DAILY_USD_DEFAULT: f64 = 5.0;
 /// The one command that stops every running paid sandbox.
 pub const STOP_ALL: &str = "cel sandbox stop --all";
 
@@ -97,6 +100,16 @@ struct Said {
     step: u64,
     /// Whether the ceiling notice went.
     ceiling: bool,
+    /// Whether the month's half-ceiling mark went. Three quarters of the
+    /// ceiling sets this with its own mark.
+    #[serde(default)]
+    half: bool,
+    /// Whether the month's three-quarters mark went.
+    #[serde(default)]
+    three_quarters: bool,
+    /// The UTC day (days since the epoch) whose offload line went.
+    #[serde(default)]
+    offload_day: u64,
 }
 
 /// Sends the notice this month's spend now calls for, if any, and returns
@@ -127,7 +140,7 @@ pub fn notify() -> Result<Option<String>> {
         .collect::<Vec<_>>()
         .join(", ");
     let ceil = ceiling().ok();
-    let msg = match ceil {
+    let msg: Option<String> = match ceil {
         Some(c) if mtd >= c && !said.ceiling => {
             said.ceiling = true;
             said.step = said.step.max(step);
@@ -136,7 +149,7 @@ pub fn notify() -> Result<Option<String>> {
                 boxconfig::path().display()
             );
             send(&msg, &format!("sandbox-spend-{month}-ceiling"))?;
-            msg
+            Some(msg)
         }
         _ if step > said.step => {
             said.step = step;
@@ -149,14 +162,237 @@ pub fn notify() -> Result<Option<String>> {
                 &msg,
                 &format!("sandbox-spend-{month}"),
             )?;
-            msg
+            Some(msg)
         }
-        _ => return Ok(None),
+        _ => None,
     };
+    // The offload line of the UTC day and the month's marks, under the same
+    // lock: each is said once, and recorded only once every reader has it. A
+    // send that failed is tried again by the next call or pass (its mail
+    // folds into the same item).
+    let mut errs = Vec::new();
+    let daily = offload_daily_usd().unwrap_or_else(|e| {
+        eprintln!(
+            "cel sandbox: {e}: the offload line uses USD {OFFLOAD_DAILY_USD_DEFAULT:.0} meanwhile"
+        );
+        OFFLOAD_DAILY_USD_DEFAULT
+    });
+    offload_daily(&mut said, util::now() / 86_400, daily, &mut errs);
+    if let Some(c) = ceil.filter(|c| *c > 0.0) {
+        monthly_marks(&mut said, &month, mtd, c, &mut errs);
+    }
     let tmp = paths::root().join(format!(".spend-notices.{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_string(&said)?)?;
     fs::rename(&tmp, paths::notices())?;
-    Ok(Some(msg))
+    if !errs.is_empty() {
+        bail!("{}", errs.join("; "));
+    }
+    Ok(msg)
+}
+
+/// `sandbox.offload_daily_usd`, or the default. A value that is not a
+/// non-negative number of dollars is an error, which the caller says.
+pub fn offload_daily_usd() -> Result<f64> {
+    match boxconfig::get("sandbox", "offload_daily_usd")? {
+        None => Ok(OFFLOAD_DAILY_USD_DEFAULT),
+        Some(v) => match v.parse::<f64>() {
+            Ok(n) if n.is_finite() && n >= 0.0 => Ok(n),
+            _ => bail!(
+                "sandbox.offload_daily_usd in {} is not a number of dollars: {v:?}",
+                boxconfig::path().display()
+            ),
+        },
+    }
+}
+
+/// What a spend notice says of one owner: how much it spent, on what purpose,
+/// for an offload the programs its runs ran and the sandboxes it made. Its
+/// mailbox is the workspace its latest charge was made in (for a run, the
+/// runner's own), when that is one: the box's own shell, and root, have none
+/// to mail as an agent.
+#[derive(Default)]
+struct Spender {
+    owner: String,
+    usd: f64,
+    purposes: BTreeMap<String, f64>,
+    programs: BTreeMap<String, u64>,
+    made: u64,
+    workspace: Option<String>,
+    /// When the charge that set `workspace` was made.
+    ws_at: u64,
+}
+
+impl Spender {
+    fn line(&self) -> String {
+        let mut what: Vec<String> = self
+            .purposes
+            .iter()
+            .map(|(p, u)| format!("{p} USD {u:.2}"))
+            .collect();
+        if !self.programs.is_empty() {
+            let progs: Vec<String> = self
+                .programs
+                .iter()
+                .map(|(p, n)| format!("{p} x{n}"))
+                .collect();
+            what.push(format!("programs: {}", progs.join(", ")));
+        }
+        if self.made > 0 {
+            what.push(format!("{} sandboxes made", self.made));
+        }
+        format!("{} USD {:.2} ({})", self.owner, self.usd, what.join("; "))
+    }
+
+    /// The agent's own mailbox: its workspace, when it has one.
+    fn mailbox(&self) -> Option<(String, String)> {
+        let ws = self.workspace.as_deref()?;
+        (ws != "-" && self.owner != "root").then(|| (self.owner.clone(), ws.to_string()))
+    }
+}
+
+/// The spend of the ledger rows `keep` selects, by owner, largest first. Each
+/// sandbox `made` selects counts for its owner; `purpose` (when given) keeps
+/// only the rows of sandboxes of that purpose.
+fn spenders(
+    keep: impl Fn(&ledger::Entry) -> bool,
+    made: impl Fn(&receipt::Receipt) -> bool,
+    purpose: Option<&str>,
+) -> Result<Vec<Spender>> {
+    let recs = receipt::all().0;
+    let kinds: HashMap<&str, &str> = recs
+        .iter()
+        .map(|r| (r.id.as_str(), r.purpose.as_str()))
+        .collect();
+    let mut by: BTreeMap<String, Spender> = BTreeMap::new();
+    for e in ledger::read_all()?.iter().filter(|e| keep(e)) {
+        let kind = kinds.get(e.sandbox.as_str()).copied().unwrap_or("sandbox");
+        if purpose.is_some_and(|p| p != kind) {
+            continue;
+        }
+        let s = by.entry(e.owner.clone()).or_insert_with(|| Spender {
+            owner: e.owner.clone(),
+            ..Spender::default()
+        });
+        s.usd += e.usd;
+        *s.purposes.entry(kind.to_string()).or_default() += e.usd;
+        if let Some(run) = e.run.as_ref().filter(|r| r.place == "sandbox") {
+            *s.programs.entry(run.what.clone()).or_default() += 1;
+        }
+        if let Some(ws) = e
+            .workspace
+            .as_ref()
+            .filter(|w| w.as_str() != "-" && e.ts >= s.ws_at)
+        {
+            s.workspace = Some(ws.clone());
+            s.ws_at = e.ts;
+        }
+    }
+    let mut out: Vec<Spender> = by.into_values().filter(|s| s.usd > 0.0).collect();
+    for s in &mut out {
+        s.made = recs
+            .iter()
+            .filter(|r| r.owner == s.owner && made(r))
+            .count() as u64;
+        // A charge booked before rows named their workspace: the mailbox of
+        // the owner's latest sandbox, as it was.
+        if s.workspace.is_none() {
+            s.workspace = recs
+                .iter()
+                .filter(|r| r.owner == s.owner)
+                .max_by_key(|r| r.created_at)
+                .map(|r| r.workspace.clone());
+        }
+    }
+    out.sort_by(|a, b| b.usd.total_cmp(&a.usd).then_with(|| a.owner.cmp(&b.owner)));
+    Ok(out)
+}
+
+/// Mails `msg` under `fp` to each reader, `(name, workspace)`, and returns the
+/// first failure. A reader that got it keeps it; the next try folds into the
+/// same item (`--fp`).
+fn mail(readers: &[(String, String)], msg: &str, fp: &str) -> Result<()> {
+    let mut first: Result<()> = Ok(());
+    for (to, ws) in readers {
+        if let Err(e) = send_to(to, ws, msg, fp) {
+            first = first.and(Err(e));
+        }
+    }
+    first
+}
+
+fn root_reader() -> (String, String) {
+    ("root".into(), owner_ws())
+}
+
+/// The UTC day's offload line: once a day, when the sandbox spend of offloaded
+/// runs that day reaches the daily line, to root and each agent that ran one,
+/// with who spent how much on what.
+fn offload_daily(said: &mut Said, day: u64, limit: f64, errs: &mut Vec<String>) {
+    if said.offload_day == day {
+        return;
+    }
+    let since = day * 86_400;
+    let rows = match spenders(
+        |e| e.ts >= since,
+        |r| r.purpose == crate::offload::PURPOSE && r.created_at >= since,
+        Some(crate::offload::PURPOSE),
+    ) {
+        Ok(v) => v,
+        Err(e) => return errs.push(e.0),
+    };
+    let total: f64 = rows.iter().map(|s| s.usd).sum();
+    if total <= 0.0 || total < limit {
+        return;
+    }
+    let mut readers = vec![root_reader()];
+    readers.extend(rows.iter().filter_map(|s| s.mailbox()));
+    let who: Vec<String> = rows.iter().map(Spender::line).collect();
+    let date = util::date_of(since);
+    let msg = format!(
+        "Sandbox offload spend on {date} (UTC) passed the USD {limit:.2} daily line (sandbox.offload_daily_usd): USD {total:.2} so far. Who spent it: {}. To change the line: sandbox.offload_daily_usd in {}.",
+        who.join("; "),
+        boxconfig::path().display()
+    );
+    match mail(&readers, &msg, &format!("sandbox-offload-daily-{date}")) {
+        Ok(()) => said.offload_day = day,
+        Err(e) => errs.push(e.0),
+    }
+}
+
+/// The month's marks: half, then three quarters of the ceiling, each said once
+/// a month to root and the month's top spender, with who spent how much on
+/// what. A jump over both is one message, for the higher.
+fn monthly_marks(said: &mut Said, month: &str, mtd: f64, ceil: f64, errs: &mut Vec<String>) {
+    let (word, mark, three) = if mtd >= 0.75 * ceil && !said.three_quarters {
+        ("three quarters", 0.75 * ceil, true)
+    } else if mtd >= 0.5 * ceil && !said.half {
+        ("half", 0.5 * ceil, false)
+    } else {
+        return;
+    };
+    let top = match spenders(
+        |e| e.month == month,
+        |r| util::month_of(r.created_at) == month,
+        None,
+    ) {
+        Ok(v) => v,
+        Err(e) => return errs.push(e.0),
+    };
+    let mut readers = vec![root_reader()];
+    readers.extend(top.iter().take(1).filter_map(|s| s.mailbox()));
+    let who: Vec<String> = top.iter().take(3).map(Spender::line).collect();
+    let msg = format!(
+        "Sandbox spend this month ({month}) reached {word} of the USD {ceil:.0} ceiling (USD {mark:.2}): USD {mtd:.2} so far. Top spenders: {}. To stop every running paid sandbox: {STOP_ALL}.",
+        who.join("; ")
+    );
+    let fp = format!("sandbox-spend-{month}-{}", word.replace(' ', "-"));
+    match mail(&readers, &msg, &fp) {
+        Ok(()) => {
+            said.half = true;
+            said.three_quarters |= three;
+        }
+        Err(e) => errs.push(e.0),
+    }
 }
 
 /// The owner's mailbox: `root`, in the box's first registered workspace (as

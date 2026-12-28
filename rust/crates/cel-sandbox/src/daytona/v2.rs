@@ -51,8 +51,8 @@ use super::{
     IDLE_BACKSTOP, INIT_CEL, JSON_MAX, LOGS_MAX,
 };
 use crate::provider::{
-    audit_read, boot_deadline, check_path, deadline, Cost, Destroyed, ExecOut, Info, Size, Spec,
-    Start,
+    audit_read, boot_deadline, check_path, deadline, Cost, Destroyed, ExecOut, Info, Limits, Size,
+    Spec, Start,
 };
 use crate::{bail, boxconfig, util, Error, Result};
 
@@ -106,6 +106,30 @@ fn lifetime_stopped(v: &Value) -> bool {
         }
 }
 
+/// Did v2's idle timeout stop it, on an offload sandbox's policy (idle: stop,
+/// lifetime: delete, as `create_body` asks): stopped, and at its idle moment,
+/// its last activity plus its idle expiry, within TIMEOUT_SLACK either way.
+/// Daytona's idle clock runs on through a stop, so that moment is when it
+/// acts; v2 gives no reason for a stop, so the time is what says it. Any stop
+/// away from that moment (the owner's, at the dashboard, however late), any
+/// stop under another policy (an agent's idle stop is the owner's, a job's
+/// deleted), and a sandbox whose times cannot be read are the owner's.
+fn idle_stopped(v: &Value) -> bool {
+    let policy = &v["lifecycle_policy"];
+    let at = |x: &Value| x.as_str().and_then(util::rfc3339);
+    let idle = policy["idle_expiry_seconds"].as_u64();
+    matches!(v["status"].as_str(), Some("stopped" | "stopping"))
+        && policy["on_idle_timeout"] == "stop"
+        && policy["on_timeout"] == "delete"
+        && match (at(&v["last_activity_at"]), idle, at(&v["stopped_at"])) {
+            (Some(last), Some(idle), Some(s)) => {
+                let moment = last + idle;
+                s + TIMEOUT_SLACK >= moment && s <= moment + TIMEOUT_SLACK
+            }
+            _ => false,
+        }
+}
+
 fn info_of(v: &Value) -> Info {
     let labels = &v["labels"];
     let st = v["status"].as_str().unwrap_or_default();
@@ -131,6 +155,7 @@ fn info_of(v: &Value) -> Info {
             .filter(|s| !s.is_empty())
             .map(String::from),
         lifetime_stop: lifetime_stopped(v),
+        idle_stop: idle_stopped(v),
     }
 }
 
@@ -156,7 +181,17 @@ fn create_body(spec: &Spec, size: &Size, image: Option<&str>, region: Option<&st
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
     let name = format!("cel-{}", spec.id);
-    let end_action = if spec.keep { "stop" } else { "delete" };
+    // Idle time: an agent's and an offload's sandboxes are stopped (an
+    // offload's disk kept, and the next run resumes it; Daytona's idle clock
+    // keeps counting through a stop, so a delete there would take it ten
+    // minutes after this host's own stop), a job's is deleted. Lifetime: a
+    // lifetime counts running time only, so an offload's is deleted, as a
+    // job's; an agent's is stopped.
+    let (on_idle, on_timeout) = match spec.limits {
+        Limits::Agent => ("stop", "stop"),
+        Limits::Offload => ("stop", "delete"),
+        Limits::Job => ("delete", "delete"),
+    };
     let mut body = json!({
         "name": name,
         "idempotency_key": name,
@@ -176,9 +211,9 @@ fn create_body(spec: &Spec, size: &Size, image: Option<&str>, region: Option<&st
         // An agent's sandbox is stopped, its disk kept; any other goes.
         "lifecycle_policy": {
             "idle_expiry_seconds": idle + BACKSTOP_MARGIN,
-            "on_idle_timeout": end_action,
+            "on_idle_timeout": on_idle,
             "timeout_seconds": lifetime(spec.ttl_secs),
-            "on_timeout": end_action,
+            "on_timeout": on_timeout,
             "wake_on_request": false,
         },
         // Daytona deletes one not running by then; the reaper's own wait is
@@ -1135,7 +1170,7 @@ mod tests {
             ttl_secs: ttl,
             idle_secs: idle,
             size: None,
-            keep: false,
+            limits: Limits::Job,
         }
     }
 
@@ -1168,7 +1203,7 @@ mod tests {
         // An agent's: stopped at its idle time and at its end (its disk
         // kept), never deleted for either; idle 2 h + 10 min by default.
         let mut agent = spec(3600, 0);
-        agent.keep = true;
+        agent.limits = Limits::Agent;
         let k = create_body(&agent, &small, None, Some("us-east-ash-1"));
         let kp = &k["lifecycle_policy"];
         assert_eq!(kp["timeout_seconds"], 4200);
@@ -1177,6 +1212,18 @@ mod tests {
         assert_eq!(kp["idle_expiry_seconds"], 7800);
         assert_eq!(k["region_id"], "us-east-ash-1");
         assert!(k.get("image").is_none());
+        // A repo's offload sandbox: stopped when idle (Daytona's idle clock
+        // runs on through a stop, so the delete it would make ten minutes
+        // on lands on a sandbox this host already stopped and resumes), and
+        // deleted at its lifetime, as a job's is.
+        let mut offload = spec(3600, 300);
+        offload.limits = Limits::Offload;
+        let o = create_body(&offload, &small, None, None);
+        let op = &o["lifecycle_policy"];
+        assert_eq!(op["on_idle_timeout"], "stop");
+        assert_eq!(op["idle_expiry_seconds"], 900);
+        assert_eq!(op["on_timeout"], "delete");
+        assert_eq!(op["timeout_seconds"], 4200);
         // A job with no end of its own: the plan's cap, and still deleted
         // then - never stopped for ever.
         let j = create_body(&spec(0, 0), &small, None, None);
@@ -1247,6 +1294,67 @@ mod tests {
         assert!(!at("stopped", "delete", t, "2026-12-17T10:00:30Z"));
         assert!(!at("running", "stop", t, "2026-12-17T10:00:30Z"));
         assert!(!info_of(&json!({"id": "x", "status": "stopped", "lifecycle_policy": {"on_timeout": "stop", "timeout_at": t}})).lifetime_stop);
+    }
+
+    /// An offload sandbox's idle stop is this host's limit, told by the time it
+    /// was made at: its last activity plus its idle expiry. A stop away from
+    /// that moment, under another policy, or with times that cannot be read is
+    /// the owner's.
+    #[test]
+    fn an_offload_idle_stop_is_told_from_any_other_stop() {
+        let idle =
+            |status: &str, on_idle: &str, on_timeout: &str, last: Option<&str>, stopped: &str| {
+                let mut v = json!({"id": "x", "status": status, "stopped_at": stopped,
+                "lifecycle_policy": {"on_idle_timeout": on_idle, "on_timeout": on_timeout,
+                    "idle_expiry_seconds": 900, "timeout_at": "2026-12-28T12:00:00Z"}});
+                if let Some(l) = last {
+                    v["last_activity_at"] = json!(l);
+                }
+                info_of(&v).idle_stop
+            };
+        // last activity 09:00:00 and an idle expiry of 900 s: the idle moment is 09:15:00
+        let last = Some("2026-12-28T09:00:00Z");
+        assert!(idle(
+            "stopped",
+            "stop",
+            "delete",
+            last,
+            "2026-12-28T09:15:00Z"
+        ));
+        assert!(idle(
+            "stopped",
+            "stop",
+            "delete",
+            last,
+            "2026-12-28T09:16:30Z"
+        ));
+        assert!(
+            !idle("stopped", "stop", "delete", last, "2026-12-28T09:05:00Z"),
+            "a dashboard stop five minutes after the last activity"
+        );
+        assert!(
+            !idle("stopped", "stop", "delete", last, "2026-12-28T09:45:00Z"),
+            "a stop long after the idle moment"
+        );
+        assert!(
+            !idle("stopped", "stop", "stop", last, "2026-12-28T09:15:00Z"),
+            "an agent's idle stop"
+        );
+        assert!(
+            !idle("stopped", "delete", "delete", last, "2026-12-28T09:15:00Z"),
+            "a job's idle delete"
+        );
+        assert!(!idle(
+            "running",
+            "stop",
+            "delete",
+            last,
+            "2026-12-28T09:15:00Z"
+        ));
+        assert!(
+            !idle("stopped", "stop", "delete", None, "2026-12-28T09:15:00Z"),
+            "no last activity to tell the moment by"
+        );
     }
 
     #[test]

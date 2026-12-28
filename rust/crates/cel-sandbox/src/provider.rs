@@ -34,12 +34,28 @@ pub struct Spec {
     /// Its size, for a provider that sets one at create (Daytona v2); None
     /// for one whose sandboxes have the size of the image they boot.
     pub size: Option<Size>,
-    /// Its provider's own limits (idle and lifetime) stop it, its disk kept,
-    /// rather than destroying it: an agent sandbox's
-    /// ([`crate::agentlife::is_agent`]: purpose agent, with an agent named),
-    /// whose end is this host's to decide (Daytona v2). Any other sandbox
-    /// goes at them.
-    pub keep: bool,
+    /// What its provider does at its own idle and lifetime limits (Daytona
+    /// v2; the others have none): see [`Limits`].
+    pub limits: Limits,
+}
+
+/// What a provider's own idle and lifetime limits do to a sandbox, the
+/// backstop if this host is gone. A sandbox never judged by its provider
+/// (Daytona v0's stops keep it, and its delete is off) has no such limit to
+/// set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limits {
+    /// An agent's: stopped at either, its disk kept. Its end is this host's
+    /// to decide ([`crate::agentlife::is_agent`]: purpose agent, with an
+    /// agent named).
+    Agent,
+    /// A repo's offload sandbox: stopped when idle, so the next run resumes
+    /// it (a stop this host's idle stop does not undo, and a stop the
+    /// provider makes on its own is read as the owner's); deleted at its
+    /// lifetime.
+    Offload,
+    /// Any other (a job): deleted at either.
+    Job,
 }
 
 /// A sandbox's size where its provider sets one at create (Daytona v2): its
@@ -239,6 +255,12 @@ pub struct Info {
     /// plan's longest run), a limit this host set - not the owner's stop.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lifetime_stop: bool,
+    /// Stopped by its provider at the idle moment of an offload sandbox's
+    /// policy (Daytona v2: its idle stop is its idle timeout, which deletes
+    /// nothing and stops the sandbox), a limit this host set - not the owner's
+    /// stop.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub idle_stop: bool,
 }
 
 /// What a destroy came to.

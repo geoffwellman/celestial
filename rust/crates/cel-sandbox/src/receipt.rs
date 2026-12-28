@@ -531,14 +531,20 @@ fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
-/// A host process using a sandbox: `kind` is `attach` or `exec`; `start` is
-/// the process's start time (/proc/<pid>/stat), so a reused pid is not it.
+/// A host process using a sandbox: `kind` is `attach`, `exec` or `offload`;
+/// `start` is the process's start time (/proc/<pid>/stat), so a reused pid is
+/// not it. A run's hold names the run's owner and workspace: while it holds
+/// the sandbox, the charges made to the sandbox are the run's (reaper::payer).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Hold {
     pub kind: String,
     pub pid: u32,
     pub start: u64,
     pub since: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
 }
 
 /// One save of an agent sandbox's branches (agentlife::save).
@@ -958,7 +964,7 @@ pub(crate) mod tests {
                 ttl_secs: 0,
                 idle_secs: 0,
                 size: None,
-                keep: true,
+                limits: crate::provider::Limits::Agent,
             }))
             .unwrap();
         r.provider_id = Some(pid.clone());

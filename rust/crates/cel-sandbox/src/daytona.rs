@@ -414,6 +414,7 @@ fn info_of(v: &Value) -> Info {
             .filter(|s| !s.is_empty())
             .map(String::from),
         lifetime_stop: false,
+        idle_stop: false,
     }
 }
 

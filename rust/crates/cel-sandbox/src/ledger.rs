@@ -15,6 +15,11 @@
 //! (`took`, seconds). A sandbox run's row is its compute charge (kind
 //! `compute`); a run kept here is kind `offload`, sandbox `-`, USD 0.
 //!
+//! `owner` is the payer: for a run's compute charge the agent that ran the
+//! command (and `workspace` its own), for a charge between runs (idle time, a
+//! stop's tail) the sandbox's owner. The sandbox's maker is not the payer of
+//! another run's compute.
+//!
 //! A torn last line (a writer that died mid-append) is skipped as unfinished.
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +45,11 @@ pub struct Entry {
     pub secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    /// The workspace the charge was made in, where its owner's spend notice
+    /// goes: the runner's, for a run's charge. Absent on rows booked before
+    /// it, and for a charge the box's own shell made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// One `cel box offload` run (lib/offload.sh, offload.rs).
@@ -57,9 +67,19 @@ pub struct Run {
     pub commit: String,
     /// Its exit code; -1 when it ran but no code came back.
     pub exit: i64,
-    /// Wall-clock seconds.
+    /// Seconds the command ran in the sandbox, from its start there (not
+    /// the wait for another run of the repo).
     #[serde(default)]
     pub took: u64,
+    /// Seconds making or resuming the sandbox took (0 when it was warm), and
+    /// shipping the commit, and waiting for another run of the repo to end.
+    /// Absent on rows booked before they were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub make_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_secs: Option<u64>,
 }
 
 impl Entry {
@@ -77,6 +97,7 @@ impl Entry {
             requests: 0,
             secs: 0,
             run: None,
+            workspace: None,
         }
     }
 }

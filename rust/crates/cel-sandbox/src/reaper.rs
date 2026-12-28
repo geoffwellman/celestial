@@ -291,6 +291,14 @@ pub async fn pass(opts: &Opts) -> Report {
             Err(e) => rep.errors.push(format!("{}: {e}", r.id)),
         }
     }
+    // The spend notices still due (a send that failed) are tried again.
+    if opts.owner.is_none() && opts.only.is_none() {
+        match tokio::task::spawn_blocking(crate::spend::notify).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => rep.errors.push(format!("the spend notices: {e}")),
+            Err(e) => rep.errors.push(format!("the spend notices: {e}")),
+        }
+    }
     // A whole pass also sends the day's line to root, once a day.
     if opts.owner.is_none() && opts.only.is_none() {
         match crate::daily::send(util::now()) {
@@ -669,11 +677,13 @@ async fn judge(
 /// timeout (`i.lifetime_stop`: Daytona v2's longest run, a limit this host
 /// set) is not his: it is recorded as that (`stopped_by` `lifetime`), and
 /// its launch line or a resume starts it again; it is no one's to act on,
-/// so no one is told. Only the call that finds it so records it - under the
-/// receipt's lock - and, for the owner's stop when `tell`, tells root and
-/// the sandbox's owner (when that is not the agent inside), once for this
-/// stop. The receipt as recorded, or None when it did not say running, or when
-/// this host is stopping it (its mark holds the record back).
+/// so no one is told. A stop at the idle moment of an offload sandbox's
+/// policy (`i.idle_stop`, see daytona::v2) is this host's idle limit the same
+/// way (`stopped_by` `idle`). Only the call that finds it so records it -
+/// under the receipt's lock - and, for the owner's stop when `tell`, tells
+/// root and the sandbox's owner (when that is not the agent inside), once for
+/// this stop. The receipt as recorded, or None when it did not say running, or
+/// when this host is stopping it (its mark holds the record back).
 pub fn record_provider_stop(
     id: &str,
     provider: &str,
@@ -697,6 +707,7 @@ fn record_stop(
 ) -> Result<Option<Receipt>> {
     let at = now.max(1);
     let lifetime = i.lifetime_stop;
+    let idle = i.idle_stop;
     let mut found = false;
     let x = receipt::update(id, |x| {
         if x.state != State::Running {
@@ -732,6 +743,13 @@ fn record_stop(
             x.life.stopped_by = LIFETIME_STOP.into();
             return Ok(());
         }
+        if idle {
+            x.note = Some(format!(
+                "stopped by {provider} at its own idle timeout (a limit this host set for its offload sandbox), its disk kept: the next run of its repo starts it again"
+            ));
+            x.life.stopped_by = IDLE_STOP.into();
+            return Ok(());
+        }
         x.note = Some(format!(
             "stopped by {provider} itself, not by this host, while its receipt said running: it stays stopped until the owner resumes it"
         ));
@@ -748,7 +766,7 @@ fn record_stop(
         return Ok(None);
     }
     eprintln!("cel sandbox: {id}: {provider} had stopped it on its own: recorded stopped");
-    if tell && !lifetime {
+    if tell && !lifetime && !idle {
         let who = format!(
             "sandbox {id} (owner {owner}, workspace {ws}{agent})",
             owner = x.owner,
@@ -780,6 +798,10 @@ fn record_stop(
 /// `life.stopped_by` of a sandbox its provider stopped at its own lifetime
 /// timeout: not the owner's stop.
 pub const LIFETIME_STOP: &str = "lifetime";
+
+/// `life.stopped_by` of a sandbox its provider stopped at the idle moment of
+/// an offload sandbox's policy: this host's idle limit, not the owner's stop.
+pub const IDLE_STOP: &str = "idle";
 
 /// `life.stopped_by` of a sandbox this host stopped (`host_stop`): cel's own
 /// stop, which mail resumes as before - not the owner's.
@@ -1346,13 +1368,31 @@ pub async fn destroy_now(id: &str) -> Result<Report> {
     .await)
 }
 
+/// Who a charge made to sandbox `r` now is for, and the workspace it is made
+/// in: the runner of the earliest run still holding the sandbox (a run's
+/// charge is its own, since its command is what runs), else the sandbox's
+/// owner. A charge between runs (idle time, a stop's tail) is the owner's.
+pub fn payer(r: &Receipt) -> (String, String) {
+    r.life
+        .holds
+        .iter()
+        .filter(|h| !h.owner.is_empty() && agentlife::alive(h))
+        .min_by_key(|h| h.since)
+        .map(|h| (h.owner.clone(), h.workspace.clone()))
+        .unwrap_or_else(|| (r.owner.clone(), r.workspace.clone()))
+}
+
 /// Asks the provider what a sandbox has cost so far and books the difference
-/// in the spend ledger, with the running time it is for (the difference over
-/// the provider's rate), then sends the owner the spend notice that calls
-/// for, if any. Returns the provider's cumulative figure.
+/// in the spend ledger, to its `payer` (`payer`), with the running time it is
+/// for (the difference over the provider's rate), then sends the owner the
+/// spend notice that calls for, if any. Returns the provider's cumulative
+/// figure.
 pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
     let c = p.cost(pid).await?;
-    let e = ledger::Entry::new(&r.id, &r.owner, &r.provider, "compute", 0.0);
+    let now = receipt::load(&r.id).unwrap_or_else(|_| r.clone());
+    let (owner, workspace) = payer(&now);
+    let mut e = ledger::Entry::new(&r.id, &owner, &r.provider, "compute", 0.0);
+    e.workspace = Some(workspace);
     if ledger::book_compute(e, c.usd, c.usd_per_sec, false)? > 0.0 {
         if let Err(e) = crate::spend::notify() {
             eprintln!("cel sandbox: the spend notice was not sent (next booking tries again): {e}");
@@ -2331,6 +2371,62 @@ pub(crate) mod tests {
             assert!(agentlife::owner_stopped(&x), "{x:?}");
             assert_eq!(rep.provider_stopped, vec![r.id.clone()], "{rep:?}");
             assert!(rep.listing_stale.is_empty(), "{rep:?}");
+        });
+    }
+
+    /// While a run holds a sandbox, what it costs is that run's: the earliest
+    /// live run's owner and workspace. A hold no live process keeps, or one
+    /// with no runner, is not a run; with none, the charge is the owner's.
+    #[test]
+    fn the_charges_of_a_held_sandbox_are_its_runners() {
+        with_fake(|_, rt| {
+            let (_, _, r) = fake_agent(rt, "sbx-pay1", false);
+            assert_eq!(payer(&r), (r.owner.clone(), r.workspace.clone()));
+            receipt::update(&r.id, |x| {
+                x.life.holds.push(receipt::Hold {
+                    kind: "offload".into(),
+                    pid: 1,
+                    start: 0,
+                    since: 1,
+                    owner: "carol".into(),
+                    workspace: "ws-c".into(),
+                });
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                payer(&receipt::load(&r.id).unwrap()),
+                (r.owner.clone(), r.workspace.clone())
+            );
+            let bob = agentlife::run_hold(&r.id, "bob", "ws-b").unwrap();
+            let held = receipt::load(&r.id).unwrap();
+            assert_eq!(payer(&held), ("bob".into(), "ws-b".into()));
+            drop(bob);
+            assert_eq!(
+                payer(&receipt::load(&r.id).unwrap()),
+                (r.owner.clone(), r.workspace.clone())
+            );
+        });
+    }
+
+    /// A provider's idle stop of an offload sandbox is this host's limit, not
+    /// the owner's: it is recorded as cel's, nothing is told, and the owner's
+    /// stop is not taken, so the next run may resume it.
+    #[test]
+    fn an_idle_stop_is_this_hosts_limit_not_the_owners() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-idle1", false);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let i = Info {
+                idle_stop: true,
+                ..rt.block_on(p.status(&pid)).unwrap()
+            };
+            let x = record_provider_stop(&r.id, "fake", &i, util::now(), true)
+                .unwrap()
+                .expect("the idle stop is recorded");
+            assert_eq!(x.life.stopped_by, IDLE_STOP, "{x:?}");
+            assert!(x.life.provider_stop.is_none(), "{x:?}");
+            assert!(!agentlife::owner_stopped(&x), "{x:?}");
         });
     }
 }

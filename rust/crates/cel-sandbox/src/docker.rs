@@ -89,6 +89,7 @@ fn info_of(c: &Value) -> Info {
         // the listing's `ImageID`; a container's own inspect says `Image`
         image: c["ImageID"].as_str().map(String::from),
         lifetime_stop: false,
+        idle_stop: false,
     }
 }
 
@@ -565,6 +566,7 @@ impl Provider for LocalDocker {
             native: None,
             image: v["Image"].as_str().map(String::from),
             lifetime_stop: false,
+            idle_stop: false,
         })
     }
 

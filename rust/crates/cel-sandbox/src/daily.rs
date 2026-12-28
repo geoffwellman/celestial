@@ -264,6 +264,7 @@ mod tests {
     fn charge(ts: u64, kind: &str, usd: f64, secs: u64) -> ledger::Entry {
         ledger::Entry {
             ts,
+            workspace: None,
             month: "2026-12".into(),
             sandbox: "sbx-1-a".into(),
             owner: "o".into(),

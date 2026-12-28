@@ -117,6 +117,7 @@ impl Fake {
             native: None,
             image: m.image.clone(),
             lifetime_stop: false,
+            idle_stop: false,
         }
     }
 
