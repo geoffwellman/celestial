@@ -615,7 +615,8 @@ esac
 exit 0
 EOF
   chmod +x "$T/bin/herdr-door"
-  export CEL_SERVICES_HERDR="$T/bin/herdr-door"
+  # lib/services.sh reads its herdr once, when it is sourced: the variable is set here, and the test puts it back
+  _SERVICES_HERDR="$T/bin/herdr-door"
   # the door's port is a fixture port: the box's own door may hold 8319
   _gw_pools_config "  door_port: 18319
   pools:
@@ -752,6 +753,12 @@ test_gateway_pools_a_killed_apply_holds_the_lock_while_its_patches_run_and_is_cu
 # A process that outlives a killed apply holds no lock: the door the apply started (in its own pane, inheriting nothing) does not keep
 # the next apply out. The next apply finishes the cut one and is not refused as running.
 test_gateway_pools_a_door_started_by_an_apply_holds_no_lock_when_the_apply_is_killed() {
+  local saved_herdr="$_SERVICES_HERDR" rc=0
+  _gu_door_case || rc=$?
+  _SERVICES_HERDR="$saved_herdr"
+  return "$rc"
+}
+_gu_door_case() {
   _gu_setup
   _gu_door_outlives
   _gu_door_pane
