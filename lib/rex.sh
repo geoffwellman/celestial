@@ -783,7 +783,9 @@ _rex_oom_policy() {
   case "$pol" in continue|kill|stop) ;; *) pol=continue ;; esac
   printf '%s' "$pol"
 }
-# Sets _REX_SCOPE: the words that go before a terminal's command, or none.
+# Sets _REX_SCOPE: the words that go before a terminal's command, or none. Every setting is read before the
+# slice, which all running agents share, is touched: 75 (b302, lib/common.sh cel_read_gate) when one could not
+# be read, with nothing changed.
 _rex_agent_scope() { # <agent name>
   _REX_SCOPE=()
   local run="${CEL_AGENT_SYSTEMD_RUN:-}" ctl="${CEL_AGENT_SYSTEMCTL:-}" why="" pol max swap unit rc smax shigh
@@ -803,6 +805,10 @@ _rex_agent_scope() { # <agent name>
     local -a slice=()
     [ -z "$smax" ] || slice+=("MemoryMax=${smax}M")
     [ -z "$shigh" ] || slice+=("MemoryHigh=${shigh}M")
+    pol="$(_rex_oom_policy)"
+    max="$(_rex_agent_memory max_mb 1 40 MemTotal)"
+    swap="$(_rex_agent_memory swap_max_mb 0 25 SwapTotal)"
+    cel_read_gate || return $?
     rc=0
     [ "${#slice[@]}" = 0 ] || _rex_user_manager "$ctl" --user set-property --runtime "$REX_AGENT_SLICE" "${slice[@]}" || rc=$?
     if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
@@ -815,9 +821,6 @@ _rex_agent_scope() { # <agent name>
     c_warn "Rex: $1 runs inside the Rex server's own cgroup ($why) - an out-of-memory kill there can stop the server and end every Rex agent" >&2
     return 0
   fi
-  pol="$(_rex_oom_policy)"
-  max="$(_rex_agent_memory max_mb 1 40 MemTotal)"
-  swap="$(_rex_agent_memory swap_max_mb 0 25 SwapTotal)"
   unit="cel-agent-${1//[^A-Za-z0-9_.-]/_}-$(date +%s)-$$"
   _REX_SCOPE=("$run" --user --scope --quiet --collect --unit "$unit" --slice "$REX_AGENT_SLICE" -p "OOMPolicy=$pol")
   [ -z "$max" ] || _REX_SCOPE+=(-p "MemoryMax=${max}M")
@@ -1536,10 +1539,6 @@ _rex_launch() { # name runtime cwd label envprefix args...
       2) die "cel agent start: Rex did not say whether session $ps of $name is still there${_REX_PT_WHY:+ - $_REX_PT_WHY}; refusing to open a second session for it$still" ;;
     esac
   fi
-  # The replaced receipt steps aside, so the new script cannot mistake it for
-  # its own; every failure before the old agent stops puts it back.
-  if [ -n "$replace" ]; then old="$file.replacing"; mv -f -- "$file" "$old"; fi
-  rm -f "$file"
   script="$(mktemp "$d/.launch.XXXXXX")"; chmod 700 "$script"
   # No secret values in the roster or Rex command arguments. The private
   # one-shot script deletes itself once the terminal has opened it; one the
@@ -1557,12 +1556,18 @@ _rex_launch() { # name runtime cwd label envprefix args...
       _rex_launch_line "$rt" "$prefix" "$bin" run "$@"; printf '\n'
     fi
   } > "$script"
-  # The script holds the workspace's env, read as it was written: the launch's last read, and nothing is stopped or open yet.
-  cel_read_gate || { _rex_unreplace "$old" "$file"; rm -f -- "$script"; return 75; }
+  # The script holds the workspace's env, read as it was written; nothing is stopped or open yet.
+  cel_read_gate || { rm -f -- "$script"; return 75; }
   # Pipeline cleanup reads the script on line one. Keep the workspace even
   # when the script has already unlinked itself and no receipt was published.
   printf '%s\n%s\n' "$script" "${wsdir:-$cwd}" > "$file.pending"; chmod 600 "$file.pending"
-  _rex_agent_scope "$name"
+  # The launch's last reads, the box's memory limits: still nothing is stopped or open.
+  _rex_agent_scope "$name" || { rm -f -- "$file.pending" "$script"; return 75; }
+  # Only now, with every check behind it, does the receipt go: a refused launch leaves it, a dead agent's too. The
+  # replaced one steps aside, so the new script cannot mistake it for its own; every failure before the old agent
+  # stops puts it back.
+  if [ -n "$replace" ]; then old="$file.replacing"; mv -f -- "$file" "$old"; fi
+  rm -f "$file"
   if [ "$place" = 0 ] && [ -n "$_REX_PT_B" ]; then
     # In place: the new terminal splits beside the old one, in the window (or
     # session) it came from, which keeps the host it was opened for (empty for a

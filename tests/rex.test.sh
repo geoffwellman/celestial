@@ -713,6 +713,21 @@ test_rex_launch_without_a_user_manager_falls_back_to_the_server_cgroup_with_a_wa
   _rext_down
 }
 
+# b302: a Rex launch reads its last setting - the memory limits - before its last check (tests/lib/read-order.sh).
+test_b302_a_rex_launch_reads_nothing_after_its_last_check() {
+  source "$CEL_ROOT/tests/lib/read-order.sh"
+  _rext_setup
+  _rext_scope_stubs 0
+  printf 'agent_memory:\n  max_mb: 2048\n' > "$CEL_CONFIG_FILE"
+  local late rc=0
+  late="$(read_order_watch "$RT/order" && cd "$RT/ws" && cmd_run orchestrator --repo widget --session-backend rex --fresh >"$RT/out" 2>&1 \
+    && read_order_late "$RT/order")" || rc=$?
+  [ "$rc" = 0 ] || { echo "$late"; cat "$RT/out"; _rext_down; return 1; }
+  grep -q 'agent_memory.max_mb' "$RT/order" || { echo 'the memory limits were never read, so nothing was tested'; _rext_down; return 1; }
+  [ -z "$late" ] || { echo 'read after the last check:'; printf '%s\n' "$late"; _rext_down; return 1; }
+  _rext_down
+}
+
 test_rex_agent_scope_limits_and_oom_policy_follow_box_config() {
   _rext_setup
   _rext_scope_stubs 0

@@ -10,6 +10,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/run.sh"
 source "$CEL_ROOT/tests/lib/orch-stub.sh"
+source "$CEL_ROOT/tests/lib/read-order.sh"
 
 # THE STAND-IN. It fails once, on a call whose arguments hold <marker>, and then is the real tool.
 _b302_once() { # <tool> <marker>
@@ -166,32 +167,44 @@ test_b302_a_failed_read_of_how_a_runtime_resumes_ends_nothing() {
   _b302_case agents.yaml jq '.resume[' resume || return 1
 }
 
-# What a Rex launch reads itself - the runtime's program, and the workspace's env as the script is written - comes before
-# anything is stopped or opened: the old receipt is in its place, and a restart does not say that the agent was stopped.
+# What a Rex launch reads itself - the runtime's program, the workspace's env as the script is written, and the box's
+# memory limits - comes before anything is stopped or opened: the old receipt is in its place, the slice all running
+# agents share keeps its limits, and a restart does not say that the agent was stopped. The last row is a launch that
+# replaces no live agent: the receipt a dead one left (where it stood, how it was launched) is in its place too.
 test_b302_a_rex_restart_that_cannot_read_leaves_the_agent_as_it_was() {
   local D out rc which CEL_READ_NOTE
-  for which in program env; do
+  local key
+  for which in program env slice_max_mb slice_high_mb max_mb swap_max_mb oom_policy dead; do
+    key="$which"; [ "$which" != dead ] || key=max_mb
     D="$(mktemp -d)"; CEL_READ_NOTE="$D/note"; : > "$CEL_READ_NOTE"; rc=0
+    printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> %q\n' "$D/systemctl.calls" > "$D/systemctl"; chmod +x "$D/systemctl"
+    printf 'agent_memory: {}\n' > "$D/config.yaml"
     out="$(
       _rex_state() { printf '%s' "$D"; }
       _rex_launch_native() { :; }; _rex_preflight() { :; }; _rex_follow_runtime() { :; }; rex_launch_check() { :; }
       _run_restart_back() { :; }; rex_launch_settle() { echo SETTLED; }
       _rex_prev_session() { return 1; }; _rex_launch_line() { printf 'exec true'; }
-      _rex_agent_scope() { echo "WENT ON"; exit 9; }
-      if [ "$which" = program ]; then agent_get() { cel_read_failed agents.yaml "gone wrong"; return 1; }
-      else
-        agent_get() { printf 'true'; }
-        _rex_launch_env() { cel_read_failed agents.yaml "gone wrong"; }
-      fi
+      _rex_cli() { echo "WENT ON"; exit 9; }
+      agent_get() { printf 'true'; }; _rex_launch_env() { :; }
+      case "$which" in
+        program) agent_get() { cel_read_failed agents.yaml "gone wrong"; return 1; } ;;
+        env) _rex_launch_env() { cel_read_failed agents.yaml "gone wrong"; } ;;
+        *) CEL_CONFIG_FILE="$D/config.yaml" CEL_AGENT_SYSTEMD_RUN=/bin/true CEL_AGENT_SYSTEMCTL="$D/systemctl"
+           cel_config_yq() { case "$2" in *".agent_memory.$key "*) cel_read_failed agents.yaml "gone wrong"; return 2 ;; esac; } ;;
+      esac
       session_backend=rex AGENT_ARGS=()
       printf '{"name":"the old one"}\n' > "$(_rex_file widget-orch)"
-      _run_restart_in_place orchestrator rex/s/b label "" "" 0 0 widget-orch omp "$D" 2>&1
+      if [ "$which" = dead ]; then _rex_launch widget-orch omp "$D" label "" 2>&1
+      else _run_restart_in_place orchestrator rex/s/b label "" "" 0 0 widget-orch omp "$D" 2>&1; fi
     )" || rc=$?
     assert_eq "$rc" 75 || { printf '%s: %s\n' "$which" "$out"; return 1; }
     assert_eq "$out" "cel: nothing was started or ended - could not read agents.yaml: gone wrong" || return 1
     grep -q 'the old one' "$D"/widget-orch*.json 2>/dev/null \
       && [ -z "$(find "$D" -name '*.replacing' -o -name '.launch.*' -o -name '*.pending')" ] \
       || { echo "$which: the receipt was moved, or a launch left something:"; ls -A "$D"; return 1; }
+    ! grep -q set-property "$D/systemctl.calls" 2>/dev/null \
+      || { echo "$which: the shared slice was given other limits:"; cat "$D/systemctl.calls"; return 1; }
+    case "$which" in program|env) ;; *) [ -s "$D/systemctl.calls" ] || { echo "$which: the limits were never asked for"; return 1; } ;; esac
   done
 }
 
@@ -217,6 +230,29 @@ test_b302_control_every_launch_mode_goes_on_when_nothing_failed() {
     if [ "$rc" -ne 0 ]; then echo "$mode refused with nothing failed:"; cat "$T/err"; orch_stub_teardown; return 1; fi
     orch_stub_teardown
   done
+}
+
+# Nothing is read after the last check: such a read could fail with nobody asking (tests/lib/read-order.sh).
+test_b302_a_launch_reads_nothing_after_its_last_check() {
+  local mode late
+  for mode in dry launch restart resume; do
+    orch_stub_setup omp
+    _b302_fixture config.yaml "$mode"
+    late="$(read_order_watch "$T/order" && _b302_launch "$mode" && read_order_late "$T/order")" \
+      || { echo "$mode: $late"; cat "$T/err"; orch_stub_teardown; return 1; }
+    [ -z "$late" ] || { echo "$mode: read after the last check:"; printf '%s\n' "$late"; orch_stub_teardown; return 1; }
+    orch_stub_teardown
+  done
+}
+
+# The watch, shown to work: a read after the last gate is named, one before it is not, and no gate at all fails.
+test_b302_the_read_order_watch_names_a_late_read() {
+  local D late; D="$(mktemp -d)"
+  export CEL_CONFIG_FILE="$D/config.yaml"; printf 'a: {early: 1, late: 2}\n' > "$CEL_CONFIG_FILE"
+  late="$(read_order_watch "$D/order"; cel_config_get a early >/dev/null; cel_read_gate; cel_config_get a late >/dev/null; read_order_late "$D/order")" || return 1
+  case "$late" in *a.early*) echo "an early read was named: $late"; return 1 ;; *a.late*) ;; *) echo "the late read was not named: $late"; return 1 ;; esac
+  ! (read_order_watch "$D/order"; cel_config_get a early >/dev/null; read_order_late "$D/order") >/dev/null \
+    || { echo "a launch with no gate passed"; return 1; }
 }
 
 # A setting that is really empty is none, and is not a failure: an agent with no launch_args launches with
