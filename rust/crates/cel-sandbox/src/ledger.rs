@@ -50,6 +50,11 @@ pub struct Entry {
     /// it, and for a charge the box's own shell made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// On a compute charge whose time came partly from a gap (see meter.rs),
+    /// the part of `usd` that was measured; `usd` is then the highest the
+    /// charge can be. Absent: wholly measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_usd: Option<f64>,
 }
 
 /// One `cel box offload` run (lib/offload.sh, offload.rs).
@@ -98,8 +103,42 @@ impl Entry {
             secs: 0,
             run: None,
             workspace: None,
+            measured_usd: None,
         }
     }
+
+    /// The measured part of this row's USD: all of it, unless it is marked.
+    pub fn measured(&self) -> f64 {
+        self.measured_usd.unwrap_or(self.usd)
+    }
+}
+
+/// What a cumulative reading adds to what is booked, both at least 0: the
+/// highest, and its measured part (never above the highest).
+pub fn delta(cumulative: f64, measured: f64, booked: f64, booked_measured: f64) -> (f64, f64) {
+    let d = (cumulative - booked).max(0.0);
+    (d, (measured - booked_measured).max(0.0).min(d))
+}
+
+/// The totals of the compute rows `keep` selects: the highest and the measured part.
+fn sum_compute(keep: impl Fn(&Entry) -> bool) -> Result<(f64, f64)> {
+    Ok(read_all()?
+        .iter()
+        .filter(|e| e.kind == "compute" && keep(e))
+        .fold((0.0, 0.0), |(u, m), e| (u + e.usd, m + e.measured())))
+}
+
+/// The compute charged for one sandbox so far: its highest and its measured part.
+pub fn compute_totals(sandbox: &str) -> Result<(f64, f64)> {
+    sum_compute(|e| e.sandbox == sandbox)
+}
+
+/// The charges of one month: its highest and its measured part (every kind).
+pub fn month_totals(month: &str) -> Result<(f64, f64)> {
+    Ok(read_all()?
+        .iter()
+        .filter(|e| e.month == month)
+        .fold((0.0, 0.0), |(u, m), e| (u + e.usd, m + e.measured())))
 }
 
 /// The ledger, open for appending, under its exclusive lock.
@@ -151,23 +190,29 @@ pub fn append(e: &Entry) -> Result<()> {
 /// the delta as its USD and the running time it is for (`usd_per_sec`).
 /// With nothing new it is appended only when `always` (a run's own row, at
 /// USD 0). Returns the delta booked.
-pub fn book_compute(mut e: Entry, cumulative: f64, usd_per_sec: f64, always: bool) -> Result<f64> {
+pub fn book_compute(
+    mut e: Entry,
+    cumulative: f64,
+    measured: f64,
+    usd_per_sec: f64,
+    always: bool,
+) -> Result<f64> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = open_locked()?;
     let mut text = String::new();
     f.seek(SeekFrom::Start(0))?;
     f.read_to_string(&mut text)?;
-    let booked: f64 = rows(&text)
+    let (booked, booked_measured) = rows(&text)
         .iter()
         .filter(|x| x.sandbox == e.sandbox && x.kind == "compute")
-        .map(|x| x.usd)
-        .sum();
-    let delta = (cumulative - booked).max(0.0);
+        .fold((0.0, 0.0), |(u, m), x| (u + x.usd, m + x.measured()));
+    let (delta, delta_measured) = delta(cumulative, measured, booked, booked_measured);
     if delta <= 0.0 && !always {
         return Ok(0.0);
     }
     e.kind = "compute".into();
     e.usd = delta;
+    e.measured_usd = (delta - delta_measured > 1e-12).then_some(delta_measured);
     e.secs = if usd_per_sec > 0.0 {
         (delta / usd_per_sec).round() as u64
     } else {
@@ -219,6 +264,33 @@ mod tests {
     use super::*;
     use crate::receipt::tests::{tmp_home, ENV};
 
+    /// A charge marked at most keeps its measured part; a row without the mark is
+    /// wholly measured, in the totals of its sandbox and of its month.
+    #[test]
+    fn a_charge_marked_at_most_keeps_its_measured_part_and_old_rows_are_wholly_measured() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        let mut e = Entry::new("sbx-m", "o", "fake", "compute", 10.0);
+        e.measured_usd = Some(4.0);
+        append(&e).unwrap();
+        append(&Entry::new("sbx-m", "o", "fake", "compute", 2.0)).unwrap();
+        assert_eq!(compute_totals("sbx-m").unwrap(), (12.0, 6.0));
+        assert_eq!(
+            month_totals(&util::month_of(util::now())).unwrap(),
+            (12.0, 6.0)
+        );
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn delta_books_only_what_is_new_and_never_more_measured_than_highest() {
+        assert_eq!(delta(10.0, 4.0, 0.0, 0.0), (10.0, 4.0));
+        assert_eq!(delta(10.0, 4.0, 10.0, 4.0), (0.0, 0.0));
+        assert_eq!(delta(14.0, 8.0, 10.0, 4.0), (4.0, 4.0));
+        assert_eq!(delta(10.0, 12.0, 0.0, 0.0), (10.0, 10.0));
+        assert_eq!(delta(5.0, 5.0, 10.0, 10.0), (0.0, 0.0));
+    }
+
     #[test]
     fn appends_sum_and_skip_a_torn_line() {
         let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
@@ -249,7 +321,7 @@ mod tests {
                 .map(|i| {
                     s.spawn(move || {
                         let e = Entry::new("sbx-c", "o", "fake", "compute", 0.0);
-                        book_compute(e, 2.0, 0.001, i % 2 == 0).unwrap()
+                        book_compute(e, 2.0, 2.0, 0.001, i % 2 == 0).unwrap()
                     })
                 })
                 .collect();

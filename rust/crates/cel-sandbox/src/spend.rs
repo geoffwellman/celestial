@@ -80,15 +80,13 @@ pub fn admit(p: &Any, what: &str) -> Result<()> {
             "{what} refused: paid sandboxes stop at a monthly ceiling, and it cannot be read: {e}"
         ))
     })?;
-    let (_, mtd) = month_to_date()?;
+    let (month, mtd) = month_to_date()?;
     if mtd >= ceil {
         if let Err(e) = notify() {
             eprintln!("cel sandbox: the ceiling notice was not sent: {e}");
         }
-        bail!(
-            "{what} refused: month-to-date sandbox spend is USD {mtd:.2}, at the USD {ceil:.2} monthly ceiling. Running sandboxes keep running. To change the ceiling, set sandbox.monthly_ceiling_usd in {}",
-            boxconfig::path().display()
-        );
+        let (_, measured) = ledger::month_totals(&month)?;
+        bail!("{}", ceiling_refusal(what, mtd, measured, ceil));
     }
     Ok(())
 }
@@ -98,8 +96,11 @@ struct Said {
     month: String,
     /// The highest USD 50 step said this month.
     step: u64,
-    /// Whether the ceiling notice went.
+    /// Whether the ceiling notice went to root.
     ceiling: bool,
+    /// Whether the month's top spender is still to be told of the ceiling.
+    #[serde(default)]
+    ceiling_owed: bool,
     /// Whether the month's half-ceiling mark went. Three quarters of the
     /// ceiling sets this with its own mark.
     #[serde(default)]
@@ -115,6 +116,15 @@ struct Said {
 /// Sends the notice this month's spend now calls for, if any, and returns
 /// it. Called whenever spend is booked, and when the ceiling refuses.
 pub fn notify() -> Result<Option<String>> {
+    notify_with(&mut |to, ws, msg, fp| send_to(to, ws, msg, fp))
+}
+
+/// Mails `msg` as `send(to, workspace, msg, fp)` (`send_to` in a run).
+pub(crate) type Sender<'a> = &'a mut dyn FnMut(&str, &str, &str, &str) -> Result<()>;
+
+/// `notify`, mailing through `send`.
+fn notify_with(send: Sender<'_>) -> Result<Option<String>> {
+    let mut errs = Vec::new();
     fs::create_dir_all(paths::root())?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -140,35 +150,46 @@ pub fn notify() -> Result<Option<String>> {
         .collect::<Vec<_>>()
         .join(", ");
     let ceil = ceiling().ok();
+    let reached = |c: f64| {
+        format!(
+            "Sandbox spend this month ({month}) reached the USD {c:.0} ceiling: USD {mtd:.2} so far. New paid sandboxes and resumes are refused; running ones keep running. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}. To change the ceiling: sandbox.monthly_ceiling_usd in {}.",
+            boxconfig::path().display()
+        )
+    };
+    let fp = format!("sandbox-spend-{month}-ceiling");
+    if let Some(c) = ceil.filter(|c| mtd >= *c && said.ceiling && said.ceiling_owed) {
+        said.ceiling_owed = !tell_top_spender(&month, &reached(c), &fp, &mut errs, &mut *send);
+    }
     let msg: Option<String> = match ceil {
         Some(c) if mtd >= c && !said.ceiling => {
-            said.ceiling = true;
-            said.step = said.step.max(step);
-            let msg = format!(
-                "Sandbox spend this month ({month}) reached the USD {c:.0} ceiling: USD {mtd:.2} so far. New paid sandboxes and resumes are refused; running ones keep running. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}. To change the ceiling: sandbox.monthly_ceiling_usd in {}.",
-                boxconfig::path().display()
-            );
-            let mut readers = vec![root_reader()];
-            readers.extend(
-                month_spenders(&month)?
-                    .iter()
-                    .take(1)
-                    .filter_map(|s| s.mailbox()),
-            );
-            mail(&readers, &msg, &format!("sandbox-spend-{month}-ceiling"))?;
+            let msg = reached(c);
+            // Root's mail decides whether the ceiling counts as said. A top
+            // spender that cannot be reached is an error and is tried again by
+            // the next call; it holds back neither the rest of this one nor
+            // what it saves.
+            match mail(&mut *send, &[root_reader()], &msg, &fp) {
+                Ok(()) => {
+                    said.ceiling = true;
+                    said.step = said.step.max(step);
+                }
+                Err(e) => errs.push(e.0),
+            }
+            said.ceiling_owed = !tell_top_spender(&month, &msg, &fp, &mut errs, &mut *send);
             Some(msg)
         }
         _ if step > said.step => {
-            said.step = step;
             let at = step as f64 * STEP_USD;
             let msg = format!(
                 "Sandbox spend this month ({month}) passed USD {at:.0}: USD {mtd:.2} so far. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}."
             );
-            notice(
+            match notice(
                 &format!("Sandbox spend passed USD {at:.0} this month ({month})"),
                 &msg,
                 &format!("sandbox-spend-{month}"),
-            )?;
+            ) {
+                Ok(()) => said.step = step,
+                Err(e) => errs.push(e.0),
+            }
             Some(msg)
         }
         _ => None,
@@ -177,16 +198,21 @@ pub fn notify() -> Result<Option<String>> {
     // lock: each is said once, and recorded only once every reader has it. A
     // send that failed is tried again by the next call or pass (its mail
     // folds into the same item).
-    let mut errs = Vec::new();
     let daily = offload_daily_usd().unwrap_or_else(|e| {
         eprintln!(
             "cel sandbox: {e}: the offload line uses USD {OFFLOAD_DAILY_USD_DEFAULT:.0} meanwhile"
         );
         OFFLOAD_DAILY_USD_DEFAULT
     });
-    offload_daily(&mut said, util::now() / 86_400, daily, &mut errs);
+    offload_daily(
+        &mut said,
+        util::now() / 86_400,
+        daily,
+        &mut errs,
+        &mut *send,
+    );
     if let Some(c) = ceil.filter(|c| *c > 0.0) {
-        monthly_marks(&mut said, &month, mtd, c, &mut errs);
+        monthly_marks(&mut said, &month, mtd, c, &mut errs, &mut *send);
     }
     let tmp = paths::root().join(format!(".spend-notices.{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_string(&said)?)?;
@@ -195,6 +221,20 @@ pub fn notify() -> Result<Option<String>> {
         bail!("{}", errs.join("; "));
     }
     Ok(msg)
+}
+
+/// The sentence a refused create says: the month's spend and the ceiling, with
+/// both figures when the highest is more than the measured part.
+pub fn ceiling_refusal(what: &str, highest: f64, measured: f64, ceil: f64) -> String {
+    let spent = if highest - measured >= 0.005 {
+        format!("USD {highest:.2} at most (USD {measured:.2} measured)")
+    } else {
+        format!("USD {highest:.2}")
+    };
+    format!(
+        "{what} refused: month-to-date sandbox spend is {spent}, at the USD {ceil:.2} monthly ceiling. Running sandboxes keep running. To change the ceiling, set sandbox.monthly_ceiling_usd in {}",
+        boxconfig::path().display()
+    )
 }
 
 /// `sandbox.offload_daily_usd`, or the default. A value that is not a
@@ -317,14 +357,36 @@ fn spenders(
 /// Mails `msg` under `fp` to each reader, `(name, workspace)`, and returns the
 /// first failure. A reader that got it keeps it; the next try folds into the
 /// same item (`--fp`).
-fn mail(readers: &[(String, String)], msg: &str, fp: &str) -> Result<()> {
+fn mail(send: Sender<'_>, readers: &[(String, String)], msg: &str, fp: &str) -> Result<()> {
     let mut first: Result<()> = Ok(());
     for (to, ws) in readers {
-        if let Err(e) = send_to(to, ws, msg, fp) {
+        if let Err(e) = send(to, ws, msg, fp) {
             first = first.and(Err(e));
         }
     }
     first
+}
+
+/// Mails `msg` to the month's top spender, where it has a mailbox. False when
+/// it is still to be told; why goes to `errs`.
+fn tell_top_spender(
+    month: &str,
+    msg: &str,
+    fp: &str,
+    errs: &mut Vec<String>,
+    send: Sender<'_>,
+) -> bool {
+    let told = month_spenders(month).and_then(|top| {
+        let readers: Vec<_> = top.iter().take(1).filter_map(|s| s.mailbox()).collect();
+        mail(send, &readers, msg, fp)
+    });
+    match told {
+        Ok(()) => true,
+        Err(e) => {
+            errs.push(e.0);
+            false
+        }
+    }
 }
 
 fn root_reader() -> (String, String) {
@@ -334,7 +396,7 @@ fn root_reader() -> (String, String) {
 /// The UTC day's offload line: once a day, when the sandbox spend of offloaded
 /// runs that day reaches the daily line, to root and each agent that ran one,
 /// with who spent how much on what.
-fn offload_daily(said: &mut Said, day: u64, limit: f64, errs: &mut Vec<String>) {
+fn offload_daily(said: &mut Said, day: u64, limit: f64, errs: &mut Vec<String>, send: Sender<'_>) {
     if said.offload_day == day {
         return;
     }
@@ -360,7 +422,12 @@ fn offload_daily(said: &mut Said, day: u64, limit: f64, errs: &mut Vec<String>) 
         who.join("; "),
         boxconfig::path().display()
     );
-    match mail(&readers, &msg, &format!("sandbox-offload-daily-{date}")) {
+    match mail(
+        send,
+        &readers,
+        &msg,
+        &format!("sandbox-offload-daily-{date}"),
+    ) {
         Ok(()) => said.offload_day = day,
         Err(e) => errs.push(e.0),
     }
@@ -379,7 +446,14 @@ fn month_spenders(month: &str) -> Result<Vec<Spender>> {
 /// The month's marks: half, then three quarters of the ceiling, each said once
 /// a month to root and the month's top spender, with who spent how much on
 /// what. A jump over both is one message, for the higher.
-fn monthly_marks(said: &mut Said, month: &str, mtd: f64, ceil: f64, errs: &mut Vec<String>) {
+fn monthly_marks(
+    said: &mut Said,
+    month: &str,
+    mtd: f64,
+    ceil: f64,
+    errs: &mut Vec<String>,
+    send: Sender<'_>,
+) {
     // At or past the ceiling the ceiling's own notice says it: the marks are
     // set here and never sent, so one booking that crosses them all says once.
     if mtd >= ceil {
@@ -406,7 +480,7 @@ fn monthly_marks(said: &mut Said, month: &str, mtd: f64, ceil: f64, errs: &mut V
         who.join("; ")
     );
     let fp = format!("sandbox-spend-{month}-{}", word.replace(' ', "-"));
-    match mail(&readers, &msg, &fp) {
+    match mail(send, &readers, &msg, &fp) {
         Ok(()) => {
             said.half = true;
             said.three_quarters |= three;
@@ -746,6 +820,88 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(10));
         let o = bounded(Command::new("echo").arg("hi"), Duration::from_secs(10)).unwrap();
         assert_eq!(o.stdout, b"hi\n");
+    }
+
+    #[test]
+    fn a_refusal_names_both_figures_when_the_highest_and_the_measured_differ() {
+        let differ = ceiling_refusal("sandbox create", 120.0, 30.0, 100.0);
+        assert!(
+            differ.contains("USD 120.00 at most (USD 30.00 measured)"),
+            "{differ}"
+        );
+        let same = ceiling_refusal("sandbox create", 120.0, 120.0, 100.0);
+        assert!(
+            same.contains("USD 120.00, at the USD 100.00 monthly ceiling"),
+            "{same}"
+        );
+        assert!(!same.contains("measured"), "{same}");
+    }
+
+    /// The ceiling notice is said to root once, and a second reader that cannot
+    /// be reached holds nothing back: root is not mailed the notice again, and
+    /// the day's offload line still goes out.
+    #[test]
+    fn a_ceiling_notice_root_has_is_not_sent_again_and_a_failing_reader_holds_nothing_back() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        std::env::remove_var("CEL_REGISTRY");
+        std::env::remove_var("CEL_CONFIG_FILE");
+        fs::create_dir_all(d.join("cel")).unwrap();
+        fs::write(
+            d.join("cel/config.yaml"),
+            "sandbox:\n  monthly_ceiling_usd: 10\n",
+        )
+        .unwrap();
+        receipt::create(&sample("sbx-s")).unwrap();
+        ledger::append(&ledger::Entry::new(
+            "sbx-s", "alice", "fake", "compute", 12.0,
+        ))
+        .unwrap();
+        let mut off = sample("sbx-o");
+        off.owner = "bob".into();
+        off.workspace = "ws-b".into();
+        off.purpose = crate::offload::PURPOSE.into();
+        receipt::create(&off).unwrap();
+        ledger::append(&ledger::Entry::new("sbx-o", "bob", "fake", "compute", 6.0)).unwrap();
+        let sent = std::cell::RefCell::new(Vec::<(String, String)>::new());
+        let held = std::cell::Cell::new(true);
+        let mut send = |to: &str, _ws: &str, _msg: &str, fp: &str| -> Result<()> {
+            sent.borrow_mut().push((to.into(), fp.into()));
+            if to == "alice" && held.get() {
+                bail!("mailbox held");
+            }
+            Ok(())
+        };
+        let first = notify_with(&mut send);
+        assert!(first.is_err(), "alice's failed mail is reported");
+        let count = |who: &str, part: &str| {
+            sent.borrow()
+                .iter()
+                .filter(|(to, fp)| to == who && fp.contains(part))
+                .count()
+        };
+        assert_eq!(count("root", "ceiling"), 1);
+        assert_eq!(count("root", "offload"), 1, "the day's line is reached");
+        assert_eq!(count("bob", "offload"), 1);
+        let _ = notify_with(&mut send);
+        assert_eq!(
+            count("root", "ceiling"),
+            1,
+            "root is not mailed the notice again"
+        );
+        assert_eq!(count("root", "offload"), 1, "the line is said once");
+        // Alice is tried again until she has it, and then left alone.
+        assert_eq!(count("alice", "ceiling"), 2);
+        held.set(false);
+        assert!(notify_with(&mut send).is_ok());
+        assert!(notify_with(&mut send).is_ok());
+        assert_eq!(count("alice", "ceiling"), 3);
+        assert_eq!(count("root", "ceiling"), 1);
+        let said: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(paths::notices()).unwrap()).unwrap();
+        assert_eq!(said["ceiling"], true);
+        assert_eq!(said["offload_day"].as_u64(), Some(util::now() / 86_400));
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

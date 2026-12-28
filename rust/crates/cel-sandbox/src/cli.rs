@@ -878,17 +878,28 @@ async fn status(a: &Args) -> Out {
     let r = receipt::load(a.id()?)?;
     // The provider's own word for its state, and for the image it runs
     // (what a step started from an image is checked against).
-    let (live, image, lifetime_stop) = match (&r.provider_id, r.state.live()) {
+    let (live, image, lifetime_stop, started) = match (&r.provider_id, r.state.live()) {
         (Some(pid), true) => match Any::of(&r)?.status(pid).await {
-            Ok(i) => (json!(i.state), json!(i.image), i.lifetime_stop),
-            Err(e) => (json!(format!("unknown: {e}")), Value::Null, false),
+            Ok(i) => (
+                json!(i.state),
+                json!(i.image),
+                i.lifetime_stop,
+                json!(i.started_at),
+            ),
+            Err(e) => (
+                json!(format!("unknown: {e}")),
+                Value::Null,
+                false,
+                Value::Null,
+            ),
         },
-        _ => (Value::Null, Value::Null, false),
+        _ => (Value::Null, Value::Null, false, Value::Null),
     };
     let spent = ledger::spent(&r.id)?;
     let mut v = to_json(&r);
     v["provider_state"] = live;
     v["provider_image"] = image;
+    v["provider_started_at"] = started;
     // Stopped at the provider's own lifetime timeout: not the owner's stop.
     if lifetime_stop {
         v["provider_lifetime_stop"] = json!(true);
@@ -1536,20 +1547,32 @@ async fn correct_stop(a: &Args) -> Out {
     }))
 }
 
+/// `cost <id>`: what the sandbox has cost, and the month, shown and booked
+/// nowhere. A live sandbox's unbooked running time is counted in the answer as
+/// the reaper would book it; the meter's file and the ledger are left as they
+/// were, so two asks give the same answer. The reaper and the end of a run book.
 async fn cost(a: &Args) -> Out {
     a.only(&[])?;
     let (r, p, pid) = open(a.id()?)?;
-    let compute = if r.state.live() {
-        reaper::record_cost(&p, &r, &pid).await?
+    let (booked, booked_measured) = ledger::compute_totals(&r.id)?;
+    let (compute, pending, pending_measured) = if r.state.live() {
+        let c = p.cost_peek(&pid).await?;
+        let (d, dm) = ledger::delta(c.usd, c.measured_usd, booked, booked_measured);
+        (c.usd, d, dm)
     } else {
-        ledger::compute_spent(&r.id)?
+        (booked, 0.0, 0.0)
     };
+    let month = util::month_of(util::now());
+    let (month_usd, month_measured) = ledger::month_totals(&month)?;
+    let month_usd = month_usd + pending;
     ok(json!({
         "id": r.id,
         "compute_usd": compute,
-        "spent_usd": ledger::spent(&r.id)?,
+        "spent_usd": ledger::spent(&r.id)? + pending,
         "max_usd": r.caps.max_usd,
-        "month_to_date_usd": ledger::month_to_date(&util::month_of(util::now()))?,
+        "month_to_date_usd": month_usd,
+        "month_measured_usd": month_measured + pending_measured,
+        "month_at_most_usd": month_usd,
     }))
 }
 

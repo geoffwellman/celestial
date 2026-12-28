@@ -90,6 +90,7 @@ fn info_of(c: &Value) -> Info {
         image: c["ImageID"].as_str().map(String::from),
         lifetime_stop: false,
         idle_stop: false,
+        started_at: None,
     }
 }
 
@@ -567,6 +568,7 @@ impl Provider for LocalDocker {
             image: v["Image"].as_str().map(String::from),
             lifetime_stop: false,
             idle_stop: false,
+            started_at: None,
         })
     }
 

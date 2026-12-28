@@ -81,7 +81,7 @@ use crate::provider::{
     audit_read, boot_deadline, check_path, deadline, Capabilities, Cost, Destroyed, ExecOut, Info,
     Keep, Link, Provider, Spec, Start,
 };
-use crate::{bail, boxconfig, paths, util, Error, Result};
+use crate::{bail, boxconfig, meter, paths, util, Error, Result};
 
 /// `cel sandbox image push --provider daytona`: the agent snapshot (v0), the
 /// agent image (v2).
@@ -415,6 +415,7 @@ fn info_of(v: &Value) -> Info {
             .map(String::from),
         lifetime_stop: false,
         idle_stop: false,
+        started_at: None,
     }
 }
 
@@ -1302,40 +1303,33 @@ impl Daytona {
     }
 
     /// [`Daytona::meter`] read off a v0 sandbox: its size, its state, its
-    /// creation and its last update (the stop, when it is stopped).
-    fn meter_v0(&self, pid: &str, v: &Value, now: u64) -> Result<f64> {
+    /// creation and its last update (the stop, when it is stopped). v0 gives no
+    /// start, so a run it reports is at most from the reading that saw it.
+    fn meter_v0(&self, pid: &str, v: &Value, now: u64, persist: bool) -> Result<meter::Totals> {
         let at = |k: &str| v[k].as_str().and_then(util::rfc3339);
-        let running = !NOT_RUNNING.contains(&v["state"].as_str().unwrap_or_default());
-        self.meter(
-            pid,
-            usd_per_sec(v),
-            running,
-            at("createdAt"),
-            at("updatedAt"),
+        let r = meter::Reading {
             now,
-        )
+            running: !NOT_RUNNING.contains(&v["state"].as_str().unwrap_or_default()),
+            started: None,
+            stopped: at("updatedAt"),
+        };
+        self.meter(pid, usd_per_sec(v), &r, at("createdAt"), persist)
     }
 
-    /// The running-time meter: what this sandbox has cost over all its runs,
-    /// at `rate` USD a second. Daytona reports a sandbox's state, but v0
-    /// not when its runs began or ended, so a run is timed from what
-    /// Celestial sees: it starts when the sandbox is first seen running (at
-    /// its creation, or at the last reading that saw it not running), and
-    /// ends at the reading that sees it stopped (at `ended`, the stop as
-    /// Daytona dates it, when that falls inside the run). Every gap between
-    /// readings counts as running, so it errs high.
+    /// The running-time meter of one sandbox (meter.rs): what it has cost up
+    /// to `r.now`, at its highest and as measured, at `rate` USD a second.
+    /// `persist` saves the meter, as a booking does; without it the meter's
+    /// file is left as it was. `created` is the first reading where none is
+    /// saved yet.
     fn meter(
         &self,
         pid: &str,
         rate: f64,
-        running: bool,
+        r: &meter::Reading,
         created: Option<u64>,
-        ended: Option<u64>,
-        now: u64,
-    ) -> Result<f64> {
-        let created = created.unwrap_or(now).min(now);
+        persist: bool,
+    ) -> Result<meter::Totals> {
         let dir = paths::meters();
-        fs::create_dir_all(&dir)?;
         let name: String = pid
             .bytes()
             .map(|b| {
@@ -1347,34 +1341,46 @@ impl Daytona {
             })
             .collect();
         let f = dir.join(format!("{name}.json"));
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(format!("{name}.lock")))?;
-        lock.lock()?;
-        let m: Value = fs::read_to_string(&f)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_else(|| json!({"banked_usd": 0.0, "run_start": null, "last_seen": created}));
-        let mut banked = m["banked_usd"].as_f64().unwrap_or(0.0);
-        let mut run_start = m["run_start"].as_u64();
-        let last_seen = m["last_seen"].as_u64().unwrap_or(created).min(now);
-        let total = if running {
-            let s = *run_start.get_or_insert(last_seen);
-            banked + now.saturating_sub(s) as f64 * rate
+        let _lock = if persist {
+            fs::create_dir_all(&dir)?;
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join(format!("{name}.lock")))?;
+            lock.lock()?;
+            Some(lock)
         } else {
-            if let Some(s) = run_start.take() {
-                let end = ended.filter(|&e| e >= s && e <= now).unwrap_or(now);
-                banked += end.saturating_sub(s) as f64 * rate;
-            }
-            banked
+            None
         };
-        let m = json!({"banked_usd": banked, "run_start": run_start, "last_seen": now});
-        let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-        fs::write(&tmp, m.to_string())?;
-        fs::rename(&tmp, &f)?;
-        Ok(total)
+        let created = created.unwrap_or(r.now).min(r.now);
+        let m = fs::read_to_string(&f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| meter::Meter::from_json(&v, created))
+            .unwrap_or_else(|| meter::Meter::new(created));
+        let (next, totals) = meter::advance(&m, rate, r);
+        if persist {
+            let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+            fs::write(&tmp, next.to_json().to_string())?;
+            fs::rename(&tmp, &f)?;
+        }
+        Ok(totals)
+    }
+
+    /// What `cost` (`persist`) or `cost_peek` says of this sandbox, on the API
+    /// that made it.
+    async fn cost_metered(&self, pid: &str, persist: bool) -> Result<Cost> {
+        if self.ver == Api::V2 {
+            return self.v2_cost(pid, persist).await;
+        }
+        let v = self.sandbox(pid, Instant::now() + deadline()).await?;
+        let t = self.meter_v0(pid, &v, util::now(), persist)?;
+        Ok(Cost {
+            usd: t.high,
+            measured_usd: t.measured,
+            usd_per_sec: usd_per_sec(&v),
+        })
     }
 
     /// The system `ssh` to run argv in a started sandbox through the gateway,
@@ -1852,14 +1858,11 @@ impl Provider for Daytona {
     }
 
     async fn cost(&self, pid: &str) -> Result<Cost> {
-        if self.ver == Api::V2 {
-            return self.v2_cost(pid).await;
-        }
-        let v = self.sandbox(pid, Instant::now() + deadline()).await?;
-        Ok(Cost {
-            usd: self.meter_v0(pid, &v, util::now())?,
-            usd_per_sec: usd_per_sec(&v),
-        })
+        self.cost_metered(pid, true).await
+    }
+
+    async fn cost_peek(&self, pid: &str) -> Result<Cost> {
+        self.cost_metered(pid, false).await
     }
 
     /// `POST /sandbox/{id}/last-activity`: daytona.io's auto-stop counts
@@ -2205,18 +2208,26 @@ mod tests {
             "createdAt": "2026-12-01T00:00:00.000Z", "updatedAt": "2026-12-01T00:00:00.000Z"});
         let rate = usd_per_sec(&v);
         // First seen running: timed from its creation.
-        assert!((dt.meter_v0("sbx_a", &v, t0 + 100).unwrap() - 100.0 * rate).abs() < 1e-9);
+        assert!(
+            (dt.meter_v0("sbx_a", &v, t0 + 100, true).unwrap().high - 100.0 * rate).abs() < 1e-9
+        );
         // Seen stopped later: the run ends at the stop (updatedAt).
         v["state"] = json!("stopped");
         v["updatedAt"] = json!("2026-12-01T00:05:00Z");
-        assert!((dt.meter_v0("sbx_a", &v, t0 + 9_999).unwrap() - 300.0 * rate).abs() < 1e-9);
+        assert!(
+            (dt.meter_v0("sbx_a", &v, t0 + 9_999, true).unwrap().high - 300.0 * rate).abs() < 1e-9
+        );
         // Stopped and seen again: nothing more.
-        assert!((dt.meter_v0("sbx_a", &v, t0 + 10_500).unwrap() - 300.0 * rate).abs() < 1e-9);
+        assert!(
+            (dt.meter_v0("sbx_a", &v, t0 + 10_500, true).unwrap().high - 300.0 * rate).abs() < 1e-9
+        );
         // Running again: timed from the last reading that saw it stopped.
         v["state"] = json!("started");
         v["updatedAt"] = json!("2026-12-01T03:00:00Z");
         assert!(
-            (dt.meter_v0("sbx_a", &v, t0 + 10_600).unwrap() - (300.0 + 100.0) * rate).abs() < 1e-9
+            (dt.meter_v0("sbx_a", &v, t0 + 10_600, true).unwrap().high - (300.0 + 100.0) * rate)
+                .abs()
+                < 1e-9
         );
         fs::remove_dir_all(d).unwrap();
     }
@@ -2230,10 +2241,12 @@ mod tests {
         let mut v = json!({"cpu": 1, "memory": 1, "state": "starting",
             "createdAt": "2026-12-01T00:00:00Z"});
         let rate = usd_per_sec(&v);
-        assert!((dt.meter_v0("sbx_b", &v, t0 + 60).unwrap() - 60.0 * rate).abs() < 1e-9);
+        assert!((dt.meter_v0("sbx_b", &v, t0 + 60, true).unwrap().high - 60.0 * rate).abs() < 1e-9);
         v["state"] = json!("stopped");
         v["updatedAt"] = json!("garbage");
-        assert!((dt.meter_v0("sbx_b", &v, t0 + 600).unwrap() - 600.0 * rate).abs() < 1e-9);
+        assert!(
+            (dt.meter_v0("sbx_b", &v, t0 + 600, true).unwrap().high - 600.0 * rate).abs() < 1e-9
+        );
         fs::remove_dir_all(d).unwrap();
     }
 
