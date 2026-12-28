@@ -122,6 +122,29 @@ test_lead_is_refused_builder_verbs_code_landing_and_agents() {
   _deny "$(CEL_WORKSPACE='' CEL_PRODUCT='' CEL_ROLE=lead guard_classify lead 'cel backlog list')" "lead with no scope" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# THE HOLD ON UPDATES (b293): the lead of the product that owns the plane may place one, change it, see it and lift it, so its guard
+# lets those two verbs through and no other form of cel update, a mere look included. A reason is free text: words in it that name
+# another form change nothing.
+test_lead_holds_and_lifts_updates_and_runs_no_other_form_of_update() {
+  _team_ws
+  mkdir -p "$T/.cel/products/widget/lead"
+  local c
+  for c in 'cel update hold' 'cel update hold --why "a quiet day for the evidence" --until 14:50' 'cel update hold --until +2h' \
+           'cel update hold --why "nobody runs cel update --despite today" --until +2h' "cel update hold --why 'one more hour'" \
+           'cel update lift' 'cel update lift --why "the evidence is in"'; do
+    assert_eq "$(_lead guard_classify lead "$c")" allow || { echo "refused: $c"; rm -rf "$T"; return 1; }
+  done
+  for c in 'cel update' 'cel update --check' 'cel update --check --agents' 'cel update --rollback' 'cel update --despite 0a1b2c3d' \
+           'cel update --skip-agents' 'cel update --restart-orchestrators' 'cel update --channel main' 'cel update --reconcile' \
+           'cel update --components' 'cel update --check hold' 'cel update --despite hold' 'cel update holding' \
+           'cel update hold; cel update' 'cel update lift && cel update' 'cel update hold | cel update --check' \
+           "bash -c 'cel update'" 'env -u CEL_ROLE cel update --rollback' 'cel setup'; do
+    _deny "$(_lead guard_classify lead "$c")" "lead: $c" || { rm -rf "$T"; return 1; }
+  done
+  # the refusal names the two that are its own
+  assert_contains "$(_lead guard_classify lead 'cel update')" 'update hold|lift' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # The builder does not start its own lead: core (or the owner) does.
 test_a_solo_agent_does_not_start_a_lead() {
   local c

@@ -578,6 +578,24 @@ ROWS
   [ "$bad" = 0 ] || { echo "$bad row(s) of the table failed"; return 1; }
 }
 
+# p1: hold and lift are verbs only as the first word. With any word before them the line is an update's, and an update does not know
+# them: refused before anything is done, with no hold standing. A product's lead leans on this: its guard drops an empty word
+# before it judges a line, so it reads `cel update "" hold` as `cel update hold`.
+test_p1_a_word_before_hold_or_lift_is_refused_and_updates_nothing() {
+  _uh_fixture
+  _as_agent alpha-lead
+  local verb first out rc before
+  before="$(_uh_snap)"
+  for verb in hold lift; do
+    for first in "" " " --skip-agents --restart-orchestrators --check --rollback; do
+      rc=0; out="$(cmd_update "$first" "$verb" 2>&1)" || rc=$?
+      assert_eq "$rc" 1 || { echo "cel update '$first' $verb went on: $out"; _uh_cleanup; return 1; }
+      assert_contains "$out" "unknown argument" || { echo "cel update '$first' $verb: $out"; _uh_cleanup; return 1; }
+    done
+  done
+  assert_eq "$(_uh_snap)" "$before" || { echo "a refused line changed something"; _uh_cleanup; return 1; }
+  _uh_cleanup
+}
 # p1: two modes on one line are refused with no hold as well: each of --check, --rollback, --components, --reconcile and
 # --channel names a mode, and a line that names two changed nothing before this rule (the last one won).
 test_p1_two_modes_on_one_line_are_refused_with_no_hold() {
