@@ -153,30 +153,49 @@ _gwc_keys() {
   [ "${#_GWC_KEYS[@]}" -gt 0 ]
 }
 
-# The pid of each program with a connection to the gateway's port, one a line ("?" for a connection whose program the TCP table does
-# not name). rc 1 when the table cannot be read.
-_gwc_conns() { # <port>
+# THE CONNECTIONS TO THE GATEWAY'S PORT in one look at the TCP table (ss -tnpeH, which shows each socket's owner as uid:<n>; root's show
+# none): one line each, "<look> <state> <client end> <owner or -> <pid or ->". rc 1 when the table cannot be read.
+_gwc_table() { # <port> <look>
   have ss || return 1
   local out
-  out="$(ss -tnpH 2>/dev/null)" || return 1
-  awk -v p=":$1" '
+  out="$(ss -tnpeH 2>/dev/null)" || return 1
+  awk -v p=":$1" -v look="$2" '
     $5 ~ (p "$") && ($1 == "ESTAB" || ($1 == "CLOSE-WAIT" && $0 ~ /pid=/)) {
+      owner = "-"
+      if (match($0, /uid:[0-9]+/)) owner = substr($0, RSTART + 4, RLENGTH - 4)
       n = 0; s = $0
-      while (match(s, /pid=[0-9]+/)) { print substr(s, RSTART + 4, RLENGTH - 4); s = substr(s, RSTART + RLENGTH); n++ }
-      if (!n) print "?"
+      while (match(s, /pid=[0-9]+/)) { print look, $1, $4, owner, substr(s, RSTART + 4, RLENGTH - 4); s = substr(s, RSTART + RLENGTH); n++ }
+      if (!n && $1 == "ESTAB") print look, $1, $4, owner, "-"
     }' <<<"$out"
 }
 
-# The connections to the gateway's port whose program the TCP table does not name, by their own end, that are there on two looks
-# half a second apart. One that is gone by the second look was a request that ended while it was read: it says nothing of a
-# program, and counting it would change the list the owner confirmed, again and again on a box whose requests never stop.
-_gwc_unnamed() { # <port>
-  local a b
-  a="$(_gwc_unnamed_once "$1")"; [ -n "$a" ] || return 0
-  sleep 0.5; b="$(_gwc_unnamed_once "$1")"
-  comm -12 <(sort <<<"$a") <(sort <<<"$b") | grep . || true
+# THE PROGRAMS WITH A CONNECTION TO THE GATEWAY'S PORT, read at two looks half a second apart (rc 1 when the TCP table cannot be read). It
+# prints the pid of each program NAMED at either look, one a line, so a program that opens a connection per request is listed by name, and
+# "?" once when a connection counts that no look names. A connection that is not named at either look counts when:
+#   - its owner is root's or another user's (no uid shown, or another): on EITHER look. Those are not this user's to close, and one that
+#     is gone by the second look was there;
+#   - its owner is this user's: when its own end is still there on the SECOND look. One closed by then was a request that ended while it
+#     was read: it says nothing of a program, and counting it would change the list the owner confirmed, again and again on a box whose
+#     requests never stop.
+_gwc_conns() { # <port>
+  local a b me
+  a="$(_gwc_table "$1" 1)" || return 1
+  sleep 0.5
+  b="$(_gwc_table "$1" 2)" || return 1
+  me="$(id -u)"
+  printf '%s\n%s\n' "$a" "$b" | awk -v me="$me" '
+    NF == 0 { next }
+    $5 != "-" { if (!($5 in seen)) { seen[$5] = 1; print $5 }; named[$3] = 1; next }
+    $4 == me { if ($1 == 2) mine[$3] = 1; next }
+    { other[$3] = 1 }
+    END {
+      c = 0
+      for (e in other) if (!(e in named)) c = 1
+      for (e in mine) if (!(e in named)) c = 1
+      if (c) print "?"
+    }'
 }
-_gwc_unnamed_once() { ss -tnpH 2>/dev/null | awk -v p=":$1" '$5 ~ (p "$") && $1 == "ESTAB" && !/pid=/ { print $4 }' || true; }
+
 
 # THE PIDS OF CEL'S LIVE AGENTS, one a line, from `cel agent list --json`'s rows (one JSON object a line): a Rex row's pid, or a
 # Herdr pane's foreground process (herdr pane process-info, as box.sh reads it). One whose process cannot be read is "?agent <name>".
@@ -421,7 +440,7 @@ _gwc_report() { # <keep> <since> <agent rows>
   fi
   _gwc_keys || _gwc_unread "the gateway's key" "it cannot be read, so a program that holds it cannot be told"
   if conns="$(_gwc_conns "$(gateway_port)")"; then
-    if grep -qx '?' <<<"$conns" && [ -n "$(_gwc_unnamed "$(gateway_port)")" ]; then _gwc_unread "a connection to the gateway" "its program cannot be read"; fi
+    if grep -qx '?' <<<"$conns"; then _gwc_unread "a connection to the gateway" "its program cannot be read"; fi
   else
     conns=""; _gwc_unread "the gateway's connections" "ss did not answer"
   fi
