@@ -222,7 +222,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const dirty = feed !== null && current !== null && draft !== null && !sameDraft(draft, savedDraftOf(feed))
   // the saved pools wait for an apply: applied, and a re-apply would still change an account's prefix (cel's apply_waits)
   const waits = !!feed && feed.applied === true && feed.apply_waits === true
-  const canApply = !!feed && feed.set === true && !dirty && (feed.applied === false || waits) && feed.ok === true && !working
+  const canApply = !!feed && !feed.hold && feed.set === true && !dirty && (feed.applied === false || waits) && feed.ok === true && !working
 
   const edit = (change: (d: Draft) => Draft) => {
     if (current) setDraft(change(current))
@@ -429,8 +429,14 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
           <h2 id="ac-state-h" className="vh">
             Pool state
           </h2>
-          {/* a cut apply, or a plain name still served, makes each of these untrue: its own line below says the state instead */}
-          {feed.applying_cut !== true && !(feed.applied === true && feed.served?.state === "plain") && (
+          {feed.hold && (
+            <p className="ac-warn" role="alert">
+              <b>ON HOLD:</b> {feed.hold.text}
+            </p>
+          )}
+          {/* a cut apply, or a plain name still served, makes each of these untrue: its own line below says the state instead. A hold takes
+              the place of the two that ask for Apply */}
+          {feed.applying_cut !== true && !(feed.applied === true && feed.served?.state === "plain") && !(feed.hold && (waits || !feed.applied)) && (
             <p>
               {waits
                 ? "The saved pools are not in force yet: the gateway still serves the pools applied before. Apply puts them in force."

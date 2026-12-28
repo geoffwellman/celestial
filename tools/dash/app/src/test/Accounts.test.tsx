@@ -878,6 +878,24 @@ test("b309: a gateway that does not answer is 'not known' on the page, never fin
   expect(screen.queryByRole("alert")).toBeNull()
 })
 
+test("b318: a hold on the apply is said in place of 'Apply to start', and Apply is off with every fault cleared", async () => {
+  feed = accountsFeed({ applied: false, ok: true, faults: [], hold: { text: "applying the gateway pools is on hold: pi agents would be cut off (placed by core, 2026-12-29 08:30 AEDT)." } })
+  await open()
+  expect(screen.getByRole("alert")).toHaveTextContent("ON HOLD: applying the gateway pools is on hold: pi agents would be cut off (placed by core")
+  expect(screen.queryByText(/Apply to start/)).toBeNull()
+  const apply = screen.getByRole("button", { name: "Apply" })
+  expect(apply).toHaveAttribute("aria-disabled", "true")
+  await userEvent.setup().click(apply)
+  expect(screen.queryByRole("alertdialog")).toBeNull()
+})
+
+test("b318: with no hold the same page can apply", async () => {
+  feed = accountsFeed({ applied: false, ok: true, faults: [], hold: null })
+  await open()
+  expect(screen.getByText(/Apply to start/)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Apply" })).not.toHaveAttribute("aria-disabled", "true")
+})
+
 test("b309: an apply cut off leaves a line that names both ways out, in the shell's words", async () => {
   feed = accountsFeed({ applied: false, applying_cut: true })
   await open()

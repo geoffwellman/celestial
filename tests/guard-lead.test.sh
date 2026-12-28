@@ -143,6 +143,14 @@ test_lead_holds_and_lifts_updates_and_runs_no_other_form_of_update() {
   done
   # the refusal names the two that are its own
   assert_contains "$(_lead guard_classify lead 'cel update')" 'update hold|lift' || { rm -rf "$T"; return 1; }
+  # the same two for the hold on the gateway pools' apply (b318), and nothing else of the gateway
+  for c in 'cel gateway pools hold' 'cel gateway pools hold --why "set aside: cel gateway pools --apply cuts pi off"' 'cel gateway pools lift'; do
+    assert_eq "$(_lead guard_classify lead "$c")" allow || { echo "refused: $c"; rm -rf "$T"; return 1; }
+  done
+  for c in 'cel gateway pools --apply' 'cel gateway pools --apply --despite-hold 0a1b2c3d' 'cel gateway pools --undo' 'cel gateway pools set --file x' \
+           'cel gateway pools lift; cel gateway pools --apply' 'cel gateway pools holding' 'cel gateway refresh'; do
+    _deny "$(_lead guard_classify lead "$c")" "lead: $c" || { rm -rf "$T"; return 1; }
+  done
   rm -rf "$T"
 }
 # The builder does not start its own lead: core (or the owner) does.

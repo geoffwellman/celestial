@@ -2320,6 +2320,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     return { status: {
       set: v.set, ok: v.ok, applied: v.applied, apply_waits: v.apply_waits === true,
       served: SERVED(v.served), applying_cut: v.applying_cut === true,
+      hold: isObj(v.hold) ? { text: strOf(v.hold.text) || 'applying the gateway pools is on hold' } : null,
       faults: v.faults.filter(isObj).map(FAULT), warnings: v.warnings.filter(isObj).map(FAULT),
       default_pool: strOf(v.default_pool), default_overflow: strOf(v.default_overflow),
       pools: v.pools.filter(isObj).map((p) => ({ name: strOf(p.name), accounts: ckArr(p.accounts).filter(isObj)

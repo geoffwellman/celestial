@@ -94,6 +94,8 @@ export interface AccountsFeed {
   served?: GatewayServed | null
   // an apply that was cut off (pools-applying.json is there): cel gateway pools --undo finishes it
   applying_cut?: boolean
+  // a hold on the apply (b318, cel gateway pools hold): cel's own words for who placed it and why
+  hold?: { text: string } | null
   faults: Fault[]
   warnings: Fault[]
   default_pool: string | null

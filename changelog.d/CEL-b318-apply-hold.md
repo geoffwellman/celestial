@@ -1,0 +1,2 @@
+### Added
+- `cel gateway pools hold --why "<reason>"` puts the apply of the account pools on hold, and `cel gateway pools lift` ends it (core, the plane's lead and the owner). While it stands, `--apply` refuses with the reason, the Accounts page says ON HOLD in place of "Apply to start" and its button is off, and doctor names it. The owner alone can go past it, in his own shell, with `--despite-hold <id>`. The undo is never held.

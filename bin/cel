@@ -536,6 +536,12 @@ cel - the celestial plane
                                 stop serving: a run or sandbox asks first, with
                                 --confirm <sum> (the sum the question showed); box
                                 agents are listed, each with its restart
+  cel gateway pools hold [--why "<reason>"]
+                                put the apply on hold, or see the hold: --apply
+                                refuses with the reason and the Accounts page says
+                                ON HOLD until it is lifted (core, the plane's lead
+                                and the owner). The undo is never held
+  cel gateway pools lift        lift it
   cel gateway pools set [--file f] [--check] [--dry-run] [--json]
                                 save the pool settings as JSON (owner only; --check
                                 and --dry-run are open to agents)
