@@ -191,7 +191,7 @@ command in a child.
   sleeps on inotify for the mailbox and on a pidfd for its parent, so it
   neither polls nor starts processes, and it ends the moment the parent
   does. Its lines (`INBOX <kind> from <from>: …`), its desktop notices and
-  its lock under `$XDG_RUNTIME_DIR/cel-inbox-watch/` are unchanged.
+  its lock under `$XDG_RUNTIME_DIR/cel-inbox-watch/` are unchanged, and an every-workspace watch now writes into that lock what it follows (see "What a watch follows" below).
 - **`cel inbox count --json`** prints one object, `{state, reader,
   workspace, unread, items}`, for a hook that wants the unread records
   without moving a cursor: the reader's own unread mail (by its cursor),
@@ -234,6 +234,16 @@ A watch or a wait whose mailbox cannot be read says so, once, when that has last
     cel inbox watch: the mailbox of demo cannot be read: <file>: <reason>; since <time>; it goes on trying, and if it lasts ten minutes core is told.
 
 When the mailbox can be read again it writes `cel inbox watch: the mailbox of demo can be read again (it could not be read since <time>). What came meanwhile follows.`, before the mail that came meanwhile, which is delivered once. Nothing announced before the trouble is announced again. A watch says each workspace's trouble with its own name.
+
+**A list of workspaces that cannot be read.** An every-workspace watch (`--all-workspaces`) that starts while the registry cannot be read (its file is missing, unreadable or torn, or `yq` is not on `PATH`) says so once, when that has lasted the same limit, naming the file and the reason:
+
+    cel inbox watch: the list of workspaces cannot be read: <file>: <reason>; since <time>; it goes on trying, and follows every workspace once it reads.
+
+It looks at the list again after a second, then after twice the pause each time, up to a minute, and follows every registered workspace once it reads: mail sent to any of them since the watch started is announced once, and the watch says once that the list can be read again. A list mended before the limit is not said at all. A list that cannot be read after the watch has read it changes nothing, as before: the watch keeps what it follows. A workspace named with `--workspace` is followed from the start.
+
+**What a watch follows.** An every-workspace watch with `--parent N` writes into its lock, each time what it follows changes, a line `follows` and then one workspace a line. `cel doctor` reads that and names a running watch that follows fewer workspaces than are registered, as a failure: `inbox watch of every workspace for <who> (pid <P>) follows 1 of 2 registered workspaces; not following beta`. A lock with no `follows` line (a watch from before this record) is not judged, and nor is a watch with no `--parent`, which keeps no lock. A registry change is taken at the watch's next look, which a mail write or its own timer makes, so a workspace registered while the watch is idle can be named until then.
+
+A wait names one mailbox and reads no list: a list that cannot be read changes nothing for it.
 
 `cel inbox wait` ends at that point: its line is `cel inbox wait: stopped without mail for <who> in <ws> - the mailbox of <ws> cannot be read: ...`, and it exits 4, its own status (0 is mail, 3 is stopped without mail, 1 is refused or failed). It is not started again by cel. The next wait for that reader and workspace is quiet while the trouble lasts: it goes on trying without a word, and it ends when there is mail, or when the mailbox reads again, with the "can be read again" line and exit 0. That wait's record of what it said is in cel's state folder (`${XDG_STATE_HOME:-$HOME/.local/state}/cel/inbox-trouble/`), never in the inbox folder. The record names the workspace's mailbox file and store file as they were when told (inode, mode, change time; mail added to the mailbox file does not count): a repair and a new break after it are another trouble, which the next wait tells afresh after the minute. `cel inbox read` by that reader drops the record too, and so does its age, a day, so it never silences a reader for good. A cursor or archive file that is mended and breaks again, with no wait running and nothing read in between, is the one new trouble it can keep quiet, for that day at most. The minute runs on the monotonic clock; the wall clock gives only the times the words name. agy's Stop hook sees no armed waiter after exit 4 and asks the conversation to start one (lib/agy.sh).
 

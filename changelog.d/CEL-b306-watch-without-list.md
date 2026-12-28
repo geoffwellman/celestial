@@ -1,0 +1,3 @@
+### Fixed
+- `cel inbox watch --all-workspaces` that starts while the list of workspaces cannot be read (its file missing or torn, or `yq` not on `PATH`) no longer follows only the workspace named on its own line and says nothing. After a minute it says once that the list cannot be read, naming the file and the reason, keeps trying with a growing pause up to a minute, and follows every registered workspace once the list reads, with the mail sent meanwhile announced once. This holds for mail kept in files and in a store.
+- A watch of every workspace with `--parent` says in its lock what it follows, and `cel doctor` names a running one that follows fewer workspaces than are registered. A watch from before this change keeps no such record and is not judged.

@@ -382,6 +382,10 @@ $XDG_RUNTIME_DIR/cel-inbox-watch/<who>.<N>.lock
 (`$TMPDIR`, then `/tmp`, when `XDG_RUNTIME_DIR` is unset), waiting up to
 `CEL_INBOX_WATCH_LOCK_WAIT` seconds (default 1). A second watcher that cannot
 take it exits 0 without output. The watcher exits when process `N` exits.
+With `--all-workspaces` the watcher writes into this lock what it follows,
+each time that changes: the line `follows`, then one workspace a line. Doctor
+reads it (docs/inbox.md, "What a watch follows"); a lock without that first
+line is a watcher from before it, and is not judged.
 
 **After an update.** A running watcher keeps the build it was started with. The
 steward's `old_watchers` step, each tick, sends TERM to one an agent's hook
