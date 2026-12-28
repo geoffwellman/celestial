@@ -16,6 +16,8 @@ _dt() { # -> T, SB, D (fake Daytona state); the fake Daytona up and the runtime 
   rt_fixture_install || return 1
   T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"; D="$T/daytona"
   mkdir -p "$D"
+  # Root's mail waits in the first registered workspace, so the box has one.
+  printf 'workspaces:\n  ops:\n    path: %s\n' "$T/ops" >"$XDG_DATA_HOME/cel/registry.yaml"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
   # The one key is the v0 key, which Daytona v2 takes too: this suite's sandboxes are made on v0, pinned there.
@@ -765,6 +767,7 @@ test_daytona_an_executable_is_put_beside_a_busy_one_and_renamed_over_it() {
 _fk() { # -> T, SB; the fake provider
   rt_fixture_install || return 1
   T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"
+  printf 'workspaces:\n  ops:\n    path: %s\n' "$T/ops" >"$XDG_DATA_HOME/cel/registry.yaml"
   export CEL_SANDBOX_FAKE_DIR="$T/fake" DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox" DAYTONA_API_KEY=""
   unset CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW DAYTONA_API_URL
 }

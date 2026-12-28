@@ -32,6 +32,9 @@ pub const HANDLERS: [&str; 4] = [
     "preservation-retire",
     "docker-sweep",
 ];
+/// The clean-up lane, and the folder it runs in under its workspace.
+const LANE: &str = "celestial-disk-cleanup";
+const LANE_DIR: &str = ".cel/solo/celestial/lane-disk-cleanup";
 const OUTPUT_CAP: usize = 65536;
 const CONFIG_KEYS: [&str; 9] = [
     "version",
@@ -548,10 +551,7 @@ impl Controller {
             return Ok(failed(e));
         }
         let mut env = self.env.clone();
-        env.insert(
-            "CEL_RETIRE_NOTIFY_RECIPIENT".into(),
-            "celestial-disk-cleanup".into(),
-        );
+        env.insert("CEL_RETIRE_NOTIFY_RECIPIENT".into(), LANE.into());
         for key in STRIPPED {
             env.remove(&OsString::from(key));
         }
@@ -848,14 +848,23 @@ impl Controller {
             let inbox = self.log_inbox.clone();
             let cwd = cel_inbox::pwd();
             let n = cel_inbox::notice::Notice {
-                asker: "celestial-disk-cleanup",
+                asker: LANE,
                 kind: "disk",
                 title: "System logs: growth check",
                 happened: &text,
                 group_key: "system-logs",
                 cwd: &cwd,
             };
-            match cel_inbox::notice::file(&inbox, "plane", &n) {
+            let ws = self.mail_ws(LANE);
+            let filed = if ws.is_empty() {
+                Err(
+                    "no workspace is registered, so the notice has no mailbox to wait in"
+                        .to_string(),
+                )
+            } else {
+                cel_inbox::notice::file(&inbox, &ws, &n)
+            };
+            match filed {
                 Ok(_) => {
                     state.insert("notified_at".into(), json!(now));
                     state.remove("notice_error");
@@ -928,6 +937,25 @@ impl Controller {
         logs::main_writer(&text).ok_or_else(|| "its newest lines name no program".to_string())
     }
 
+    /// The workspace the monitor's mail to `to` waits in, from the registry THIS monitor's environment names
+    /// (CEL_REGISTRY, else the box's own). An agent reads the mail of its own workspace only, so the clean-up
+    /// lane's waits where the lane runs: the workspace that holds its folder. Root's, and the lane's on a box
+    /// without one, waits in the first registered workspace, the rule cel inbox applies to root's mail. Empty
+    /// when none is registered.
+    fn mail_ws(&self, to: &str) -> String {
+        let reg = self
+            .env
+            .get(std::ffi::OsStr::new("CEL_REGISTRY"))
+            .map(PathBuf::from)
+            .unwrap_or_else(cel_inbox::registry_file);
+        let all = cel_inbox::send::registered_in(&reg);
+        all.iter()
+            .find(|(_, dir)| to == LANE && dir.join(LANE_DIR).is_dir())
+            .or(all.first())
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default()
+    }
+
     pub fn notify(
         &mut self,
         recipient: &str,
@@ -959,6 +987,9 @@ impl Controller {
             json!({"key": key, "message": message, "debt": true, "next_retry": now + 600});
         self.notifications().insert(recipient.into(), debt.clone());
         self.save()?;
+        // The workspace the alert waits in (mail_ws). Empty when none is registered: cel inbox refuses that
+        // send, and it is tried again.
+        let ws = self.mail_ws(recipient);
         let r = match self.live_cel() {
             Ok(cel) => {
                 // cel's own mail, whoever runs the monitor
@@ -976,9 +1007,9 @@ impl Controller {
                     recipient,
                     message,
                     "--from",
-                    "celestial-disk-cleanup",
+                    LANE,
                     "--workspace",
-                    "plane",
+                    ws.as_str(),
                     "--kind",
                     kind,
                 ]
@@ -992,7 +1023,7 @@ impl Controller {
         let acked = status_of(&r) == "ok"
             && r.get("output")
                 .and_then(Value::as_str)
-                .is_some_and(|o| o.contains(&format!("queued for {recipient} in plane")));
+                .is_some_and(|o| o.contains(&format!("queued for {recipient} in {ws}")));
         if acked {
             debt["debt"] = json!(false);
             debt["acked_at"] = json!(now);
@@ -1128,7 +1159,7 @@ impl Controller {
             .map_or(String::new(), |n| format!(" Growing log: {n}"));
         if deficit > 0 {
             let lane_ok = self.notify(
-                "celestial-disk-cleanup",
+                LANE,
                 "maintenance",
                 &format!(
                     "[disk maintenance] available={after}B target={TARGET}B deficit={deficit}B. \
@@ -1181,7 +1212,7 @@ impl Controller {
         }
         self.log_growth_nonfatal();
         self.notifications().remove("root");
-        self.notifications().remove("celestial-disk-cleanup");
+        self.notifications().remove(LANE);
         self.save()?;
         Ok(i32::from(failed_any))
     }

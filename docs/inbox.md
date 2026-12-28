@@ -207,6 +207,23 @@ until it restarts. Reviewer retirement, run evidence, the steward's hook
 check, `cel doctor` and orphan cleanup accept both shapes, and `cel doctor`
 says `bash watchers still running: N`; the window has closed when that is 0.
 
+## Mail to a name that is not a workspace
+
+A send names its workspace with `--workspace`, or stands in one (its folder, `CEL_INBOX_WS`, or a sandbox's own). With none of those:
+
+- **root's mail** waits in the first workspace the registry lists, the one the steward names, and core reads root in every workspace. The queued line says which.
+- **anyone else's mail is refused**: nothing is queued, the status is 1, and one line on standard error asks for `--workspace <name>`. A registry with no workspace in it refuses root's mail the same way.
+
+A name that no workspace is registered under is still queued, as it always was, and the send says so on standard error: `no workspace named 'X' is registered here: the mail waits under that name until one is`. When one registered name plainly means it, the line adds `did you mean 'Y'?`: the same name in another case, a clear prefix of at least four letters, or one or two letters off (two only for a name of eight letters or more). A name under four letters is never guessed at. Nothing is said when the registry cannot be read, or inside a sandbox.
+
+The other verbs that file mail for a person or an agent from the command line behave as follows. `cel inbox notice` refuses a name no workspace is registered under while any workspace is registered, and files without a line when none is. `cel decide ask`, `todo` and `notice` refuse a name that is neither registered nor already holding mail; `cel inbox append`, which scripts file through, says nothing.
+
+`cel inbox strays [--json]` lists each mailbox that no registered workspace is named by and that holds unread mail: its name, how many messages are unread, when the earliest of them was filed, and its recipients with how many each has not read. A message several recipients have not read is counted once. It reads only: no cursor moves and no message text is printed. Backups (`*.bak-*`) and archives (`*.archive.jsonl`) are not mailboxes. A mailbox that cannot be read, or that holds a line that is no record, is named with the reason, and the status is 1: its mail is not known, which is not the same as none. When no mailbox is found, the status is 0 and the answer says so.
+
+`cel doctor` warns once for each such mailbox: its name, how many are unread, since when, its main recipients, and the command that reads it (`cel inbox read --for <who> --workspace <name>`). The warning goes once that mail is read. Doctor's exit status does not change for it, and it asks one process for all the mailboxes. A mailbox that cannot be read is named in a warning too.
+
+Reads and upkeep that name no workspace (`cel inbox open`, `resolve`, `watch`, `prune` and the hooks' quiet look) still look at a mailbox called `default` when they stand in none; a send never does. A `default` mailbox that holds unread mail is a stray like any other.
+
 ## A mailbox that cannot be read
 
 A watch or a wait whose mailbox cannot be read says so, once, when that has lasted a minute (`CEL_INBOX_TROUBLE_SECS`, 60 by default). A minute is above every lock and commit wait cel makes: a store's busy timeout is 30 seconds, so a writer that holds the store that long is waited for and never reported. What counts as a mailbox that cannot be read: a file or store without permission, a store that is damaged or refused, a folder where the mailbox file should be, a read that gives an error. What does not: a mailbox that is not there yet, a torn or corrupt line in a file-kept mailbox (a line a writer has not finished, or one that does not parse), and a switch or a back under the watch.

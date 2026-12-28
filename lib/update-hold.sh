@@ -133,6 +133,12 @@ _uh_tell() { # <event key> <text>
   local prod ws r
   prod="$(_uh_plane_product)"
   ws="$(_uh_plane_ws)"; [ -z "$ws" ] || ws="$(ws_name "$ws" 2>/dev/null || true)"
+  # Without the plane's workspace, the first registered one: the rule cel inbox files root's mail by, and the
+  # one the steward names. Lanes and the orchestrator are refused without a name, so this one is always given.
+  if [ -z "$ws" ]; then
+    declare -F registry_names >/dev/null || . "${BASH_SOURCE[0]%/*}/registry.sh"
+    ws="$(registry_names 2>/dev/null | head -n1 || true)"
+  fi
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     CEL_SENT_BY_CEL=1 cmd_inbox send "$r" "$2" --from cel-update --kind status --fp "update-hold-$1" \

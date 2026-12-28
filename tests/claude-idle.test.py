@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import io
 import json
@@ -114,6 +115,19 @@ class IdleMailTests(unittest.TestCase):
             self.assertFalse((inbox / "demo.lane.cursor").exists())
             (inbox / "demo.lane.cursor").write_text(message["id"])
             self.assertIsNone(idle.unread(str(ROOT), self.target))
+
+    def test_a_workspace_nobody_has_is_unknown_not_empty(self):
+        # The real `cel inbox count --json` for a name no workspace is registered under and that has no mailbox:
+        # status 2, state no_workspace, no items. Nothing is known about its mail, so the hook wakes the session
+        # with the unreadable-mailbox fingerprint (the read says what is wrong), and never reads it as empty.
+        registry = self.path / "registry.yaml"
+        registry.write_text("workspaces:\n  alpha:\n    path: " + str(self.path) + "\n")
+        inbox = self.path / "inbox"
+        inbox.mkdir()
+        target = dict(self.target, workspace="gamma")
+        with patch.dict(os.environ, {"CEL_INBOX_DIR": str(inbox), "CEL_INBOX_ME": "lane", "CEL_REGISTRY": str(registry)}):
+            found = idle.unread(str(ROOT), target)
+        self.assertEqual(found, hashlib.sha256(b"unreadable-mailbox\0gamma").hexdigest())
 
     def test_an_idle_session_is_woken_across_a_switch_to_the_store_and_back(self):
         # The workspace's mail moves to its store while the session is idle with

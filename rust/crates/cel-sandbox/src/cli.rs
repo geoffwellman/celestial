@@ -1750,11 +1750,17 @@ fn result_name(p: &str) -> Result<String> {
     Ok(p.replace('/', "__"))
 }
 
-fn inbox_send(to: &str, msg: &str) -> Result<()> {
+/// Mails `to` (in `ws`, the job's workspace, or "-" for none: cel inbox then files root's mail in the first
+/// registered workspace, and refuses any other recipient without one).
+fn inbox_send(to: &str, msg: &str, ws: &str) -> Result<()> {
     let root = std::env::var_os("CEL_ROOT")
         .ok_or_else(|| Error::new("CEL_ROOT is not set: run through bin/cel"))?;
+    let mut args = vec!["inbox", "send", to, msg, "--from", "cel-sandbox"];
+    if ws != "-" {
+        args.extend(["--workspace", ws]);
+    }
     let o = std::process::Command::new(PathBuf::from(root).join("bin/cel"))
-        .args(["inbox", "send", to, msg, "--from", "cel-sandbox"])
+        .args(&args)
         .env(cel_inbox::SENT_BY_CEL, "1")
         .output()?;
     if !o.status.success() {
@@ -1789,6 +1795,15 @@ async fn dispatch(a: &Args) -> Out {
     let repo = PathBuf::from(a.need("repo")?);
     let to = a.need("to")?.to_string();
     let cmd = a.need("cmd")?.to_string();
+    let send_ws = a.one("workspace").unwrap_or("-").to_string();
+    // Mail to anyone but root waits in a workspace (cel inbox): refuse before the job runs, not after its result is made.
+    if to != "root"
+        && send_ws == "-"
+        && std::env::var_os("CEL_INBOX_WS").is_none()
+        && cel_inbox::workspace_at(&std::env::current_dir()?.to_string_lossy()).is_none()
+    {
+        bail!("cel sandbox dispatch: mail to '{to}' needs a workspace to wait in - pass --workspace <name>; nothing was run");
+    }
     let git_ref = a.one("ref").unwrap_or("HEAD").to_string();
     if git_ref.starts_with('-') {
         bail!("--ref {git_ref:?} is not a ref");
@@ -1907,7 +1922,7 @@ async fn dispatch(a: &Args) -> Out {
         Ok(rep) => v["reaper"] = to_json(&rep),
         Err(e) => v["reaper"] = json!({ "errors": [e.0] }),
     }
-    if let Err(e) = inbox_send(&to, &summary) {
+    if let Err(e) = inbox_send(&to, &summary, &send_ws) {
         v["sent"] = json!(false);
         eprintln!("cel sandbox dispatch: the result was not sent: {e}");
         return Ok((v, 1));

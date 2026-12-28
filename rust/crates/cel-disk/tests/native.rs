@@ -58,20 +58,25 @@ fn isolate(fx: &mut Fx) -> PathBuf {
     inbox
 }
 
-fn rows(inbox: &Path) -> Vec<(String, String, String)> {
-    fs::read_to_string(inbox.join("plane.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|l| {
-            let r: Value = serde_json::from_str(l).unwrap();
-            let f = |k: &str| r[k].as_str().unwrap_or("").to_owned();
-            (f("to"), f("kind"), f("message"))
+/// (workspace, to, kind, message) of the mail in the lane's workspace, then in the first registered one.
+fn rows(inbox: &Path) -> Vec<[String; 4]> {
+    ["plane", "first"]
+        .into_iter()
+        .flat_map(|ws| {
+            let text = fs::read_to_string(inbox.join(format!("{ws}.jsonl"))).unwrap_or_default();
+            text.lines()
+                .map(|l| {
+                    let r: Value = serde_json::from_str(l).unwrap();
+                    let f = |k: &str| r[k].as_str().unwrap_or("").to_owned();
+                    [ws.to_owned(), f("to"), f("kind"), f("message")]
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
-fn triple(to: &str, kind: &str, message: &str) -> (String, String, String) {
-    (to.into(), kind.into(), message.into())
+fn row(ws: &str, to: &str, kind: &str, message: &str) -> [String; 4] {
+    [ws, to, kind, message].map(String::from)
 }
 
 /// The Rust `cel inbox` itself, in this test binary: the stand-in runtime
@@ -154,8 +159,13 @@ fn notifications_reach_native_inbox_with_valid_categories_once() {
     assert_eq!(
         rows(&inbox),
         vec![
-            triple("celestial-disk-cleanup", "status", "routine maintenance"),
-            triple("root", "escalation", "owner capacity decision"),
+            row(
+                "plane",
+                "celestial-disk-cleanup",
+                "status",
+                "routine maintenance"
+            ),
+            row("first", "root", "escalation", "owner capacity decision"),
         ]
     );
     let state = fx.state();
@@ -269,8 +279,13 @@ fn alerts_arrive_through_the_live_checkout_across_a_source_update() {
     assert_eq!(
         rows(&inbox),
         vec![
-            triple("celestial-disk-cleanup", "status", "before the update"),
-            triple("root", "escalation", "after the update"),
+            row(
+                "plane",
+                "celestial-disk-cleanup",
+                "status",
+                "before the update"
+            ),
+            row("first", "root", "escalation", "after the update"),
         ]
     );
     let run = |args: &[&str]| {

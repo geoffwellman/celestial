@@ -110,7 +110,7 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
     [ -z "$(docker ps -aq --filter "label=cel.sandbox=$id")" ] || { echo "the container is still there"; exit 1; }
 
     # dispatch: a job in a fresh sandbox, its result mailed, the sandbox gone.
-    out="$("$CEL_ROOT/bin/cel" sandbox dispatch --provider local-docker --repo "$T/repo" --to widget-orch \
+    out="$("$CEL_ROOT/bin/cel" sandbox dispatch --provider local-docker --repo "$T/repo" --to widget-orch --workspace demo \
       --cmd 'wc -l <README >lines.txt && echo counted' --result lines.txt)"
     id="$(jq -r .id <<<"$out")"
     assert_eq "$(tr -d ' ' <"$XDG_DATA_HOME/cel/sandbox/results/$id/lines.txt")" 1

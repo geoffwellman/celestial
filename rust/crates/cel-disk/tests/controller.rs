@@ -321,6 +321,27 @@ fn idempotent_handlers_and_root_capacity_dedupe() {
     assert_eq!(fx.state()["observed_df_delta_bytes"], 0);
 }
 
+/// An agent reads its own workspace's mail only, core reads root's in every one: the lane's alert waits where the
+/// lane runs, root's in the first registered workspace; without the lane's folder both wait in the first.
+#[test]
+fn each_alert_waits_in_a_workspace_its_reader_reads() {
+    let ws_of = |m: &[Vec<String>]| -> Vec<String> {
+        m.iter()
+            .map(|c| c[c.iter().position(|a| a == "--workspace").unwrap() + 1].clone())
+            .collect()
+    };
+    let fx = Fx::new();
+    assert_eq!(fx.run(None), 2);
+    assert_eq!(ws_of(&fx.mail("celestial-disk-cleanup")), ["plane"]);
+    assert_eq!(ws_of(&fx.mail("root")), ["first"]);
+    drop(fx); // a fixture holds the lock the next one takes
+
+    let fx = Fx::new();
+    fs::remove_dir_all(fx.h.join("ws/plane/.cel")).unwrap();
+    assert_eq!(fx.run(None), 2);
+    assert_eq!(ws_of(&fx.mail("celestial-disk-cleanup")), ["first"]);
+}
+
 #[test]
 fn delivery_failure_and_false_ack_remain_debt() {
     let fx = Fx::new();

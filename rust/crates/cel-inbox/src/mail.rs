@@ -7,6 +7,7 @@ use cel_format::cursor::{self, Cursor};
 use cel_format::index;
 use cel_format::json::Value;
 use cel_format::mailbox::{self, Corrupt};
+use cel_format::mailboxes::Mailboxes;
 use std::cmp::Ordering;
 use std::io;
 use std::path::Path;
@@ -64,9 +65,18 @@ pub fn read_cursors(
     ws: &str,
     which: &[(&str, Option<&str>)],
 ) -> io::Result<Vec<Cursor>> {
+    read_cursors_in(&*ctx.mail, ws, which)
+}
+
+/// [`read_cursors`] over any mailboxes (a sweep of every mailbox, not the caller's).
+pub fn read_cursors_in(
+    mail: &dyn Mailboxes,
+    ws: &str,
+    which: &[(&str, Option<&str>)],
+) -> io::Result<Vec<Cursor>> {
     let mut found = Vec::new();
     for (r, rd) in which {
-        if let Some(c) = ctx.mail.cursor(ws, r, *rd)? {
+        if let Some(c) = mail.cursor(ws, r, *rd)? {
             found.push(c);
         }
     }
@@ -101,10 +111,20 @@ pub fn unread(
     who: &str,
     cursors: &[(&str, Option<&str>)],
 ) -> io::Result<Option<Unread>> {
-    let Some(idx) = ctx.mail.unread_index(ws)? else {
+    unread_in(&*ctx.mail, ws, who, cursors)
+}
+
+/// [`unread`] over any mailboxes: the same index and the same cursors, nothing moved.
+pub fn unread_in(
+    mail: &dyn Mailboxes,
+    ws: &str,
+    who: &str,
+    cursors: &[(&str, Option<&str>)],
+) -> io::Result<Option<Unread>> {
+    let Some(idx) = mail.unread_index(ws)? else {
         return Ok(None);
     };
-    let cs: Vec<Cursor> = read_cursors(ctx, ws, cursors)?;
+    let cs: Vec<Cursor> = read_cursors_in(mail, ws, cursors)?;
     let items = idx
         .items
         .into_iter()

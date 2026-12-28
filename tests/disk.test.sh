@@ -442,11 +442,11 @@ test_disk_units_compare_dropin_names_in_byte_order() {
 
 # A DISK ALERT IS DELIVERED THROUGH THE RUST INBOX. The controller's notice
 # (controller.rs `notify`) runs `$CEL_ROOT/bin/cel inbox send <recipient>
-# <message> --from celestial-disk-cleanup --workspace plane --kind
-# status|escalation` with stdout and stderr on one pipe, and counts it
-# delivered only when that exits 0 and the output holds `queued for
-# <recipient> in plane`. Here is that exact call, through bin/cel to the
-# ported `cel inbox`, for both recipients.
+# <message> --from celestial-disk-cleanup --workspace <the one its reader reads>
+# --kind status|escalation` with stdout and stderr on one pipe, and counts it
+# delivered only when that exits 0 and the output holds `queued for <recipient>
+# in <that workspace>`. Here is that exact call, through bin/cel to the ported
+# `cel inbox`, for both recipients.
 test_disk_alert_is_acknowledged_by_the_rust_inbox() {
   source "$CEL_ROOT/tests/lib/rt-fixture.sh"
   rt_fixture_install || return 1

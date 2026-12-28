@@ -233,6 +233,7 @@ declare -A _RSW_SKIP=(
   ["inbox watch"]="starts a long-running watcher; not run here"
   ["inbox whoami"]="answers 'unknown' as its value by design; no workspace named"
   ["inbox workspaces"]="lists the mailboxes; no workspace"
+  ["inbox strays"]="lists the mailboxes no workspace is registered under; no workspace, and it reads only"
   ["learn help"]="help"
   ["pages bundle"]="publishes pages; acts"
   ["pages tunnel"]="opens a public tunnel; acts"
