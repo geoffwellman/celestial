@@ -856,11 +856,21 @@ build folder and the toolchain.
 
 `cel-watchdog` embeds no commit, so the same watchdog code builds the same
 bytes at any commit, in any folder (the suite checks this). After every build,
-`cel update` compares the sha256 of its own fresh `cel-watchdog` with the one
-in root's `COMMIT`, and prints `steward guard out of date: run sudo
-/var/lib/cel/watchdog-src/bin/cel steward guard install` only when they differ -
-when the watchdog's code or the pinned compiler changed. `cel doctor` shows
-`steward guard: <commit> sha <short>, checkout: <commit>, match: yes|no`. Until you
+`cel update` and `cel doctor` compare the sha256 of the checkout's own `cel-watchdog`
+with the one in root's `COMMIT`. When they differ, they compare the source at
+the two commits, but only what root runs of it, and ask for a refresh only when
+that differs:
+
+| `cel doctor` says | When | Command shown |
+|---|---|---|
+| `match: yes` | the two are the same bytes | none |
+| `fit for use` | they differ only in what never runs as root: the check that a process is under `tests/run.sh` (asked only when the tick is not root), test modules, comments | none |
+| `match: no - what root runs differs: <files> (<newest change>)` | any other line or file of the crate, the pinned compiler or the release profile | yes |
+| `match: no - what differs cannot be told: <why>` | the checkout does not hold one of the commits, the crate has a dependency, or the suite's check is used anywhere else | yes |
+| `root's program ...` | it is missing, cannot be read, can be changed by someone other than root, or is not the one its install recorded | yes |
+
+`cel update` then prints `steward guard out of date: run sudo
+/var/lib/cel/watchdog-src/bin/cel steward guard install`. Until you
 rerun it, root keeps running its older copy; the tick touches only systemd and
 the `cel` command line, so that difference is safe. The tick also refuses a
 config whose `uid=` is not `owner=`'s uid in `/etc/passwd`.
