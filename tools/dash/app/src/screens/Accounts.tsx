@@ -378,6 +378,8 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const applyShown = applyLines(applyList)
   const applyNote = applyNotes(applyList)
   const asks = needsConfirm(applyList)
+  const ownClaude = applyList?.claude ?? []
+  const refusals = applyList?.refusals ?? []
 
   const lines: string[] = []
   const copied = copyNote(feed)
@@ -709,10 +711,10 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
         <AlertDialogBackdrop />
         <AlertDialogContent>
           <div data-slot="stack" className="ac-ask">
-            <AlertDialogTitle>{asks ? "Apply the pools and accept these?" : "Apply the pools?"}</AlertDialogTitle>
+            <AlertDialogTitle>{refusals.length > 0 ? "The pools cannot be applied yet" : asks ? "Apply the pools and accept these?" : "Apply the pools?"}</AlertDialogTitle>
             <AlertDialogDescription>
               Apply makes each pool serve only its workspaces' agents.
-              {applyShown.length > 0 ? " Read what it does to work running now:" : applyList ? " Nothing running now would lose its model." : ""}
+              {applyShown.length > 0 ? " Read what it does to work running now:" : applyList && !asks && refusals.length === 0 ? " Nothing running now would lose its model." : ""}
             </AlertDialogDescription>
             {applyShown.length > 0 && (
               <ul aria-label="What Apply would stop serving" className="ac-affected">
@@ -724,6 +726,26 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
             {applyNote.map((line, i) => (
               <p key={i}>{line}</p>
             ))}
+            {ownClaude.length > 0 && (
+              <div role="group" aria-label="Your own Claude Code" tabIndex={0} className="ac-own">
+                {ownClaude.map((entry, i) => (
+                  <div key={i}>
+                    <p>{entry.text}</p>
+                    {entry.block && <pre>{entry.block}</pre>}
+                  </div>
+                ))}
+              </div>
+            )}
+            {refusals.length > 0 && (
+              <div role="alert" className="ac-warn">
+                <p>Apply is refused until this is mended, since another account would pay for the work:</p>
+                <ul>
+                  {refusals.map((entry, i) => (
+                    <li key={i}>{entry.text}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {planText && (
               <p role="alert" className="ac-warn">
                 {planText}
@@ -731,10 +753,12 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
             )}
           </div>
           <div data-slot="row" className="ac-ask-end">
-            <AlertDialogClose>Cancel</AlertDialogClose>
-            <AlertDialogClose data-variant="solid" value="confirm" onClick={() => void apply(asks ? (plan?.confirm ?? null) : null)}>
-              {asks ? "Apply and accept these" : "Apply pools"}
-            </AlertDialogClose>
+            <AlertDialogClose>{refusals.length > 0 ? "Close" : "Cancel"}</AlertDialogClose>
+            {refusals.length === 0 && (
+              <AlertDialogClose data-variant="solid" value="confirm" onClick={() => void apply(asks ? (plan?.confirm ?? null) : null)}>
+                {asks ? "Apply and accept these" : "Apply pools"}
+              </AlertDialogClose>
+            )}
           </div>
         </AlertDialogContent>
       </AlertDialog>

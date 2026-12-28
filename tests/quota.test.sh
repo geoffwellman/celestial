@@ -9,6 +9,7 @@
 source "$CEL_ROOT/lib/common.sh"
 # The fixture box and the provider stub live in tests/lib/quota-stub.sh (shared with steward.test.sh).
 source "$CEL_ROOT/tests/lib/quota-stub.sh"
+source "$CEL_ROOT/tests/lib/gateway-helpers.sh"
 
 test_subscription_list_finds_both_providers_and_prints_no_token() {
   _quota_setup
@@ -2078,8 +2079,10 @@ test_quota_counts_overflow_only_from_the_overflow_log() {
 # unknown, never "none".
 test_quota_marks_claude_code_agents_as_not_in_a_pool() {
   _pool_box || { _pool_teardown; return 1; }
+  export CEL_PROC_DIR="$T/proc"; mkdir -p "$CEL_PROC_DIR"
+  _gwc_claude 7001 "$T/folder-own" "" "claude-opus-5-5"
   jq -nc '{result: {agents: [
-    {name: "widget-lead", agent: "claude", pane_id: "w:1", agent_status: "idle"},
+    {name: "widget-lead", agent: "claude", pid: 7001, pane_id: "w:1", agent_status: "idle"},
     {name: "gadget-orch", agent: "omp", pane_id: "w:2", agent_status: "working"},
     {name: "gizmo-orch", agent: "claude", sandbox: "sb-1", pane_id: "w:3"},
     {name: "sprocket-orch", agent: "pi", pane_id: "w:4"}]}}' > "$T/roster.json"
@@ -2103,9 +2106,12 @@ test_quota_marks_claude_code_agents_as_not_in_a_pool() {
 test_quota_groups_claude_code_by_the_launched_gateway_model() {
   _pool_box || { _pool_teardown; return 1; }
   printf '{}' > "$CEL_GATEWAY_STATE/pools-applied.json"
+  export CEL_PROC_DIR="$T/proc"; mkdir -p "$CEL_PROC_DIR"
+  _gwc_claude 7101 "$T/folder-lead" "" "personal/claude-opus-5-5" "ANTHROPIC_BASE_URL=$(gateway_url)"
+  _gwc_claude 7102 "$T/folder-gadget" "" "work/claude-sonnet-5-5" "ANTHROPIC_BASE_URL=$(gateway_url)"
   jq -nc '{result: {agents: [
-    {name:"widget-lead", agent:"claude", gateway_model:"personal/claude-opus-5-5"},
-    {name:"gadget-orch", agent:"claude", gateway_model:"work/claude-sonnet-5-5"}]}}' > "$T/roster.json"
+    {name:"widget-lead", agent:"claude", pid: 7101, gateway_model:"personal/claude-opus-5-5"},
+    {name:"gadget-orch", agent:"claude", pid: 7102, gateway_model:"work/claude-sonnet-5-5"}]}}' > "$T/roster.json"
   local out js
   js="$(cmd_quota --refresh --json 2>/dev/null)"
   assert_eq "$(jq -c '.agents_not_in_a_pool' <<<"$js")" '[]' &&

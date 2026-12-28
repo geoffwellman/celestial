@@ -458,6 +458,15 @@ _gwc_proc() { # <pid> <ppid> <program> <folder> <unit or -> [env item...]
   : >"$d/environ"
   for item in "$@"; do printf '%s\0' "$item" >>"$d/environ"; done
 }
+# A Claude Code process in the fixture process table: its argv (--settings and --model as its launch gave them) and its
+# environment items. The argv is what cel reads for the launch's own --settings and model.
+_gwc_claude() { # <pid> <folder> <--settings json or ""> <--model or ""> [env item...]
+  local pid="$1" folder="$2" settings="$3" model="$4" a=(claude)
+  _gwc_proc "$1" 1 claude "$2" - "${@:5}"
+  [ -z "$settings" ] || a+=(--settings "$settings")
+  [ -z "$model" ] || a+=(--model "$model")
+  printf '%s\0' "${a[@]}" >"$T/proc/$pid/cmdline"
+}
 # A connection to the gateway's port held by a process, as the TCP table (ss -tnpH) shows it.
 _gwc_connect() { # <pid> <program>
   printf 'ESTAB 0 0 127.0.0.1:%s 127.0.0.1:%s users:(("%s",pid=%s,fd=7))\n' "$((40000 + $1 % 20000))" "$(gateway_port)" "$2" "$1" >>"$T/ss.out"

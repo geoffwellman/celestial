@@ -2213,6 +2213,7 @@ gateway_pools_check() {
       "$(jq -r '.default_pool // "- (each profile names its pool:)"' <<<"$js")" "$(jq -r '.default_overflow // "-"' <<<"$js")"
     jq -r '.workspaces[] | select(.pool != null)
       | "  workspace \(.name): pool \(.pool) (\(if .from == "map" then "gateway.workspace_pools, strict" else .from end))"' <<<"$js"
+    _gateway_claude_route_lines
     local w; while IFS= read -r w; do [ -z "$w" ] || c_warn "$w"; done < <(jq -r '.warnings[].line' <<<"$js")
     local u; while IFS= read -r u; do [ -z "$u" ] || c_warn "$u - stops --apply until fixed"; done < <(jq -r '.unbilled[].line' <<<"$js")
   fi
@@ -2220,6 +2221,23 @@ gateway_pools_check() {
   [ "$(jq -r .ok <<<"$js")" = true ] || return 1
   [ "$(jq -r .set <<<"$js")" != true ] || c_ok "gateway pools: no fault"
   return 0
+}
+
+# WHERE EACH CLAUDE CODE AGENT'S REQUESTS GO (lib/claude-route.sh), one line each, read from its process and the files its launch
+# and its folder name. A route is said only as far as it can be read: an agent whose route is not known says why, and its
+# own login is said only when nothing sends it elsewhere.
+_gateway_claude_route_lines() {
+  declare -F _quota_claude_routes >/dev/null || . "${BASH_SOURCE[0]%/*}/quota.sh"
+  command -v cel_agent_list >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/rex.sh"
+  local roster
+  roster="$(cel_agent_list 2>/dev/null)" || return 0
+  _quota_claude_routes "$roster" 2>/dev/null | jq -r '.rows[]? | "  claude \(.name): " + (
+    if .route == "own" then "uses its own Claude login (no pool)"
+    elif .route == "door" then "goes through the gateway door"
+    elif .route == "gateway" then "goes to the gateway directly"
+      + (if .pool then " on pool \(.pool); a restart puts it behind the door" else " on no pool" end)
+    elif .route == "elsewhere" then (if .provider then "goes to another provider (" + .provider + ")" else "goes to an address that is neither the gateway nor its door" end)
+    else "its route is not known (\(.blocked_by // "unread"))" end)'
 }
 
 # One line for `cel doctor`, or nothing when no pools are set.
@@ -2835,15 +2853,22 @@ _gwa_launch_model() { # <spelling> <runtime>
 }
 
 # THE AFFECTED LIST OF AN APPLY, from the plan it would make. Sets _GWP_AFFECTED, the object {runs, sandboxes, agents,
-# unread}, each entry carrying cel's own words in text. _GWP_CONFIRM is the sum of what the owner confirms - the runs,
-# the sandboxes and the unread lines, sorted - 16 hex; _GWP_NEEDS says whether there is any of them. Box agents are
+# unread, claude...}, each entry carrying cel's own words in text. _GWP_CONFIRM is the sum of what the owner confirms - the runs,
+# the sandboxes, the unread lines and what asks for his word of his own Claude Code (_gwa_claude_words) - 16 hex; _GWP_NEEDS says
+# whether there is any of them. Box agents are
 # listed but are not in the sum: the owner is never asked about a box agent alone. A step, sandbox or agent is named
 # once: a run's step is listed with its run, and its agent is not listed again on its own.
 _gateway_affected_compute() { # <plan json>
+  declare -F claude_route_read >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
   local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp named refused row name rt ws wsn words text
   local line stops sbrs sid sag sws sst smodels rids rmodels unk what to
   keep="$(_gateway_plan_pools "$plan")"
-  _GWA_RUNS=() _GWA_SBX=() _GWA_AGT=() _GWA_UNREAD=()
+  # the owner's settings file, before the agents: one that takes its route from it is judged on his new lines too
+  local ownr _GWA_OWNER_AFTER=""
+  ownr="$(claude_route_owner_report "$(jq -r '.default_pool // empty' <<<"$(gateway_pool_settings_json)")" 2>/dev/null)" || ownr=""
+  [ -n "$ownr" ] || ownr='{"path":null,"state":"unreadable"}'
+  [ "$(jq -r '.wants // empty' <<<"$ownr")" != lines ] || _GWA_OWNER_AFTER="$(jq -c .layer_after <<<"$ownr")"
+  _GWA_RUNS=() _GWA_SBX=() _GWA_AGT=() _GWA_UNREAD=() _GWA_REFUSALS=()
   if out="$(_gateway_box_rows)"; then box="$out"; else _gwa_unread_add "the box's agents" "cel agent list cannot be read"; fi
   while IFS=$'\x1f' read -r a b c d e; do
     [ -n "$a" ] || continue
@@ -2912,6 +2937,9 @@ _gateway_affected_compute() { # <plan json>
     [ -n "$name" ] && [ "$rt" != codex ] || continue
     [ -z "$(jq -r '.sandbox // ""' <<<"$row")" ] || continue
     grep -qxF -- "$name" <<<"$matched" && continue
+    # A claude agent with a live process is read from that process (where its requests really go); one with none keeps the
+    # receipt's route, as before, since its process cannot say where it would send them.
+    if [ "$rt" = claude ] && [ -n "$(jq -r '.pid // empty' <<<"$row")" ]; then _gwa_claude_row "$row" "$keep"; continue; fi
     IFS=$'\x1f' read -r verdict sp < <(_gateway_box_verdict "$row" "$keep")
     ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
     case "$verdict" in
@@ -2956,21 +2984,183 @@ _gateway_affected_compute() { # <plan json>
   j_req="$(jq -c '.requests' <<<"$rep")"
   j_cannot="$(jq -c '.cannot_tell' <<<"$rep")"
 
-  local j_runs j_sbx j_agt j_unr
+  local j_runs j_sbx j_agt j_unr j_refusals sess projs dir
+  j_refusals="$(_gwa_arr_json "${_GWA_REFUSALS[@]+"${_GWA_REFUSALS[@]}"}")"
+  sess="$(_gwa_claude_sessions "$(jq -r '.pid // empty' <<<"$box")")"
+  projs="$({ while IFS= read -r n; do dir="$(registry_path "$n" 2>/dev/null)"; [ -z "$dir" ] || printf '%s\n' "$dir"; done < <(registry_names 2>/dev/null); } \
+    | { mapfile -t dirs; [ "${#dirs[@]}" -eq 0 ] || claude_route_project_report "${dirs[@]}"; } | jq -sc .)"
+  [ -n "$projs" ] || projs='[]'
   j_runs="$(_gwa_arr_json "${_GWA_RUNS[@]+"${_GWA_RUNS[@]}"}")"
   j_sbx="$(_gwa_arr_json "${_GWA_SBX[@]+"${_GWA_SBX[@]}"}")"
   j_agt="$(_gwa_arr_json "${_GWA_AGT[@]+"${_GWA_AGT[@]}"}")"
   j_unr="$(_gwa_arr_json "${_GWA_UNREAD[@]+"${_GWA_UNREAD[@]}"}")"
   _GWP_AFFECTED="$(jq -nc --argjson runs "$j_runs" --argjson sandboxes "$j_sbx" --argjson agents "$j_agt" --argjson unread "$j_unr" \
     --argjson programs "$j_progs" --argjson requests "$j_req" --argjson cannot "$j_cannot" \
-    '{runs: $runs, sandboxes: $sandboxes, agents: $agents, unread: $unread, programs: $programs, requests: $requests, cannot_tell: $cannot}')"
+    --argjson refusals "$j_refusals" --argjson owner "$ownr" --argjson sessions "$sess" --argjson projects "$projs" \
+    '{runs: $runs, sandboxes: $sandboxes, agents: $agents, unread: $unread, programs: $programs, requests: $requests, cannot_tell: $cannot,
+      refusals: $refusals, owner_file: ($owner | del(.layer_after)), claude_sessions: $sessions, project_files: $projects}')"
+  _GWP_AFFECTED="$(jq -c --argjson c "$(_gwa_claude_words)" '.claude = $c' <<<"$_GWP_AFFECTED")"
   # the sum leaves out each sandbox's state (an idle stop is not a change to the list the owner was shown) and each program's pid and
-  # the requests' count (both change by the minute); a program is confirmed by its name and its folder
-  _GWP_CONFIRM="$(jq -Sc '{runs, sandboxes: [.sandboxes[] | del(.state)], unread, programs: ([.programs[] | {name, folder}] | sort)}' <<<"$_GWP_AFFECTED" \
-    | sha256sum | cut -c1-16)"
+  # the requests' count (both change by the minute); a program is confirmed by its name and its folder, and of his own Claude Code
+  # what asks for his word, by its key
+  _GWP_CONFIRM="$(jq -Sc '{runs, sandboxes: [.sandboxes[] | del(.state)], unread, programs: ([.programs[] | {name, folder}] | sort),
+      claude: ([.claude[] | select(.asks) | .key] | unique)}' <<<"$_GWP_AFFECTED" | sha256sum | cut -c1-16)"
   _GWP_NEEDS=false
-  if jq -e '(.runs | length) + (.sandboxes | length) + (.unread | length) + (.programs | length) > 0' >/dev/null <<<"$_GWP_AFFECTED"; then _GWP_NEEDS=true; fi
+  if jq -e '(.runs | length) + (.sandboxes | length) + (.unread | length) + (.programs | length) + ([.claude[] | select(.asks)] | length) > 0' \
+    >/dev/null <<<"$_GWP_AFFECTED"; then _GWP_NEEDS=true; fi
   return 0
+}
+
+# THE BOX-LOGIN WORDS FOR A PROFILE WITH NO via: gateway, shared by the launch's refusal (lib/run.sh _run_box_login_refuse) and the apply
+# list, so both say it the same way.
+gateway_box_login_profile_why() { # <who> <profile>
+  printf "%s would run claude on the box's own login: profile %s has no via: gateway" "$1" "$2"
+}
+
+# CLAUDE CODE IN THE LIST (b304, lib/claude-route.sh): a box agent's route is read from its process and its folder, and judged on
+# where its requests go AFTER the apply. A work agent the box's own login or another pool would pay for is refused (_GWA_REFUSALS);
+# a refused id or omp/ is cut off, and listed. One already on its own pool's id is untouched by the apply and not listed, through
+# the door or straight to the gateway (cel gateway pools --check says which). A route that cannot be read is unread.
+_gwa_claude_row() { # <box row> <the pools the plan keeps>
+  local row="$1" keep="$2" name pid cwd ws wsn rd route model billing wp mapped dp settings verdict why restart text prof file named to dplan prov both noprof
+  name="$(jq -r '.name // ""' <<<"$row")"
+  pid="$(jq -r '.pid // empty' <<<"$row")"; cwd="$(jq -r '.cwd // ""' <<<"$row")"
+  ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
+  [ -z "$ws" ] || wsn="$(ws_name "$ws" 2>/dev/null || printf '%s' "$wsn")"
+  settings="$(gateway_pool_settings_json)"
+  mapped="$(jq -r --arg w "$wsn" '.workspace_pools[$w] // empty' <<<"$settings")"
+  dp="$(jq -r '.default_pool // empty' <<<"$settings")"
+  wp="$(_gateway_pool_of true "$mapped" "$dp")"
+  rd='{"route":"unknown","model":null,"blocked_by":"its process is not known"}'
+  [ -z "$pid" ] || rd="$(claude_route_of_pid "$pid" "$cwd")"
+  route="$(jq -r .route <<<"$rd")"; model="$(jq -r '.model // empty' <<<"$rd")"; prov="$(jq -r '.provider // empty' <<<"$rd")"
+  billing="$(claude_route_billing "$route" "$model" "$wp")"
+  verdict="$(claude_route_judge "$route" "$billing" "$wp")"
+  # An agent that is refused or cut now may take its model from the owner's file. With the new lines of that file it would work
+  # again, on his pool: that is another account paying for its work, so it is refused here.
+  local later=""
+  if [ "$route" = gateway ] && [ -n "${_GWA_OWNER_AFTER:-}" ] && [ "$verdict" != refuse ]; then
+    local _CLAUDE_ROUTE_OWNER_LAYER="$_GWA_OWNER_AFTER" rd2 b2
+    rd2="$(claude_route_of_pid "$pid" "$cwd")"
+    b2="$(claude_route_billing "$(jq -r .route <<<"$rd2")" "$(jq -r '.model // empty' <<<"$rd2")" "$wp")"
+    if [ "$(claude_route_judge "$(jq -r .route <<<"$rd2")" "$b2" "$wp")" = refuse ]; then
+      verdict=refuse billing="$b2" later=" once your settings file has its new lines"
+    fi
+    _CLAUDE_ROUTE_OWNER_LAYER=""
+  fi
+  # the restart line is the receipt path's: the model its line starts it on is respelled when the launch would refuse it as it stands
+  IFS=$'\t' read -r _ named < <(_gateway_row_named "$row")
+  to="$(_gwa_launch_model "$named" claude)"
+  restart="$(_gwa_restart_of "$row" "$([ "$to" = "$named" ] || printf '%s' "$to")")"
+  dplan=""
+  if [ -n "$named" ] && [ -z "$to" ]; then dplan="; that line starts it on $named again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi
+  case "$verdict" in
+    refuse)
+      declare -F profile_get >/dev/null 2>&1 || { . "${BASH_SOURCE[0]%/*}/workspace.sh"; . "${BASH_SOURCE[0]%/*}/profiles.sh"; }
+      prof="$(jq -r '(.relaunch // []) as $a | ($a | index("--profile")) as $i | if $i == null then "" else ($a[$i + 1] // "") end' <<<"$row")"
+      # The receipt may say the gateway while the process, read whole, says the box's own login: the process wins, the apply refuses,
+      # and the row says both.
+      both=""
+      if [ "$billing" = box-login ] && [ -n "$(jq -r '.gateway_model // empty' <<<"$row")" ]; then
+        both=" Its receipt says it was sent to the gateway, but its process says the box's own login, which is the one paid for."
+      fi
+      if [ "$billing" = box-login ] && [ -n "$prof" ] && [ -n "$ws" ] && [ "$(profile_get "$ws" "$prof" via 2>/dev/null)" != gateway ]; then
+        declare -F _run_profile_file >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/run.sh"
+        file="$ws/$(_run_profile_file "$ws" "$prof")"
+        text="$(gateway_box_login_profile_why "$name" "$prof") (workspace $wsn). Fix: add \`via: gateway\` to profile $prof in $file, then restart it and run this again.$both"
+        _GWA_REFUSALS+=("$(jq -nc --arg n "$name" --arg t "$text" --arg w "$wsn" --arg p "$prof" --arg f "$file" \
+          '{name: $n, text: $t, workspace: $w, profile: $p, file: $f}')")
+        return 0
+      fi
+      case "$billing" in
+        box-login) why="would be paid for by its own login" ;;
+        elsewhere) why="would be paid for by an address that is neither the gateway nor its door"
+          [ -z "$prov" ] || why="would be paid for by another provider ($prov)" ;;
+        pool:*) why="would be paid for by pool ${billing#pool:}$later, and its workspace bills $wp" ;;
+      esac
+      noprof=""; [ "$billing" = box-login ] && [ -z "$prof" ] && noprof="; its launch names no profile"
+      text="$name $why (workspace $wsn$noprof). Fix: restart it on a profile with via: gateway, so its requests go through the door, then run this again.$both"
+      _GWA_REFUSALS+=("$(jq -nc --arg n "$name" --arg t "$text" '{name: $n, text: $t}')") ;;
+    cut)
+      text="$name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${restart:+: $restart}$dplan"
+      _GWA_AGT+=("$(jq -nc --arg n "$name" --arg ws "$ws" --arg m "$model" --arg r "$restart" --arg t "$text" \
+        '{name: $n, runtime: "claude", workspace: $ws, model: $m, restart: ($r | if . == "" then null else . end), text: $t}')") ;;
+    unknown)
+      _gwa_unread_add "agent $name" "its route is not known ($(jq -r '.blocked_by // "unread"' <<<"$rd"))" ;;
+  esac
+}
+
+# THE OWNER'S OWN CLAUDE CODE SESSIONS, the ones cel did not start: each live claude process outside cel's receipts, by its folder
+# and its route. A claude that an agent of cel's or another claude started is its parent's, not a session of his. It refuses
+# nothing; the apply's list names it. Only the folder and the route go into the sum.
+_gwa_claude_sessions() { # <box pids, one a line> -> a JSON array
+  local d pid folder rd route model billing peer comm stat up out='[]' root="${CEL_PROC_DIR:-/proc}"
+  for d in "$root"/[0-9]*; do
+    comm=""; { IFS= read -r comm <"$d/comm"; } 2>/dev/null || true
+    [ "$comm" = claude ] || continue
+    pid="${d##*/}"
+    grep -qxF -- "$pid" <<<"$1" && continue
+    up="$pid"
+    while :; do
+      stat=""; { IFS= read -r stat <"$root/$up/stat"; } 2>/dev/null || break
+      stat="${stat##*) }"; read -r _ up _ <<<"$stat"
+      [ "${up:-0}" -gt 1 ] 2>/dev/null || break
+      grep -qxF -- "$up" <<<"$1" && continue 2
+      comm=""; { IFS= read -r comm <"$root/$up/comm"; } 2>/dev/null || true
+      [ "$comm" != claude ] || continue 2
+    done
+    folder="$(readlink "$d/cwd" 2>/dev/null || true)"
+    rd="$(claude_route_of_pid "$pid" "$folder")"
+    route="$(jq -r .route <<<"$rd")"; model="$(jq -r '.model // ""' <<<"$rd")"
+    billing="$(claude_route_billing "$route" "$model" "")"
+    peer="$(claude_route_peer "$pid")"
+    out="$(jq -c --arg f "$folder" --arg r "$route" --arg m "$model" --arg b "$billing" --arg p "$peer" \
+      '. + [{folder: $f, route: $r, model: ($m | if . == "" then null else . end), billing: $b, peer: $p}]' <<<"$out")"
+  done
+  printf '%s' "$out"
+}
+
+# THE WORDS ON THE OWNER'S OWN CLAUDE CODE, from _GWP_AFFECTED: his settings file, his running sessions, the project files. The
+# terminal, a re-apply that waits and the Accounts screen show these same entries, so he is asked for nothing he has not seen:
+#   text   the line; block: lines of a file to show as they are, or null
+#   asks   whether it needs his word: his file has lines to change, cannot be read or cannot be named a pool; a session of his that
+#          would be refused, or whose route is not known. What the apply does not touch is said, and asks nothing.
+#   key    what the sum of the list holds of it; it does not change by the minute, or with a second session in a folder
+_gwa_claude_words() {
+  local shape before="" after=""
+  if [ "$(jq -r '.owner_file.wants // empty' <<<"$_GWP_AFFECTED")" = lines ]; then
+    shape='def file($env; $model): .owner_file as $o | {env: ($env + reduce $o.secrets[] as $k ({}; . + {($k): "........"}))}
+      + (if $model == null then {} else {model: $model} end) + (if $o.helper then {apiKeyHelper: "........"} else {} end);'
+    before="$(jq "$shape file(.owner_file.before; .owner_file.top_model)" <<<"$_GWP_AFFECTED")"
+    after="$(jq "$shape file(.owner_file.after; .owner_file.top_after)" <<<"$_GWP_AFFECTED")"
+  fi
+  jq -c --arg before "$before" --arg after "$after" '
+    def said($text): {text: $text, block: null, asks: false, key: null};
+    def asked($text; $key): {text: $text, block: null, asks: true, key: $key};
+    (.owner_file | ("Your Claude Code settings file " + (.path // "")) as $file
+      | if .state == "absent" then empty
+        elif .state != "ok" then asked("\($file) cannot be read, so cel cannot tell where your own Claude Code goes."; "file:unreadable")
+        elif .wants == "pool" then asked("\($file) sends to the gateway, and no default pool is set (gateway.default_pool), so cel cannot name its lines: your own Claude Code is refused from then on."; "file:no pool")
+        elif .wants == "lines" then
+          (asked("\($file) sends to the gateway with these lines, which it refuses from then on (the token and key are shown as dots):"; "file:\([.path, .before, .after, .top_model, .top_after] | tojson)") | .block = $before),
+          (said("Change them to these, on pool \(.pool); the token and key stay as they are:") | .block = $after),
+          said("In each open or resumed session, choose the model once with /model \(.pool)/<id>, or start a new one. /model also writes that choice into this file as your default.")
+        elif .route == "door" or .route == "gateway" then said("\($file) has its lines on a pool already.")
+        else said("\($file) sends to " + (if .route == "own" then "Anthropic on its own login" elif .provider then "another provider (\(.provider))" else "another address" end)
+          + ", which the apply does not touch: leave it as it is.") end),
+    (.claude_sessions[] | (.billing == "omp" or .billing == "bare") as $cut | (.route == "unknown" or .billing == "unknown") as $dark
+      | ("Your Claude Code in \(.folder) goes to " + ({door: "the door of the gateway", gateway: "the gateway",
+            own: "Anthropic on its own login", elsewhere: "another address"}[.route] // "a place cel cannot read")
+          + (if $cut then "; refused from then on" elif (.billing | startswith("pool:")) then "; bills " + (.billing | ltrimstr("pool:")) else "" end)
+          + (if (.peer == "door" or .peer == "gateway" or .peer == "elsewhere") and .peer != .route
+             then "; its open connection goes to " + ({door: "the door", gateway: "the gateway"}[.peer] // "another address") else "" end) + ".") as $text
+      | if $cut or $dark then asked($text; "session:\(.folder):\(.route)") else said($text) end),
+    (.project_files[] | said("Project file \(.path) sets \(.keys | join(", "))"
+      + (if .address then " (address \(.address))" else "" end) + (if .model then " (model \(.model))" else "" end) + "."))' <<<"$_GWP_AFFECTED" | jq -sc .
+}
+_gwa_say_claude() {
+  local t
+  while IFS= read -r t; do _gwp_say "$t"; done < <(jq -r '.claude[] | .text, ((.block // empty) | split("\n")[] | "  " + .)' <<<"$_GWP_AFFECTED")
 }
 
 # The list in words, one line each - runs, sandbox agents, programs cel did not start, sources that cannot be read, then box agents -
@@ -3012,6 +3202,7 @@ _gwa_refuse_unconfirmed() {
 _gwa_refuse_changed() {
   _GWP_LIST_CHANGED=true
   _gwa_say_list "The list has changed since it was shown. This is what the apply would stop serving now:"
+  _gwa_say_claude
   _gwp_err "nothing applied: the list changed, or --confirm does not match it - read the list above, then cel gateway pools --apply --confirm $_GWP_CONFIRM"
   return 1
 }
@@ -3060,6 +3251,15 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   _gwp_say "$(jq -r '.[] | "  claude \(.id): prefix \(if .prefix == "" then "-" else .prefix end) -> \(.pool)\(if .prefix == .pool then " (already)" else "" end)"' <<<"$plan")"
   _gateway_affected_compute "$plan"
   _gwa_say_list "The apply would stop serving these - each is named, with what happens to it:"
+  _gwa_say_claude
+  if [ "$(jq '.refusals | length' <<<"$_GWP_AFFECTED")" -gt 0 ]; then
+    _gwp_say "Refused: a Claude Code agent of a workspace that bills a pool would be paid for by another account, or by the box's own login:"
+    while IFS= read -r t; do _gwp_say "  $t"; done < <(jq -r '.refusals[].text' <<<"$_GWP_AFFECTED")
+    if [ "$dry" != 1 ]; then
+      _gwp_err "nothing applied: $(jq -r '[.refusals[].text] | join(" ")' <<<"$_GWP_AFFECTED")"
+      return 1
+    fi
+  fi
   if [ "$dry" = 1 ]; then
     _gwp_say "  then: write $(gateway_pools_applied_file), rewrite $(gateway_config_file) with force-model-prefix: true (an unprefixed claude id is refused), forget the kept model catalog"
     _gwp_say "  dry run: nothing was changed"
@@ -3313,6 +3513,7 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
       if [ "$_GWP_NEEDS" = true ]; then
         if [ "$_GWP_WAITS" = true ]; then
           _gwa_say_list "The re-apply waits. Applying the saved pools would stop serving these:"
+          _gwa_say_claude
           _gwp_say "pools stay applied on their old membership until you apply: read the list above, then cel gateway pools --apply --confirm $_GWP_CONFIRM"
         fi
       else
