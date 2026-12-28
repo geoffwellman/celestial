@@ -87,11 +87,124 @@ test_gateway_pools_undo_needs_no_model_door_or_dashboard() {
   _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
   _gu_clear_log
   local rc=0
-  GW_DOOR_DOWN=1 GW_MODELS_DOWN=1 cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
-  [ "$rc" = 0 ] || { echo "undo failed with the gateway refusing every name"; _gw_teardown; return 1; }
-  ! grep -q '/v1/models' "$T/curl.argv" || { echo "undo asked the gateway for its models"; _gw_teardown; return 1; }
+  # every model request is refused (the chat paths are not asked at all), and the door does not answer
+  GW_DOOR_DOWN=1 cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { echo "undo failed with the door down"; _gw_teardown; return 1; }
+  ! grep -qE '/v1/(messages|chat|responses)' "$T/curl.argv" || { echo "undo sent a model request"; _gw_teardown; return 1; }
   ! grep -q ':8319' "$T/curl.argv" || { echo "undo asked the door"; _gw_teardown; return 1; }
   assert_eq "$(_gu_prefix "$F1")" ""
+  _gw_teardown
+}
+
+# --- the running gateway's switch (measured, claude-facts/q12): the file is not read by a running gateway, the PUT is ---
+
+# On main there is no switch: a plain claude id is still listed after an apply, whatever the file says.
+test_gateway_pools_apply_leaves_no_plain_claude_id_served_on_the_running_gateway() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local names
+  names="$(_gateway_models_json_raw | jq -r '.data[].id')"
+  ! grep -qx 'claude-opus-5-5' <<<"$names" || { echo "a plain claude id is served after the apply"; _gw_teardown; return 1; }
+  assert_contains "$names" "work/claude-opus-5-5"
+  assert_eq "$(cat "$T/live-force")" true
+  _gw_teardown
+}
+
+# The switch refused: nothing patched, nothing applied, no record left behind, rc 1.
+test_gateway_pools_apply_with_a_refused_switch_patches_nothing() {
+  _gu_setup
+  _gu_clear_log
+  local rc=0 out
+  out="$(GW_SWITCH_FAIL=1 cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an apply with a refused switch reported success"; _gw_teardown; return 1; }
+  [ ! -s "$T/curl.body" ] || { echo "a refused switch was followed by a PATCH"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_applied_file)" ] && [ ! -e "$(gateway_pools_applying_file)" ] \
+    || { echo "a refused switch left a record"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" ""
+  _gw_teardown
+}
+
+# The second PATCH fails: the first is put back, the switch goes back, nothing is applied.
+test_gateway_pools_apply_a_failed_second_patch_puts_the_first_and_the_switch_back() {
+  _gu_setup
+  _gu_fail_one "$F2"
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  _gu_unfail
+  [ "$rc" != 0 ] || { echo "a failed PATCH reported success"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" ""
+  assert_eq "$(cat "$T/live-force")" false
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "a failed apply wrote the applied file"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A gateway that takes the PUT and still lists a plain name: the apply is not called applied, and the restart is named.
+test_gateway_pools_apply_a_gateway_that_still_lists_a_plain_name_is_not_called_applied() {
+  _gu_setup
+  local rc=0 out
+  out="$(GW_PLAIN_ALWAYS=1 cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an apply the gateway still contradicts was called applied"; _gw_teardown; return 1; }
+  assert_contains "$out" "NOT confirmed"
+  assert_contains "$out" "restart"
+  _gw_teardown
+}
+
+# The undo: the same three.
+test_gateway_pools_undo_with_a_refused_switch_patches_nothing() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_clear_log
+  local rc=0
+  GW_SWITCH_FAIL=1 cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "an undo with a refused switch reported success"; _gw_teardown; return 1; }
+  [ ! -s "$T/curl.body" ] || { echo "a refused switch was followed by a PATCH"; _gw_teardown; return 1; }
+  [ -e "$(gateway_pools_undo_file)" ] || { echo "a refused switch lost the undo record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_gateway_pools_undo_a_failed_second_patch_keeps_the_first_and_the_switch_off_and_a_second_run_finishes() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_fail_one "$F2"
+  local rc=0
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  _gu_unfail
+  [ "$rc" != 0 ] || { echo "a failed PATCH reported success"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" ""
+  assert_eq "$(cat "$T/live-force")" false
+  [ -e "$(gateway_pools_undo_file)" ] || { echo "the cut undo kept no record"; _gw_teardown; return 1; }
+  rc=0; cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { echo "the second run did not finish"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" ""
+  [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the finished undo kept its record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_gateway_pools_undo_a_gateway_that_still_lists_a_pool_name_is_not_called_undone() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local rc=0 out
+  out="$(GW_STALE_NAMES="work personal" cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  # the switch took effect, but the gateway still serves the pool names the accounts have left: the look does not pass
+  [ "$rc" != 0 ] || { echo "an undo the gateway contradicts was called undone"; _gw_teardown; return 1; }
+  assert_contains "$out" "NOT confirmed"
+  [ -e "$(gateway_pools_undo_file)" ] || { echo "the unconfirmed undo lost its record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# An undo after an apply cut off between the switch and the last PATCH: the record is the apply's own (pools-applying.json).
+test_gateway_pools_undo_after_an_apply_cut_between_the_switch_and_the_last_patch_finishes_it() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  mv "$(gateway_pools_applied_file)" "$(gateway_pools_applying_file)"
+  jq '.prefix = ""' "$(gateway_auth_dir)/$F2" >"$T/f2.tmp" && mv "$T/f2.tmp" "$(gateway_auth_dir)/$F2"
+  local rc=0
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { echo "the undo of a cut apply did not finish"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" ""
+  assert_eq "$(_gu_prefix "$F3")" ""
+  assert_eq "$(cat "$T/live-force")" false
+  [ ! -e "$(gateway_pools_applying_file)" ] || { echo "the cut apply's record is still there"; _gw_teardown; return 1; }
   _gw_teardown
 }
 
