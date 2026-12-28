@@ -433,6 +433,22 @@ test_apply_refuses_a_gateway_route_asked_for_another_pools_id() {
   _cr_teardown
 }
 
+# ANOTHER PROVIDER, OR ANOTHER ADDRESS, PAYS: refused too, and each is named once.
+test_apply_refuses_a_work_agent_another_provider_or_address_would_pay_for() {
+  _cr_setup
+  _cr_rex widget-lead "$WS" '["agent","start","solo","--product","widget"]' >/dev/null
+  local out why set
+  while IFS=$'\t' read -r set why; do
+    _cr_env "$CR_PID" "$set"
+    out="$(cmd_gateway pools --apply 2>&1)" && { echo "the apply went ahead: $out"; _cr_teardown; return 1; }
+    assert_contains "$out" "widget-lead would be paid for by $why (workspace " || { printf '%s\n' "$out"; _cr_teardown; return 1; }
+  done <<'EOF'
+CLAUDE_CODE_USE_BEDROCK=1	another provider (CLAUDE_CODE_USE_BEDROCK)
+ANTHROPIC_BASE_URL=http://example.test/v1	an address that is neither the gateway nor its door
+EOF
+  _cr_teardown
+}
+
 # THE RIGHT POOL, ASKED FOR DIRECTLY, IS NEITHER REFUSED NOR LISTED. The account is the workspace's own and the apply changes nothing for it.
 test_apply_does_not_name_an_agent_already_on_its_own_pool() {
   _cr_setup

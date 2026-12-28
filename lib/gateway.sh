@@ -3074,7 +3074,8 @@ _gwa_claude_row() { # <box row> <the pools the plan keeps>
       fi
       case "$billing" in
         box-login) why="would be paid for by its own login" ;;
-        elsewhere) why="would be paid for by ${prov:+another provider ($prov)}${prov:-an address that is neither the gateway nor its door}" ;;
+        elsewhere) why="would be paid for by an address that is neither the gateway nor its door"
+          [ -z "$prov" ] || why="would be paid for by another provider ($prov)" ;;
         pool:*) why="would be paid for by pool ${billing#pool:}$later, and its workspace bills $wp" ;;
       esac
       noprof=""; [ "$billing" = box-login ] && [ -z "$prof" ] && noprof="; its launch names no profile"
