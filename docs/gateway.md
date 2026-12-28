@@ -319,6 +319,15 @@ sends to his own login, another address or another provider is said to be left a
 gets no lines: an id on a pool is refused there. His running sessions are named by folder;
 one that would be refused asks for his word too. Nothing writes his file.
 
+A model may stand there backwards. Claude Code takes only names that begin with `claude-`,
+so the gateway lists every other one to it as `claude-fable-5-dd-` and the id written
+backwards, and `/model` saves that: `claude-fable-5-dd-6-5-supo-edualc/pmo` is
+`omp/claude-opus-5-6`. cel reads it as the id it means, for his file and for an agent. A
+model of the Codex accounts is in no pool: its plain id is served after the apply as before,
+and an `omp/` before it is taken off. A model name that cel cannot read (a spelling it does
+not know, a pool that is not there) is never passed over: cel says that it cannot tell, and
+the apply refuses until his file, his session or the agent names one it can.
+
 A run or sandbox that is over is not listed. On a terminal the apply prints the list and
 asks one plain yes or no question, default no. Without a terminal and without a
 confirmation it refuses, changing nothing, and says to run `cel gateway pools --apply

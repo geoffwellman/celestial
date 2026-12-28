@@ -10,7 +10,7 @@
 #          route: door | gateway | elsewhere | own | unknown
 #          model: the id asked for; an alias (opus, sonnet...) is looked up in the lines that say what it stands for
 #   claude_route_of_pid <pid> <cwd>   the same for a live process (its argv and environment, read as cel reads them)
-#   claude_route_billing <route> <model> <workspace pool>   what the request bills: pool:<p> | omp | bare | box-login | elsewhere | unknown
+#   claude_route_billing <route> <model> <workspace pool>   what the request bills: pool:<p> | omp | bare | unpooled | strange | box-login | elsewhere | unknown
 #   claude_route_judge <route> <billing> <workspace pool>   refuse | cut | served | none | unknown, and why it matters
 #   claude_route_owner_report <default pool>                the owner's settings file: its lines as they are and as they would be
 #   claude_route_project_report <workspace dir...>           project settings files that set a route key, by path and key
@@ -45,13 +45,22 @@ _CLAUDE_ROUTE_SHOWN_JQ='
     else gsub("[[:cntrl:]]"; "") | capture("^(?<s>[A-Za-z][A-Za-z0-9+.-]*://)?(?<r>.*)$")
       | (.r | sub("^[^/]*@"; "") | sub("[?#].*$"; "") | sub("/+$"; "") | sub("^localhost(?=[:/]|$)"; "127.0.0.1")) as $r
       | if ($r | contains("@")) then "an address that cel does not show" else (.s // "") + $r end end;'
+# A MODEL AS THE GATEWAY LISTS IT TO CLAUDE CODE. Claude Code takes only names that begin with claude-, so the gateway gives it
+# every other one as claude-fable-5-dd- and the id written backwards, and turns it back when it is asked for (CLIProxyAPI,
+# internal/client/claude/models). /model saves that form: omp/<id> or <pool>/<id> may stand so in a settings file, a launch or an
+# environment. It is turned back in the jq that first reads it, so every judgement is on the id that is asked for. What stands
+# behind it, Claude Code's [1m] or a thinking level in brackets, was never backwards.
+_CLAUDE_ROUTE_PLAIN_JQ='
+  def plain: if type != "string" then .
+    else (capture("^claude-fable-5-dd-(?<id>.+?)(?<tail>\\([^()]*\\))?(?<ctx>\\[1m\\])?$") // null) as $m
+      | if $m == null then . else ($m.id | explode | reverse | implode) + ($m.tail // "") + ($m.ctx // "") end end;'
 # The lines that say what an alias stands for.
 _CLAUDE_ROUTE_ALIAS_LINES='{"opus":"ANTHROPIC_DEFAULT_OPUS_MODEL","sonnet":"ANTHROPIC_DEFAULT_SONNET_MODEL","haiku":"ANTHROPIC_DEFAULT_HAIKU_MODEL","fable":"ANTHROPIC_DEFAULT_FABLE_MODEL"}'
 
 # One settings object as a layer: its env's address and models, its top-level model, and whether it holds a token, a key or a
 # helper (presence only). A file that is not a JSON object, or whose env is not one, is unreadable.
-_CLAUDE_ROUTE_LAYER_JQ="$_CLAUDE_ROUTE_SHOWN_JQ"'
-  def val($v): if ($v | type) == "string" and $v != "" then $v else null end;
+_CLAUDE_ROUTE_LAYER_JQ="$_CLAUDE_ROUTE_SHOWN_JQ$_CLAUDE_ROUTE_PLAIN_JQ"'
+  def val($v): if ($v | type) == "string" and $v != "" then ($v | plain) else null end;
   if type != "object" or ((.env // {}) | type) != "object" then {state: "unreadable"}
   else (.env // {}) as $e
     | {state: "ok", address: ($e.ANTHROPIC_BASE_URL | shown), env_model: val($e.ANTHROPIC_MODEL), top_model: val(.model),
@@ -84,10 +93,10 @@ _claude_route_file_layer() { # <file or "">
 _claude_route_environ() { # <pid>
   local f="${CEL_PROC_DIR:-/proc}/$1/environ"
   [ -r "$f" ] || { printf '{"state":"unknown"}'; return 0; }
-  tr '\0' '\n' <"$f" 2>/dev/null | jq -Rsc --argjson elsewhere "$(_claude_route_elsewhere)" "$_CLAUDE_ROUTE_SHOWN_JQ"'
+  tr '\0' '\n' <"$f" 2>/dev/null | jq -Rsc --argjson elsewhere "$(_claude_route_elsewhere)" "$_CLAUDE_ROUTE_SHOWN_JQ$_CLAUDE_ROUTE_PLAIN_JQ"'
     split("\n") as $l
     | def v($k): ([$l[] | select(startswith($k + "=")) | .[($k | length) + 1:]] | .[0]) // null;
-      def val($x): if $x == null or $x == "" then null else $x end;
+      def val($x): if $x == null or $x == "" then null else ($x | plain) end;
       {state: "ok", address: (v("ANTHROPIC_BASE_URL") | shown), env_model: val(v("ANTHROPIC_MODEL")), top_model: null,
        alias: ('"$_CLAUDE_ROUTE_ALIAS_LINES"' | map_values(val(v(.)))),
        provider: ([$elsewhere[] | select(((v(.) // "") | length) > 0)] | .[0]),
@@ -119,7 +128,7 @@ claude_route_read() { # <cwd> <launch --settings json | "" | -> <launch --model 
       if [ -n "${_CLAUDE_ROUTE_OWNER_LAYER:-}" ]; then printf '%s\n' "$_CLAUDE_ROUTE_OWNER_LAYER"
       else _claude_route_file_layer "$owner/settings.json"; echo; fi
       printf '%s\n' "$shell"; } | jq -cs --arg model "$model" \
-    --argjson env_order "$_CLAUDE_ROUTE_ENV_ORDER" --argjson top_order "$_CLAUDE_ROUTE_TOP_ORDER" "$_CLAUDE_ROUTE_SHOWN_JQ"'
+    --argjson env_order "$_CLAUDE_ROUTE_ENV_ORDER" --argjson top_order "$_CLAUDE_ROUTE_TOP_ORDER" "$_CLAUDE_ROUTE_SHOWN_JQ$_CLAUDE_ROUTE_PLAIN_JQ"'
     {launch: .[0], local: .[1], project: .[2], owner: .[3], shell: .[4]} as $layers
     | def pick(f; $order):
         reduce $order[] as $k ({done: false, from: null, value: null, blocked: null};
@@ -129,7 +138,7 @@ claude_route_read() { # <cwd> <launch --settings json | "" | -> <launch --model 
               else . end end);
       pick(.address; $env_order) as $addr
     | pick(.provider; $env_order) as $prov
-    | (if $model != "" then {done: true, value: $model, from: "--model", blocked: null}
+    | (if $model != "" then {done: true, value: ($model | plain), from: "--model", blocked: null}
        else pick(.env_model; $env_order) as $em
          | if $em.value != null or $em.blocked != null then $em else pick(.top_model; $top_order) end end) as $asked
     # An alias is what its line says, picked as every env key is. opusplan and best run on two: they are looked up when both
@@ -185,7 +194,9 @@ claude_route_of_pid() { # <pid> <cwd>
 }
 
 # What a request bills, from its route and its model spelling. The workspace's pool answers for the door; a model names its pool
-# (gateway_model_pool); the omp/ spelling is the gateway's omp route, which no pool keeps.
+# (gateway_model_pool); the omp/ spelling is the gateway's omp route, which no pool keeps. A plain id of the Codex accounts is
+# unpooled: they are in no pool, and the gateway serves it after the apply as before. Any other name is strange: a spelling cel does
+# not know, or a pool that is not there. It is never passed over (the list says that cel cannot tell, and the apply refuses).
 claude_route_billing() { # <route> <model> <workspace pool>
   declare -F gateway_model_pool >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway.sh"
   local route="$1" model="$2" pool
@@ -196,7 +207,18 @@ claude_route_billing() { # <route> <model> <workspace pool>
       elif [[ "$model" == "$GATEWAY_OMP_PREFIX"/* ]]; then printf omp
       else
         pool="$(gateway_model_pool "$model")"
-        if [ -n "$pool" ]; then printf 'pool:%s' "$pool"; else printf bare; fi
+        if [ -n "$pool" ]; then printf 'pool:%s' "$pool"
+        else
+          local bare="${model%"[1m]"}"; [[ "$bare" != *"("*")" ]] || bare="${bare%"("*}"
+          case "$bare" in
+            opus|sonnet|haiku|fable|opusplan|best|default|inherit) printf bare ;;
+            "$GATEWAY_OMP_PROVIDER"/*|ompgw-claude/*|ompgw/claude/*) printf bare ;;
+            claude-fable-5-dd-*|*[!A-Za-z0-9._:-]*) printf strange ;;
+            claude-*) printf bare ;;
+            gpt-*|codex-*|o[0-9]*) printf unpooled ;;
+            *) printf strange ;;
+          esac
+        fi
       fi ;;
     own) printf box-login ;;
     elsewhere) printf elsewhere ;;
@@ -207,9 +229,11 @@ claude_route_billing() { # <route> <model> <workspace pool>
 # What the reading means for an apply, judged on where the requests go after it. The files are read as they are, since the apply
 # changes none; the caller asks once more with the owner's file as his new lines make it (_CLAUDE_ROUTE_OWNER_LAYER):
 #   refuse   the box's own login or an address that is neither gateway nor door, or the gateway asked directly for another
-#            pool's id, for a workspace that bills a pool: the work would be paid by a personal or another account
+#            pool's id, for a workspace that bills a pool: the work would be paid by a personal or another account; or a model
+#            name that cel cannot read, so that it cannot tell who would pay
 #   cut      omp/ or a bare id: the gateway refuses it after the apply (listed, not refused)
-#   served   the workspace's own pool, through the door or straight to the gateway: the apply changes nothing for it
+#   served   the workspace's own pool, through the door or straight to the gateway, or a model that is in no pool: the apply
+#            changes nothing for it
 #   none     the workspace bills no pool (its pools check already names it)
 #   unknown  the route or its model cannot be read: unread, never refused
 claude_route_judge() { # <route> <billing> <workspace pool>
@@ -220,8 +244,9 @@ claude_route_judge() { # <route> <billing> <workspace pool>
   if [ -z "$wp" ]; then printf none; return 0; fi
   case "$billing" in
     unknown) printf unknown ;;
-    box-login|elsewhere) printf refuse ;;
+    box-login|elsewhere|strange) printf refuse ;;
     omp|bare) printf cut ;;
+    unpooled) printf served ;;
     pool:*) if [ "${billing#pool:}" = "$wp" ]; then printf served; else printf refuse; fi ;;
     *) printf unknown ;;
   esac
@@ -231,6 +256,8 @@ claude_route_judge() { # <route> <billing> <workspace pool>
 # would be on his own work's pool, the box default pool (after), and what he has to do (wants):
 #   lines  it sends to the gateway or its door, and the lines after are not the ones before
 #   pool   it sends there, and no default pool is set, so its lines cannot be named
+#   strange  it sends there and names models that cel cannot read (strange, by claude_route_billing): no line can be given for them,
+#          and the apply refuses until it can
 #   null   nothing: the lines are on a pool already, or it sends to its own login, another address or another provider. An id on
 #          a pool means nothing there and would be refused, so no line is ever given for such a file.
 # An alias he does not set is added, on the pool, with the id cel's own launches give that alias. The address is shown without
@@ -245,17 +272,20 @@ claude_route_owner_report() { # <default pool, may be empty>
   fi
   ids="$(jq -nc --arg o "$(gateway_claude_alias_id opus)" --arg s "$(gateway_claude_alias_id sonnet)" \
     --arg h "$(gateway_claude_alias_id haiku)" --arg f "$(gateway_claude_alias_id fable)" '{opus: $o, sonnet: $s, haiku: $h, fable: $f}')"
-  jq -c --arg pool "$pool" --arg p "$f" --argjson mk "$_CLAUDE_ROUTE_MODEL_KEYS" --argjson sk "$_CLAUDE_ROUTE_SECRET_KEYS" \
+  local out m odd=()
+  out="$(jq -c --arg pool "$pool" --arg p "$f" --argjson mk "$_CLAUDE_ROUTE_MODEL_KEYS" --argjson sk "$_CLAUDE_ROUTE_SECRET_KEYS" \
     --argjson ids "$ids" --argjson lines "$_CLAUDE_ROUTE_ALIAS_LINES" --argjson elsewhere "$(_claude_route_elsewhere)" \
-    --arg door "$(gateway_door_url)" --arg gateway "$(gateway_url)" "$_CLAUDE_ROUTE_SHOWN_JQ"'
+    --arg door "$(gateway_door_url)" --arg gateway "$(gateway_url)" "$_CLAUDE_ROUTE_SHOWN_JQ$_CLAUDE_ROUTE_PLAIN_JQ"'
     # a claude id goes on the pool; an alias as the id it stands for, since the gateway serves no <pool>/opus; opusplan and best
-    # stay, since Claude Code takes them through the alias lines, which stand in the lines on the pool
+    # stay, since Claude Code takes them through the alias lines, which stand in the lines on the pool. A model that is not
+    # Claude loses its omp/, which no account carries after the apply: its accounts are in no pool and serve the plain id.
     def conv($v):
-      ($v | tostring | sub("^omp/"; "")) as $b
+      ($v | tostring | plain | sub("^omp/"; "")) as $b
       | ($b | sub("\\[1m\\]$"; "")) as $bare
       | $ids[$bare] as $id
       | if $id != null then $pool + "/" + $id + $b[($bare | length):]
         elif ($bare | startswith("claude-")) and ($bare | index("/") == null) then $pool + "/" + $b
+        elif ($v | tostring | plain) != $b and ($bare | index("/") == null) then $b
         else $v end;
     (.env // {}) as $env
     | ($env.ANTHROPIC_BASE_URL | shown) as $base
@@ -277,8 +307,14 @@ claude_route_owner_report() { # <default pool, may be empty>
     | {path: $p, state: "ok", route: $route, provider: $provider, pool: (if $pool == "" then null else $pool end), address: $base,
        secrets: $secrets, helper: $helper, before: $before, after: $after, top_model: $top, top_after: $top_after,
        wants: (if $ours and $pool == "" then "pool" elif $before != $after or $top != $top_after then "lines" else null end),
-       layer_after: {state: "ok", address: $base, env_model: ($after.ANTHROPIC_MODEL // null), top_model: $top_after, provider: $provider,
-         auth: ($helper or ($secrets | length) > 0), alias: ($lines | map_values($after[.] // null))}}' "$f" 2>/dev/null
+       models: (if $ours then [$env[$have[]], $top, $after[$have[]], $top_after | values | tostring | plain | select(. != "")] | unique else [] end),
+       layer_after: {state: "ok", address: $base, env_model: ($after.ANTHROPIC_MODEL // null | plain), top_model: ($top_after | plain), provider: $provider,
+         auth: ($helper or ($secrets | length) > 0), alias: ($lines | map_values($after[.] // null | plain))}}' "$f" 2>/dev/null)" && [ -n "$out" ] || return 1
+  while IFS= read -r m; do
+    [ -z "$m" ] || [ "$(claude_route_billing gateway "$m" "")" != strange ] || odd+=("$m")
+  done < <(jq -r '.models[]' <<<"$out")
+  if [ "${#odd[@]}" -eq 0 ]; then jq -c 'del(.models) + {strange: []}' <<<"$out"
+  else printf '%s\n' "${odd[@]}" | jq -Rnc --argjson o "$out" '[inputs] as $s | $o | del(.models) + {strange: $s, wants: "strange"}'; fi
 }
 
 # The project settings files of each given workspace (and its repos) that set an address, a token or key, a helper or a model:
@@ -289,7 +325,7 @@ claude_route_project_report() { # <workspace dir...>
     [ -n "$d" ] || continue
     for f in "$d/.claude/settings.local.json" "$d/.claude/settings.json" "$d"/repos/*/.claude/settings.local.json "$d"/repos/*/.claude/settings.json; do
       [ -f "$f" ] && [ -r "$f" ] || continue
-      jq -c --arg p "$f" "$_CLAUDE_ROUTE_SHOWN_JQ"'
+      jq -c --arg p "$f" "$_CLAUDE_ROUTE_SHOWN_JQ$_CLAUDE_ROUTE_PLAIN_JQ"'
         (.env // {}) as $e
         | ([$e | keys[] | select(. == "ANTHROPIC_BASE_URL" or . == "ANTHROPIC_MODEL" or . == "ANTHROPIC_AUTH_TOKEN" or . == "ANTHROPIC_API_KEY")]
            + (if (.apiKeyHelper // null) == null then [] else ["apiKeyHelper"] end)
@@ -297,7 +333,7 @@ claude_route_project_report() { # <workspace dir...>
         | select(($keys | length) > 0)
         | {path: $p, keys: $keys,
            address: ($e.ANTHROPIC_BASE_URL | shown),
-           model: ($e.ANTHROPIC_MODEL // .model // null)}' "$f" 2>/dev/null && found=1
+           model: ($e.ANTHROPIC_MODEL // .model // null | plain)}' "$f" 2>/dev/null && found=1
     done
   done
   return 0
