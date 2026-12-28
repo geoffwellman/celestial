@@ -400,6 +400,8 @@ export const sendSave = (body: SaveBody): Promise<Sent> => sendControl("/api/v2/
 // What an apply would stop serving, as cel gives it: each run, sandbox agent, box agent and source it cannot read, with cel's
 // own words in `text`. The page shows those words as they are and works nothing out itself.
 export interface ApplyList {
+  // the window the owner is told before he presses Apply (b309 a1): one sentence, the same as the dry run's
+  window?: string | null
   runs: { product: string | null; id: string | null; step: string | null; agent: string | null; sandbox: string | null; model: string | null; stops_by: string | null; text: string }[]
   sandboxes: { id: string | null; agent: string | null; workspace: string | null; state: string | null; models: string[]; refused: string | null; text: string }[]
   agents: { name: string | null; runtime: string | null; workspace: string | null; model: string | null; restart: string | null; text: string }[]

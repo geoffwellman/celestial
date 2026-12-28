@@ -2452,6 +2452,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       unknown_model: COUNT_OF(a.requests.unknown_model), unsure: COUNT_OF(a.requests.unsure), first: strOf(a.requests.first),
       last: strOf(a.requests.last), log_from: strOf(a.requests.log_from), text: TEXT_OF(a.requests) } : null,
     cannot_tell: strOf(a.cannot_tell),
+    // the window the owner is told before he presses Apply (b309 a1), the same sentence the dry run prints
+    window: strOf(a.window),
     // the owner's own Claude Code, and the agents an apply is refused for
     claude: ckArr(a.claude).filter(isObj).map((c) => ({ text: TEXT_OF(c), block: strOf(c.block), asks: c.asks === true })),
     refusals: ckArr(a.refusals).filter(isObj).map((x) => ({ text: TEXT_OF(x) })),

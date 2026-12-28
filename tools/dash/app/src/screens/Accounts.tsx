@@ -725,6 +725,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
               Apply makes each pool serve only its workspaces' agents.
               {applyShown.length > 0 ? " Read what it does to work running now:" : applyList && !asks && refusals.length === 0 ? " Nothing running now would lose its model." : ""}
             </AlertDialogDescription>
+            {applyList?.window && <p className="ac-window">{applyList.window}</p>}
             {applyShown.length > 0 && (
               <ul aria-label="What Apply would stop serving" className="ac-affected">
                 {applyShown.map((line, i) => (
