@@ -385,16 +385,26 @@ solo_ready_prs() { # <wsdir> <product>
   done < <(ws_product_repos "$wsdir" "$product")
 }
 
+# THE WORKSPACE A SOLO COMMAND ACTS IN, checked in this process (a statement, never in $( )): the
+# named one, else the cwd's, else the launch's. A refusal says so on stderr with status 1.
+_solo_workspace_check() { # <workspace-or-empty>
+  if [ -n "$1" ]; then registry_require "$1" >/dev/null
+  elif ! ws_current >/dev/null; then
+    [ -n "${CEL_INBOX_WS:-}" ] || die_err "cel pr: not inside a workspace (cd into one, or pass --workspace <name>)"
+    registry_require "$CEL_INBOX_WS" >/dev/null
+  fi
+}
+
 # `<repo>#<n>` or a bare `<n>` when the product has exactly one repo. Sets
 # SOLO_WSDIR, SOLO_PRODUCT, SOLO_REPO, SOLO_PR; refuses a repo that is not in
 # a solo product.
 _solo_resolve() { # <ref> <workspace-or-empty>
   local ref="$1" workspace="$2" repo="" pr=""
   if [ -n "$workspace" ]; then
-    SOLO_WSDIR="$(registry_require "$workspace")"
+    SOLO_WSDIR="$(registry_require "$workspace")" || exit 1
   elif ! SOLO_WSDIR="$(ws_current)"; then
-    [ -n "${CEL_INBOX_WS:-}" ] || die "cel pr: not inside a workspace (cd into one, or pass --workspace <name>)"
-    SOLO_WSDIR="$(registry_require "$CEL_INBOX_WS")"
+    [ -n "${CEL_INBOX_WS:-}" ] || die_err "cel pr: not inside a workspace (cd into one, or pass --workspace <name>)"
+    SOLO_WSDIR="$(registry_require "$CEL_INBOX_WS")" || exit 1
   fi
   case "$ref" in
     *#*) repo="${ref%%#*}"; pr="${ref#*#}" ;;
@@ -403,17 +413,17 @@ _solo_resolve() { # <ref> <workspace-or-empty>
   [[ "$pr" =~ ^[0-9]+$ ]] || die "cel pr: '$ref' is not <repo>#<pr-number>"
   if [ -z "$repo" ]; then
     local product; product="$(_mode_product "$SOLO_WSDIR")"
-    [ -n "$product" ] || die "cel pr: which repo? write it as <repo>#$pr"
+    [ -n "$product" ] || die_err "cel pr: which repo? write it as <repo>#$pr"
     local -a rs; mapfile -t rs < <(ws_product_repos "$SOLO_WSDIR" "$product")
-    [ "${#rs[@]}" -eq 1 ] || die "cel pr: product '$product' has ${#rs[@]} repos - write it as <repo>#$pr"
+    [ "${#rs[@]}" -eq 1 ] || die_err "cel pr: product '$product' has ${#rs[@]} repos - write it as <repo>#$pr"
     repo="${rs[0]}"
   fi
   ws_repo_names "$SOLO_WSDIR" | grep -qxF "$repo" \
-    || die "cel pr: '$repo' is not a repo of workspace '$(ws_name "$SOLO_WSDIR")'"
+    || die_err "cel pr: '$repo' is not a repo of workspace '$(ws_name "$SOLO_WSDIR")'"
   SOLO_PRODUCT="$(ws_product_of_repo "$SOLO_WSDIR" "$repo")"
-  [ -n "$SOLO_PRODUCT" ] || die "cel pr: '$repo' belongs to no product (workspace.yaml: a product of that name lists other repos)"
+  [ -n "$SOLO_PRODUCT" ] || die_err "cel pr: '$repo' belongs to no product (workspace.yaml: a product of that name lists other repos)"
   [ "$(ws_build_mode "$SOLO_WSDIR" "$SOLO_PRODUCT")" = solo ] \
-    || die "cel pr: '$repo' belongs to '$SOLO_PRODUCT', which is not in solo mode (workspace.yaml; cel mode $SOLO_PRODUCT solo)"
+    || die_err "cel pr: '$repo' belongs to '$SOLO_PRODUCT', which is not in solo mode (workspace.yaml; cel mode $SOLO_PRODUCT solo)"
   SOLO_REPO="$repo"; SOLO_PR="$pr"
 }
 
@@ -1103,6 +1113,10 @@ cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
     esac
   done
   [ "${#refs[@]}" -gt 0 ] || die "$usage"
+  # THE WORKSPACE IS NAMED ONCE, HERE: its refusal is the command's own, on stderr with status 1. Each
+  # ref below is resolved with its refusal dropped, so without this an unknown workspace would read as
+  # every PR being n/a - an answer that is no answer.
+  _solo_workspace_check "$workspace"
   local jobs="${CEL_APPROVALS_JOBS:-8}" tmp
   [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || jobs=8
   tmp="$(mktemp -d)" || die "cel pr approvals: no temporary folder"

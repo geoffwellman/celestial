@@ -253,15 +253,15 @@ cmd_mode() { # [product] [solo] [--workspace w] [--no-restart]
 
   local wsdir
   if [ -n "$workspace" ]; then
-    wsdir="$(registry_require "$workspace")"
+    wsdir="$(registry_require "$workspace")" || exit 1
   elif ! wsdir="$(ws_current)"; then
-    [ -n "${CEL_INBOX_WS:-}" ] || die "cel mode: not inside a workspace (cd into one, or pass --workspace <name>)"
-    wsdir="$(registry_require "$CEL_INBOX_WS")"
+    [ -n "${CEL_INBOX_WS:-}" ] || die_err "cel mode: not inside a workspace (cd into one, or pass --workspace <name>)"
+    wsdir="$(registry_require "$CEL_INBOX_WS")" || exit 1
   fi
   [ -n "$product" ] || product="$(_mode_product "$wsdir")"
-  [ -n "$product" ] || die "cel mode: which product? ($(ws_product_names "$wsdir" | paste -sd' ' -))"
+  [ -n "$product" ] || die_err "cel mode: which product? ($(ws_product_names "$wsdir" | paste -sd' ' -))"
   ws_product_names "$wsdir" | grep -qxF "$product" \
-    || die "cel mode: '$product' is not a product of workspace '$(ws_name "$wsdir")' ($(ws_product_names "$wsdir" | paste -sd' ' -))"
+    || die_err "cel mode: '$product' is not a product of workspace '$(ws_name "$wsdir")' ($(ws_product_names "$wsdir" | paste -sd' ' -))"
 
   if [ "$when_idle" -eq 1 ]; then
     _mode_restart_when_idle "$wsdir" "$product" ${lane:+"$lane"}; return $?

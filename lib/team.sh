@@ -65,13 +65,13 @@ _team_require_feature() {
 
 # The workspace: --workspace, else the one this cwd stands in (a member's cwd
 # is inside its team dir), else the launch's CEL_WORKSPACE / CEL_INBOX_WS.
-_team_wsdir() { # <workspace-or-empty>
+_team_wsdir() { # <workspace-or-empty>, captured by the callers: its refusal is on stderr
   if [ -n "$1" ]; then registry_require "$1"; return; fi
   local d
   if d="$(ws_current)"; then printf '%s' "$d"; return 0; fi
   if [ -n "${CEL_WORKSPACE:-}" ] && [ -f "$CEL_WORKSPACE/workspace.yaml" ]; then printf '%s' "$CEL_WORKSPACE"; return 0; fi
   if [ -n "${CEL_INBOX_WS:-}" ]; then registry_require "$CEL_INBOX_WS"; return; fi
-  die "cel team: not inside a workspace (cd into one, or pass --workspace <name>)"
+  die_err "cel team: not inside a workspace (cd into one, or pass --workspace <name>)"
 }
 
 # An existing team's folder, or a refusal.
@@ -351,7 +351,7 @@ _team_start() {
   [ -n "$product" ] || die "cel team start: --product <p> is required - a team belongs to one product"
   local wsdir; wsdir="$(_team_wsdir "$workspace")" || exit 1
   ws_product_names "$wsdir" | grep -xF -- "$product" >/dev/null \
-    || die "cel team start: '$product' is not a product of workspace '$(ws_name "$wsdir")'"
+    || die_err "cel team start: '$product' is not a product of workspace '$(ws_name "$wsdir")'"
   _team_require_lead "$wsdir" "$product" start "$(cel_alias_norm "$product-orch")"
   local -a own; mapfile -t own < <(ws_product_repos "$wsdir" "$product")
   if [ "${#repos[@]}" -eq 0 ]; then repos=("${own[@]}"); fi

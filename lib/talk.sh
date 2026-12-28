@@ -115,7 +115,7 @@ _talk_reply() {
     [ "${#text}" -le 300 ] && [[ "$text" != *$'\n'* ]] \
       || _backlog_fail "cel talk reply: --working is one line of at most 300 characters, said aloud in the talk - the answer itself goes with --text or --file"
   fi
-  wsdir="$(_backlog_wsdir "$wsname")" || exit 1
+  wsdir="$(_backlog_wsdir "$wsname" "cel talk reply")" || exit 1
   p="$(_backlog_product "$wsdir" "$product")" || exit 1
   # a product no talk has reached yet has no talks folder: find would fail,
   # and under set -e that would end this without a word

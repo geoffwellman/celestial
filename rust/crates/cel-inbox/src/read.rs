@@ -415,6 +415,17 @@ pub fn count(ctx: &Ctx, args: &[String]) -> i32 {
         }
         return 2;
     };
+    // A NAME THAT IS NO WORKSPACE has no mailbox to count: the status and stderr say so. stdout keeps its
+    // shape, a number for arithmetic or with --json the object, whose state is never `ok` here.
+    if !mail::ws_known(ctx, &wsname) {
+        let rc = mail::empty_report(ctx, &wsname, &who, false);
+        if json {
+            report("no_workspace", Value::str(&wsname), 0, Vec::new());
+        } else {
+            sys::out(b"0\n");
+        }
+        return rc;
+    }
     if json {
         let (rows, corrupt) = match rows_of(&wsname) {
             Ok(r) => r,

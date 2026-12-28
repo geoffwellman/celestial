@@ -85,9 +85,17 @@ pub(crate) fn err_line(s: &str) -> String {
     format!("  \x1b[31m\u{2717}\x1b[0m {s}\n")
 }
 
-/// The shell's `die`: the message on stdout, status 1.
+/// The shell's `die`: the message on stdout, status 1. A refusal about a workspace, a product
+/// or a repo goes to stderr instead (`die_err`).
 pub(crate) fn die(s: &str) -> i32 {
     sys::out(err_line(s).as_bytes());
+    1
+}
+
+/// The shell's `die_err`: the refusal on stderr, status 1. A caller that reads stdout as the
+/// answer (a hook's count, a dashboard's JSON) must never find a refusal there.
+pub(crate) fn die_err(s: &str) -> i32 {
+    sys::err(err_line(s).as_bytes());
     1
 }
 

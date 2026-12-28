@@ -17,6 +17,12 @@ c_hd()   { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 have()   { command -v "$1" >/dev/null 2>&1; }
 die()    { c_err "$*"; exit 1; }
+# A REFUSAL ON STANDARD ERROR, the same look as die. die writes standard output,
+# and a function whose caller takes its standard output as the answer - `x="$(f)"`,
+# a pipe, a 2>/dev/null - carries the refusal off as that answer, and the caller goes
+# on with an empty value. A refusal from such a function is die_err instead: it
+# reaches the terminal, and the caller checks its value and never runs on with it empty.
+die_err() { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 
 # THE SUITE NEVER REACHES A LIVE AGENT HOST. tests/run.sh sets CEL_SUITE_FENCE
 # to its run's own directory. Under it, the programs that start agents or talk

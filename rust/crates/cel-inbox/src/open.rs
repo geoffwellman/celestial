@@ -3,7 +3,7 @@
 
 use crate::ident::{alias_norm, bash, Ctx};
 use crate::mail::{self, field, slice};
-use crate::{die, err_line, ok_line, sys, Arg, Args};
+use crate::{die, die_err, err_line, ok_line, sys, Arg, Args};
 use cel_format::json::Value;
 use cel_format::mailbox::{self, Scan};
 use cel_format::time::{id_now, iso_now};
@@ -313,6 +313,7 @@ pub fn resolve(ctx: &Ctx, args: &[String]) -> i32 {
             Arg::Flag(x) => return a.unknown(x),
         }
     }
+    let named = !ws.is_empty();
     let ws = ctx.ws(ws);
     by = match ctx.signer("resolve", &by) {
         Ok(b) => b,
@@ -324,7 +325,10 @@ pub fn resolve(ctx: &Ctx, args: &[String]) -> i32 {
             sys::err(ok_line(&format!("resolved {id} (by {by})")).as_bytes());
             0
         }
-        Err(Refused::NoMailbox) => die(&format!("cel inbox resolve: no mailbox for {ws}")),
+        Err(Refused::NoMailbox) if named => die_err(&format!("cel inbox resolve: no mailbox for {ws}")),
+        Err(Refused::NoMailbox) => die_err(&format!(
+            "cel inbox resolve: no mailbox for {ws} - standing here names no workspace; name one with --workspace <name>"
+        )),
         Err(Refused::Lock(e)) => {
             sys::err(format!("cel inbox resolve: {}: {e}\n", f.display()).as_bytes());
             1

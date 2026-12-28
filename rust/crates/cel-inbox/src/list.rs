@@ -4,7 +4,7 @@
 //! is never changed by them, and they do not move a cursor.
 
 use crate::ident::Ctx;
-use crate::{die, err_line, sys, Arg, Args};
+use crate::{die, die_err, err_line, sys, Arg, Args};
 use cel_format::json::Value;
 
 /// `cel inbox export`: one mailbox's bytes as they are kept (the file, as it
@@ -73,7 +73,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
         return rc;
     }
     let Some(name) = ctx.ws_here(ws) else {
-        return die(
+        return die_err(
             "cel inbox export: no workspace - name one with --workspace, or --all-workspaces",
         );
     };
@@ -86,7 +86,7 @@ pub fn export(ctx: &Ctx, args: &[String]) -> i32 {
             }
             Err(e) if missing(&e) => 0,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                die(&format!("cel inbox export: {name} has no mailbox"))
+                die_err(&format!("cel inbox export: {name} has no mailbox"))
             }
             Err(e) => die(&format!("cel inbox export: {name}: {e}")),
         };
@@ -188,7 +188,7 @@ pub fn cursors(ctx: &Ctx, args: &[String]) -> i32 {
     } else {
         match ctx.ws_here(ws) {
             Some(n) => vec![n],
-            None => return die(
+            None => return die_err(
                 "cel inbox cursors: no workspace - name one with --workspace, or --all-workspaces",
             ),
         }

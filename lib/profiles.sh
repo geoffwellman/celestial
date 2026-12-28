@@ -623,7 +623,7 @@ profile_launch_args() { # <runtime> <model> <thinking> [isolate-name] [tools]
 
 cmd_profiles() { # [name] - the profiles agent launches can use, and the role bindings
   local wsdir; wsdir="$(ws_current)" \
-    || die "cel profiles: not inside a workspace (cd into one)"
+    || die_err "cel profiles: not inside a workspace (cd into one)"
   local names; mapfile -t names < <(profile_names "$wsdir")
   if [ "${#names[@]}" -eq 0 ]; then
     c_warn "workspace '$(ws_name "$wsdir")' declares no profiles"

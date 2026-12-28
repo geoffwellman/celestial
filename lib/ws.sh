@@ -298,7 +298,7 @@ _ws_sync_one() {
 # -------------------------------------------------------------------- env
 # Prints eval-able exports for a workspace: `eval "$(cel ws env)"`. Silent
 # success outside any workspace, so shellenv's hook can call it from every
-# new shell without a guard.
+# new shell without a guard. A NAME that is not known refuses.
 _ws_env() {
   local wsdir
   if [ $# -gt 0 ]; then
@@ -312,7 +312,8 @@ _ws_env() {
 # -------------------------------------------------------------------- push
 # The only function in this file that touches gh.
 _ws_push() {
-  local name="$1" path org remote
+  local name="${1:-}" path org remote
+  [ -n "$name" ] || die_err "cel ws push: a workspace name is required - type cel ws push <name> ('cel ws list' shows the names)"
   have gh || die "cel ws push: gh is required"
   _ws_require "$name"; path="$_WS_DIR"
   # The workspace repo is created AS the workspace's own account when it

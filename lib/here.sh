@@ -48,7 +48,7 @@ _here_identity() {
       [ -n "${CEL_INBOX_WS:-}" ] && HERE_WSDIR="$(registry_path "$CEL_INBOX_WS" 2>/dev/null || true)"
       [ -n "$HERE_WSDIR" ] || HERE_WSDIR="$(ws_current 2>/dev/null || true)"
       [ -n "$HERE_WSDIR" ] && HERE_PRODUCT="$(_mode_product "$HERE_WSDIR")"
-      [ -n "$HERE_PRODUCT" ] || die "cel here: cannot tell which product this pane is (CEL_INBOX_ME=${CEL_INBOX_ME:-unset}, CEL_INBOX_WS=${CEL_INBOX_WS:-unset})" ;;
+      [ -n "$HERE_PRODUCT" ] || die_err "cel here: cannot tell which product this pane is (CEL_INBOX_ME=${CEL_INBOX_ME:-unset}, CEL_INBOX_WS=${CEL_INBOX_WS:-unset})" ;;
     *) die "cel here: these commands are for core and product agents (this pane's role is ${CEL_ROLE:-not a Celestial agent})" ;;
   esac
 }
@@ -60,8 +60,8 @@ _here_named_product() { # <[ws/]product>
   local want="$1" ws="" n d hits=()
   case "$want" in */*) ws="${want%%/*}"; want="${want#*/}" ;; esac
   if [ -n "$ws" ]; then
-    d="$(registry_require "$ws")"
-    ws_product_names "$d" | grep -qxF "$want" || die "cel here: workspace $ws has no product '$want'"
+    d="$(registry_require "$ws")" || exit 1
+    ws_product_names "$d" | grep -qxF "$want" || die_err "cel here: workspace $ws has no product '$want'"
     HERE_WSDIR="$d" HERE_PRODUCT="$want"; return 0
   fi
   while IFS= read -r n; do

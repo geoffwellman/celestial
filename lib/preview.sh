@@ -134,9 +134,9 @@ _preview_name() { # <repo> <pr> [qa-focus] -> a cel serve name
 }
 _preview_meta() { printf '%s/%s.json' "$(_preview_state)" "$1"; }
 
-_preview_wsdir() { # [workspace] -> wsdir
+_preview_wsdir() { # [workspace] -> wsdir, captured by the callers: its refusal is on stderr
   if [ -n "${1:-}" ]; then registry_require "$1"
-  else ws_current || die "cel serve preview: not inside a workspace - cd into one, or pass --workspace <name>"
+  else ws_current || die_err "cel serve preview: not inside a workspace - cd into one, or pass --workspace <name>"
   fi
 }
 
@@ -411,6 +411,6 @@ cmd_preview() {
     [ -f "$(_preview_meta "$name")" ] || [ -f "$(_serve_file "$name")" ] || { c_warn "no preview of $repo#$pr"; return 0; }
     _preview_teardown "$name"; c_ok "stopped the preview of $repo#$pr"; return 0
   fi
-  local wsdir; wsdir="$(_preview_wsdir "$ws")"
+  local wsdir; wsdir="$(_preview_wsdir "$ws")" || exit 1
   preview_start "$wsdir" "$repo" "$pr" "$port" "$ttl" "$wait" "$qa" "$want"
 }

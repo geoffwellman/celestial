@@ -297,17 +297,13 @@ pub fn empty_report(ctx: &Ctx, ws: &str, who: &str, json: bool) -> i32 {
     rc
 }
 
-/// The refusal of a look where no workspace is named, on stderr.
+/// The refusal of a look where no workspace is named: one line on stderr, nothing on stdout.
 pub fn no_workspace(sub: &str) {
     sys::err(
         err_line(&format!(
-            "cel inbox {sub}: standing here names no workspace, so there is no mailbox to read - this is not 'no mail'"
+            "cel inbox {sub}: standing here names no workspace, so there is no mailbox to read - this is not 'no mail'; name one with --workspace <name>, or --all-workspaces (cel ws list)"
         ))
         .as_bytes(),
-    );
-    sys::err(
-        err_line("  name one with --workspace <name>, or read them all with --all-workspaces (cel ws list)")
-            .as_bytes(),
     );
 }
 

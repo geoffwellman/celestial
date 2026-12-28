@@ -545,17 +545,18 @@ _backlog_refresh_cache() { # <wsdir> <product> - after a write; best-effort
 # --- where, and who is asking ------------------------------------------------
 
 # The workspace: --workspace, else the one this cwd stands in, else the
-# launch's CEL_WORKSPACE / CEL_INBOX_WS. Called inside $(...), so a registry
-# refusal (said on stdout) is passed on to stderr.
-_backlog_wsdir() { # <workspace-or-empty>
-  local d name="$1"
+# launch's CEL_WORKSPACE / CEL_INBOX_WS. Called inside $(...): each refusal is said on
+# stderr (registry_require's own, or the line below), and the caller checks the status.
+# <who> names the command in that line (talk reply passes its own).
+_backlog_wsdir() { # <workspace-or-empty> [who]
+  local d name="$1" who="${2:-cel backlog}"
   if [ -z "$name" ]; then
     if d="$(ws_current)"; then printf '%s' "$d"; return 0; fi
     if [ -n "${CEL_WORKSPACE:-}" ] && [ -f "$CEL_WORKSPACE/workspace.yaml" ]; then printf '%s' "$CEL_WORKSPACE"; return 0; fi
     name="${CEL_INBOX_WS:-}"
-    [ -n "$name" ] || { printf 'cel backlog: not inside a workspace (cd into one, or pass --workspace <name>)\n' >&2; return 1; }
+    [ -n "$name" ] || { printf '%s: not inside a workspace (cd into one, or pass --workspace <name>)\n' "$who" >&2; return 1; }
   fi
-  d="$(registry_require "$name")" || { printf '%s\n' "$d" >&2; return 1; }
+  d="$(registry_require "$name")" || return 1
   printf '%s' "$d"
 }
 
