@@ -2192,7 +2192,7 @@ gateway_pools_json() {
   # apply_waits is read from the plan the apply would make (the auth files and the pools above): no gateway call, and no
   # look at the auth files on a box whose pools are not applied
   ! gateway_pools_applied || waits="$(_gateway_apply_waits "$(_gateway_pools_plan "$out")")"
-  local undo_on=false; [ -f "$(gateway_pools_undo_file)" ] && undo_on=true
+  local undo_on=false; { [ -f "$(gateway_pools_undo_file)" ] || [ -f "$(gateway_pools_applying_file)" ]; } && undo_on=true
   printf '%s' "$out" | jq -c --argjson w "$waits" --argjson u "$undo_on" '.apply_waits = $w | .undo_in_progress = $u
     | if $u then .warnings += [{field: "gateway.undo", line: "gateway.undo: an undo of the gateway pools is in progress - cel gateway pools --undo finishes it, and an apply waits until then"}] else . end'
 }
@@ -2267,6 +2267,66 @@ gateway_pools_applied_file() { printf '%s/pools-applied.json' "$(gateway_state_d
 gateway_pools_applied() { [ -f "$(gateway_pools_applied_file)" ]; }
 # The record of an undo in progress: the applied record, moved aside by the undo's one rename (lib/gateway-undo.sh).
 gateway_pools_undo_file() { printf '%s/pools-undo.json' "$(gateway_state_dir)"; }
+# The record of an apply that has begun and not finished: written before the first switch, renamed to pools-applied.json by
+# the apply's last step, so a cut apply leaves a record the undo can read.
+gateway_pools_applying_file() { printf '%s/pools-applying.json' "$(gateway_state_dir)"; }
+
+# THE SWITCH ON THE RUNNING GATEWAY. A running gateway does not read a config file that is moved over the old one (measured on
+# cli-proxy-api 8.0.29: the file watcher is not reached), so force-model-prefix is changed through the management API, which
+# takes effect at once in either direction. The file is written afterwards, in the gateway's layout, with the same value
+# (_gateway_config_write): it is never the step that makes the change. Args: <true|false>. rc 0 when the gateway says the
+# value, which it reads back with a limit; else rc 1 with the reason in _GFP_WHY.
+_gateway_force_prefix_set() {
+  local want="$1" mk got="" i=0
+  case "$want" in true|false) ;; *) _GFP_WHY="not a switch value: $want"; return 2 ;; esac
+  mk="$(_gateway_mgmt_key)"
+  [ -n "$mk" ] || { _GFP_WHY="no management key - cel gateway install"; return 1; }
+  printf 'Authorization: Bearer %s\n' "$mk" \
+    | curl_direct -sf -m 10 -X PUT -H @- -H 'Content-Type: application/json' \
+        -d "{\"value\": $want}" "$(gateway_url)/v0/management/force-model-prefix" >/dev/null 2>&1 \
+    || { _GFP_WHY="the gateway refused the switch to force-model-prefix $want (management PUT failed)"; return 1; }
+  while [ "$i" -lt 10 ]; do
+    got="$(printf 'Authorization: Bearer %s\n' "$mk" \
+        | curl_direct -sf -m 5 -H @- "$(gateway_url)/v0/management/force-model-prefix" 2>/dev/null \
+        | jq -r 'if type == "object" then (if has("value") then .value else ."force-model-prefix" end) else . end' 2>/dev/null)" || got=""
+    [ "$got" = "$want" ] && return 0
+    sleep 0.5; i=$((i + 1))
+  done
+  _GFP_WHY="the gateway does not say force-model-prefix is $want (it says '${got:-nothing}')"
+  return 1
+}
+
+# THE LOOK AT THE SERVED NAMES: /v1/models, read with a limit (a freshly patched gateway needs a moment, a freshly started one
+# about four seconds), until it lists what it should. Args: <applied|undone> <plan rows json: id, pool, before>. rc 0 when it
+# does. The last answer is in _GLOOK_WHY (what is still served, in words) when it does not.
+_gateway_served_look() {
+  local want="$1" rows="$2" i=0 models names why
+  while [ "$i" -lt 12 ]; do
+    models="$(_gateway_models_json_raw 2>/dev/null)" || models=""
+    names="$(jq -r '(.data // [])[]?.id // empty' <<<"$models" 2>/dev/null)"
+    if [ -n "$names" ]; then
+      why="$(jq -rn --arg want "$want" --argjson rows "$rows" --arg names "$names" '
+        ($names | split("\n") | map(select(length > 0))) as $ids
+        | if $want == "applied" then
+            ([$ids[] | select(startswith("claude-"))] | if length > 0 then "a bare claude id is still served (" + (.[0]) + ")" else empty end),
+            ([$rows[] | select(.pool != null) | .pool] | unique[] | . as $p
+              | select(([$ids[] | select(startswith($p + "/claude-"))] | length) == 0) | "pool " + $p + " serves no claude id")
+          else
+            ([$rows[] | select(.before != null and .before != "") | .before] | unique[] | . as $b
+              | select(([$ids[] | select(startswith($b + "/claude-"))] | length) == 0) | "prefix " + $b + " serves no claude id"),
+            ([$rows[] | .pool // empty] | unique[] | . as $p
+              | select(([$rows[] | select(.before == $p)] | length) == 0)
+              | select(([$ids[] | select(startswith($p + "/claude-"))] | length) > 0) | "pool " + $p + " is still served")
+          end' 2>/dev/null)"
+      if [ -z "$why" ]; then _GLOOK_WHY=""; return 0; fi
+      _GLOOK_WHY="$(printf '%s' "$why" | paste -sd ';' -)"
+    else
+      _GLOOK_WHY="the gateway lists no models"
+    fi
+    sleep 0.5; i=$((i + 1))
+  done
+  return 1
+}
 
 # THE POOL A WORKSPACE PAYS WITH - the one rule gateway.pools is read by: its gateway.workspace_pools entry, else
 # gateway.default_pool, and none when gateway.pools is not set. Args: <set true|false> <mapped entry, may be empty>
@@ -3238,7 +3298,7 @@ _gwa_refuse_changed() {
 # unwritten, so the gateway keeps serving unprefixed ids and every launch is
 # unchanged. rc 0 when applied, or when a dry run is valid.
 _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
-  local dry="$1" js plan unpooled line row file id pool body mk f tmp rc=0 prev
+  local dry="$1" js plan unpooled line row file id pool body mk f tmp rc=0 prev applying
   js="$(gateway_pools_json)" || { _gwp_err "$(cel_config_file) is unreadable - nothing applied"; return 1; }
   _GWP_FAULTS="$(jq -c .faults <<<"$js")"
   _GWP_WARNINGS="$(jq -c .warnings <<<"$js")"
@@ -3301,22 +3361,31 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
       _gwa_refuse_unconfirmed; return 1
     fi
   fi
+  gateway_ready || { _gwp_err "the gateway is not answering on $(gateway_url) - nothing applied (cel gateway status)"; return 1; }
+  mk="$(_gateway_mgmt_key)"
+  [ -n "$mk" ] || { _gwp_err "no management key - cel gateway install"; return 1; }
   # THE FIRST PREFIXES: a re-apply keeps the prefix_before each account's record already holds (the prefix it had before the
   # pools, not the pool it was moved from), so an undo gives every account back its first one. An unreadable record is refused
-  # here, before any PATCH: a re-apply cannot keep what it cannot read.
+  # here, before any switch or PATCH: a re-apply cannot keep what it cannot read.
   prev='[]'
   if [ -f "$(gateway_pools_applied_file)" ]; then
     prev="$(jq -c 'if (.accounts | type) == "array" then .accounts else error("no accounts") end' "$(gateway_pools_applied_file)" 2>/dev/null)" \
       || { _gwp_err "$(gateway_pools_applied_file) cannot be read - nothing applied (docs/gateway.md, Undoing the pools)"; return 1; }
   fi
-  gateway_ready || { _gwp_err "the gateway is not answering on $(gateway_url) - nothing applied (cel gateway status)"; return 1; }
-  mk="$(_gateway_mgmt_key)"
-  [ -n "$mk" ] || { _gwp_err "no management key - cel gateway install"; return 1; }
-  # THE LIST, WORKED OUT AGAIN RIGHT BEFORE THE FIRST PATCH: nothing is patched past a run, a sandbox agent or a source that has
+  # THE LIST, WORKED OUT AGAIN RIGHT BEFORE THE FIRST SWITCH: nothing is changed past a run, a sandbox agent or a source that has
   # come or gone since the owner was shown it. A box agent alone never changes the sum.
   local shown="$_GWP_CONFIRM"
   _gateway_affected_compute "$plan"
   if [ "$_GWP_CONFIRM" != "$shown" ]; then _gwa_refuse_changed; return 1; fi
+  f="$(gateway_pools_applied_file)"; applying="$(gateway_pools_applying_file)"
+  # THE RECORD FIRST: written as the apply begins, before the switch and any PATCH, so a cut apply leaves a record the undo reads
+  # (its prefix_before is what a PATCH below replaces). The last step renames it to the applied record.
+  _gwp_write_record "$applying" "$plan" "$prev" || { _gwp_err "could not write $applying - nothing applied"; return 1; }
+  _GWP_DONE=()
+  # THE SWITCH on the running gateway, before any PATCH: a refused switch changes nothing else.
+  if ! _gateway_force_prefix_set true; then
+    rm -f "$applying"; _gwp_err "nothing applied: $_GFP_WHY"; return 1
+  fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     file="$(jq -r .file <<<"$row")"; id="$(jq -r .id <<<"$row")"; pool="$(jq -r .pool <<<"$row")"
@@ -3326,36 +3395,72 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
         | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
             -d "$body" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
       _gwp_ok "claude $id: prefix '$pool'"
+      _GWP_DONE+=("$file"$'\t'"$id"$'\t'"$(jq -r .prefix <<<"$row")")
       _GWP_CHANGED+=("claude $id: prefix $(jq -r '.prefix | if . == "" then "-" else . end' <<<"$row") -> $pool")
     else
       _gwp_err "claude $id: management PATCH failed (is the gateway up? cel gateway status)"; rc=1
+      break
     fi
   done < <(jq -c '.[] | select(.prefix != .pool)' <<<"$plan")
   if [ "$rc" != 0 ]; then
-    _gwp_err "pools NOT applied: $(gateway_pools_applied_file) was not written and unprefixed ids are still served - fix the cause and run cel gateway pools --apply again"
-    return 1
+    _gwp_rollback "a PATCH failed"; return 1
   fi
-  # The door must answer before anything is marked applied: a launch once
-  # applied goes through it, and a launch that cannot reach it is refused.
-  _gateway_door_bring_up || return 1
-  f="$(gateway_pools_applied_file)"
-  tmp="$(mktemp "$f.XXXXXX")" || return 1
-  # The prefixes before, by account id (never a file name: it holds the
-  # address), so they can be put back by hand (docs/gateway.md).
-  if ! jq -n --argjson plan "$plan" --argjson prev "$prev" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      '{applied_at: $at, pools: ($plan | group_by(.pool) | map({key: .[0].pool, value: map(.id)}) | from_entries),
-        accounts: [$plan[] | . as $p | ([$prev[] | select(.id == $p.id)][0]) as $o
-          | {id: $p.id, pool: $p.pool, prefix_before: (if $o == null then $p.prefix else $o.prefix_before end)}]}' >"$tmp" \
-     || ! chmod 600 "$tmp" || ! mv -f "$tmp" "$f"; then
-    rm -f "$tmp"; _gwp_err "could not write $f - pools NOT applied"; return 1
-  fi
+  # The door must answer before the apply is final: a launch once applied goes through it.
+  _gateway_door_bring_up || { _gwp_rollback "the door does not answer"; return 1; }
+  mv -f "$applying" "$f" && chmod 600 "$f" \
+    || { _gwp_rollback "the record could not be finished"; return 1; }
+  # The file, in the gateway's layout, with the value the switch already set: the file is never the step that changed it.
   _gateway_config_write || { _gwp_err "could not rewrite $(gateway_config_file) - cel gateway refresh"; return 1; }
   # Every bare claude id becomes pool ids: a changed catalog, not a loss.
   gateway_catalog_forget
   _gateway_door_refresh_writers
-  _gwp_ok "pools applied: $(gateway_config_file) says force-model-prefix: true; launches name <pool>/<id> from now on (cel gateway refresh re-registers the pi and OMP models)"
-  _gwa_say_restarts "Restart these now: each is refused until it restarts on its pool:"
-  return 0
+  # THE LOOK: the apply is said done only when the gateway lists what the pools mean.
+  if _gateway_served_look applied "$plan"; then
+    _gwp_ok "pools applied: the gateway serves claude ids only under their pools (<pool>/<id>); launches name <pool>/<id> from now on (cel gateway refresh re-registers the pi and OMP models)"
+    _gwa_say_restarts "Restart these now: each is refused until it restarts on its pool:"
+    return 0
+  fi
+  _gwp_err "pools NOT confirmed: the gateway still serves $_GLOOK_WHY - restart it ($(_gateway_restart_cmd)) and read the names with cel gateway pools --check"
+  return 1
+}
+
+# THE RECORD, written atomically (0600): the applied account rows, each with the prefix it had before the pools (a re-apply keeps
+# the first one: $prev), and the pools by name. Args: <file> <plan json> <prev accounts json>.
+_gwp_write_record() {
+  local tmp
+  tmp="$(mktemp "$1.XXXXXX")" || return 1
+  if ! jq -n --argjson plan "$2" --argjson prev "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '{applied_at: $at, pools: ($plan | group_by(.pool) | map({key: .[0].pool, value: map(.id)}) | from_entries),
+        accounts: [$plan[] | . as $p | ([$prev[] | select(.id == $p.id)][0]) as $o
+          | {id: $p.id, pool: $p.pool, prefix_before: (if $o == null then $p.prefix else $o.prefix_before end)}]}' >"$tmp" \
+     || ! chmod 600 "$tmp" || ! mv -f "$tmp" "$1"; then
+    rm -f "$tmp"; return 1
+  fi
+}
+
+# A FAILED APPLY, PUT BACK: each account the apply patched gets its prefix from before this run again, newest first, and the
+# switch goes back to what it was when the apply began (on for a re-apply, off otherwise). What cannot be put back is named,
+# with the one command that mends it; the record is removed only when everything is back.
+_gwp_rollback() { # <why>
+  local i row file id prior left="" want=false mk body
+  mk="$(_gateway_mgmt_key)"
+  gateway_pools_applied && want=true
+  for ((i = ${#_GWP_DONE[@]} - 1; i >= 0; i--)); do
+    IFS=$'\t' read -r file id prior <<<"${_GWP_DONE[i]}"
+    body="$(jq -nc --arg n "$file" --arg p "$prior" '{name: $n, prefix: $p}')"
+    printf 'Authorization: Bearer %s\n' "$mk" \
+      | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
+          -d "$body" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1 \
+      || left="${left:+$left, }claude $id"
+  done
+  _gateway_force_prefix_set "$want" || left="${left:+$left; }the switch (force-model-prefix $want is not confirmed)"
+  if [ -z "$left" ]; then
+    rm -f "$(gateway_pools_applying_file)"
+    _gwp_err "nothing applied: $1 - every account patched is back as it was, and the switch is $want again"
+  else
+    _gwp_err "nothing applied, and NOT all put back ($1): still to put back: $left - cel gateway pools --undo puts them back"
+  fi
+  return 1
 }
 
 # cel gateway pools --apply [--dry-run] [--json]. Owner only: an agent is refused
@@ -3386,8 +3491,8 @@ gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
   if [ -n "$role" ]; then
     _gwp_err "applying the gateway pools is the owner's, from his own shell - an agent ($role) may not; cel gateway pools --check and --json are open to agents"
     rc=1
-  elif [ -f "$(gateway_pools_undo_file)" ]; then
-    _gwp_err "an undo of the gateway pools is in progress - finish it with cel gateway pools --undo, then apply"
+  elif [ -f "$(gateway_pools_undo_file)" ] || [ -f "$(gateway_pools_applying_file)" ]; then
+    _gwp_err "an undo, or an apply that was cut off, is in progress - finish it with cel gateway pools --undo, then apply"
     rc=1
   else
     _gateway_pools_apply_run "$dry" || rc=1
