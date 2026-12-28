@@ -253,11 +253,11 @@ test_list_gives_no_lines_for_a_file_that_does_not_send_to_the_gateway() {
     assert_eq "$(jq -c '[.affected.owner_file.wants, .needs_confirm, (.affected.owner_file | .before == .after and .top_model == .top_after)]' <<<"$js")" \
       '[null,false,true]' || { echo "$file"; _cr_teardown; return 1; }
     assert_eq "$(jq -r '.affected.claude[0].text' <<<"$js")" \
-      "Your Claude Code settings file $CLAUDE_CONFIG_DIR/settings.json sends to $want, which the apply does not touch: leave it as it is." || { _cr_teardown; return 1; }
+      "Your Claude Code settings file $CLAUDE_CONFIG_DIR/settings.json $want: leave it as it is." || { _cr_teardown; return 1; }
   done <<EOF
-Anthropic on its own login	{"model":"opus","env":{"ANTHROPIC_DEFAULT_HAIKU_MODEL":"claude-haiku-5-5"}}
-another address	{"model":"opus","env":{"ANTHROPIC_BASE_URL":"https://example.test/v1"}}
-another provider (CLAUDE_CODE_USE_BEDROCK)	{"model":"opus","env":{"ANTHROPIC_BASE_URL":"$(_cr_gateway)","CLAUDE_CODE_USE_BEDROCK":"1"}}
+names no address, so your shell or your own Claude login decides where it goes. The apply does not touch it	{"model":"opus","env":{"ANTHROPIC_DEFAULT_HAIKU_MODEL":"claude-haiku-5-5"}}
+sends to another address, which the apply does not touch	{"model":"opus","env":{"ANTHROPIC_BASE_URL":"https://example.test/v1"}}
+sends to another provider (CLAUDE_CODE_USE_BEDROCK), which the apply does not touch	{"model":"opus","env":{"ANTHROPIC_BASE_URL":"$(_cr_gateway)","CLAUDE_CODE_USE_BEDROCK":"1"}}
 EOF
   _cr_teardown
 }
@@ -349,6 +349,81 @@ test_apply_refuses_an_agent_that_his_new_lines_would_move_to_his_pool() {
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
   assert_contains "$(jq -r '.affected.refusals[0].text // ""' <<<"$js")" \
     "widget-lead would be paid for by pool work once your settings file has its new lines, and its workspace bills personal" || { jq -c '.affected | {refusals, agents, unread}' <<<"$js"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# THE GATEWAY'S BACKWARDS FORM IS READ AS THE ID IT MEANS. The gateway lists to Claude Code every id that does not begin with
+# claude- as claude-fable-5-dd- and the id written backwards, and /model saves that. In the owner's file it gets the line its id
+# would get, and the same form of an id on the pool, which /model writes once he has chosen it, asks him for nothing more.
+_cr_backwards() { printf 'claude-fable-5-dd-%s' "$(rev <<<"$1")"; }
+test_a_model_the_gateway_wrote_backwards_is_read_as_the_id_it_means() {
+  _cr_setup
+  local js after
+  assert_eq "$(_cr_backwards omp/claude-opus-5-6)" "claude-fable-5-dd-6-5-supo-edualc/pmo" || { _cr_teardown; return 1; }
+  _cr_owner "{\"model\":\"$(_cr_backwards omp/claude-opus-5-6)[1m]\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\"}}"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+  assert_eq "$(jq -r .affected.owner_file.wants <<<"$js")" lines || { _cr_teardown; return 1; }
+  after="$(jq -r '.affected.claude[1].block' <<<"$js")"
+  assert_eq "$(jq -r .model <<<"$after")" "work/claude-opus-5-6[1m]" || { _cr_teardown; return 1; }
+  # his file with the lines, and the model as /model saves it
+  _cr_owner "$(jq -c --arg m "$(_cr_backwards work/claude-opus-5-6)" '.model = $m' <<<"$after")"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+  assert_eq "$(jq -c '[.needs_confirm, .affected.owner_file.wants]' <<<"$js")" '[false,null]' || { echo "$js"; _cr_teardown; return 1; }
+  # a model that is not Claude loses its omp/, which no account carries after the apply, and is on no pool
+  _cr_owner "{\"model\":\"$(_cr_backwards omp/gpt-6-sol)\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\"}}"
+  assert_eq "$(claude_route_owner_report work | jq -r .top_after)" gpt-6-sol || { _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# A MODEL NAME THAT CEL CANNOT READ IS NEVER PASSED OVER: the list says that it cannot tell, and the apply refuses, whether the name
+# is in the owner's file (any of its model lines), in a session of his, or on an agent. In his file, a pool that is not there is too.
+test_a_model_name_cel_cannot_read_refuses_the_apply() {
+  _cr_setup
+  local js file odd
+  while read -r odd file; do
+    _cr_owner "$(jq -c --arg u "$(_cr_gateway)" '.env.ANTHROPIC_BASE_URL = $u' <<<"$file")"
+    js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+    assert_eq "$(jq -c '[(.affected.refusals | length), .affected.owner_file.strange, (.affected.claude | length)]' <<<"$js")" "[1,[\"$odd\"],0]" || { echo "$file"; _cr_teardown; return 1; }
+    assert_contains "$(jq -r '.affected.refusals[0].text' <<<"$js")" "settings.json asks for $odd, a model name that cel cannot read" || { _cr_teardown; return 1; }
+    ! cmd_gateway pools --apply --confirm "$(jq -r .confirm <<<"$js")" >/dev/null 2>&1 || { echo "applied with $file"; _cr_teardown; return 1; }
+  done <<'EOF'
+claude-fable-5-dd- {"model":"claude-fable-5-dd-"}
+nopool/claude-opus-5-6 {"model":"nopool/claude-opus-5-6"}
+who-knows {"model":"opus","env":{"ANTHROPIC_SMALL_FAST_MODEL":"who-knows"}}
+who-knows {"env":{"CLAUDE_CODE_SUBAGENT_MODEL":"claude-fable-5-dd-swonk-ohw"}}
+EOF
+  rm -f "$CLAUDE_CONFIG_DIR/settings.json"; mkdir -p "$T/owner-folder"
+  _gwc_claude 4321 "$T/owner-folder" "" "" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_MODEL=who-knows"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.refusals[0].text // ""' <<<"$js")" "Your Claude Code in $T/owner-folder asks for who-knows, a model name that cel cannot read" || { echo "$js"; _cr_teardown; return 1; }
+  rm -rf "$T/proc/4321"
+  _cr_rex widget-lead "$WS" '["agent","start","solo","--product","widget"]' >/dev/null
+  _cr_env "$CR_PID" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_MODEL=who-knows"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.refusals[0].text // ""' <<<"$js")" "widget-lead asks for who-knows, a model name that cel cannot read" || { echo "$js"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# An agent is judged by the id behind the form too: refused on another pool's, cut on omp/ and on a pool that is not there, left
+# alone on its own pool's and on a model that is in no pool, which the gateway serves as before.
+test_an_agent_on_a_backwards_id_is_judged_by_the_id_it_means() {
+  _cr_setup
+  local js model want
+  while read -r model want; do
+    _cr_rex widget-lead "$WS" "[\"agent\",\"start\",\"solo\",\"--product\",\"widget\",\"--model\",\"$model\"]" >/dev/null
+    _cr_env "$CR_PID" "ANTHROPIC_BASE_URL=$(_cr_gateway)" "ANTHROPIC_MODEL=$model"
+    js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
+    assert_eq "$(jq -c '[(.affected.refusals | length), (.affected.agents | length)]' <<<"$js")" "$want" || { echo "on $model"; _cr_teardown; return 1; }
+  done <<EOF
+$(_cr_backwards personal/claude-opus-5-6) [1,0]
+$(_cr_backwards work/claude-opus-5-6) [0,0]
+$(_cr_backwards omp/claude-opus-5-6) [0,1]
+$(_cr_backwards nopool/claude-opus-5-6) [0,1]
+nopool/claude-opus-5-6[1m] [0,1]
+$(_cr_backwards gpt-6-sol) [0,0]
+gpt-6-sol [0,0]
+claude-opus-5-6 [0,1]
+EOF
   _cr_teardown
 }
 

@@ -2987,6 +2987,13 @@ _gateway_affected_compute() { # <plan json>
   local j_runs j_sbx j_agt j_unr j_refusals sess projs dir
   j_refusals="$(_gwa_arr_json "${_GWA_REFUSALS[@]+"${_GWA_REFUSALS[@]}"}")"
   sess="$(_gwa_claude_sessions "$(jq -r '.pid // empty' <<<"$box")")"
+  # his own file or session on a model name that cel cannot read: refused as an agent's is, since nothing can be said of it
+  j_refusals="$(jq -nc --argjson r "$j_refusals" --argjson o "$ownr" --argjson s "$sess" '
+    def why($models): " asks for \($models | join(", ")), a model name that cel cannot read: it cannot tell whether the gateway serves it after the apply.";
+    $r + (if (($o.strange // []) | length) > 0 then
+        [{name: "your Claude Code settings file", text: "Your Claude Code settings file \($o.path)\(why($o.strange)) Put a model there that cel knows, \($o.pool // "<pool>")/<id>, and run this again."}] else [] end)
+      + ([$s[] | select(.billing == "strange")] | unique_by(.folder, .model)
+        | map({name: "your Claude Code in \(.folder)", text: "Your Claude Code in \(.folder)\(why([.model])) Choose another with /model there, or end it, and run this again."}))')"
   projs="$({ while IFS= read -r n; do dir="$(registry_path "$n" 2>/dev/null)"; [ -z "$dir" ] || printf '%s\n' "$dir"; done < <(registry_names 2>/dev/null); } \
     | { mapfile -t dirs; [ "${#dirs[@]}" -eq 0 ] || claude_route_project_report "${dirs[@]}"; } | jq -sc .)"
   [ -n "$projs" ] || projs='[]'
@@ -3044,7 +3051,7 @@ _gwa_claude_row() { # <box row> <the pools the plan keeps>
     rd2="$(claude_route_of_pid "$pid" "$cwd")"
     b2="$(claude_route_billing "$(jq -r .route <<<"$rd2")" "$(jq -r '.model // empty' <<<"$rd2")" "$wp")"
     if [ "$(claude_route_judge "$(jq -r .route <<<"$rd2")" "$b2" "$wp")" = refuse ]; then
-      verdict=refuse billing="$b2" later=" once your settings file has its new lines"
+      verdict=refuse billing="$b2" later=" once your settings file has its new lines" model="$(jq -r '.model // empty' <<<"$rd2")"
     fi
     _CLAUDE_ROUTE_OWNER_LAYER=""
   fi
@@ -3080,6 +3087,8 @@ _gwa_claude_row() { # <box row> <the pools the plan keeps>
       esac
       noprof=""; [ "$billing" = box-login ] && [ -z "$prof" ] && noprof="; its launch names no profile"
       text="$name $why (workspace $wsn$noprof). Fix: restart it on a profile with via: gateway, so its requests go through the door, then run this again.$both"
+      [ "$billing" != strange ] \
+        || text="$name asks for $model$later, a model name that cel cannot read: it cannot tell who would pay for it (workspace $wsn). Fix: restart it with --model $wp/<id>, then run this again."
       _GWA_REFUSALS+=("$(jq -nc --arg n "$name" --arg t "$text" '{name: $n, text: $t}')") ;;
     cut)
       text="$name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${restart:+: $restart}$dplan"
@@ -3140,15 +3149,17 @@ _gwa_claude_words() {
     (.owner_file | ("Your Claude Code settings file " + (.path // "")) as $file
       | if .state == "absent" then empty
         elif .state != "ok" then asked("\($file) cannot be read, so cel cannot tell where your own Claude Code goes."; "file:unreadable")
+        elif .wants == "strange" then empty # said by the refusal
         elif .wants == "pool" then asked("\($file) sends to the gateway, and no default pool is set (gateway.default_pool), so cel cannot name its lines: your own Claude Code is refused from then on."; "file:no pool")
         elif .wants == "lines" then
           (asked("\($file) sends to the gateway with these lines, which it refuses from then on (the token and key are shown as dots):"; "file:\([.path, .before, .after, .top_model, .top_after] | tojson)") | .block = $before),
           (said("Change them to these, on pool \(.pool); the token and key stay as they are:") | .block = $after),
           said("In each open or resumed session, choose the model once with /model \(.pool)/<id>, or start a new one. /model also writes that choice into this file as your default.")
-        elif .route == "door" or .route == "gateway" then said("\($file) has its lines on a pool already.")
-        else said("\($file) sends to " + (if .route == "own" then "Anthropic on its own login" elif .provider then "another provider (\(.provider))" else "another address" end)
+        elif .route == "door" or .route == "gateway" then said("\($file) has its lines already: the apply changes nothing for it.")
+        elif .route == "own" then said("\($file) names no address, so your shell or your own Claude login decides where it goes. The apply does not touch it: leave it as it is.")
+        else said("\($file) sends to " + (if .provider then "another provider (\(.provider))" else "another address" end)
           + ", which the apply does not touch: leave it as it is.") end),
-    (.claude_sessions[] | (.billing == "omp" or .billing == "bare") as $cut | (.route == "unknown" or .billing == "unknown") as $dark
+    (.claude_sessions[] | select(.billing != "strange") | (.billing | IN("omp", "bare", "gone")) as $cut | (.route == "unknown" or .billing == "unknown") as $dark
       | ("Your Claude Code in \(.folder) goes to " + ({door: "the door of the gateway", gateway: "the gateway",
             own: "Anthropic on its own login", elsewhere: "another address"}[.route] // "a place cel cannot read")
           + (if $cut then "; refused from then on" elif (.billing | startswith("pool:")) then "; bills " + (.billing | ltrimstr("pool:")) else "" end)
