@@ -39,8 +39,18 @@ _gwu_by_hand() {
   _gwu_say "Put it back by hand, meanwhile: in the management panel (cel gateway panel) put each claude account back to the prefix it had before the apply (none when it had none), then set force-model-prefix to false (cel gateway refresh), and restart the agents cel agent list names."
 }
 
-# THE ACCOUNTS, from the record and the vault: one row each, {id, file, pool, before, cur, action, why}. action is restore (a
-# PATCH puts its prefix back), already (it is back), or left (changed since the apply, gone, or added since: named, not touched).
+# With no record: is everything as before an apply all the same (an undo that is run again)? Yes only when the running gateway says
+# that the switch is off and no account's prefix is the name of a pool. A gateway that does not answer is no yes.
+_gwu_nothing_applied() {
+  local names vault
+  [ "$(_gateway_force_prefix_get)" = false ] || return 1
+  names="$(cel_config_get_json gateway pools 2>/dev/null)" && vault="$(_gateway_pools_plan '{"pools":[]}' 2>/dev/null)" || return 1
+  jq -e --argjson p "${names:-null}" '(($p // {}) | keys) as $names | all(.[]; .prefix as $x | ($names | index($x)) == null)' <<<"$vault" >/dev/null 2>&1
+}
+
+# THE ACCOUNTS, from the record and the vault: one row each, {id, file, pool, pools, before, cur, action, why}. action is restore (a
+# PATCH puts its prefix back: it carries a pool that a record put it in, the last or an earlier one, since a re-apply that was cut
+# off can leave it on either), already (it is back), or left (changed since the apply, gone, or added since: named, not touched).
 _gwu_plan() { # <accounts json: the first prefix of every account in the records>
   local accounts="$1" vault
   vault="$(_gateway_pools_plan '{"pools":[]}')"
@@ -49,8 +59,9 @@ _gwu_plan() { # <accounts json: the first prefix of every account in the records
     | ([$ra[] | . as $a | ([$v[] | select(.id == $a.id)][0]) as $c
         | if $c == null then {id: $a.id, file: null, pool: $a.pool, before: $a.prefix_before, cur: null, action: "left", why: "gone"}
           elif $c.prefix == $a.prefix_before then {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "already", why: ""}
-          elif $c.prefix == $a.pool then {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "restore", why: ""}
-          else {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "left", why: "changed"} end])
+          elif (($a.pools // [$a.pool]) | index($c.prefix)) != null then {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "restore", why: ""}
+          else {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "left", why: "changed"} end
+        | .pools = ($a.pools // [$a.pool])])
     + [$v[] | . as $c | select(([$ra[].id] | index($c.id)) == null)
         | {id: $c.id, file: $c.file, pool: null, before: null, cur: $c.prefix, action: "left", why: "added"}]')"
 }
@@ -209,6 +220,10 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
   u="$(gateway_pools_undo_file)"; f="$(gateway_pools_applied_file)"; applying="$(gateway_pools_applying_file)"
   resume=0; [ -f "$u" ] && resume=1
   if [ "$resume" = 0 ] && [ ! -f "$f" ] && [ ! -f "$applying" ]; then
+    if _gwu_nothing_applied; then
+      _gwu_ok "nothing to undo: no apply is recorded, the gateway serves plain claude names and no account is in a pool"
+      _gwu_json 0; return 0
+    fi
     _gwu_err "no record of an apply ($f is missing) - nothing changed. $(_gwu_by_hand)"
     _gwu_json 1; return 1
   fi
@@ -242,7 +257,7 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
   [ -n "$mk" ] || { _gwu_err "no management key - cel gateway install"; _gwu_json 1; return 1; }
   # ONE WRITE, then the two others go: the undo's record holds the first prefixes of every account in any record (above), so neither
   # the applied nor the apply's record is needed. gateway_pools_applied is false from here on.
-  if [ "$resume" = 0 ]; then
+  if [ "$resume" = 0 ] || [ -f "$f" ] || [ -f "$applying" ]; then
     _gwu_write_record "$u" "$accounts" || { _gwu_err "could not write $u - nothing changed"; _gwu_json 1; return 1; }
   fi
   rm -f "$f" "$applying"
@@ -259,19 +274,21 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
   fi
   # the bodies are worked out before the first curl: nothing but the curl runs between two accounts
   local -a ui=() uf=() ub=() ubefore=()
-  local i_ f_ b_ bd_
+  local i_ f_ b_ bd_ prc
   while IFS=$'\x1f' read -r i_ f_ b_ bd_; do
     ui+=("$i_"); uf+=("$f_"); ubefore+=("$b_"); ub+=("$bd_")
   done < <(jq -r '.[] | select(.action == "restore") | [.id, .file, (.before // ""), ({name: .file, prefix: (.before // "")} | tojson)] | join("\u001f")' <<<"$_GWU_ROWS")
   for ((k = 0; k < ${#ui[@]}; k++)); do
     # curl_direct (lib/common.sh): the management key goes on stdin, never argv or a proxy
-    if printf 'Authorization: Bearer %s\n' "$mk" \
-        | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
-            -d "${ub[k]}" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
+    prc=0
+    printf 'Authorization: Bearer %s\n' "$mk" \
+      | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
+          -d "${ub[k]}" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1 || prc=$?
+    if [ "$prc" = 0 ]; then
       _gwu_mark_done "$u" "${ui[k]}" || _gwu_err "claude ${ui[k]}: back, but the record did not say so"
       _gwu_ok "claude ${ui[k]}: prefix back to ${ubefore[k]:--}"
     else
-      _gwu_err "claude ${ui[k]}: management PATCH failed (is the gateway up? cel gateway status) - named; the others go on"
+      _gwu_err "claude ${ui[k]}: management PATCH failed ($(_gateway_patch_why "$prc")) - named; the others go on"
       rc=1
     fi
   done
@@ -282,7 +299,7 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
   gateway_catalog_forget
   _gateway_door_refresh_writers
   # THE LOOK: the undo is said done only when the gateway serves the names of before.
-  if _gateway_served_look undone "$(jq -c '[.[] | select(.action != "left")]' <<<"$_GWU_ROWS")"; then
+  if _gateway_served_look undone "$_GWU_ROWS"; then
     rm -f "$u"
     _gwu_ok "undone: the old names are served again - a bare claude id, and each account's own prefix"
     _gwu_restarts "$kept"

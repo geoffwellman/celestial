@@ -868,6 +868,7 @@ test("b309: applied pools that still serve a plain claude name say so at the top
   feed = accountsFeed({ applied: true, served: { state: "plain", plain: ["claude-opus-5-6"] } })
   await open()
   expect(screen.getByRole("alert")).toHaveTextContent("still serves a claude name without a pool (claude-opus-5-6). Apply again to mend it.")
+  expect(screen.queryByText(/^Applied: the gateway serves each pool only/)).toBeNull()
 })
 
 test("b309: a gateway that does not answer is 'not known' on the page, never fine and never broken", async () => {
@@ -881,6 +882,7 @@ test("b309: an apply cut off leaves a line that names both ways out, in the shel
   feed = accountsFeed({ applied: false, applying_cut: true })
   await open()
   expect(screen.getByRole("alert")).toHaveTextContent("until it is finished (apply again) or undone (cel gateway pools --undo)")
+  expect(screen.queryByText(/every agent still uses every account/)).toBeNull()
 })
 
 test("b309 a1: the Apply question says the window in one sentence before its list", async () => {

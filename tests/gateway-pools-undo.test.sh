@@ -296,9 +296,30 @@ test_gateway_pools_undo_cut_after_the_rename_is_finished_by_a_second_run() {
   _gw_teardown
 }
 
+# An undo run again after one that ended is no fault: it says that there is nothing to undo, and changes nothing.
+test_gateway_pools_undo_run_again_after_it_ended_says_there_is_nothing_to_undo() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || { echo "the undo failed"; _gw_teardown; return 1; }
+  _gu_clear_log
+  local rc=0 out
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "an undo with nothing to undo is a fault: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "nothing to undo" || { _gw_teardown; return 1; }
+  [ ! -s "$T/curl.body" ] || { echo "it sent a change"; _gw_teardown; return 1; }
+  # an account in a pool, or the switch on, with no record, is still said as a lost record
+  _gu_set_prefix "$F1" work
+  rc=0; out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an account in a pool with no record was called nothing to undo"; _gw_teardown; return 1; }
+  assert_contains "$out" "no record of an apply" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 # a3: a record that is missing, or cannot be read, is said, changes nothing, and says what to do by hand.
 test_gateway_pools_undo_a_missing_record_changes_nothing_and_says_so() {
   _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  rm -f "$(gateway_pools_applied_file)"
   _gu_clear_log
   local rc=0 out
   out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
@@ -695,6 +716,169 @@ test_gateway_pools_second_apply_after_a_cut_re_apply_keeps_the_first_prefix_of_a
   assert_eq "$(_gu_prefix "$gf")" work || { _gw_teardown; return 1; }
   assert_eq "$(_gu_prefix "$F1")" "" || { _gw_teardown; return 1; }
   assert_eq "$(_gu_prefix "$F3")" "" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# --- a run that fails removes no record but its own, and says what state it leaves (the review of #966) ---
+
+# The way back after a second apply that failed: the record is still there, the switch is still on, and the undo gives every account
+# its first prefix.
+_gu_cut_still_undoes() { # <what failed, for the message>
+  [ -e "$(gateway_pools_applying_file)" ] || { echo "$1: the record of the first prefixes is gone"; return 1; }
+  [ "$(cat "$T/live-force")" = true ] || { echo "$1: the switch is off with an account moved"; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" work || return 1
+  cmp -s "$(gateway_pools_applying_file)" "$T/record.before" || { echo "$1: the cut apply's record was changed"; return 1; }
+  cmd_gateway pools --undo --yes >"$T/undo.out" 2>&1 || { echo "$1: the undo failed: $(cat "$T/undo.out")"; return 1; }
+  assert_eq "$(_gu_prefix "$F1")$(_gu_prefix "$F2")$(_gu_prefix "$F3")" "" || return 1
+  assert_eq "$(cat "$T/live-force")" false || return 1
+}
+test_gateway_pools_a_second_apply_that_fails_at_the_door_the_switch_or_a_patch_leaves_the_cut_one_undoable() {
+  local how rc out
+  for how in door switch patch; do
+    _gu_setup
+    _gu_cut_after_first || { echo "the cut state could not be made"; _gw_teardown; return 1; }
+    cp "$(gateway_pools_applying_file)" "$T/record.before"
+    rc=0
+    case "$how" in
+      door) out="$(GW_DOOR_DOWN=1 cmd_gateway pools --apply 2>&1)" || rc=$? ;;
+      switch) out="$(GW_SWITCH_FAIL=1 cmd_gateway pools --apply 2>&1)" || rc=$? ;;
+      patch) _gu_fail_one "$F2"; out="$(cmd_gateway pools --apply 2>&1)" || rc=$?; _gu_unfail ;;
+    esac
+    [ "$rc" != 0 ] || { echo "$how: a failed second apply reported success"; _gw_teardown; return 1; }
+    assert_contains "$out" "the apply stays cut off, as it was before this run, until it is finished (apply again) or undone" || { _gw_teardown; return 1; }
+    _gu_cut_still_undoes "$how" || { _gw_teardown; return 1; }
+    _gw_teardown
+  done
+}
+
+# A curl that carries out the first <n> requests to the <address> and then fails as a timeout does (28): the gateway did it, cel cannot know.
+_gu_carried_out_but_failed() { # <part of the address> <n>
+  mv "$T/bin/curl" "$T/bin/curl.stub"
+  cat >"$T/bin/curl" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *PUT*"$1"*|*PATCH*"$1"*)
+  n=\$(cat "$T/carried.n" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" >"$T/carried.n"
+  if [ "\$n" -le $2 ]; then "$T/bin/curl.stub" "\$@"; exit 28; fi ;;
+esac
+exec "$T/bin/curl.stub" "\$@"
+EOF
+  chmod +x "$T/bin/curl"
+}
+# After a request without an answer: all is put back, the record stays, and the undo mends what a late request did all the same.
+_gu_late_is_undoable() { # <cel's words>
+  assert_contains "$1" "may still be carried out: run cel gateway pools --undo" || return 1
+  # cel looked and cannot know more: it says neither that nothing was applied nor that all is settled
+  case "$1" in *"nothing applied"*) echo "cel says nothing was applied, which it cannot know: $1"; return 1 ;; esac
+  [ -e "$(gateway_pools_applying_file)" ] || { echo "the record is gone, and a late request leaves no way back"; return 1; }
+  _gu_set_prefix "$F2" work; echo true >"$T/live-force"   # what the gateway carried out after cel gave up
+  cmd_gateway pools --undo --yes >"$T/undo.out" 2>&1 || { echo "the undo failed: $(cat "$T/undo.out")"; return 1; }
+  assert_eq "$(_gu_prefix "$F1")$(_gu_prefix "$F2")$(_gu_prefix "$F3")|$(cat "$T/live-force")" "|false" || return 1
+  [ ! -e "$(gateway_pools_applying_file)" ] && [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the finished undo left a record"; return 1; }
+}
+# The switch goes on although its PUT looks failed: it is set back.
+test_gateway_pools_apply_sets_back_a_switch_whose_put_landed_but_looked_failed() {
+  _gu_setup
+  _gu_carried_out_but_failed force-model-prefix 1
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  _gu_unfail
+  [ "$rc" != 0 ] || { echo "a failed switch reported success"; _gw_teardown; return 1; }
+  [ "$(cat "$T/live-force")" = false ] || { echo "the switch was left on: every plain name is refused ($out)"; _gw_teardown; return 1; }
+  _gu_late_is_undoable "$out" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+# The same, and the setting back looks failed too: the record stays, so the undo it names works.
+test_gateway_pools_apply_keeps_the_record_while_the_switch_is_not_known_to_be_back() {
+  _gu_setup
+  mv "$T/bin/curl" "$T/bin/curl.stub"
+  cat >"$T/bin/curl" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *PUT*'"value": true'*force-model-prefix*) "$T/bin/curl.stub" "\$@"; exit 28 ;;
+  *PUT*force-model-prefix*) exit 28 ;;
+esac
+exec "$T/bin/curl.stub" "\$@"
+EOF
+  chmod +x "$T/bin/curl"
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  _gu_unfail
+  [ "$rc" != 0 ] || { echo "a failed switch reported success"; _gw_teardown; return 1; }
+  assert_contains "$out" "The switch may be on" || { _gw_teardown; return 1; }
+  [ -e "$(gateway_pools_applying_file)" ] || { echo "the record is gone, and the undo refuses without it"; _gw_teardown; return 1; }
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || { echo "the undo failed"; _gw_teardown; return 1; }
+  assert_eq "$(cat "$T/live-force")" false || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+# A PATCH the gateway carried out and then answered as failed: that account is put back too.
+test_gateway_pools_apply_puts_back_an_account_whose_patch_landed_but_looked_failed() {
+  _gu_setup
+  _gu_carried_out_but_failed auth-files/fields 1
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  _gu_unfail
+  [ "$rc" != 0 ] || { echo "a failed PATCH reported success"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")$(_gu_prefix "$F2")$(_gu_prefix "$F3")" "" || { echo "$out"; _gw_teardown; return 1; }
+  assert_eq "$(cat "$T/live-force")" false || { _gw_teardown; return 1; }
+  _gu_late_is_undoable "$out" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A cut apply is finished after an account was given another pool, and that run gets no answer: a late request leaves the account in a
+# pool that only this run knew. Its record stays, so the undo still gives every account its first prefix.
+test_gateway_pools_undo_restores_an_account_a_late_request_put_in_a_pool_only_the_finishing_run_knew() {
+  _gu_setup
+  _gu_cut_after_first || { echo "the cut state could not be made"; _gw_teardown; return 1; }
+  jq -nc --arg a "$SEAT1" --arg b "$SEAT2" --arg c "$SOLO" '{pools: {work: [$b, $c], personal: [$a]}, default_pool: "work"}' >"$T/move.json"
+  cmd_gateway pools set --file "$T/move.json" >"$T/set.out" 2>&1 || { echo "the save failed: $(cat "$T/set.out")"; _gw_teardown; return 1; }
+  _gu_carried_out_but_failed auth-files/fields 1
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  _gu_unfail
+  [ "$rc" != 0 ] || { echo "a failed PATCH reported success"; _gw_teardown; return 1; }
+  assert_contains "$out" "may still be carried out: run cel gateway pools --undo" || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" work || { echo "$out"; _gw_teardown; return 1; }
+  _gu_set_prefix "$F1" personal   # the late request
+  rc=0; out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "the undo did not end: $out"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")$(_gu_prefix "$F2")$(_gu_prefix "$F3")" "" || { echo "$out"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A re-apply that was to move an account from one pool to another, cut before that account's PATCH: it still carries the pool of the
+# apply before. That is no change of the owner's: the undo gives it its first prefix, and its look passes.
+test_gateway_pools_undo_restores_an_account_that_a_cut_re_apply_left_on_its_earlier_pool() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local rc=0 out
+  jq --arg id "$SEAT2" '.accounts |= map(if .id == $id then .pool = "personal" else . end)' "$(gateway_pools_applied_file)" >"$(gateway_pools_applying_file)"
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "the undo did not end: $out"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")$(_gu_prefix "$F2")$(_gu_prefix "$F3")" "" || { echo "$out"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the finished undo kept its record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+# An account the owner put on another pool's name himself is left alone, and that name being served does not keep the undo open.
+test_gateway_pools_undo_ends_though_an_account_it_leaves_alone_carries_a_pool_name() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_set_prefix "$F3" work
+  local rc=0 out
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "the undo did not end: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "changed since the apply" || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")$(_gu_prefix "$F2")|$(_gu_prefix "$F3")" "|work" || { _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the finished undo kept its record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+# The config written while an apply is cut off keeps the switch on: a gateway that starts from it serves no plain name.
+test_gateway_config_written_during_a_cut_apply_keeps_the_switch_on() {
+  _gu_setup
+  _gu_cut_after_first || { echo "the cut state could not be made"; _gw_teardown; return 1; }
+  _gateway_config_write || { echo "the config could not be written"; _gw_teardown; return 1; }
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" true || { _gw_teardown; return 1; }
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || { echo "the undo failed"; _gw_teardown; return 1; }
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" false || { _gw_teardown; return 1; }
   _gw_teardown
 }
 

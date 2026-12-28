@@ -662,6 +662,27 @@ test_callers_steward_mails_a_new_cut_apply_again() {
   [ -z "$bad" ] || { echo "the new cut is not mailed:$bad"; return 1; }
 }
 
+# A CUT RE-APPLY DOES NOT MAKE THE APPLY'S OWN MAIL GO OUT TWICE: the two mails have a record each.
+test_callers_steward_mails_an_apply_once_though_a_re_apply_was_cut_off_between() {
+  _gwc_setup
+  local now first cut after bad=""
+  now="$(date +%s)"
+  _gwc_applied "$(date -u -d "@$((now - 3600))" +%Y-%m-%dT%H:%M:%SZ)"
+  _gwc_refused "$(_gwc_local $((now - 60)))" b0000811
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_connect 2001 example-mesh
+  first="$(_gwc_tick)" || true
+  _gwc_cut "$(date -u -d "@$((now - 300))" +%Y-%m-%dT%H:%M:%SZ)"
+  cut="$(_gwc_tick)" || true
+  rm -f "$(gateway_pools_applying_file)"
+  after="$(_gwc_tick)" || true
+  _gwc_teardown
+  [ "$(_gwc_notices "$first")" = 1 ] || bad="$bad [the apply is not mailed]"
+  [ "$(_gwc_notices "$cut")" = 1 ] || bad="$bad [the cut is not mailed]"
+  [ "$(_gwc_notices "$after")" = 0 ] || bad="$bad [the apply is mailed twice]"
+  [ -z "$bad" ] || { echo "the mails are wrong:$bad"; return 1; }
+}
+
 # --- b309 a7: the connections that are counted as unnamed (lib/gateway-callers.sh _gwc_conns): the owner, and two looks ---
 
 # The TCP table at the two looks: ss answers its first call with the first text and its second with the second, each a line of

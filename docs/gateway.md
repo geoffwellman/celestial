@@ -278,7 +278,9 @@ account with the prefix it has and the pool it would get, and changes nothing.
   served plain. The order keeps no gap: the switch first (plain names refused), then
   the prefixes (`omp/` is served once its account is patched, then `<pool>/`). A
   switch the gateway refuses changes nothing; a PATCH that fails puts back the
-  accounts already patched and the switch, and names what it could not put back;
+  accounts already patched and the switch, and names what it could not put back. It removes only a
+  record it made itself, and only once all is back: a second apply that fails leaves the cut one
+  as it found it, to finish or undo;
 - ends on a look: `/v1/models` is read with a limit until it lists each pool's ids and
   no bare claude id. Only then is the apply said done; if the limit passes, the last
   line says what is still served and to restart the gateway;
