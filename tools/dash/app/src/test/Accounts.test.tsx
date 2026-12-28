@@ -875,14 +875,14 @@ test("b309: a gateway that does not answer is 'not known' on the page, never fin
   expect(screen.queryByRole("alert")).toBeNull()
 })
 
-test("b309: an apply cut off leaves a line that names cel gateway pools --undo", async () => {
+test("b309: an apply cut off leaves a line that names both ways out, in the shell's words", async () => {
   feed = accountsFeed({ applied: false, applying_cut: true })
   await open()
-  expect(screen.getByRole("alert")).toHaveTextContent("cel gateway pools --undo")
+  expect(screen.getByRole("alert")).toHaveTextContent("until it is finished (apply again) or undone (cel gateway pools --undo)")
 })
 
 test("b309 a1: the Apply question says the window in one sentence before its list", async () => {
-  const windowLine = "From the first account moved, the running gateway serves no plain claude name and no name of another pool; an old omp/ name may still reach an account not yet moved, for 15 seconds at most in all. If the apply is cut off, that lasts until cel gateway pools --undo."
+  const windowLine = "From the first account moved, the running gateway serves no plain claude name and no name of another pool; an old omp/ name may still reach an account not yet moved, for 15 seconds at most in all. If the apply is cut off, that lasts until it is finished (apply again) or undone (cel gateway pools --undo)."
   planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { window: windowLine, runs: [], sandboxes: [], agents: [], unread: [], programs: [], requests: null, cannot_tell: null, claude: [], refusals: [] }, confirm: "8888888888888888", needs_confirm: false })) }
   feed = accountsFeed({ applied: false })
   const user = userEvent.setup()
