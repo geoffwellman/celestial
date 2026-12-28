@@ -3472,7 +3472,7 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   # account it names, and the applied record for an account only it holds. An unreadable one refuses here, before anything is changed.
   prev="$(_gateway_pools_first_rows "$(gateway_pools_applying_file)" "$(gateway_pools_applied_file)")" \
     || { _gwp_err "the record of an apply cannot be read ($(gateway_pools_applying_file) or $(gateway_pools_applied_file)) - nothing applied (docs/gateway.md, Undoing the pools)"; return 1; }
-  if [ -f "$(gateway_pools_applying_file)" ]; then
+  if [ "$_GWP_CUT" = 1 ]; then
     _gwp_say "this finishes an apply that was cut off (pools-applying.json): each account keeps the prefix it had before the first apply"
   fi
   # THE LIST, WORKED OUT AGAIN RIGHT BEFORE THE FIRST SWITCH: nothing is changed past a run, a sandbox agent or a source that has
@@ -3627,6 +3627,8 @@ gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
   done
   _GWP_JSON=$json _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=() _GWP_GIVEN="$given" _GWP_AFFECTED=null \
     _GWP_CONFIRM="" _GWP_NEEDS=false _GWP_LIST_CHANGED=false _GWP_WAITS=false
+  # cut off or still running, asked before the lock is taken: once this apply holds the lock the question reads "running" for it
+  _GWP_CUT=0; gateway_pools_applying_cut && _GWP_CUT=1
   role="$(_gateway_pools_agent)"
   if [ -n "$role" ]; then
     _gwp_err "applying the gateway pools is the owner's, from his own shell - an agent ($role) may not; cel gateway pools --check and --json are open to agents"
