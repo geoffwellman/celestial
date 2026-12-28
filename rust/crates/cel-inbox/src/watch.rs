@@ -155,8 +155,9 @@ impl Listed {
     /// The registry as it is now, and the watch's first look at its names. Taken before they are
     /// read, so a change between the two is seen on the first look. A list that cannot be read
     /// yet is looked at again after a second, as a change that cannot be read is (see `changed`),
-    /// and is said once if it lasts; the mail sent meanwhile is followed from the watch's start.
-    fn new(ctx: &Ctx) -> Listed {
+    /// and is said once if it lasts; the mail sent meanwhile is followed from `begin`, the moment
+    /// the watch promises to begin at (see `--parent` in `watch`), or from now without one.
+    fn new(ctx: &Ctx, begin: Option<&str>) -> Listed {
         let file = registry_file();
         let mark = Listed::mark(&file);
         let mut l = Listed {
@@ -169,7 +170,7 @@ impl Listed {
         if ctx.registry_known().is_none() {
             let now = Instant::now();
             l.unread = Some(Unread {
-                since: cel_format::follow::id_now(),
+                since: begin.map_or_else(cel_format::follow::id_now, str::to_string),
                 at: now + Duration::from_secs(1),
                 pause: Duration::from_secs(1),
             });
@@ -642,7 +643,17 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             Err(_) => None,
         }
     };
-    let mut listed = (every && ctx.sandbox_ws().is_none()).then(|| Listed::new(ctx));
+    // With --parent the watch begins at the moment its process started, not at the
+    // moment it reads the mail: a hook counts the mail as it starts the watch, so a
+    // message that lands between is new, and is announced once. That holds for a
+    // workspace it can only follow later, when the list reads, as for the others.
+    let begin = if parent.is_empty() {
+        None
+    } else {
+        sys::process_start_id()
+    };
+    let mut listed =
+        (every && ctx.sandbox_ws().is_none()).then(|| Listed::new(ctx, begin.as_deref()));
     let (names, single) = if every {
         (ctx.every_ws(ws), false)
     } else {
@@ -661,14 +672,9 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         });
         dirs.push(ctx.mail.wake_dir(n));
     }
-    // With --parent the watch begins at the moment its process started, not at the
-    // moment it reads the mail: a hook counts the mail as it starts the watch, so a
-    // message that lands between is new, and is announced once.
-    if !parent.is_empty() {
-        if let Some(start) = sys::process_start_id() {
-            for f in followed.iter_mut() {
-                f.follow.begin_at(&start);
-            }
+    if let Some(start) = &begin {
+        for f in followed.iter_mut() {
+            f.follow.begin_at(start);
         }
     }
     // A watch of the registry is woken by the folder all mail is in, whichever workspaces it

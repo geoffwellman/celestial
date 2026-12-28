@@ -2346,6 +2346,32 @@ test_every_watch_that_starts_without_the_list_says_so_once_and_follows_every_wor
   _list_without_the_list store
 }
 
+# A watch started by a hook begins when its process started: the hook has counted the mail by then. The mail that
+# lands while the watch still waits for its lock, on a list that cannot be read, is told once the list reads.
+test_every_watch_without_the_list_tells_the_mail_that_landed_while_it_waited_for_its_lock() {
+  _inbox_registry_fixture
+  export XDG_RUNTIME_DIR; XDG_RUNTIME_DIR="$(mktemp -d)"
+  _list_unreadable
+  _say beta "sent before the watch"
+  sleep 0.5
+  sleep 300 & local p=$!
+  local out bad="" lock held w; out="$(mktemp)"
+  lock="$XDG_RUNTIME_DIR/cel-inbox-watch/root.$p.lock"; mkdir -p "${lock%/*}"
+  exec {held}>>"$lock"; flock "$held"
+  CEL_INBOX_WATCH_LOCK_WAIT=10 CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces --parent "$p" > "$out" 2>/dev/null {held}>&- &
+  w=$!
+  sleep 1; _say beta "sent while it waited for its lock"
+  sleep 1; exec {held}>&-
+  sleep 1.5; _registry_of alpha beta
+  sleep 4
+  kill "$w" "$p" 2>/dev/null || true; wait "$w" "$p" 2>/dev/null || true
+  [ "$(_told "$out" 'INBOX.*sent while it waited for its lock')" = 1 ] || bad="the mail that landed while the watch waited for its lock, once: $(cat "$out")"
+  [ "$(_told "$out" 'sent before the watch')" = 0 ] || bad="${bad:-mail from before the watch told as new: $(cat "$out")}"
+  rm -rf "$out" "$XDG_RUNTIME_DIR"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
 # A list that reads again before its trouble has lasted the limit is not said at all.
 test_every_watch_that_starts_without_the_list_says_nothing_for_a_list_mended_within_its_limit() {
   _inbox_registry_fixture
