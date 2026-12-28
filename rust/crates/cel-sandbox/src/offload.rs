@@ -241,6 +241,25 @@ fn sandboxes(provider: &str, repo: &str) -> Vec<Receipt> {
     v
 }
 
+/// [`check`] as the `offload check` command asks it, under the repo's turn: a
+/// stop of its sandbox another run has in flight is waited for, so the answer
+/// is about the sandbox once it has stopped.
+pub async fn check_under_turn(
+    provider: &str,
+    worktree: &str,
+    workspace: &str,
+    image: Option<&str>,
+) -> Result<Check> {
+    let _turn = match host_repo(worktree) {
+        Ok(repo) => match turn(provider, &repo) {
+            Ok(t) => Some(t),
+            Err(e) => return no(e.0),
+        },
+        Err(_) => None,
+    };
+    check(provider, worktree, workspace, image).await
+}
+
 /// `image` is the caller's `--image`: with no live sandbox to use, a new one
 /// needs a snapshot to boot (`--image`, `CEL_SANDBOX_DAYTONA_IMAGE` or the
 /// pushed one), and with none the work stays here, said so. `worktree` is
@@ -497,7 +516,7 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
         }
         Some(r) => {
             eprintln!(
-                "cel box offload: resuming the repo's sandbox {} ({}), stopped while idle",
+                "cel box offload: resuming the repo's sandbox {} ({}), stopped since its last run",
                 r.id, o.provider
             );
             if let Some(n) = image_note(&r, o.provider, o.image.as_deref()) {
@@ -742,12 +761,11 @@ async fn stop_when_unused(p: &Any, provider: &str, repo: &str, id: &str, pid: &s
         Err(e) => return fallback(e.0),
     };
     if r.state == State::Running && !r.life.holds.iter().any(agentlife::alive) {
-        if let Err(e) = reaper::host_stop(
+        if let Err(e) = reaper::host_stop_if_running(
             p,
             &r,
             pid,
             "stopped when its offload run ended (by cel box offload)",
-            None,
         )
         .await
         {

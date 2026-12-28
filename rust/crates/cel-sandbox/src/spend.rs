@@ -148,7 +148,14 @@ pub fn notify() -> Result<Option<String>> {
                 "Sandbox spend this month ({month}) reached the USD {c:.0} ceiling: USD {mtd:.2} so far. New paid sandboxes and resumes are refused; running ones keep running. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}. To change the ceiling: sandbox.monthly_ceiling_usd in {}.",
                 boxconfig::path().display()
             );
-            send(&msg, &format!("sandbox-spend-{month}-ceiling"))?;
+            let mut readers = vec![root_reader()];
+            readers.extend(
+                month_spenders(&month)?
+                    .iter()
+                    .take(1)
+                    .filter_map(|s| s.mailbox()),
+            );
+            mail(&readers, &msg, &format!("sandbox-spend-{month}-ceiling"))?;
             Some(msg)
         }
         _ if step > said.step => {
@@ -359,10 +366,27 @@ fn offload_daily(said: &mut Said, day: u64, limit: f64, errs: &mut Vec<String>) 
     }
 }
 
+/// The month's spenders, largest first: the ones the month's marks and the
+/// ceiling notice name, and whose mailbox they reach.
+fn month_spenders(month: &str) -> Result<Vec<Spender>> {
+    spenders(
+        |e| e.month == month,
+        |r| util::month_of(r.created_at) == month,
+        None,
+    )
+}
+
 /// The month's marks: half, then three quarters of the ceiling, each said once
 /// a month to root and the month's top spender, with who spent how much on
 /// what. A jump over both is one message, for the higher.
 fn monthly_marks(said: &mut Said, month: &str, mtd: f64, ceil: f64, errs: &mut Vec<String>) {
+    // At or past the ceiling the ceiling's own notice says it: the marks are
+    // set here and never sent, so one booking that crosses them all says once.
+    if mtd >= ceil {
+        said.half = true;
+        said.three_quarters = true;
+        return;
+    }
     let (word, mark, three) = if mtd >= 0.75 * ceil && !said.three_quarters {
         ("three quarters", 0.75 * ceil, true)
     } else if mtd >= 0.5 * ceil && !said.half {
@@ -370,11 +394,7 @@ fn monthly_marks(said: &mut Said, month: &str, mtd: f64, ceil: f64, errs: &mut V
     } else {
         return;
     };
-    let top = match spenders(
-        |e| e.month == month,
-        |r| util::month_of(r.created_at) == month,
-        None,
-    ) {
+    let top = match month_spenders(month) {
         Ok(v) => v,
         Err(e) => return errs.push(e.0),
     };

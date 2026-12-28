@@ -1632,7 +1632,7 @@ async fn offload(a: &Args) -> Out {
         Some("check") => {
             a.only(&["provider", "repo", "workspace", "image"])?;
             let repo = repo(a)?;
-            let c = offload::check(
+            let c = offload::check_under_turn(
                 a.need("provider")?,
                 &repo.display().to_string(),
                 a.one("workspace").unwrap_or("-"),

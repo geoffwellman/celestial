@@ -172,7 +172,11 @@ impl Drop for HoldGuard {
     fn drop(&mut self) {
         let h = &self.hold;
         let _ = receipt::update(&self.id, |x| {
-            x.life.holds.retain(|o| o != h);
+            // Its own by the process that took it and when: a rewrite that lost
+            // the owner or workspace (an older build's) is still this hold.
+            x.life.holds.retain(|o| {
+                !(o.pid == h.pid && o.start == h.start && o.kind == h.kind && o.since == h.since)
+            });
             Ok(())
         });
     }

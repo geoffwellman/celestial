@@ -5,6 +5,8 @@
 - A stop Daytona makes at a repo's offload sandbox's idle time is this host's own limit, not the owner's: the next run of the repo resumes the sandbox, instead of every later run being refused until the owner resumes it by hand.
 - A run's sandbox charge is paid by the agent that ran the command, not the agent that made the sandbox. The day's offload line and the monthly marks name each agent that spent, with its own amount, and mail that agent in its own workspace. The time between runs is the sandbox owner's.
 - A command that is still running in a sandbox when its run ends no longer holds the repo's sandbox for the next run.
+- A sandbox its owner stops while a run is under way stays stopped: the run does not stop it again, and the next run refuses it as it refuses any stop of the owner's.
+- Once the month's sandbox spend is at the monthly ceiling, the half and three-quarters notices no longer follow it: the ceiling notice says it, and goes to the month's top spender as well as to root.
 - A command that exits with status 124 is reported with that status. The run says it ran past its timeout only when it did.
 
 ### Changed

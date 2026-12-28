@@ -888,6 +888,24 @@ pub async fn host_stop(
     })
 }
 
+/// [`host_stop`] of a sandbox its caller has judged running under the repo's
+/// turn. The provider is asked first: one that is not running was stopped by
+/// its owner or by its own limit, so it is not stopped again and is judged as
+/// the provider's stop (`record_provider_stop`), and None comes back.
+pub async fn host_stop_if_running(
+    p: &Any,
+    r: &Receipt,
+    pid: &str,
+    note: &str,
+) -> Result<Option<Receipt>> {
+    let i = p.status(pid).await?;
+    if i.state != "running" {
+        record_provider_stop(&r.id, p.name(), &i, util::now(), true)?;
+        return Ok(None);
+    }
+    host_stop(p, r, pid, note, None).await.map(Some)
+}
+
 /// The host's notes the race left over a provider's stop, as the pre-b150 host
 /// wrote them: a stop's own note, or one with the tail `stop_saved` adds ("; its
 /// work is not all saved (...)"). The expiry's note (`before_destroy`) is not
@@ -2406,6 +2424,58 @@ pub(crate) mod tests {
                 payer(&receipt::load(&r.id).unwrap()),
                 (r.owner.clone(), r.workspace.clone())
             );
+        });
+    }
+
+    /// A hold is released by its process and the time it was taken, so a
+    /// receipt rewritten without its owner or workspace (an older build's) still
+    /// loses it when its guard drops.
+    #[test]
+    fn a_hold_is_released_though_a_rewrite_lost_its_owner_and_workspace() {
+        with_fake(|_, rt| {
+            let (_, _, r) = fake_agent(rt, "sbx-hold1", false);
+            let bob = agentlife::run_hold(&r.id, "bob", "ws-b").unwrap();
+            receipt::update(&r.id, |x| {
+                for h in &mut x.life.holds {
+                    h.owner.clear();
+                    h.workspace.clear();
+                }
+                Ok(())
+            })
+            .unwrap();
+            drop(bob);
+            assert!(
+                !receipt::load(&r.id)
+                    .unwrap()
+                    .life
+                    .holds
+                    .iter()
+                    .any(|h| h.kind == crate::offload::PURPOSE),
+                "the run's hold stayed"
+            );
+        });
+    }
+
+    /// The owner stops an offload sandbox while its run is under way: the run's
+    /// end does not stop it again, the provider's stop is judged as his, and the
+    /// receipt says so.
+    #[test]
+    fn a_run_end_does_not_stop_a_sandbox_its_owner_stopped() {
+        with_fake(|_, rt| {
+            let (p, pid, r) = fake_agent(rt, "sbx-own1", false);
+            rt.block_on(p.stop(&pid)).unwrap();
+            let got = rt
+                .block_on(host_stop_if_running(
+                    &p,
+                    &receipt::load(&r.id).unwrap(),
+                    &pid,
+                    "stopped when its offload run ended (by cel box offload)",
+                ))
+                .unwrap();
+            assert!(got.is_none(), "{got:?}");
+            let x = receipt::load(&r.id).unwrap();
+            assert!(agentlife::owner_stopped(&x), "{x:?}");
+            assert_ne!(x.life.stopped_by, HOST_STOP, "{x:?}");
         });
     }
 

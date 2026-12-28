@@ -438,6 +438,46 @@ SH
   rm -rf "$T"
 }
 
+# THE OWNER STOPS THE SANDBOX DURING A RUN: the run's end does not stop it again. The provider's stop is judged as his, so the
+# next run is refused and does not resume it.
+test_a_run_does_not_stop_a_sandbox_its_owner_stopped_during_it() {
+  _off_setup || return 1
+  local rc=0 id m resumed
+  _off_in "$T/repo" --provider fake --heavy -- true >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
+  id="$(jq -r 'select(.purpose == "offload") | .id' "$SB"/receipts/*.json)"
+  m="$T/fake/fake-$id/meta.json"
+  # the second run's command is the owner's stop at the provider, under way while the run is
+  _off_in "$T/repo" --provider fake --heavy -- sh -c "jq '.state = \"stopped\"' '$m' > '$m.t' && mv '$m.t' '$m'" >/dev/null 2>&1 || true
+  assert_eq "$(jq -r '.life.stopped_by' "$SB/receipts/$id.json")" owner || return 1
+  assert_eq "$(_calls stop)" 1 || { echo "the run stopped the owner's sandbox again: stops $(_calls stop)"; return 1; }
+  resumed="$(_calls resume)"
+  rc=0; _off_in "$T/repo" --provider fake --heavy -- true >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 125 || { echo "the owner's stopped sandbox was used (exit $rc)"; cat "$T/out"; return 1; }
+  assert_eq "$(_calls resume)" "$resumed" || { echo "the owner's stopped sandbox was resumed"; return 1; }
+  assert_contains "$(cat "$T/out")" "stopped by the owner" || return 1
+  rm -rf "$T"
+}
+
+# A STOP IN FLIGHT IS WAITED FOR BY THE PREFLIGHT: a run's end stops its sandbox, which takes a while. `offload check` from another
+# worktree of the repo waits for that stop and then answers for the stopped sandbox (usable), not for a sandbox neither used nor resumed.
+test_the_offload_check_waits_for_a_stop_another_run_has_in_flight() {
+  _off_setup || return 1
+  git -C "$T/repo" worktree add -q --detach "$T/wt-b" || return 1
+  local rc=0 i out
+  _off_in "$T/repo" --provider fake --heavy -- true >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
+  ( export CEL_SANDBOX_FAKE_STOP_SECS=3; _off_in "$T/repo" --provider fake --heavy -- true >/dev/null 2>"$T/err2" ) &
+  local bg=$!
+  for i in $(seq 1 150); do [ "$(_calls stop)" -ge 2 ] && break; sleep 0.1; done
+  assert_eq "$(_calls stop)" 2 || { echo "the run's stop did not start"; wait "$bg"; return 1; }
+  out="$(cd "$T/wt-b" && "$CEL_ROOT/bin/cel" sandbox offload check --provider fake --repo "$T/wt-b")"
+  wait "$bg" || { echo "the run failed"; cat "$T/err2"; return 1; }
+  assert_eq "$(jq -r .ok <<<"$out")" true || { echo "the check answered during the stop: $out"; return 1; }
+  assert_eq "$(jq -r .state <<<"$out")" stopped || return 1
+  rm -rf "$T"
+}
+
 # b298: one sandbox per repository, one checkout per worktree, a queued run's wait outside its timeout.
 # A run from worktree $1; the arguments after it are cel box offload's.
 _off_in() { local d="$1"; shift; (cd "$d" && "$CEL_ROOT/bin/cel" box offload "$@"); }

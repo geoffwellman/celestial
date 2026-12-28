@@ -241,10 +241,10 @@ test_refresh_a_sandbox_of_a_snapshot_behind_the_recipe_says_so_in_one_line() {
   assert_eq "$(grep -c "snapshot $OLD was not built from the installed image recipe" "$T/err")" 1 || { cat "$T/err"; return 1; }
   _cel sandbox create --provider daytona --owner alice --purpose job >/dev/null 2>"$T/err" || return 1
   ! grep -q 'installed image recipe' "$T/err" || { echo "a job said: $(cat "$T/err")"; return 1; }
-  # The warm sandbox of the older snapshot, used again, says so each run.
+  # The repo's sandbox of the older snapshot, resumed, says so each run.
   rc=0; _off --heavy -- true >/dev/null 2>"$T/err" || rc=$?
   assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
-  assert_contains "$(cat "$T/err")" "warm sandbox" || return 1
+  assert_contains "$(cat "$T/err")" "resuming the repo's sandbox" || return 1
   assert_eq "$(grep -c "snapshot $OLD was not built from the installed image recipe" "$T/err")" 1 || { cat "$T/err"; return 1; }
   # Once the recipe's snapshot is the default, a new sandbox says nothing -
   # and the repo's sandbox, still the older one, says how to move to it.
