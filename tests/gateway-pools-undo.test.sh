@@ -1,0 +1,295 @@
+# shellcheck shell=bash
+# `cel gateway pools --undo` (b308): one command puts each claude account's prefix back to what it had before the apply,
+# names what it cannot tell, says first what it will change, finishes a run that was cut short, and names the agents that
+# must be restarted, core first, each with its line. A re-apply keeps the first prefixes. The fixtures and stubs are in
+# tests/lib/gateway-helpers.sh.
+source "$CEL_ROOT/tests/lib/gateway-helpers.sh"
+
+F1="claude-c0ffee11-seat-one@example.com.json"
+F2="claude-c0ffee11-seat-two@example.com.json"
+F3="claude-d00d0001-solo@example.com.json"
+
+# The box with the seats and two pools, applied. Prints nothing; rc 1 when the apply fails.
+_gu_setup() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_two_pools
+  _gw_door_bin_stub
+}
+_gu_apply() { cmd_gateway pools --apply >/dev/null 2>&1; }
+_gu_prefix() { jq -r '.prefix // ""' "$(gateway_auth_dir)/$1"; }
+_gu_patch_names() { # the names of the PATCHes sent since the file was emptied
+  jq -sr '.[].name' "$T/curl.body" 2>/dev/null || true
+}
+_gu_clear_log() { : >"$T/curl.argv"; : >"$T/curl.body"; }
+# A stub that fails every PATCH after the first N, so a run is cut short after N prefixes are put back.
+_gu_fail_after() { # <N>
+  mv "$T/bin/curl" "$T/bin/curl.stub"
+  cat >"$T/bin/curl" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *auth-files/fields*)
+    n=\$(cat "$T/patch.n" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" >"$T/patch.n"
+    [ "\$n" -le $1 ] || exit 22 ;;
+esac
+exec "$T/bin/curl.stub" "\$@"
+EOF
+  chmod +x "$T/bin/curl"
+}
+_gu_fail_one() { # <file name>: that PATCH fails, the others go through
+  mv "$T/bin/curl" "$T/bin/curl.stub"
+  cat >"$T/bin/curl" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *auth-files/fields*"$1"*) printf '%s\n' "\$*" >>"$T/curl.argv"; exit 22 ;; esac
+exec "$T/bin/curl.stub" "\$@"
+EOF
+  chmod +x "$T/bin/curl"
+}
+_gu_unfail() { mv -f "$T/bin/curl.stub" "$T/bin/curl"; rm -f "$T/patch.n"; }
+
+# A box agent: a live Rex receipt the way cel agent list reads it (a sleeping process holds its pid).
+_gu_agent() { # <name> <runtime> <launch words json array> [gateway_model]
+  local pid start s
+  sleep 3600 & pid=$!
+  printf '%s\n' "$pid" >>"$T/pids"
+  s="$(cat "/proc/$pid/stat")"; s="${s##*) }"; set -- $s; start="${20}"
+  mkdir -p "$CEL_REX_STATE"
+  jq -nc --arg n "$1" --arg rt "$2" --arg ws "$T" --argjson rl "$3" --arg gm "${4:-}" --argjson pid "$pid" --arg st "$start" '
+    {name: $n, agent: $rt, cwd: $ws, role: "solo", workspace: $ws, product: "alpha", pane_id: ("rex/s/" + $n), backend: "rex",
+     rex_session: "s", rex_block: $n, rex_scope: "session", pid: $pid, pid_start: $st, agent_status: "idle", relaunch: $rl}
+    | if $gm == "" then . else .gateway_model = $gm end' >"$CEL_REX_STATE/$1.json"
+}
+
+# --- a1: one command puts the prefixes, the config and the record back -----
+
+test_gateway_pools_undo_restores_every_prefix_and_the_config_and_removes_the_record() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" work
+  local out rc=0
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "undo failed: $out"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" ""
+  assert_eq "$(_gu_prefix "$F2")" ""
+  assert_eq "$(_gu_prefix "$F3")" ""
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" false
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "the applied file is still there"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the undo record is still there"; _gw_teardown; return 1; }
+  assert_contains "$out" "old names are served again"
+  _gw_teardown
+}
+
+# --- a2: no model, no dashboard: the door and the models endpoint are not asked ---
+
+test_gateway_pools_undo_needs_no_model_door_or_dashboard() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_clear_log
+  local rc=0
+  GW_DOOR_DOWN=1 GW_MODELS_DOWN=1 cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { echo "undo failed with the gateway refusing every name"; _gw_teardown; return 1; }
+  ! grep -q '/v1/models' "$T/curl.argv" || { echo "undo asked the gateway for its models"; _gw_teardown; return 1; }
+  ! grep -q ':8319' "$T/curl.argv" || { echo "undo asked the door"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" ""
+  _gw_teardown
+}
+
+# --- a3: a dry run says what changes and changes nothing; a refused question changes nothing ---
+
+test_gateway_pools_undo_dry_run_says_what_it_changes_and_changes_nothing() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local before; before="$(sha256sum <"$(gateway_config_file)")"
+  _gu_clear_log
+  local out rc=0
+  out="$(cmd_gateway pools --undo --dry-run 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "claude $SEAT1: prefix work -> -"
+  assert_contains "$out" "dry run: nothing was changed"
+  [ ! -s "$T/curl.body" ] || { echo "the dry run sent a PATCH"; _gw_teardown; return 1; }
+  [ -e "$(gateway_pools_applied_file)" ] || { echo "the dry run took the record away"; _gw_teardown; return 1; }
+  assert_eq "$(sha256sum <"$(gateway_config_file)")" "$before"
+  assert_eq "$(_gu_prefix "$F1")" work
+  _gw_teardown
+}
+
+test_gateway_pools_undo_refused_question_changes_nothing() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_clear_log
+  local rc=0 out
+  out="$(cmd_gateway pools --undo 2>&1 </dev/null)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an undo with no confirmation was applied"; _gw_teardown; return 1; }
+  [ ! -s "$T/curl.body" ] || { echo "a refused undo sent a PATCH"; _gw_teardown; return 1; }
+  [ -e "$(gateway_pools_applied_file)" ] || { echo "a refused undo took the record away"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" work
+  _gw_teardown
+}
+
+# a3: cut short after the first prefix is back: the second run finishes. Named failures do not stop the others.
+test_gateway_pools_undo_a_failed_patch_is_named_the_others_go_on_and_a_second_run_finishes() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_clear_log
+  _gu_fail_one "$F2"
+  local rc=0 out
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a failed PATCH reported success"; _gw_teardown; return 1; }
+  assert_contains "$out" "claude $SEAT2: management PATCH failed"
+  assert_eq "$(_gu_prefix "$F1")" ""
+  assert_eq "$(_gu_prefix "$F3")" ""
+  assert_eq "$(_gu_prefix "$F2")" work
+  [ -e "$(gateway_pools_undo_file)" ] || { echo "the unfinished undo kept no record"; _gu_unfail; _gw_teardown; return 1; }
+  _gu_unfail
+  rc=0; out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "the second run did not finish: $out"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" ""
+  [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the finished undo kept its record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# a3: cut short after the first prefix (the rename is done, the config is not): what is served, then the second run.
+test_gateway_pools_undo_cut_after_the_first_prefix_is_finished_by_a_second_run() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_fail_after 1
+  local rc=0
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "a cut run reported success"; _gu_unfail; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" ""
+  assert_eq "$(_gu_prefix "$F2")" work
+  _gu_unfail
+  rc=0; cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { echo "the second run did not finish"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" ""
+  _gw_teardown
+}
+
+# a3: cut after the rename and before the config is written: the applied file is gone, the config still forces the
+# prefixes, and the second run writes the config and finishes.
+test_gateway_pools_undo_cut_after_the_rename_is_finished_by_a_second_run() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  mv "$(gateway_pools_applied_file)" "$(gateway_pools_undo_file)"
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" true
+  local rc=0
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { echo "the second run did not finish"; _gw_teardown; return 1; }
+  assert_eq "$(yq -r '.["force-model-prefix"]' "$(gateway_config_file)")" false
+  assert_eq "$(_gu_prefix "$F1")" ""
+  [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the finished undo kept its record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# a3: a record that is missing, or cannot be read, is said, changes nothing, and says what to do by hand.
+test_gateway_pools_undo_a_missing_record_changes_nothing_and_says_so() {
+  _gu_setup
+  _gu_clear_log
+  local rc=0 out
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an undo with no record reported success"; _gw_teardown; return 1; }
+  assert_contains "$out" "no record of an apply"
+  assert_contains "$out" "by hand"
+  [ ! -s "$T/curl.body" ] || { echo "an undo with no record sent a PATCH"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+test_gateway_pools_undo_an_unreadable_record_changes_nothing_and_says_so() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  printf 'not json\n' >"$(gateway_pools_applied_file)"
+  _gu_clear_log
+  local rc=0 out
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an unreadable record reported success"; _gw_teardown; return 1; }
+  assert_contains "$out" "cannot be read"
+  assert_contains "$out" "by hand"
+  [ -e "$(gateway_pools_applied_file)" ] || { echo "an unreadable record was renamed"; _gw_teardown; return 1; }
+  [ ! -s "$T/curl.body" ] || { echo "an unreadable record sent a PATCH"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# a3: an account changed since the apply, one added since and one gone are named and left alone; the rest are put back.
+test_gateway_pools_undo_names_a_changed_an_added_and_a_gone_account_and_guesses_nothing() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  jq '.prefix = "elsewhere"' "$(gateway_auth_dir)/$F1" >"$T/f1.tmp" && mv "$T/f1.tmp" "$(gateway_auth_dir)/$F1"
+  printf '{"type":"claude","access_token":"x","account_uuid":"uuid-new","organization_uuid":"org-new"}\n' \
+    >"$(gateway_auth_dir)/claude-feedface-new@example.com.json"
+  rm -f "$(gateway_auth_dir)/$F3"
+  _gu_clear_log
+  local rc=0 out
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "undo failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "claude $SEAT1: changed since the apply"
+  assert_contains "$out" "left alone"
+  assert_eq "$(_gu_patch_names)" "$F2"
+  assert_eq "$(_gu_prefix "$F1")" elsewhere
+  _gw_teardown
+}
+
+# --- a3 across the apply: a re-apply keeps the first prefixes, so the undo gives every account its first one ---
+
+test_gateway_pools_reapply_keeps_the_first_prefix_and_the_undo_restores_it() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  # move seat two from work to personal and apply again: its prefix was work, its first prefix is none
+  _gw_pools_config "  pools:
+    work: { accounts: [\"$SEAT1\"] }
+    personal: { accounts: [\"$SOLO\", \"$SEAT2\"] }
+  default_pool: work
+  default_overflow: personal"
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "re-apply failed"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" personal
+  assert_eq "$(jq -r --arg id "$SEAT2" '.accounts[] | select(.id == $id) | .prefix_before' "$(gateway_pools_applied_file)")" ""
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || { echo "undo failed"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" ""
+  assert_eq "$(_gu_prefix "$F1")" ""
+  assert_eq "$(_gu_prefix "$F3")" ""
+  _gw_teardown
+}
+
+# --- the apply refuses while an undo is in progress, and the pools json says so ---
+
+test_gateway_pools_apply_refuses_while_an_undo_is_in_progress() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  mv "$(gateway_pools_applied_file)" "$(gateway_pools_undo_file)"
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an apply during an undo was applied"; _gw_teardown; return 1; }
+  assert_contains "$out" "undo"
+  [ ! -e "$(gateway_pools_applied_file)" ] || { echo "an apply during an undo wrote the applied file"; _gw_teardown; return 1; }
+  assert_contains "$(cmd_gateway pools --json 2>/dev/null)" "an undo of the gateway pools is in progress"
+  _gw_teardown
+}
+
+# --- a4: the agents to restart, core first, each with its line respelled for the pools being off ---
+
+test_gateway_pools_undo_names_each_agent_to_restart_core_first_with_its_own_line() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_agent worker-claude claude '["agent","start","worker-claude","--profile","dev"]' "work/claude-opus-5-5"
+  _gu_agent worker-pi pi '["agent","start","worker-pi","--profile","dev","--model","ompgw-claude/work/claude-opus-5-5"]'
+  _gu_agent worker-omp omp '["agent","start","worker-omp","--profile","dev","--model","celgw/work/claude-opus-5-5"]'
+  _gu_agent core claude '["agent","start","core"]' "work/claude-opus-5-5"
+  local out rc=0
+  out="$(cmd_gateway pools --undo --dry-run 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "cel agent start worker-claude --profile dev --model claude-opus-5-5 --restart"
+  assert_contains "$out" "cel agent start worker-pi --profile dev --model ompgw-claude/claude-opus-5-5 --restart"
+  assert_contains "$out" "cel agent start worker-omp --profile dev --model celgw/omp/claude-opus-5-5 --restart"
+  local first; first="$(grep -n 'restart' <<<"$out" | head -1)"
+  assert_contains "$first" "core"
+  _gw_teardown
+}
+
+# --- the guard: an agent is refused the undo as it is refused the apply ---
+
+test_guard_refuses_the_pools_undo_to_an_agent() {
+  source "$CEL_ROOT/lib/guard.sh"
+  _guard_gateway_pools "cel gateway pools --undo" || { echo "--undo is not refused"; return 1; }
+  _guard_gateway_pools "cel gateway pools --undo --dry-run" || { echo "--undo --dry-run is not refused"; return 1; }
+  return 0
+}
