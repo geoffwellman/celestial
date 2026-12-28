@@ -379,7 +379,9 @@ From then on every launch names its pool. omp launches on `celgw/<pool>/<id>`,
 pi on `ompgw-claude/<pool>/<id>`, a reviewer on `review.pool` (in the
 workspace's `review:` block), core on `core.pool` in the box config's `core:`
 block, a profile on its `pool:` ([profiles](profiles.md)) - and each without one
-on `gateway.default_pool`. A pool spelled in an explicit `--model` wins, a
+on `gateway.default_pool`. That is for core and for a workspace with no pool of its
+own: one that `gateway.workspace_pools` maps bills that pool, and a setting that
+names another is refused at launch. A pool spelled in an explicit `--model` wins, a
 sandbox's `--sandbox-models` names `<pool>/<id>`, and `cel profiles` says which
 pool, where it came from, the overflow and how many of its accounts are usable.
 A gateway Claude launch that resolves to no pool - or names one the box does not
@@ -498,7 +500,8 @@ nothing overflows. Everything else streams through unchanged. Before pools are
 applied the door is not in the path: launch lines are byte-identical to
 before. Applying refuses while the door does not answer, and an applied launch
 is refused before a pane spawns while it is down. `cel gateway status` and
-`cel doctor` say whether it is up.
+`cel doctor` say whether it is up. [Every program that asks a model](model-callers.md)
+lists each kind, the way it goes and whether it was tried through the door.
 
 The door bounds its own waits. A request body the gateway takes no bytes of for
 60 seconds is cut: the request is answered 504 naming the door, and its body slot
