@@ -437,7 +437,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
                 : "Saved, not applied yet: every agent still uses every account. Apply to start."}
           </p>
           {feed.applying_cut === true && (
-            <p className="ac-warn" role="alert">An apply was cut off before it finished. Run cel gateway pools --undo to finish it.</p>
+            <p className="ac-warn" role="alert">An apply was cut off before it finished. That lasts until it is finished (apply again) or undone (cel gateway pools --undo).</p>
           )}
           {feed.applied === true && feed.served?.state === "plain" && (
             <p className="ac-warn" role="alert">The running gateway still serves a claude name without a pool ({feed.served.plain.join(", ")}). Apply again to mend it.</p>
