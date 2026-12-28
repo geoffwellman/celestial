@@ -2327,6 +2327,14 @@ _gateway_force_prefix_set() {
 # THE LOOK AT THE SERVED NAMES: /v1/models, read with a limit (a freshly patched gateway needs a moment, a freshly started one
 # about four seconds), until it lists what it should. Args: <applied|undone> <plan rows json: id, pool, before>. rc 0 when it
 # does. The last answer is in _GLOOK_WHY (what is still served, in words) when it does not.
+# THE WINDOW the owner is told before he presses Apply (b309 a1, the lead's ruling): from the first account moved the gateway
+# serves no plain claude name and no name of another pool (the switch is on before any account moves, and no account is
+# switched off for the apply); an old omp/ name may still reach an account not yet moved, for 15 seconds at most in all.
+_GATEWAY_WINDOW_SECONDS=15
+_gateway_window_sentence() {
+  printf 'From the first account moved, the running gateway serves no plain claude name and no name of another pool; an old omp/ name may still reach an account not yet moved, for %s seconds at most in all.' "$_GATEWAY_WINDOW_SECONDS"
+}
+
 # THE LOOK'S LIMIT: a freshly started gateway lists its models after about four seconds, sometimes more (measured): the look
 # waits up to this long, and ends as soon as the list is right.
 _GATEWAY_LOOK_SECONDS=15
@@ -3368,6 +3376,11 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   fi
   _gwp_say "$(jq -r '.[] | "  claude \(.id): prefix \(if .prefix == "" then "-" else .prefix end) -> \(.pool)\(if .prefix == .pool then " (already)" else "" end)"' <<<"$plan")"
   _gateway_affected_compute "$plan"
+  # the window, said before the list: the lead's ruling (b309 a1). The same sentence is in the JSON (affected.window) that the
+  # dashboard's dialog reads.
+  _GWA_WINDOW="$(_gateway_window_sentence)"
+  _GWP_AFFECTED="$(jq -c --arg w "$_GWA_WINDOW" '.window = $w' <<<"$_GWP_AFFECTED")"
+  _gwp_say "$_GWA_WINDOW"
   _gwa_say_list "The apply would stop serving these - each is named, with what happens to it:"
   _gwa_say_claude
   if [ "$(jq '.refusals | length' <<<"$_GWP_AFFECTED")" -gt 0 ]; then
@@ -3430,7 +3443,8 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   while IFS=$'\x1f' read -r f_ i_ p_ r_ b_; do
     pf+=("$f_"); pi+=("$i_"); pp+=("$p_"); pr+=("$r_"); pb+=("$b_")
   done < <(jq -r '.[] | select(.prefix != .pool) | [.file, .id, .pool, .prefix, ({name: .file, prefix: .pool} | tojson)] | join("\u001f")' <<<"$plan")
-  local k
+  local k t0 t1
+  t0="$(date +%s)"
   for ((k = 0; k < ${#pf[@]}; k++)); do
     # curl_direct (lib/common.sh): the management key never goes to a proxy
     if printf 'Authorization: Bearer %s\n' "$mk" \
@@ -3444,6 +3458,11 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
       break
     fi
   done
+  t1="$(date +%s)"
+  # the time from the first account moved to the last, measured against the window the owner was told
+  if [ "$rc" = 0 ] && [ "$(( t1 - t0 ))" -gt "$_GATEWAY_WINDOW_SECONDS" ]; then
+    _gwp_warn "the accounts took $(( t1 - t0 )) seconds to move, longer than the $_GATEWAY_WINDOW_SECONDS seconds the owner was told"
+  fi
   if [ "$rc" != 0 ]; then
     _gwp_rollback "a PATCH failed"; return 1
   fi
