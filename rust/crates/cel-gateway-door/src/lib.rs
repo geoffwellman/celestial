@@ -169,12 +169,19 @@ fn unauthorized(path: &str) -> Response<Body> {
     ))
 }
 
-fn bearer(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::to_string)
+/// The caller's token: `Authorization: Bearer`, which omp and Claude Code send, else
+/// `x-api-key`, which pi's Anthropic client sends. None when there is none, or when
+/// two of them (either header, sent twice or both) name different tokens: the door
+/// never chooses between two callers.
+fn door_token(headers: &HeaderMap) -> Option<String> {
+    let bearers = headers
+        .get_all("authorization")
+        .iter()
+        .map(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+    let keys = headers.get_all("x-api-key").iter().map(|v| v.to_str().ok());
+    let mut tokens = bearers.chain(keys);
+    let first = tokens.next()??;
+    tokens.all(|t| t == Some(first)).then(|| first.to_string())
 }
 
 /// Runs blocking file work off the async workers.
@@ -245,7 +252,7 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
     if parts.method == Method::GET && path == "/healthz" {
         return Response::new(full("ok\n"));
     }
-    let Some(token) = bearer(&parts.headers) else {
+    let Some(token) = door_token(&parts.headers) else {
         return unauthorized(&path);
     };
     let policy = match load_policy(&cfg).await {
@@ -695,6 +702,7 @@ mod tests {
     struct Seen {
         path: String,
         auth: String,
+        api_key: Option<String>,
         body: Vec<u8>,
     }
     type Hits = Arc<StdMutex<Vec<Seen>>>;
@@ -736,11 +744,12 @@ mod tests {
         let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
         let mut lines = head.lines();
         let path = lines.next()?.split_whitespace().nth(1)?.to_string();
-        let (mut auth, mut len) = (String::new(), 0usize);
+        let (mut auth, mut api_key, mut len) = (String::new(), None, 0usize);
         for l in lines {
             if let Some((k, v)) = l.split_once(':') {
                 match k.trim().to_ascii_lowercase().as_str() {
                     "authorization" => auth = v.trim().to_string(),
+                    "x-api-key" => api_key = Some(v.trim().to_string()),
                     "content-length" => len = v.trim().parse().unwrap_or(0),
                     _ => {}
                 }
@@ -755,7 +764,12 @@ mod tests {
             body.extend_from_slice(&tmp[..n]);
         }
         body.truncate(len);
-        Some(Seen { path, auth, body })
+        Some(Seen {
+            path,
+            auth,
+            api_key,
+            body,
+        })
     }
 
     /// A fake gateway answering every request with one status and body, and
@@ -981,6 +995,63 @@ mod tests {
         );
         assert_eq!(send(door, "POST", "/v1/messages", None, body).await.0, 401);
         assert!(hits.lock().unwrap().is_empty());
+    }
+
+    /// The status of one POST with these header lines (each ended by CRLF).
+    async fn post_with(door: std::net::SocketAddr, headers: &str, body: &str) -> u16 {
+        let mut s = TcpStream::connect(door).await.unwrap();
+        let req = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: door\r\n{headers}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out))
+            .await
+            .expect("the door answered")
+            .unwrap();
+        let text = String::from_utf8_lossy(&out).to_string();
+        text.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+
+    /// Pi's Anthropic client sends its key as x-api-key and no Authorization.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_token_sent_as_x_api_key_is_judged_like_a_bearer_and_never_reaches_the_gateway() {
+        let (gw, hits) = json_gateway("200 OK", "{}").await;
+        let door = start_door(state_dir("x-api-key"), gw).await;
+        let work = r#"{"model":"work/claude-opus-5-5"}"#;
+        let personal = r#"{"model":"personal/claude-opus-5-5"}"#;
+        let pi = format!("x-api-key: {WORK}\r\n");
+        assert_eq!(post_with(door, &pi, work).await, 200);
+        {
+            let seen = hits.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].auth, format!("Bearer {GW_KEY}"));
+            assert_eq!(seen[0].api_key, None, "the door token went no further");
+        }
+        assert_eq!(
+            post_with(door, &pi, personal).await,
+            403,
+            "its pool is held to all the same"
+        );
+        for refused in [
+            format!("x-api-key: {GW_KEY}\r\n"),
+            "x-api-key: door-token-nobody\r\n".to_string(),
+            "x-api-key: \r\n".to_string(),
+            // two that disagree are refused, not chosen between: a stranger's beside a
+            // caller's, two callers' own, another scheme, and one header sent twice
+            format!("authorization: Bearer door-token-nobody\r\nx-api-key: {WORK}\r\n"),
+            format!("authorization: Bearer {WORK}\r\nx-api-key: door-token-nobody\r\n"),
+            format!("authorization: Bearer {WORK}\r\nx-api-key: {PERSONAL}\r\n"),
+            format!("authorization: Basic abc\r\nx-api-key: {WORK}\r\n"),
+            format!("x-api-key: {WORK}\r\nx-api-key: {PERSONAL}\r\n"),
+            format!("authorization: Bearer {WORK}\r\nauthorization: Bearer {PERSONAL}\r\n"),
+        ] {
+            assert_eq!(post_with(door, &refused, work).await, 401, "{refused}");
+        }
+        assert_eq!(hits.lock().unwrap().len(), 1, "no refused one got through");
+        let both = format!("authorization: Bearer {WORK}\r\nx-api-key: {WORK}\r\n");
+        assert_eq!(post_with(door, &both, work).await, 200, "two that agree");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

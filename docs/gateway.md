@@ -281,6 +281,9 @@ account with the prefix it has and the pool it would get, and changes nothing.
   accounts already patched and the switch, and names what it could not put back. It removes only a
   record it made itself, and only once all is back: a second apply that fails leaves the cut one
   as it found it, to finish or undo;
+- under heavy load the gateway may still answer a few plain names in the first tenth
+  of a second after the switch is on (measured: 2 and 4 requests, none later). The
+  apply has not said that it is done by then;
 - ends on a look: `/v1/models` is read with a limit until it lists each pool's ids and
   no bare claude id. Only then is the apply said done; if the limit passes, the last
   line says what is still served and to restart the gateway;
@@ -483,8 +486,9 @@ the other pool. Once pools are applied, every client goes through
 8319 by default), watched by the steward like the gateway, in front of it. Each
 workspace gets its own door token (minted once, 0600 under the gateway's state
 directory, never in a launch line or log), and agents get that token, not the
-gateway key. The door's policy (`door/policy.json`, token hashes only) maps each
-token to its workspace's pool. A request whose model is `<pool>/<id>` with
+gateway key. The door takes it as `Authorization: Bearer` (omp, Claude Code) or as
+`x-api-key` (pi); a request with two that differ is refused. The door's policy (`door/policy.json`,
+token hashes only) maps each token to its workspace's pool. A request whose model is `<pool>/<id>` with
 another pool is refused before it reaches the gateway, in the client's own
 error shape: `acme's agents bill pool work; this request names
 personal/claude-opus-5-5`. An unprefixed claude id is refused `pool_required`.
