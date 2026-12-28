@@ -934,6 +934,45 @@ test_the_builder_is_asked_once_for_the_pr_and_a_new_head_does_not_ask_again() {
   _qa_down
 }
 
+# WHAT IS SENT IN GOOD TIME IS NOT ASKED FOR (b307): the builder kept a picture, or the line that says why there is none, before
+# the recording of that head ended. The files are the ones `cel qa shots` writes.
+_qa_not_asked_with() { # <builder_shots.py's arguments after the head...>
+  _qa_verdict_setup 'products:
+  - {name: widget, repos: [widget]}'
+  _qa_report home:same
+  python3 "$CEL_ROOT/tools/qa-record/builder_shots.py" "$T/ws" widget 7 "$QA_HEAD" "$@" >"$T/sent.out" 2>&1 || { cat "$T/sent.out"; _qa_down; return 1; }
+  local rc=0
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out"; _qa_down; return 1; }
+  assert_contains "$(jq -r .text "$(_qa_status7)")" "No visible difference" || { _qa_down; return 1; }
+  [ ! -s "$T/mail" ] || { echo "asked for what was sent: $(cat "$T/mail")"; _qa_down; return 1; }
+}
+test_a_head_that_has_its_builders_picture_is_not_asked_for_one() {
+  local sent; sent="$(mktemp -d)"
+  printf '%s' iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII= | base64 -d > "$sent/state.png"
+  _qa_not_asked_with "$sent/state.png" || { rm -rf "$sent"; return 1; }
+  rm -rf "$sent"; _qa_down
+}
+test_a_head_that_has_its_builders_line_is_not_asked_for_a_picture() {
+  _qa_not_asked_with --why "Nothing on screen: the change is in a cron job." || return 1
+  _qa_down
+}
+
+# What was kept for an older head of the PR says nothing of a new one: that one is asked, and once.
+test_a_picture_and_a_line_of_an_older_head_do_not_count_for_a_new_one() {
+  _qa_verdict_setup 'products:
+  - {name: widget, repos: [widget]}'
+  local older=1111111111111111111111111111111111111111 kept="$T/ws/.cel/reviews/pr-7/qa-builder-widget" rc=0
+  mkdir -p "$kept.shots"
+  printf 'picture\n' > "$kept.shots/01-$older.png"; printf 'Nothing on screen.\n' > "$kept.why-$older.txt"; : > "$kept.why-$QA_HEAD.txt"
+  _qa_report home:same
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >"$T/out" 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/out"; _qa_down; return 1; }
+  qa_record_pr "$T/ws" widget 7 "$QA_HEAD" >>"$T/out" 2>&1 || rc=$?
+  assert_eq "$(wc -l < "$T/mail" 2>/dev/null | tr -d ' ')" 1 || { echo "asked: $(cat "$T/mail" 2>/dev/null)"; _qa_down; return 1; }
+  _qa_down
+}
+
 # cel qa shots --why: one line, bound to the head it names, no pictures with it, and no picture folder written. What the
 # dashboard makes of it, for its own head and no later one, is tools/dash/pulls.test.mjs.
 test_cel_qa_shots_why_takes_one_line_bound_to_its_head_and_no_pictures() {

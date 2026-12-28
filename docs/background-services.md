@@ -1059,7 +1059,8 @@ moving parts and the first differing line. No control picture is kept.
 
 When no page changed or failed and the PR changes a screen's code, the PR's builder (`ws_repo_pr_owner`, the product's agent)
 is asked once for the PR, by `cel inbox send`: a picture of the state that changed (`cel qa shots`), or one line why there is
-nothing to see (`cel qa shots --why`). A later head is not asked again. The line and the pictures are bound to the head they
+nothing to see (`cel qa shots --why`). A later head is not asked again. A head whose builder has sent either before its
+recording ends is not asked; what was sent for an older head does not count. The line and the pictures are bound to the head they
 were given for, so a later head shows neither, and the risk card says "Neither a picture nor a line was given." when the
 builder gave none. A comparison that could not be made asks nobody.
 
