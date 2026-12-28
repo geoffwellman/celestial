@@ -285,6 +285,29 @@ test_gateway_pools_undo_names_each_agent_to_restart_core_first_with_its_own_line
   _gw_teardown
 }
 
+# a4, a lane: its model is in its folder's launch-model file, not its line; the line gets the respelled --model, which a launch
+# reads first, so the restart takes the id the gateway serves.
+test_gateway_pools_undo_restarts_a_lane_on_its_respelled_model() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local lane="$T/lane-one" pid start s
+  mkdir -p "$lane"
+  printf '{"runtime":"claude","model":"work/claude-opus-5-5"}\n' >"$lane/launch-model"
+  sleep 3600 & pid=$!
+  printf '%s\n' "$pid" >>"$T/pids"
+  s="$(cat "/proc/$pid/stat")"; s="${s##*) }"; set -- $s; start="${20}"
+  mkdir -p "$CEL_REX_STATE"
+  jq -nc --arg ws "$T" --arg cwd "$lane" --argjson pid "$pid" --arg st "$start" '
+    {name: "lane-one", agent: "claude", cwd: $cwd, role: "solo", workspace: $ws, product: "alpha", pane_id: "rex/s/lane-one",
+     backend: "rex", rex_session: "s", rex_block: "lane-one", rex_scope: "session", pid: $pid, pid_start: $st,
+     agent_status: "idle", relaunch: ["agent", "start", "lane-one", "--lane", "x"]}' >"$CEL_REX_STATE/lane-one.json"
+  local out rc=0
+  out="$(cmd_gateway pools --undo --dry-run 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "cel agent start lane-one --lane x --model claude-opus-5-5 --restart"
+  _gw_teardown
+}
+
 # --- the guard: an agent is refused the undo as it is refused the apply ---
 
 test_guard_refuses_the_pools_undo_to_an_agent() {
