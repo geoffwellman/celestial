@@ -324,9 +324,10 @@ so the gateway lists every other one to it as `claude-fable-5-dd-` and the id wr
 backwards, and `/model` saves that: `claude-fable-5-dd-6-5-supo-edualc/pmo` is
 `omp/claude-opus-5-6`. cel reads it as the id it means, for his file and for an agent. A
 model of the Codex accounts is in no pool: its plain id is served after the apply as before,
-and an `omp/` before it is taken off. A model name that cel cannot read (a spelling it does
-not know, a pool that is not there) is never passed over: cel says that it cannot tell, and
-the apply refuses until his file, his session or the agent names one it can.
+and an `omp/` before it is taken off. A model name that cel cannot read is never passed over:
+cel says that it cannot tell, and the apply refuses until his file, his session or the agent
+names one it can. In his file a pool that is not there is refused the same way; an agent or a
+session on one is listed as cut off, since the gateway serves that id to nobody.
 
 A run or sandbox that is over is not listed. On a terminal the apply prints the list and
 asks one plain yes or no question, default no. Without a terminal and without a

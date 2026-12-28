@@ -376,7 +376,7 @@ test_a_model_the_gateway_wrote_backwards_is_read_as_the_id_it_means() {
 }
 
 # A MODEL NAME THAT CEL CANNOT READ IS NEVER PASSED OVER: the list says that it cannot tell, and the apply refuses, whether the name
-# is in the owner's file (any of its model lines), in a session of his, or on an agent. A pool that is not there is such a name.
+# is in the owner's file (any of its model lines), in a session of his, or on an agent. In his file, a pool that is not there is too.
 test_a_model_name_cel_cannot_read_refuses_the_apply() {
   _cr_setup
   local js file odd
@@ -404,8 +404,8 @@ EOF
   _cr_teardown
 }
 
-# An agent is judged by the id behind the form too: refused on another pool's, cut on omp/, left alone on its own pool's and on a
-# model that is in no pool, which the gateway serves as before.
+# An agent is judged by the id behind the form too: refused on another pool's, cut on omp/ and on a pool that is not there, left
+# alone on its own pool's and on a model that is in no pool, which the gateway serves as before.
 test_an_agent_on_a_backwards_id_is_judged_by_the_id_it_means() {
   _cr_setup
   local js model want
@@ -418,6 +418,8 @@ test_an_agent_on_a_backwards_id_is_judged_by_the_id_it_means() {
 $(_cr_backwards personal/claude-opus-5-6) [1,0]
 $(_cr_backwards work/claude-opus-5-6) [0,0]
 $(_cr_backwards omp/claude-opus-5-6) [0,1]
+$(_cr_backwards nopool/claude-opus-5-6) [0,1]
+nopool/claude-opus-5-6[1m] [0,1]
 $(_cr_backwards gpt-6-sol) [0,0]
 gpt-6-sol [0,0]
 claude-opus-5-6 [0,1]

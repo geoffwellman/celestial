@@ -10,7 +10,7 @@
 #          route: door | gateway | elsewhere | own | unknown
 #          model: the id asked for; an alias (opus, sonnet...) is looked up in the lines that say what it stands for
 #   claude_route_of_pid <pid> <cwd>   the same for a live process (its argv and environment, read as cel reads them)
-#   claude_route_billing <route> <model> <workspace pool>   what the request bills: pool:<p> | omp | bare | unpooled | strange | box-login | elsewhere | unknown
+#   claude_route_billing <route> <model> <workspace pool>   what the request bills: pool:<p> | omp | bare | gone | unpooled | strange | box-login | elsewhere | unknown
 #   claude_route_judge <route> <billing> <workspace pool>   refuse | cut | served | none | unknown, and why it matters
 #   claude_route_owner_report <default pool>                the owner's settings file: its lines as they are and as they would be
 #   claude_route_project_report <workspace dir...>           project settings files that set a route key, by path and key
@@ -195,8 +195,9 @@ claude_route_of_pid() { # <pid> <cwd>
 
 # What a request bills, from its route and its model spelling. The workspace's pool answers for the door; a model names its pool
 # (gateway_model_pool); the omp/ spelling is the gateway's omp route, which no pool keeps. A plain id of the Codex accounts is
-# unpooled: they are in no pool, and the gateway serves it after the apply as before. Any other name is strange: a spelling cel does
-# not know, or a pool that is not there. It is never passed over (the list says that cel cannot tell, and the apply refuses).
+# unpooled: they are in no pool, and the gateway serves it after the apply as before. A claude id on a pool that is not there is gone:
+# the gateway serves it to nobody. Any other name is strange: a spelling cel does not know. It is never passed over (the list says that
+# cel cannot tell, and the apply refuses).
 claude_route_billing() { # <route> <model> <workspace pool>
   declare -F gateway_model_pool >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway.sh"
   local route="$1" model="$2" pool
@@ -210,6 +211,9 @@ claude_route_billing() { # <route> <model> <workspace pool>
         if [ -n "$pool" ]; then printf 'pool:%s' "$pool"
         else
           local bare="${model%"[1m]"}"; [[ "$bare" != *"("*")" ]] || bare="${bare%"("*}"
+          if [[ "$bare" =~ ^[A-Za-z0-9._-]+/claude-[A-Za-z0-9._:-]+$ && "${bare%%/*}" != "$GATEWAY_OMP_PROVIDER" && "${bare%%/*}" != ompgw-claude ]]; then
+            printf gone; return 0
+          fi
           case "$bare" in
             opus|sonnet|haiku|fable|opusplan|best|default|inherit) printf bare ;;
             "$GATEWAY_OMP_PROVIDER"/*|ompgw-claude/*|ompgw/claude/*) printf bare ;;
@@ -231,7 +235,7 @@ claude_route_billing() { # <route> <model> <workspace pool>
 #   refuse   the box's own login or an address that is neither gateway nor door, or the gateway asked directly for another
 #            pool's id, for a workspace that bills a pool: the work would be paid by a personal or another account; or a model
 #            name that cel cannot read, so that it cannot tell who would pay
-#   cut      omp/ or a bare id: the gateway refuses it after the apply (listed, not refused)
+#   cut      omp/, a bare id or one on a pool that is not there: the gateway refuses it after the apply (listed, not refused)
 #   served   the workspace's own pool, through the door or straight to the gateway, or a model that is in no pool: the apply
 #            changes nothing for it
 #   none     the workspace bills no pool (its pools check already names it)
@@ -245,7 +249,7 @@ claude_route_judge() { # <route> <billing> <workspace pool>
   case "$billing" in
     unknown) printf unknown ;;
     box-login|elsewhere|strange) printf refuse ;;
-    omp|bare) printf cut ;;
+    omp|bare|gone) printf cut ;;
     unpooled) printf served ;;
     pool:*) if [ "${billing#pool:}" = "$wp" ]; then printf served; else printf refuse; fi ;;
     *) printf unknown ;;
@@ -256,8 +260,8 @@ claude_route_judge() { # <route> <billing> <workspace pool>
 # would be on his own work's pool, the box default pool (after), and what he has to do (wants):
 #   lines  it sends to the gateway or its door, and the lines after are not the ones before
 #   pool   it sends there, and no default pool is set, so its lines cannot be named
-#   strange  it sends there and names models that cel cannot read (strange, by claude_route_billing): no line can be given for them,
-#          and the apply refuses until it can
+#   strange  it sends there and names models that cel cannot read, or on a pool that is not there (strange and gone, by
+#          claude_route_billing): no line is given for them, and the apply refuses until one can be
 #   null   nothing: the lines are on a pool already, or it sends to its own login, another address or another provider. An id on
 #          a pool means nothing there and would be refused, so no line is ever given for such a file.
 # An alias he does not set is added, on the pool, with the id cel's own launches give that alias. The address is shown without
@@ -311,7 +315,7 @@ claude_route_owner_report() { # <default pool, may be empty>
        layer_after: {state: "ok", address: $base, env_model: ($after.ANTHROPIC_MODEL // null | plain), top_model: ($top_after | plain), provider: $provider,
          auth: ($helper or ($secrets | length) > 0), alias: ($lines | map_values($after[.] // null | plain))}}' "$f" 2>/dev/null)" && [ -n "$out" ] || return 1
   while IFS= read -r m; do
-    [ -z "$m" ] || [ "$(claude_route_billing gateway "$m" "")" != strange ] || odd+=("$m")
+    [ -z "$m" ] || case "$(claude_route_billing gateway "$m" "")" in strange|gone) odd+=("$m") ;; esac
   done < <(jq -r '.models[]' <<<"$out")
   if [ "${#odd[@]}" -eq 0 ]; then jq -c 'del(.models) + {strange: []}' <<<"$out"
   else printf '%s\n' "${odd[@]}" | jq -Rnc --argjson o "$out" '[inputs] as $s | $o | del(.models) + {strange: $s, wants: "strange"}'; fi

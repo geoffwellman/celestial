@@ -3159,7 +3159,7 @@ _gwa_claude_words() {
         elif .route == "own" then said("\($file) names no address, so your shell or your own Claude login decides where it goes. The apply does not touch it: leave it as it is.")
         else said("\($file) sends to " + (if .provider then "another provider (\(.provider))" else "another address" end)
           + ", which the apply does not touch: leave it as it is.") end),
-    (.claude_sessions[] | select(.billing != "strange") | (.billing == "omp" or .billing == "bare") as $cut | (.route == "unknown" or .billing == "unknown") as $dark
+    (.claude_sessions[] | select(.billing != "strange") | (.billing | IN("omp", "bare", "gone")) as $cut | (.route == "unknown" or .billing == "unknown") as $dark
       | ("Your Claude Code in \(.folder) goes to " + ({door: "the door of the gateway", gateway: "the gateway",
             own: "Anthropic on its own login", elsewhere: "another address"}[.route] // "a place cel cannot read")
           + (if $cut then "; refused from then on" elif (.billing | startswith("pool:")) then "; bills " + (.billing | ltrimstr("pool:")) else "" end)
