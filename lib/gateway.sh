@@ -2232,8 +2232,9 @@ gateway_pools_json() { # [--pools-only | --live]
   if [ "${1:-}" != --live ]; then jq -c --argjson w "$waits" '.apply_waits = $w' <<<"$out"; return; fi
   local undo_on=false; [ -f "$(gateway_pools_undo_file)" ] && undo_on=true
   local sv cut=false; sv="$(gateway_served_json)"; gateway_pools_applying_cut && cut=true
-  printf '%s' "$out" | jq -c --arg ways "$_GATEWAY_CUT_WAYS" --argjson w "$waits" --argjson u "$undo_on" --argjson sv "$sv" --argjson cut "$cut" '.apply_waits = $w | .undo_in_progress = $u
-    | .served = $sv | .applying_cut = $cut
+  declare -F gateway_pools_hold_json >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-hold.sh"
+  printf '%s' "$out" | jq -c --arg ways "$_GATEWAY_CUT_WAYS" --argjson w "$waits" --argjson u "$undo_on" --argjson sv "$sv" --argjson cut "$cut" --argjson hold "$(gateway_pools_hold_json)" '.apply_waits = $w | .undo_in_progress = $u
+    | .served = $sv | .applying_cut = $cut | .hold = $hold
     | if $cut then .warnings += [{field: "gateway.apply", line: ("gateway.apply: an apply was cut off (pools-applying.json). That lasts " + $ways + ".")}] else . end
     | if $u then .warnings += [{field: "gateway.undo", line: "gateway.undo: an undo of the gateway pools is in progress - cel gateway pools --undo finishes it, and an apply waits until then"}] else . end'
 }
@@ -2302,6 +2303,9 @@ gateway_served_json() {
 # command that mends it; a gateway that does not answer is "not known"; an apply cut off (pools-applying.json) names the undo.
 gateway_pools_doctor_line() {
   local js sv
+  declare -F _gwh_read >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-hold.sh"
+  _gwh_read
+  [ "$_GWH_STATE" = none ] || printf '  gateway pools: %s\n' "$(_gwh_words)"
   if gateway_pools_applying_cut; then
     printf '  gateway pools: an apply was cut off (pools-applying.json). That lasts %s.\n' "$_GATEWAY_CUT_WAYS"
   elif gateway_pools_locked; then
@@ -3763,8 +3767,9 @@ _gwp_rollback() { # <why>
 
 # THE ONE WAY INTO AN APPLY, for the command and for a save on an applied box: under the lock, and never over an undo that was cut
 # off. With the lock held nobody else applies, so an apply's record that is there is one that was cut off.
-_gateway_pools_apply_locked() { # <1 for a dry run, 0 to apply>
+_gateway_pools_apply_locked() { # <1 for a dry run, 0 to apply> [the hold's id that --despite-hold named]
   local rc=0
+  declare -F _gwh_gate >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-hold.sh"
   if ! _gateway_pools_lock_take; then
     _gwp_err "an apply (or an undo) is running - nothing was applied; it ends by itself"
     return 1
@@ -3773,7 +3778,11 @@ _gateway_pools_apply_locked() { # <1 for a dry run, 0 to apply>
   if [ -f "$(gateway_pools_undo_file)" ]; then
     _gwp_err "an undo was cut off (pools-undo.json) - finish it with cel gateway pools --undo, then apply"
     rc=1
+  elif [ "$1" = 0 ] && ! _gwh_gate "${2:-}"; then
+    rc=1
   else
+    # a dry run changes nothing and shows its list all the same, with the hold named first
+    if [ "$1" = 1 ]; then _gwh_read; [ "$_GWH_STATE" = none ] || _gwp_warn "$(_gwh_words)"; fi
     _gateway_pools_apply_run "$1" || rc=1
   fi
   _gateway_pools_lock_release
@@ -3783,8 +3792,8 @@ _gateway_pools_apply_locked() { # <1 for a dry run, 0 to apply>
 # cel gateway pools --apply [--dry-run] [--json]. Owner only: an agent is refused
 # here as well as by the guard. --json prints {ok, applied, changed, refused,
 # faults} and nothing else.
-gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
-  local dry=0 json=0 a role rc=0 given=""
+gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>] [--despite-hold <id>]
+  local dry=0 json=0 a role rc=0 given="" despite=""
   while [ $# -gt 0 ]; do
     a="$1"
     case "$a" in
@@ -3798,6 +3807,9 @@ gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
         [[ "${a#--confirm=}" =~ ^[0-9a-f]{16}$ ]] \
           || { c_err "cel gateway pools --apply: --confirm takes the 16-character sum the apply printed"; return 2; }
         given="${a#--confirm=}" ;;
+      --despite-hold)
+        [ $# -ge 2 ] && [ -n "$2" ] || { c_err "cel gateway pools --apply: --despite-hold takes the hold's id (cel gateway pools hold shows it)"; return 2; }
+        despite="$2"; shift ;;
       *) return 2 ;;
     esac
     shift
@@ -3809,7 +3821,7 @@ gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
     _gwp_err "applying the gateway pools is the owner's, from his own shell - an agent ($role) may not; cel gateway pools --check and --json are open to agents"
     rc=1
   else
-    _gateway_pools_apply_locked "$dry" || rc=1
+    _gateway_pools_apply_locked "$dry" "$despite" || rc=1
   fi
   if [ "$json" = 1 ]; then
     jq -nc --argjson ok "$([ "$rc" = 0 ] && echo true || echo false)" \
@@ -3967,7 +3979,11 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
       # it, and the save stays: the applied pools keep their old membership until he applies. Only a re-apply that would change
       # an account's prefix waits; a list with nothing that needs his word is applied now. Once it is applied, it no longer waits.
       _gateway_affected_compute "$plan_now"
-      if [ "$_GWP_NEEDS" = true ]; then
+      declare -F _gwh_read >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-hold.sh"
+      _gwh_read
+      if [ "$_GWH_STATE" != none ]; then
+        _gwp_say "saved, and the pools stay applied on their old membership: $(_gwh_words)"
+      elif [ "$_GWP_NEEDS" = true ]; then
         if [ "$_GWP_WAITS" = true ]; then
           _gwa_say_list "The re-apply waits. Applying the saved pools would stop serving these:"
           _gwa_say_claude
@@ -3986,7 +4002,12 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
 # cel gateway pools [--check] [--json] | --apply [--dry-run] [--json] | set ...
 _gateway_pools_cmd() {
   if [ "${1:-}" = set ]; then shift; _gateway_pools_set "$@"; return; fi
-  local json=0 apply=0 dry=0 undo=0 yes=0 given="" a
+  case "${1:-}" in
+    hold | lift)
+      declare -F gateway_pools_hold >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-hold.sh"
+      a="$1"; shift; "gateway_pools_$a" "$@"; return ;;
+  esac
+  local json=0 apply=0 dry=0 undo=0 yes=0 given="" despite="" a
   while [ $# -gt 0 ]; do
     a="$1"
     case "$a" in
@@ -3998,7 +4019,8 @@ _gateway_pools_cmd() {
       --dry-run) dry=1 ;;
       --confirm) [ $# -ge 2 ] || die "cel gateway pools: --confirm takes the sum the apply printed"; given="$2"; shift ;;
       --confirm=*) given="${a#--confirm=}" ;;
-      *) die "cel gateway pools: unknown option '$a' (set, --check, --json, --apply, --dry-run, --confirm)" ;;
+      --despite-hold) [ $# -ge 2 ] || die "cel gateway pools: --despite-hold takes the hold's id (cel gateway pools hold shows it)"; despite="$2"; shift ;;
+      *) die "cel gateway pools: unknown option '$a' (set, hold, lift, --check, --json, --apply, --undo, --dry-run, --confirm, --despite-hold)" ;;
     esac
     shift
   done
@@ -4013,11 +4035,13 @@ _gateway_pools_cmd() {
     return
   fi
   if [ -n "$given" ] && [ "$apply" = 0 ]; then die "cel gateway pools: --confirm goes with --apply (the sum of the list the apply showed)"; fi
+  if [ -n "$despite" ] && [ "$apply" = 0 ]; then die "cel gateway pools: --despite-hold goes with --apply"; fi
   if [ "$apply" = 1 ]; then
     local -a args=()
     [ "$dry" = 0 ] || args+=(--dry-run)
     [ "$json" = 0 ] || args+=(--json)
     [ -z "$given" ] || args+=(--confirm "$given")
+    [ -z "$despite" ] || args+=(--despite-hold "$despite")
     gateway_pools_apply "${args[@]}"
     return
   fi

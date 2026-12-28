@@ -653,6 +653,18 @@ Both are the owner's: cel refuses
 an agent, and an agent's request to either dashboard door is refused. The screen
 says whether the saved pools are applied or waiting to be applied.
 
+**Holding the apply.** `cel gateway pools hold --why "<reason>"` puts the apply on hold,
+and `cel gateway pools lift` ends that. Core, the owner and the lead of the product that
+owns the plane may do either. While it stands, `--apply` changes nothing and says who
+placed the hold, when and why; a save on a box with applied pools is kept and applied to
+nothing; the Accounts page says ON HOLD with the same words, and its Apply button is off
+whatever the faults say; and `cel doctor` names it. A dry run still shows its list. A hold
+has no end: it stands over a restart and an update until it is lifted, and a hold file
+that cannot be read counts as a hold. Only the owner goes past one, at a terminal in his
+own shell: `cel gateway pools --apply --despite-hold <id>`, which says the reason first
+and is written to `pools-hold-history.jsonl`. The undo is never held. A box that is rolled
+back to a cel from before this knows no hold.
+
 **Undoing the pools.** `cel gateway pools --undo --dry-run` says what it would
 change and changes nothing: each claude account with the prefix it has and the
 one it goes back to (the `prefix_before` the apply recorded, `omp` for an
