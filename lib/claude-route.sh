@@ -277,19 +277,21 @@ claude_route_owner_report() { # <default pool, may be empty>
   ids="$(jq -nc --arg o "$(gateway_claude_alias_id opus)" --arg s "$(gateway_claude_alias_id sonnet)" \
     --arg h "$(gateway_claude_alias_id haiku)" --arg f "$(gateway_claude_alias_id fable)" '{opus: $o, sonnet: $s, haiku: $h, fable: $f}')"
   local out m odd=()
-  out="$(jq -c --arg pool "$pool" --arg p "$f" --argjson mk "$_CLAUDE_ROUTE_MODEL_KEYS" --argjson sk "$_CLAUDE_ROUTE_SECRET_KEYS" \
+  out="$(jq -c --arg pool "$pool" --arg p "$f" --arg prov "$GATEWAY_OMP_PROVIDER" --argjson mk "$_CLAUDE_ROUTE_MODEL_KEYS" --argjson sk "$_CLAUDE_ROUTE_SECRET_KEYS" \
     --argjson ids "$ids" --argjson lines "$_CLAUDE_ROUTE_ALIAS_LINES" --argjson elsewhere "$(_claude_route_elsewhere)" \
     --arg door "$(gateway_door_url)" --arg gateway "$(gateway_url)" "$_CLAUDE_ROUTE_SHOWN_JQ$_CLAUDE_ROUTE_PLAIN_JQ"'
     # a claude id goes on the pool; an alias as the id it stands for, since the gateway serves no <pool>/opus; opusplan and best
-    # stay, since Claude Code takes them through the alias lines, which stand in the lines on the pool. A model that is not
-    # Claude loses its omp/, which no account carries after the apply: its accounts are in no pool and serve the plain id.
+    # stay, since Claude Code takes them through the alias lines, which stand in the lines on the pool. What other runtimes put
+    # before an id (their provider for the gateway) and omp/ come off whatever is behind them: the gateway serves neither after
+    # the apply, and a line that kept one would be given to him as good. A level in brackets and [1m] stay behind the id.
     def conv($v):
-      ($v | tostring | plain | sub("^omp/"; "")) as $b
-      | ($b | sub("\\[1m\\]$"; "")) as $bare
+      ($v | tostring | plain) as $said
+      | ($said | sub("^(" + $prov + "/|ompgw-claude/|ompgw/claude/)"; "") | sub("^omp/"; "")) as $b
+      | ($b | capture("^(?<id>.*?)(\\([^()]*\\))?(\\[1m\\])?$") | .id) as $bare
       | $ids[$bare] as $id
       | if $id != null then $pool + "/" + $id + $b[($bare | length):]
         elif ($bare | startswith("claude-")) and ($bare | index("/") == null) then $pool + "/" + $b
-        elif ($v | tostring | plain) != $b and ($bare | index("/") == null) then $b
+        elif $said != $b then $b
         else $v end;
     (.env // {}) as $env
     | ($env.ANTHROPIC_BASE_URL | shown) as $base

@@ -375,16 +375,42 @@ test_a_model_the_gateway_wrote_backwards_is_read_as_the_id_it_means() {
   _cr_teardown
 }
 
+# EVERY LINE HE IS GIVEN IS ONE THE GATEWAY SERVES AFTER THE APPLY, whatever stood there: what another runtime puts before an id,
+# and a level behind an alias, came out as they were, and cel could say that the file has its lines already.
+test_his_lines_after_the_apply_are_served_ones_whatever_he_typed() {
+  _cr_setup
+  local said want got opus; opus="$(gateway_claude_alias_id opus)"
+  while read -r said want; do
+    _cr_owner "$(jq -nc --arg u "$(_cr_gateway)" --arg m "$said" '{model: $m, env: {ANTHROPIC_BASE_URL: $u, CLAUDE_CODE_SUBAGENT_MODEL: $m}}')"
+    got="$(claude_route_owner_report work | jq -r '[.top_after, .after.CLAUDE_CODE_SUBAGENT_MODEL, (.strange | length)] | join(" ")')"
+    assert_eq "$got" "$want $want 0" || { echo "from $said"; _cr_teardown; return 1; }
+    case "$(claude_route_billing gateway "$want" work)" in pool:*|unpooled) ;; *) echo "$want is not served after the apply"; _cr_teardown; return 1 ;; esac
+  done <<EOF
+celgw/claude-opus-5-6 work/claude-opus-5-6
+ompgw-claude/claude-opus-5-6[1m] work/claude-opus-5-6[1m]
+ompgw/claude/claude-opus-5-6(high) work/claude-opus-5-6(high)
+celgw/omp/claude-opus-5-6 work/claude-opus-5-6
+celgw/personal/claude-opus-5-6 personal/claude-opus-5-6
+omp/work/claude-opus-5-6 work/claude-opus-5-6
+opus(high) work/$opus(high)
+opus(high)[1m] work/$opus(high)[1m]
+omp/gpt-6-sol gpt-6-sol
+gpt-6-sol(high) gpt-6-sol(high)
+EOF
+  _cr_teardown
+}
+
 # A MODEL NAME THAT CEL CANNOT READ IS NEVER PASSED OVER: the list says that it cannot tell, and the apply refuses, whether the name
 # is in the owner's file (any of its model lines), in a session of his, or on an agent. In his file, a pool that is not there is too.
 test_a_model_name_cel_cannot_read_refuses_the_apply() {
   _cr_setup
-  local js file odd
+  local js file odd said
   while read -r odd file; do
     _cr_owner "$(jq -c --arg u "$(_cr_gateway)" '.env.ANTHROPIC_BASE_URL = $u' <<<"$file")"
     js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
     assert_eq "$(jq -c '[(.affected.refusals | length), .affected.owner_file.strange, (.affected.claude | length)]' <<<"$js")" "[1,[\"$odd\"],0]" || { echo "$file"; _cr_teardown; return 1; }
-    assert_contains "$(jq -r '.affected.refusals[0].text' <<<"$js")" "settings.json asks for $odd, a model name that cel cannot read" || { _cr_teardown; return 1; }
+    case "$odd" in nopool/*) said="on a pool that this gateway does not have" ;; *) said="a model name that cel cannot read" ;; esac
+    assert_contains "$(jq -r '.affected.refusals[0].text' <<<"$js")" "settings.json asks for $odd, $said" || { _cr_teardown; return 1; }
     ! cmd_gateway pools --apply --confirm "$(jq -r .confirm <<<"$js")" >/dev/null 2>&1 || { echo "applied with $file"; _cr_teardown; return 1; }
   done <<'EOF'
 claude-fable-5-dd- {"model":"claude-fable-5-dd-"}

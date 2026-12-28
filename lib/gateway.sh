@@ -2987,9 +2987,13 @@ _gateway_affected_compute() { # <plan json>
   local j_runs j_sbx j_agt j_unr j_refusals sess projs dir
   j_refusals="$(_gwa_arr_json "${_GWA_REFUSALS[@]+"${_GWA_REFUSALS[@]}"}")"
   sess="$(_gwa_claude_sessions "$(jq -r '.pid // empty' <<<"$box")")"
-  # his own file or session on a model name that cel cannot read: refused as an agent's is, since nothing can be said of it
+  # his own file or session on a model name that cel cannot read: refused as an agent's is, since nothing can be said of it; and
+  # his file on a pool that is not there, which cel reads well: no line can be given for it
   j_refusals="$(jq -nc --argjson r "$j_refusals" --argjson o "$ownr" --argjson s "$sess" '
-    def why($models): " asks for \($models | join(", ")), a model name that cel cannot read: it cannot tell whether the gateway serves it after the apply.";
+    def why($models): ($models | map(select(test("^[^/]+/claude-")))) as $gone | ($models - $gone) as $odd
+      | " asks for " + ([(if ($gone | length) > 0 then "\($gone | join(", ")), on a pool that this gateway does not have" else empty end),
+          (if ($odd | length) > 0 then "\($odd | join(", ")), a model name that cel cannot read: it cannot tell whether the gateway serves it after the apply" else empty end)]
+        | join(", and for ")) + ".";
     $r + (if (($o.strange // []) | length) > 0 then
         [{name: "your Claude Code settings file", text: "Your Claude Code settings file \($o.path)\(why($o.strange)) Put a model there that cel knows, \($o.pool // "<pool>")/<id>, and run this again."}] else [] end)
       + ([$s[] | select(.billing == "strange")] | unique_by(.folder, .model)
