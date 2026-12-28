@@ -1,0 +1,245 @@
+# shellcheck shell=bash
+# `cel gateway pools --undo [--dry-run] [--json] [--yes]` (b308, docs/gateway.md "Undoing the pools"): puts each claude
+# account's prefix back to the one it had before the apply, turns the forced prefix off, and names the agents that must be
+# restarted. Sourced by lib/gateway.sh's _gateway_pools_cmd. No model, no agent and no dashboard is needed: the gateway's
+# management API and the config are enough.
+#
+# THE ORDER, so the old names come back as early as possible and any step can be cut:
+#   1. the record (pools-applied.json) is read; a missing or unreadable one is said, and nothing changes
+#   2. the list is said; a dry run ends here
+#   3. the question (a terminal, default no; --yes for a person who types it so)
+#   4. ONE rename: pools-applied.json becomes pools-undo.json, so gateway_pools_applied is false from then on
+#   5. the config is written (force-model-prefix false): from here a bare id is served
+#   6. each prefix is put back, one PATCH per account, and each done one is written down in the record
+#   7. the kept catalog is forgotten and pi's and omp's writers refresh; the record is removed only when all is done
+#   8. the agents to restart are named, core first, each with its line
+#
+# An account changed since the apply, one added since, and one gone are named and left alone. A second run finds the
+# record and finishes the work the first did not.
+
+_GWU_JSON=0 _GWU_REFUSED="" _GWU_ROWS='[]' _GWU_RESTARTS='[]'
+_gwu_say() { [ "$_GWU_JSON" = 1 ] || printf '%s\n' "$1"; }
+_gwu_ok() { [ "$_GWU_JSON" = 1 ] || c_ok "$1"; }
+_gwu_err() { if [ "$_GWU_JSON" = 1 ]; then [ -n "$_GWU_REFUSED" ] || _GWU_REFUSED="$1"; else c_err "$1"; fi; }
+_gwu_json() { # <rc> <changed json array> <done json array>
+  [ "$_GWU_JSON" = 1 ] || return 0
+  jq -nc --argjson ok "$([ "$1" = 0 ] && echo true || echo false)" --argjson accounts "$_GWU_ROWS" \
+    --argjson restart "$_GWU_RESTARTS" --arg refused "$_GWU_REFUSED" \
+    '{ok: $ok, applied: false, accounts: $accounts, restart: $restart, refused: (if $refused == "" then null else $refused end)}'
+}
+
+# The by-hand words, for a record that is missing or unreadable: what to put back, without the command.
+_gwu_by_hand() {
+  _gwu_say "Put it back by hand, meanwhile: in the management panel (cel gateway panel) put each claude account back to the prefix it had before the apply (none when it had none), then set force-model-prefix to false (cel gateway refresh), and restart the agents cel agent list names."
+}
+
+# THE ACCOUNTS, from the record and the vault: one row each, {id, file, pool, before, cur, action, why}. action is restore (a
+# PATCH puts its prefix back), already (it is back), or left (changed since the apply, gone, or added since: named, not touched).
+_gwu_plan() { # <record file>
+  local rec="$1" vault
+  vault="$(_gateway_pools_plan '{"pools":[]}')"
+  _GWU_ROWS="$(jq -nc --argjson v "$vault" --slurpfile r "$rec" '
+    ($r[0].accounts) as $ra
+    | ([$ra[] | . as $a | ([$v[] | select(.id == $a.id)][0]) as $c
+        | if $c == null then {id: $a.id, file: null, pool: $a.pool, before: $a.prefix_before, cur: null, action: "left", why: "gone"}
+          elif $c.prefix == $a.prefix_before then {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "already", why: ""}
+          elif $c.prefix == $a.pool then {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "restore", why: ""}
+          else {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "left", why: "changed"} end])
+    + [$v[] | . as $c | select(([$ra[].id] | index($c.id)) == null)
+        | {id: $c.id, file: $c.file, pool: null, before: null, cur: $c.prefix, action: "left", why: "added"}]')"
+}
+
+# The list in words: one line each account that changes or is named.
+_gwu_say_list() {
+  local id cur before action why
+  while IFS=$'\x1f' read -r id cur before action why; do
+    case "$action" in
+      restore) _gwu_say "claude $id: prefix ${cur:--} -> ${before:--}" ;;
+      already) _gwu_say "claude $id: already back at ${before:--}" ;;
+      left)
+        case "$why" in
+          changed) _gwu_say "claude $id: changed since the apply (its prefix is ${cur:--}, not its pool nor ${before:--}): named, left alone" ;;
+          gone) _gwu_say "claude $id: gone from the vault since the apply: named, left alone" ;;
+          added) _gwu_say "claude $id: added since the apply (prefix ${cur:--}): named, left alone" ;;
+        esac ;;
+    esac
+  done < <(jq -r '.[] | [.id, (.cur // ""), (.before // ""), .action, .why] | join("\u001f")' <<<"$_GWU_ROWS")
+}
+
+# Whether the gateway would refuse a model spelling once the pools are off: a pool-spelled claude id whose pool no account
+# keeps. Args: <spelling> <kept prefixes, a JSON array>. A bare id, a codex id or an alias is served.
+_gwu_refused() {
+  local s="$1" pool
+  case "$s" in ""|default) return 1 ;; esac
+  case "$s" in celgw/*|celgw-codex/*|ompgw/*|ompgw-claude/*|ompgw-codex/*|gw/*) s="${s#*/}" ;; esac
+  case "$s" in omp/*|anthropic/*|claude/*) s="${s#*/}" ;; esac
+  case "$s" in */*) pool="${s%%/*}"; s="${s#*/}" ;; *) return 1 ;; esac
+  _gateway_claude_id_p "$s" || return 1
+  jq -e --arg p "$pool" 'index($p) == null' <<<"$2" >/dev/null
+}
+
+# THE SPELLING A LAUNCH TAKES ONCE THE POOLS ARE OFF, for a line that names a pool: the pool is taken out, and the route is the
+# one each runtime's launch writes when the pools are off (lib/profiles.sh): Claude Code the bare id, omp celgw/omp/<id> (its
+# omp-scope route), Pi ompgw-claude/<id>.
+_gwu_respell() { # <runtime> <spelling>
+  local rt="$1" s="$2"
+  case "$s" in celgw/*|celgw-codex/*|ompgw/*|ompgw-claude/*|ompgw-codex/*|gw/*) s="${s#*/}" ;; esac
+  case "$s" in omp/*|anthropic/*|claude/*) s="${s#*/}" ;; esac
+  case "$s" in */*) s="${s#*/}" ;; esac
+  case "$rt" in
+    claude) printf '%s' "$s" ;;
+    omp) printf 'celgw/omp/%s' "$s" ;;
+    pi) printf 'ompgw-claude/%s' "$s" ;;
+    *) printf '%s' "$s" ;;
+  esac
+}
+
+# THE AGENTS TO RESTART, from the box's live agents and the sandboxes, judged on the prefixes kept after the undo (a JSON
+# array). Each line is the agent's own launch words with --restart, its --model respelled (_gwu_respell) when the line names a
+# pool. A lane's model is read from its folder's launch-model file by _gateway_row_spelling; the respelled --model on its line
+# is read first (as _gateway_row_named reads it). Sets _GWU_RESTARTS: [{name, core, text}], core first.
+_gwu_restarts() { # <kept prefixes json>
+  local kept="$1" box row name rt kind sp ws wsn to words text out='[]' sid sag sws sst smodels m refused
+  local -a ms
+  box="$(_gateway_box_rows 2>/dev/null)" || box=""
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    name="$(jq -r '.name // ""' <<<"$row")"; rt="$(jq -r '.agent // ""' <<<"$row")"
+    [ -n "$name" ] && [ "$rt" != codex ] || continue
+    [ -z "$(jq -r '.sandbox // ""' <<<"$row")" ] || continue
+    IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$row")
+    [ "$kind" = gw ] && _gwu_refused "$sp" "$kept" || continue
+    ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
+    to="$(_gwu_respell "$rt" "$sp")"
+    words="$(_gwa_restart_of "$row" "$to")"
+    if [ -n "$words" ]; then text="agent $name (workspace $wsn): its requests for $sp are refused from then on; restart it on $to: $words"
+    else text="agent $name (workspace $wsn): its requests for $sp are refused from then on; start it by hand on $to"; fi
+    out="$(jq -c --arg n "$name" --arg t "$text" --argjson c "$([ "$name" = core ] && echo 0 || echo 1)" \
+      '. + [{name: $n, core: $c, text: $t}]' <<<"$out")"
+  done <<<"$box"
+  while IFS=$'\x1f' read -r sid sag sws sst smodels; do
+    [ -n "$sid" ] || continue
+    refused=""
+    IFS=, read -ra ms <<<"$smodels"
+    for m in "${ms[@]}"; do _gwu_refused "$m" "$kept" && refused="${refused:+$refused, }$m"; done
+    [ -n "$refused" ] || continue
+    text="sandbox $sid (agent $sag, workspace $sws): its requests for $refused are refused from then on; its work is kept; start it again after the undo"
+    out="$(jq -c --arg n "$sid" --arg t "$text" '. + [{name: $n, core: 1, text: $t}]' <<<"$out")"
+  done < <(_gateway_sandbox_rows)
+  _GWU_RESTARTS="$(jq -c 'sort_by(.core)' <<<"$out")"
+}
+_gwu_say_restarts() {
+  [ "$(jq length <<<"$_GWU_RESTARTS")" -gt 0 ] || return 0
+  _gwu_say "Restart these agents, core first. Each is refused until it starts on the line shown:"
+  while IFS= read -r t; do _gwu_say "  $t"; done < <(jq -r '.[].text' <<<"$_GWU_RESTARTS")
+}
+
+# The record's own field set: the account rows the undo needs, and the record's undo marks, once a PATCH is done.
+_gwu_mark_done() { # <undo file> <account id>
+  local tmp
+  tmp="$(mktemp "$1.XXXXXX")" || return 1
+  jq --arg id "$2" '.done = ((.done // []) + [$id] | unique)' "$1" >"$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$1" \
+    || { rm -f "$tmp"; return 1; }
+}
+
+_gwu_ask() {
+  local ans=""
+  printf 'Undo the gateway pools now? [y/N] ' >&2
+  IFS= read -r ans || ans=""
+  case "$ans" in y|Y|yes|Yes|YES) return 0 ;; esac
+  return 1
+}
+
+# cel gateway pools --undo: see the header. rc 0 when every prefix is back, or a dry run is valid.
+gateway_pools_undo() { # [--dry-run] [--json] [--yes]
+  local dry=0 json=0 yes=0 a role rc=0 u f rec resume=0 todo id file before mk body
+  while [ $# -gt 0 ]; do
+    a="$1"
+    case "$a" in
+      --dry-run) dry=1 ;;
+      --json) json=1 ;;
+      --yes) yes=1 ;;
+      *) return 2 ;;
+    esac
+    shift
+  done
+  _GWU_JSON=$json _GWU_REFUSED="" _GWU_ROWS='[]' _GWU_RESTARTS='[]'
+  role="$(_gateway_pools_agent)"
+  if [ -n "$role" ]; then
+    _gwu_err "undoing the gateway pools is the owner's, from his own shell - an agent ($role) may not"
+    _gwu_json 1; return 1
+  fi
+  u="$(gateway_pools_undo_file)"; f="$(gateway_pools_applied_file)"
+  if [ -f "$u" ]; then rec="$u"; resume=1
+  elif [ -f "$f" ]; then rec="$f"
+  else
+    _gwu_err "no record of an apply ($f is missing) - nothing changed. $(_gwu_by_hand)"
+    _gwu_json 1; return 1
+  fi
+  if ! jq -e '(.accounts | type == "array") and all(.accounts[]; (.id | type == "string") and (.pool | type == "string") and (.prefix_before | type == "string"))' \
+      "$rec" >/dev/null 2>&1; then
+    _gwu_err "the record $rec cannot be read - nothing changed. $(_gwu_by_hand)"
+    _gwu_json 1; return 1
+  fi
+  _gwu_plan "$rec"
+  if [ "$resume" = 1 ]; then _gwu_say "An undo was cut short: finishing it (the accounts already back are not touched again)."; fi
+  _gwu_say_list
+  todo="$(jq '[.[] | select(.action == "restore")] | length' <<<"$_GWU_ROWS")"
+  if [ "$dry" = 1 ]; then
+    _gwu_say "then: turn force-model-prefix off (cel gateway refresh), put back $todo prefix(es), forget the kept model catalog, and remove $(gateway_pools_applied_file) once all is done"
+    _gwu_restarts "$(jq -c '[.[] | (if .action == "left" then .cur else .before end) | select(. != null and . != "")] | unique' <<<"$_GWU_ROWS")"
+    _gwu_say_restarts
+    _gwu_say "dry run: nothing was changed"
+    _gwu_json 0
+    return 0
+  fi
+  if [ "$todo" -gt 0 ] && [ "$yes" != 1 ]; then
+    if [ "$json" != 1 ] && [ -t 0 ]; then
+      _gwu_ask || { _gwu_err "nothing changed: you did not confirm the undo"; _gwu_json 1; return 1; }
+    else
+      _gwu_err "nothing changed: the undo needs your word - say yes on a terminal, or pass --yes"
+      _gwu_json 1; return 1
+    fi
+  fi
+  gateway_ready || { _gwu_err "the gateway is not answering on $(gateway_url) - nothing changed (cel gateway status)"; _gwu_json 1; return 1; }
+  mk="$(_gateway_mgmt_key)"
+  [ -n "$mk" ] || { _gwu_err "no management key - cel gateway install"; _gwu_json 1; return 1; }
+  # ONE rename turns the record into the record of an undo in progress: gateway_pools_applied is false from here on.
+  if [ "$resume" = 0 ]; then
+    mv -f "$f" "$u" || { _gwu_err "could not move $f aside - nothing changed"; _gwu_json 1; return 1; }
+    chmod 600 "$u"
+  fi
+  # THE CONFIG, then the prefixes at once: a bare id is served from here, and each account's prefix comes back right after.
+  if ! _gateway_config_write; then
+    _gwu_err "could not rewrite $(gateway_config_file) - the undo is not finished: cel gateway pools --undo again"
+    _gwu_json 1; return 1
+  fi
+  _gwu_ok "force-model-prefix is off: a bare claude id is served from now on; the accounts' own prefixes come back next"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    id="$(jq -r .id <<<"$row")"; file="$(jq -r .file <<<"$row")"; before="$(jq -r .before <<<"$row")"
+    body="$(jq -nc --arg n "$file" --arg p "$before" '{name: $n, prefix: $p}')"
+    # curl_direct (lib/common.sh): the management key goes on stdin, never argv or a proxy
+    if printf 'Authorization: Bearer %s\n' "$mk" \
+        | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
+            -d "$body" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
+      _gwu_mark_done "$u" "$id" || _gwu_err "claude $id: back, but the record did not say so"
+      _gwu_ok "claude $id: prefix back to ${before:--}"
+    else
+      _gwu_err "claude $id: management PATCH failed (is the gateway up? cel gateway status) - named; the others go on"
+      rc=1
+    fi
+  done < <(jq -c '.[] | select(.action == "restore")' <<<"$_GWU_ROWS")
+  if [ "$rc" != 0 ]; then
+    _gwu_err "the undo is NOT finished: $u is kept - run cel gateway pools --undo again to finish it"
+    _gwu_json 1; return 1
+  fi
+  gateway_catalog_forget
+  _gateway_door_refresh_writers
+  rm -f "$u"
+  _gwu_ok "undone: the old names are served again - a bare claude id, and each account's own prefix (pools are off)"
+  _gwu_restarts "$(jq -c '[.[] | (if .action == "left" then .cur else .before end) | select(. != null and . != "")] | unique' <<<"$_GWU_ROWS")"
+  _gwu_say_restarts
+  _gwu_json 0
+  return 0
+}

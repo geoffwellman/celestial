@@ -2192,7 +2192,9 @@ gateway_pools_json() {
   # apply_waits is read from the plan the apply would make (the auth files and the pools above): no gateway call, and no
   # look at the auth files on a box whose pools are not applied
   ! gateway_pools_applied || waits="$(_gateway_apply_waits "$(_gateway_pools_plan "$out")")"
-  printf '%s' "$out" | jq -c --argjson w "$waits" '.apply_waits = $w'
+  local undo_on=false; [ -f "$(gateway_pools_undo_file)" ] && undo_on=true
+  printf '%s' "$out" | jq -c --argjson w "$waits" --argjson u "$undo_on" '.apply_waits = $w | .undo_in_progress = $u
+    | if $u then .warnings += [{field: "gateway.undo", line: "gateway.undo: an undo of the gateway pools is in progress - cel gateway pools --undo finishes it, and an apply waits until then"}] else . end'
 }
 
 # The table, the pool each workspace gets, each warning and then each fault (one
@@ -2263,6 +2265,8 @@ gateway_pools_doctor_line() {
 # before pools existed, and merging the code changes nothing on a box.
 gateway_pools_applied_file() { printf '%s/pools-applied.json' "$(gateway_state_dir)"; }
 gateway_pools_applied() { [ -f "$(gateway_pools_applied_file)" ]; }
+# The record of an undo in progress: the applied record, moved aside by the undo's one rename (lib/gateway-undo.sh).
+gateway_pools_undo_file() { printf '%s/pools-undo.json' "$(gateway_state_dir)"; }
 
 # THE POOL A WORKSPACE PAYS WITH - the one rule gateway.pools is read by: its gateway.workspace_pools entry, else
 # gateway.default_pool, and none when gateway.pools is not set. Args: <set true|false> <mapped entry, may be empty>
@@ -3234,7 +3238,7 @@ _gwa_refuse_changed() {
 # unwritten, so the gateway keeps serving unprefixed ids and every launch is
 # unchanged. rc 0 when applied, or when a dry run is valid.
 _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
-  local dry="$1" js plan unpooled line row file id pool body mk f tmp rc=0
+  local dry="$1" js plan unpooled line row file id pool body mk f tmp rc=0 prev
   js="$(gateway_pools_json)" || { _gwp_err "$(cel_config_file) is unreadable - nothing applied"; return 1; }
   _GWP_FAULTS="$(jq -c .faults <<<"$js")"
   _GWP_WARNINGS="$(jq -c .warnings <<<"$js")"
@@ -3297,6 +3301,14 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
       _gwa_refuse_unconfirmed; return 1
     fi
   fi
+  # THE FIRST PREFIXES: a re-apply keeps the prefix_before each account's record already holds (the prefix it had before the
+  # pools, not the pool it was moved from), so an undo gives every account back its first one. An unreadable record is refused
+  # here, before any PATCH: a re-apply cannot keep what it cannot read.
+  prev='[]'
+  if [ -f "$(gateway_pools_applied_file)" ]; then
+    prev="$(jq -c 'if (.accounts | type) == "array" then .accounts else error("no accounts") end' "$(gateway_pools_applied_file)" 2>/dev/null)" \
+      || { _gwp_err "$(gateway_pools_applied_file) cannot be read - nothing applied (docs/gateway.md, Undoing the pools)"; return 1; }
+  fi
   gateway_ready || { _gwp_err "the gateway is not answering on $(gateway_url) - nothing applied (cel gateway status)"; return 1; }
   mk="$(_gateway_mgmt_key)"
   [ -n "$mk" ] || { _gwp_err "no management key - cel gateway install"; return 1; }
@@ -3330,9 +3342,10 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   tmp="$(mktemp "$f.XXXXXX")" || return 1
   # The prefixes before, by account id (never a file name: it holds the
   # address), so they can be put back by hand (docs/gateway.md).
-  if ! jq -n --argjson plan "$plan" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  if ! jq -n --argjson plan "$plan" --argjson prev "$prev" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       '{applied_at: $at, pools: ($plan | group_by(.pool) | map({key: .[0].pool, value: map(.id)}) | from_entries),
-        accounts: [$plan[] | {id, pool, prefix_before: .prefix}]}' >"$tmp" \
+        accounts: [$plan[] | . as $p | ([$prev[] | select(.id == $p.id)][0]) as $o
+          | {id: $p.id, pool: $p.pool, prefix_before: (if $o == null then $p.prefix else $o.prefix_before end)}]}' >"$tmp" \
      || ! chmod 600 "$tmp" || ! mv -f "$tmp" "$f"; then
     rm -f "$tmp"; _gwp_err "could not write $f - pools NOT applied"; return 1
   fi
@@ -3372,6 +3385,9 @@ gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
   role="$(_gateway_pools_agent)"
   if [ -n "$role" ]; then
     _gwp_err "applying the gateway pools is the owner's, from his own shell - an agent ($role) may not; cel gateway pools --check and --json are open to agents"
+    rc=1
+  elif [ -f "$(gateway_pools_undo_file)" ]; then
+    _gwp_err "an undo of the gateway pools is in progress - finish it with cel gateway pools --undo, then apply"
     rc=1
   else
     _gateway_pools_apply_run "$dry" || rc=1
@@ -3551,13 +3567,15 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
 # cel gateway pools [--check] [--json] | --apply [--dry-run] [--json] | set ...
 _gateway_pools_cmd() {
   if [ "${1:-}" = set ]; then shift; _gateway_pools_set "$@"; return; fi
-  local json=0 apply=0 dry=0 given="" a
+  local json=0 apply=0 dry=0 undo=0 yes=0 given="" a
   while [ $# -gt 0 ]; do
     a="$1"
     case "$a" in
       --check) ;;
       --json) json=1 ;;
       --apply) apply=1 ;;
+      --undo) undo=1 ;;
+      --yes) yes=1 ;;
       --dry-run) dry=1 ;;
       --confirm) [ $# -ge 2 ] || die "cel gateway pools: --confirm takes the sum the apply printed"; given="$2"; shift ;;
       --confirm=*) given="${a#--confirm=}" ;;
@@ -3565,6 +3583,16 @@ _gateway_pools_cmd() {
     esac
     shift
   done
+  if [ "$undo" = 1 ]; then
+    [ "$apply" = 0 ] && [ -z "$given" ] || die "cel gateway pools: --undo goes alone (with --dry-run, --json, --yes)"
+    declare -F gateway_pools_undo >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-undo.sh"
+    local -a uargs=()
+    [ "$dry" = 0 ] || uargs+=(--dry-run)
+    [ "$json" = 0 ] || uargs+=(--json)
+    [ "$yes" = 0 ] || uargs+=(--yes)
+    gateway_pools_undo "${uargs[@]}"
+    return
+  fi
   if [ -n "$given" ] && [ "$apply" = 0 ]; then die "cel gateway pools: --confirm goes with --apply (the sum of the list the apply showed)"; fi
   if [ "$apply" = 1 ]; then
     local -a args=()
