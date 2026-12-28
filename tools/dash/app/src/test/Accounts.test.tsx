@@ -861,3 +861,22 @@ test("the Apply question opens from that state, and Apply in it puts the saved p
   expect(applies()[0]).toEqual({ url: "/api/v2/accounts/apply", body: null, csrf: "test-token" })
   expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
 })
+
+test("b309: applied pools that still serve a plain claude name say so at the top of the pools part, with the mend", async () => {
+  feed = accountsFeed({ applied: true, served: { state: "plain", plain: ["claude-opus-5-6"] } })
+  await open()
+  expect(screen.getByRole("alert")).toHaveTextContent("still serves a claude name without a pool (claude-opus-5-6). Apply again to mend it.")
+})
+
+test("b309: a gateway that does not answer is 'not known' on the page, never fine and never broken", async () => {
+  feed = accountsFeed({ applied: true, served: { state: "unknown", plain: [] } })
+  await open()
+  expect(screen.getByText("The gateway does not answer, so the names it serves are not known.")).toBeInTheDocument()
+  expect(screen.queryByRole("alert")).toBeNull()
+})
+
+test("b309: an apply cut off leaves a line that names cel gateway pools --undo", async () => {
+  feed = accountsFeed({ applied: false, applying_cut: true })
+  await open()
+  expect(screen.getByRole("alert")).toHaveTextContent("cel gateway pools --undo")
+})

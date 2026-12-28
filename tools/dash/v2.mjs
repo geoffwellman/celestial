@@ -2308,6 +2308,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // the sign-in reading of one claude account as cel says it (lib/quota.sh quota_sign_in); null when cel did not check it
   const SIGN_IN = (s) => (isObj(s) && ['ok', 'needs_login', 'not_read', 'unknown'].includes(s.state)
     ? { state: s.state, read: strOf(s.read), why: strOf(s.why) } : null);
+  // the names the running gateway serves (b309), as cel reads them once: a state, and the plain claude names it serves
+  const SERVED = (s) => (isObj(s) && ['not_applied', 'ok', 'plain', 'unknown'].includes(s.state)
+    ? { state: s.state, plain: ckArr(s.plain).map(strOf).filter((x) => x) } : null);
   const gatewayStatus = async () => {
     const r = await celBox(['gateway', 'pools', '--json'], '', 60000);
     const v = jsonOf(r);
@@ -2316,6 +2319,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     if (!shaped) return { error: errorLine(r.err) || 'cel gateway pools did not answer in the shape the dashboard reads' };
     return { status: {
       set: v.set, ok: v.ok, applied: v.applied, apply_waits: v.apply_waits === true,
+      served: SERVED(v.served), applying_cut: v.applying_cut === true,
       faults: v.faults.filter(isObj).map(FAULT), warnings: v.warnings.filter(isObj).map(FAULT),
       default_pool: strOf(v.default_pool), default_overflow: strOf(v.default_overflow),
       pools: v.pools.filter(isObj).map((p) => ({ name: strOf(p.name), accounts: ckArr(p.accounts).filter(isObj)

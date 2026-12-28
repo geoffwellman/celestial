@@ -90,6 +90,10 @@ export interface AccountsFeed {
   applied: boolean | null
   // true when the pools are applied and a re-apply would still change an account's prefix: the saved pools are not in force yet
   apply_waits: boolean
+  // the names the running gateway serves, read once by cel (b309): plain names served while applied, or the gateway not answering
+  served?: GatewayServed | null
+  // an apply that was cut off (pools-applying.json is there): cel gateway pools --undo finishes it
+  applying_cut?: boolean
   faults: Fault[]
   warnings: Fault[]
   default_pool: string | null
@@ -345,6 +349,11 @@ export interface WriteAnswer {
   warnings: Fault[]
   changed: string[]
   refused: string | null
+}
+
+export interface GatewayServed {
+  state: "not_applied" | "ok" | "plain" | "unknown"
+  plain: string[]
 }
 
 export interface SaveAnswer extends WriteAnswer {

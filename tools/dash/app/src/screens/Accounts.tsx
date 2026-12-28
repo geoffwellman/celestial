@@ -436,6 +436,15 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
                 ? "Applied: the gateway serves each pool only to its workspaces' agents."
                 : "Saved, not applied yet: every agent still uses every account. Apply to start."}
           </p>
+          {feed.applying_cut === true && (
+            <p className="ac-warn" role="alert">An apply was cut off before it finished. Run cel gateway pools --undo to finish it.</p>
+          )}
+          {feed.applied === true && feed.served?.state === "plain" && (
+            <p className="ac-warn" role="alert">The running gateway still serves a claude name without a pool ({feed.served.plain.join(", ")}). Apply again to mend it.</p>
+          )}
+          {feed.applied === true && feed.served?.state === "unknown" && (
+            <p className="ac-warn">The gateway does not answer, so the names it serves are not known.</p>
+          )}
           {feed.ok === false && (
             <ul className="ac-faults" aria-label="Faults in the saved pools">
               {feed.faults.map((f) => (
