@@ -16,6 +16,7 @@ idle wake depends on runtime (the [Runtimes](runtimes.md#runtimes) table):
   text, into the same conversation without submitting the owner's draft; an
   idle Claude in a Herdr pane is not woken.
 - **OpenCode**: its plugin hands mail to the idle session as native input.
+- **An error turn** (Claude Code, omp and Pi on the host): a turn that ends on an API error is shown as `error`, with its reason (for example `429 rate_limit` or `400 invalid_request_error`), since when, and the next try. Mail does not restart it before that try: the pauses are 10, 20, 40 and then 60 minutes from the end of the failed turn, with up to 5 minutes more that is fixed for each agent; a reset time the error names replaces the pauses, up to an hour. A reason that does not pass by itself (a 400, 401, 403, a prompt too long) is not tried on its own: core is told at once. Mail from the owner never waits for a pause; one message of his is one wake, so a turn that fails before it reads it is not started again for it. A restart into the same conversation is tried within five minutes, whatever is left of the pause; one into a new conversation carries no error. The one table is `tools/hooks/turn-errors.json`.
 - **agy**: it wakes only when one of its own background tasks finishes, so its
   hooks keep `cel inbox wait` running as that task; it exits on new mail
   without reading it, and that exit is the wake. Mail waiting when a turn

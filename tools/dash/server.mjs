@@ -176,7 +176,8 @@ const agentRow = (a) => {
     cwd: String(a.cwd || ''), backend, pane: a.pane_id || null,
     workspace: backend === 'rex' && typeof a.workspace === 'string' && a.workspace ? a.workspace : null,
     herdrWs: backend === 'herdr' ? a.workspace_id || null : null,
-    error: a.agent_error ? { message: String(a.agent_error.message || ''), since: Number(a.agent_error.since) || 0 } : null,
+    error: a.agent_error ? { message: String(a.agent_error.message || ''), since: Number(a.agent_error.since) || 0,
+      next: Number(a.agent_error.next) || 0, kind: String(a.agent_error.kind || '') } : null,
     // what cel says the agent is (its role and class, its product and the PR it reviews) and what it
     // runs in (a sandbox id, or the box; a Rex window), with its memory, start and gateway pool
     role: typeof a.role === 'string' && a.role ? a.role : null,

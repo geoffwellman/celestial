@@ -197,7 +197,7 @@ def connect_peer(target):
         raise
 
 
-def send_wake(target, message_id):
+def send_wake(target, message_id, content=None):
     with connect_peer(target) as peer:
         frames = []
         token = os.environ.get("CLAUDE_CODE_MESSAGING_TOKEN")
@@ -205,7 +205,7 @@ def send_wake(target, message_id):
             frames.append({"type": "auth", "token": token})
         frames.append({"type": "user", "session_id": target["session"],
                        "uuid": message_id, "msg_id": message_id, "priority": "next",
-                       "message": {"role": "user", "content": wake_content(target, message_id)}})
+                       "message": {"role": "user", "content": content or wake_content(target, message_id)}})
         peer.sendall(b"".join(json.dumps(frame).encode() + b"\n" for frame in frames))
 
 
@@ -216,9 +216,133 @@ def mark_blocked(state, status, reason):
     state.pop("next_retry_at", None)
 
 
+def cel_command(root, *args):
+    return [str(Path(root) / "bin" / "cel"), *args]
+
+
+def owner_waiting(root, target):
+    # Mail from the owner is his own word: it is never held back by a pause. The ids of what waits from him.
+    try:
+        result = subprocess.run(cel_command(root, "inbox", "count", "--json", "--for", target["name"],
+                                            "--workspace", target["workspace"]),
+                                capture_output=True, timeout=10)
+        answer = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    if result.returncode != 0 or not isinstance(answer, dict):
+        return ""
+    return " ".join(str(row.get("id")) for row in answer.get("items", [])
+                    if isinstance(row, dict) and row.get("from") == "owner")
+
+
+def error_wake_content(target, message_id, reason, mail):
+    text = ("Your last turn ended in an error (" + reason + ") and may have been cut in the middle. "
+            "Before you go on, look at what you had done, so that a half-finished step is not done twice. ")
+    if mail:
+        text += ("New celestial inbox mail is waiting for this session: read it with `cel inbox read --for " +
+                 target["name"] + " --workspace " + target["workspace"] + "` and act on it. "
+                 "This is only a wake notification, not the mail itself. ")
+    else:
+        text += "Then continue the work you were doing. "
+    return text + "Do not type into any terminal composer. Mail notification id: " + message_id
+
+
+def error_turn(root, record, state_path, target, state, fingerprint, now):
+    # A turn that ended on an error. The one table (turn_errors) decides when it is tried again.
+    # Imported here, not at load: a watcher whose table is missing or unreadable still runs.
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import turn_errors
+    reason = record.get("agent_error") or "unknown"
+    model = record.get("error_model") or ""
+    count = max(int(record.get("error_count") or 1), 1)
+    ts = int(record.get("ts") or state.setdefault("seen_error_at", now))
+    since = int(record.get("error_since") or ts)
+    last = max(ts, int(state.get("last_attempt") or 0))
+    until = record.get("error_until")
+    refusal = until if isinstance(until, int) and until > last else None
+    shape = turn_errors.kind(reason, count)
+    mail = fingerprint is not None
+    due = turn_errors.next_try(last, count, target["name"], until=refusal)
+    tell = "stops" if shape == "stops" else "stuck" if now - since >= turn_errors.stuck_seconds() else None
+    if tell and state.get("told") != since \
+            and turn_errors.tell_core(root, target["name"], target["workspace"], tell, reason, model, since):
+        state["told"] = since
+    owner = False
+    if mail and now < due:
+        # The owner's mail is asked of cel once per new fingerprint, never on every poll. One word of his is one
+        # wake: a turn that fails before it reads the mail leaves it unread, and is not woken for it again.
+        if state.get("owner_checked") != fingerprint:
+            state["owner_checked"] = fingerprint
+            state["owner_waiting"] = owner_waiting(root, target)
+        owner = bool(set(state["owner_waiting"].split()) - set(state.get("owner_woken", "").split()))
+    if (shape == "passes" or mail) and (now >= due or owner):
+        message_id = str(uuid.uuid4())
+        state.update(attempts=state.get("attempts", 0) + 1, last_attempt=now, status="error_tried",
+                     message_id=message_id)
+        if owner:
+            state["owner_woken"] = state["owner_waiting"]
+        atomic_state(state_path, state)
+        try:
+            send_wake(target, message_id, error_wake_content(target, message_id, reason, mail))
+            state["status"] = "error_notified"
+            state.pop("retry_reason", None)
+        except (OSError, ValueError) as error:
+            state.update(status="error_retry", retry_reason=str(error))
+    elif shape == "passes" or mail:
+        state.update(status="error_held", next_retry_at=due)
+    else:
+        state.update(status="error_stopped")
+        state.pop("next_retry_at", None)
+
+
+def flush_pending_state(root, record_path, target, state, now):
+    # A state note the hook could not write is kept beside the receipt, and written again until it
+    # is written, with a pause that doubles up to a minute between tries. It is dropped when the
+    # runtime that owed it is gone (pid or start time), so it never outlives that runtime. A newer
+    # note replaces it (the hook writes the file). The hook may be writing the same state now: the note
+    # carries the state's number, and the receipt takes a number once, and never an older one.
+    if now < state.get("flush_next", 0):
+        return
+    pending = Path(str(record_path) + ".pending-state")
+    try:
+        note = json.loads(pending.read_text())
+    except FileNotFoundError:
+        return
+    except ValueError:
+        pending.unlink(missing_ok=True)
+        return
+    if note.get("pid") != target["pid"] or str(note.get("pid_start", "")) != str(target["pid_start"]):
+        pending.unlink(missing_ok=True)
+        return
+    args = ["agent", "note", str(target["pid"]), note["state"], note.get("native", ""), note.get("error", ""),
+            str(note.get("until", "")), note.get("model", ""), "", str(note.get("seq", ""))]
+    try:
+        written = subprocess.run(cel_command(root, *args), capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        written = False
+    if written:
+        try:
+            if json.loads(pending.read_text()).get("seq") == note.get("seq"):
+                pending.unlink(missing_ok=True)
+        except (FileNotFoundError, ValueError):
+            pass  # the hook wrote it too, or is writing a newer one
+        state.pop("flush_wait", None)
+        state.pop("flush_next", None)
+    else:
+        wait = min(state.get("flush_wait", 2) * 2, 60)
+        state.update(flush_wait=wait, flush_next=now + wait)
+
+
 def tick(root, record_path, state_path, target, state, now):
     record = validate_target(record_path, target)
     fingerprint = unread(root, target)
+    # The sandbox has this watcher and not the table: its error turns are not handled here.
+    if record.get("agent_status") == "error" and not target.get("sandbox"):
+        error_turn(root, record, state_path, target, state, fingerprint, now)
+        atomic_state(state_path, state)
+        return
     if fingerprint is None:
         state.update(fingerprint=None, attempts=0, status="idle")
         state.pop("error", None)
@@ -276,6 +400,10 @@ def watch(root, record_path, state_path, target, lock_fd):
     beat = None
     while True:
         now = time.time()
+        try:
+            flush_pending_state(root, record_path, target, state, now)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass  # the kept state is tried again on the next poll
         try:
             tick(root, record_path, state_path, target, state, now)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

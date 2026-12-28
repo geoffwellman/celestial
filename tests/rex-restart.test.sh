@@ -256,6 +256,38 @@ test_rex_restart_of_a_window_agent_comes_back_in_its_own_window() {
   _rr_down
 }
 
+# A turn that ended on an error is carried into the receipt of the restart that replaces the agent: the error, its count
+# and its since. A restart is somebody's word that the agent should go on, so the try does not wait for the old pause: it
+# is due at once, but for the agent's own spread. A restart into a new conversation carries nothing: it has no cut turn.
+test_rex_restart_carries_a_turn_error_into_the_same_session_with_its_try_due_and_not_into_a_new_one() {
+  _rr_setup
+  local out pane now talk="$RT/talk.jsonl"; : > "$talk"
+  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_PRODUCT=widget \
+    _rex_launch widget-pr-7-review omp "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer") 2>&1)" \
+    || { echo "$out"; _rr_down; return 1; }
+  pane="$(_rr_field widget-pr-7-review .pane_id)"
+  now="$(date +%s)"
+  jq --argjson t "$now" --arg n "$talk" '.agent_status="error" | .agent_error="429 rate_limit" | .ts=($t - 60) | .agent_session={value: $n}
+    | .error_since=($t - 900) | .error_count=2 | .error_until=($t + 1800)' \
+    "$CEL_REX_STATE/widget-pr-7-review.json" > "$RT/receipt.new" && cp "$RT/receipt.new" "$CEL_REX_STATE/widget-pr-7-review.json"
+  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_PRODUCT=widget _REX_REPLACE="$pane" \
+    _rex_launch widget-pr-7-review omp "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer" --resume "$talk") 2>&1)" \
+    || { echo "$out"; _rr_down; return 1; }
+  assert_eq "$(_rr_field widget-pr-7-review '[.agent_status, .agent_error, .error_count, .error_since] | @tsv')" \
+    "$(printf 'error\t429 rate_limit\t2\t%s' "$((now - 900))")" || { _rr_down; return 1; }
+  assert_eq "$(_rr_field widget-pr-7-review ".error_until >= $now and .error_until <= $now + 60")" true \
+    || { echo "the try waits for the old pause: $(_rr_field widget-pr-7-review .error_until), now $now"; _rr_down; return 1; }
+  # and once more, into a new conversation
+  pane="$(_rr_field widget-pr-7-review .pane_id)"
+  jq --arg n "$talk" '.agent_session={value: $n}' "$CEL_REX_STATE/widget-pr-7-review.json" > "$RT/receipt.new" && cp "$RT/receipt.new" "$CEL_REX_STATE/widget-pr-7-review.json"
+  out="$( (env_role=reviewer wsdir="$RT/ws" repo=widget pr=7 _REX_PRODUCT=widget _REX_REPLACE="$pane" \
+    _rex_launch widget-pr-7-review omp "$RT/ws/repos/widget" "widget PR 7" "env CEL_ROLE=reviewer") 2>&1)" \
+    || { echo "$out"; _rr_down; return 1; }
+  assert_eq "$(_rr_field widget-pr-7-review '[.agent_status, has("agent_error"), has("error_count")] | @tsv')" "$(printf 'working\tfalse\tfalse')" \
+    || { echo "a new conversation took over the old one's error"; _rr_down; return 1; }
+  _rr_down
+}
+
 # A relaunch of a dead agent whose session still holds its kept-open terminal
 # and its reviewers comes back there too: never a second session.
 test_rex_relaunch_of_a_dead_agent_comes_back_into_its_session() {

@@ -112,6 +112,29 @@ test_rex_idle_stopped_lane_needs_a_complete_save_for_upgrade() {
   _rext_down
 }
 
+test_rex_roster_shows_a_host_turn_error_with_its_reason_since_and_next_try() {
+  _rext_setup
+  _rex_launch widget-orch omp "$RT/ws/repos/widget" widget 'env CEL_ROLE=orchestrator' >/dev/null || { _rext_down; return 1; }
+  local f="$CEL_REX_STATE/widget-orch.json" now err
+  now="$(date +%s)"
+  jq --argjson t "$now" '.agent_status="error" | .agent_error="429 rate_limit" | .ts=$t | .error_since=$t | .error_count=1' "$f" > "$RT/new" && mv "$RT/new" "$f"
+  err="$(rex_agent_list | jq -c '.result.agents[0].agent_error')"
+  assert_eq "$(jq -r .message <<<"$err")" "429 rate_limit" || { _rext_down; return 1; }
+  assert_eq "$(jq -r .since <<<"$err")" "$now" || { _rext_down; return 1; }
+  assert_eq "$(jq -r '.next >= ($t + 600)' --argjson t "$now" <<<"$err")" true || { _rext_down; return 1; }
+  assert_eq "$(jq -r .kind <<<"$err")" passes || { _rext_down; return 1; }
+  # an agent with no error costs the roster nothing: five are asked for with as many jq as one
+  jq '.agent_status="idle" | del(.agent_error, .error_since, .error_count)' "$f" > "$RT/new" && cp "$RT/new" "$f"
+  local one five n
+  _rext_jqs() { ( jq() { echo x >> "$RT/jqs"; command jq "$@"; }; : > "$RT/jqs"; rex_agent_list >/dev/null; wc -l < "$RT/jqs" ); }
+  one="$(_rext_jqs)"
+  for n in 2 3 4 5; do jq --arg n "widget-lane-$n" '.name=$n' "$f" > "$CEL_REX_STATE/widget-lane-$n.json"; done
+  five="$(_rext_jqs)"
+  rm -f "$CEL_REX_STATE"/widget-lane-?.json
+  assert_eq "$five" "$one" || { _rext_down; return 1; }
+  _rext_down
+}
+
 test_rex_native_state_updates_only_the_same_launched_process() {
   _rext_setup
   _rex_launch widget-orch omp "$RT/ws/repos/widget" widget 'env CEL_ROLE=orchestrator' >/dev/null

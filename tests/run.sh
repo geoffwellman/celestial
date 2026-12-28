@@ -741,6 +741,7 @@ _SUITE_NOT_SHARDED='
 run.sh                 the runner
 shard-times.txt        the seconds the parts are balanced by
 claude-idle.test.py    run by claude-idle.test.sh
+turn-errors.test.py    run by turn-errors.test.sh
 claude-idle-native.py  opt-in, by hand: a real installed Claude (see its header)
 http-server.test.mjs   run by http-server.test.sh, and by the CI dashboard job
 pulls-media.test.mjs   run by pulls-media.test.sh (the Pull requests visuals and checks)

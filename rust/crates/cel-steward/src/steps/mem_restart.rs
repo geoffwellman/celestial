@@ -388,7 +388,7 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
         ep = None;
     }
     let ikey = format!("{IDLE}{}", a.name);
-    if ep.is_none() || a.status != "idle" {
+    if ep.is_none() || !matches!(a.status.as_str(), "idle" | "error") {
         if t.state.has(&ikey) {
             t.state.forget(&ikey);
         }
@@ -1168,9 +1168,9 @@ fn retiring(name: &str, pid: u32) -> bool {
     })
 }
 
-/// Why the agent is not idle, None when it is.
+/// Why the agent is busy, None when it is not. A turn that ended on an error has ended.
 fn busy(a: &Agent, procs: &Procs) -> Option<String> {
-    if a.status != "idle" {
+    if !matches!(a.status.as_str(), "idle" | "error") {
         return Some(format!(
             "it is {}",
             if a.status.is_empty() {
@@ -1420,6 +1420,20 @@ fn helper(argv: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A turn that ended on an error has ended: its status alone does not make it busy.
+    #[test]
+    fn an_error_turn_is_not_busy_by_its_status_alone() {
+        let agent = Agent::of(
+            &json::parse(
+                r#"{"backend":"rex","name":"alpha-x","role":"solo","pid":4242,"workspace":"/w","agent_status":"error","relaunch":["agent","start","solo","--product","alpha","--lane","ui","--workspace","w"]}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let reason = busy(&agent, &Procs::read()).unwrap_or_default();
+        assert!(!reason.starts_with("it is"), "{reason}");
+    }
 
     #[test]
     fn human_says_megabytes_as_lib_memory_does() {
