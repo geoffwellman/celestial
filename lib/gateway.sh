@@ -205,10 +205,13 @@ _gateway_opencode_models() {
   if [ "$sync" -eq 1 ]; then
     [ -n "$workspace" ] && [ -n "$agent" ] || { printf 'OpenCode sync requires a registered workspace and existing agent alias\n' >&2; return 2; }
     declare -F registry_path >/dev/null || . "${BASH_SOURCE[0]%/*}/registry.sh"
-    wsdir="$(registry_path "$workspace")" || return 1
-    [ -n "$wsdir" ] && [ -f "$wsdir/workspace.yaml" ] || { printf 'OpenCode sync requires a registered workspace\n' >&2; return 1; }
+    wsdir="$(registry_path "$workspace" 2>/dev/null || true)"
+    [ -n "$wsdir" ] && [ -f "$wsdir/workspace.yaml" ] || {
+      printf "cel gateway opencode-models: no workspace named '%s' is registered here - cel ws list shows the names\n" "$workspace" >&2; return 1; }
   else
-    [ "$dry" -eq 0 ] && [ -z "$workspace$agent" ] || return 2
+    if [ "$dry" -eq 1 ] || [ -n "$workspace$agent" ]; then
+      printf 'cel gateway opencode-models: --workspace, --agent and --dry-run go with --sync\n' >&2; return 2
+    fi
   fi
   raw="$(_gateway_models_json_readonly)" || return 1
   catalog="$(printf '%s' "$raw" | node "${BASH_SOURCE[0]%/*}/../tools/opencode/catalog.mjs" \

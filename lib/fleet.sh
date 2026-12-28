@@ -483,6 +483,9 @@ cmd_fleet() {
   done
 
   local secs doc="" file
+  if [ -n "$only" ] && [ -z "$(registry_path "$only" 2>/dev/null)" ]; then
+    die_err "cel fleet: no workspace named '$only' is registered here - cel ws list shows the names"
+  fi
   secs="$(_fleet_cache_secs)"
   if [ "$secs" -gt 0 ]; then
     file="$(_fleet_cache_file "$only")"

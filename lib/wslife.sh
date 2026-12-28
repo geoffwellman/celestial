@@ -120,8 +120,8 @@ cmd_ws_up() { # <name> [--dry-run]
       *) name="$1"; shift ;;
     esac
   done
-  [ -n "$name" ] || die "cel ws up: a workspace name is required"
-  local wsdir; wsdir="$(registry_require "$name")"
+  [ -n "$name" ] || die_err "cel ws up: a workspace name is required - type cel ws up <name> ('cel ws list' shows the names)"
+  local wsdir; wsdir="$(registry_require "$name")" || return 1
   have herdr || die "cel ws up: herdr is not on PATH"
   have jq    || die "cel ws up: jq is not on PATH"
 
@@ -265,8 +265,8 @@ cmd_ws_down() { # <name> [--force]
       *) name="$1"; shift ;;
     esac
   done
-  [ -n "$name" ] || die "cel ws down: a workspace name is required"
-  local wsdir; wsdir="$(registry_require "$name")"
+  [ -n "$name" ] || die_err "cel ws down: a workspace name is required - type cel ws down <name> ('cel ws list' shows the names)"
+  local wsdir; wsdir="$(registry_require "$name")" || return 1
   have herdr || die "cel ws down: herdr is not on PATH"
   have jq    || die "cel ws down: jq is not on PATH"
 
@@ -359,7 +359,7 @@ cmd_ws_reset() { # <name> [--force]
       *) name="$1"; shift ;;
     esac
   done
-  [ -n "$name" ] || die "cel ws reset: a workspace name is required"
+  [ -n "$name" ] || die_err "cel ws reset: a workspace name is required - type cel ws reset <name> ('cel ws list' shows the names)"
   cmd_ws_down "$name" "${force[@]}" || return $?
   cmd_ws_up "$name"
 }
@@ -429,7 +429,7 @@ cmd_ws_status() { # [<name>] [--json]
 
   local n wsdir rows kind mname declared live action source blocks=""
   for n in $names; do
-    wsdir="$(registry_require "$n")"
+    wsdir="$(registry_require "$n")" || return 1
     rows="$(_wslife_members "$wsdir" "$n")"
     if [ "$json" -eq 1 ]; then
       blocks="$blocks$(printf '%s\n' "$rows" | jq -R -s --arg name "$n" \

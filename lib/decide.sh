@@ -1425,6 +1425,9 @@ _decide_return_due() {
       *) die "cel decide return-due: unknown argument '$1'" ;;
     esac
   done
+  if [ -n "$only" ] && [ -z "$(registry_path "$only" 2>/dev/null)" ]; then
+    die_err "cel decide return-due: no workspace named '$only' is registered here - cel ws list shows the names"
+  fi
   now="$(_decide_now)"
   # a mailbox that cannot be read is named, and its cards wait for the next
   # pass; the others' are returned. Only a workspace with a defer is looked at.

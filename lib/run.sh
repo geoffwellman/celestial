@@ -4405,9 +4405,9 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   fi
   local wsdir
   if [ -n "$workspace" ]; then
-    wsdir="$(registry_require "$workspace")"
+    wsdir="$(registry_require "$workspace")" || exit 1
   else
-    wsdir="$(ws_current)" || die "cel agent start: not inside a workspace (cd into one, or pass --workspace <name>)"
+    wsdir="$(ws_current)" || die_err "cel agent start: not inside a workspace (cd into one, or pass --workspace <name>)"
   fi
   if [ -z "$backend_opt" ] && [ -z "${CEL_SESSION_BACKEND:-}" ]; then
     session_backend="$(_wsy "$wsdir" '.session_backend')"

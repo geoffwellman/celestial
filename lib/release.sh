@@ -276,7 +276,7 @@ _release_status() { # [product] [--all-workspaces] [--json]
       rows+="$(_release_status_rows "$p")"$'\n'
     done
   else
-    wsdir="$(ws_current "$PWD")" || die "cel release status: not inside a workspace"
+    wsdir="$(ws_current "$PWD")" || die_err "cel release status: not inside a workspace"
     rows="$(_release_status_rows "$wsdir" "$product")"$'\n'
   fi
   rows="$(printf '%s' "$rows" | grep -v '^$' || true)"
@@ -356,7 +356,7 @@ cmd_release() { # <product> <value> [--repo r] [--dry-run] [--follow|--no-follow
     esac
   done
   [ -n "$product" ] || die "cel release: want a product and a value, e.g. cel release widget 0.3.0"
-  wsdir="$(ws_current "$PWD")" || die "cel release: not inside a workspace (cel ws list)"
+  wsdir="$(ws_current "$PWD")" || die_err "cel release: not inside a workspace (cel ws list)"
   if [ -z "$value" ]; then
     value="$product"
     product="$(_release_only_product "$wsdir" "$value")" || exit 1

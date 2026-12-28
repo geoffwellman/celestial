@@ -23,7 +23,7 @@
 
 use crate::ident::Ctx;
 use crate::mail;
-use crate::{die, ok_line, sys, Arg, Args};
+use crate::{die, die_err, ok_line, sys, Arg, Args};
 use cel_format::json::Value;
 use cel_format::mailbox::Scan;
 use cel_format::time::{id_now, iso_now};
@@ -249,12 +249,12 @@ pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
         ));
     }
     let Some(ws) = ctx.ws_here(ws) else {
-        return die("cel inbox notice: standing here names no workspace - pass --workspace");
+        return die_err("cel inbox notice: standing here names no workspace - pass --workspace");
     };
     // a typo must not file a notice into a mailbox no reader lists
     let reg = ctx.registry();
     if !reg.is_empty() && !reg.contains(&ws) {
-        return die(&format!(
+        return die_err(&format!(
             "cel inbox notice: no workspace named '{ws}' is registered here (cel ws list)"
         ));
     }

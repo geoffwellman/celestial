@@ -114,9 +114,13 @@ expiry. Stale never means deleted: pruned entries go to .cel/learnings-archive.m
 EOS
 }
 
-_learn_wsdir() { # [--dir d] -> wsdir, consuming the flag from LEARN_ARGS
+_learn_wsdir() { # [--dir d] -> wsdir, captured by the callers: its refusals are on stderr
   local d="${LEARN_DIR:-}"
-  [ -n "$d" ] || d="$(ws_current 2>/dev/null)" || die "cel learn: not inside a workspace (or pass --dir <workspace>)"
+  if [ -n "$d" ]; then
+    [ -f "$d/workspace.yaml" ] || die_err "cel learn: --dir '$d' is not a workspace (cel ws list)"
+  else
+    d="$(ws_current 2>/dev/null)" || die_err "cel learn: not inside a workspace (or pass --dir <workspace>)"
+  fi
   printf '%s' "$d"
 }
 _learn_parse_dir() { # sets LEARN_DIR from --dir, echoes remaining args count via LEARN_REST array
@@ -139,7 +143,7 @@ _learn_add() { # "<fact>" [--pin|--perishable] [--dir d]
   done
   [ -n "$fact" ] || die 'usage: cel learn add "<fact>" [--pin|--perishable]'
   case "$fact" in *$'\n'*) die "cel learn add: one fact, one line";; esac
-  local d; d="$(_learn_wsdir)"; _learn_init "$d"
+  local d; d="$(_learn_wsdir)" || exit 1; _learn_init "$d"
   local f; f="$(_learn_file "$d")"
   if [ "$tier" = pin ]; then
     # insert at the end of the Pinned section
@@ -157,7 +161,7 @@ _learn_add() { # "<fact>" [--pin|--perishable] [--dir d]
 
 _learn_list() { # [--dir d]
   _learn_parse_dir "$@"
-  local d; d="$(_learn_wsdir)"
+  local d; d="$(_learn_wsdir)" || exit 1
   local f; f="$(_learn_file "$d")"
   [ -f "$f" ] || { c_warn "no learnings yet - cel learn add \"<fact>\""; return 0; }
   local n=0 line t dt tag
@@ -179,7 +183,7 @@ _learn_reinforce() { # <n> [--dir d]
   _learn_parse_dir "$@"; set -- "${LEARN_REST[@]+"${LEARN_REST[@]}"}"
   [ $# -ge 1 ] || die "usage: cel learn reinforce <n>"
   local want="$1" d f
-  d="$(_learn_wsdir)"; f="$(_learn_file "$d")"
+  d="$(_learn_wsdir)" || exit 1; f="$(_learn_file "$d")"
   [ -f "$f" ] || die "cel learn reinforce: no learnings file"
   local today; today="$(_learn_today)"
   awk -v want="$want" -v today="$today" '
@@ -202,7 +206,7 @@ _learn_archive_line() { # <wsdir> <line> <reason>
 
 _learn_stow() { # [--dir d]
   _learn_parse_dir "$@"
-  local d; d="$(_learn_wsdir)"
+  local d; d="$(_learn_wsdir)" || exit 1
   local f; f="$(_learn_file "$d")"
   [ -f "$f" ] || { c_ok "nothing to stow"; return 0; }
   local line keep=() archived=0
@@ -257,8 +261,7 @@ _learn_render() { # [--dir d] [--full]
   local full=0 a; local -a rest=()
   for a in "$@"; do case "$a" in --full) full=1;; *) rest+=("$a");; esac; done
   _learn_parse_dir "${rest[@]+"${rest[@]}"}"
-  local d; d="${LEARN_DIR:-$(ws_current 2>/dev/null || true)}"
-  [ -n "$d" ] || return 0
+  local d; d="$(_learn_wsdir)" || return 1
   local f; f="$(_learn_file "$d")"
   [ -f "$f" ] || return 0
   local pinned entries line out=""

@@ -632,14 +632,14 @@ cmd_services() { # [start|stop|restart|logs|open <name>] [--workspace w] [--json
   done
   local wsdir=""
   if [ -n "$workspace" ]; then
-    wsdir="$(registry_require "$workspace")"
+    wsdir="$(registry_require "$workspace")" || exit 1
   else
     # Outside a workspace is not an error: from ~ the box's own services -
     # the gateway, the broker - are all there is to look at.
     wsdir="$(ws_current || true)"
   fi
   if [ -z "$wsdir" ] && [ -z "$(_svc_box)" ]; then
-    die "cel services: not inside a workspace and no box services in $(svc_box_dir) (cd into one, or pass --workspace <name>)"
+    die_err "cel services: not inside a workspace and no box services in $(svc_box_dir) (cd into one, or pass --workspace <name>)"
   fi
 
   case "$verb" in

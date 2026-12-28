@@ -1399,12 +1399,12 @@ _forge_cli_ws() { # <workspace-name-or-empty> -> wsdir
   ws_current && return 0
   if [ -n "${CEL_WORKSPACE:-}" ] && [ -f "$CEL_WORKSPACE/workspace.yaml" ]; then printf '%s' "$CEL_WORKSPACE"; return 0; fi
   if [ -n "${CEL_INBOX_WS:-}" ]; then registry_require "$CEL_INBOX_WS"; return; fi
-  die "cel: not inside a workspace (cd into one, or pass --workspace <name>)"
+  die_err "cel: not inside a workspace (cd into one, or pass --workspace <name>)"
 }
 
 _forge_cli_repo() { # <wsdir> <repo>
-  [ -n "$2" ] || die "cel: which repo?"
-  ws_repo_names "$1" | grep -qxF -- "$2" || die "cel: '$2' is not a repo of workspace '$(ws_name "$1")'"
+  [ -n "$2" ] || die_err "cel: which repo?"
+  ws_repo_names "$1" | grep -qxF -- "$2" || die_err "cel: '$2' is not a repo of workspace '$(ws_name "$1")'"
 }
 
 # The product this agent is: its launch's CEL_PRODUCT and/or its mailbox

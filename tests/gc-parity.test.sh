@@ -1136,6 +1136,16 @@ test_gc_bash_parity_retire_target() {
   _gpb_teardown
 }
 
+# What b294 changed on purpose: a refusal about the workspace or its repo is on standard error (the bash wrote it to
+# standard output), and an unknown workspace name is refused with a reason (the bash ended without a word). Put back
+# where the bash had them, so that the rest compares; found on standard output, they are a failure.
+_gpb_refusals_as_the_bash() { # <case folder>
+  local moved='reviewer retirement requires --workspace outside\|reviewer retirement: repo is not in the requested workspace'
+  ! grep -q "$moved" "$1/out" || { echo "a refusal about the workspace is on standard output"; return 1; }
+  grep "$moved" "$1/err" >> "$1/out"
+  sed -i -e "/$moved/d" -e "/workspace 'nosuch' is not in the registry/d" "$1/err"
+}
+
 test_gc_bash_parity_stop_reviewer() {
   _gpb_fixture || { _gpb_teardown; return 1; }
   local line c where n=0 o side rc dir
@@ -1158,6 +1168,7 @@ test_gc_bash_parity_stop_reviewer() {
       [ "$side" = old ] || _gpb_without_reconcile_record "$o/out"
       # the two flags the bash never had (b230, b231) are the usage line's only new words
       [ "$side" = old ] || sed -i '/usage: cel agent stop reviewer/s/ \[--open-pr | --wedged\]$//' "$o/out" "$o/err"
+      [ "$side" = old ] || _gpb_refusals_as_the_bash "$o" || { _gpb_teardown; return 1; }
       printf '%s\n' "$rc" > "$o/rc"; _gpb_left "$o"
     done
     _gpb_same "$T/stop/$n" || { _gpb_teardown; return 1; }

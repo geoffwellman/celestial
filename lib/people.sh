@@ -87,9 +87,9 @@ cmd_people() { # [--workspace w] [--json]
   have jq || die "cel people: jq is not on PATH"
   local wsdir
   if [ -n "$workspace" ]; then
-    wsdir="$(registry_require "$workspace")"
+    wsdir="$(registry_require "$workspace")" || exit 1
   else
-    wsdir="$(ws_current)" || die "cel people: not inside a workspace (cd into one, or pass --workspace <name>)"
+    wsdir="$(ws_current)" || die_err "cel people: not inside a workspace (cd into one, or pass --workspace <name>)"
   fi
   local doc; doc="$(_people_json "$wsdir")"
   if [ "$json" -eq 1 ]; then printf '%s\n' "$doc"; return 0; fi

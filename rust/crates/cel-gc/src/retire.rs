@@ -1075,8 +1075,8 @@ pub(crate) fn stop_main(b: &mut Bridge, args: &[String]) -> R<i32> {
         return die(&format!("reviewer retirement: {why}"));
     }
     let wsdir = match &workspace {
-        // registry_require's refusal, inside a capture under errexit, ended
-        // the command with nothing said
+        // registry_require says its own refusal on stderr, which the bridge passes
+        // through; the status alone ends the command
         Some(w) => match b.call(&["registry_require", w])? {
             x if x.ok() => x.out,
             x => return Ok(x.status),
@@ -1084,15 +1084,20 @@ pub(crate) fn stop_main(b: &mut Bridge, args: &[String]) -> R<i32> {
         None => match b.call(&["ws_current"])? {
             x if x.ok() => x.out,
             _ => {
-                return die(
+                // a refusal about the workspace is on stderr: the caller takes stdout as the answer
+                sys::err(&cel_format::term::err(
                     "reviewer retirement requires --workspace outside a registered workspace",
-                )
+                ));
+                return Ok(1);
             }
         },
     };
     let names = b.call(&["ws_repo_names", &wsdir])?;
     if !names.ok() || !names.out.split('\n').any(|n| n == repo) {
-        return die("reviewer retirement: repo is not in the requested workspace");
+        sys::err(&cel_format::term::err(
+            "reviewer retirement: repo is not in the requested workspace",
+        ));
+        return Ok(1);
     }
     // with no focus it is the plain reviewer, whatever the flag said
     let kind = if focus.is_empty() { "review" } else { kind };

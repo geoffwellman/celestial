@@ -593,6 +593,6 @@ cmd_qa() {
   done
   [[ "$target" =~ ^([A-Za-z0-9_.-]+)#([0-9]+)$ ]] || die "usage: cel qa record <repo>#<n> [--workspace W] [--head <sha>]"
   repo="${BASH_REMATCH[1]}"; pr="${BASH_REMATCH[2]}"
-  wsdir="$(_preview_wsdir "$ws")"
+  wsdir="$(_preview_wsdir "$ws")" || return 1
   qa_record_pr "$wsdir" "$repo" "$pr" "$want"
 }

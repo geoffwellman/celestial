@@ -103,10 +103,12 @@ registry_set_remote() {
     '.workspaces[$n].remote = (if $r == "" then null else $r end)'
 }
 
-# Prints the expanded path or dies. The one you call at the top of a command.
+# Prints the expanded path or refuses on stderr. The one you call at the top of a
+# command; callers capture it (`d="$(registry_require "$n")"`), so the refusal must not
+# go to standard output (die_err).
 registry_require() {
   local p; p="$(registry_path "$1")"
-  [ -n "$p" ] || die "workspace '$1' is not in the registry (cel ws list)"
-  [ -d "$p" ] || die "workspace '$1' registered at $p but nothing is there"
+  [ -n "$p" ] || die_err "workspace '$1' is not in the registry (cel ws list)"
+  [ -d "$p" ] || die_err "workspace '$1' registered at $p but nothing is there"
   printf '%s' "$p"
 }

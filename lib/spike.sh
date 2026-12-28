@@ -21,7 +21,7 @@ _ask() { # <question> <default>
 cmd_spike() { # <name>
   local name="${1:-}" wsdir dir
   [ -n "$name" ] || die "usage: cel spike new <name> | cel spike promote <name> [--no-remote] [--prefix P] [--gate G]"
-  wsdir="$(ws_current)" || die "not inside a workspace"
+  wsdir="$(ws_current)" || die_err "not inside a workspace"
   dir="$wsdir/spikes/$name"
   [ -e "$dir" ] && die "spike '$name' already exists"
   mkdir -p "$dir"
@@ -44,7 +44,7 @@ cmd_promote() { # <name> [--no-remote] [--prefix P] [--gate G]
       *) die "unknown flag: $1";;
     esac
   done
-  wsdir="$(ws_current)" || die "not inside a workspace"
+  wsdir="$(ws_current)" || die_err "not inside a workspace"
   src="$wsdir/spikes/$name"
   dest="$wsdir/repos/$name"
   [ -d "$src" ] || die "no such spike: $name (cel spike $name first)"

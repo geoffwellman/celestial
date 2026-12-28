@@ -1851,7 +1851,7 @@ checkpoint_labels_deadline() { # -> the epoch the labelling step stops reading a
 _checkpoint_ws() { # <workspace-or-empty> -> wsdir
   if [ -n "$1" ]; then registry_require "$1"; return; fi
   ws_current && return 0
-  [ -n "${CEL_INBOX_WS:-}" ] || die "cel checkpoint: not inside a workspace (cd into one, or pass --workspace <name>)"
+  [ -n "${CEL_INBOX_WS:-}" ] || die_err "cel checkpoint: not inside a workspace (cd into one, or pass --workspace <name>)"
   registry_require "$CEL_INBOX_WS"
 }
 
