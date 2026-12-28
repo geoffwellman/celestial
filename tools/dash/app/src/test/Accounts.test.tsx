@@ -286,11 +286,12 @@ test("Apply asks with cel's own list: each line as cel words it, and the button 
   expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
 })
 
-test("a program cel did not start is named in the list; the requests and what cannot be told sit under it as paragraphs, and Apply asks for it", async () => {
+test("a program cel did not start is named in the list; the requests, what cannot be told and who was judged by the launch line sit under it as paragraphs, and Apply asks for it", async () => {
   const programLine = { name: "example-mesh.service", pid: 2001, folder: "/home/someone/mesh", text: "example-mesh.service (pid 2001, folder /home/someone/mesh) is running and is not started by cel." }
   const requests = { count: 3, models: [{ model: "claude-opus-5-5", count: 3 }], unknown_model: 0, unsure: 0, first: "2026-12-01 09:14:02", last: "2026-12-27 22:05:51", log_from: "2026-11-20 08:00:01", text: "3 Claude requests without a pool came from programs cel did not start: claude-opus-5-5 (3)." }
   const cannot = "Cel cannot tell from the log which program sent which request."
-  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [], unread: [], programs: [programLine], requests, cannot_tell: cannot, claude: [], refusals: [] }, confirm: "5555555555555555", needs_confirm: true })) }
+  const byLine = "Judged by the launch line, since no answer of the session since the agent started can be read: widget-orch. A model chosen there since then is not seen."
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [], unread: [], programs: [programLine], requests, cannot_tell: cannot, by_line: byLine, claude: [], refusals: [] }, confirm: "5555555555555555", needs_confirm: true })) }
   feed = accountsFeed({ applied: false })
   const user = userEvent.setup()
   await open()
@@ -299,6 +300,7 @@ test("a program cel did not start is named in the list; the requests and what ca
   expect(within(within(dialog).getByRole("list", { name: "What Apply would stop serving" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([programLine.text])
   expect(dialog).toHaveTextContent(requests.text)
   expect(dialog).toHaveTextContent(cannot)
+  expect(dialog).toHaveTextContent(byLine)
   await user.click(within(dialog).getByRole("button", { name: "Apply and accept these" }))
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0].body).toEqual({ confirm: "5555555555555555" })

@@ -213,7 +213,7 @@ test_a_sessions_model_is_found_behind_a_long_tail_without_one() {
   _ga_setup
   . "$CEL_ROOT/lib/session-model.sh"
   local f="$T/long.jsonl" pad
-  pad="$(jq -nc --arg x "$(printf '%0600000d' 0)" '{type: "custom", data: $x}')"
+  pad="$(printf '{"type":"custom","data":"%0600000d"}' 0)"
   { _ga_said ompgw-claude claude-opus-5-6; for _ in 1 2 3 4 5 6 7 8; do printf '%s\n' "$pad"; done; } >"$f"
   assert_eq "$(session_model_now "$f" "$(date +%s)")" ompgw-claude/claude-opus-5-6 || { _ga_teardown; return 1; }
   _ga_said ompgw-codex gpt-6-sol >>"$f"

@@ -21,7 +21,8 @@ test_gateway_pools_apply_prefixes_each_account_with_its_pool_only() {
   assert_eq "$(grep -c 'auth-files/fields' "$T/curl.argv")" 3
   assert_contains "$(grep 'auth-files/fields' "$T/curl.argv")" "--noproxy *"
   assert_eq "$(sort -u "$T/curl.proxyenv")" ""
-  local bodies; bodies="$(jq -sc 'map({(.name): .prefix}) | add' "$T/curl.body")"
+  # sorted: the accounts are moved at the same time, so their PATCHes arrive in any order
+  local bodies; bodies="$(jq -sSc 'map({(.name): .prefix}) | add' "$T/curl.body")"
   assert_eq "$bodies" '{"claude-c0ffee11-seat-one@example.com.json":"work","claude-c0ffee11-seat-two@example.com.json":"work","claude-d00d0001-solo@example.com.json":"personal"}'
   ! grep -q codex "$T/curl.body" || { echo "apply touched the codex account"; _gw_teardown; return 1; }
   local mk; mk="$(cat "$(gateway_state_dir)/management-key")"

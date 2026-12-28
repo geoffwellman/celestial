@@ -413,6 +413,7 @@ export interface ApplyList {
     first: string | null; last: string | null; log_from: string | null; text: string } | null
   // what cannot be told, said once under the list; null when there is nothing to tell about
   cannot_tell: string | null
+  by_line?: string | null
   // the owner's own Claude Code, in cel's words: his settings file with its lines now and after (block), his running sessions, the
   // project files that set a route. `asks` marks what needs his word; the rest only says that the apply leaves it alone.
   claude: { text: string; block: string | null; asks: boolean }[]
@@ -440,10 +441,10 @@ export function applyLines(list: ApplyList | null): string[] {
   return [...runs, ...[...list.sandboxes, ...list.programs, ...list.unread, ...list.agents].map((entry) => entry.text)]
 }
 
-// What cel says under the list, each said once: the requests the log shows, then what cannot be told. Shown as paragraphs, not as lines of the list.
+// What cel says under the list, each said once: the requests the log shows, what cannot be told, and which agents were judged by their launch line. Shown as paragraphs, not as lines of the list.
 export function applyNotes(list: ApplyList | null): string[] {
   if (!list) return []
-  return [...(list.requests ? [list.requests.text] : []), ...(list.cannot_tell ? [list.cannot_tell] : [])]
+  return [...(list.requests ? [list.requests.text] : []), ...(list.cannot_tell ? [list.cannot_tell] : []), ...(list.by_line ? [list.by_line] : [])]
 }
 
 // Whether the owner has something to confirm: a run, a sandbox agent, a program cel did not start, a source that cannot be read, or

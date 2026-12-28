@@ -637,7 +637,8 @@ EOF
   _gw_pools_config "  door_port: 18319
   pools:
     work: { accounts: [\"$SEAT1\", \"$SEAT2\"] }
-    personal: { accounts: [\"$SOLO\"] }"
+    personal: { accounts: [\"$SOLO\"] }
+  default_pool: work"
 }
 # A runtime with the door: its probe answers the usage line, and any other start stays up (a door outlives the apply that starts it).
 _gu_door_outlives() {
@@ -709,6 +710,43 @@ test_gateway_pools_apply_while_another_runs_is_refused_and_changes_nothing() {
   case "$out" in *"an apply (or an undo) is running"*) ;; *) echo "the refusal does not name the run: $out"; _gw_teardown; return 1 ;; esac
   [ ! -s "$T/curl.body" ] || { echo "a refused apply sent a PATCH"; _gw_teardown; return 1; }
   { [ ! -e "$(gateway_pools_applied_file)" ] && [ ! -e "$(gateway_pools_applying_file)" ]; } || { echo "a refused apply wrote a record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A LOOK AT THE LOCK IS NO APPLY THAT RUNS: the dashboard, doctor and the steward ask whether it is held, each for a moment, and an
+# apply that begins in that moment goes on.
+test_gateway_pools_apply_is_not_refused_for_a_look_at_the_lock() {
+  _gu_setup
+  mkdir -p "$(gateway_state_dir)"; : >"$(gateway_pools_lock_file)"
+  flock -s "$(gateway_pools_lock_file)" sleep 0.4 &
+  local look=$! rc=0 out
+  sleep 0.1
+  _gateway_pools_lock_take || rc=$?
+  _gateway_pools_lock_release
+  wait "$look" || true
+  [ "$rc" = 0 ] || { echo "a look at the lock was taken for an apply that runs"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A SAVE ON AN APPLIED BOX APPLIES UNDER THE SAME LOCK: while another run holds it the save stays and nothing is applied; afterwards
+# the same save goes through, and starts the door although it was not the apply command that asked.
+test_gateway_pools_a_save_on_an_applied_box_applies_under_the_lock() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local rc=0 out
+  jq -nc --arg a "$SEAT1" --arg b "$SEAT2" --arg c "$SOLO" '{pools: {work: [$a], personal: [$b, $c]}, default_pool: "work"}' >"$T/move.json"
+  _gu_hold_lock || { echo "the test could not hold the lock"; _gw_teardown; return 1; }
+  _gu_clear_log
+  out="$(cmd_gateway pools set --file "$T/move.json" 2>&1)" || rc=$?
+  _gu_drop_lock
+  [ "$rc" != 0 ] || { echo "a save applied beside a run: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "an apply (or an undo) is running - nothing was applied" || { _gw_teardown; return 1; }
+  [ ! -s "$T/curl.body" ] || { echo "a save beside a run sent a PATCH"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" work || { _gw_teardown; return 1; }
+  rc=0; out="$(cmd_gateway pools set --file "$T/move.json" 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "the save afterwards failed: $out"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" personal || { _gw_teardown; return 1; }
+  gateway_pools_locked && { echo "the save left the lock held"; _gw_teardown; return 1; }
   _gw_teardown
 }
 
@@ -787,8 +825,11 @@ _gu_door_case() {
   [ -s "$T/door.pid" ] || { echo "the door was not started, so this cannot tell"; _gw_teardown; return 1; }
   _gu_wait_patches_ended 3 || { echo "the PATCHes did not end"; kill "$(cat "$T/door.pid")" 2>/dev/null; _gw_teardown; return 1; }
   _gu_wait_cut || { echo "the cut is not shown: the door holds the lock or the PATCHes still run"; kill "$(cat "$T/door.pid")" 2>/dev/null; _gw_teardown; return 1; }
-  local rc=0 out
-  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  # the stand-in herdr does not say which process its pane runs, so the list asks about the door; it is confirmed, as the owner would
+  local rc=0 out sum
+  sum="$(cmd_gateway pools --apply --dry-run --json | jq -r .confirm)"
+  out="$(cmd_gateway pools --apply --confirm "$sum" 2>&1)" || rc=$?
+  kill -0 "$(cat "$T/door.pid")" 2>/dev/null || { echo "the door had ended, so this cannot tell"; _gw_teardown; return 1; }
   kill "$(cat "$T/door.pid")" 2>/dev/null || true
   [ "$rc" = 0 ] || { echo "the door keeps the next apply out: $out"; _gw_teardown; return 1; }
   case "$out" in *"is running"*) echo "the next apply is refused as running: $out"; _gw_teardown; return 1 ;; esac

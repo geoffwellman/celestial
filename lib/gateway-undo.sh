@@ -176,7 +176,7 @@ _gwu_ask() {
 # cel gateway pools --undo: see the header. rc 0 only when the look says the names are back, or a dry run is valid.
 gateway_pools_undo() { # [--dry-run] [--json] [--yes]
   # THE LOCK first, before anything is read: an apply or an undo that runs holds it, and this one changes nothing beside it. Released
-  # on every return. The undo's own children (curl, the agent list) do not keep it: only the apply's PATCHes do (gateway_pools_lock_file).
+  # on every return. When this undo is killed, a PATCH of it that is still out keeps the lock until it is over (gateway_pools_lock_file).
   local rc=0 json=0 a
   for a in "$@"; do [ "$a" = --json ] && json=1; done
   if ! _gateway_pools_lock_take; then
@@ -189,7 +189,7 @@ gateway_pools_undo() { # [--dry-run] [--json] [--yes]
   return "$rc"
 }
 _gwu_run() { # [--dry-run] [--json] [--yes]
-  local dry=0 json=0 yes=0 a role rc=0 u src f applying rec resume=0 todo kept row id file before body mk
+  local dry=0 json=0 yes=0 a role rc=0 u f applying accounts resume=0 todo kept row id file before body mk
   while [ $# -gt 0 ]; do
     a="$1"
     case "$a" in

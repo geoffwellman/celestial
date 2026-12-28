@@ -2329,21 +2329,26 @@ gateway_pools_undo_file() { printf '%s/pools-undo.json' "$(gateway_state_dir)"; 
 # The record of an apply that has begun and not finished: written before the first switch, renamed to pools-applied.json by
 # the apply's last step, so a cut apply leaves a record the undo can read.
 gateway_pools_applying_file() { printf '%s/pools-applying.json' "$(gateway_state_dir)"; }
-# THE LOCK OF AN APPLY OR AN UNDO: one file, taken without waiting by each from before its record is written until it ends. The kernel
-# frees it when the last descriptor on it closes. Two kinds of holder keep it on purpose. The apply's PATCHes run in the background and
-# inherit the descriptor: a killed apply's PATCHes may still land for ten seconds, so the lock is not free while one can, and the cut is
-# not shown until the last is over. The door the apply starts is given no descriptor (_gateway_door_bring_up): a process that outlives
-# the apply must not keep the next one out.
+# THE LOCK OF AN APPLY OR AN UNDO: one file, taken by each from before its record is written until it ends. The kernel
+# frees it when the last descriptor on it closes. A PATCH inherits the descriptor on purpose, the apply's in the background and the
+# undo's own: when the command is killed, its PATCHes may still land for ten seconds, so the lock is not free while one can, and the
+# cut is not shown until the last is over. The door the apply starts is given no descriptor (_gateway_pools_unlocked): a process that
+# outlives the apply must not keep the next one out.
+_GWPL_FD=""
 gateway_pools_lock_file() { printf '%s/pools.lock' "$(gateway_state_dir)"; }
-# Takes the lock without waiting: rc 0 with its descriptor in _GWPL_FD; rc 1 when an apply or an undo holds it.
+# Takes the lock: rc 0 with its descriptor in _GWPL_FD; rc 1 when an apply or an undo holds it. It waits one second, no more: a look
+# at the lock (gateway_pools_locked: the dashboard, doctor, the steward) holds it for a moment, and that is no apply that runs.
 _gateway_pools_lock_take() {
   mkdir -p "$(gateway_state_dir)" || return 1
   exec {_GWPL_FD}>"$(gateway_pools_lock_file)" || return 1
-  if flock -n "$_GWPL_FD"; then return 0; fi
+  if flock -w 1 "$_GWPL_FD"; then return 0; fi
   exec {_GWPL_FD}>&-; _GWPL_FD=""
   return 1
 }
 _gateway_pools_lock_release() { [ -n "${_GWPL_FD:-}" ] || return 0; exec {_GWPL_FD}>&-; _GWPL_FD=""; }
+# Runs a command without the lock's descriptor, for one that leaves a process behind. The caller keeps the lock. With no lock held
+# there is nothing to close, and a redirection from an empty name would keep the command from running at all.
+_gateway_pools_unlocked() { if [ -n "${_GWPL_FD:-}" ]; then "$@" {_GWPL_FD}>&-; else "$@"; fi; }
 # Is an apply or an undo holding the lock now? A shared probe (flock -s -n) is refused only by the exclusive lock, so probes never refuse
 # each other. A lock file that is not there is free.
 gateway_pools_locked() { local f; f="$(gateway_pools_lock_file)"; [ -e "$f" ] && ! flock -s -n "$f" true 2>/dev/null; }
@@ -2545,7 +2550,7 @@ _gateway_door_bring_up() {
   svc_box_write cel-gateway-door "$(gateway_door_service_spec)" \
     || { _gwp_err "cannot register the door service - nothing applied"; return 1; }
   # the door gets no descriptor of the apply's lock: a process that outlives the apply must not hold it (gateway_pools_lock_file)
-  svc_listening "$(gateway_door_port)" || svc_start "" cel-gateway-door >/dev/null 2>&1 {_GWPL_FD}>&- || true
+  svc_listening "$(gateway_door_port)" || _gateway_pools_unlocked svc_start "" cel-gateway-door >/dev/null 2>&1 || true
   while [ "$i" -lt 10 ]; do
     gateway_door_ready && return 0
     sleep 0.5; i=$((i + 1))
@@ -3662,6 +3667,25 @@ _gwp_rollback() { # <why>
   return 1
 }
 
+# THE ONE WAY INTO AN APPLY, for the command and for a save on an applied box: under the lock, and never over an undo that was cut
+# off. Whether it finishes an apply that was cut off is asked before the lock is taken: once it is held, the answer is "running".
+_gateway_pools_apply_locked() { # <1 for a dry run, 0 to apply>
+  local rc=0
+  _GWP_CUT=0; gateway_pools_applying_cut && _GWP_CUT=1
+  if ! _gateway_pools_lock_take; then
+    _gwp_err "an apply (or an undo) is running - nothing was applied; it ends by itself"
+    return 1
+  fi
+  if [ -f "$(gateway_pools_undo_file)" ]; then
+    _gwp_err "an undo was cut off (pools-undo.json) - finish it with cel gateway pools --undo, then apply"
+    rc=1
+  else
+    _gateway_pools_apply_run "$1" || rc=1
+  fi
+  _gateway_pools_lock_release
+  return "$rc"
+}
+
 # cel gateway pools --apply [--dry-run] [--json]. Owner only: an agent is refused
 # here as well as by the guard. --json prints {ok, applied, changed, refused,
 # faults} and nothing else.
@@ -3686,24 +3710,12 @@ gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
   done
   _GWP_JSON=$json _GWP_REFUSED="" _GWP_FAULTS='[]' _GWP_WARNINGS='[]' _GWP_CHANGED=() _GWP_GIVEN="$given" _GWP_AFFECTED=null \
     _GWP_CONFIRM="" _GWP_NEEDS=false _GWP_LIST_CHANGED=false _GWP_WAITS=false
-  # cut off or still running, asked before the lock is taken: once this apply holds the lock the question reads "running" for it
-  _GWP_CUT=0; gateway_pools_applying_cut && _GWP_CUT=1
   role="$(_gateway_pools_agent)"
   if [ -n "$role" ]; then
     _gwp_err "applying the gateway pools is the owner's, from his own shell - an agent ($role) may not; cel gateway pools --check and --json are open to agents"
     rc=1
-  elif ! _gateway_pools_lock_take; then
-    _gwp_err "an apply (or an undo) is running - nothing changed; it ends by itself"
-    rc=1
   else
-    # THE LOCK is held from here until the apply ends. Its PATCHes may keep it a little longer if this apply is killed (gateway_pools_lock_file).
-    if [ -f "$(gateway_pools_undo_file)" ]; then
-      _gwp_err "an undo was cut off (pools-undo.json) - finish it with cel gateway pools --undo, then apply"
-      rc=1
-    else
-      _gateway_pools_apply_run "$dry" || rc=1
-    fi
-    _gateway_pools_lock_release
+    _gateway_pools_apply_locked "$dry" || rc=1
   fi
   if [ "$json" = 1 ]; then
     jq -nc --argjson ok "$([ "$rc" = 0 ] && echo true || echo false)" \
@@ -3869,7 +3881,7 @@ _gateway_pools_set() { # [--file f] [--check] [--dry-run] [--json]
         fi
       else
         _gwp_say "pools are applied, so the gateway's prefixes follow the new membership - re-applying"
-        if _gateway_pools_apply_run 0; then _GWP_WAITS=false; else rc=1; fi
+        if _gateway_pools_apply_locked 0; then _GWP_WAITS=false; else rc=1; fi
       fi
     fi
   fi

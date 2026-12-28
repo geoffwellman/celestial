@@ -726,13 +726,14 @@ test_callers_one_of_ours_that_is_there_only_on_the_second_look_is_counted() {
   _gwc_teardown
   case "$(_gwc_unread_of "$rep")" in *"a connection to the gateway"*) ;; *) echo "a connection open at the second look is not counted: [$(_gwc_unread_of "$rep")]"; return 1 ;; esac
 }
-# A PROGRAM NAMED ON THE SECOND LOOK ONLY: its connection was unnamed at the first look, and it is listed by name, not as unread.
+# A PROGRAM NAMED ON THE SECOND LOOK ONLY: its connection was unnamed at the first look, and it is listed by name, not as unread. It
+# holds no key of the gateway in its environment, so nothing but that connection can name it.
 test_callers_a_program_named_on_the_second_look_only_is_listed_by_name() {
   _gwc_setup
-  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "LANG=C"
   _gwc_looks "$(_gwc_ss_unnamed 40206 "$(id -u)")" "$(_gwc_ss_named 40206 2001 example-mesh)"
   local rep; rep="$(_gwc_report_for "")"
   _gwc_teardown
-  [ "$(_gwc_named_of "$rep")" = example-mesh ] || { echo "the program named on the second look is not listed: [$(_gwc_named_of "$rep")]"; return 1; }
+  [ "$(_gwc_named_of "$rep")" = example-mesh.service ] || { echo "the program named on the second look is not listed: [$(_gwc_named_of "$rep")]"; return 1; }
   case "$(_gwc_unread_of "$rep")" in *"a connection to the gateway"*) echo "the named connection is unread"; return 1 ;; esac
 }
