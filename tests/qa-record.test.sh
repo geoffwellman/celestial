@@ -907,9 +907,9 @@ test_a_comparison_that_fails_is_one_line_and_changes_nothing_else() {
   _qa_down
 }
 
-# THE ASK (a2): a PR whose screen code changed and no page differs asks its builder once, for a picture or a line. A new head
-# is not asked again.
-test_the_builder_is_asked_once_for_the_pr_and_a_new_head_does_not_ask_again() {
+# THE ASK (a2): a PR whose screen code changed and no page differs asks its builder once for a head, for a picture or a line. A
+# new head that has neither is asked in its turn, whether or not the one before it was: what was sent for that one says nothing of it.
+test_the_builder_is_asked_once_for_a_head_and_a_new_head_with_neither_is_asked_too() {
   _qa_verdict_setup 'products:
   - {name: widget, repos: [widget]}'
   _qa_report home:same
@@ -921,6 +921,9 @@ test_the_builder_is_asked_once_for_the_pr_and_a_new_head_does_not_ask_again() {
   assert_contains "$(cat "$T/mail")" "cel qa shots widget#7 --head $QA_HEAD" || { cat "$T/mail"; _qa_down; return 1; }
   # true of a page that could not be judged as well: nothing says that it did not differ
   assert_contains "$(cat "$T/mail")" "no page of its recording at ${QA_HEAD:0:12} shows what changed" || { cat "$T/mail"; _qa_down; return 1; }
+  # the same head recorded again: a picture kept for it is not what holds the ask back, its marker is
+  _qa_ask_builder "$T/ws" widget 7 "$QA_HEAD" >/dev/null 2>&1
+  assert_eq "$(wc -l < "$T/mail" | tr -d ' ')" 1 || { echo "the same head was asked twice"; _qa_down; return 1; }
   git -C "$T/seed" checkout -q ui-change
   printf '<!doctype html><title>fixture</title><h1>third heading</h1>\n' > "$T/seed/index.html"
   git -C "$T/seed" commit -q -am "change the page again"
@@ -930,7 +933,8 @@ test_the_builder_is_asked_once_for_the_pr_and_a_new_head_does_not_ask_again() {
   _qa_report home:same
   qa_record_pr "$T/ws" widget 7 "$head2" >"$T/out2" 2>&1 || rc=$?
   assert_eq "$rc" 0 || { cat "$T/out2"; _qa_down; return 1; }
-  assert_eq "$(wc -l < "$T/mail" | tr -d ' ')" 1 || { echo "a new head asked again: $(cat "$T/mail")"; _qa_down; return 1; }
+  assert_eq "$(grep -c "head $head2" "$T/mail")" 1 || { echo "the new head was not asked: $(cat "$T/mail")"; _qa_down; return 1; }
+  assert_eq "$(wc -l < "$T/mail" | tr -d ' ')" 2 || { cat "$T/mail"; _qa_down; return 1; }
   _qa_down
 }
 

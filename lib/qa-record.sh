@@ -219,11 +219,12 @@ _qa_verdict() { # <pages JSON> -> {changed, same, unjudged, failed: [{name, why}
        | map(select(. != "")) | join(" ")}' <<<"$1"
 }
 
-# THE ASK (a2): a PR whose screen code changed and whose every page is the same asks its builder ONCE, by the way cel mails
+# THE ASK (a2): a PR head whose screen code changed and whose every page is the same asks its builder ONCE, by the way cel mails
 # the product's agent (`cel inbox send`, from the steward): a picture of the state that changed (cel qa shots <repo>#<n>
-# --head <head> <image>), or one line why there is nothing to see (--why). Asked once for the PR: a marker in the workspace's
-# qa-record folder keeps a later head from asking again. A send that fails leaves no marker, so the next recording asks.
-# A head whose builder has sent either already is not asked, and leaves no marker: what is kept for it says nothing of a later head.
+# --head <head> <image>), or one line why there is nothing to see (--why). Asked once for a head: a marker in the workspace's
+# qa-record folder names the last one asked, so a head recorded again is not asked again and a later one is, since what was sent for
+# an older head does not count for it. A send that fails leaves no marker, so the next recording asks. A head whose builder has sent
+# either already is not asked.
 _qa_mail() { "${CEL_QA_MAIL_CMD:-$CEL_ROOT/bin/cel}" inbox send "$@"; }
 # Kept by tools/qa-record/builder_shots.py, and read for the PR's card by the same names (tools/dash/pulls.mjs).
 _qa_builder_answered() { # <wsdir> <repo> <pr> <head> -> 0 when that head has its builder's line or a picture
@@ -236,13 +237,13 @@ _qa_builder_answered() { # <wsdir> <repo> <pr> <head> -> 0 when that head has it
 _qa_ask_builder() { # <wsdir> <repo> <pr> <head>
   local wsdir="$1" repo="$2" pr="$3" head="$4" owner marker ws msg
   marker="$(_qa_dir "$wsdir")/$repo-pr-$pr.asked"
-  [ -e "$marker" ] && return 0
+  if [ "$(cat "$marker" 2>/dev/null)" = "$head" ]; then return 0; fi
   if _qa_builder_answered "$wsdir" "$repo" "$pr" "$head"; then
     c_ok "qa record: the builder of $repo#$pr has sent a picture or a line for this head already - not asked"; return 0
   fi
   ws="$(ws_name "$wsdir")"
   owner="$(ws_repo_pr_owner "$wsdir" "$repo")"
-  msg="QA: $repo#$pr changes a screen, and no page of its recording at ${head:0:12} shows what changed. If the change shows somewhere else, send a picture of the state that changed: cel qa shots $repo#$pr --head $head <image.png>. If there is nothing to see, send one line why: cel qa shots $repo#$pr --head $head --why \"<line>\". This is asked once for the PR; a later head is not asked again."
+  msg="QA: $repo#$pr changes a screen, and no page of its recording at ${head:0:12} shows what changed. If the change shows somewhere else, send a picture of the state that changed: cel qa shots $repo#$pr --head $head <image.png>. If there is nothing to see, send one line why: cel qa shots $repo#$pr --head $head --why \"<line>\". This is asked once for each head that has neither."
   if _qa_mail "$owner" "$msg" --from steward --workspace "$ws" --kind status >/dev/null 2>&1; then
     mkdir -p -- "$(_qa_dir "$wsdir")" && printf '%s\n' "$head" > "$marker"
     c_ok "qa record: asked $owner for a picture or a line for $repo#$pr"
