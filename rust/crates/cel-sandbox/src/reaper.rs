@@ -888,10 +888,15 @@ pub async fn host_stop(
     })
 }
 
-/// [`host_stop`] of a sandbox its caller has judged running under the repo's
-/// turn. The provider is asked first: one that is not running was stopped by
-/// its owner or by its own limit, so it is not stopped again and is judged as
-/// the provider's stop (`record_provider_stop`), and None comes back.
+/// [`host_stop`] of an offload sandbox at a run's end, judged by the provider's
+/// word first, under the repo's turn. A sandbox the provider shows running is
+/// stopped by this host, and that stop is returned. One it shows stopped,
+/// plainly (not `stopping`, nor `pausing`, whose stop has not ended), was
+/// stopped by its owner or by its own limit: it is judged as the provider's
+/// stop (`record_provider_stop`). Any other word (an error, a lost or gone
+/// sandbox, one starting or being deleted) is recorded as nothing and stopped as
+/// nothing; the next run or the reaper judges it once it is plain. None comes
+/// back unless this host stopped it.
 pub async fn host_stop_if_running(
     p: &Any,
     r: &Receipt,
@@ -899,11 +904,14 @@ pub async fn host_stop_if_running(
     note: &str,
 ) -> Result<Option<Receipt>> {
     let i = p.status(pid).await?;
-    if i.state != "running" {
-        record_provider_stop(&r.id, p.name(), &i, util::now(), true)?;
-        return Ok(None);
+    match i.state.as_str() {
+        "running" => host_stop(p, r, pid, note, None).await.map(Some),
+        "stopped" if !matches!(i.native.as_deref(), Some("stopping" | "pausing")) => {
+            record_provider_stop(&r.id, p.name(), &i, util::now(), true)?;
+            Ok(None)
+        }
+        _ => Ok(None),
     }
-    host_stop(p, r, pid, note, None).await.map(Some)
 }
 
 /// The host's notes the race left over a provider's stop, as the pre-b150 host
@@ -2476,6 +2484,36 @@ pub(crate) mod tests {
             let x = receipt::load(&r.id).unwrap();
             assert!(agentlife::owner_stopped(&x), "{x:?}");
             assert_ne!(x.life.stopped_by, HOST_STOP, "{x:?}");
+        });
+    }
+
+    /// A run's end judges only a sandbox the provider plainly shows stopped or
+    /// running: one shown in error, or still stopping, is recorded as nothing -
+    /// no stop of the owner's, no mark - and is stopped by nothing.
+    #[test]
+    fn a_run_end_records_nothing_for_a_sandbox_in_error_or_still_stopping() {
+        with_fake(|home, rt| {
+            for (id, word) in [("sbx-err2", "error"), ("sbx-stp2", "stopping")] {
+                let (p, pid, r) = fake_agent(rt, id, false);
+                let f = home.join("fake").join(&pid).join("meta.json");
+                let mut m: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+                m["state"] = word.into();
+                std::fs::write(&f, m.to_string()).unwrap();
+                let got = rt
+                    .block_on(host_stop_if_running(
+                        &p,
+                        &receipt::load(&r.id).unwrap(),
+                        &pid,
+                        "stopped when its offload run ended (by cel box offload)",
+                    ))
+                    .unwrap();
+                assert!(got.is_none(), "{word}: {got:?}");
+                let x = receipt::load(&r.id).unwrap();
+                assert_eq!(x.state, State::Running, "{word}: {x:?}");
+                assert!(x.life.provider_stop.is_none(), "{word}: {x:?}");
+                assert!(!agentlife::owner_stopped(&x), "{word}: {x:?}");
+            }
         });
     }
 
