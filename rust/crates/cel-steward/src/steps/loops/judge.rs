@@ -224,6 +224,10 @@ pub struct Lp {
     pub end: Option<End>,
     pub said_start: bool,
     pub said_end: bool,
+    /// Met as history of its session's first look: its row was read while that look was open. A loop met so is no news,
+    /// so when a newer loop replaces it its end is not held (see [`apply_row`]). Kept in the state; an older state reads
+    /// it from its session's `open_first`.
+    pub history: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,7 +374,8 @@ pub fn session_of(f: &Finding) -> &str {
 }
 
 /// A finding whose send was refused: the flags it set go back to what `before` held, so the next pass decides it again.
-/// The alarm, the loop's word and its notices come back; the counts, the rows and the reader's place stay as read. A loop
+/// A refused word's alarm and loop word come back. A refused notice leaves the alarm alone, so a word sent earlier in the
+/// pass stays open. The counts, the rows and the reader's place stay as read. A loop
 /// is matched by its start, not its row: the same text typed again keeps its row. The end of a loop that is no longer the
 /// session's current one goes back to `prev`. False when it cannot go back, because a newer loop's end holds that slot:
 /// the end is lost, and the caller counts it.
@@ -519,23 +524,27 @@ pub fn judge(
     // at the same second a /loop comes before the message it sends, and a message before the turn it prompted: the
     // order they were pushed in (rows, then messages, then turns), which a stable sort keeps
     evs.sort_by_key(|t| t.at);
+    // the sessions whose first look is read this pass: a loop a row starts in one of them is history of that look
+    let firsts: Vec<&str> = seen
+        .iter()
+        .filter(|s| s.first)
+        .map(|s| s.id.as_str())
+        .collect();
     // the ends that a third loop in a pass must say first (see apply_row), before the notices of this pass
     let mut early: Vec<Finding> = Vec::new();
     for t in evs {
         let e = session(st, &t.sid, live);
         match t.ev {
-            Ev::Row(id, cmd) => apply_row(e, &t.sid, t.at, id, cmd, &mut early),
+            Ev::Row(id, cmd) => {
+                let first = firsts.contains(&t.sid.as_str());
+                apply_row(e, &t.sid, t.at, id, cmd, first, &mut early)
+            }
             Ev::Msg(key) => apply_msg(e, t.at, key),
             Ev::Hint(key) => apply_hint(e, key),
             Ev::Spend(usd) => apply_spend(e, t.at, usd),
         }
     }
     let mut out = early;
-    let firsts: Vec<&str> = seen
-        .iter()
-        .filter(|s| s.first)
-        .map(|s| s.id.as_str())
-        .collect();
     let complete: Vec<&str> = seen
         .iter()
         .filter(|s| s.complete)
@@ -590,7 +599,15 @@ fn apply_hint(e: &mut Sess, key: u64) {
     }
 }
 
-fn apply_row(e: &mut Sess, sid: &str, at: i64, row: i64, cmd: Cmd, early: &mut Vec<Finding>) {
+fn apply_row(
+    e: &mut Sess,
+    sid: &str,
+    at: i64,
+    row: i64,
+    cmd: Cmd,
+    first: bool,
+    early: &mut Vec<Finding>,
+) {
     let active = e.lp.as_ref().is_some_and(|l| l.end.is_none());
     match cmd {
         Cmd::Off => {
@@ -624,11 +641,12 @@ fn apply_row(e: &mut Sess, sid: &str, at: i64, row: i64, cmd: Cmd, early: &mut V
                 // says it, so the owner hears the loops in the order they ended. A third loop in the same pass finds `prev`
                 // held already: that older end is said now, into this pass's findings and before the newer loop's start, so
                 // it is never dropped. Its start may not have been said (refused, or not yet in this pass): its end is still
-                // told, with its runs and cost. A first look still open is no news, so its loop is not held.
+                // told, with its runs and cost. A loop met as history of a first look is no news, and nothing is said of a
+                // session with no name (see notice_checks): neither has its end held.
                 if let Some(old) = e.lp.take() {
                     if old.kind != Kind::Accident
                         && old.end.is_some()
-                        && (old.said_start || !e.open_first)
+                        && (old.said_start || (!old.history && !e.label.is_empty()))
                         && !old.said_end
                     {
                         if let Some(held) = e.prev.replace(old) {
@@ -649,6 +667,7 @@ fn apply_row(e: &mut Sess, sid: &str, at: i64, row: i64, cmd: Cmd, early: &mut V
                     said_start: false,
                     said_end: false,
                     told: false,
+                    history: e.open_first || first,
                 });
             }
             e.prompt = None;
@@ -1155,10 +1174,11 @@ fn lp_value(l: &Lp) -> Value {
         ("said_start", Value::Bool(l.said_start)),
         ("said_end", Value::Bool(l.said_end)),
         ("told", Value::Bool(l.told)),
+        ("history", Value::Bool(l.history)),
     ])
 }
 
-fn lp_of(v: &Value) -> Lp {
+fn lp_of(v: &Value, open_first: bool) -> Lp {
     Lp {
         kind: match v.get_str("kind") {
             Some("wish") => Kind::Wish,
@@ -1176,6 +1196,10 @@ fn lp_of(v: &Value) -> Lp {
         said_start: get_b(v, "said_start"),
         said_end: get_b(v, "said_end"),
         told: get_b(v, "told"),
+        history: match v.get("history") {
+            Some(Value::Bool(h)) => *h,
+            _ => open_first,
+        },
     }
 }
 
@@ -1271,12 +1295,13 @@ fn sess_of(v: &Value) -> Sess {
             .collect(),
         _ => BTreeMap::new(),
     };
+    let open_first = get_b(v, "open_first");
     Sess {
         label: get_s(v, "label"),
         ws: get_s(v, "ws"),
         version: get_s(v, "version"),
         live: get_b(v, "live"),
-        open_first: get_b(v, "open_first"),
+        open_first,
         last: get_i(v, "last").unwrap_or(0),
         covered_from: get_i(v, "covered"),
         prompt: v
@@ -1287,11 +1312,11 @@ fn sess_of(v: &Value) -> Sess {
         burst: get_i(v, "burst"),
         burst_n: get_i(v, "burst_n").unwrap_or(0).max(0) as usize,
         lp: match v.get("lp") {
-            Some(l) if matches!(l, Value::Obj(_)) => Some(lp_of(l)),
+            Some(l) if matches!(l, Value::Obj(_)) => Some(lp_of(l, open_first)),
             _ => None,
         },
         prev: match v.get("prev") {
-            Some(l) if matches!(l, Value::Obj(_)) => Some(lp_of(l)),
+            Some(l) if matches!(l, Value::Obj(_)) => Some(lp_of(l, open_first)),
             _ => None,
         },
         alarm: v.get("alarm").and_then(alarm_of),
@@ -3046,6 +3071,234 @@ mod tests {
         );
         let fs = tick(&mut st, T0 + 120, &[], &[seen("alpha-orch", &[], &[])]);
         assert!(notices(&fs).is_empty(), "said once: {fs:?}");
+    }
+
+    #[test]
+    fn a_first_look_finished_in_one_pass_says_nothing_of_two_loops_over_in_its_history() {
+        let mut st = State::default();
+        let rows = [
+            row(90, T0 - 900, 1, Cmd::Request(Bound::Open)),
+            row(91, T0 - 800, 2, Cmd::Bare),
+            row(92, T0 - 700, 1, Cmd::Request(Bound::Open)),
+            row(93, T0 - 600, 2, Cmd::Bare),
+        ];
+        let mut s = seen("alpha-orch", &[], &[]);
+        s.first = true;
+        let fs = tick(&mut st, T0, &rows, &[s]);
+        assert!(
+            fs.is_empty(),
+            "loops over in the history of a first look are no news: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_first_look_finished_in_one_pass_says_nothing_of_four_loops_over_in_its_history() {
+        let mut st = State::default();
+        let rows = [
+            row(94, T0 - 900, 1, Cmd::Request(Bound::Open)),
+            row(95, T0 - 850, 2, Cmd::Bare),
+            row(96, T0 - 800, 1, Cmd::Request(Bound::Open)),
+            row(97, T0 - 750, 2, Cmd::Bare),
+            row(98, T0 - 700, 1, Cmd::Request(Bound::Open)),
+            row(99, T0 - 650, 2, Cmd::Bare),
+            row(100, T0 - 600, 1, Cmd::Request(Bound::Open)),
+            row(101, T0 - 550, 2, Cmd::Bare),
+        ];
+        let mut s = seen("alpha-orch", &[], &[]);
+        s.first = true;
+        let fs = tick(&mut st, T0, &rows, &[s]);
+        assert!(fs.is_empty(), "four loops over before the look: {fs:?}");
+    }
+
+    #[test]
+    fn a_first_look_finished_in_one_pass_says_only_the_start_of_a_loop_still_on() {
+        let mut st = State::default();
+        let rows = [
+            row(130, T0 - 900, 1, Cmd::Request(Bound::Open)),
+            row(131, T0 - 800, 2, Cmd::Bare),
+            row(132, T0 - 300, 1, Cmd::Request(Bound::Open)),
+        ];
+        let mut s = seen("alpha-orch", &[], &[]);
+        s.first = true;
+        let fs = tick(&mut st, T0, &rows, &[s]);
+        let n = notices(&fs);
+        assert!(
+            matches!(n.as_slice(), [e] if e.start && e.lp.started == T0 - 300),
+            "the loop still on is news, the loop over before is not: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_first_look_over_two_passes_says_nothing_of_loops_over_in_its_history() {
+        let mut st = State::default();
+        let mut early = seen("alpha-orch", &[], &[]);
+        early.first = true;
+        early.complete = false;
+        let fs = tick(
+            &mut st,
+            T0 - 100,
+            &[
+                row(120, T0 - 900, 1, Cmd::Request(Bound::Open)),
+                row(121, T0 - 800, 2, Cmd::Bare),
+            ],
+            &[early],
+        );
+        assert!(
+            notices(&fs).is_empty(),
+            "an early pass decides nothing: {fs:?}"
+        );
+        let mut last = seen("alpha-orch", &[], &[]);
+        last.first = true;
+        let fs = tick(
+            &mut st,
+            T0,
+            &[
+                row(122, T0 - 700, 1, Cmd::Request(Bound::Open)),
+                row(123, T0 - 600, 2, Cmd::Bare),
+            ],
+            &[last],
+        );
+        assert!(fs.is_empty(), "over before the look ends: {fs:?}");
+    }
+
+    #[test]
+    fn a_loop_started_after_a_first_look_has_its_end_told_when_a_new_loop_replaces_it() {
+        let mut st = State::default();
+        let mut look = seen("alpha-orch", &[], &[]);
+        look.first = true;
+        tick(
+            &mut st,
+            T0 - 100,
+            &[
+                row(140, T0 - 900, 1, Cmd::Request(Bound::Open)),
+                row(141, T0 - 800, 2, Cmd::Bare),
+            ],
+            &[look],
+        );
+        let fs = tick(
+            &mut st,
+            T0,
+            &[row(142, T0 - 30, 1, Cmd::Request(Bound::Open))],
+            &[seen("alpha-orch", &[(T0 - 20, WISH)], &[])],
+        );
+        assert!(
+            matches!(notices(&fs).as_slice(), [e] if e.start && e.lp.started == T0 - 30),
+            "its start is told: {fs:?}"
+        );
+        let rows = [
+            row(143, T0 + 10, 2, Cmd::Bare),
+            row(144, T0 + 11, 3, Cmd::Request(Bound::Open)),
+        ];
+        let fs = tick(&mut st, T0 + 20, &rows, &[seen("alpha-orch", &[], &[])]);
+        let n = notices(&fs);
+        assert!(
+            n.len() == 2
+                && !n[0].start
+                && n[0].lp.started == T0 - 30
+                && n[1].start
+                && n[1].lp.started == T0 + 11,
+            "its end, then the new loop's start: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_loop_met_as_history_of_an_unnamed_session_is_not_told_once_the_session_is_named() {
+        let mut st = State::default();
+        let mut unnamed = seen("", &[], &[]);
+        unnamed.first = true;
+        tick(
+            &mut st,
+            T0,
+            &[
+                row(150, T0 - 900, 1, Cmd::Request(Bound::Open)),
+                row(151, T0 - 800, 2, Cmd::Bare),
+            ],
+            &[unnamed],
+        );
+        // the state is saved and read back between the passes
+        let mut st = State::from_json(&st.to_json());
+        // the session is named, and a new loop replaces the one met as history
+        let fs = tick(
+            &mut st,
+            T0 + 50,
+            &[row(152, T0 + 40, 1, Cmd::Request(Bound::Open))],
+            &[seen("alpha-orch", &[], &[])],
+        );
+        let n = notices(&fs);
+        assert!(
+            matches!(n.as_slice(), [e] if e.start && e.lp.started == T0 + 40),
+            "only the new loop's start: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_loop_of_an_unnamed_session_is_not_told_its_end_once_the_session_is_named() {
+        let mut st = State::default();
+        tick(
+            &mut st,
+            T0 - 100,
+            &[row(170, T0 - 300, 1, Cmd::Request(Bound::Open))],
+            &[seen("", &[], &[])],
+        );
+        // a bare /loop ends it and a new request replaces it, the session still with no name: nothing is said
+        let fs = tick(
+            &mut st,
+            T0,
+            &[
+                row(171, T0 - 200, 2, Cmd::Bare),
+                row(172, T0 - 150, 3, Cmd::Request(Bound::Open)),
+            ],
+            &[seen("", &[], &[])],
+        );
+        assert!(
+            fs.is_empty(),
+            "nothing is said of an unnamed session: {fs:?}"
+        );
+        // the session is named: only the new loop's start is news
+        let fs = tick(&mut st, T0 + 10, &[], &[seen("alpha-orch", &[], &[])]);
+        let n = notices(&fs);
+        assert!(
+            matches!(n.as_slice(), [e] if e.start && e.lp.started == T0 - 150),
+            "only the new loop's start: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_state_file_from_before_the_history_field_reads_a_loop_of_an_open_look_as_history() {
+        let mut st = State::default();
+        let mut early = seen("alpha-orch", &[], &[]);
+        early.first = true;
+        early.complete = false;
+        tick(
+            &mut st,
+            T0 - 100,
+            &[
+                row(160, T0 - 900, 1, Cmd::Request(Bound::Open)),
+                row(161, T0 - 800, 2, Cmd::Bare),
+            ],
+            &[early],
+        );
+        let old = st
+            .to_json()
+            .replace(",\"history\":true", "")
+            .replace(",\"history\":false", "");
+        assert!(!old.contains("\"history\""), "{old}");
+        let mut st = State::from_json(&old);
+        let mut last = seen("alpha-orch", &[], &[]);
+        last.first = true;
+        let fs = tick(
+            &mut st,
+            T0,
+            &[
+                row(162, T0 - 700, 1, Cmd::Request(Bound::Open)),
+                row(163, T0 - 600, 2, Cmd::Bare),
+            ],
+            &[last],
+        );
+        assert!(
+            fs.is_empty(),
+            "the loop was met during the open look: {fs:?}"
+        );
     }
 
     #[test]

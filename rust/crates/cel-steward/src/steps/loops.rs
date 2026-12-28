@@ -1068,6 +1068,7 @@ mod tests {
             said_start: true,
             said_end: false,
             told: false,
+            history: false,
         };
         let n = Finding::Notice(Notice {
             start: false,
