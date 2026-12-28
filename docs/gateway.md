@@ -498,7 +498,8 @@ nothing overflows. Everything else streams through unchanged. Before pools are
 applied the door is not in the path: launch lines are byte-identical to
 before. Applying refuses while the door does not answer, and an applied launch
 is refused before a pane spawns while it is down. `cel gateway status` and
-`cel doctor` say whether it is up.
+`cel doctor` say whether it is up. [Every program that asks a model](model-callers.md)
+lists each kind, the way it goes and whether it was tried through the door.
 
 The door bounds its own waits. A request body the gateway takes no bytes of for
 60 seconds is cut: the request is answered 504 naming the door, and its body slot
