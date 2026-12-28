@@ -17,7 +17,7 @@ _gu_setup() {
   _gw_two_pools
   _gw_door_bin_stub
 }
-_gu_apply() { cmd_gateway pools --apply >/dev/null 2>&1; }
+_gu_apply() { local out; out="$(cmd_gateway pools --apply 2>&1)" || { printf "%s\n" "$out"; return 1; }; } # its words, when it fails
 _gu_prefix() { jq -r '.prefix // ""' "$(gateway_auth_dir)/$1"; }
 _gu_patch_names() { # the names of the PATCHes sent since the file was emptied
   jq -sr '.[].name' "$T/curl.body" 2>/dev/null || true
@@ -41,7 +41,7 @@ _gu_fail_one() { # <file name>: that PATCH fails, the others go through
   mv "$T/bin/curl" "$T/bin/curl.stub"
   cat >"$T/bin/curl" <<EOF
 #!/usr/bin/env bash
-case "\$*" in *auth-files/fields*"$1"*) printf '%s\n' "\$*" >>"$T/curl.argv"; exit 22 ;; esac
+case "\$*" in *"$1"*auth-files/fields*) printf '%s\n' "\$*" >>"$T/curl.argv"; exit 22 ;; esac   # the body comes before the address
 exec "$T/bin/curl.stub" "\$@"
 EOF
   chmod +x "$T/bin/curl"
@@ -50,15 +50,15 @@ _gu_unfail() { mv -f "$T/bin/curl.stub" "$T/bin/curl"; rm -f "$T/patch.n"; }
 
 # A box agent: a live Rex receipt the way cel agent list reads it (a sleeping process holds its pid).
 _gu_agent() { # <name> <runtime> <launch words json array> [gateway_model]
-  local pid start s
+  local pid start s n="$1" rt="$2" rl="$3" gm="${4:-}"   # kept: `set --` below replaces the arguments
   sleep 3600 & pid=$!
   printf '%s\n' "$pid" >>"$T/pids"
   s="$(cat "/proc/$pid/stat")"; s="${s##*) }"; set -- $s; start="${20}"
   mkdir -p "$CEL_REX_STATE"
-  jq -nc --arg n "$1" --arg rt "$2" --arg ws "$T" --argjson rl "$3" --arg gm "${4:-}" --argjson pid "$pid" --arg st "$start" '
+  jq -nc --arg n "$n" --arg rt "$rt" --arg ws "$T" --argjson rl "$rl" --arg gm "$gm" --argjson pid "$pid" --arg st "$start" '
     {name: $n, agent: $rt, cwd: $ws, role: "solo", workspace: $ws, product: "alpha", pane_id: ("rex/s/" + $n), backend: "rex",
      rex_session: "s", rex_block: $n, rex_scope: "session", pid: $pid, pid_start: $st, agent_status: "idle", relaunch: $rl}
-    | if $gm == "" then . else .gateway_model = $gm end' >"$CEL_REX_STATE/$1.json"
+    | if $gm == "" then . else .gateway_model = $gm end' >"$CEL_REX_STATE/$n.json"
 }
 
 # --- a1: one command puts the prefixes, the config and the record back -----
@@ -145,6 +145,7 @@ test_gateway_pools_apply_a_gateway_that_still_lists_a_plain_name_is_not_called_a
   out="$(GW_PLAIN_ALWAYS=1 cmd_gateway pools --apply 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "an apply the gateway still contradicts was called applied"; _gw_teardown; return 1; }
   assert_contains "$out" "NOT confirmed"
+  assert_contains "$out" "a bare claude id is still served (claude-"
   assert_contains "$out" "restart"
   _gw_teardown
 }
@@ -465,6 +466,50 @@ test_gateway_pools_undo_names_each_agent_to_restart_core_first_with_its_own_line
   assert_contains "$out" "cel agent start worker-omp --profile dev --model celgw/omp/claude-opus-5-5 --restart"
   local first; first="$(grep -n 'restart' <<<"$out" | head -1)"
   assert_contains "$first" "core"
+  _gw_teardown
+}
+
+# An agent list that cannot be read is said, never passed over as "nobody to restart".
+test_gateway_pools_undo_says_that_the_agent_list_cannot_be_read() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local out rc=0
+  out="$(_gateway_box_rows() { return 1; }; cmd_gateway pools --undo --dry-run 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "cel agent list cannot be read, so which agents have to be restarted is not known"
+  _gw_teardown
+}
+
+# The first account's PATCH fails while the others go through: they are out already, and each is put back.
+test_gateway_pools_apply_a_failed_first_patch_puts_the_others_back() {
+  _gu_setup
+  _gu_fail_one "$F1"
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  _gu_unfail
+  [ "$rc" != 0 ] || { echo "a failed PATCH reported success"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")$(_gu_prefix "$F2")$(_gu_prefix "$F3")" ""
+  assert_eq "$(cat "$T/live-force")" false
+  assert_contains "$out" "every account patched is back as it was"
+  [ ! -e "$(gateway_pools_applying_file)" ] || { echo "the record of the apply was left behind"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# The accounts move at the same time: each PATCH takes a second here, and all three together take less than two.
+test_gateway_pools_apply_moves_the_accounts_at_the_same_time() {
+  _gu_setup
+  mv "$T/bin/curl" "$T/bin/curl.stub"
+  cat >"$T/bin/curl" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *auth-files/fields*) date +%s%N >>"$T/patch.times"; sleep 1 ;; esac
+exec "$T/bin/curl.stub" "\$@"
+EOF
+  chmod +x "$T/bin/curl"
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  assert_eq "$(wc -l <"$T/patch.times" | tr -d ' ')" 3
+  local first last; first="$(sort -n "$T/patch.times" | head -1)"; last="$(sort -n "$T/patch.times" | tail -1)"
+  [ "$(( (last - first) / 1000000 ))" -lt 900 ] || { echo "the last account waited for the first: $(( (last - first) / 1000000 )) ms"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1") $(_gu_prefix "$F2") $(_gu_prefix "$F3")" "work work personal"
   _gw_teardown
 }
 

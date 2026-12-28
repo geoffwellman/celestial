@@ -109,8 +109,8 @@ case "\$url" in
     pre="\$( { for f in "$T/state/auth"/claude-*.json; do [ -f "\$f" ] && jq -r '.prefix // empty' "\$f"; done; printf '%s\n' \${GW_STALE_NAMES:-}; } | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))')"
     printf '%s' '{"data":[{"id":"gpt-5.5","context_length":272000,"max_output_tokens":8192},{"id":"claude-sonnet-4-6","context_length":200000,"max_output_tokens":64000},{"id":"claude-opus-5-5","context_length":1000000,"max_output_tokens":128000},{"id":"claude-opus-4-8","context_length":1000000,"max_output_tokens":128000},{"id":"claude-custom-unknown","context_length":200000,"max_output_tokens":64000}]}' \
       | jq -c --arg live "\$(cat "$T/live-force")" --arg plain "\${GW_PLAIN_ALWAYS:-}" --argjson pre "\$pre" '
-          {data: ((if ($live == "true") and ($plain == "") then [.data[] | select((.id | contains("/")) or ((.id | startswith("claude-")) | not))] else .data end)
-            + [$pre[] as $p | ({id: ($p + "/claude-opus-5-5")}, {id: ($p + "/claude-sonnet-4-6")})])}'
+          {data: ((if (\$live == "true") and (\$plain == "") then [.data[] | select((.id | contains("/")) or ((.id | startswith("claude-")) | not))] else .data end)
+            + [\$pre[] as \$p | ({id: (\$p + "/claude-opus-5-5")}, {id: (\$p + "/claude-sonnet-4-6")})])}'
     fi ;;
   */v0/management/force-model-prefix)
     # THE SWITCH, as the running gateway has it (measured on cli-proxy-api 8.0.29, claude-facts/q12: PUT {"value": bool} takes
@@ -125,7 +125,7 @@ case "\$url" in
       [ -n "\${GW_IGNORE_PUT:-}" ] || printf '%s' "\$body" | jq -r '.value' >"$T/live-force"
       printf '{"status":"ok"}'; exit 0
     fi
-    printf '{"value": %s}\n' "\$(cat "$T/live-force")" ;;
+    printf '{"force-model-prefix":%s}\n' "\$(cat "$T/live-force")" ;;
   */v0/management/auth-files/status)
     : > "$T/patched"
     # CLIProxyAPI's on/off: the PATCH names the file and its disabled flag, and the stub rewrites that file's flag the way the gateway does. GW_STATUS_FAIL makes the gateway refuse the PATCH and leaves the file as it was.

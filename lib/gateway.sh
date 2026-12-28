@@ -2316,7 +2316,7 @@ _gateway_force_prefix_set() {
   while [ "$i" -lt 10 ]; do
     got="$(printf 'Authorization: Bearer %s\n' "$mk" \
         | curl_direct -sf -m 5 -H @- "$(gateway_url)/v0/management/force-model-prefix" 2>/dev/null \
-        | jq -r 'if type == "object" then (if has("value") then .value else ."force-model-prefix" end) else . end' 2>/dev/null)" || got=""
+        | jq -r '."force-model-prefix"' 2>/dev/null)" || got=""
     [ "$got" = "$want" ] && return 0
     sleep 0.5; i=$((i + 1))
   done
@@ -2332,7 +2332,7 @@ _gateway_force_prefix_set() {
 # switched off for the apply); an old omp/ name may still reach an account not yet moved, for 15 seconds at most in all.
 _GATEWAY_WINDOW_SECONDS=15
 _gateway_window_sentence() {
-  printf 'From the first account moved, the running gateway serves no plain claude name and no name of another pool; an old omp/ name may still reach an account not yet moved, for %s seconds at most in all.' "$_GATEWAY_WINDOW_SECONDS"
+  printf 'From the first account moved, the running gateway serves no plain claude name and no name of another pool; an old omp/ name may still reach an account not yet moved, for %s seconds at most in all. If the apply is cut off, that lasts until cel gateway pools --undo.' "$_GATEWAY_WINDOW_SECONDS"
 }
 
 # THE LOOK'S LIMIT: a freshly started gateway lists its models after about four seconds, sometimes more (measured): the look
@@ -2357,7 +2357,7 @@ _gateway_served_look() {
             ([$rows[] | .pool // empty] | unique[] | . as $p
               | select(([$rows[] | select(.before == $p)] | length) == 0)
               | select(([$ids[] | select(startswith($p + "/claude-"))] | length) > 0) | "pool " + $p + " is still served")
-          end' 2>/dev/null)"
+          end' 2>/dev/null)" || why="names that cel cannot judge"   # a look that breaks is never "all is well"
       if [ -z "$why" ]; then _GLOOK_WHY=""; return 0; fi
       _GLOOK_WHY="$(printf '%s' "$why" | paste -sd ';' -)"
     else
@@ -3436,26 +3436,34 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   if ! _gateway_force_prefix_set true; then
     rm -f "$applying"; _gwp_err "nothing applied: $_GFP_WHY"; return 1
   fi
-  # THE PATCHES: each account's body and its line are worked out before the first curl, so nothing but the curl runs between two
-  # accounts (the time old omp/ names can reach a not-yet-moved account is the time from the first to the last PATCH).
+  # THE PATCHES, all sent at once: the time in which old omp/ names can reach an account not yet moved is the time from the first to
+  # the last of them, so it is that of the slowest and not their sum (on a loaded box four in a row took 18 seconds, measured
+  # 2026-12-29). Each has ten seconds; one that fails or runs out of them puts everything back, so the window has an end.
   local -a pf=() pi=() pp=() pr=() pb=()
   local f_ i_ p_ r_ b_
   while IFS=$'\x1f' read -r f_ i_ p_ r_ b_; do
     pf+=("$f_"); pi+=("$i_"); pp+=("$p_"); pr+=("$r_"); pb+=("$b_")
   done < <(jq -r '.[] | select(.prefix != .pool) | [.file, .id, .pool, .prefix, ({name: .file, prefix: .pool} | tojson)] | join("\u001f")' <<<"$plan")
-  local k t0 t1
+  local k t0 t1 url prc
+  local -a pids=()
+  url="$(gateway_url)/v0/management/auth-files/fields"
   t0="$(date +%s)"
   for ((k = 0; k < ${#pf[@]}; k++)); do
     # curl_direct (lib/common.sh): the management key never goes to a proxy
-    if printf 'Authorization: Bearer %s\n' "$mk" \
-        | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
-            -d "${pb[k]}" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
-      _GWP_DONE+=("${pf[k]}"$'\t'"${pi[k]}"$'\t'"${pr[k]}")
+    { printf 'Authorization: Bearer %s\n' "$mk" \
+        | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' -d "${pb[k]}" "$url"; } >/dev/null 2>&1 &
+    pids+=("$!")
+  done
+  for ((k = 0; k < ${#pf[@]}; k++)); do
+    prc=0; wait "${pids[k]}" || prc=$?
+    # Refused (22) or never sent (7): not moved. Anything else that failed, a timeout above all, may still be carried out by the
+    # gateway after we stopped waiting, so it is put back as well.
+    case "$prc" in 7|22) ;; *) _GWP_DONE+=("${pf[k]}"$'\t'"${pi[k]}"$'\t'"${pr[k]}") ;; esac
+    if [ "$prc" = 0 ]; then
       _GWP_CHANGED+=("claude ${pi[k]}: prefix ${pr[k]:--} -> ${pp[k]}")
       _gwp_ok "claude ${pi[k]}: prefix '${pp[k]}'"
     else
-      _gwp_err "claude ${pi[k]}: management PATCH failed (is the gateway up? cel gateway status)"; rc=1
-      break
+      _gwp_err "claude ${pi[k]}: management PATCH failed (is the gateway up? cel gateway status)"; rc=1   # the others are out: each is waited for
     fi
   done
   t1="$(date +%s)"

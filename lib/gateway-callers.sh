@@ -167,6 +167,17 @@ _gwc_conns() { # <port>
     }' <<<"$out"
 }
 
+# The connections to the gateway's port whose program the TCP table does not name, by their own end, that are there on two looks
+# half a second apart. One that is gone by the second look was a request that ended while it was read: it says nothing of a
+# program, and counting it would change the list the owner confirmed, again and again on a box whose requests never stop.
+_gwc_unnamed() { # <port>
+  local a b
+  a="$(_gwc_unnamed_once "$1")"; [ -n "$a" ] || return 0
+  sleep 0.5; b="$(_gwc_unnamed_once "$1")"
+  comm -12 <(sort <<<"$a") <(sort <<<"$b") | grep . || true
+}
+_gwc_unnamed_once() { ss -tnpH 2>/dev/null | awk -v p=":$1" '$5 ~ (p "$") && $1 == "ESTAB" && !/pid=/ { print $4 }' || true; }
+
 # THE PIDS OF CEL'S LIVE AGENTS, one a line, from `cel agent list --json`'s rows (one JSON object a line): a Rex row's pid, or a
 # Herdr pane's foreground process (herdr pane process-info, as box.sh reads it). One whose process cannot be read is "?agent <name>".
 # A box service's row (`service: true`, _gwc_box_service_rows) is "?service <name>", and nothing at all when its pane is gone: its record
@@ -410,7 +421,7 @@ _gwc_report() { # <keep> <since> <agent rows>
   fi
   _gwc_keys || _gwc_unread "the gateway's key" "it cannot be read, so a program that holds it cannot be told"
   if conns="$(_gwc_conns "$(gateway_port)")"; then
-    if grep -qx '?' <<<"$conns"; then _gwc_unread "a connection to the gateway" "its program cannot be read"; fi
+    if grep -qx '?' <<<"$conns" && [ -n "$(_gwc_unnamed "$(gateway_port)")" ]; then _gwc_unread "a connection to the gateway" "its program cannot be read"; fi
   else
     conns=""; _gwc_unread "the gateway's connections" "ss did not answer"
   fi
