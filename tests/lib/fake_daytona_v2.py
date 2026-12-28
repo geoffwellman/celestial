@@ -52,9 +52,10 @@ The audit log is refused (403 ENTITLEMENT_REQUIRED), as for a project API key
 on a plan without it, unless <state dir>/audit-entitled exists. A start
 through the API with the key is entered as the key's (actor_kind api_key);
 POST /_fake/start {"id": <sandbox>, "by": "dashboard"|"none"} starts one as
-its owner at the dashboard (actor_kind user, no key) or with no entry; POST
-/_fake/stop {"id": <sandbox>} stops one as Daytona or the owner does (with
-"lifetime": true, at its lifetime timeout, due now). POST
+its owner at the dashboard (actor_kind user, no key) or with no entry; POST /_fake/stop {"id": <sandbox>} stops one as Daytona or the owner does (with
+"lifetime": true, at its lifetime timeout, due now). Both start and stop take
+"at" (unix seconds: the time the provider dates it; null for none; now when
+absent), so a test can pin the times Daytona gives. POST
 /_fake/seed {"labels": {...}} makes a running sandbox nobody recorded.
 
 Images: POST /images with `name` and `dockerfile` (kept in
@@ -204,6 +205,13 @@ def advance(s):
             s["stopped_at"] = iso()
 
 
+def stamp(b):
+    """The time a fake start or stop is dated (see the header): `at`, or now."""
+    if "at" not in b:
+        return iso()
+    return None if b["at"] is None else iso(b["at"])
+
+
 def shown(s):
     return {k: v for k, v in s.items() if k not in ("env", "idempotency_key")}
 
@@ -292,11 +300,11 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.error(404, "NOT_FOUND", "no such sandbox")
         with LOCK:
             if parts == ["start"]:
-                s.update({"status": "running", "started_at": iso(), "updated_at": iso()})
+                s.update({"status": "running", "started_at": stamp(b), "updated_at": iso()})
                 if b.get("by", "dashboard") != "none":
                     audit(s, "start", "dashboard")
             elif parts == ["stop"]:
-                s.update({"status": "stopped", "stopped_at": iso(), "updated_at": iso()})
+                s.update({"status": "stopped", "stopped_at": stamp(b), "updated_at": iso()})
                 if b.get("lifetime"):
                     # Its lifetime timeout came due now, and stopped it.
                     s["lifecycle_policy"]["timeout_at"] = s["stopped_at"]

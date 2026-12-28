@@ -118,6 +118,7 @@ impl Fake {
             image: m.image.clone(),
             lifetime_stop: false,
             idle_stop: false,
+            started_at: None,
         }
     }
 
@@ -388,6 +389,7 @@ impl Provider for Fake {
         let m = self.meta(pid)?;
         Ok(Cost {
             usd: m.cost_usd,
+            measured_usd: m.cost_usd,
             usd_per_sec: m.usd_per_sec,
         })
     }

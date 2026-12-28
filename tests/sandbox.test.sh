@@ -243,7 +243,8 @@ test_sandbox_per_sandbox_cap_is_hard() {
   local id rc=0 out
   id="$(_new --max-usd 1)"
   _cel sandbox exec "$id" -- true >/dev/null || { echo "exec under the cap was refused"; return 1; }
-  # The provider now reports USD 2 spent.
+  # USD 1 is booked, and the provider now reports USD 2 spent.
+  jq -nc --arg s "$id" '{ts:now|floor, month:(now|strftime("%Y-%m")), sandbox:$s, owner:"alice", provider:"fake", kind:"compute", usd:1, secs:0}' >>"$SB/spend.jsonl"
   jq '.cost_usd = 2' "$T/fake/fake-$id/meta.json" >"$T/m" && mv "$T/m" "$T/fake/fake-$id/meta.json"
   assert_eq "$(_cel sandbox cost "$id" | jq ".spent_usd == 2")" true || return 1
   out="$(_cel sandbox exec "$id" -- true 2>&1)" || rc=$?
@@ -254,7 +255,8 @@ test_sandbox_per_sandbox_cap_is_hard() {
   assert_eq "$(_field "$id" state)" stopped || return 1
   rc=0; _cel sandbox resume "$id" >/dev/null 2>&1 || rc=$?
   assert_eq "$rc" 1 || { echo "a sandbox at its cap resumed"; return 1; }
-  grep -q '"kind":"compute"' "$SB/spend.jsonl" || { echo "no ledger row"; return 1; }
+  assert_eq "$(jq -s --arg s "$id" '[.[] | select(.sandbox == $s and .kind == "compute") | .usd] | add == 2' "$SB/spend.jsonl")" true \
+    || { echo "the reaper did not book the rest:"; cat "$SB/spend.jsonl"; return 1; }
   rm -rf "$T"
 }
 

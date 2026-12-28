@@ -261,6 +261,10 @@ pub struct Info {
     /// stop.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub idle_stop: bool,
+    /// When the provider says the sandbox most recently started (unix
+    /// seconds), where it gives one: Daytona v2's `started_at`. v0 gives none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
 }
 
 /// What a destroy came to.
@@ -278,7 +282,11 @@ pub enum Destroyed {
 /// the running time a charge is for is the charge over the rate.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Cost {
+    /// The most this sandbox can have cost so far (USD).
     pub usd: f64,
+    /// The part of `usd` whose running time is measured; the rest is at most
+    /// (meter.rs). Equal to `usd` where nothing is at most.
+    pub measured_usd: f64,
     /// 0 for one whose running time is not metered.
     pub usd_per_sec: f64,
 }
@@ -369,8 +377,15 @@ pub trait Provider {
     async fn stop(&self, pid: &str) -> Result<()>;
     async fn resume(&self, pid: &str) -> Result<()>;
     async fn destroy(&self, pid: &str) -> Result<Destroyed>;
-    /// Cumulative USD this sandbox has cost so far, and its rate.
+    /// Cumulative USD this sandbox has cost so far, and its rate. Booked by
+    /// the reaper and the end of a run: it saves the provider's meter.
     async fn cost(&self, pid: &str) -> Result<Cost>;
+    /// What `cost` says, read and saved nowhere: a provider that keeps a
+    /// meter reads it without saving it. Where a provider keeps none, this is
+    /// `cost`.
+    async fn cost_peek(&self, pid: &str) -> Result<Cost> {
+        self.cost(pid).await
+    }
     /// Tells a provider that stops sandboxes it thinks idle that this one is
     /// in use. Nothing for one that never does.
     async fn refresh_activity(&self, _pid: &str) -> Result<()> {
@@ -663,6 +678,9 @@ impl Any {
     }
     pub async fn cost(&self, pid: &str) -> Result<Cost> {
         each!(self, p => within(p.name(), "cost", deadline(), p.cost(pid)).await)
+    }
+    pub async fn cost_peek(&self, pid: &str) -> Result<Cost> {
+        each!(self, p => within(p.name(), "cost", deadline(), p.cost_peek(pid)).await)
     }
     pub async fn last_start(&self, pid: &str, since: u64) -> Result<Option<Start>> {
         each!(self, p => within(p.name(), "last_start", deadline(), p.last_start(pid, since)).await)

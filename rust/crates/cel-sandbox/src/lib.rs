@@ -31,6 +31,7 @@ pub mod fake;
 pub mod ledger;
 pub mod lifecycle;
 pub mod link;
+pub mod meter;
 pub mod notify;
 pub mod offload;
 pub mod paths;

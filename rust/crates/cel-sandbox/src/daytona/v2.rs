@@ -54,7 +54,7 @@ use crate::provider::{
     audit_read, boot_deadline, check_path, deadline, Cost, Destroyed, ExecOut, Info, Limits, Size,
     Spec, Start,
 };
-use crate::{bail, boxconfig, util, Error, Result};
+use crate::{bail, boxconfig, meter, util, Error, Result};
 
 pub const API_URL: &str = "https://api.daytona.com";
 /// Published on-demand prices (https://www.daytona.com/pricing, read
@@ -156,6 +156,7 @@ fn info_of(v: &Value) -> Info {
             .map(String::from),
         lifetime_stop: lifetime_stopped(v),
         idle_stop: idle_stopped(v),
+        started_at: v["started_at"].as_str().and_then(util::rfc3339),
     }
 }
 
@@ -1042,20 +1043,25 @@ impl Daytona {
         }
     }
 
-    pub(super) async fn v2_cost(&self, pid: &str) -> Result<Cost> {
+    /// v2's cost: the meter read from its sandbox, with the start and stop it
+    /// gives (`persist` as in `Daytona::meter`).
+    pub(super) async fn v2_cost(&self, pid: &str, persist: bool) -> Result<Cost> {
         let v = self.v2_sandbox(pid, Instant::now() + deadline()).await?;
         let at = |k: &str| v[k].as_str().and_then(util::rfc3339);
         let running = !NOT_RUNNING.contains(&v["status"].as_str().unwrap_or_default());
+        let r = meter::Reading {
+            now: util::now(),
+            running,
+            started: at("started_at"),
+            // Without a stop, the last change of a sandbox that is stopped is
+            // the latest it can have been.
+            stopped: at("stopped_at").or(at("updated_at").filter(|_| !running)),
+        };
         let rate = usd_per_sec(&v);
+        let t = self.meter(pid, rate, &r, at("created_at"), persist)?;
         Ok(Cost {
-            usd: self.meter(
-                pid,
-                rate,
-                running,
-                at("created_at"),
-                at("stopped_at").or(at("updated_at")),
-                util::now(),
-            )?,
+            usd: t.high,
+            measured_usd: t.measured,
             usd_per_sec: rate,
         })
     }

@@ -542,3 +542,83 @@ test_v2_the_reaper_lists_by_search_and_a_stale_search_loses_nothing() {
   assert_eq "$(jq -r '.sandboxes.count' <<<"$out")" 4 || { echo "provider-check: $out"; return 1; }
   rm -rf "$T"
 }
+
+# The published price of this test's size, USD a second (the cost tests' figure).
+_rate2() { awk 'BEGIN { printf "%.15f", (2 * 0.101 + 8 * 0.0162 + 20 * 0.000108) / 3600 }'; }
+# The compute charges booked for one sandbox, in USD.
+_ledger_usd() { jq -s --arg id "$1" '[.[] | select(.sandbox == $id and .kind == "compute") | .usd] | add // 0' "$SB/spend.jsonl"; }
+
+# The incident of 20 December: the meter last read the sandbox stopped; Daytona
+# then says it started at S, and the next reading sees it running. The run is
+# counted from S, not from that last reading (which booked the whole gap).
+test_v2_a_sandbox_found_running_is_counted_from_the_start_daytona_gives() {
+  _d2 || return 1
+  local id pid P0 P1 S P2 before after rate
+  id="$(_cel sandbox create --provider daytona --owner alice --purpose job | jq -r .id)"
+  [ -n "$id" ] && [ "$id" != null ] || { echo "create failed"; return 1; }
+  pid="$(_cel sandbox status "$id" | jq -r .provider_id)"
+  P0=$(( $(date +%s) + 100 )); P1=$(( P0 + 1000 )); S=$(( P1 + 900 )); P2=$(( P1 + 1000 ))
+  CEL_SANDBOX_NOW=$P0 _cel sandbox reap --once >/dev/null 2>"$T/err" || { echo "reap: $(cat "$T/err")"; return 1; }
+  _fake2 stop "{\"id\":\"$pid\",\"at\":$((P0 + 10))}"
+  CEL_SANDBOX_NOW=$P1 _cel sandbox reap --once >/dev/null 2>"$T/err" || { echo "reap: $(cat "$T/err")"; return 1; }
+  before="$(_ledger_usd "$id")"
+  _fake2 start "{\"id\":\"$pid\",\"at\":$S}"
+  CEL_SANDBOX_NOW=$P2 _cel sandbox reap --once >/dev/null 2>"$T/err" || { echo "reap: $(cat "$T/err")"; return 1; }
+  CEL_SANDBOX_NOW=$((P2 + 1)) _cel sandbox reap --once >/dev/null 2>"$T/err" || { echo "reap: $(cat "$T/err")"; return 1; }
+  after="$(_ledger_usd "$id")"
+  rate="$(_rate2)"
+  awk -v a="$after" -v b="$before" -v r="$rate" -v s="$((P2 + 1 - S))" \
+    'BEGIN { d = (a - b) - s * r; if (d < 0) d = -d; exit !(d < 1e-9) }' \
+    || { echo "the run after its start booked $(awk -v a="$after" -v b="$before" 'BEGIN { print a - b }') USD, not $((P2 + 1 - S)) seconds at $rate"; return 1; }
+  rm -rf "$T"
+}
+
+# `cost` counts what ran since the last reading and books none of it: the
+# ledger, the meter and the receipts stay byte for byte as they were.
+test_v2_cost_shows_what_ran_since_the_last_reading_and_writes_nothing() {
+  _d2 || return 1
+  local id P booked before out
+  _sandbox_files() { (cd "$SB" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+  id="$(_cel sandbox create --provider daytona --owner alice --purpose job | jq -r .id)"
+  [ -n "$id" ] && [ "$id" != null ] || { echo "create failed"; return 1; }
+  P=$(( $(date +%s) + 100 ))
+  CEL_SANDBOX_NOW=$P _cel sandbox reap --once >/dev/null 2>"$T/err" || { echo "reap: $(cat "$T/err")"; return 1; }
+  booked="$(_ledger_usd "$id")"
+  before="$(_sandbox_files)"
+  case "$before" in *" ./meters/"*) ;; *) echo "no meter file: $before"; return 1 ;; esac
+  out="$(CEL_SANDBOX_NOW=$((P + 500)) _cel sandbox cost "$id" 2>"$T/err")" || { echo "cost: $(cat "$T/err")"; return 1; }
+  jq -e --argjson b "$booked" '.compute_usd > $b' <<<"$out" >/dev/null || { echo "booked $booked, and cost says: $out"; return 1; }
+  [ "$(_sandbox_files)" = "$before" ] || { echo "cost changed a file:"; diff <(echo "$before") <(_sandbox_files); return 1; }
+  rm -rf "$T"
+}
+
+# Daytona gives no start for a sandbox it runs: the run is at most from the
+# reading that first saw it, and the row and the month say so.
+test_v2_a_run_the_provider_gives_no_start_for_is_marked_at_most() {
+  _d2 || return 1
+  local id pid P row out
+  id="$(_cel sandbox create --provider daytona --owner alice --purpose job | jq -r .id)"
+  [ -n "$id" ] && [ "$id" != null ] || { echo "create failed"; return 1; }
+  pid="$(_cel sandbox status "$id" | jq -r .provider_id)"
+  _fake2 start "{\"id\":\"$pid\",\"at\":null}"
+  P=$(( $(date +%s) + 100 ))
+  CEL_SANDBOX_NOW=$P _cel sandbox reap --once >/dev/null 2>"$T/err" || { echo "reap: $(cat "$T/err")"; return 1; }
+  row="$(jq -s -c --arg id "$id" '[.[] | select(.sandbox == $id and .kind == "compute")] | last' "$SB/spend.jsonl")"
+  jq -e '.usd > 0 and .measured_usd != null and .measured_usd < .usd' <<<"$row" >/dev/null || { echo "the row: $row"; return 1; }
+  out="$(CEL_SANDBOX_NOW=$P _cel sandbox cost "$id" 2>"$T/err")" || { echo "cost: $(cat "$T/err")"; return 1; }
+  jq -e '.month_measured_usd < .month_at_most_usd' <<<"$out" >/dev/null || { echo "cost: $out"; return 1; }
+  rm -rf "$T"
+}
+
+# `cel sandbox status` shows the start Daytona gives, where it gives one.
+test_v2_status_shows_the_start_daytona_gives() {
+  _d2 || return 1
+  local id pid S
+  id="$(_cel sandbox create --provider daytona --owner alice --purpose job | jq -r .id)"
+  [ -n "$id" ] && [ "$id" != null ] || { echo "create failed"; return 1; }
+  pid="$(_cel sandbox status "$id" | jq -r .provider_id)"
+  S=$(( $(date +%s) - 60 ))
+  _fake2 start "{\"id\":\"$pid\",\"at\":$S}"
+  assert_eq "$(_field "$id" provider_started_at)" "$S" || return 1
+  rm -rf "$T"
+}

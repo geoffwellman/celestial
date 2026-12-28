@@ -275,6 +275,7 @@ mod tests {
             requests: 0,
             secs,
             run: None,
+            measured_usd: None,
         }
     }
 

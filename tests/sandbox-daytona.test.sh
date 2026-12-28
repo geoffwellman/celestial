@@ -104,7 +104,7 @@ test_daytona_create_exec_put_get_stop_resume_and_destroy() {
   _cel sandbox resume "$id" >>"$T/out" 2>>"$T/err" || { echo "resume failed: $(cat "$T/err")"; return 1; }
   assert_eq "$(_field "$id" provider_state)" running || return 1
   assert_eq "$(_calls '.method == "POST" and (.path | test("^/sandbox/[^/]+/start$"))')" 1 || return 1
-  # cost: size times running time, booked in the ledger
+  # cost: size times running time, shown (booked by the reaper's passes)
   _cel sandbox cost "$id" >>"$T/out" 2>>"$T/err" || { echo "cost failed: $(cat "$T/err")"; return 1; }
   _cel sandbox destroy "$id" >>"$T/out" 2>>"$T/err" || { echo "destroy failed: $(cat "$T/err")"; return 1; }
   assert_eq "$(_field "$id" state)" destroyed || return 1
@@ -771,12 +771,12 @@ _fk() { # -> T, SB; the fake provider
   export CEL_SANDBOX_FAKE_DIR="$T/fake" DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox" DAYTONA_API_KEY=""
   unset CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW DAYTONA_API_URL
 }
-_cost() { # <id> <usd> - the provider now says this sandbox has cost <usd>; booked
+_cost() { # <id> <usd> - the provider now says this sandbox has cost <usd>; booked by the reaper's pass
   jq --argjson u "$2" '.cost_usd = $u' "$T/fake/fake-$1/meta.json" >"$T/m" && mv "$T/m" "$T/fake/fake-$1/meta.json"
-  _cel sandbox cost "$1" >/dev/null
+  _cel sandbox reap --once >/dev/null
 }
-_who() { # who was sent a spend notice, and as what kind: [to, kind] per notice, sorted
-  cat "$T"/inbox/*.jsonl 2>/dev/null | jq -sc '[.[] | select(.from == "cel-sandbox") | [.to, .kind]] | sort'
+_who() { # who was sent a spend notice, and as what kind: [to, kind] per notice, sorted (a status is the reaper's word on a sandbox it ended)
+  cat "$T"/inbox/*.jsonl 2>/dev/null | jq -sc '[.[] | select(.from == "cel-sandbox" and .kind != "status") | [.to, .kind]] | sort'
 }
 _said() { # what the spend notices said, oldest first
   cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .happened // .message'
@@ -902,5 +902,37 @@ test_sandbox_workspace_that_turned_sandboxes_off_is_refused() {
   rc=0; out="$(_cel sandbox create --provider fake --owner alice --workspace open --purpose job 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "sandbox.allowed must be true or false" || return 1
+  rm -rf "$T"
+}
+
+# Everything under the sandbox folder, by name and content: what a read must not change.
+_tree_sum() { (cd "$SB" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+
+# A refused create says the highest figure and, when it is more than the measured part, that part too.
+test_sandbox_refusal_names_the_highest_and_the_measured_when_they_differ() {
+  _fk || return 1
+  local now m rc=0 out
+  now="$(date +%s)"; m="$(date -u +%Y-%m)"
+  mkdir -p "$SB"
+  printf '{"ts":%s,"month":"%s","sandbox":"sbx-gap","owner":"alice","provider":"daytona","kind":"compute","usd":120,"secs":0,"measured_usd":30}\n' "$now" "$m" >>"$SB/spend.jsonl"
+  out="$(_cel sandbox create --provider fake --owner bob --purpose job 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "USD 120.00 at most (USD 30.00 measured)" || { echo "$out"; return 1; }
+  rm -rf "$T"
+}
+
+# `cost` only shows: two asks leave the ledger and the meters as they were, and say the same.
+test_sandbox_cost_books_nothing_and_says_the_same_whoever_asks() {
+  _fk || return 1
+  local id snap0 snap1 out1 out2
+  id="$(_cel sandbox create --provider fake --owner alice --purpose job | jq -r .id)"
+  jq '.cost_usd = 5' "$T/fake/fake-$id/meta.json" >"$T/m" && mv "$T/m" "$T/fake/fake-$id/meta.json"
+  snap0="$(_tree_sum)"
+  out1="$(_cel sandbox cost "$id")" || return 1
+  out2="$(_cel sandbox cost "$id")" || return 1
+  snap1="$(_tree_sum)"
+  assert_eq "$snap1" "$snap0" || { echo "cost changed the sandbox's files"; return 1; }
+  assert_eq "$out1" "$out2" || return 1
+  assert_eq "$(jq '[.compute_usd, .spent_usd] | map(. == 5)' -c <<<"$out1")" '[true,true]' || { echo "$out1"; return 1; }
   rm -rf "$T"
 }

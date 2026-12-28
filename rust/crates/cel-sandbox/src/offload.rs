@@ -1012,17 +1012,17 @@ async fn read_new(p: &Any, pid: &str, run: &str, at: &mut (u64, u64)) -> Result<
 /// (owner and workspace), with the run on it; USD 0 when the provider could
 /// not say, which the reaper's next booking makes up.
 async fn book(p: &Any, r: &Receipt, pid: &str, by: (&str, &str), run: ledger::Run) -> f64 {
-    let (cumulative, rate) = match p.cost(pid).await {
-        Ok(c) => (c.usd, c.usd_per_sec),
+    let (cumulative, measured, rate) = match p.cost(pid).await {
+        Ok(c) => (c.usd, c.measured_usd, c.usd_per_sec),
         Err(e) => {
             eprintln!("cel box offload: its cost could not be read ({e}): the reaper books it");
-            (0.0, 0.0)
+            (0.0, 0.0, 0.0)
         }
     };
     let mut e = ledger::Entry::new(&r.id, by.0, &r.provider, "compute", 0.0);
     e.workspace = Some(by.1.into());
     e.run = Some(run);
-    let delta = match ledger::book_compute(e, cumulative, rate, true) {
+    let delta = match ledger::book_compute(e, cumulative, measured, rate, true) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("cel box offload: the run was not booked: {e}");

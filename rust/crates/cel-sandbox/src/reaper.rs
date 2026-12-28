@@ -582,6 +582,13 @@ async fn judge(
         provider_start(p, r, &i.provider_id, now, listed_at, rep).await?;
     }
     if r.state == State::Running && i.state == "stopped" {
+        // What it cost up to its stop is booked now: this reading ends the run
+        // at the stop Daytona gives, so the next start is not charged from here.
+        if p.capabilities().billed {
+            if let Err(e) = record_cost(p, r, &i.provider_id).await {
+                rep.errors.push(format!("{}: cost at its stop: {e}", r.id));
+            }
+        }
         if record_stop(&r.id, &r.provider, i, now, true, Some(listed_at))?.is_some() {
             rep.provider_stopped.push(r.id.clone());
         }
@@ -1419,7 +1426,7 @@ pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
     let (owner, workspace) = payer(&now);
     let mut e = ledger::Entry::new(&r.id, &owner, &r.provider, "compute", 0.0);
     e.workspace = Some(workspace);
-    if ledger::book_compute(e, c.usd, c.usd_per_sec, false)? > 0.0 {
+    if ledger::book_compute(e, c.usd, c.measured_usd, c.usd_per_sec, false)? > 0.0 {
         if let Err(e) = crate::spend::notify() {
             eprintln!("cel sandbox: the spend notice was not sent (next booking tries again): {e}");
         }
@@ -2527,6 +2534,7 @@ pub(crate) mod tests {
             rt.block_on(p.stop(&pid)).unwrap();
             let i = Info {
                 idle_stop: true,
+                started_at: None,
                 ..rt.block_on(p.status(&pid)).unwrap()
             };
             let x = record_provider_stop(&r.id, "fake", &i, util::now(), true)
