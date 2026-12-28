@@ -295,6 +295,28 @@
    "default_literal": "100.0"
   },
   {
+   "k": "sandbox.offload_daily_usd",
+   "scope": "box",
+   "page": "Budgets & caps",
+   "label": "Offloaded sandbox spend told each day",
+   "help": "Dollars. Once the day's offloaded sandbox runs pass it, root and the agents who ran them are told who spent what.",
+   "type": "num",
+   "def": 5,
+   "file": "box",
+   "min": 0,
+   "max": 100000,
+   "unit": "USD",
+   "by": "spend notices (rust/crates/cel-sandbox)",
+   "eff": "next booking",
+   "reader": "cel_config_get sandbox offload_daily_usd",
+   "reader_kind": "value",
+   "default_in": {
+    "file": "rust/crates/cel-sandbox/src/spend.rs",
+    "text": "pub const OFFLOAD_DAILY_USD_DEFAULT: f64 = 5.0;"
+   },
+   "default_literal": "5.0"
+  },
+  {
    "k": "talk.monthly_cap_usd",
    "scope": "box",
    "page": "Budgets & caps",

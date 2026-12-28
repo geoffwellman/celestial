@@ -138,12 +138,24 @@ pub struct HoldGuard {
 }
 
 pub fn hold(id: &str, kind: &str) -> Result<HoldGuard> {
+    hold_by(id, kind, "", "")
+}
+
+/// The hold of a `cel box offload` run by `owner` in `workspace`: while it
+/// lives, the charges made to the sandbox are the run's (reaper::payer).
+pub fn run_hold(id: &str, owner: &str, workspace: &str) -> Result<HoldGuard> {
+    hold_by(id, crate::offload::PURPOSE, owner, workspace)
+}
+
+fn hold_by(id: &str, kind: &str, owner: &str, workspace: &str) -> Result<HoldGuard> {
     let pid = std::process::id();
     let h = Hold {
         kind: kind.into(),
         pid,
         start: proc_start(pid).unwrap_or(0),
         since: util::now(),
+        owner: owner.into(),
+        workspace: workspace.into(),
     };
     receipt::update(id, |x| {
         x.life.holds.retain(alive);
@@ -160,7 +172,11 @@ impl Drop for HoldGuard {
     fn drop(&mut self) {
         let h = &self.hold;
         let _ = receipt::update(&self.id, |x| {
-            x.life.holds.retain(|o| o != h);
+            // Its own by the process that took it and when: a rewrite that lost
+            // the owner or workspace (an older build's) is still this hold.
+            x.life.holds.retain(|o| {
+                !(o.pid == h.pid && o.start == h.start && o.kind == h.kind && o.since == h.since)
+            });
             Ok(())
         });
     }
@@ -1394,6 +1410,7 @@ pub fn put_back_cels_stop(id: &str, who: &str, now: u64) -> Result<(Receipt, Rec
             match x.life.stopped_by.as_str() {
                 "owner" => bail!("sandbox {id} was stopped from the owner's own shell, not by its provider: that stop is his, and stays his"),
                 crate::reaper::LIFETIME_STOP => bail!("sandbox {id} was stopped at its provider's own lifetime timeout, not by the owner: there is no owner's stop to put back"),
+                crate::reaper::IDLE_STOP => bail!("sandbox {id} was stopped at its provider's own idle timeout, not by the owner: there is no owner's stop to put back"),
                 _ => bail!("sandbox {id} has no stop of its provider's on record: nothing to put back"),
             }
         };
@@ -1484,6 +1501,7 @@ async fn claim(id: &str, kind: &str) -> Result<std::result::Result<Claim, Receip
         pid,
         start: proc_start(pid).unwrap_or(0),
         since: util::now(),
+        ..Hold::default()
     };
     let until = Instant::now() + RESUME_JOIN;
     loop {
@@ -2111,6 +2129,7 @@ mod tests {
             pid: 7,
             start: 1,
             since: N,
+            ..Hold::default()
         });
         let u = verdict(&x);
         assert!(!u.idle && u.in_use && u.why.contains("exec"), "{u:?}");
@@ -2127,6 +2146,7 @@ mod tests {
             pid: 7,
             start: 1,
             since: N,
+            ..Hold::default()
         });
         let u = verdict(&x);
         assert!(u.idle && !u.in_use, "{u:?}");
@@ -2136,6 +2156,7 @@ mod tests {
             pid: 8,
             start: 1,
             since: N,
+            ..Hold::default()
         });
         let u = verdict(&x);
         assert!(!u.idle && u.in_use && u.why.contains("attach"), "{u:?}");
@@ -2328,7 +2349,7 @@ mod tests {
                 ttl_secs: 0,
                 idle_secs: 0,
                 size: None,
-                keep: true,
+                limits: crate::provider::Limits::Agent,
             }))
             .unwrap();
         rt.block_on(p.stop(&pid)).unwrap();
