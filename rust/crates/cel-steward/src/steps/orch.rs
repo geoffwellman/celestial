@@ -658,7 +658,20 @@ fn stale_(t: &mut Tick) -> Step<()> {
     if !r.ok() {
         return Err(End::Fail(r.status));
     }
-    let rows = r.out;
+    // A launch line that could not be judged because a read failed (b302) comes as an "unjudged" row: it is said here,
+    // in the steward's own log, and is never a stale row. Nothing is recorded or raised for it, so the next pass judges
+    // it again.
+    let mut stale_rows: Vec<&str> = Vec::new();
+    for l in r.out.split('\n').filter(|l| !l.is_empty()) {
+        match l.strip_prefix("unjudged\t") {
+            Some(rest) => {
+                let f = stale_cells(rest);
+                warn(&format!("{} ({}) {}", f[0], f[1], f[2]));
+            }
+            None => stale_rows.push(l),
+        }
+    }
+    let rows = stale_rows.join("\n");
     if rows.is_empty() {
         return Ok(());
     }

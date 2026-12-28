@@ -20,7 +20,8 @@ CEL_MANIFEST="${CEL_MANIFEST:-$CEL_ROOT/agents.yaml}"
 # last converted. A read compares the manifest to that text with builtins
 # only; md5sum and yq run once per change. The pair is immutable once written,
 # so a reader can never match one text and be handed another's parse. A new
-# conversion removes the pairs it supersedes.
+# conversion removes the pairs that were replaced more than ten minutes ago (b302): a reader that was handed a path
+# opens it a moment later, and must not find it gone. A pair's time is its own until it is replaced, and then that.
 _manifest_json() { # -> path of a JSON copy of $CEL_MANIFEST
   local d="${CEL_MANIFEST_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel/manifest}"
   local key="${CEL_MANIFEST//\//%}" text="" h="" seen=""
@@ -34,12 +35,14 @@ _manifest_json() { # -> path of a JSON copy of $CEL_MANIFEST
   # Convert the text just compared, not whatever the file holds a moment later.
   # The temps share a mktemp stem beside the cache: subshells share $$ (and
   # $RANDOM is 15 bits), so a $$-named stem is not this reader's own.
-  local tmp; tmp="$(mktemp "$d/.$key.XXXXXX" 2>/dev/null)" || return 1
+  local tmp was="$h"; tmp="$(mktemp "$d/.$key.XXXXXX" 2>/dev/null)" || return 1
   printf '%s' "$text" > "$tmp.yaml" 2>/dev/null || { rm -f "$tmp" "$tmp.yaml"; return 1; }
   h="$(md5sum < "$tmp.yaml")"; h="${h%% *}"
   if [ ${#h} -ne 32 ] || ! { yq -c . "$tmp.yaml" > "$tmp.json" 2>/dev/null && [ -s "$tmp.json" ]; }; then
     rm -f "$tmp" "$tmp.yaml" "$tmp.json"; return 1
   fi
+  # the pair this one replaces may be hours old and handed out a moment ago: its ten minutes start now
+  [ "${#was}" -ne 32 ] || [ "$was" = "$h" ] || touch -c -- "$d/$key.$was.json" "$d/$key.$was.yaml" 2>/dev/null || true
   # the JSON before its text: a matching text always has its parse beside it
   mv -f "$tmp.json" "$d/$key.$h.json" && mv -f "$tmp.yaml" "$d/$key.$h.yaml" \
     && printf '%s\n' "$h" > "$tmp.cur" && mv -f "$tmp.cur" "$d/$key.current" \
@@ -48,15 +51,22 @@ _manifest_json() { # -> path of a JSON copy of $CEL_MANIFEST
   local old stale=()
   for old in "$d/$key".????????????????????????????????.json "$d/$key".????????????????????????????????.yaml "$d/$key.json"; do
     [ -e "$old" ] || continue
-    case "$old" in "$d/$key.$h.json"|"$d/$key.$h.yaml") ;; *) stale+=("$old") ;; esac
+    case "$old" in "$d/$key.$h.json"|"$d/$key.$h.yaml") continue ;; esac
+    # A PAIR REPLACED A MOMENT AGO STAYS (b302): a reader may hold its path and not have opened it yet.
+    [ -n "$(find "$old" -mmin -10 2>/dev/null)" ] && continue
+    stale+=("$old")
   done
   [ "${#stale[@]}" -eq 0 ] || rm -f "${stale[@]}"
   printf '%s' "$d/$key.$h.json"
 }
 # jq on the cached JSON; straight yq when the cache cannot be written.
+# A failed read is noted (cel_read_failed, lib/common.sh): an empty answer from a read that failed is never a
+# setting that is empty. Nothing is added on a read that worked.
 _mq() {
-  local c
-  if c="$(_manifest_json)"; then jq "$@" "$c"; else yq "$@" "$CEL_MANIFEST"; fi
+  local c rc=0
+  if c="$(_manifest_json)"; then jq "$@" "$c" || rc=$?; else yq "$@" "$CEL_MANIFEST" || rc=$?; fi
+  [ "$rc" -eq 0 ] || cel_read_failed "$CEL_MANIFEST" "$(cel_read_why "$rc")"
+  return "$rc"
 }
 
 # Values are passed with --arg rather than interpolated into the jq program:

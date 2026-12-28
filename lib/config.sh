@@ -49,13 +49,17 @@ cel_config_warm() {
   _cel_config_text "$f" after && [ "$after" = "$before" ] || return 0
   _CEL_CONFIG_AT="$f" _CEL_CONFIG_TEXT="$before" _CEL_CONFIG_JSON="$json"
 }
+# A failed read of a file that is there is noted for a launch (b302, lib/common.sh cel_read_failed): a file that is
+# not there is no failure, and every reader here takes its answer with no -e, so any status but 0 is one.
 cel_config_yq() { # <flag> <program> <the config file>: what `yq` prints for it
-  local now=""
+  local now="" rc=0
   if [ -n "$_CEL_CONFIG_AT" ] && [ "$3" = "$_CEL_CONFIG_AT" ] && _cel_config_text "$3" now && [ "$now" = "$_CEL_CONFIG_TEXT" ]; then
-    printf '%s\n' "$_CEL_CONFIG_JSON" | jq "$1" "$2"
+    printf '%s\n' "$_CEL_CONFIG_JSON" | jq "$1" "$2" || rc=$?
   else
-    yq "$1" "$2" "$3"
+    yq "$1" "$2" "$3" || rc=$?
   fi
+  [ "$rc" -eq 0 ] || { [ ! -e "$3" ] || cel_read_failed "$3" "$(cel_read_why "$rc")"; }
+  return "$rc"
 }
 
 # Empty when the file, the section or the key is absent - callers pick their

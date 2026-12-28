@@ -1076,7 +1076,11 @@ doctor_stale_orchestrator_lines() {
         c_warn "$name ($ws) runs an older launch line ($detail) - $cmd" ;;
       unknown)
         all_current=0
-        c_warn "$name ($ws) launch line unknown: $detail; inspect native evidence without restarting on a guess" ;;
+        # b302: a read the launch line needs failed - said as such, with the read; nothing is restarted for it.
+        case "$detail" in
+          "could not be judged:"*) c_warn "$name ($ws) $detail; nothing is restarted until its launch line can be read" ;;
+          *) c_warn "$name ($ws) launch line unknown: $detail; inspect native evidence without restarting on a guess" ;;
+        esac ;;
       *)
         all_current=0
         c_warn "$name ($ws) launch evidence $launch: $detail" ;;

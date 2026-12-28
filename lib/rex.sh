@@ -1522,6 +1522,11 @@ _rex_launch() { # name runtime cwd label envprefix args...
   # The receipt's pid follows its runtime before admission reads it (b158); a first launch has none.
   [ ! -f "$file" ] || _rex_follow_runtime "$file" || true
   _rex_preflight "$name" "$rt" "$replace"
+  # b302 (lib/common.sh cel_read_gate): what is read here is asked for while the old receipt is still in its place.
+  local wsn=""
+  [ -n "$sandbox" ] || bin="$(command -v "$(agent_get "$rt" bin)")"
+  [ -z "$product" ] || wsn="$(ws_name "${wsdir:-$cwd}")"
+  cel_read_gate || return $?
   [ -z "$replace" ] || still=" - $name was NOT stopped and still runs in $replace"
   if prev="$(_rex_prev_session "$file" "$name")"; then
     IFS=$'\t' read -r ps pb ph <<<"$prev"
@@ -1535,7 +1540,6 @@ _rex_launch() { # name runtime cwd label envprefix args...
   # its own; every failure before the old agent stops puts it back.
   if [ -n "$replace" ]; then old="$file.replacing"; mv -f -- "$file" "$old"; fi
   rm -f "$file"
-  [ -n "$sandbox" ] || bin="$(command -v "$(agent_get "$rt" bin)")"
   script="$(mktemp "$d/.launch.XXXXXX")"; chmod 700 "$script"
   # No secret values in the roster or Rex command arguments. The private
   # one-shot script deletes itself once the terminal has opened it; one the
@@ -1553,6 +1557,8 @@ _rex_launch() { # name runtime cwd label envprefix args...
       _rex_launch_line "$rt" "$prefix" "$bin" run "$@"; printf '\n'
     fi
   } > "$script"
+  # The script holds the workspace's env, read as it was written: the launch's last read, and nothing is stopped or open yet.
+  cel_read_gate || { _rex_unreplace "$old" "$file"; rm -f -- "$script"; return 75; }
   # Pipeline cleanup reads the script on line one. Keep the workspace even
   # when the script has already unlinked itself and no receipt was published.
   printf '%s\n%s\n' "$script" "${wsdir:-$cwd}" > "$file.pending"; chmod 600 "$file.pending"
@@ -1580,7 +1586,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
       old=""
     fi
     local po=0
-    _rex_product_open "$(ws_name "${wsdir:-$cwd}")" "$product" "$name" "$cwd" "$script" ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} || po=$?
+    _rex_product_open "$wsn" "$product" "$name" "$cwd" "$script" ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} || po=$?
     case "$po" in
       0) ;;
       2) # Rex did not answer before anything was opened: no terminal to find, so

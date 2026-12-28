@@ -2004,7 +2004,7 @@ _run_core_check() {
   local f k keys rt via
   f="$(cel_config_file)"
   if [ -f "$f" ]; then
-    keys="$(yq -r '.core // {} | if type == "object" then keys[] else "!" end' "$f" 2>/dev/null)" || keys=""
+    keys="$(cel_config_yq -r '.core // {} | if type == "object" then keys[] else "!" end' "$f" 2>/dev/null)" || keys=""
     for k in $keys; do
       case " $_RUN_CORE_KEYS " in
         *" $k "*) ;;
@@ -2262,6 +2262,8 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   mapfile -t launch_args < <(agent_launch_args "$runtime")
   [ "${#launch_args[@]}" -eq 0 ] || AGENT_ARGS=("${launch_args[@]}" "${AGENT_ARGS[@]}")
 
+  # b302: the resume decision and a restart end or start what runs; the reads above must all have worked.
+  cel_read_gate || return $?
   # Core resumes its conversation across a restart, as the orchestrators do.
   local RESUME_SESSION="" RESTART_PANE=""
   _run_resume_resolve core core "$cwd" "$runtime" "$pane_opt" "$restart" "$fresh" "$force" "$dry" \
@@ -2283,6 +2285,8 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 
   local _REX_RELAUNCH _REX_GATEWAY_MODEL
   _REX_RELAUNCH="$(_run_rex_relaunch)"; _REX_GATEWAY_MODEL="$(_run_pooled_model "$model")"
+  # b302: the resume and the gateway's words read more; last thing before core is stopped or a pane is opened.
+  cel_read_gate || return $?
   local label=celestial/core
   if [ -n "$RESTART_PANE" ]; then
     _run_restart_in_place core "$RESTART_PANE" "$label" "$envprefix" "$dry_envprefix" "$prefix_required" "$dry" core "$runtime" "$cwd"
@@ -2574,6 +2578,7 @@ _run_sandbox_up() ( # provider name ws inbox-me repo-dir base-ref runtime env-ro
   # Refused before anything is made.
   for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
   bin="$(agent_get "$rt" bin)"
+  cel_read_gate || exit $?
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   # THE LAUNCH, written by this cel each time the agent starts - in a new
@@ -3161,6 +3166,7 @@ _run_restart_in_place() { # <role> <pane> <label> <envprefix> <dry-envprefix> <p
     [ "$src" != 0 ] || { rex_launch_settle "$agent_name" "$runtime" || src=$?; }
     case "$src" in
       0) return 0 ;;
+      75) return 75 ;; # a read that failed (cel_read_gate, which has said so): the agent was not stopped
       1) c_err "cel agent start $role --restart: $agent_name was stopped and its relaunch failed during startup; its Rex terminal was closed and nothing of $agent_name is running. $back" ;;
       *) c_err "cel agent start $role --restart: $agent_name was stopped and its relaunch failed during startup, and its Rex terminal could not be closed - close it (rex ls) first. $back" ;;
     esac
@@ -4190,12 +4196,24 @@ _run_member_worktree_retire() { # <wsdir> <team-dir> <alias>
   fi
 }
 
+# The end of a launch's read note. A launch that failed before it came to a gate (the reader's own status ended it, or a
+# setting it needed was missing) still says which file could not be read; a gate (75) has said so itself.
+_run_read_note_end() { # <the launch's status>
+  if [ "$1" -ne 0 ] && [ "$1" -ne 75 ] && [ -s "$CEL_READ_NOTE" ]; then cel_read_said ''; fi
+  rm -f -- "$CEL_READ_NOTE"
+}
+
 # One admission boundary for both terminal hosts. The lock spans the final
 # roster check and launch, so two concurrent Herdr/Rex starts cannot both
 # observe the product absent. A subshell owns the descriptor: every return
 # or refusal releases it without inheriting it into a Rex server's child.
 cmd_run() (
   local arg
+  # THE READ NOTE OF THIS LAUNCH (b302, lib/common.sh cel_read_gate): a file of its own, made before anything is
+  # read and removed when the launch ends. Shell variable only: an agent this launch starts does not inherit it.
+  CEL_READ_NOTE="${TMPDIR:-/tmp}/cel-read-note.$$.$BASHPID.$SRANDOM"
+  { : > "$CEL_READ_NOTE"; } 2>/dev/null || die "cel: nothing was started or ended - could not make the read note in ${TMPDIR:-/tmp}"
+  trap '_run_read_note_end "$?"' EXIT
   for arg in "$@"; do
     if [ "$arg" = --dry-run ]; then _cmd_run "$@"; return $?; fi
   done
@@ -4448,6 +4466,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       || die "cel agent start member: --member wants the alias cel team add gave the member, got '$member'"
     [ -z "$repo$product$pr$lane$pane_opt$handoff$profile$model_opt$thinking_opt$backend_opt" ] && [ "$force" = 0 ] \
       || die "cel agent start member: everything but --workspace, --team and --member comes from the member's row in team.json"
+    # b302: the spend is the first thing a member launch does; a read that failed stops it before the token is spent.
+    cel_read_gate || return $?
     [ "$dry_run" = 1 ] || _run_member_token_spend "$(run_team_dir "$wsdir" "$team")" "$member"
     _run_member_load "$wsdir" "$team" "$member"
     repo="$MEMBER_REPO"; product="$MEMBER_PRODUCT"; model_opt="$MEMBER_MODEL"
@@ -4604,6 +4624,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       runtime=pi
       ws_review_declared "$wsdir" \
         || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
+      # b302: the reviewer's first side effects (a pane, a recorded review, a stopped predecessor) come after this.
+      cel_read_gate || return $?
       local rproduct job_key review_author=""
       rproduct="$product"
       [ -n "$rproduct" ] || die "cel agent start reviewer --job: $repo is no product's repo here"
@@ -4673,6 +4695,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       runtime=pi
       ws_review_declared "$wsdir" \
         || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
+      # b302: the reviewer's first side effects (a pane, a recorded review, a stopped predecessor) come after this.
+      cel_read_gate || return $?
       local sproduct sdecl skind sfocus sabout sstopped sdir skey sseq sroster sreader sbudget sfacts swhy
       sproduct="$product"
       [ -n "$sproduct" ] || die "cel agent start reviewer --shared: $repo is no product's repo here"
@@ -4761,6 +4785,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       runtime=pi
       ws_review_declared "$wsdir" \
         || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
+      # b302: the reviewer's first side effects (a pane, a recorded review, a stopped predecessor) come after this.
+      cel_read_gate || return $?
       # A PLAIN `cel agent start reviewer` IS THE PR'S WHOLE SET: the plain reviewer,
       # then each extra one the review policy requires (_run_reviewer_set),
       # every one of them through the single launch below.
@@ -5338,6 +5364,11 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   envprefix="$(_run_launch_env "$env_role" "$wsdir" "$AGENT_ROLE_FILE" "$inbox_me" "$runtime")"
   local dry_envprefix="$envprefix" prefix_required=0
 
+  # b302: the reads so far must all have worked before the resume decision goes by them. It and the gateway's words
+  # read more, so the note is asked once more below, last thing before anything is ended or opened.
+  local _REX_RELAUNCH=""
+  case "$role" in orchestrator|lead) _REX_RELAUNCH="$(_run_rex_relaunch)" ;; esac
+  cel_read_gate || return $?
   local resume_session="" restart_pane=""
   if [ "$role" = orchestrator ] || [ "$role" = lead ]; then
     local RESUME_SESSION="" RESTART_PANE=""
@@ -5361,8 +5392,6 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     envprefix="$(_run_launch_env "$env_role" "$wsdir" "$AGENT_ROLE_FILE" "$inbox_me" "$runtime")"
     dry_envprefix="$envprefix"
   fi
-  local _REX_RELAUNCH=""
-  case "$role" in orchestrator|lead) _REX_RELAUNCH="$(_run_rex_relaunch)" ;; esac
   # A Claude lane: trusted folder and, for a fresh session, a first turn (see
   # _run_claude_trust_dir and _run_lane_kickoff). Trust is recorded before
   # any pane exists, on every path below - new pane, Rex, restart in place -
@@ -5462,6 +5491,9 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       member) _REX_TEAM="$team"; _REX_PRODUCT="$product" ;;
     esac
   fi
+  # b302: from here on an agent is stopped or a pane, session or sandbox opened. A read that failed since the first
+  # gate (how the runtime resumes a session, the gateway's words) stops the launch here, with everything as it was.
+  cel_read_gate || return $?
   # The terminal host is independent of runtime/profile/model. Existing
   # sessions keep their host; selecting Rex affects new sessions only.
   if [ -n "$restart_pane" ]; then
@@ -5745,6 +5777,13 @@ _run_verdict_signature() { # wsdir pid runtime backend
   printf '%s:%s:%s:%s' "$3" "$4" "$start" "${checksum//$'\n'/;}"
 }
 
+# b302: a read that failed while an agent was judged is no verdict. It is unknown, with the reason, and it is not
+# cached, so the next pass reads it again.
+_run_verdict_unread() { # <the gate's words, a file> sets _RUN_DETAIL
+  local why; why="$(grep -m1 '^cel: nothing was started or ended' "$1" 2>/dev/null)" || true
+  _RUN_DETAIL="could not be judged: ${why#cel: nothing was started or ended - could not read }"
+}
+
 # Current describes an observable launch matching the effective product plan,
 # not a fresh test of its hooks. Rewritten argv stays explicitly unknown. A
 # model the saved session already runs is not a difference (_run_kept_model);
@@ -5753,7 +5792,7 @@ _run_orch_verdict() { # ws role product name pane cwd runtime [session-file|-]
   local ws="$1" role="$2" p="$3" name="$4" pane="$5" cwd="$6" rt="$7" session="${8:--}"
   local -a argv
   local vfile k1 k2 k3 k4 l d saved_signature kept keep="" signature wsdir backend launch_role
-  local i exp act missing expected_rt
+  local i exp act missing expected_rt errf erc
   _RUN_LAUNCH=unknown; _RUN_DETAIL=""; _RUN_MODEL="-"
   if ! _run_pane_pid "$pane" "$cwd" "$rt"; then _RUN_DETAIL="$_RUN_WHY"; return 0; fi
   wsdir="$(registry_path "$ws" 2>/dev/null)" || { _RUN_DETAIL="workspace routing is unreadable"; return 0; }
@@ -5789,9 +5828,11 @@ _run_orch_verdict() { # ws role product name pane cwd runtime [session-file|-]
 "
     done < "$vfile"
   fi
-  exp="$(mktemp)"; act="$(mktemp)"
-  if ! _run_expected_launch "$exp" "$ws" "$launch_role" "$p" "$backend" >/dev/null 2>&1 || [ ! -s "$exp" ]; then
-    rm -f -- "$exp" "$act"; _RUN_DETAIL="canonical $launch_role/$backend launch plan is unavailable"; return 0
+  exp="$(mktemp)"; act="$(mktemp)"; errf="$exp.err"
+  _run_expected_launch "$exp" "$ws" "$launch_role" "$p" "$backend" >/dev/null 2>"$errf"; erc=$?
+  if [ "$erc" = 75 ]; then _run_verdict_unread "$errf"; rm -f -- "$exp" "$act" "$errf"; return 0; fi
+  if [ "$erc" != 0 ] || [ ! -s "$exp" ]; then
+    rm -f -- "$exp" "$act" "$errf"; _RUN_DETAIL="canonical $launch_role/$backend launch plan is unavailable"; return 0
   fi
   IFS= read -r -d '' expected_rt < "$exp"
   printf '%s\0' "${argv[@]}" > "$act"
@@ -5799,10 +5840,16 @@ _run_orch_verdict() { # ws role product name pane cwd runtime [session-file|-]
   if [ "$expected_rt" != "$rt" ]; then
     missing="runtime $rt differs from configured $expected_rt ($launch_role/$backend)"
   else
+    # b302: a kept model is told from a difference by the runtime's model flag, a read of its own
+    local CEL_READ_NOTE="$exp.note"; : > "$CEL_READ_NOTE"
     _run_kept_model "$rt" "$session" "$exp" "$act"
+    if ! cel_read_gate 2>"$errf"; then
+      _run_verdict_unread "$errf"; rm -f -- "$exp" "$act" "$errf" "$CEL_READ_NOTE"; return 0
+    fi
+    rm -f -- "$CEL_READ_NOTE"; CEL_READ_NOTE=""
     missing="$(run_launch_diff "$exp" "$act")"
   fi
-  rm -f -- "$exp" "$act"
+  rm -f -- "$exp" "$act" "$errf"
   if [ "$signature" != "$(_run_verdict_signature "$wsdir" "$_RUN_PID" "$rt" "$backend")" ]; then
     _RUN_DETAIL="routing or process evidence changed during observation"; return 0
   fi
@@ -5897,11 +5944,18 @@ run_orchestrator_rows() { # [only-ws] [roster-json] [record-sessions 1|0] [wsdir
 
 # One row per STALE orchestrator, for doctor and the steward:
 #   name<TAB>workspace<TAB>diff<TAB>restart-command<TAB>status<TAB>role<TAB>product
+# A launch line that could not be judged because a read failed (b302) is one row too, first field "unjudged", for the
+# steward's own log line: its detail is the read, not a difference, and it is never a stale row:
+#   unjudged<TAB>name<TAB>workspace<TAB>detail          (detail starts "could not be judged:")
+# One call answers both, so each verdict is worked out once.
 run_stale_orchestrators() {
   local name ws pane status since model launch detail cmd role product
   while IFS=$'\t' read -r name ws pane status since model launch detail cmd role product; do
-    [ "$launch" = stale ] || continue
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ws" "$detail" "$cmd" "$status" "$role" "$product"
+    case "$launch" in
+      stale) printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ws" "$detail" "$cmd" "$status" "$role" "$product" ;;
+      unknown)
+        case "$detail" in "could not be judged:"*) printf 'unjudged\t%s\t%s\t%s\n' "$name" "$ws" "$detail" ;; esac ;;
+    esac
   done < <(run_orchestrator_rows)
   return 0
 }

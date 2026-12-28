@@ -95,15 +95,20 @@ test_manifest_cache_sees_an_edit_that_keeps_size_and_mtime() {
 
 # One conversion per CHANGE, and only the current one kept: a read that finds
 # the text unchanged runs neither md5sum nor yq, and converting a new text
-# removes the conversion it supersedes.
+# removes the conversion it supersedes once that is ten minutes old (b302: a
+# reader may hold a fresh one's path; see lib/manifest.sh _manifest_json).
 test_manifest_cache_keeps_only_the_current_conversion_and_forks_nothing_on_a_hit() {
   local B; B="$(mktemp -d)"
   local CEL_MANIFEST="$B/agents.yaml" CEL_MANIFEST_CACHE="$B/cache"
   printf 'agents:\n  claude:\n    bin: aaaa\n' > "$CEL_MANIFEST"
   assert_eq "$(agent_get claude bin)" aaaa
+  printf 'agents:\n  claude:\n    bin: cccc\n' > "$CEL_MANIFEST"
+  assert_eq "$(agent_get claude bin)" cccc
+  touch -d '11 minutes ago' "$B"/cache/*
   printf 'agents:\n  claude:\n    bin: bbbb\n' > "$CEL_MANIFEST"
   assert_eq "$(agent_get claude bin)" bbbb
-  assert_eq "$(find "$B/cache" -name '*.json' | wc -l | tr -d ' ')" 1
+  # the pair just replaced stays, however old it is, for a reader that holds its path; the one before it goes
+  assert_eq "$(jq -r .agents.claude.bin "$B"/cache/*.json | sort | paste -sd' ')" "bbbb cccc"
   md5sum() { echo md5sum >> "$B/forks"; command md5sum "$@"; }
   yq() { echo yq >> "$B/forks"; command yq "$@"; }
   assert_eq "$(agent_get claude bin)" bbbb

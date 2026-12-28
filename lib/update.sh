@@ -1111,7 +1111,11 @@ _update_stale_orchestrators() { # <restart 0|1>
     # reason - never reported as missing every flag, and never restarted on a
     # guess.
     if [ "$launch" = unknown ]; then
-      printf '  %s (%s) launch line unknown: %s\n' "$name" "$ws" "$detail"
+      # b302: a read the launch line needs failed - it could not be judged, and why; nothing is restarted for it.
+      case "$detail" in
+        "could not be judged:"*) printf '  %s (%s) %s; nothing is restarted until its launch line can be read\n' "$name" "$ws" "$detail" ;;
+        *) printf '  %s (%s) launch line unknown: %s\n' "$name" "$ws" "$detail" ;;
+      esac
       continue
     fi
     printf '  %s (%s) runs an older launch line (%s) - %s\n' "$name" "$ws" "$detail" "$cmd"
