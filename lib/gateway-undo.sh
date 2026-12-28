@@ -5,11 +5,13 @@
 # needed: the gateway's management API and the config are enough.
 #
 # THE ORDER, so the old names come back as early as possible and any step can be cut:
-#   1. the record is read (pools-undo.json, else pools-applied.json, else the apply's pools-applying.json); a missing or
-#      unreadable one is said, and nothing changes
+#   1. the lock of an apply or an undo is taken without waiting (lib/gateway.sh gateway_pools_lock_file): a run that holds it is named and
+#      nothing changes. The record is read: the first prefix of every account in pools-undo.json, pools-applying.json and
+#      pools-applied.json, whichever are there; a missing or unreadable one is said, and nothing changes
 #   2. the list is said; a dry run ends here
 #   3. the question (a terminal, default no; --yes for a person who types it so)
-#   4. ONE rename: the record becomes pools-undo.json, so gateway_pools_applied is false from then on
+#   4. ONE write: the record becomes pools-undo.json (the first prefixes of every account in any record), and pools-applying.json and
+#      pools-applied.json are removed: neither is left behind, and gateway_pools_applied is false from then on
 #   5. the switch: force-model-prefix off on the RUNNING gateway (_gateway_force_prefix_set): a bare id is served from here
 #   6. the config is written in the gateway's layout, with the same value (it is not the step that changes it)
 #   7. each prefix is put back, one PATCH per account, each done one written down in the record; a PATCH that fails is named
@@ -39,11 +41,11 @@ _gwu_by_hand() {
 
 # THE ACCOUNTS, from the record and the vault: one row each, {id, file, pool, before, cur, action, why}. action is restore (a
 # PATCH puts its prefix back), already (it is back), or left (changed since the apply, gone, or added since: named, not touched).
-_gwu_plan() { # <record file>
-  local rec="$1" vault
+_gwu_plan() { # <accounts json: the first prefix of every account in the records>
+  local accounts="$1" vault
   vault="$(_gateway_pools_plan '{"pools":[]}')"
-  _GWU_ROWS="$(jq -nc --argjson v "$vault" --slurpfile r "$rec" '
-    ($r[0].accounts) as $ra
+  _GWU_ROWS="$(jq -nc --argjson v "$vault" --argjson ra "$accounts" '
+    $ra
     | ([$ra[] | . as $a | ([$v[] | select(.id == $a.id)][0]) as $c
         | if $c == null then {id: $a.id, file: null, pool: $a.pool, before: $a.prefix_before, cur: null, action: "left", why: "gone"}
           elif $c.prefix == $a.prefix_before then {id: $a.id, file: $c.file, pool: $a.pool, before: $a.prefix_before, cur: $c.prefix, action: "already", why: ""}
@@ -153,6 +155,14 @@ _gwu_mark_done() { # <undo file> <account id>
     || { rm -f "$tmp"; return 1; }
 }
 
+# THE UNDO'S RECORD, written whole (0600): the accounts' first prefixes (an accounts array), as one undo reads them.
+_gwu_write_record() { # <undo file> <accounts json>
+  local tmp
+  tmp="$(mktemp "$1.XXXXXX")" || return 1
+  jq -nc --argjson a "$2" '{accounts: $a}' >"$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$1" \
+    || { rm -f "$tmp"; return 1; }
+}
+
 _gwu_ask() {
   local ans=""
   printf 'Undo the gateway pools now? [y/N] ' >&2
@@ -163,6 +173,20 @@ _gwu_ask() {
 
 # cel gateway pools --undo: see the header. rc 0 only when the look says the names are back, or a dry run is valid.
 gateway_pools_undo() { # [--dry-run] [--json] [--yes]
+  # THE LOCK first, before anything is read: an apply or an undo that runs holds it, and this one changes nothing beside it. Released
+  # on every return. The undo's own children (curl, the agent list) do not keep it: only the apply's PATCHes do (gateway_pools_lock_file).
+  local rc=0 json=0 a
+  for a in "$@"; do [ "$a" = --json ] && json=1; done
+  if ! _gateway_pools_lock_take; then
+    _GWU_JSON=$json _GWU_REFUSED="" _GWU_ROWS='[]' _GWU_RESTARTS='[]'
+    _gwu_err "an apply (or an undo) is running - nothing changed; it ends by itself"
+    _gwu_json 1; return 1
+  fi
+  _gwu_run "$@" || rc=$?
+  _gateway_pools_lock_release
+  return "$rc"
+}
+_gwu_run() { # [--dry-run] [--json] [--yes]
   local dry=0 json=0 yes=0 a role rc=0 u src f applying rec resume=0 todo kept row id file before body mk
   while [ $# -gt 0 ]; do
     a="$1"
@@ -181,20 +205,16 @@ gateway_pools_undo() { # [--dry-run] [--json] [--yes]
     _gwu_json 1; return 1
   fi
   u="$(gateway_pools_undo_file)"; f="$(gateway_pools_applied_file)"; applying="$(gateway_pools_applying_file)"
-  if [ -f "$u" ]; then src="$u"; resume=1
-  elif [ -f "$f" ]; then src="$f"
-  elif [ -f "$applying" ]; then src="$applying"
-  else
+  resume=0; [ -f "$u" ] && resume=1
+  if [ "$resume" = 0 ] && [ ! -f "$f" ] && [ ! -f "$applying" ]; then
     _gwu_err "no record of an apply ($f is missing) - nothing changed. $(_gwu_by_hand)"
     _gwu_json 1; return 1
   fi
-  rec="$src"
-  if ! jq -e '(.accounts | type == "array") and all(.accounts[]; (.id | type == "string") and (.pool | type == "string") and (.prefix_before | type == "string"))' \
-      "$rec" >/dev/null 2>&1; then
-    _gwu_err "the record $rec cannot be read - nothing changed. $(_gwu_by_hand)"
-    _gwu_json 1; return 1
-  fi
-  _gwu_plan "$rec"
+  # THE FIRST PREFIXES OF EVERY ACCOUNT in any record there is (an undo in progress, the apply's, the applied one): one row each, the
+  # first record's row for an account in two. A record that cannot be read changes nothing.
+  accounts="$(_gateway_pools_first_rows "$u" "$applying" "$f")" \
+    || { _gwu_err "a record of the apply cannot be read ($u, $applying or $f) - nothing changed. $(_gwu_by_hand)"; _gwu_json 1; return 1; }
+  _gwu_plan "$accounts"
   if [ "$resume" = 1 ]; then _gwu_say "An undo was cut short: finishing it (the accounts already back are not touched again)."; fi
   _gwu_say_list
   todo="$(jq '[.[] | select(.action == "restore")] | length' <<<"$_GWU_ROWS")"
@@ -218,11 +238,12 @@ gateway_pools_undo() { # [--dry-run] [--json] [--yes]
   gateway_ready || { _gwu_err "the gateway is not answering on $(gateway_url) - nothing changed (cel gateway status)"; _gwu_json 1; return 1; }
   mk="$(_gateway_mgmt_key)"
   [ -n "$mk" ] || { _gwu_err "no management key - cel gateway install"; _gwu_json 1; return 1; }
-  # ONE rename: the record becomes the record of an undo in progress; gateway_pools_applied is false from here on.
+  # ONE WRITE, then the two others go: the undo's record holds the first prefixes of every account in any record (above), so neither
+  # the applied nor the apply's record is needed. gateway_pools_applied is false from here on.
   if [ "$resume" = 0 ]; then
-    mv -f "$src" "$u" || { _gwu_err "could not move $src aside - nothing changed"; _gwu_json 1; return 1; }
-    chmod 600 "$u"
+    _gwu_write_record "$u" "$accounts" || { _gwu_err "could not write $u - nothing changed"; _gwu_json 1; return 1; }
   fi
+  rm -f "$f" "$applying"
   # THE SWITCH on the running gateway, before the prefixes go back: a bare id is served from here.
   if ! _gateway_force_prefix_set false; then
     _gwu_err "the undo is NOT finished: $_GFP_WHY - run cel gateway pools --undo again"

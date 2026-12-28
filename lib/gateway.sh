@@ -2192,11 +2192,11 @@ gateway_pools_json() {
   # apply_waits is read from the plan the apply would make (the auth files and the pools above): no gateway call, and no
   # look at the auth files on a box whose pools are not applied
   ! gateway_pools_applied || waits="$(_gateway_apply_waits "$(_gateway_pools_plan "$out")")"
-  local undo_on=false; { [ -f "$(gateway_pools_undo_file)" ] || [ -f "$(gateway_pools_applying_file)" ]; } && undo_on=true
-  local sv cut=false; sv="$(gateway_served_json)"; [ -f "$(gateway_pools_applying_file)" ] && cut=true
-  printf '%s' "$out" | jq -c --argjson w "$waits" --argjson u "$undo_on" --argjson sv "$sv" --argjson cut "$cut" '.apply_waits = $w | .undo_in_progress = $u
+  local undo_on=false; [ -f "$(gateway_pools_undo_file)" ] && undo_on=true
+  local sv cut=false; sv="$(gateway_served_json)"; gateway_pools_applying_cut && cut=true
+  printf '%s' "$out" | jq -c --arg ways "$_GATEWAY_CUT_WAYS" --argjson w "$waits" --argjson u "$undo_on" --argjson sv "$sv" --argjson cut "$cut" '.apply_waits = $w | .undo_in_progress = $u
     | .served = $sv | .applying_cut = $cut
-    | if $cut then .warnings += [{field: "gateway.apply", line: "gateway.apply: an apply was cut off (pools-applying.json) - cel gateway pools --undo finishes it"}] else . end
+    | if $cut then .warnings += [{field: "gateway.apply", line: ("gateway.apply: an apply was cut off (pools-applying.json). That lasts " + $ways + ".")}] else . end
     | if $u then .warnings += [{field: "gateway.undo", line: "gateway.undo: an undo of the gateway pools is in progress - cel gateway pools --undo finishes it, and an apply waits until then"}] else . end'
 }
 
@@ -2264,8 +2264,10 @@ gateway_served_json() {
 # command that mends it; a gateway that does not answer is "not known"; an apply cut off (pools-applying.json) names the undo.
 gateway_pools_doctor_line() {
   local js sv
-  if [ -f "$(gateway_pools_applying_file)" ]; then
-    printf '  gateway pools: an apply was cut off (%s) - cel gateway pools --undo finishes it\n' "$(gateway_pools_applying_file)"
+  if gateway_pools_applying_cut; then
+    printf '  gateway pools: an apply was cut off (pools-applying.json). That lasts %s.\n' "$_GATEWAY_CUT_WAYS"
+  elif gateway_pools_locked; then
+    printf '  gateway pools: an apply or an undo is running - it ends by itself\n'
   fi
   js="$(gateway_pools_json 2>/dev/null)" \
     || { printf '  gateway pools: %s is unreadable - cel gateway pools --check\n' "$(cel_config_file)"; return 0; }
@@ -2298,6 +2300,27 @@ gateway_pools_undo_file() { printf '%s/pools-undo.json' "$(gateway_state_dir)"; 
 # The record of an apply that has begun and not finished: written before the first switch, renamed to pools-applied.json by
 # the apply's last step, so a cut apply leaves a record the undo can read.
 gateway_pools_applying_file() { printf '%s/pools-applying.json' "$(gateway_state_dir)"; }
+# THE LOCK OF AN APPLY OR AN UNDO: one file, taken without waiting by each from before its record is written until it ends. The kernel
+# frees it when the last descriptor on it closes. Two kinds of holder keep it on purpose. The apply's PATCHes run in the background and
+# inherit the descriptor: a killed apply's PATCHes may still land for ten seconds, so the lock is not free while one can, and the cut is
+# not shown until the last is over. The door the apply starts is given no descriptor (_gateway_door_bring_up): a process that outlives
+# the apply must not keep the next one out.
+gateway_pools_lock_file() { printf '%s/pools.lock' "$(gateway_state_dir)"; }
+# Takes the lock without waiting: rc 0 with its descriptor in _GWPL_FD; rc 1 when an apply or an undo holds it.
+_gateway_pools_lock_take() {
+  mkdir -p "$(gateway_state_dir)" || return 1
+  exec {_GWPL_FD}>"$(gateway_pools_lock_file)" || return 1
+  if flock -n "$_GWPL_FD"; then return 0; fi
+  exec {_GWPL_FD}>&-; _GWPL_FD=""
+  return 1
+}
+_gateway_pools_lock_release() { [ -n "${_GWPL_FD:-}" ] || return 0; exec {_GWPL_FD}>&-; _GWPL_FD=""; }
+# Is an apply or an undo holding the lock now? A shared probe (flock -s -n) is refused only by the exclusive lock, so probes never refuse
+# each other. A lock file that is not there is free.
+gateway_pools_locked() { local f; f="$(gateway_pools_lock_file)"; [ -e "$f" ] && ! flock -s -n "$f" true 2>/dev/null; }
+# THE ONE ANSWER TO "CUT OFF OR STILL RUNNING": apply, undo, json, doctor and the steward's look read this and nothing else. Cut off: the
+# apply's record is there and nothing holds the lock.
+gateway_pools_applying_cut() { [ -f "$(gateway_pools_applying_file)" ] && ! gateway_pools_locked; }
 
 # THE SWITCH ON THE RUNNING GATEWAY. A running gateway does not read a config file that is moved over the old one (measured on
 # cli-proxy-api 8.0.29: the file watcher is not reached), so force-model-prefix is changed through the management API, which
@@ -2331,8 +2354,11 @@ _gateway_force_prefix_set() {
 # serves no plain claude name and no name of another pool (the switch is on before any account moves, and no account is
 # switched off for the apply); an old omp/ name may still reach an account not yet moved, for 15 seconds at most in all.
 _GATEWAY_WINDOW_SECONDS=15
+# How a cut apply lasts, said in the same words wherever it is said (the window before Apply, the json warning, doctor, the refusal, the
+# Accounts page): until it is finished (apply again) or undone (cel gateway pools --undo).
+_GATEWAY_CUT_WAYS='until it is finished (apply again) or undone (cel gateway pools --undo)'
 _gateway_window_sentence() {
-  printf 'From the first account moved, the running gateway serves no plain claude name and no name of another pool; an old omp/ name may still reach an account not yet moved, for %s seconds at most in all. If the apply is cut off, that lasts until cel gateway pools --undo.' "$_GATEWAY_WINDOW_SECONDS"
+  printf 'From the first account moved, the running gateway serves no plain claude name and no name of another pool; an old omp/ name may still reach an account not yet moved, for %s seconds at most in all. If the apply is cut off, that lasts %s.' "$_GATEWAY_WINDOW_SECONDS" "$_GATEWAY_CUT_WAYS"
 }
 
 # THE LOOK'S LIMIT: a freshly started gateway lists its models after about four seconds, sometimes more (measured): the look
@@ -2489,7 +2515,8 @@ _gateway_door_bring_up() {
     || { _gwp_err "cannot write the door's policy from gateway.pools - nothing applied"; return 1; }
   svc_box_write cel-gateway-door "$(gateway_door_service_spec)" \
     || { _gwp_err "cannot register the door service - nothing applied"; return 1; }
-  svc_listening "$(gateway_door_port)" || svc_start "" cel-gateway-door >/dev/null 2>&1 || true
+  # the door gets no descriptor of the apply's lock: a process that outlives the apply must not hold it (gateway_pools_lock_file)
+  svc_listening "$(gateway_door_port)" || svc_start "" cel-gateway-door >/dev/null 2>&1 {_GWPL_FD}>&- || true
   while [ "$i" -lt 10 ]; do
     gateway_door_ready && return 0
     sleep 0.5; i=$((i + 1))
@@ -3412,10 +3439,12 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   # THE FIRST PREFIXES: a re-apply keeps the prefix_before each account's record already holds (the prefix it had before the
   # pools, not the pool it was moved from), so an undo gives every account back its first one. An unreadable record is refused
   # here, before any switch or PATCH: a re-apply cannot keep what it cannot read.
-  prev='[]'
-  if [ -f "$(gateway_pools_applied_file)" ]; then
-    prev="$(jq -c 'if (.accounts | type) == "array" then .accounts else error("no accounts") end' "$(gateway_pools_applied_file)" 2>/dev/null)" \
-      || { _gwp_err "$(gateway_pools_applied_file) cannot be read - nothing applied (docs/gateway.md, Undoing the pools)"; return 1; }
+  # A SECOND APPLY (from a cut one, or over an applied one that was cut) keeps the first prefixes: the cut record holds them for every
+  # account it names, and the applied record for an account only it holds. An unreadable one refuses here, before anything is changed.
+  prev="$(_gateway_pools_first_rows "$(gateway_pools_applying_file)" "$(gateway_pools_applied_file)")" \
+    || { _gwp_err "the record of an apply cannot be read ($(gateway_pools_applying_file) or $(gateway_pools_applied_file)) - nothing applied (docs/gateway.md, Undoing the pools)"; return 1; }
+  if [ -f "$(gateway_pools_applying_file)" ]; then
+    _gwp_say "this finishes an apply that was cut off (pools-applying.json): each account keeps the prefix it had before the first apply"
   fi
   # THE LIST, WORKED OUT AGAIN RIGHT BEFORE THE FIRST SWITCH: nothing is changed past a run, a sandbox agent or a source that has
   # come or gone since the owner was shown it. A box agent alone never changes the sum.
@@ -3491,6 +3520,19 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   return 1
 }
 
+# THE FIRST PREFIXES OF THE ACCOUNTS IN THE RECORDS GIVEN, in order (the first file's row wins for an account two of them hold): one
+# accounts array, {id, pool, prefix_before} a row. Only the files that are there are read. rc 1 when one of them cannot be read.
+_gateway_pools_first_rows() { # <record file>...
+  local f
+  local -a there=()
+  for f in "$@"; do [ -f "$f" ] && there+=("$f"); done
+  [ "${#there[@]}" -gt 0 ] || { printf '[]'; return 0; }
+  for f in "${there[@]}"; do
+    jq -e '(.accounts | type == "array") and all(.accounts[]; (.id | type == "string") and (.pool | type == "string") and (.prefix_before | type == "string"))' "$f" >/dev/null 2>&1 || return 1
+  done
+  jq -sc '[.[].accounts[]] | unique_by(.id)' "${there[@]}"
+}
+
 # THE RECORD, written atomically (0600): the applied account rows, each with the prefix it had before the pools (a re-apply keeps
 # the first one: $prev), and the pools by name. Args: <file> <plan json> <prev accounts json>.
 _gwp_write_record() {
@@ -3498,8 +3540,10 @@ _gwp_write_record() {
   tmp="$(mktemp "$1.XXXXXX")" || return 1
   if ! jq -n --argjson plan "$2" --argjson prev "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       '{applied_at: $at, pools: ($plan | group_by(.pool) | map({key: .[0].pool, value: map(.id)}) | from_entries),
-        accounts: [$plan[] | . as $p | ([$prev[] | select(.id == $p.id)][0]) as $o
-          | {id: $p.id, pool: $p.pool, prefix_before: (if $o == null then $p.prefix else $o.prefix_before end)}]}' >"$tmp" \
+        accounts: ([$plan[] | . as $p | ([$prev[] | select(.id == $p.id)][0]) as $o
+          | {id: $p.id, pool: $p.pool, prefix_before: (if $o == null then $p.prefix else $o.prefix_before end)}]
+          # an account the cut or applied record holds and this plan does not keeps its first prefix too (the undo leaves it alone)
+          + [$prev[] | . as $o | select(any($plan[]; .id == $o.id) | not) | {id: $o.id, pool: $o.pool, prefix_before: $o.prefix_before}])}' >"$tmp" \
      || ! chmod 600 "$tmp" || ! mv -f "$tmp" "$1"; then
     rm -f "$tmp"; return 1
   fi
@@ -3558,11 +3602,18 @@ gateway_pools_apply() { # [--dry-run] [--json] [--confirm <sum>]
   if [ -n "$role" ]; then
     _gwp_err "applying the gateway pools is the owner's, from his own shell - an agent ($role) may not; cel gateway pools --check and --json are open to agents"
     rc=1
-  elif [ -f "$(gateway_pools_undo_file)" ] || [ -f "$(gateway_pools_applying_file)" ]; then
-    _gwp_err "an undo, or an apply that was cut off, is in progress - finish it with cel gateway pools --undo, then apply"
+  elif ! _gateway_pools_lock_take; then
+    _gwp_err "an apply (or an undo) is running - nothing changed; it ends by itself"
     rc=1
   else
-    _gateway_pools_apply_run "$dry" || rc=1
+    # THE LOCK is held from here until the apply ends. Its PATCHes may keep it a little longer if this apply is killed (gateway_pools_lock_file).
+    if [ -f "$(gateway_pools_undo_file)" ]; then
+      _gwp_err "an undo was cut off (pools-undo.json) - finish it with cel gateway pools --undo, then apply"
+      rc=1
+    else
+      _gateway_pools_apply_run "$dry" || rc=1
+    fi
+    _gateway_pools_lock_release
   fi
   if [ "$json" = 1 ]; then
     jq -nc --argjson ok "$([ "$rc" = 0 ] && echo true || echo false)" \
