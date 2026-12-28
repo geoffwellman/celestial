@@ -23,6 +23,34 @@ die()    { c_err "$*"; exit 1; }
 # on with an empty value. A refusal from such a function is die_err instead: it
 # reaches the terminal, and the caller checks its value and never runs on with it empty.
 die_err() { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
+# THE READ NOTE (b302). A launch sets CEL_READ_NOTE to a file of its own (cmd_run in lib/run.sh). A reader that
+# FAILS - a file that is there and cannot be read or parsed - appends one line, "file: why", to it
+# (cel_read_failed). A file that is not there, a key that is absent or empty, and jq -e's status for null or
+# false are not failures. Only cel_read_gate reads the note, and a launch calls it before it starts or ends
+# anything, so a setting that could not be read stops the launch rather than standing in for an empty one.
+# Outside a launch there is no note and a failure is not recorded: such a command reads as it always did.
+cel_read_failed() { # <file> <why>
+  [ -n "${CEL_READ_NOTE:-}" ] || return 0
+  printf '%s: %s\n' "$1" "$2" >> "$CEL_READ_NOTE" 2>/dev/null || true
+}
+# Why, from the reader's status: jq's 5 is a key of another type than the one read (a number where a map belongs).
+cel_read_why() { # <status>
+  case "$1" in 5) printf 'a key in it has the wrong type' ;; *) printf 'could not be read (exit %s)' "$1" ;; esac
+}
+# The note as one line, after <words>, on standard error: each file and reason once, however many reads failed on it.
+cel_read_said() { # <words>
+  local line joined=""
+  while IFS= read -r line; do
+    case "; $joined; " in *"; $line; "*) ;; *) joined="${joined:+$joined; }$line" ;; esac
+  done < "$CEL_READ_NOTE"
+  printf 'cel: %scould not read %s\n' "$1" "$joined" >&2
+}
+# 75 and one line on standard error when a read failed in this launch, 0 when none did.
+cel_read_gate() {
+  [ -n "${CEL_READ_NOTE:-}" ] && [ -s "$CEL_READ_NOTE" ] || return 0
+  cel_read_said 'nothing was started or ended - '
+  return 75
+}
 
 # THE SUITE NEVER REACHES A LIVE AGENT HOST. tests/run.sh sets CEL_SUITE_FENCE
 # to its run's own directory. Under it, the programs that start agents or talk

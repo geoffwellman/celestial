@@ -66,7 +66,7 @@ _sub_classes_json() {
 _sub_section() {
   local f; f="$(cel_config_file)"
   [ -f "$f" ] || { printf '{}'; return 0; }
-  yq -c 'if (.subagents | type) == "object" then .subagents else {} end' "$f" 2>/dev/null || printf '{}'
+  cel_config_yq -c 'if (.subagents | type) == "object" then .subagents else {} end' "$f" 2>/dev/null || printf '{}'
 }
 
 # <section JSON> <prefix> -> {class: model} for each class with a value under <prefix><class>: "" for the box default,

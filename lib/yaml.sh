@@ -18,10 +18,11 @@
 # mktemp makes entries 0600 where a redirect used the umask. The cache is
 # per user ($XDG_CACHE_HOME, or a private mktemp -d from cel agent start), never
 # shared, so owner-only is the right mode.
-_yaml_cache_put() { # <out> <fresh> <converter...> - converter's stdout becomes <out>
-  local out="$1" fresh="$2" tmp; shift 2
+_yaml_cache_put() { # <out> <fresh> <converter...> - converter's stdout becomes <out>; its failure is this one's status
+  local out="$1" fresh="$2" tmp rc=0; shift 2
   tmp="$(mktemp "$out.tmp.XXXXXX" 2>/dev/null)" || return 1
-  if ! "$@" > "$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+  "$@" > "$tmp" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$tmp"; return "$rc"; fi
   mv -f "$tmp" "$out" 2>/dev/null && return 0
   rm -f "$tmp"
   [ -z "$fresh" ] && [ -s "$out" ] && jq -e . "$out" >/dev/null 2>&1
@@ -124,12 +125,42 @@ _yaml_pin() { # <producer> <file>
   done
   return 1
 }
+# A READ THAT FAILS IS NOTED (b302, lib/common.sh cel_read_failed). A file that is there and cannot be converted
+# is a failed read; a file that is not there is not (an optional overlay). jq's -e statuses 1 and 4 mean "null,
+# false or no output" and are answers, not failures; any other status is.
+#
+# A MISTAKE IN workspace.local.yaml IS NOT A FAILED READ. That file is one login's own, with no CI: a mistake in it
+# costs its overrides, never a launch (_ws_effective_json, docs/gateway.md). So its text not being YAML, and jq's
+# status 5 (a key of the wrong shape), are not noted; the same file failing for any other reason is.
+_yaml_jq_ok() { # <jq status> <file>
+  case "$1" in 0|1|4) return 0 ;; 5) [ "${2##*/}" != workspace.local.yaml ] || return 0 ;; esac
+  cel_read_failed "$2" "$(cel_read_why "$1")"
+}
+_yaml_read_failed() { # <file>: a file that is there, and could not be converted
+  [ -n "${CEL_READ_NOTE:-}" ] && [ -e "$1" ] || return 0
+  if [ "${1##*/}" = workspace.local.yaml ] && _yaml_text_is_wrong "$1"; then return 0; fi
+  cel_read_failed "$1" "could not be read or parsed"
+}
+# The files a merged view is made of, as a refusal names them: a key that is wrong in it may stand in either.
+_yaml_ws_shown() { # <wsdir>
+  printf '%s/workspace.yaml' "$1"
+  [ ! -f "$1/workspace.local.yaml" ] || printf ' with workspace.local.yaml'
+}
+# yq's status is 1 for a text that is not YAML and for a jq it could not start, so its words are read: the YAML
+# parser's own errors say where in the file they are, or that the text does not decode.
+_yaml_text_is_wrong() { # <file>
+  local said
+  said="$(yq -c . "$1" 2>&1 >/dev/null)" && return 1
+  case "$said" in *' in "'*'", line '[0-9]*|*' in "'*'", position '[0-9]*|*UnicodeDecodeError:*) return 0 ;; esac
+  return 1
+}
 _yqr() { # <jq args...> <file>   - the shape every read call here already has
   local -a args=("$@"); local file="${args[-1]}"; unset 'args[-1]'
-  _yaml_pin _yaml_json "$file" || return 1
+  _yaml_pin _yaml_json "$file" || { _yaml_read_failed "$file"; return 1; }
   local fd="$_YAML_PIN_FD" rc=0
   jq "${args[@]}" <&"$fd" || rc=$?
   exec {fd}<&-
+  _yaml_jq_ok "$rc" "$file"
   return "$rc"
 }
 # THE ONE READER RULE. Every caller that reads a cache entry runs its command through _yaml_with: the entry
@@ -141,7 +172,7 @@ _yaml_with() { # <producer> <file> <command...>
   local produce="$1" file="$2" fd rc=0 a placed=0
   local -a argv=()
   shift 2
-  _yaml_pin "$produce" "$file" || return 1
+  _yaml_pin "$produce" "$file" || { _yaml_read_failed "$file"; return 1; }
   fd="$_YAML_PIN_FD"
   for a in "$@"; do
     if [ "$a" = %FILE% ]; then argv+=("/dev/fd/$fd"); placed=1; else argv+=("$a"); fi
@@ -149,6 +180,8 @@ _yaml_with() { # <producer> <file> <command...>
   [ "$placed" = 1 ] || argv+=("/dev/fd/$fd")
   "${argv[@]}" || rc=$?
   exec {fd}<&-
+  if [ "$rc" -ne 0 ] && [ "$produce" = _ws_effective_json ]; then file="$(_yaml_ws_shown "$file")"; fi
+  _yaml_jq_ok "$rc" "$file"
   return "$rc"
 }
 
@@ -185,6 +218,7 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
   # every caller via command substitution - c_warn must go to stderr here or
   # the warning text lands IN the path and every subsequent read breaks too.
   localj="$(_yaml_json "$localf")" || {
+    _yaml_read_failed "$localf"
     c_warn "$wsdir/workspace.local.yaml is not valid YAML - ignoring it, using workspace.yaml alone" >&2
     printf '%s' "$basej"; return 0
   }
@@ -210,7 +244,7 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
     # moment, and an open descriptor keeps its text whole while the merge reads it.
     _yaml_pin _yaml_json "$base" || return 1
     fb="$_YAML_PIN_FD"
-    _yaml_pin _yaml_json "$localf" || { exec {fb}<&-; return 1; }
+    _yaml_pin _yaml_json "$localf" || { exec {fb}<&-; _yaml_read_failed "$localf"; return 1; }
     fl="$_YAML_PIN_FD"
     _yaml_cache_put "$out" "$fresh" jq -s --arg deflt "$deflt" '
       .[0] as $b | .[1] as $l |
@@ -256,6 +290,8 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
       # person on every teammate'"'"'s box, so only the local file'"'"'s counts.
       | (if $l.me != null then .me = $l.me else del(.me) end)
     ' /dev/fd/"$fb" /dev/fd/"$fl" || {
+      # jq's 5 is the file's own mistake; any other status is a merge that could not be made (no -e here, so 1 is one)
+      local mrc=$?; [ "$mrc" -eq 5 ] || cel_read_failed "$localf" "$(cel_read_why "$mrc")"
       exec {fb}<&- {fl}<&-
       # Valid YAML of the wrong shape (`role_profiles: []`) fails the merge;
       # like a parse error, it costs the override, not the box's routing.
@@ -280,9 +316,10 @@ _yaml_set_top_key() { # <file> <key> <json list>
 }
 _yqr_ws() { # <jq args...> <wsdir>   - _yqr, but over the merged local view
   local -a args=("$@"); local wsdir="${args[-1]}"; unset 'args[-1]'
-  _yaml_pin _ws_effective_json "$wsdir" || return 1
+  _yaml_pin _ws_effective_json "$wsdir" || { _yaml_read_failed "$wsdir/workspace.yaml"; return 1; }
   local fd="$_YAML_PIN_FD" rc=0
   jq "${args[@]}" <&"$fd" || rc=$?
   exec {fd}<&-
+  [ "$rc" -eq 0 ] || _yaml_jq_ok "$rc" "$(_yaml_ws_shown "$wsdir")"
   return "$rc"
 }

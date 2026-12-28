@@ -1,0 +1,4 @@
+### Fixed
+- A launch no longer goes on with a setting it could not read. When a file that is there cannot be read or parsed (agents.yaml, workspace.yaml, workspace.local.yaml, config.yaml), `cel agent start`, restarts, resumes and dry runs stop before anything is started, resumed or ended, and say which file and why (exit 75). A file that is not there, or a key that is empty, still means none, and a mistake in workspace.local.yaml still costs its overrides, with a warning, and not the launch.
+- `cel update`, `cel doctor` and the steward say "could not be judged" for an orchestrator whose launch line could not be read, instead of "older launch line". The steward does not raise, restart or record that agent; it says so in its log and looks again on its next pass.
+- A manifest cache entry that a reader was just handed is no longer removed by the next conversion of a changed agents.yaml; a read that lost that race returned an empty launch line.
