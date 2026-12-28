@@ -267,9 +267,27 @@ account with the prefix it has and the pool it would get, and changes nothing.
   only by that pool's accounts. Codex accounts are not touched;
 - writes `pools-applied.json` (0600, account ids and pools only) in the
   gateway's state directory;
-- rewrites the config with `force-model-prefix: true`, so an unprefixed claude
-  id is refused (`unknown provider for model claude-...`) - Codex ids are still
-  served plain;
+- switches `force-model-prefix` on the RUNNING gateway, before the first PATCH, with
+  its management API (`PUT /v0/management/force-model-prefix {"value": true}`) and
+  reads it back. Why the switch and not the file: a running gateway does not read a
+  config file moved over its own (measured on cli-proxy-api 8.0.29, claude-facts/q12),
+  so after an apply made by rewriting the file a plain `claude-...` id was still served.
+  The config file is written afterwards in the gateway's layout, with the same value;
+  it is never the step that changes it. An unprefixed claude id is then refused
+  (`unknown provider for model claude-...`) - Codex ids are still
+  served plain. The order keeps no gap: the switch first (plain names refused), then
+  the prefixes (`omp/` is served once its account is patched, then `<pool>/`). A
+  switch the gateway refuses changes nothing; a PATCH that fails puts back the
+  accounts already patched and the switch, and names what it could not put back;
+- ends on a look: `/v1/models` is read with a limit until it lists each pool's ids and
+  no bare claude id. Only then is the apply said done; if the limit passes, the last
+  line says what is still served and to restart the gateway;
+- the record stays in `pools-applying.json` until the last step, so a cut apply can be
+  undone;
+- also writes the config (`force-model-prefix: true`) so the file matches the switch, and
+  `cel gateway install` keeps it so. (The other writers of the file - refresh, install and
+  rotate-key - still do not switch the running gateway; `cel gateway refresh` does not
+  take the file, see docs.)
 - forgets the steward's kept model catalog: the bare claude ids become pool ids
   on purpose.
 
@@ -617,8 +635,10 @@ named and left alone. `cel gateway pools --undo` asks on a terminal (default no;
 - moves `pools-applied.json` aside to `pools-undo.json` in one rename, so the
   pools read as not applied from then on, and a second apply refuses until the
   undo is finished;
-- rewrites the config with `force-model-prefix: false`: from then on a bare id is
-  served;
+- switches `force-model-prefix` off on the running gateway (the same management switch as
+  the apply), so a bare id is served from then on, then writes the config with the same
+  value. The order: the switch, the config, then each prefix back, then the look; the look
+  is what says the undo is done;
 - puts each prefix back, one management PATCH per account, writing down each one
   that is done. A PATCH that fails is named and the others go on;
 - forgets the kept model catalog and refreshes pi's and omp's model files, then
