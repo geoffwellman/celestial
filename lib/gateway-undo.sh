@@ -116,6 +116,7 @@ _gwu_restarts() { # <kept prefixes json>
   local -a ms
   # A list that cannot be read is said: without a word, "no agent named" would read as "no agent to restart".
   box="$(_gateway_box_rows 2>/dev/null)" || { box=""; out="$(jq -c '. + [{name: "", core: 0, text: "cel agent list cannot be read, so which agents have to be restarted is not known: after the undo, look at each agent that runs Claude"}]' <<<"$out")"; }
+  box="$(_gateway_rows_sessions <<<"$box")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     name="$(jq -r '.name // ""' <<<"$row")"; rt="$(jq -r '.agent // ""' <<<"$row")"

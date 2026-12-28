@@ -2901,16 +2901,30 @@ _gateway_row_route() { # <row json> <the profile its line names, or ""> <workspa
 
 # The model an omp or pi agent's running process has shown in its session (session_model_now), or nothing: another runtime, a
 # session that cannot be read, a process that has answered nothing yet, or a row that does not say when its process began.
+# A row that _gateway_rows_sessions has read keeps the answer (session_model), so that one list reads each session once.
 _gateway_row_session() { # <row json>
-  local rt f ticks boot
-  IFS=$'\x1f' read -r rt f ticks < <(jq -r '[(.agent // ""), (.agent_session | if type == "object" then (.value // "") else "" end | tostring),
-    (.pid_start // "" | tostring)] | join("\u001f")' <<<"$1")
+  local rt f ticks boot known
+  IFS=$'\x1f' read -r rt f ticks known < <(jq -r '[(.agent // ""), (.agent_session | if type == "object" then (.value // "") else "" end | tostring),
+    (.pid_start // "" | tostring), (if has("session_model") then "=" + (.session_model // "") else "" end)] | join("\u001f")' <<<"$1")
   case "$rt" in omp|pi) ;; *) return 0 ;; esac
+  if [ -n "$known" ]; then printf '%s' "${known#=}"; return 0; fi
   [ -n "$f" ] && [[ "$ticks" =~ ^[0-9]+$ ]] || return 0
   boot="$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null)"; [ -n "$boot" ] || return 0
   declare -F session_model_now >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/session-model.sh"
   # a second less: the kernel gives the time of its boot in whole seconds
   session_model_now "$f" "$((boot + ticks / $(getconf CLK_TCK) - 1))"
+}
+
+# The box rows on stdin, each omp and pi one with its session's model, "" when its line has to answer.
+_gateway_rows_sessions() {
+  local row
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    case "$(jq -r '.agent // ""' <<<"$row")" in
+      omp|pi) jq -c --arg m "$(_gateway_row_session "$row")" '.session_model = $m' <<<"$row" ;;
+      *) printf '%s\n' "$row" ;;
+    esac
+  done
 }
 
 # What a box agent runs, in the words of _gateway_row_line_spelling. THE SESSION COMES BEFORE THE LINE: the owner can choose
@@ -3058,7 +3072,7 @@ _gwa_launch_model() { # <spelling> <runtime>
 _gateway_affected_compute() { # <plan json>
   declare -F claude_route_read >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
   local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp named switched refused row name rt ws wsn words text
-  local line stops sbrs sid sag sws sst smodels rids rmodels unk what to
+  local line stops sbrs sid sag sws sst smodels rids rmodels unk what to by_line=""
   keep="$(_gateway_plan_pools "$plan")"
   # the owner's settings file, before the agents: one that takes its route from it is judged on his new lines too
   local ownr _GWA_OWNER_AFTER=""
@@ -3066,7 +3080,7 @@ _gateway_affected_compute() { # <plan json>
   [ -n "$ownr" ] || ownr='{"path":null,"state":"unreadable"}'
   [ "$(jq -r '.wants // empty' <<<"$ownr")" != lines ] || _GWA_OWNER_AFTER="$(jq -c .layer_after <<<"$ownr")"
   _GWA_RUNS=() _GWA_SBX=() _GWA_AGT=() _GWA_UNREAD=() _GWA_REFUSALS=()
-  if out="$(_gateway_box_rows)"; then box="$out"; else _gwa_unread_add "the box's agents" "cel agent list cannot be read"; fi
+  if out="$(_gateway_box_rows)"; then box="$(_gateway_rows_sessions <<<"$out")"; else _gwa_unread_add "the box's agents" "cel agent list cannot be read"; fi
   while IFS=$'\x1f' read -r a b c d e; do
     [ -n "$a" ] || continue
     if [ "$a" = unreadable ]; then _gwa_unread_add "sandbox receipt $b" "it is not JSON, so its sandbox cannot be read"; continue; fi
@@ -3139,6 +3153,8 @@ _gateway_affected_compute() { # <plan json>
     if [ "$rt" = claude ] && [ -n "$(jq -r '.pid // empty' <<<"$row")" ]; then _gwa_claude_row "$row" "$keep"; continue; fi
     IFS=$'\x1f' read -r verdict sp < <(_gateway_box_verdict "$row" "$keep")
     ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
+    # served or not, an agent whose session has not answered was judged by its launch line, and that is said
+    case "$rt" in omp|pi) [ "$verdict" = unknown ] || [ -n "$(_gateway_row_session "$row")" ] || by_line+="${by_line:+, }$name" ;; esac
     case "$verdict" in
       unknown) _gwa_unread_add "agent $name" "its model is not recorded" ;;
       refused)
@@ -3209,8 +3225,9 @@ _gateway_affected_compute() { # <plan json>
   j_unr="$(_gwa_arr_json "${_GWA_UNREAD[@]+"${_GWA_UNREAD[@]}"}")"
   _GWP_AFFECTED="$(jq -nc --argjson runs "$j_runs" --argjson sandboxes "$j_sbx" --argjson agents "$j_agt" --argjson unread "$j_unr" \
     --argjson programs "$j_progs" --argjson requests "$j_req" --argjson cannot "$j_cannot" \
-    --argjson refusals "$j_refusals" --argjson owner "$ownr" --argjson sessions "$sess" --argjson projects "$projs" \
+    --argjson refusals "$j_refusals" --argjson owner "$ownr" --argjson sessions "$sess" --argjson projects "$projs" --arg line "$by_line" \
     '{runs: $runs, sandboxes: $sandboxes, agents: $agents, unread: $unread, programs: $programs, requests: $requests, cannot_tell: $cannot,
+      by_line: (if $line == "" then null else "Judged by the launch line, since no answer of the session since the agent started can be read: \($line). A model chosen there since then is not seen." end),
       refusals: $refusals, owner_file: ($owner | del(.layer_after)), claude_sessions: $sessions, project_files: $projects}')"
   _GWP_AFFECTED="$(jq -c --argjson c "$(_gwa_claude_words)" '.claude = $c' <<<"$_GWP_AFFECTED")"
   # the sum leaves out each sandbox's state (an idle stop is not a change to the list the owner was shown) and each program's pid and
@@ -3395,7 +3412,7 @@ _gwa_say_list() { # <heading>
     _gwp_say "$1"
     while IFS= read -r t; do _gwp_say "  $t"; done < <(jq -r '(.runs + .sandboxes + .programs + .unread + .agents)[].text' <<<"$_GWP_AFFECTED")
   fi
-  while IFS= read -r t; do _gwp_say "$t"; done < <(jq -r '(.requests.text // empty), (.cannot_tell // empty)' <<<"$_GWP_AFFECTED")
+  while IFS= read -r t; do _gwp_say "$t"; done < <(jq -r '(.requests.text // empty), (.cannot_tell // empty), (.by_line // empty)' <<<"$_GWP_AFFECTED")
 }
 
 # The box agents that need a restart, by name with the restart each needs - before the apply and after it.

@@ -188,7 +188,7 @@ test_gateway_apply_judges_an_agent_by_the_model_its_session_runs() {
   assert_eq "$(jq -c '[.affected.agents[] | [.name, .model, .restart]] | sort' <<<"$js")" \
     '[["a-switch","ompgw-claude/claude-opus-5-6","cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart"],["c-dark","ompgw-claude/claude-opus-5-6","cel agent start orchestrator --product alpha --restart"]]' \
     || { _ga_teardown; return 1; }
-  assert_eq "$(jq -c .affected.unread <<<"$js")" '[]' || { _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.unread, .affected.by_line]' <<<"$js")" '[[],null]' || { _ga_teardown; return 1; }
   _ga_teardown
 }
 
@@ -201,6 +201,10 @@ test_gateway_apply_takes_no_model_from_before_the_process_began() {
   _ga_session b-pi "$(_ga_said ompgw-claude claude-opus-5-6 '-1 hour')"
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
   assert_eq "$(jq -c '[.affected.agents, .affected.unread]' <<<"$js")" '[[],[]]' || { _ga_teardown; return 1; }
+  # and the owner is told that its line had to answer, in the JSON and on the terminal, which asks him nothing for it
+  assert_eq "$(jq -r '[.affected.by_line, .needs_confirm] | map(tostring) | join("|")' <<<"$js")" \
+    "Judged by the launch line, since no answer of the session since the agent started can be read: b-pi. A model chosen there since then is not seen.|false" || { _ga_teardown; return 1; }
+  assert_contains "$(cmd_gateway pools --apply --dry-run 2>&1)" "since no answer of the session since the agent started can be read: b-pi." || { _ga_teardown; return 1; }
   _ga_teardown
 }
 
