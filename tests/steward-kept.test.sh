@@ -105,10 +105,12 @@ test_team_answer_is_read_again_when_its_state_record_goes() {
 # a second before.
 test_team_answer_is_read_again_when_a_reservation_comes_due() {
   _kt_fixture || return 1
-  # the member's reservation is 500 s old at N, so it comes due at N+100 (its created time plus 600 s)
+  # the member's reservation is about 500 s old at N, and comes due 600 s after it was made
+  local made=$((_KT_N - 500)) rc=0; local due=$((made + 600))
   printf '{"feature":"checkout","product":"bundle","lead":"bundle-orch","members":[{"alias":"bundle-checkout-builder","role":"builder","state":"reserved","created":"%s"}]}\n' \
-    "$(_kt_iso $((_KT_N - 500)))" > "$_KT_DIR/team.json"
-  local due=$((_KT_N + 100)) rc=0
+    "$(_kt_iso "$made")" > "$_KT_DIR/team.json"
+  # N again after this write: an answer read in the second its input changed is not kept
+  sleep 1.1; _KT_N="$(( $(date +%s) + 1 ))"
   _kt_answer "$_KT_N"
   [[ "$_TEAM_OUT" != *"reserved"* ]] || { echo "a reservation not yet overdue was said" >&2; rc=1; }
   _kt_answer "$((due - 1))"; [ "$(_kt_reads)" = 1 ] || { echo "read again a second early" >&2; rc=1; }
