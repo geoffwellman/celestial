@@ -607,12 +607,48 @@ Both are the owner's: cel refuses
 an agent, and an agent's request to either dashboard door is refused. The screen
 says whether the saved pools are applied or waiting to be applied.
 
-**Undoing it.** Delete `pools-applied.json` and run `cel gateway refresh`: the
-config says `force-model-prefix: false` again and launches spell what they did
-before. The accounts keep their pool prefixes, so put each back to the
-`prefix_before` the file recorded (the `omp` prefix of `cel gateway omp-scope`)
-in the management panel (`cel gateway panel`) before deleting the file, then
-restart any agent launched on a pool id.
+**Undoing the pools.** `cel gateway pools --undo --dry-run` says what it would
+change and changes nothing: each claude account with the prefix it has and the
+one it goes back to (the `prefix_before` the apply recorded, `omp` for an
+omp-scope account), any account changed or added since the apply, and any gone,
+named and left alone. `cel gateway pools --undo` asks on a terminal (default no;
+`--yes` skips the question). It then:
+
+- moves `pools-applied.json` aside to `pools-undo.json` in one rename, so the
+  pools read as not applied from then on, and a second apply refuses until the
+  undo is finished;
+- rewrites the config with `force-model-prefix: false`: from then on a bare id is
+  served;
+- puts each prefix back, one management PATCH per account, writing down each one
+  that is done. A PATCH that fails is named and the others go on;
+- forgets the kept model catalog and refreshes pi's and omp's model files, then
+  removes `pools-undo.json`.
+
+A run cut short leaves `pools-undo.json` behind; the next `cel gateway pools
+--undo` finds it and finishes, and says which accounts were already back. Nothing
+here needs a model, an agent or the dashboard: the old names are served again as
+soon as the config and the prefixes are back, and the command says when.
+
+The door is not used after an undo: a launch goes to the gateway itself with its
+key, as before the pools. The door service keeps running and stands idle; its code
+and its policy are untouched. An agent still sending through it names a pool the
+gateway no longer serves, so it is restarted, not fenced. The next
+`cel gateway pools --apply` rewrites the door's policy before it uses the door again.
+
+After the undo the command names the agents to restart, core first, each with
+its own line, respelled for the pools being off: Claude Code takes the bare id,
+omp `celgw/omp/<id>` (its omp-scope route, which needs an account with the omp
+prefix: the one `prefix_before` gives back), and Pi `ompgw-claude/<id>`. A lane
+keeps its model in its folder's `launch-model` file; its line carries the
+respelled `--model`, which a launch reads first. The by-hand way, for a record
+that is missing or cannot be read: in the management panel put each claude
+account back to the prefix it had before the apply, then set
+`force-model-prefix` to false with `cel gateway refresh`.
+
+A second apply after an undo works as the first did: the record is written again,
+and a re-apply keeps each account's first `prefix_before` (the prefix it had before
+the pools, not the pool it was moved from), so the next undo returns every account
+to that first prefix.
 
 **Quota per pool.** No provider window is per pool, so once `gateway.pools` is
 set `cel quota` shows each pool as its member accounts' windows plus the
