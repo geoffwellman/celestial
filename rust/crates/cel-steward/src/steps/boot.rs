@@ -32,12 +32,15 @@ pub(crate) fn tailnet_binds(t: &mut Tick) -> End {
 }
 
 /// THE GATEWAY'S OTHER CALLERS (lib/gateway.sh gateway_callers_tick): once pools are applied, a look an hour, and its mail to core once
-/// per apply. Before the apply nothing is started: the applied file is checked here, so a box that has not applied pays for no bash.
+/// per apply. A cut apply (pools-applying.json) is looked at on every pass instead, so its mail goes at the next one. Before any apply
+/// nothing is started: the records are checked here, so a box that has not applied pays for no bash. The shell decides whether an apply
+/// is cut off (nothing holds its lock) or still running, and says nothing for a running one.
 pub(crate) fn gateway_callers(t: &mut Tick) -> End {
-    if !gateway_pools_applied_in(&gateway_state_dir()) {
+    let dir = gateway_state_dir();
+    if !gateway_pools_applied_in(&dir) && !gateway_pools_applying_in(&dir) {
         return done(Ok(()));
     }
-    if !t.state.due("gateway-callers", 3600) {
+    if !gateway_pools_applying_in(&dir) && !t.state.due("gateway-callers", 3600) {
         return done(Ok(()));
     }
     done(gateway_callers_run(t))
@@ -88,6 +91,12 @@ fn gateway_state_dir() -> PathBuf {
 /// True when the apply has written its record in `dir` (lib/gateway.sh gateway_pools_applied_file). Only the file is stat'ed.
 pub(crate) fn gateway_pools_applied_in(dir: &Path) -> bool {
     dir.join("pools-applied.json").is_file()
+}
+
+/// True when an apply has written its record and has not finished it (lib/gateway.sh gateway_pools_applying_file): cut off, or still
+/// running. Only the file is stat'ed.
+pub(crate) fn gateway_pools_applying_in(dir: &Path) -> bool {
+    dir.join("pools-applying.json").is_file()
 }
 
 fn relay(t: &mut Tick, f: &str, group: &str) -> Step<()> {

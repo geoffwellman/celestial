@@ -1426,13 +1426,13 @@ _guard_gateway_pools() { # <command> -> 0 when a piece saves or applies the gate
   while IFS= read -r seg || [ -n "$seg" ]; do
     [[ "$seg" =~ (^|[\ /])cel\ gateway\ pools( |$) ]] || continue
     rest="${seg#*gateway pools}"
-    [[ "$rest" =~ (^|\ )--apply(=|\ |$) ]] && return 0
+    [[ "$rest" =~ (^|\ )--(apply|undo)(=|\ |$) ]] && return 0
     [[ "$rest" =~ (^|\ )set(\ |$) ]] || continue
     [[ "$rest" =~ (^|\ )--(check|dry-run)(=|\ |$) ]] || return 0
   done < <(_guard_segments "$1")
   return 1
 }
-_GUARD_GATEWAY_POOLS_DENY='deny saving or applying the gateway pools (cel gateway pools set, cel gateway pools --apply) is the owner'"'"'s action, from his own shell - an agent checks a draft with cel gateway pools set --check and reads them with cel gateway pools --json, then asks the owner'
+_GUARD_GATEWAY_POOLS_DENY='deny saving, applying or undoing the gateway pools (cel gateway pools set, cel gateway pools --apply, cel gateway pools --undo) is the owner'"'"'s action, from his own shell - an agent checks a draft with cel gateway pools set --check and reads them with cel gateway pools --json, then asks the owner'
 # SWITCHING A GATEWAY ACCOUNT ON OR OFF IS THE OWNER'S (cel gateway account on|off <id>
 # without --check): it decides which account the gateway serves, and so which pool's
 # agents can bill it. --check reads the same and changes nothing, so it stays open.

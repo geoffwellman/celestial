@@ -612,3 +612,149 @@ test_callers_steward_mails_nothing_when_nothing_was_refused_and_no_program_runs(
   [ -z "$read_log" ] || { echo "$read_log: $out"; return 1; }
   [ "$(_gwc_notices "$out")" = 0 ] || { echo "a mail was sent: $out"; return 1; }
 }
+
+# --- b309 a5: the steward's mail for a cut apply: once per cut, none while an apply runs, again when the first could not be sent ---
+
+# A cut apply's record (pools-applying.json) made at <applied at, UTC ISO>, with no applied record beside it.
+_gwc_cut() { jq -nc --arg at "$1" '{applied_at: $at, pools: {work: ["aaaaaa"], personal: ["bbbbbb"]}, accounts: []}' >"$(gateway_pools_applying_file)"; }
+# An apply that is running holds the lock for as long as its descriptor is open (lib/gateway.sh gateway_pools_lock_file).
+_gwc_hold_lock() { exec 9>"$(gateway_state_dir)/pools.lock" && flock -n 9; }
+test_callers_steward_mails_a_cut_apply_once_and_none_while_an_apply_runs() {
+  _gwc_setup
+  local at out_running out_first out_again bad=""
+  at="$(date -u -d "@$(( $(date +%s) - 600 ))" +%Y-%m-%dT%H:%M:%SZ)"
+  _gwc_cut "$at"
+  _gwc_hold_lock || { echo "the test could not hold the lock"; _gwc_teardown; return 1; }
+  out_running="$(gateway_callers_tick 2>&1)" || true
+  exec 9>&-
+  out_first="$(_gwc_tick)" || true
+  out_again="$(_gwc_tick)" || true
+  _gwc_teardown
+  [ "$(_gwc_notices "$out_running")" = 0 ] || bad="$bad [a running apply is mailed]"
+  [ "$(_gwc_notices "$out_first")" = 1 ] || bad="$bad [the cut is not mailed once]"
+  case "$(grep $'^mail\t' <<<"$out_first")" in *"was cut off"*) ;; *) bad="$bad [the mail does not say the apply was cut off]" ;; esac
+  [ "$(_gwc_notices "$out_again")" = 0 ] || bad="$bad [the cut is mailed twice]"
+  [ -z "$bad" ] || { echo "the mail for a cut is wrong:$bad"; return 1; }
+}
+test_callers_steward_mails_a_cut_apply_again_when_the_first_mail_could_not_be_sent() {
+  _gwc_setup
+  local at out_first out_second bad=""
+  at="$(date -u -d "@$(( $(date +%s) - 600 ))" +%Y-%m-%dT%H:%M:%SZ)"
+  _gwc_cut "$at"
+  out_first="$(gateway_callers_tick 2>&1)" || true
+  out_second="$(gateway_callers_tick 2>&1)" || true
+  _gwc_teardown
+  [ "$(_gwc_notices "$out_first")" = 1 ] || bad="$bad [the first look does not mail the cut]"
+  [ "$(_gwc_notices "$out_second")" = 1 ] || bad="$bad [a mail that was not taken is not tried again]"
+  [ -z "$bad" ] || { echo "the retry is wrong:$bad"; return 1; }
+}
+test_callers_steward_mails_a_new_cut_apply_again() {
+  _gwc_setup
+  local now out_first out_second bad=""
+  now="$(date +%s)"
+  _gwc_cut "$(date -u -d "@$((now - 900))" +%Y-%m-%dT%H:%M:%SZ)"
+  out_first="$(_gwc_tick)" || true
+  _gwc_cut "$(date -u -d "@$((now - 300))" +%Y-%m-%dT%H:%M:%SZ)"
+  out_second="$(_gwc_tick)" || true
+  _gwc_teardown
+  [ "$(_gwc_notices "$out_first")" = 1 ] || bad="$bad [the first cut is not mailed]"
+  [ "$(_gwc_notices "$out_second")" = 1 ] || bad="$bad [a new cut is not mailed]"
+  [ -z "$bad" ] || { echo "the new cut is not mailed:$bad"; return 1; }
+}
+
+# A CUT RE-APPLY DOES NOT MAKE THE APPLY'S OWN MAIL GO OUT TWICE: the two mails have a record each.
+test_callers_steward_mails_an_apply_once_though_a_re_apply_was_cut_off_between() {
+  _gwc_setup
+  local now first cut after bad=""
+  now="$(date +%s)"
+  _gwc_applied "$(date -u -d "@$((now - 3600))" +%Y-%m-%dT%H:%M:%SZ)"
+  _gwc_refused "$(_gwc_local $((now - 60)))" b0000811
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "OMP_GATEWAY_TOKEN=$GWC_KEY"
+  _gwc_connect 2001 example-mesh
+  first="$(_gwc_tick)" || true
+  _gwc_cut "$(date -u -d "@$((now - 300))" +%Y-%m-%dT%H:%M:%SZ)"
+  cut="$(_gwc_tick)" || true
+  rm -f "$(gateway_pools_applying_file)"
+  after="$(_gwc_tick)" || true
+  _gwc_teardown
+  [ "$(_gwc_notices "$first")" = 1 ] || bad="$bad [the apply is not mailed]"
+  [ "$(_gwc_notices "$cut")" = 1 ] || bad="$bad [the cut is not mailed]"
+  [ "$(_gwc_notices "$after")" = 0 ] || bad="$bad [the apply is mailed twice]"
+  [ -z "$bad" ] || { echo "the mails are wrong:$bad"; return 1; }
+}
+
+# --- b309 a7: the connections that are counted as unnamed (lib/gateway-callers.sh _gwc_conns): the owner, and two looks ---
+
+# The TCP table at the two looks: ss answers its first call with the first text and its second with the second, each a line of
+# ss -tnpeH. A connection of this user is one whose owner is this user's uid; root's and another user's show another or no uid.
+_gwc_looks() { # <look one> <look two>
+  printf '%s' "$1" >"$T/ss.look1"; printf '%s' "$2" >"$T/ss.look2"; rm -f "$T/ss.n"
+  cat >"$T/bin/ss" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/ss.argv"
+n=\$(cat "$T/ss.n" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" >"$T/ss.n"
+if [ "\$n" -le 1 ]; then cat "$T/ss.look1"; else cat "$T/ss.look2"; fi
+exit 0
+EOF
+  chmod +x "$T/bin/ss"
+}
+_gwc_ss_unnamed() { # <client port> [owner uid, none for root]
+  printf 'ESTAB 0 0 127.0.0.1:%s 127.0.0.1:%s%s\n' "$1" "$(gateway_port)" "${2:+ uid:$2}"
+}
+_gwc_ss_named() { # <client port> <pid> <program>
+  printf 'ESTAB 0 0 127.0.0.1:%s 127.0.0.1:%s users:(("%s",pid=%s,fd=7))\n' "$1" "$(gateway_port)" "$3" "$2"
+}
+_gwc_unread_of() { jq -r '[.unread[].line] | join("|")' <<<"$1"; }
+_gwc_named_of() { jq -r '[.programs[].name] | join("|")' <<<"$1"; }
+
+# ROOT'S CONNECTION, GONE BY THE SECOND LOOK: a connection with no owner shown (root's) counts when it is there at either look.
+test_callers_a_connection_of_root_counts_when_it_is_there_on_either_look() {
+  _gwc_setup
+  _gwc_looks "$(_gwc_ss_unnamed 40201)" ""
+  local rep; rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  case "$(_gwc_unread_of "$rep")" in *"a connection to the gateway"*) ;; *) echo "root's connection is dropped: [$(_gwc_unread_of "$rep")]"; return 1 ;; esac
+}
+# ANOTHER USER'S CONNECTION, GONE BY THE SECOND LOOK: counts on either look as root's does.
+test_callers_a_connection_of_another_user_counts_when_it_is_there_on_either_look() {
+  _gwc_setup
+  _gwc_looks "$(_gwc_ss_unnamed 40202 4242)" ""
+  local rep; rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  case "$(_gwc_unread_of "$rep")" in *"a connection to the gateway"*) ;; *) echo "another user's connection is dropped: [$(_gwc_unread_of "$rep")]"; return 1 ;; esac
+}
+# ONE OF OURS THAT IS GONE BY THE SECOND LOOK: a request that ended while it was read is not counted.
+test_callers_one_of_ours_that_is_gone_by_the_second_look_is_not_counted() {
+  _gwc_setup
+  _gwc_looks "$(_gwc_ss_unnamed 40203 "$(id -u)")" ""
+  local rep; rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  [ -z "$(_gwc_unread_of "$rep")" ] || { echo "a connection that closed is counted: [$(_gwc_unread_of "$rep")]"; return 1; }
+}
+# ONE OF OURS THAT STAYS: still there on the second look, it is counted.
+test_callers_one_of_ours_that_stays_is_counted() {
+  _gwc_setup
+  _gwc_looks "$(_gwc_ss_unnamed 40204 "$(id -u)")" "$(_gwc_ss_unnamed 40204 "$(id -u)")"
+  local rep; rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  case "$(_gwc_unread_of "$rep")" in *"a connection to the gateway"*) ;; *) echo "a connection that stays is not counted: [$(_gwc_unread_of "$rep")]"; return 1 ;; esac
+}
+# ONE OF OURS THAT IS THERE ONLY ON THE SECOND LOOK: a connection still open at the second look is counted, whatever the first saw.
+test_callers_one_of_ours_that_is_there_only_on_the_second_look_is_counted() {
+  _gwc_setup
+  _gwc_looks "" "$(_gwc_ss_unnamed 40205 "$(id -u)")"
+  local rep; rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  case "$(_gwc_unread_of "$rep")" in *"a connection to the gateway"*) ;; *) echo "a connection open at the second look is not counted: [$(_gwc_unread_of "$rep")]"; return 1 ;; esac
+}
+# A PROGRAM NAMED ON THE SECOND LOOK ONLY: its connection was unnamed at the first look, and it is listed by name, not as unread. It
+# holds no key of the gateway in its environment, so nothing but that connection can name it.
+test_callers_a_program_named_on_the_second_look_only_is_listed_by_name() {
+  _gwc_setup
+  _gwc_proc 2001 1 example-mesh "$T/mesh" example-mesh.service "LANG=C"
+  _gwc_looks "$(_gwc_ss_unnamed 40206 "$(id -u)")" "$(_gwc_ss_named 40206 2001 example-mesh)"
+  local rep; rep="$(_gwc_report_for "")"
+  _gwc_teardown
+  [ "$(_gwc_named_of "$rep")" = example-mesh.service ] || { echo "the program named on the second look is not listed: [$(_gwc_named_of "$rep")]"; return 1; }
+  case "$(_gwc_unread_of "$rep")" in *"a connection to the gateway"*) echo "the named connection is unread"; return 1 ;; esac
+}

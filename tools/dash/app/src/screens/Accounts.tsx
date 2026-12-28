@@ -429,13 +429,25 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
           <h2 id="ac-state-h" className="vh">
             Pool state
           </h2>
-          <p>
-            {waits
-              ? "The saved pools are not in force yet: the gateway still serves the pools applied before. Apply puts them in force."
-              : feed.applied
-                ? "Applied: the gateway serves each pool only to its workspaces' agents."
-                : "Saved, not applied yet: every agent still uses every account. Apply to start."}
-          </p>
+          {/* a cut apply, or a plain name still served, makes each of these untrue: its own line below says the state instead */}
+          {feed.applying_cut !== true && !(feed.applied === true && feed.served?.state === "plain") && (
+            <p>
+              {waits
+                ? "The saved pools are not in force yet: the gateway still serves the pools applied before. Apply puts them in force."
+                : feed.applied
+                  ? "Applied: the gateway serves each pool only to its workspaces' agents."
+                  : "Saved, not applied yet: every agent still uses every account. Apply to start."}
+            </p>
+          )}
+          {feed.applying_cut === true && (
+            <p className="ac-warn" role="alert">An apply was cut off before it finished: some accounts may be in their pools and others not. That lasts until it is finished (apply again) or undone (cel gateway pools --undo).</p>
+          )}
+          {feed.applied === true && feed.served?.state === "plain" && (
+            <p className="ac-warn" role="alert">The running gateway still serves a claude name without a pool ({feed.served.plain.join(", ")}). Apply again to mend it.</p>
+          )}
+          {feed.applied === true && feed.served?.state === "unknown" && (
+            <p className="ac-warn">The gateway does not answer, so the names it serves are not known.</p>
+          )}
           {feed.ok === false && (
             <ul className="ac-faults" aria-label="Faults in the saved pools">
               {feed.faults.map((f) => (
@@ -716,6 +728,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
               Apply makes each pool serve only its workspaces' agents.
               {applyShown.length > 0 ? " Read what it does to work running now:" : applyList && !asks && refusals.length === 0 ? " Nothing running now would lose its model." : ""}
             </AlertDialogDescription>
+            {applyList?.window && <p className="ac-window">{applyList.window}</p>}
             {applyShown.length > 0 && (
               <ul aria-label="What Apply would stop serving" className="ac-affected">
                 {applyShown.map((line, i) => (

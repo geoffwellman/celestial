@@ -286,11 +286,12 @@ test("Apply asks with cel's own list: each line as cel words it, and the button 
   expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
 })
 
-test("a program cel did not start is named in the list; the requests and what cannot be told sit under it as paragraphs, and Apply asks for it", async () => {
+test("a program cel did not start is named in the list; the requests, what cannot be told and who was judged by the launch line sit under it as paragraphs, and Apply asks for it", async () => {
   const programLine = { name: "example-mesh.service", pid: 2001, folder: "/home/someone/mesh", text: "example-mesh.service (pid 2001, folder /home/someone/mesh) is running and is not started by cel." }
   const requests = { count: 3, models: [{ model: "claude-opus-5-5", count: 3 }], unknown_model: 0, unsure: 0, first: "2026-12-01 09:14:02", last: "2026-12-27 22:05:51", log_from: "2026-11-20 08:00:01", text: "3 Claude requests without a pool came from programs cel did not start: claude-opus-5-5 (3)." }
   const cannot = "Cel cannot tell from the log which program sent which request."
-  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [], unread: [], programs: [programLine], requests, cannot_tell: cannot, claude: [], refusals: [] }, confirm: "5555555555555555", needs_confirm: true })) }
+  const byLine = "Judged by the launch line, since no answer of the session since the agent started can be read: widget-orch. A model chosen there since then is not seen."
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [], unread: [], programs: [programLine], requests, cannot_tell: cannot, by_line: byLine, claude: [], refusals: [] }, confirm: "5555555555555555", needs_confirm: true })) }
   feed = accountsFeed({ applied: false })
   const user = userEvent.setup()
   await open()
@@ -299,6 +300,7 @@ test("a program cel did not start is named in the list; the requests and what ca
   expect(within(within(dialog).getByRole("list", { name: "What Apply would stop serving" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([programLine.text])
   expect(dialog).toHaveTextContent(requests.text)
   expect(dialog).toHaveTextContent(cannot)
+  expect(dialog).toHaveTextContent(byLine)
   await user.click(within(dialog).getByRole("button", { name: "Apply and accept these" }))
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0].body).toEqual({ confirm: "5555555555555555" })
@@ -860,4 +862,36 @@ test("the Apply question opens from that state, and Apply in it puts the saved p
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0]).toEqual({ url: "/api/v2/accounts/apply", body: null, csrf: "test-token" })
   expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
+})
+
+test("b309: applied pools that still serve a plain claude name say so at the top of the pools part, with the mend", async () => {
+  feed = accountsFeed({ applied: true, served: { state: "plain", plain: ["claude-opus-5-6"] } })
+  await open()
+  expect(screen.getByRole("alert")).toHaveTextContent("still serves a claude name without a pool (claude-opus-5-6). Apply again to mend it.")
+  expect(screen.queryByText(/^Applied: the gateway serves each pool only/)).toBeNull()
+})
+
+test("b309: a gateway that does not answer is 'not known' on the page, never fine and never broken", async () => {
+  feed = accountsFeed({ applied: true, served: { state: "unknown", plain: [] } })
+  await open()
+  expect(screen.getByText("The gateway does not answer, so the names it serves are not known.")).toBeInTheDocument()
+  expect(screen.queryByRole("alert")).toBeNull()
+})
+
+test("b309: an apply cut off leaves a line that names both ways out, in the shell's words", async () => {
+  feed = accountsFeed({ applied: false, applying_cut: true })
+  await open()
+  expect(screen.getByRole("alert")).toHaveTextContent("until it is finished (apply again) or undone (cel gateway pools --undo)")
+  expect(screen.queryByText(/every agent still uses every account/)).toBeNull()
+})
+
+test("b309 a1: the Apply question says the window in one sentence before its list", async () => {
+  const windowLine = "From the first account moved, the running gateway serves no plain claude name and no name of another pool; an old omp/ name may still reach an account not yet moved, for 15 seconds at most in all. If the apply is cut off, that lasts until it is finished (apply again) or undone (cel gateway pools --undo)."
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { window: windowLine, runs: [], sandboxes: [], agents: [], unread: [], programs: [], requests: null, cannot_tell: null, claude: [], refusals: [] }, confirm: "8888888888888888", needs_confirm: false })) }
+  feed = accountsFeed({ applied: false })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(within(dialog).getByText(windowLine)).toBeInTheDocument()
 })

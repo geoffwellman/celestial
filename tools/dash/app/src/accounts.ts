@@ -90,6 +90,10 @@ export interface AccountsFeed {
   applied: boolean | null
   // true when the pools are applied and a re-apply would still change an account's prefix: the saved pools are not in force yet
   apply_waits: boolean
+  // the names the running gateway serves, read once by cel (b309): plain names served while applied, or the gateway not answering
+  served?: GatewayServed | null
+  // an apply that was cut off (pools-applying.json is there): cel gateway pools --undo finishes it
+  applying_cut?: boolean
   faults: Fault[]
   warnings: Fault[]
   default_pool: string | null
@@ -347,6 +351,11 @@ export interface WriteAnswer {
   refused: string | null
 }
 
+export interface GatewayServed {
+  state: "not_applied" | "ok" | "plain" | "unknown"
+  plain: string[]
+}
+
 export interface SaveAnswer extends WriteAnswer {
   apply_waits: boolean
   affected: ApplyList | null
@@ -391,6 +400,8 @@ export const sendSave = (body: SaveBody): Promise<Sent> => sendControl("/api/v2/
 // What an apply would stop serving, as cel gives it: each run, sandbox agent, box agent and source it cannot read, with cel's
 // own words in `text`. The page shows those words as they are and works nothing out itself.
 export interface ApplyList {
+  // the window the owner is told before he presses Apply (b309 a1): one sentence, the same as the dry run's
+  window?: string | null
   runs: { product: string | null; id: string | null; step: string | null; agent: string | null; sandbox: string | null; model: string | null; stops_by: string | null; text: string }[]
   sandboxes: { id: string | null; agent: string | null; workspace: string | null; state: string | null; models: string[]; refused: string | null; text: string }[]
   agents: { name: string | null; runtime: string | null; workspace: string | null; model: string | null; restart: string | null; text: string }[]
@@ -402,6 +413,7 @@ export interface ApplyList {
     first: string | null; last: string | null; log_from: string | null; text: string } | null
   // what cannot be told, said once under the list; null when there is nothing to tell about
   cannot_tell: string | null
+  by_line?: string | null
   // the owner's own Claude Code, in cel's words: his settings file with its lines now and after (block), his running sessions, the
   // project files that set a route. `asks` marks what needs his word; the rest only says that the apply leaves it alone.
   claude: { text: string; block: string | null; asks: boolean }[]
@@ -429,10 +441,10 @@ export function applyLines(list: ApplyList | null): string[] {
   return [...runs, ...[...list.sandboxes, ...list.programs, ...list.unread, ...list.agents].map((entry) => entry.text)]
 }
 
-// What cel says under the list, each said once: the requests the log shows, then what cannot be told. Shown as paragraphs, not as lines of the list.
+// What cel says under the list, each said once: the requests the log shows, what cannot be told, and which agents were judged by their launch line. Shown as paragraphs, not as lines of the list.
 export function applyNotes(list: ApplyList | null): string[] {
   if (!list) return []
-  return [...(list.requests ? [list.requests.text] : []), ...(list.cannot_tell ? [list.cannot_tell] : [])]
+  return [...(list.requests ? [list.requests.text] : []), ...(list.cannot_tell ? [list.cannot_tell] : []), ...(list.by_line ? [list.by_line] : [])]
 }
 
 // Whether the owner has something to confirm: a run, a sandbox agent, a program cel did not start, a source that cannot be read, or
