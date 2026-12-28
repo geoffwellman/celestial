@@ -788,6 +788,124 @@ test_watchdog_doctor_and_update_compare_with_roots_copy() {
   unset CEL_WATCHDOG_FAKE_ROOT; rm -rf "$T"
 }
 
+# WHAT DOCTOR ASKS THE OWNER FOR (b299). Root's copy, installed from commit GF_A of a checkout that holds the real
+# crate, judged against the same checkout with one thing changed. _gf_change <subject> <command...> commits it as GF_B.
+_gf_fake() {
+  _wd_fake
+  _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed: $(cat "$T/log")"; return 1; }
+  GF="$T/checkout"; GF_SRC="$GF/rust/crates/cel-watchdog/src"; GF_BIN="$R/usr/local/libexec/cel/cel-watchdog"
+  mkdir -p "$GF/rust/crates"; cp -R "$CEL_ROOT/rust/crates/cel-watchdog" "$GF/rust/crates/"
+  cp "$CEL_ROOT/rust/Cargo.toml" "$CEL_ROOT/rust/rust-toolchain.toml" "$GF/rust/"
+  git init -q -b main "$GF"; git -C "$GF" config maintenance.auto false
+  _gf_commit "first"; GF_A="$(git -C "$GF" rev-parse HEAD)"; GF_FIRST="$GF_A"
+  printf 'commit %s\nsha256 %s\n' "$GF_A" "$(sha256sum < "$GF_BIN" | cut -d' ' -f1)" > "$R/usr/local/libexec/cel/COMMIT"
+  echo "another build" > "$T/mine"
+}
+_gf_commit() { git -C "$GF" add -A && git -C "$GF" -c user.name=t -c user.email=t@example.invalid commit -qm "$1"; }
+_gf_change() { # <subject> <command...>
+  git -C "$GF" reset -q --hard "$GF_A"
+  "${@:2}" || { echo "the change was not made: $1"; return 1; }
+  _gf_commit "$1" || { echo "nothing changed: $1"; return 1; }
+  GF_B="$(git -C "$GF" rev-parse HEAD)"
+}
+_gf_base() { # <command...>: root's copy is installed from the first commit with this done to it
+  git -C "$GF" reset -q --hard "$GF_FIRST"
+  "$@" && _gf_commit "root's copy" || { echo "the base was not made: $*"; return 1; }
+  GF_A="$(git -C "$GF" rev-parse HEAD)"
+  sed -i "s/^commit .*/commit $GF_A/" "$R/usr/local/libexec/cel/COMMIT"
+}
+_gf_line() { # -> doctor's line in GF_OUT, its status in GF_RC
+  GF_RC=0; GF_OUT="$(CEL_ROOT="$GF" CEL_WATCHDOG_FAKE_ROOT="$R" boxguard_wd_doctor_line "${1:-$T/mine}" "${GF_B:-$GF_A}")" || GF_RC=$?
+}
+_gf_fit() { # <what>
+  _gf_line; [ "$GF_RC" = 0 ] && [[ "$GF_OUT" == *"fit for use"* && "$GF_OUT" != *"run:"* ]] \
+    || { echo "$1 asked the owner for something: $GF_OUT"; return 1; }
+  [ -z "$(CEL_ROOT="$GF" CEL_WATCHDOG_FAKE_ROOT="$R" boxguard_wd_update_note "$T/mine" "$GF_B" 2>&1)" ] \
+    || { echo "$1: cel update asked the owner"; return 1; }
+}
+_gf_unfit() { # <what> <what the line must say>
+  _gf_line; [ "$GF_RC" = 1 ] && [[ "$GF_OUT" != *"fit for use"* && "$GF_OUT" != *"match: yes"* && "$GF_OUT" == *"$2"* && "$GF_OUT" == *"run: sudo "* ]] \
+    || { echo "$1: want '$2' and the command, got (status $GF_RC): $GF_OUT"; return 1; }
+  [ "$(grep -c . <<<"$GF_OUT")" = 1 ] || { echo "$1: more than one line"; return 1; }
+  [[ "$(CEL_ROOT="$GF" CEL_WATCHDOG_FAKE_ROOT="$R" boxguard_wd_update_note "$T/mine" "$GF_B" 2>&1)" == *"out of date: run sudo"* ]] \
+    || { echo "$1: cel update said nothing"; return 1; }
+}
+
+test_guard_that_differs_only_in_what_root_never_runs_is_fit() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
+  _gf_fake || return 1
+  _gf_change "the suite check" sed -i 's/"-E", "200"/"-E", "201"/; s/== Some(200)/== Some(201)/' "$GF_SRC/sys.rs" && _gf_fit "a change to the suite check" || return 1
+  _gf_change "a comment" sed -i '1i // one more line of comment\n' "$GF_SRC/tick.rs" && _gf_fit "a comment" || return 1
+  _gf_change "a test" sed -i 's/^mod tests {$/mod tests {\n    const MORE: u8 = 1;/' "$GF_SRC/conf.rs" && _gf_fit "a test" || return 1
+  _gf_change "another crate" sed -i 's/^members = \[$/members = [\n    "crates\/more",/' "$GF/rust/Cargo.toml" && _gf_fit "a new crate in the workspace" || return 1
+  rm -rf "$T"
+}
+
+test_guard_that_differs_in_what_root_runs_says_what_and_the_command() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
+  _gf_fake || return 1
+  _gf_change "Waits longer for the manager" sed -i '0,/^    let /s//    let _more = 1;\n    let /' "$GF_SRC/tick.rs" \
+    && _gf_unfit "a change to the tick" "what root runs differs: tick.rs (Waits longer for the manager)" || return 1
+  _gf_change "Who may be root" sed -i 's/None if euid == 0 =>/None if euid <= 1 =>/' "$GF_SRC/sys.rs" \
+    && _gf_unfit "a change beside the suite check" "what root runs differs: sys.rs" || return 1
+  _gf_change "A new file" cp "$GF_SRC/conf.rs" "$GF_SRC/more.rs" && _gf_unfit "a new file" "more.rs" || return 1
+  _gf_change "Code after the tests" sed -i '$a fn late() {}' "$GF_SRC/conf.rs" && _gf_unfit "code after the test module" "conf.rs" || return 1
+  _gf_change "Another compiler" sed -i 's/^channel = .*/channel = "9.9.9"/' "$GF/rust/rust-toolchain.toml" && _gf_unfit "another compiler" "rust-toolchain.toml" || return 1
+  _gf_change "Another profile" sed -i 's/^panic = .*/panic = "unwind"/' "$GF/rust/Cargo.toml" && _gf_unfit "another release profile" "Cargo.toml" || return 1
+  _gf_change "Its own profile" sed -i 's/^\[profile.release\]$/[profile.release.package.cel-watchdog]\nopt-level = 1\n\n&/' "$GF/rust/Cargo.toml" \
+    && _gf_unfit "a profile of its own" "what root runs differs: Cargo.toml" || return 1
+  _gf_change "Another edition" sed -i 's/^edition = .*/edition = "2024"/' "$GF/rust/Cargo.toml" && _gf_unfit "another edition" "what root runs differs: Cargo.toml" || return 1
+  _gf_change "Build settings at the top" _gf_cargo_config && _gf_unfit "a .cargo at the top of the repo" "what root runs differs: config.toml" || return 1
+  # a suite function on one line ends there, not at the next function's brace
+  _gf_base sed -i 's/^pub fn choose_root(/fn parent_pid() {}\n&/' "$GF_SRC/sys.rs" || return 1
+  _gf_change "Who may be root, again" sed -i 's/None if euid == 0 =>/None if euid <= 1 =>/' "$GF_SRC/sys.rs" \
+    && _gf_unfit "a change after a one-line suite function" "what root runs differs: sys.rs" || return 1
+  rm -rf "$T"
+}
+
+_gf_cargo_config() { mkdir -p "$GF/.cargo" && printf '[build]\nrustflags = ["-O"]\n' > "$GF/.cargo/config.toml"; }
+
+test_guard_whose_difference_cannot_be_judged_is_never_called_fit() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
+  _gf_fake || return 1
+  _gf_change "Root asks the suite check" sed -i 's/fake.is_some() \&\& euid != 0 \&\& under_suite()/fake.is_some() \&\& under_suite()/' "$GF_SRC/sys.rs" \
+    && _gf_unfit "the suite check asked as root" "cannot be told" || return 1
+  _gf_change "Its lock used elsewhere" sed -i '/^fn main/a \    let _ = sys::lock_held;' "$GF_SRC/main.rs" \
+    && _gf_unfit "a suite function used elsewhere" "cannot be told" || return 1
+  _gf_change "A dependency" sed -i '$a serde_json = "1"' "$GF/rust/crates/cel-watchdog/Cargo.toml" && _gf_unfit "a dependency" "cannot be told" || return 1
+  GF_B=0123456789abcdef0123456789abcdef01234567; _gf_unfit "a commit the checkout does not hold" "does not hold commit 0123456789ab" || return 1
+  # what leads out of the files compared is in both commits, and only what it leads to changes
+  local d toml="$GF/rust/crates/cel-watchdog/Cargo.toml"
+  _gf_other() { mkdir -p "$GF/rust/crates/cel-proc/src" && echo "// ${RANDOM}${RANDOM}" > "$GF/rust/crates/cel-proc/src/lib.rs"; }
+  for d in '$a cel-proc = { path = "../cel-proc" }' '$a cel-proc.path = "../cel-proc"' '$a [dependencies.cel-proc]\npath = "../cel-proc"' \
+    '1i dependencies.cel-proc.path = "../cel-proc"' '$a [target."cfg(unix)".dependencies]\ncel-proc = { path = "../cel-proc" }' \
+    's/^publish.workspace = true$/&\nbuild = "..\/cel-proc\/src\/lib.rs"/' 's/^path = "src.main.rs"$/path = "..\/cel-proc\/src\/lib.rs"/'; do
+    _gf_base sed -i "$d" "$toml" || return 1
+    _gf_change "Only the other crate" _gf_other && _gf_unfit "another crate, by: $d" "cannot be told" || return 1
+  done
+  for d in 'const X: \&str = include_str!("../../cel-proc/src/lib.rs");' '#[path = "../../cel-proc/src/lib.rs"]\nmod other;'; do
+    _gf_base sed -i "s|^fn main() |$d\n&|" "$GF_SRC/main.rs" || return 1
+    _gf_change "Only the file taken in" _gf_other && _gf_unfit "a file taken in, by: $d" "main.rs takes in another file" || return 1
+  done
+  _gf_base sed -i '/^fn main/a \    let _ = sys::lock_held;' "$GF_SRC/main.rs" || return 1
+  _gf_change "Only the function's body" sed -i 's/"-E", "200"/"-E", "201"/; s/== Some(200)/== Some(201)/' "$GF_SRC/sys.rs" \
+    && _gf_unfit "a suite function root already uses" "which part of main.rs root runs" || return 1
+  rm -rf "$T"
+}
+
+# Root's program itself, whatever its record says and whatever this checkout builds.
+test_guard_changed_by_hand_missing_or_unreadable_is_never_called_fit() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
+  _gf_fake || return 1
+  GF_B="$GF_A"; cp "$GF_BIN" "$T/mine"
+  _gf_line; [ "$GF_RC" = 0 ] && [[ "$GF_OUT" == *"match: yes"* ]] || { echo "an untouched copy warned: $GF_OUT"; return 1; }
+  chmod 0775 "$GF_BIN"; _gf_unfit "a copy others may write" "can be changed by someone other than root" || return 1
+  chmod 0000 "$GF_BIN"; _gf_unfit "a copy that cannot be read" "cannot be read" || return 1
+  chmod 0755 "$GF_BIN"; echo "one more line" >> "$GF_BIN"; _gf_unfit "a copy changed by hand" "is not the one that was installed" || return 1
+  rm -f "$GF_BIN"; _gf_unfit "a missing copy" "is missing" || return 1
+  rm -rf "$T"
+}
+
 # Builds cel-watchdog alone, as root's install does, into a fresh target
 # folder, in the box's own build slot (a test's XDG_DATA_HOME is private).
 # Prints the binary's path.

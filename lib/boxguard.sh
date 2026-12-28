@@ -497,36 +497,152 @@ _wd_old_installed() {
 _wd_unit_installed() { [ -e "$(_wd_path /etc/systemd/system)/$BOXGUARD_WD_UNIT.timer" ]; }
 _wd_sha() { local s; s="$(sha256sum < "$1" 2>/dev/null)" && printf '%s' "${s%% *}"; }
 
-# cel doctor: `steward guard: <commit> sha <short>, checkout: <commit>, match:
-# yes|no` - whether root's copy is the same binary as the owner's own build of
-# the checkout (cel-watchdog embeds no commit, so the same code builds the same
-# bytes at any commit), installed under the guard's own units. 0 when it is.
+# WHAT ROOT RUNS OF THE GUARD'S SOURCE. The guard's code differs from root's copy also when only code changed that
+# root never reaches, and only the owner can refresh that copy, so he is asked only for what matters. Left out:
+#   - the check that a process is under tests/run.sh, the functions named here: `tick` asks it only when it is NOT
+#     root (`euid != 0 && under_suite()`). One of them named anywhere else fails the comparison;
+#   - a test module that ends its file, whole-line comments and blank lines;
+#   - the workspace's list of crates.
+# Everything else counts: every other line and file of the crate, the compiler and the workspace's build settings.
+# What could change root's build from outside those (a dependency, a build step, a file taken in) is not followed:
+# with any of it in either commit, nothing can be told (_wd_root_whole).
+_BOXGUARD_WD_SUITE_FNS='under_suite|under_suite_with|lock_held|lock_held_by|parent_pid|is_suite_runner'
+_wd_root_part() { # <repo> <commit> <file> -> its lines that root runs; fails when that cannot be told
+  local text rest
+  text="$(git -C "$1" show "$2:$3" 2>/dev/null)" || return 1
+  case "$3" in
+    rust/Cargo.toml) awk '/^members = \[/ { skip = 1 } !skip && !/^[ \t]*(#|$)/ { print } skip && /\]/ { skip = 0 }' <<<"$text"; return 0 ;;
+    */Cargo.toml) awk '!/^[ \t]*(#|$)/' <<<"$text"; return 0 ;;
+    *.rs) ;;
+    *) printf '%s\n' "$text"; return 0 ;;
+  esac
+  text="$(awk -v fns="$_BOXGUARD_WD_SUITE_FNS" '
+    BEGIN { n = split(fns, f, "|"); for (i = 1; i <= n; i++) drop[f[i]] = 1 }
+    { line[NR] = $0 }
+    # a quote left open runs a text over several lines, where `//` is no comment: then every line counts
+    { q = $0; if (q !~ /^[ \t]*\/\//) { gsub(/\\"/, "", q); gsub(/\x27"\x27/, "", q); if (gsub(/"/, "", q) % 2) open = 1 } }
+    END {
+      end = NR; while (end > 0 && line[end] ~ /^[ \t]*$/) end--
+      if (open) { for (i = 1; i <= end; i++) print line[i]; exit }
+      for (i = 1; i < end; i++) if (line[i] == "#[cfg(test)]" && line[i + 1] == "mod tests {") {
+        for (j = i + 2; j < end && line[j] != "}"; j++) ;
+        if (j == end && line[j] == "}") end = i - 1
+        break
+      }
+      for (i = 1; i <= end; i++) {
+        l = line[i]
+        if (l ~ /^[ \t]*\/\// || l ~ /^[ \t]*$/) continue
+        name = l; sub(/^pub(\([a-z]+\))? /, "", name)
+        if (name ~ /^fn [a-z_]+\(/) {
+          sub(/^fn /, "", name); sub(/\(.*/, "", name)
+          if (name in drop) {
+            if (l ~ /\{.*\}[ \t]*$/) continue
+            # to its closing brace; another item before that means its end was not seen
+            for (i++; i <= end && line[i] != "}"; i++) if (line[i] ~ /^[a-z#]/ && line[i] !~ /^where/) exit 3
+            if (i > end) exit 3
+            continue
+          }
+        }
+        print l
+      }
+    }' <<<"$text")" || return 1
+  # `under_suite` is also the name of a plain yes or no in choose_root, so of that one only a call counts. Not one
+  # pipe: a `grep -q` that ends early would end the first grep too, and under pipefail read as "not named".
+  rest="$(grep -vxF '        let suite = fake.is_some() && euid != 0 && under_suite();' <<<"$text" || true)"
+  if grep -qE "\b(${_BOXGUARD_WD_SUITE_FNS#under_suite|})\b|\bunder_suite\(" <<<"$rest"; then return 1; fi
+  printf '%s\n' "$text"
+}
+# Whether what root runs of <commit> is all in the files compared: nothing said, or why that cannot be told. Read
+# whole at both commits, not only where they differ: a crate it is built from, a file it takes in or a caller of the
+# suite's functions can be the same in both while what it leads to changed.
+_wd_root_whole() { # <repo> <commit>
+  local f files text d=rust/crates/cel-watchdog
+  files="$(git -C "$1" ls-tree -r --name-only "$2" -- "$d" 2>/dev/null)" || { printf 'git could not list its files'; return 1; }
+  # only what the manifest holds today; any other line may name a dependency, a build step or a file elsewhere
+  git -C "$1" show "$2:$d/Cargo.toml" 2>/dev/null | awk '
+    /^[ \t]*(#|$)/ { next }
+    /^\[/ { part = $0; if (part != "[package]" && part != "[[bin]]" && part != "[dependencies]") bad = 1; next }
+    part == "[package]" && /^(name|version|edition|rust-version|license|publish|description)(\.workspace)? = / { next }
+    part == "[[bin]]" && (/^name = / || $0 == "path = \"src/main.rs\"") { next }
+    { bad = 1 }
+    END { exit (bad || !NR) }' || { printf 'its Cargo.toml has a dependency or a build setting that is not followed'; return 1; }
+  while IFS= read -r f; do
+    case "$f" in
+      "$d/build.rs") printf 'it has a build step (build.rs)'; return 1 ;;
+      *.rs) ;;
+      *) continue ;;
+    esac
+    text="$(_wd_root_part "$1" "$2" "$f")" || { printf 'which part of %s root runs' "${f##*/}"; return 1; }
+    if grep -qE '\binclude(_str|_bytes)?!|\bpath *= *"' <<<"$text"; then printf '%s takes in another file' "${f##*/}"; return 1; fi
+  done <<<"$files"
+}
+# What differs between two commits in what root runs: 0 and nothing, or 1 and the files with the newest change's
+# subject, or 2 and why it cannot be told.
+_wd_root_differs() { # <repo> <root's commit> <checkout's commit>
+  local f a b files diff="" c why
+  local -a paths=(rust/crates/cel-watchdog .cargo rust/.cargo rust/rust-toolchain rust/rust-toolchain.toml rust/Cargo.toml) changed=()
+  for c in "$2" "$3"; do
+    git -C "$1" cat-file -e "$c^{commit}" 2>/dev/null || { printf 'this checkout does not hold commit %s' "${c:0:12}"; return 2; }
+    git -C "$1" cat-file -e "$c:rust/crates/cel-watchdog/src/main.rs" 2>/dev/null || { printf 'commit %s has no such program' "${c:0:12}"; return 2; }
+    why="$(_wd_root_whole "$1" "$c")" || { printf '%s, at commit %s' "$why" "${c:0:12}"; return 2; }
+  done
+  files="$(git -C "$1" diff --name-only --no-renames "$2" "$3" -- "${paths[@]}" 2>/dev/null)" || { printf 'git could not compare them'; return 2; }
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if git -C "$1" cat-file -e "$2:$f" 2>/dev/null && git -C "$1" cat-file -e "$3:$f" 2>/dev/null; then
+      { a="$(_wd_root_part "$1" "$2" "$f")" && b="$(_wd_root_part "$1" "$3" "$f")"; } \
+        || { printf 'which part of %s root runs' "${f##*/}"; return 2; }
+      [ "$a" != "$b" ] || continue
+    fi
+    changed+=("$f"); diff="$diff${diff:+, }${f##*/}"
+  done <<<"$files"
+  [ "${#changed[@]}" -gt 0 ] || return 0
+  c="$(git -C "$1" log -1 --format=%s "$2..$3" -- "${changed[@]}" 2>/dev/null || true)"
+  printf '%s%s' "$diff" "${c:+ (${c:0:140})}"
+  return 1
+}
+
+# cel doctor: `steward guard: <commit> sha <short>, checkout: <commit>, ...`: `match: yes` when root's copy is the
+# binary the owner's checkout builds (cel-watchdog embeds no commit, so the same code builds the same bytes at any
+# commit), `fit for use` when it differs only in what root never runs, else `match: no`, what differs and the command.
+# Before that, root's program itself: there, root's alone, and still the one its install recorded. 0 when it is
+# fit and installed under the guard's own units.
 boxguard_wd_doctor_line() { # <owner's cel-watchdog> <checkout commit>
-  local c s m=no old
+  local c s old exe have why="" rc=0
   if ! c="$(_wd_commit_field commit)" || ! s="$(_wd_commit_field sha256)"; then
     if old="$(_wd_old_installed)"; then printf 'steward guard: an old watchdog (%s), not the guard - run: %s' "$old" "$(_wd_install_cmd)"
     else printf 'steward guard: not installed - run: %s (one-time owner command)' "$(_wd_install_cmd)"; fi
     return 1
   fi
-  [ "$(_wd_sha "$1")" = "$s" ] && m=yes
-  printf 'steward guard: %s sha %s, checkout: %s, match: %s' "${c:0:12}" "${s:0:12}" "${2:0:12}" "$m"
+  exe="$(_wd_path "$_BOXGUARD_WD_EXEC")"
+  if [ ! -e "$exe" ]; then why="root's program is missing"
+  elif ! _wd_root_owned "$exe"; then why="root's program can be changed by someone other than root"
+  elif ! have="$(_wd_sha "$exe" 2>/dev/null)"; then why="root's program cannot be read, so it is not known to be fit"
+  elif [ "$have" != "$s" ]; then why="root's program is not the one that was installed (sha ${have:0:12}, recorded ${s:0:12})"; fi
+  [ -z "$why" ] || { printf 'steward guard: %s: %s - run: %s' "${c:0:12}" "$why" "$(_wd_install_cmd)"; return 1; }
+  printf 'steward guard: %s sha %s, checkout: %s, ' "${c:0:12}" "${s:0:12}" "${2:0:12}"
+  if [ "$(_wd_sha "$1" 2>/dev/null)" = "$s" ]; then printf 'match: yes'
+  else
+    why="$(_wd_root_differs "$CEL_ROOT" "$c" "$2")" || rc=$?
+    case "$rc" in
+      0) printf 'fit for use: it differs only in what never runs as root (its test-suite check, tests, comments)' ;;
+      1) printf 'match: no - what root runs differs: %s' "$why" ;;
+      *) printf 'match: no - what differs cannot be told: %s' "$why" ;;
+    esac
+  fi
   if ! _wd_unit_installed && old="$(_wd_old_installed)"; then
     printf ' - still under its old unit name %s, which cannot restart a stopped steward timer - run: %s' "$old" "$(_wd_install_cmd)"
     return 1
   fi
-  [ "$m" = yes ] || { printf ' - run: %s' "$(_wd_install_cmd)"; return 1; }
+  [ "$rc" -eq 0 ] || { printf ' - run: %s' "$(_wd_install_cmd)"; return 1; }
 }
 
-# cel update, after installing a runtime: one line when root's guard is not
-# the binary this checkout builds, or still runs under an old unit name.
+# cel update, after installing a runtime: one line when root's guard is not fit
+# for use, as doctor judges it, or still runs under an old unit name.
 # Silent when root has none (cel doctor says so) or the checkout built none.
-boxguard_wd_update_note() { # <owner's cel-watchdog>
-  local s
-  [ -f "$1" ] || { _wd_old_installed >/dev/null && c_warn "steward guard out of date: run $(_wd_install_cmd)"; return 0; }
-  if s="$(_wd_commit_field sha256)"; then
-    if [ "$(_wd_sha "$1")" != "$s" ] || { ! _wd_unit_installed && _wd_old_installed >/dev/null; }; then
-      c_warn "steward guard out of date: run $(_wd_install_cmd)"
-    fi
+boxguard_wd_update_note() { # <owner's cel-watchdog> <checkout commit>
+  if [ -f "$1" ] && _wd_commit_field sha256 >/dev/null; then
+    boxguard_wd_doctor_line "$1" "${2:-}" >/dev/null || c_warn "steward guard out of date: run $(_wd_install_cmd)"
   elif _wd_old_installed >/dev/null; then
     c_warn "steward guard out of date: run $(_wd_install_cmd)"
   fi

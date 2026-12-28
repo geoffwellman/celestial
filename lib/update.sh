@@ -149,7 +149,7 @@ _update_reconcile() {
     sandbox_units_park || rc=1
     a2a_unit_park "runtime $(rt_runtime_commit 2>/dev/null | cut -c1-12) has no sandbox jobs" || rc=1
   fi
-  boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
+  boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog" "$(rt_checkout_commit 2>/dev/null || true)"
   _update_disk_units || rc=1
   # The Rex unit's log level (lib/rex.sh rex_log_level_units): written once, and
   # only when it differs; a unit cel cannot read is named and left as it is.
