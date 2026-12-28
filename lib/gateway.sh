@@ -2193,7 +2193,10 @@ gateway_pools_json() {
   # look at the auth files on a box whose pools are not applied
   ! gateway_pools_applied || waits="$(_gateway_apply_waits "$(_gateway_pools_plan "$out")")"
   local undo_on=false; { [ -f "$(gateway_pools_undo_file)" ] || [ -f "$(gateway_pools_applying_file)" ]; } && undo_on=true
-  printf '%s' "$out" | jq -c --argjson w "$waits" --argjson u "$undo_on" '.apply_waits = $w | .undo_in_progress = $u
+  local sv cut=false; sv="$(gateway_served_json)"; [ -f "$(gateway_pools_applying_file)" ] && cut=true
+  printf '%s' "$out" | jq -c --argjson w "$waits" --argjson u "$undo_on" --argjson sv "$sv" --argjson cut "$cut" '.apply_waits = $w | .undo_in_progress = $u
+    | .served = $sv | .applying_cut = $cut
+    | if $cut then .warnings += [{field: "gateway.apply", line: "gateway.apply: an apply was cut off (pools-applying.json) - cel gateway pools --undo finishes it"}] else . end
     | if $u then .warnings += [{field: "gateway.undo", line: "gateway.undo: an undo of the gateway pools is in progress - cel gateway pools --undo finishes it, and an apply waits until then"}] else . end'
 }
 
@@ -2242,9 +2245,29 @@ _gateway_claude_route_lines() {
     else "its route is not known (\(.blocked_by // "unread"))" end)'
 }
 
-# One line for `cel doctor`, or nothing when no pools are set.
+# THE SERVED NAMES, as the running gateway lists them, read ONCE and never waited for (cel gateway pools --json, cel doctor, the
+# dashboard's Accounts page). state: not_applied (nothing to check), ok (no bare claude id is served), plain (a bare claude id is
+# served: its names are in plain), unknown (the gateway does not answer: not known, never fine).
+gateway_served_json() {
+  local models plain
+  gateway_pools_applied || { printf '{"state":"not_applied","plain":[]}'; return 0; }
+  models="$(_gateway_models_json_raw 2>/dev/null)" || models=""
+  if [ -z "$models" ] || ! jq -e '(.data | type) == "array"' >/dev/null 2>&1 <<<"$models"; then
+    printf '{"state":"unknown","plain":[]}'; return 0
+  fi
+  plain="$(jq -c '[.data[] | (.id // "") | select(startswith("claude-") and (contains("/") | not))]' <<<"$models")"
+  if [ "$(jq length <<<"$plain")" -gt 0 ]; then jq -nc --argjson p "$plain" '{state: "plain", plain: $p}'
+  else printf '{"state":"ok","plain":[]}'; fi
+}
+
+# One line for `cel doctor`, or nothing when no pools are set. A plain name served while the pools are applied is said with the
+# command that mends it; a gateway that does not answer is "not known"; an apply cut off (pools-applying.json) names the undo.
 gateway_pools_doctor_line() {
-  local js; js="$(gateway_pools_json 2>/dev/null)" \
+  local js sv
+  if [ -f "$(gateway_pools_applying_file)" ]; then
+    printf '  gateway pools: an apply was cut off (%s) - cel gateway pools --undo finishes it\n' "$(gateway_pools_applying_file)"
+  fi
+  js="$(gateway_pools_json 2>/dev/null)" \
     || { printf '  gateway pools: %s is unreadable - cel gateway pools --check\n' "$(cel_config_file)"; return 0; }
   [ "$(jq -r .set <<<"$js")" = true ] || return 0
   if [ "$(jq -r .ok <<<"$js")" = true ]; then
@@ -2252,6 +2275,11 @@ gateway_pools_doctor_line() {
   else
     jq -r '"  gateway pools: \(.faults | length) fault(s), first \(.faults[0].line) - cel gateway pools --check"' <<<"$js"
   fi
+  sv="$(jq -c '.served // {state: "unknown", plain: []}' <<<"$js")"
+  case "$(jq -r .state <<<"$sv")" in
+    plain) jq -r '"  gateway pools: applied, but the running gateway still serves a claude name without a pool (\(.plain | join(", "))) - cel gateway pools --apply mends it"' <<<"$sv" ;;
+    unknown) [ "$(jq -r .applied <<<"$js")" != true ] || printf '  gateway pools: applied; the gateway does not answer, so its served names are not known - cel gateway status\n' ;;
+  esac
 }
 
 # --- applying pools ---------------------------------------------------------
@@ -2299,9 +2327,13 @@ _gateway_force_prefix_set() {
 # THE LOOK AT THE SERVED NAMES: /v1/models, read with a limit (a freshly patched gateway needs a moment, a freshly started one
 # about four seconds), until it lists what it should. Args: <applied|undone> <plan rows json: id, pool, before>. rc 0 when it
 # does. The last answer is in _GLOOK_WHY (what is still served, in words) when it does not.
+# THE LOOK'S LIMIT: a freshly started gateway lists its models after about four seconds, sometimes more (measured): the look
+# waits up to this long, and ends as soon as the list is right.
+_GATEWAY_LOOK_SECONDS=15
 _gateway_served_look() {
-  local want="$1" rows="$2" i=0 models names why
-  while [ "$i" -lt 12 ]; do
+  local want="$1" rows="$2" models names why deadline
+  deadline=$(( $(date +%s) + _GATEWAY_LOOK_SECONDS ))
+  while [ "$(date +%s)" -le "$deadline" ]; do
     models="$(_gateway_models_json_raw 2>/dev/null)" || models=""
     names="$(jq -r '(.data // [])[]?.id // empty' <<<"$models" 2>/dev/null)"
     if [ -n "$names" ]; then
@@ -2323,7 +2355,7 @@ _gateway_served_look() {
     else
       _GLOOK_WHY="the gateway lists no models"
     fi
-    sleep 0.5; i=$((i + 1))
+    sleep 0.5
   done
   return 1
 }
@@ -3378,35 +3410,43 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   _gateway_affected_compute "$plan"
   if [ "$_GWP_CONFIRM" != "$shown" ]; then _gwa_refuse_changed; return 1; fi
   f="$(gateway_pools_applied_file)"; applying="$(gateway_pools_applying_file)"
-  # THE RECORD FIRST: written as the apply begins, before the switch and any PATCH, so a cut apply leaves a record the undo reads
-  # (its prefix_before is what a PATCH below replaces). The last step renames it to the applied record.
+  # THE RECORD FIRST: written as the apply begins, before the door, the switch and any PATCH, so a cut apply leaves a record the
+  # undo reads (its prefix_before is what a PATCH below replaces). The last step renames it to the applied record.
   _gwp_write_record "$applying" "$plan" "$prev" || { _gwp_err "could not write $applying - nothing applied"; return 1; }
   _GWP_DONE=()
+  # THE DOOR before the accounts move: it is the step most likely to fail, and a door that does not answer changes nothing. No
+  # client uses the door until the record is final (gateway_client_url), so bringing it up first is safe.
+  if ! _gateway_door_bring_up; then
+    rm -f "$applying"; _gwp_err "nothing applied: the gateway door does not answer"; return 1
+  fi
   # THE SWITCH on the running gateway, before any PATCH: a refused switch changes nothing else.
   if ! _gateway_force_prefix_set true; then
     rm -f "$applying"; _gwp_err "nothing applied: $_GFP_WHY"; return 1
   fi
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    file="$(jq -r .file <<<"$row")"; id="$(jq -r .id <<<"$row")"; pool="$(jq -r .pool <<<"$row")"
-    body="$(jq -nc --arg n "$file" --arg p "$pool" '{name: $n, prefix: $p}')"
+  # THE PATCHES: each account's body and its line are worked out before the first curl, so nothing but the curl runs between two
+  # accounts (the time old omp/ names can reach a not-yet-moved account is the time from the first to the last PATCH).
+  local -a pf=() pi=() pp=() pr=() pb=()
+  local f_ i_ p_ r_ b_
+  while IFS=$'\x1f' read -r f_ i_ p_ r_ b_; do
+    pf+=("$f_"); pi+=("$i_"); pp+=("$p_"); pr+=("$r_"); pb+=("$b_")
+  done < <(jq -r '.[] | select(.prefix != .pool) | [.file, .id, .pool, .prefix, ({name: .file, prefix: .pool} | tojson)] | join("\u001f")' <<<"$plan")
+  local k
+  for ((k = 0; k < ${#pf[@]}; k++)); do
     # curl_direct (lib/common.sh): the management key never goes to a proxy
     if printf 'Authorization: Bearer %s\n' "$mk" \
         | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
-            -d "$body" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
-      _gwp_ok "claude $id: prefix '$pool'"
-      _GWP_DONE+=("$file"$'\t'"$id"$'\t'"$(jq -r .prefix <<<"$row")")
-      _GWP_CHANGED+=("claude $id: prefix $(jq -r '.prefix | if . == "" then "-" else . end' <<<"$row") -> $pool")
+            -d "${pb[k]}" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
+      _GWP_DONE+=("${pf[k]}"$'\t'"${pi[k]}"$'\t'"${pr[k]}")
+      _GWP_CHANGED+=("claude ${pi[k]}: prefix ${pr[k]:--} -> ${pp[k]}")
+      _gwp_ok "claude ${pi[k]}: prefix '${pp[k]}'"
     else
-      _gwp_err "claude $id: management PATCH failed (is the gateway up? cel gateway status)"; rc=1
+      _gwp_err "claude ${pi[k]}: management PATCH failed (is the gateway up? cel gateway status)"; rc=1
       break
     fi
-  done < <(jq -c '.[] | select(.prefix != .pool)' <<<"$plan")
+  done
   if [ "$rc" != 0 ]; then
     _gwp_rollback "a PATCH failed"; return 1
   fi
-  # The door must answer before the apply is final: a launch once applied goes through it.
-  _gateway_door_bring_up || { _gwp_rollback "the door does not answer"; return 1; }
   mv -f "$applying" "$f" && chmod 600 "$f" \
     || { _gwp_rollback "the record could not be finished"; return 1; }
   # The file, in the gateway's layout, with the value the switch already set: the file is never the step that changed it.

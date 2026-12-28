@@ -233,21 +233,24 @@ gateway_pools_undo() { # [--dry-run] [--json] [--yes]
     _gwu_err "could not rewrite $(gateway_config_file) - the undo is not finished: cel gateway pools --undo again"
     _gwu_json 1; return 1
   fi
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    id="$(jq -r .id <<<"$row")"; file="$(jq -r .file <<<"$row")"; before="$(jq -r .before <<<"$row")"
-    body="$(jq -nc --arg n "$file" --arg p "$before" '{name: $n, prefix: $p}')"
+  # the bodies are worked out before the first curl: nothing but the curl runs between two accounts
+  local -a ui=() uf=() ub=() ubefore=()
+  local i_ f_ b_ bd_
+  while IFS=$'\x1f' read -r i_ f_ b_ bd_; do
+    ui+=("$i_"); uf+=("$f_"); ubefore+=("$b_"); ub+=("$bd_")
+  done < <(jq -r '.[] | select(.action == "restore") | [.id, .file, (.before // ""), ({name: .file, prefix: (.before // "")} | tojson)] | join("\u001f")' <<<"$_GWU_ROWS")
+  for ((k = 0; k < ${#ui[@]}; k++)); do
     # curl_direct (lib/common.sh): the management key goes on stdin, never argv or a proxy
     if printf 'Authorization: Bearer %s\n' "$mk" \
         | curl_direct -sf -m 10 -X PATCH -H @- -H 'Content-Type: application/json' \
-            -d "$body" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
-      _gwu_mark_done "$u" "$id" || _gwu_err "claude $id: back, but the record did not say so"
-      _gwu_ok "claude $id: prefix back to ${before:--}"
+            -d "${ub[k]}" "$(gateway_url)/v0/management/auth-files/fields" >/dev/null 2>&1; then
+      _gwu_mark_done "$u" "${ui[k]}" || _gwu_err "claude ${ui[k]}: back, but the record did not say so"
+      _gwu_ok "claude ${ui[k]}: prefix back to ${ubefore[k]:--}"
     else
-      _gwu_err "claude $id: management PATCH failed (is the gateway up? cel gateway status) - named; the others go on"
+      _gwu_err "claude ${ui[k]}: management PATCH failed (is the gateway up? cel gateway status) - named; the others go on"
       rc=1
     fi
-  done < <(jq -c '.[] | select(.action == "restore")' <<<"$_GWU_ROWS")
+  done
   if [ "$rc" != 0 ]; then
     _gwu_err "the undo is NOT finished: $u is kept - run cel gateway pools --undo again to finish it"
     _gwu_json 1; return 1
