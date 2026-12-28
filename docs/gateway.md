@@ -282,8 +282,13 @@ account with the prefix it has and the pool it would get, and changes nothing.
 - ends on a look: `/v1/models` is read with a limit until it lists each pool's ids and
   no bare claude id. Only then is the apply said done; if the limit passes, the last
   line says what is still served and to restart the gateway;
-- the record stays in `pools-applying.json` until the last step, so a cut apply can be
-  undone;
+- the record stays in `pools-applying.json` until the last step. An apply and an undo hold
+  one lock, `pools.lock` in the gateway's state dir, taken without waiting: an apply or an
+  undo that starts while another holds it is refused and changes nothing. The lock is held
+  until the apply's last PATCH is over: a killed apply's PATCHes may still land for ten
+  seconds, so the cut is not shown while one can. An apply is cut off once `pools-applying.json`
+  is there and nothing holds the lock. If the apply is cut off, that lasts until it is
+  finished (apply again) or undone (cel gateway pools --undo).
 - also writes the config (`force-model-prefix: true`) so the file matches the switch, and
   `cel gateway install` keeps it so. (The other writers of the file - refresh, install and
   rotate-key - still do not switch the running gateway; `cel gateway refresh` does not
@@ -387,12 +392,25 @@ under the list: which program sent a request, a bare Claude id, and a program th
 its environment from its own user, whose key cannot be compared. cel does not change
 their settings: a Claude model needs the pool before it, such as `<pool>/claude-...`.
 
+A cut apply is finished by the next `cel gateway pools --apply`: it says in one line that it
+finishes the apply that was cut off, and each account keeps the first prefix it had before
+the pools (the cut record holds it, and an account only the applied record holds keeps its
+own). An unreadable record refuses it before anything is changed.
+
 After the apply, the steward looks at most once an hour, and only once `pools-applied.json`
 exists; before that it reads nothing. It mails core the refusals before an account was
 picked since the apply, the programs running then, and the models they asked for before
 the apply, as far back as the log goes. It mails once per apply, at the first refusal, and
 not again for it. The record of what it mailed is
 `callers-said.json` in the gateway's state dir, and it holds no key.
+
+A cut apply is not waited for: the steward mails core about it at its next pass, once per cut
+(keyed by the time the apply began), and again only for a new cut, or when the mail was not
+taken. The mail says when the apply began, which accounts are moved to their pools and which
+are not, that an old omp/ name still reaches the accounts not moved whatever pool they belong
+to, and both ways out (finish it with cel gateway pools --apply, or undo it with cel gateway
+pools --undo). Both are the owner's to run, not core's. The steward starts nothing on a box
+with neither record, and it says nothing while an apply or an undo runs.
 
 **The sign-in reading.** Each claude account that could be used (its credential loads and it is not disabled) is
 judged from its last quota reading, and says one of four things. `ok`: the reading is there and the login is not
@@ -632,9 +650,12 @@ omp-scope account), any account changed or added since the apply, and any gone,
 named and left alone. `cel gateway pools --undo` asks on a terminal (default no;
 `--yes` skips the question). It then:
 
-- moves `pools-applied.json` aside to `pools-undo.json` in one rename, so the
-  pools read as not applied from then on, and a second apply refuses until the
-  undo is finished;
+- reads the first prefix of every account in `pools-undo.json`, `pools-applying.json` and
+  `pools-applied.json` (whichever are there; the first record's row wins for an account two
+  of them hold), writes them into `pools-undo.json` in one write, and removes the other two,
+  so the pools read as not applied from then on, and a second apply refuses until the undo is
+  finished. An undo holds the same lock as an apply: one that starts while an apply runs is
+  refused and changes nothing;
 - switches `force-model-prefix` off on the running gateway (the same management switch as
   the apply), so a bare id is served from then on, then writes the config with the same
   value. The order: the switch, the config, then each prefix back, then the look; the look
