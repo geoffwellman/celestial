@@ -259,6 +259,14 @@ test_mode_waiter_never_restarts_a_blocked_agent() {
   [ ! -s "$T/calls" ] || { echo "restarted over a pending approval"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+test_mode_waiter_restarts_an_agent_whose_turn_ended_on_an_error() {
+  _mws
+  _mode_agent_status() { printf error; }
+  cmd_run() { printf '%s\n' "$*" >> "$T/calls"; }
+  CEL_MODE_POLL_SECS=1 CEL_MODE_WAIT_SECS=10 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 || true
+  assert_eq "$(cat "$T/calls")" "orchestrator --product bundle --restart"
+  rm -rf "$T"
+}
 # herdr not answering is not "the agent is gone": ask again, decide nothing.
 test_mode_waiter_treats_an_unreadable_roster_as_no_answer() {
   _mws

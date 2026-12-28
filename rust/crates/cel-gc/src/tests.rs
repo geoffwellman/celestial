@@ -101,6 +101,17 @@ fn roster_reads() {
 }
 
 #[test]
+fn a_pane_whose_agent_ended_on_an_error_is_never_settled() {
+    // b303: an error turn is not finished, so gc keeps its worktree (idle and done settle it).
+    assert!(!panes_settled(
+        r#"{"result":{"panes":[{"pane_id":"w:1","cwd":"/w","agent_status":"error"}]}}"#
+    ));
+    assert!(panes_settled(
+        r#"{"result":{"panes":[{"pane_id":"w:1","cwd":"/w","agent_status":"idle"}]}}"#
+    ));
+}
+
+#[test]
 fn only_the_exact_merged_head_is_attested() {
     assert_eq!(
         merged_head(r#"{"state":"MERGED","headRefOid":"abc"}"#, "abc"),

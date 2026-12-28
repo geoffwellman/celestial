@@ -846,7 +846,9 @@ pipeline_job_issues() { # <ws> <product>
 }
 
 # HOW A RECURRING JOB'S AGENT IS NOW, one line:
-#   idle | working       running: its turn over, or in one (or blocked on a person)
+#   idle | working       running: its turn over, or in one (or blocked on a person). A turn that ended on an
+#                        error is over when nothing tries it again (in a sandbox nothing does), and still its
+#                        job's while the one table does (tools/hooks/turn_errors.py)
 #   absent               not running, and no runtime of it is named: a fresh
 #                        session may start
 #   died<TAB><how>       not running: the runtime <pid> <pid-start> its last job
@@ -864,11 +866,13 @@ pipeline_job_agent() { # <ws> <product> <lane> <provider|""> <pid|""> <pid-start
   . "${BASH_SOURCE[0]%/*}/run.sh"
   name="$(cel_alias_norm "$product/$lane")"
   roster="$(cel_agent_list 2>/dev/null)" || { printf 'unknown\tthe agent list is unreadable\n'; return 0; }
-  st="$(jq -r --arg n "$name" 'first(.result.agents[] | select(.name == $n) | (.agent_status // "unknown")) // ""' <<<"$roster")" \
+  st="$(jq -r --arg n "$name" 'first(.result.agents[] | select(.name == $n)
+      | if .agent_status != "error" then (.agent_status // "unknown")
+        elif (.sandbox // "") != "" then "error:stops" else "error:" + (.agent_error.kind? // "unknown") end) // ""' <<<"$roster")" \
     || { printf 'unknown\tthe agent list is unreadable\n'; return 0; }
   case "$st" in
-    idle) echo idle; return 0 ;;
-    working|blocked) echo working; return 0 ;;
+    idle|error:stops) echo idle; return 0 ;;
+    working|blocked|error:passes) echo working; return 0 ;;
     '') ;;
     *) printf 'unknown\tit is on the agent list as %s\n' "$st"; return 0 ;;
   esac

@@ -223,7 +223,8 @@ fn sweep(t: &mut Tick) -> Step<()> {
             );
             continue;
         }
-        let why = if status != "idle" {
+        // A turn that ended on an error has ended, as an idle one has.
+        let why = if status != "idle" && status != "error" {
             format!("it is {status}")
         } else if !composer_empty(pane) {
             "its composer may hold a draft".to_string()

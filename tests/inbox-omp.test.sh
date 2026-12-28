@@ -1001,6 +1001,263 @@ _omp_sandbox_fire() { # <event> <payload JSON> - one pi event, as the hook gets 
 })().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
 JS
 }
+# A TURN THAT ENDS ON AN ERROR ON THE HOST, AND ITS NOTE (b303). A stub `cel` records each
+# `agent note`; slow or refused error notes are the cases a missed note used to lose.
+_omp_note_run() { # <stub mode: ok|slow|refuse> <dir> - one turn that ends on an error, as the hook sees it
+  local mode="$1" dir="$2"
+  mkdir -p "$dir/root/bin" "$dir/inbox"
+  cat > "$dir/root/bin/cel" <<'SH'
+#!/bin/bash
+if [ "$1 $2" = 'agent note' ]; then
+  if [ "$4" = error ]; then
+    case "${NOTE_MODE:-ok}" in
+      slow) sleep 4 ;;
+      refuse) if [ ! -e "$NOTE_LOG.refused" ]; then : > "$NOTE_LOG.refused"; exit 1; fi ;;
+    esac
+  fi
+  printf '%s\t' "$@" >> "$NOTE_LOG"; printf '\n' >> "$NOTE_LOG"
+  exit 0
+fi
+exec bash "$REAL_CEL" "$@"
+SH
+  chmod +x "$dir/root/bin/cel"
+  NOTE_MODE="$mode" NOTE_LOG="$dir/notes.log" CEL_ROOT="$dir/root" REAL_CEL="$CEL_ROOT/bin/cel" \
+    CEL_INBOX_DIR="$dir/inbox" CEL_SESSION_BACKEND=rex CEL_INBOX_ME=widget-orch CEL_INBOX_WS=demo HOOK="$HOOK" \
+    node --no-warnings - <<'JS'
+const fs = require('node:fs');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const handlers = {};
+  const pi = { on: (ev, fn) => { (handlers[ev] ||= []).push(fn); }, sendMessage: () => {}, sendUserMessage: () => {} };
+  const ctx = {
+    cwd: process.env.CEL_ROOT, hasUI: false, isIdle: () => true,
+    ui: { notify: () => {}, getEditorText: () => '', setEditorText: () => {} },
+    sessionManager: { getSessionFile: () => '' },
+  };
+  const fire = async (ev, e) => { for (const fn of handlers[ev] || []) await fn({ type: ev, ...e }, ctx); };
+  const mod = await import(process.env.HOOK);
+  mod.default(pi);
+  await fire('session_start', {});
+  await fire('before_agent_start', { prompt: 'carry on', systemPrompt: [] });
+  await fire('agent_end', { messages: [{ role: 'user', content: 'carry on' },
+    { role: 'assistant', stopReason: 'error', errorMessage: 'Connection error.', content: [] }] });
+  for (let i = 0; i < 150; i++) {
+    const log = fs.existsSync(process.env.NOTE_LOG) ? fs.readFileSync(process.env.NOTE_LOG, 'utf8') : '';
+    if (log.split('\n').some((line) => line.split('\t')[3] === 'error')) break;
+    await sleep(100);
+  }
+  await fire('session_shutdown', {});
+  process.exit(0);
+})().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
+JS
+}
+test_omp_host_turn_error_is_written_as_an_error_with_its_reason() {
+  local dir; dir="$(mktemp -d)"
+  _omp_note_run ok "$dir" || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$4 == "error" { reason = $6 } END { print reason }' "$dir/notes.log")" connection || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '{ state = $4 } END { print state }' "$dir/notes.log")" error || { rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_error_note_that_takes_four_seconds_is_still_written() {
+  local dir; dir="$(mktemp -d)"
+  _omp_note_run slow "$dir" || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '{ state = $4 } END { print state }' "$dir/notes.log")" error || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_error_note_refused_once_is_tried_again_until_written() {
+  local dir; dir="$(mktemp -d)"
+  _omp_note_run refuse "$dir" || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '{ state = $4 } END { print state }' "$dir/notes.log")" error || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+
+# ONE RUN OF OMP'S OWN TRIES (b303): every failed attempt is an agent_end; omp says a retry is coming
+# with auto_retry_start, and the next attempt starts with agent_start. The failure is final at
+# auto_retry_end (success false). Only the final failure counts, and core is told once for it.
+# The stub cel records each call (agent note, inbox send); the hook sees only the events given.
+_omp_turn_run() { # <dir> <events: JSON [[event, payload], ...]> [timer ms to fire]
+  local dir="$1" events="$2" fire="${3:-}"
+  mkdir -p "$dir/root/bin" "$dir/inbox"
+  cat > "$dir/root/bin/cel" <<'SH'
+#!/bin/bash
+printf '%s\t' "$@" >> "$NOTE_LOG"; printf '\n' >> "$NOTE_LOG"
+# MAIL_FROM: one message from that sender, there from the moment the run's `mail` event makes $MAIL_NOW, until it is read
+row() { [ -n "${MAIL_FROM:-}" ] && [ -e "$MAIL_NOW" ] && [ ! -e "$MAIL_NOW.read" ] \
+  && printf '{"id":"7","ts":"2026-12-28T09:00:00Z","kind":"status","from":"%s","message":"carry on please"}' "$MAIL_FROM"; }
+case "$1 $2" in
+  # COUNT_FAILS: so many counts fail once the message is there, before one answers
+  'inbox count') if [ -e "$MAIL_NOW" ] && [ "$(cat "$MAIL_NOW.fails" 2>/dev/null | wc -l)" -lt "${COUNT_FAILS:-0}" ]; then
+      echo x >> "$MAIL_NOW.fails"; exit 1; fi
+    printf '{"items":[%s]}\n' "$(row)" ;;
+  'inbox read') row && : > "$MAIL_NOW.read" ;;
+  'inbox watch') if [ -n "${MAIL_FROM:-}" ]; then
+      for ((i = 0; i < 300; i++)); do [ ! -e "$MAIL_NOW" ] || break; sleep 0.05; done
+      echo "INBOX status from $MAIL_FROM"; exec sleep 30; fi ;;
+esac
+if [ "$1 $2" = 'agent note' ] && [ "$4" = error ] && [ -n "${REFUSE_ERROR:-}" ]; then exit 1; fi
+exit 0
+SH
+  chmod +x "$dir/root/bin/cel"
+  : > "$dir/notes.log"
+  NOTE_LOG="$dir/notes.log" MAIL_NOW="$dir/mail-now" EVENTS="$events" FIRE_MS="$fire" CEL_ROOT="$dir/root" \
+    CEL_INBOX_WAKE_MS=100 CEL_INBOX_RETRY_MS=200 \
+    CEL_INBOX_DIR="$dir/inbox" CEL_SESSION_BACKEND=rex CEL_INBOX_ME=widget-orch CEL_INBOX_WS=demo HOOK="$HOOK" \
+    node --no-warnings - <<'JS'
+const fs = require('node:fs');
+const began = Date.now();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const timers = [];
+const realSetTimeout = setTimeout;
+global.setTimeout = (fn, ms, ...rest) => { const h = realSetTimeout(fn, ms, ...rest); timers.push({ fn, ms, h }); return h; };
+(async () => {
+  const handlers = {};
+  const pi = { on: (ev, fn) => { (handlers[ev] ||= []).push(fn); }, sendUserMessage: () => {},
+    sendMessage: (m) => { fs.appendFileSync(process.env.NOTE_LOG, 'SENT\t' + JSON.stringify(m.content) + '\n'); } };
+  const ctx = {
+    cwd: process.env.CEL_ROOT, hasUI: false, isIdle: () => true,
+    ui: { notify: () => {}, setEditorText: () => {},
+      getEditorText: () => (Date.now() - began < Number(process.env.DRAFT_MS || 0) ? 'half a line' : '') },
+    sessionManager: { getSessionFile: () => '' },
+  };
+  const fire = async (ev, e) => { for (const fn of handlers[ev] || []) await fn({ type: ev, ...e }, ctx); };
+  const mod = await import(process.env.HOOK);
+  mod.default(pi);
+  await fire('session_start', {});
+  for (const [ev, e] of JSON.parse(process.env.EVENTS)) {
+    if (ev === 'wait') { await sleep(e.ms); continue; }
+    if (ev === 'mail') { fs.writeFileSync(process.env.MAIL_NOW, ''); await sleep(e.ms); continue; }
+    await fire(ev, e); await sleep(40);
+  }
+  if (process.env.FIRE_MS) {
+    for (let i = 0; i < 100 && !timers.some((x) => x.ms === Number(process.env.FIRE_MS)); i++) await sleep(30);
+    const t = timers.filter((x) => x.ms === Number(process.env.FIRE_MS)).pop();
+    if (t) t.fn();
+  }
+  await sleep(1200);
+  await fire('session_shutdown', {});
+  process.exit(0);
+})().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
+JS
+}
+_omp_failed_attempt() { # <message> - one agent_end that ended on an error, as omp reports it
+  printf '[{"role":"user","content":"carry on"},{"role":"assistant","stopReason":"error","errorMessage":"%s","content":[]}]' "$1"
+}
+test_omp_retries_of_one_failed_turn_count_once_and_tell_core_once() {
+  local dir err fail retry start
+  dir="$(mktemp -d)"
+  fail="$(_omp_failed_attempt "429 rate limit reached")"
+  retry='["auto_retry_start",{"attempt":1,"maxAttempts":3,"delayMs":0,"errorMessage":"429 rate limit reached"}]'
+  start='["agent_start",{}]'
+  err="[[\"before_agent_start\",{\"prompt\":\"carry on\",\"systemPrompt\":[]}],[\"agent_end\",{\"messages\":$fail}],$retry,$start,[\"agent_end\",{\"messages\":$fail}],$retry,$start,[\"agent_end\",{\"messages\":$fail}],[\"auto_retry_end\",{\"success\":false,\"attempt\":3,\"finalError\":\"429 rate limit reached\"}]]"
+  _omp_turn_run "$dir" "$err" || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "agent" && $2 == "note" && $4 == "error" { count = $9 } END { print count }' "$dir/notes.log")" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "inbox" && $2 == "send" && $3 == "core"' "$dir/notes.log" | wc -l | tr -d ' ')" 0 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_error_taken_back_by_a_start_is_not_counted_or_told() {
+  local dir err
+  dir="$(mktemp -d)"
+  err="[[\"before_agent_start\",{\"prompt\":\"carry on\",\"systemPrompt\":[]}],[\"agent_end\",{\"messages\":$(_omp_failed_attempt "Connection error.")}],[\"wait\",{\"ms\":800}],[\"agent_start\",{}]]"
+  _omp_turn_run "$dir" "$err" || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "agent" && $2 == "note" && $4 == "error" { count = $9 } END { print count }' "$dir/notes.log")" 0 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "agent" && $2 == "note" { state = $4 } END { print state }' "$dir/notes.log")" working || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "inbox" && $2 == "send"' "$dir/notes.log" | wc -l | tr -d ' ')" 0 || { rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_failed_turn_with_no_retry_event_settles_after_the_table_s_settling_time() {
+  local dir err
+  dir="$(mktemp -d)"
+  err="[[\"before_agent_start\",{\"prompt\":\"carry on\",\"systemPrompt\":[]}],[\"agent_end\",{\"messages\":$(_omp_failed_attempt "Invalid API key")}]]"
+  _omp_turn_run "$dir" "$err" 120000 || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "agent" && $2 == "note" && $4 == "error" { count = $9 } END { print count }' "$dir/notes.log")" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "inbox" && $2 == "send" && $3 == "core"' "$dir/notes.log" | wc -l | tr -d ' ')" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_several_failed_ends_of_a_stopping_error_count_once_and_tell_core_once() {
+  local dir err fail
+  dir="$(mktemp -d)"
+  fail="$(_omp_failed_attempt "400 invalid_request_error: the prompt is too long")"
+  err="[[\"before_agent_start\",{\"prompt\":\"carry on\",\"systemPrompt\":[]}],[\"agent_end\",{\"messages\":$fail}],[\"wait\",{\"ms\":800}],[\"agent_start\",{}],[\"agent_end\",{\"messages\":$fail}],[\"wait\",{\"ms\":800}]]"
+  _omp_turn_run "$dir" "$err" 120000 || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "agent" && $2 == "note" && $4 == "error" { count = $9 } END { print count }' "$dir/notes.log")" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "inbox" && $2 == "send" && $3 == "core"' "$dir/notes.log" | wc -l | tr -d ' ')" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+_omp_one_failure() { # <message> [events after it] - a turn that ends on an error
+  printf '[["before_agent_start",{"prompt":"carry on","systemPrompt":[]}],["agent_start",{}],["agent_end",{"messages":%s}]%s]' "$(_omp_failed_attempt "$1")" "${2:-}"
+}
+# THE PAUSE GROWS. The turn that fails again has made the receipt say `working`, with the count of the failures before it.
+test_omp_a_second_failed_turn_in_a_row_is_the_second() {
+  local dir; dir="$(mktemp -d)"
+  printf '{"agent_status":"working","error_count":1,"error_since":%s}\n' "$(($(date +%s) - 900))" > "$dir/receipt.json"
+  CEL_REX_RECORD="$dir/receipt.json" _omp_turn_run "$dir" "$(_omp_one_failure "Connection error.")" 120000 || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "agent" && $2 == "note" && $4 == "error" { count = $9 } END { print count }' "$dir/notes.log")" 2 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  assert_eq "$(grep -c "$(printf 'inbox\tsend')" "$dir/notes.log")" 0 || { echo "core was told of a passing error within the hour"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_an_error_that_should_pass_and_has_not_for_an_hour_is_told_to_core_once() {
+  local dir; dir="$(mktemp -d)"
+  printf '{"agent_status":"working","error_count":4,"error_since":%s}\n' "$(($(date +%s) - 4000))" > "$dir/receipt.json"
+  CEL_REX_RECORD="$dir/receipt.json" _omp_turn_run "$dir" "$(_omp_one_failure "Connection error.")" 120000 || { rm -rf "$dir"; return 1; }
+  assert_eq "$(grep "$(printf 'inbox\tsend\tcore')" "$dir/notes.log" | grep -c 'for over an hour')" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+# From the failure to its settling too, only the owner's mail wakes: any other would send it straight back in, uncounted.
+test_omp_mail_right_after_a_failed_turn_waits_and_the_owners_does_not() {
+  local dir from want
+  for from in root owner; do
+    dir="$(mktemp -d)"; want=0; [ "$from" = root ] || want=1
+    MAIL_FROM="$from" _omp_turn_run "$dir" "$(_omp_one_failure "Connection error." ',["wait",{"ms":600}],["mail",{"ms":1500}]')" || { rm -rf "$dir"; return 1; }
+    assert_eq "$(grep -c '^SENT' "$dir/notes.log")" "$want" || { echo "mail from $from"; cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+    rm -rf "$dir"
+  done
+}
+# A count of his mail that failed is not "none of his": it is asked again, or his word would wait for the whole pause.
+test_omp_the_owners_mail_wakes_it_though_the_first_counts_failed() {
+  local dir; dir="$(mktemp -d)"
+  COUNT_FAILS=2 MAIL_FROM=owner _omp_turn_run "$dir" "$(_omp_one_failure "Connection error." ',["wait",{"ms":600}],["mail",{"ms":2500}]')" || { rm -rf "$dir"; return 1; }
+  assert_eq "$(wc -l < "$dir/mail-now.fails" | tr -d ' ')" 2 || { rm -rf "$dir"; return 1; }
+  assert_eq "$(grep -c '^SENT' "$dir/notes.log")" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+# A try that comes due while the owner has a line half typed is put off, not lost.
+test_omp_a_due_try_waits_for_an_empty_composer_and_still_comes() {
+  local dir; dir="$(mktemp -d)"
+  printf '{"agent_status":"error","agent_error":"429 rate_limit","error_count":1,"ts":%s}\n' "$(($(date +%s) - 7200))" > "$dir/receipt.json"
+  DRAFT_MS=1500 CEL_REX_RECORD="$dir/receipt.json" _omp_turn_run "$dir" '[["wait",{"ms":2500}]]' || { rm -rf "$dir"; return 1; }
+  assert_eq "$(grep '^SENT' "$dir/notes.log" | grep -c '429 rate_limit')" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_failed_turn_is_settled_and_written_when_python_is_missing() {
+  local dir err
+  dir="$(mktemp -d)"
+  mkdir -p "$dir/nopy"
+  printf '#!/bin/sh\nexit 127\n' > "$dir/nopy/python3"
+  chmod +x "$dir/nopy/python3"
+  err="[[\"before_agent_start\",{\"prompt\":\"carry on\",\"systemPrompt\":[]}],[\"agent_end\",{\"messages\":$(_omp_failed_attempt "Connection error.")}]]"
+  PATH="$dir/nopy:$PATH" _omp_turn_run "$dir" "$err" 120000 || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "agent" && $2 == "note" && $4 == "error" { count = $9 } END { print count }' "$dir/notes.log")" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "inbox" && $2 == "send"' "$dir/notes.log" | wc -l | tr -d ' ')" 0 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_error_note_owed_when_the_runtime_exits_is_not_written_after_it() {
+  local dir err before
+  dir="$(mktemp -d)"
+  err="[[\"before_agent_start\",{\"prompt\":\"carry on\",\"systemPrompt\":[]}],[\"agent_end\",{\"messages\":$(_omp_failed_attempt "Connection error.")}]]"
+  REFUSE_ERROR=1 _omp_turn_run "$dir" "$err" || { rm -rf "$dir"; return 1; }
+  before="$(grep -c "$(printf 'error\t')" "$dir/notes.log")"
+  sleep 3
+  assert_eq "$(grep -c "$(printf 'error\t')" "$dir/notes.log")" "$before" || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+test_omp_newer_state_replaces_an_error_note_still_owed() {
+  local dir err
+  dir="$(mktemp -d)"
+  err="[[\"before_agent_start\",{\"prompt\":\"carry on\",\"systemPrompt\":[]}],[\"agent_end\",{\"messages\":$(_omp_failed_attempt "Connection error.")}],[\"wait\",{\"ms\":300}],[\"agent_start\",{}]]"
+  REFUSE_ERROR=1 _omp_turn_run "$dir" "$err" || { rm -rf "$dir"; return 1; }
+  assert_eq "$(awk -F'\t' '$1 == "agent" && $2 == "note" { state = $4 } END { print state }' "$dir/notes.log")" working || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
 test_omp_inbox_hook_in_a_sandbox_shows_a_retried_turn_as_working() {
   _omp_sandbox
   _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }

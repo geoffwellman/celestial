@@ -57,5 +57,26 @@ _pf_killed_leaves_nothing() { # <reader> <hanging forge function>
   [ -z "$left" ] || { echo "a killed $1 left behind: $left"; sleep 3; rm -rf "$T"; return 1; }
   sleep 3; rm -rf "$T"
 }
+# A job's agent whose turn ended on an error: "unknown" would leave the job waiting for good. While the one table tries
+# it again it is still in its job; once nothing does, its turn is over and the job goes on.
+test_job_agent_on_an_error_is_working_while_it_is_tried_again_and_idle_once_it_is_not() {
+  local said
+  said="$(
+    # pipeline_job_agent reads lib/run.sh for itself, so the stand-in is what that file's reader calls
+    source "$CEL_ROOT/lib/run.sh"
+    eval "$(declare -f pipeline_job_agent | sed '/run\.sh/d')"
+    cel_agent_list() { printf '%s' "$ROSTER"; }
+    for ROSTER in \
+      '{"result":{"agents":[{"name":"widget-job","agent_status":"error","agent_error":{"kind":"passes"}}]}}' \
+      '{"result":{"agents":[{"name":"widget-job","agent_status":"error","agent_error":{"kind":"stops"}}]}}' \
+      '{"result":{"agents":[{"name":"widget-job","agent_status":"error","sandbox":"sbx-1","agent_error":"429 rate_limit"}]}}' \
+      '{"result":{"agents":[{"name":"widget-job","agent_status":"error"}]}}' \
+      '{"result":{"agents":[{"name":"widget-job","agent_status":"idle"}]}}'; do
+      pipeline_job_agent /nowhere widget job "" "" "" | tr '\t' ' '
+    done
+  )"
+  assert_eq "$said" "$(printf '%s\n' working idle idle 'unknown it is on the agent list as error:unknown' idle)"
+}
+
 test_job_heads_killed_by_its_time_limit_leaves_no_file() { _pf_killed_leaves_nothing pipeline_job_heads forge_pr_list; }
 test_job_issues_killed_by_its_time_limit_leaves_no_file() { _pf_killed_leaves_nothing pipeline_job_issues forge_issue_list; }

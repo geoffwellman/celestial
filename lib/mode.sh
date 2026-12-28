@@ -212,7 +212,7 @@ _mode_when_quiet() { # <lock-file> <name> <then-what> -- <status cmd...> -- <rel
     case "$rc" in
       1) c_warn "$name is not live any more - $then"; return 0 ;;
       2) quiet=0 ;;   # the observer stuttered: ask again, decide nothing
-      *) case "$status" in idle|done) quiet=$((quiet + 1)) ;; *) quiet=0 ;; esac ;;
+      *) case "$status" in idle|done|error) quiet=$((quiet + 1)) ;; *) quiet=0 ;; esac ;;
     esac
     if [ "$quiet" -ge 2 ]; then "${re[@]}"; return $?; fi
     sleep "$poll"; waited=$((waited + poll))

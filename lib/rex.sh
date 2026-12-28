@@ -266,6 +266,17 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
           + (if $t.agent_status == "error" then {agent_error: {message: ($t.error // ""), since: ($t.ts // 0)}} else {} end)
         end)' <<<"$rows")" || return 1
   fi
+  # A turn that ended on an error: its reason, since when, and when it is tried next, from the
+  # one table (tools/hooks/turn_errors.py). For host rows only: a sandbox's row keeps the error its receipt
+  # has, with no next try, since the table does not act on it. A roster that says "error" nowhere starts no
+  # process for it: the steward and the dashboard list the agents all day.
+  local at view
+  if [[ "$rows" == *'"error"'* ]]; then
+    while IFS=$'\t' read -r at view; do
+      rows="$(jq -c --argjson i "$at" --argjson v "$(_rex_error_view "$view")" '.[$i].agent_error = $v' <<<"$rows")" || return 1
+    done < <(jq -r 'to_entries[] | select(.value.agent_status == "error" and (.value.sandbox // "") == "")
+      | "\(.key)\t\(.value | {agent_error, error_count, name, ts, error_since, error_until} | tojson)"' <<<"$rows")
+  fi
   jq -cn --argjson a "$rows" '{result:{agents:$a}}'
 }
 
@@ -1514,7 +1525,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     native="$_REX_NATIVE"
   fi
   local d file script resp session block pid start bin window="" host="" product="${_REX_PRODUCT:-}"
-  local prev="" ps="" pb="" ph="" place=4 inplace=0 old="" still=""
+  local prev="" ps="" pb="" ph="" place=4 inplace=0 old="" still="" carry='{}'
   local -a _REX_SCOPE=()
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
   file="$(_rex_file "$name")"
@@ -1566,7 +1577,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
   # Only now, with every check behind it, does the receipt go: a refused launch leaves it, a dead agent's too. The
   # replaced one steps aside, so the new script cannot mistake it for its own; every failure before the old agent
   # stops puts it back.
-  if [ -n "$replace" ]; then old="$file.replacing"; mv -f -- "$file" "$old"; fi
+  if [ -n "$replace" ]; then old="$file.replacing"; mv -f -- "$file" "$old"; carry="$(_rex_error_carry "$old" "$@")"; fi
   rm -f "$file"
   if [ "$place" = 0 ] && [ -n "$_REX_PT_B" ]; then
     # In place: the new terminal splits beside the old one, in the window (or
@@ -1698,7 +1709,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
   local tmp; tmp="$(mktemp "$d/.record.XXXXXX")"; chmod 600 "$tmp"
   jq -n --arg name "$name" --arg rt "$rt" --arg cwd "$cwd" --arg session "$session" --arg block "$block" \
     --argjson pid "$pid" --arg start "$start" --arg role "${env_role:-${role:-core}}" --arg workspace "${wsdir:-$cwd}" \
-    --arg gateway_model "${_REX_GATEWAY_MODEL:-}" \
+    --arg gateway_model "${_REX_GATEWAY_MODEL:-}" --argjson carry "$carry" \
     --arg repo "${repo:-}" --arg pr "${pr:-}" --arg native "$native" --argjson relaunch "${_REX_RELAUNCH:-null}" \
     --arg window "$window" --arg host "$host" --arg product "$product" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" --arg inbox "${_REX_INBOX:-}" \
     '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:(if $sandbox != "" then "unknown" else "working" end)}
@@ -1711,7 +1722,8 @@ _rex_launch() { # name runtime cwd label envprefix args...
       | if $inbox != "" then .inbox=$inbox else . end
       | if $native != "" then .agent_session={value:$native} else . end
       | if $gateway_model != "" then .gateway_model=$gateway_model else . end
-      | if $relaunch != null then .relaunch=$relaunch else . end' > "$tmp"
+      | if $relaunch != null then .relaunch=$relaunch else . end
+      | . + $carry' > "$tmp"
   mv "$tmp" "$file"; rm -f "$file.pid" "$file.pending"
   exec {lock}>&-
   _REX_PANE="rex/$session/$block"
@@ -1723,6 +1735,34 @@ _rex_launch() { # name runtime cwd label envprefix args...
     printf 'Rex session: %s\nTerminal: %s\n' "$session" "$block"
   fi
   [ "$inplace" = 0 ] || printf 'In place: back in window %s of its Rex session, which keeps its id, label and other windows\n' "$window"
+}
+# The shape of a turn's error for the roster: the reason, since when (the streak's start), when it
+# is tried next and whether the table tries it on its own. An unreadable table says unknown, never idle.
+_rex_error_view() { # <receipt row>
+  local reason count name ts since back plan
+  IFS=$'\x1f' read -r reason count name ts since back < <(jq -r '(.ts // 0) as $ts
+    | [.agent_error // "unknown", .error_count // 1, .name // "", $ts, .error_since // $ts,
+       (if (.error_until // 0) > $ts then .error_until else "" end)] | map(tostring) | join("\u001f")' <<<"$1")
+  plan="$(python3 "$CEL_ROOT/tools/hooks/turn_errors.py" plan "$ts" "$count" "$name" "$back" "$reason" 2>/dev/null)" \
+    || plan='{"next": 0, "kind": "unknown"}'
+  jq -c --arg m "$reason" --argjson since "$since" '{message: $m, since: $since, next, kind}' <<<"$plan"
+}
+# The error a turn left, for the receipt of the restart that replaces it: a session that starts again keeps it, and
+# its try comes (the watcher reads it there). A restart is a word that the agent should go on, so the try is due now,
+# but for the agent's own spread, not at the end of the old pause. {} when there is none, or when the launch's
+# arguments do not name the session it happened in: a new conversation has no cut turn.
+_rex_error_carry() { # <set-aside receipt> <the launch's arguments...>
+  local f="$1" a native; shift
+  native="$(jq -r 'if .agent_status == "error" then .agent_session.value // "" else "" end' "$f" 2>/dev/null)" || native=""
+  if [ -n "$native" ]; then
+    for a in "$@"; do
+      if [ "$a" = "$native" ] || [ "${a#*=}" = "$native" ]; then
+        jq -c --argjson now "$(date +%s)" '{agent_status, agent_session, agent_error, error_since, error_count, error_model, ts, error_until: $now}
+          | with_entries(select(.value != null))' "$f" && return 0
+      fi
+    done
+  fi
+  printf '{}'
 }
 # The receipt a restart set aside goes back while its agent was not stopped.
 _rex_unreplace() { # <set-aside receipt|""> <receipt>
@@ -1973,11 +2013,22 @@ rex_reporter_pid() { # -> managed runtime PID, only for its own descendants
   return 1
 }
 
+# A reason as the receipt keeps it: one line, control characters out, cut to the
+# fixed length (tools/hooks/turn_errors.py clean). Prints nothing when none is left.
+_rex_reason_clean() { # raw reason
+  local out
+  out="$(python3 "$CEL_ROOT/tools/hooks/turn_errors.py" clean "$1" 2>/dev/null)" \
+    || out="$(printf '%s' "$1" | tr '[:cntrl:]' ' ' | tr -s ' ' | cut -c1-300)"
+  printf '%s' "$out" | sed 's/^ *//; s/ *$//'
+}
+
 # Runtime hooks report native session identity and turn state. Validate the
 # reporting PID against the launch receipt; no caller can mark another live
-# session idle by guessing its name.
-rex_session_note() { # pid state [native session file/id]
-  local pid="$1" state="$2" native="${3:-}" f="${CEL_REX_RECORD:-}" tmp reporter lock
+# session idle by guessing its name. A state may carry a number (the nanosecond
+# its hook began): the receipt takes each number once and none older than the one
+# it has, so a state written twice counts once and a late one changes nothing.
+rex_session_note() { # pid state [native session file/id] [error: reason, seconds until the account is back, model, count of error turns] [the state's number]
+  local pid="$1" state="$2" native="${3:-}" reason="${4:-}" back="${5:-}" model="${6:-}" count="${7:-}" seq="${8:-}" f="${CEL_REX_RECORD:-}" tmp reporter lock now
   [ -n "$f" ] && [ -f "$f" ] || return 0
   reporter="$(rex_reporter_pid)" || return 1
   [ "$reporter" = "$pid" ] || return 1
@@ -1987,11 +2038,35 @@ rex_session_note() { # pid state [native session file/id]
   exec {lock}>"$f.note.lock" || return 1
   flock "$lock" || { exec {lock}>&-; return 1; }
   [ "$(jq -r .pid "$f")" = "$pid" ] && _rex_live "$f" || { exec {lock}>&-; return 1; }
-  case "$state" in idle|working|blocked) ;; *) exec {lock}>&-; return 1 ;; esac
+  case "$state" in idle|working|blocked|error) ;; *) exec {lock}>&-; return 1 ;; esac
+  [[ "$seq" =~ ^[0-9]*$ ]] || { exec {lock}>&-; return 1; }
+  if [ -n "$seq" ] && [ "$(jq -r '.note_seq // "0"' "$f")" -ge "$seq" ]; then exec {lock}>&-; return 0; fi
+  # An error turn says what went wrong, in one line, and it must say it.
+  if [ "$state" = error ]; then
+    reason="$(_rex_reason_clean "$reason")"
+    [ -n "$reason" ] || { exec {lock}>&-; return 1; }
+  fi
+  now="$(date +%s)"
   tmp="$(mktemp "$(_rex_state)/.note.XXXXXX")" || { exec {lock}>&-; return 1; }
   chmod 600 "$tmp"
   local rc=0
-  jq --arg s "$state" --arg n "$native" '.agent_status=$s | if $n != "" then .agent_session={value:$n} else . end' "$f" > "$tmp" && mv "$tmp" "$f" || rc=$?
+  jq --arg s "$state" --arg n "$native" --arg r "$reason" --arg back "$back" --arg m "$model" --arg c "$count" --arg q "$seq" --argjson now "$now" '
+    (.error_count // 0) as $prior
+    | if $s == "error" then
+        .agent_status = "error" | .agent_error = $r | .ts = $now
+        | .error_since = (.error_since // $now)
+        | .error_count = (if $c != "" then ($c | tonumber) else $prior + 1 end)
+        | (if $back == "" then del(.error_until) else .error_until = ($now + ($back | tonumber)) end)
+        | (if $m == "" then del(.error_model) else .error_model = $m end)
+      elif $s == "idle" then
+        .agent_status = "idle" | .ts = $now
+        | del(.agent_error, .error_since, .error_count, .error_until, .error_model)
+      else
+        .agent_status = $s | .ts = $now
+        | del(.agent_error, .error_until, .error_model)
+      end
+    | if $q != "" then .note_seq = $q else . end
+    | if $n != "" then .agent_session = {value: $n} else . end' "$f" > "$tmp" && mv "$tmp" "$f" || rc=$?
   rm -f "$tmp"
   exec {lock}>&-
   return "$rc"
@@ -3602,7 +3677,7 @@ _rex_upgrade_plan() {
     # the normal veto: only mail or an attach may wake a stopped sandbox.
     if [ -n "$stop" ]; then status="$stop"; veto=''
     else status="$(jq -r '.agent_status // "unknown"' "$f")"; veto="$(_rex_resume_veto "$f")"; fi
-    [ "$status" = idle ] || _REX_BUSY+="${_REX_BUSY:+, }$name ($status)"
+    [ "$status" = idle ] || [ "$status" = error ] || _REX_BUSY+="${_REX_BUSY:+, }$name ($status)"
     if [ -n "$veto" ] && [ "$(jq -r '.role // ""' "$f")" = reviewer ]; then
       _REX_REVIEWERS+="${_REX_REVIEWERS:+, }$name (would be lost; retires when its PR merges)"
     elif [ -n "$veto" ]; then
@@ -3888,9 +3963,9 @@ cel_agent_enriched() {
 cmd_sessions() {
   case "${1:-}" in
     note)
-      [ $# = 4 ] || die 'sessions note: pid state native-session'
+      [ $# -ge 4 ] && [ $# -le 9 ] || die 'sessions note: pid state native-session [reason until-seconds model count number]'
       . "$CEL_ROOT/lib/run.sh"
-      rex_session_note "$2" "$3" "$4" || return $?
+      rex_session_note "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" "${8:-}" "${9:-}" || return $?
       if [ -n "$4" ] && [ -n "${CEL_REX_RECORD:-}" ] && [ -f "$CEL_REX_RECORD" ]; then
         case "$(jq -r .role "$CEL_REX_RECORD")" in
           core|orchestrator|solo|lead) _run_sessions_record "$(jq -r .cwd "$CEL_REX_RECORD")" "$4" "$(jq -r '.agent // empty' "$CEL_REX_RECORD")" ;;
@@ -3926,7 +4001,7 @@ cmd_sessions() {
       esac ;;
     --json) shift; case " $* " in *" --resources "*) cel_agent_enriched ;; *) cel_agent_classed '.result.agents |= map(. + {class: agent_class})' -c ;; esac ;;
     owed) shift; _rex_owed_cmd "$@" ;;
-    '') cel_agent_classed '.result.agents[] | [ .name, agent_class, (.backend // "herdr"), .agent, (if (.agent_error | type) == "object" then "error since \(.agent_error.since | todate): \(.agent_error.message | gsub("[\\t\\n\\r]"; " "))" else (.agent_status // "unknown") end), .pane_id ] | @tsv' -r ;;
+    '') cel_agent_classed '.result.agents[] | [ .name, agent_class, (.backend // "herdr"), .agent, (if (.agent_error | type) == "object" then "error since \(.agent_error.since | todate): \(.agent_error.message | gsub("[\\t\\n\\r]"; " "))\(if .agent_error.kind == "stops" then " - not tried on its own" elif (.agent_error.next // 0) > 0 then " - next try \(.agent_error.next | todate)" else "" end)" else (.agent_status // "unknown") end), .pane_id ] | @tsv' -r ;;
     *) die 'usage: cel agent list [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check | --force]' ;;
   esac
 }

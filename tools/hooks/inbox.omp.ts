@@ -22,7 +22,7 @@
 // no `cel here` commands (host commands), and the wake says how it is
 // (`cel agent wake`) for the host's steward to see.
 // @ts-nocheck
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,18 +47,230 @@ function wakeNote(state: string): void {
     execFileSync(celBin(), ["agent", "wake", String(process.pid), state], { timeout: 3000, stdio: "ignore" });
   } catch { /* the wake works on without its report */ }
 }
+// THE TURN'S STATE, WRITTEN AGAIN UNTIL IT IS WRITTEN (b303). A note that times out,
+// is refused or cannot start is kept and tried again, after 2 seconds and then a
+// doubling wait up to a minute; a newer state replaces the one kept. The writes are
+// asynchronous, so the runtime never waits for one, and the retry timer is unref'd:
+// a runtime that exits takes its owed note with it.
+let owedNote = null;
+let noteTimer = null;
+let noteBusy = false;
+let noteTries = 0;
+function flushNote(): void {
+  if (noteBusy || noteTimer || !owedNote) return;
+  noteBusy = true;
+  const mine = owedNote;
+  const finish = (ok: boolean) => {
+    noteBusy = false;
+    if (ok && owedNote === mine) owedNote = null;
+    if (owedNote && ok) { noteTries = 0; flushNote(); }
+    else if (owedNote) scheduleNote();
+    else noteTries = 0;
+  };
+  try {
+    execFile(celBin(), mine, { timeout: 10000 }, (err) => finish(!err));
+  } catch { finish(false); }
+}
+function scheduleNote(): void {
+  if (noteTimer || !owedNote) return;
+  const wait = Math.min(2000 * 2 ** noteTries, 60000);
+  noteTries++;
+  noteTimer = setTimeout(() => { noteTimer = null; flushNote(); }, wait);
+  try { noteTimer.unref(); } catch {}
+}
+function writeNote(args: string[]): void {
+  owedNote = args;
+  noteTries = 0;
+  if (noteTimer) { clearTimeout(noteTimer); noteTimer = null; }
+  flushNote();
+}
 // Rex hosts the runtime directly rather than through Herdr's integration.
 // Report only state observed by the runtime, never guessed from screen text.
 // In a sandbox it is reported too: the relay brings it up, and the sandbox
 // lifecycle stops only a runtime idle at its prompt (docs/sandboxes.md).
 function rexNote(state, ctx, error = ""): void {
   if (process.env.CEL_SESSION_BACKEND !== "rex" && !SANDBOX) return;
+  if (!SANDBOX) {
+    if (state !== "error") errorHold = null;
+    const native = ctx?.sessionManager?.getSessionFile?.() || "";
+    const args = ["agent", "note", String(process.pid), state, native];
+    if (error) args.push(error);
+    writeNote(args);
+    return;
+  }
   try {
     const native = ctx?.sessionManager?.getSessionFile?.() || "";
     const args = ["agent", "note", String(process.pid), state, native];
     if (error) args.push(error);
     execFileSync(celBin(), args, { timeout: 3000, stdio: "ignore" });
   } catch { /* status observation must not break the runtime or inbox */ }
+}
+// The table's numbers the hook needs itself, read when they are needed. A table that cannot be
+// read gives the values the table holds (the settling time, and the first pause).
+function tablePolicy(): Record<string, any> {
+  try {
+    return JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "turn-errors.json"), "utf8"));
+  } catch { return {}; }
+}
+function firstPauseSeconds(): number { return (Number(tablePolicy().pause_minutes?.[0]) || 10) * 60; }
+// A failed turn is provisional until omp settles it. Its error is written at once, but it is
+// counted, told to core and planned from only when settled: a retry omp announces (auto_retry_start)
+// or a start keeps it open, and the final failure (auto_retry_end, success false) or the settling
+// time with no start settles it. `attempt` moves on every start, so a late answer for an older turn is dropped.
+let provisional = null;   // {reason, model, back, native, prior, at}
+let settleTimer = null;
+let retryPending = false; // omp has announced its own retry of this turn
+let finalFailure = false; // omp has reported its last try failed
+let attempt = 0;
+let errorCtx = null;
+// The error a turn ended on: its reason and the refusal's time, from the one table. When the table
+// cannot run, the error is still written, as unknown, and planned from the first pause.
+function errorNote(ctx, message: string): void {
+  if (process.env.CEL_SESSION_BACKEND !== "rex") return;
+  const native = ctx?.sessionManager?.getSessionFile?.() || "";
+  const mine = attempt;
+  const prior = receiptErrorCount();
+  const at = Math.floor(Date.now() / 1000);
+  errorCtx = ctx;
+  // Held from now, not from the settling: mail in between would send the agent straight back in, and its start
+  // would take the error back uncounted. Only the owner's mail goes through.
+  errorHold = { until: 0, kind: "passes", reason: "unknown", model: "" };
+  turnPython(["reason-text", message], (out) => {
+    if (mine !== attempt) return;
+    let shown = { reason: "unknown", until: null, model: null };
+    try { if (out) shown = { ...shown, ...JSON.parse(out) }; } catch {}
+    const reason = shown.reason || "unknown";
+    const back = typeof shown.until === "number" ? shown.until : null;
+    const model = shown.model || "";
+    provisional = { reason, model, back, native, prior, at };
+    if (errorHold) { errorHold.reason = reason; errorHold.model = model; }
+    writeNote(["agent", "note", String(process.pid), "error", native, reason, back === null ? "" : String(back), model, String(prior)]);
+    if (finalFailure) settleFailure(); else armSettle();
+  });
+}
+function armSettle(): void {
+  clearTimeout(settleTimer); settleTimer = null;
+  if (retryPending || !provisional) return;
+  settleTimer = setTimeout(() => { settleTimer = null; settleFailure(); }, (Number(tablePolicy().settle_seconds) || 120) * 1000);
+  try { settleTimer.unref(); } catch {}
+}
+// A start, or a turn that ends well, takes a provisional error back: it was never counted.
+function dropProvisional(): void {
+  clearTimeout(settleTimer); settleTimer = null;
+  provisional = null; retryPending = false; finalFailure = false;
+}
+// A settled failed turn: counted once, planned from when it ended, and told to core when it does not pass.
+function settleFailure(): void {
+  const p = provisional;
+  if (!p) return;
+  dropProvisional();
+  const count = p.prior + 1;
+  const name = process.env.CEL_INBOX_ME || "agent";
+  const backAbs = p.back === null ? "" : String(p.at + p.back);
+  writeNote(["agent", "note", String(process.pid), "error", p.native, p.reason, p.back === null ? "" : String(p.back), p.model, String(count)]);
+  turnPython(["plan", String(p.at), String(count), name, backAbs, p.reason], (out) => {
+    let plan = null;
+    try { plan = JSON.parse(out || ""); } catch {}
+    if (!plan || !Number.isFinite(Number(plan.next))) {
+      errorHold = { until: p.at + firstPauseSeconds(), kind: "passes", reason: p.reason, model: p.model };
+      armErrorTimer(errorHold.until);
+      return;
+    }
+    const since = Number(receiptState().error_since) || p.at;
+    const kind = plan.kind === "stops" ? "stops" : p.at - since >= (Number(tablePolicy().stuck_minutes) || 60) * 60 ? "stuck" : "";
+    if (kind && toldSince !== since) { toldSince = since; tellCore(kind, p, name, since); }
+    errorHold = { until: Number(plan.next), kind: plan.kind, reason: p.reason, model: p.model };
+    armErrorTimer(errorHold.until);
+  });
+}
+// Core hears of one run of errors once: `toldSince` is the start of the run it was told of.
+let toldSince = 0;
+function tellCore(kind: string, p, name: string, since: number): void {
+  turnPython(["tell-core", celRoot(), kind, name, process.env.CEL_INBOX_WS || "", p.reason, p.model, String(since)], () => {}, 15000);
+}
+// The one table (tools/hooks/turn_errors.py) beside this hook in both places it runs. Asynchronous:
+// the runtime does not wait for python. cb gets the stdout, or null when python fails or is slow.
+function turnPython(args: string[], cb: (out: string | null) => void, timeout = 3000): void {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "turn_errors.py");
+  try {
+    execFile("python3", [script, ...args], { timeout }, (err, out) => cb(err ? null : String(out)));
+  } catch { cb(null); }
+}
+let errorHold = null;   // {until, kind, reason, model}: when a turn that ended on an error may be tried again
+let errorTimer = null;
+function armErrorTimer(untilSeconds: number): void {
+  clearTimeout(errorTimer);
+  errorTimer = setTimeout(() => { errorTimer = null; errorDue(errorCtx); }, Math.max(0, untilSeconds * 1000 - Date.now()));
+  try { errorTimer.unref(); } catch {}
+  errorArmedHook?.(errorCtx);
+}
+function armErrorHold(ctx, reason: string, count: number, last: number, backAbs: number | null, model: string): void {
+  errorCtx = ctx;
+  const name = process.env.CEL_INBOX_ME || "agent";
+  turnPython(["plan", String(last), String(count), name, backAbs ? String(backAbs) : "", reason], (out) => {
+    let plan = null;
+    try { plan = JSON.parse(out || ""); } catch {}
+    if (!plan || !Number.isFinite(Number(plan.next))) {
+      errorHold = { until: last + firstPauseSeconds(), kind: "passes", reason, model };
+    } else {
+      errorHold = { until: Number(plan.next), kind: plan.kind, reason, model };
+    }
+    armErrorTimer(errorHold.until);
+  });
+}
+// The try is due: the session wakes itself (a passing error is tried on its own; a stopping
+// one only with mail). Set by the session, which owns the wake.
+let errorDueHook = null;
+// A new hold is armed: mail that already waits is looked at once more, since it may be the owner's.
+let errorArmedHook = null;
+function errorDue(ctx): void { errorDueHook?.(ctx); }
+// The receipt (or, in a sandbox, the session's own state file): read fresh, never cached.
+function receiptState(): Record<string, unknown> {
+  try {
+    return JSON.parse(readFileSync(process.env.CEL_REX_RECORD || "", "utf8"));
+  } catch { return {}; }
+}
+// The count of settled error turns in a row (0 until one is settled). The receipt keeps it through the turn that
+// follows, whose status is `working`; a turn that ends well removes it.
+function receiptErrorCount(): number { return Number(receiptState().error_count) || 0; }
+// A session that starts again inside an error keeps it: its try comes from the same table.
+function armErrorFromReceipt(ctx): void {
+  const r = receiptState();
+  if (r.agent_status !== "error") return;
+  armErrorHold(ctx, String(r.agent_error || "unknown"), receiptErrorCount(), Number(r.ts) || Math.floor(Date.now() / 1000),
+    typeof r.error_until === "number" ? r.error_until : null, String(r.error_model || ""));
+}
+// Mail from the owner is his own word: it is never held back by a pause (mail from root is). Asked
+// of cel in the background, one ask at a time; a request that comes meanwhile is asked after it.
+// null: cel could not say. That is not "none of his", and is asked again.
+let ownerAsking = false;
+let ownerQueued = null;
+function askOwnerMail(ctx, then: (owner: boolean | null) => void): void {
+  if (ownerAsking) { ownerQueued = { ctx, then }; return; }
+  ownerAsking = true;
+  const done = (owner: boolean | null) => {
+    ownerAsking = false;
+    then(owner);
+    if (ownerQueued) { const next = ownerQueued; ownerQueued = null; askOwnerMail(next.ctx, next.then); }
+  };
+  try {
+    execFile(...celCmd(["inbox", "count", "--json", ...wsArgs()]), {
+      cwd: (ctx && ctx.cwd) || process.cwd(), encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
+    }, (err, out) => {
+      let owner: boolean | null = null;
+      try {
+        const answer = JSON.parse(String(out));
+        if (!err && Array.isArray(answer.items)) owner = answer.items.some((row) => row && row.from === "owner");
+      } catch {}
+      done(owner);
+    });
+  } catch { done(null); }
+}
+// What a turn that ended on an error is told when it is woken again.
+function errorWakeText(reason: string, mail: string): string {
+  return "Your last turn ended in an error (" + reason + ") and may have been cut in the middle. " +
+    "Before you go on, look at what you had done, so that a half-finished step is not done twice. " +
+    (mail ? "New messages in your celestial inbox:\n" + mail + "\nAct on them, or say why not." : "Then continue the work you were doing.");
 }
 // The error a turn ended on, or "": the last assistant message's stop reason
 // is pi's "error", and its message says what failed. A sandbox reports it as
@@ -186,15 +398,33 @@ export default function celestialInbox(pi): void {
       const draft = ctx.ui && typeof ctx.ui.getEditorText === "function" ? ctx.ui.getEditorText() : null;
       if (typeof draft !== "string") return; // no way to see the composer: notify-only
       if (draft.trim() !== "") { scheduleRetry(ctx); return; }
+      // A turn that ended on an error waits for its try (the one table). Only mail from the owner does not wait.
+      const held = errorHold;
+      const due = held !== null && held.due === true;
+      if (held !== null && !due && !held.owner) {
+        askOwnerMail(ctx, (owner) => {
+          if (errorHold !== held) return;
+          if (owner === null) { owed = true; scheduleRetry(ctx); return; }
+          if (owner) { held.owner = true; scheduleWake(ctx); }
+        });
+        return;
+      }
       const mail = takeMail(ctx); // advances the cursor: before_agent_start won't see it again
-      if (!mail) return;
+      if (held !== null) held.owner = false; // one owner ask answers one wake
+      if (!mail && !(due && held.kind === "passes")) return;
+      const reason = held !== null ? held.reason : "";
+      if (due) errorHold = null;
       waking = true; wakeSince = Date.now();
-      const fail = () => { pending = [mail, pending].filter(Boolean).join("\n"); owed = true; waking = false; scheduleRetry(ctx); };
+      const fail = () => {
+        pending = [mail, pending].filter(Boolean).join("\n"); owed = true; waking = false;
+        if (held !== null) { held.due = true; errorHold = held; } // this wake was allowed: its retry is too
+        scheduleRetry(ctx);
+      };
       let r;
       try {
         r = api.sendMessage({
           customType: "cel-inbox", display: true,
-          content: "New messages in your celestial inbox (delivered once, woke you while idle):\n" + mail +
+          content: held !== null ? errorWakeText(reason, mail) : "New messages in your celestial inbox (delivered once, woke you while idle):\n" + mail +
             "\nAct on them, or say why not.",
         }, { triggerTurn: true });
       } catch { fail(); return; }
@@ -471,6 +701,9 @@ export default function celestialInbox(pi): void {
     }
   }
 
+  // Owed, though no mail may wait: a composer with a draft in it, or a busy session, puts the try off and does not lose it.
+  errorDueHook = (c) => { if (!errorHold || stopped) return; errorHold.due = true; owed = true; scheduleWake(c); };
+  errorArmedHook = (c) => { if (owed && !stopped) scheduleWake(c); };
   watcherPidByApi.set(pi, () => watcher?.pid);
   registerHereCommands(pi);
   // OMP's prepared factory is rebound for task sessions in this same process.
@@ -490,7 +723,8 @@ export default function celestialInbox(pi): void {
   onMain("agent_end", (e, ctx) => {
     lastCtx = ctx; nativeTurnActive = false;
     const failed = turnError(e);
-    if (SANDBOX && failed) rexNote("error", ctx, failed); else rexNote("idle", ctx);
+    if (SANDBOX) { if (failed) rexNote("error", ctx, failed); else rexNote("idle", ctx); }
+    else if (failed) errorNote(ctx, failed); else { dropProvisional(); errorHold = null; rexNote("idle", ctx); }
     waking = false;
     if (!shutDown) ensureWatcher(ctx);
     if (!shutDown && !reviewerRetirement) startRetirement(ctx);
@@ -502,10 +736,16 @@ export default function celestialInbox(pi): void {
     if (!shutDown || retiring || exiting) return;
     shutDown = false; stopped = false; ensureWatcher(ctx);
   };
-  onMain("session_start", (_e, ctx) => { rexNote("idle", ctx); shutDown = false; stopped = false; nativeTurnActive = false; lastCtx = ctx; startWatcher(ctx); heartbeat(); wakeForBacklog(ctx); startRetirement(ctx); });
+  onMain("session_start", (_e, ctx) => { if (!SANDBOX && receiptState().agent_status === "error") armErrorFromReceipt(ctx); else rexNote("idle", ctx); shutDown = false; stopped = false; nativeTurnActive = false; lastCtx = ctx; startWatcher(ctx); heartbeat(); wakeForBacklog(ctx); startRetirement(ctx); });
   onMain("session_tree", (_e, ctx) => { lastCtx = ctx; });
   // A retry is started by pi itself (agent.continue), which fires agent_start but not before_agent_start: it is working too.
-  onMain("agent_start", (_e, ctx) => { lastCtx = ctx; nativeTurnActive = true; resumed(ctx); rexNote("working", ctx); });
+  onMain("agent_start", (_e, ctx) => { lastCtx = ctx; nativeTurnActive = true; attempt++; dropProvisional(); resumed(ctx); rexNote("working", ctx); });
+  // omp's own tries: a retry it announces keeps a failed turn open; its last failure settles it.
+  onMain("auto_retry_start", () => { retryPending = true; clearTimeout(settleTimer); settleTimer = null; });
+  onMain("auto_retry_end", (e) => {
+    retryPending = false;
+    if (e && e.success === false) { finalFailure = true; if (provisional) settleFailure(); }
+  });
   onMain("before_agent_start", (_e, ctx) => {
     nativeTurnActive = true;
     lastCtx = ctx;
@@ -522,5 +762,5 @@ export default function celestialInbox(pi): void {
       },
     };
   });
-  onMain("session_shutdown", () => { reviewerRetirement?.dispose(); reviewerRetirement = null; shutDown = true; stopped = true; stopWatcher(); heartbeat(); });
+  onMain("session_shutdown", () => { reviewerRetirement?.dispose(); reviewerRetirement = null; shutDown = true; stopped = true; stopWatcher(); heartbeat(); clearTimeout(errorTimer); errorTimer = null; dropProvisional(); });
 }

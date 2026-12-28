@@ -281,6 +281,335 @@ class IdleMailTests(unittest.TestCase):
             self.assertEqual(send.call_count, 2)
 
 
+TURN_ERRORS = ROOT / "tools/hooks/turn_errors.py"
+
+
+def load_turn_errors():
+    # The one table and its arithmetic. Loaded per test, so a missing module
+    # fails only the tests that need it.
+    spec = importlib.util.spec_from_file_location("turn_errors", TURN_ERRORS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TurnErrorTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name)
+        self.record = self.path / "lane.json"
+        self.state_path = self.path / "state.json"
+        self.native = "6b90062c-f7b9-4cf4-859c-6bba6e90df1d"
+        self.target = {"pid": os.getpid(), "pid_start": idle.proc_identity(os.getpid())[1],
+                       "session": self.native, "name": "lane", "workspace": "demo",
+                       "workspace_path": str(self.path), "cwd": str(self.path),
+                       "socket": str(self.path / "native.sock"),
+                       "transcript": str(self.path / (self.native + ".jsonl"))}
+        self.row = {"agent": "claude", "backend": "rex", "pid": self.target["pid"],
+                    "pid_start": self.target["pid_start"], "name": "lane",
+                    "workspace": str(self.path), "cwd": str(self.path),
+                    "agent_session": {"value": self.native}}
+        self.set_error("429 rate_limit")
+        self.state = {"target": self.target, "attempts": 0}
+        self.sent = subprocess.CompletedProcess([], 0)  # what cel answers when a message went out
+
+    def set_error(self, reason, count=1, since=1000, ts=1000):
+        self.row.update(agent_status="error", agent_error=reason, ts=ts,
+                        error_since=since, error_count=count)
+        self.record.write_text(json.dumps(self.row))
+
+    def tick(self, fingerprint, now, owner=""):
+        with patch.object(idle, "unread", return_value=fingerprint), \
+                patch.object(idle, "owner_waiting", return_value=owner, create=True):
+            idle.tick(str(ROOT), str(self.record), self.state_path, self.target, self.state, now)
+
+    def test_a_passing_error_is_tried_again_after_its_pause_even_with_no_mail(self):
+        with patch.object(idle, "send_wake") as send:
+            self.tick(None, 1000 + 599)
+            send.assert_not_called()
+            self.tick(None, 1000 + 600 + 5 * 60)
+            self.assertEqual(send.call_count, 1)
+        content = send.call_args.args[2]
+        self.assertIn("ended in an error", content)
+        self.assertIn("429 rate_limit", content)
+        self.assertIn("may have been cut", content)
+
+    def test_a_stopping_error_is_woken_by_mail_only_and_only_after_the_pause(self):
+        self.set_error("400 invalid_request_error")
+        with patch.object(idle, "send_wake") as send:
+            self.tick(None, 5000)
+            self.tick("mail-1", 1000 + 599)
+            send.assert_not_called()
+            self.tick("mail-1", 1000 + 600 + 5 * 60)
+            self.assertEqual(send.call_count, 1)
+
+    def test_owner_mail_is_not_held_back_by_the_pause(self):
+        self.set_error("400 invalid_request_error")
+        with patch.object(idle, "send_wake") as send:
+            self.tick("owner-mail", 1005, owner="his-1")
+            self.assertEqual(send.call_count, 1)
+
+    def test_one_unread_mail_from_the_owner_wakes_a_failing_agent_once_not_after_every_failure(self):
+        # The woken turn fails before it reads the mail, so the same mail is still there.
+        with patch.object(idle, "send_wake") as send:
+            self.tick("owner-mail", 1005, owner="his-1")
+            self.assertEqual(send.call_count, 1)
+            self.set_error("429 rate_limit", count=2, ts=1010)
+            self.tick("owner-mail", 1015, owner="his-1")
+            self.tick("owner-mail-and-roots", 1020, owner="his-1")
+            self.assertEqual(send.call_count, 1, "his one word is one wake; then the pause holds")
+            self.tick("owner-mail-two", 1025, owner="his-1 his-2")
+            self.assertEqual(send.call_count, 2, "a new word from him is a new wake")
+
+    def test_a_try_at_its_time_is_the_wake_for_the_owners_mail_that_waits(self):
+        # His mail waits when the table's try comes, and that turn fails before it reads it.
+        with patch.object(idle, "send_wake") as send, patch.object(idle.subprocess, "run"):
+            self.tick("owner-mail", 2000, owner="his-1")
+            self.assertEqual(send.call_count, 1)
+            self.set_error("429 rate_limit", count=2, ts=2005)
+            self.tick("owner-mail", 2012, owner="his-1")
+            self.assertEqual(send.call_count, 1, "the try was the wake for it; the pause holds")
+            self.tick("owner-mail-two", 2020, owner="his-1 his-2")
+            self.assertEqual(send.call_count, 2, "a new word from him is a new wake")
+
+    def test_a_count_of_the_owners_mail_that_failed_is_not_nothing_and_is_asked_again(self):
+        self.set_error("400 invalid_request_error")
+        with patch.object(idle, "send_wake") as send, patch.object(idle.subprocess, "run"), \
+                patch.object(idle, "unread", return_value="mail-1"), \
+                patch.object(idle, "owner_waiting", side_effect=[None, "his-1"], create=True) as asked:
+            for second in (1000, 1005, 1010):
+                idle.tick(str(ROOT), str(self.record), self.state_path, self.target, self.state, second)
+            self.assertEqual((asked.call_count, send.call_count), (1, 0), "asked again after a pause, not on every poll")
+            idle.tick(str(ROOT), str(self.record), self.state_path, self.target, self.state, 1015)
+            self.assertEqual((asked.call_count, send.call_count), (2, 1))
+        with patch.object(idle.subprocess, "run", side_effect=idle.subprocess.TimeoutExpired("cel", 10)):
+            self.assertIsNone(idle.owner_waiting(str(ROOT), self.target))
+
+    def test_a_wake_that_went_while_the_count_failed_counts_for_what_waited(self):
+        with patch.object(idle, "send_wake") as send, patch.object(idle.subprocess, "run"):
+            self.tick("owner-mail", 2000, owner=None)
+            self.assertEqual(send.call_count, 1)
+            self.set_error("429 rate_limit", count=2, ts=2005)
+            self.tick("owner-mail", 2020, owner="his-1")
+            self.assertEqual(send.call_count, 1)
+
+    def test_core_is_told_again_when_the_message_could_not_be_sent(self):
+        self.set_error("400 invalid_request_error")
+        refused, sent = subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)
+        with patch.object(idle.subprocess, "run", side_effect=[refused, sent]) as run, patch.object(idle, "send_wake"):
+            for second in range(1000, 1020, 5):
+                self.tick(None, second)
+        self.assertEqual(run.call_count, 2)
+
+    def test_a_sandbox_error_is_not_handled_by_the_host_table(self):
+        # The sandbox has the watcher and not the table: its error turns are another change (b303, part S).
+        self.target["sandbox"] = True
+        with patch.object(idle, "error_turn", side_effect=AssertionError("asked for the table")), \
+                patch.object(idle, "validate_target", return_value=self.row), patch.object(idle, "send_wake") as send:
+            self.tick(None, 99000)
+            send.assert_not_called()
+
+    def test_mail_from_root_is_held_by_the_pause(self):
+        self.set_error("400 invalid_request_error")
+        with patch.object(idle, "send_wake") as send:
+            self.tick("root-mail", 1005)
+            send.assert_not_called()
+
+    def test_a_restart_of_the_watcher_keeps_the_next_try(self):
+        with patch.object(idle, "send_wake") as send:
+            self.tick(None, 1000 + 600 + 5 * 60)
+            self.assertEqual(send.call_count, 1)
+            self.state = json.loads(self.state_path.read_text())
+            self.tick(None, 1000 + 600 + 5 * 60 + 599)
+            self.assertEqual(send.call_count, 1)
+            self.tick(None, 1000 + 2 * (600 + 5 * 60) + 1)
+            self.assertEqual(send.call_count, 2)
+
+    def test_the_pause_grows_with_each_error_turn_in_a_row(self):
+        self.set_error("429 rate_limit", count=2)
+        with patch.object(idle, "send_wake") as send:
+            self.tick(None, 1000 + 1199)
+            send.assert_not_called()
+            self.tick(None, 1000 + 1200 + 5 * 60)
+            self.assertEqual(send.call_count, 1)
+
+    def test_a_stopping_error_is_told_to_core_once_at_once_with_its_reason(self):
+        self.set_error("400 invalid_request_error")
+        with patch.object(idle.subprocess, "run", return_value=self.sent) as run, patch.object(idle, "send_wake"):
+            self.tick(None, 1000)
+            self.tick(None, 1001)
+        told = [c for c in run.call_args_list if "turn-error" in " ".join(c.args[0])]
+        self.assertEqual(len(told), 1)
+        self.assertIn("400 invalid_request_error", " ".join(told[0].args[0]))
+
+    def test_a_passing_error_is_told_to_core_once_after_an_hour_without_a_pass(self):
+        with patch.object(idle.subprocess, "run", return_value=self.sent) as run, patch.object(idle, "send_wake"):
+            self.tick(None, 1000 + 3599)
+            self.assertEqual(len([c for c in run.call_args_list if "turn-error" in " ".join(c.args[0])]), 0)
+            self.tick(None, 1000 + 3700)
+            self.tick(None, 1000 + 4000)
+        told = [c for c in run.call_args_list if "turn-error" in " ".join(c.args[0])]
+        self.assertEqual(len(told), 1)
+        self.assertIn("429 rate_limit", " ".join(told[0].args[0]))
+
+    def test_an_unknown_error_is_tried_three_times_then_only_told(self):
+        self.set_error("unknown", count=3)
+        with patch.object(idle, "send_wake") as send:
+            self.tick(None, 1000 + 2399)
+            send.assert_not_called()
+            self.tick(None, 1000 + 2400 + 5 * 60)
+            self.assertEqual(send.call_count, 1)
+        self.set_error("unknown", count=4)
+        with patch.object(idle.subprocess, "run", return_value=self.sent) as run, patch.object(idle, "send_wake") as send:
+            self.tick(None, 9000)
+            self.tick(None, 99000)
+            send.assert_not_called()
+        told = [c for c in run.call_args_list if "turn-error" in " ".join(c.args[0])]
+        self.assertEqual(len(told), 1)
+
+    def test_the_owners_mail_is_asked_for_once_per_new_mail_not_on_every_poll(self):
+        self.set_error("400 invalid_request_error")
+        with patch.object(idle, "send_wake"), patch.object(idle.subprocess, "run"), \
+                patch.object(idle, "unread", return_value="mail-1"), \
+                patch.object(idle, "owner_waiting", return_value="", create=True) as asked:
+            for second in range(1000, 1100, 5):
+                idle.tick(str(ROOT), str(self.record), self.state_path, self.target, self.state, second)
+        self.assertEqual(asked.call_count, 1)
+
+    def test_a_table_that_cannot_be_read_is_an_error_to_the_watcher_and_never_an_idle_turn(self):
+        t = load_turn_errors()
+        t.POLICY_PATH = self.path / "missing.json"
+        with self.assertRaises(ValueError):
+            t.kind("429 rate_limit", 1)
+
+    def test_a_stopping_error_with_no_mail_is_never_tried_on_its_own(self):
+        self.set_error("max_output_tokens")
+        with patch.object(idle, "send_wake") as send, patch.object(idle.subprocess, "run"):
+            self.tick(None, 1000 + 10 * 3600)
+            send.assert_not_called()
+
+    def test_a_state_note_that_could_not_be_written_is_written_again_until_it_is(self):
+        pending = self.record.with_name(self.record.name + ".pending-state")
+        pending.write_text(json.dumps({"pid": self.target["pid"], "pid_start": self.target["pid_start"],
+                                       "state": "error", "native": self.native,
+                                       "error": "429 rate_limit", "until": "", "model": ""}))
+        failed, done = subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)
+        flush = {}
+        with patch.object(idle.subprocess, "run", side_effect=[failed, done]) as run:
+            idle.flush_pending_state(str(ROOT), self.record, self.target, flush, 100)
+            self.assertTrue(pending.exists())
+            idle.flush_pending_state(str(ROOT), self.record, self.target, flush, 101)
+            self.assertTrue(pending.exists(), "the try waits for its pause")
+            idle.flush_pending_state(str(ROOT), self.record, self.target, flush, 104)
+            self.assertFalse(pending.exists())
+        note = run.call_args_list[0].args[0]
+        self.assertIn("note", note)
+        self.assertIn("429 rate_limit", note)
+
+    def test_the_flushed_note_carries_its_number_and_a_newer_one_kept_meanwhile_stays(self):
+        pending = self.record.with_name(self.record.name + ".pending-state")
+        note = {"pid": self.target["pid"], "pid_start": self.target["pid_start"], "native": self.native,
+                "seq": "1000000000000000001", "state": "working", "error": "", "until": "", "model": ""}
+        pending.write_text(json.dumps(note))
+
+        def newer(*args, **kwargs):
+            pending.write_text(json.dumps({**note, "seq": "1000000000000000002", "state": "idle"}))
+            return subprocess.CompletedProcess([], 0)
+        with patch.object(idle.subprocess, "run", side_effect=newer) as run:
+            idle.flush_pending_state(str(ROOT), self.record, self.target, {}, 100)
+        self.assertEqual(run.call_args.args[0][-1], "1000000000000000001")
+        self.assertEqual(json.loads(pending.read_text())["state"], "idle", "the newer state is still owed")
+
+    def test_a_kept_state_of_a_runtime_that_restarted_with_the_same_pid_is_dropped(self):
+        pending = self.record.with_name(self.record.name + ".pending-state")
+        pending.write_text(json.dumps({"pid": self.target["pid"], "pid_start": "1", "state": "idle",
+                                       "native": self.native}))
+        self.target["pid_start"] = "2"
+        with patch.object(idle.subprocess, "run") as run:
+            idle.flush_pending_state(str(ROOT), self.record, self.target, {}, 100)
+        run.assert_not_called()
+        self.assertFalse(pending.exists())
+
+    def test_the_table_is_ten_twenty_forty_then_sixty_minutes(self):
+        t = load_turn_errors()
+        self.assertEqual([t.pause_seconds(n) for n in range(1, 6)], [600, 1200, 2400, 3600, 3600])
+
+    def test_each_agent_adds_its_own_spread_of_zero_to_five_minutes_the_same_every_time(self):
+        t = load_turn_errors()
+        names = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"]
+        spreads = [t.spread_seconds(name) for name in names]
+        for spread in spreads:
+            self.assertIn(spread, range(0, 5 * 60 + 1, 60))
+        self.assertGreater(len(set(spreads)), 1)
+        self.assertEqual([t.spread_seconds(name) for name in names], spreads)
+
+    def test_errors_sort_into_passing_stopping_and_unknown_by_their_reason(self):
+        t = load_turn_errors()
+        for reason in ["429 rate_limit", "408 timeout", "500 server_error", "529 overloaded_error",
+                       "503", "overloaded", "connection error", "stream cut"]:
+            self.assertEqual(t.kind(reason, 1), "passes", reason)
+        for reason in ["400 invalid_request_error", "401 authentication_error", "403 permission_error",
+                       "404 not_found_error", "413 request_too_large", "authentication_failed",
+                       "billing_error", "invalid_request", "prompt_too_long", "max_output_tokens"]:
+            self.assertEqual(t.kind(reason, 1), "stops", reason)
+        self.assertEqual(t.kind("unknown", 3), "passes")
+        self.assertEqual(t.kind("unknown", 4), "stops")
+
+    def test_a_refusal_that_says_when_the_account_is_back_replaces_the_table_up_to_the_hour(self):
+        t = load_turn_errors()
+        spread = t.spread_seconds("lane")
+        self.assertEqual(t.next_try(last=1000, count=1, name="lane", until=1000 + 120),
+                         1000 + 120 + spread)
+        self.assertEqual(t.next_try(last=1000, count=1, name="lane", until=1000 + 7800), 1000 + 3600)
+
+    def test_the_reason_from_claude_takes_only_strict_parts_of_its_api_error(self):
+        t = load_turn_errors()
+        text = ("API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                "\"message\":\"the secret prompt text\"}}")
+        reason = t.from_claude("unknown", text)
+        self.assertEqual(reason["reason"], "400 invalid_request_error")
+        self.assertNotIn("secret", json.dumps(reason))
+        cooling = ("API Error: Request rejected (429) \u00b7 All credentials for model claude-opus-5-5 "
+                   "are cooling down (last error: rate_limit_error: detail with fixture-token-7f3)")
+        reason = t.from_claude("rate_limit", cooling)
+        self.assertEqual(reason["reason"], "429 rate_limit")
+        self.assertEqual(reason["model"], "claude-opus-5-5")
+        self.assertNotIn("fixture-token-7f3", json.dumps(reason))
+        own_words = t.from_claude("rate_limit", "Please run /login with fixture-token-7f3")
+        self.assertEqual(own_words["reason"], "rate_limit")
+        self.assertNotIn("fixture-token-7f3", json.dumps(own_words))
+        self.assertEqual(t.from_claude("something-odd", "no api error here")["reason"], "unknown")
+
+    def test_a_resets_in_time_in_a_refusal_is_read_as_its_back_time(self):
+        t = load_turn_errors()
+        reason = t.from_claude("rate_limit", "API Error: Request rejected (429) pool work is full: "
+                                              "every account in it is cooling down (resets in 2h10m)")
+        self.assertEqual(reason["until"], 7800)
+
+    def test_a_cut_stream_is_read_from_its_malformed_response_text_and_tried_again(self):
+        t = load_turn_errors()
+        reason = t.from_claude("unknown", "API returned an empty or malformed response (HTTP 200) "
+                                          "\u00b7 stream_truncated: partial body")
+        self.assertEqual(reason["reason"], "stream_truncated")
+        self.assertEqual(t.kind(reason["reason"], 1), "passes")
+
+    def test_the_pause_counts_from_the_end_of_the_failed_turn_not_from_the_wake_before_it(self):
+        with patch.object(idle, "send_wake") as send:
+            self.tick(None, 1900)
+            self.assertEqual(send.call_count, 1)
+            # the woken turn ran about three minutes and failed at 2080
+            self.set_error("429 rate_limit", count=2, since=1000, ts=2080)
+            self.tick(None, 2080 + 1199)
+            self.assertEqual(send.call_count, 1)
+            self.tick(None, 2080 + 1200 + 5 * 60)
+            self.assertEqual(send.call_count, 2)
+
+    def test_a_reason_is_one_line_without_control_characters_and_cut(self):
+        t = load_turn_errors()
+        self.assertEqual(t.reason_text("  a\x1b[31m\n b  "), "a [31m b")
+        self.assertEqual(len(t.reason_text("x" * 1000)), 300)
+
 # IN A SANDBOX (docs/sandboxes.md "Mail"): no Rex receipt. The runtime is the
 # process launch.sh became (CEL_AGENT_PID), and its turn state is what the
 # hooks report through `cel agent note` into $CEL_ROOT/state/session.json,
