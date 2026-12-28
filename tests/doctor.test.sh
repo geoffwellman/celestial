@@ -658,6 +658,23 @@ test_doctor_does_not_judge_a_watch_from_before_the_record() {
   assert_eq "$rc" 0 || return 1
   assert_eq "$out" "" || return 1
 }
+# A registry changed after the watch's lock, and within the look interval, is not judged yet; the same
+# change older than the interval is named. The mtimes are set, not waited for.
+test_doctor_does_not_judge_a_registry_change_the_watch_has_not_had_to_look_at_yet() {
+  _doctor_follow_fixture
+  printf 'follows\nalpha\n' > "$XDG_RUNTIME_DIR/cel-inbox-watch/root.100.lock"
+  touch -d '3 hours ago' "$XDG_RUNTIME_DIR/cel-inbox-watch/root.100.lock"
+  touch -d '1 minute ago' "$CEL_REGISTRY"
+  local rc1=0 rc2=0 out1 out2 bad=""
+  out1="$(doctor_watch_follow_lines)" || rc1=$?
+  touch -d '2 hours ago' "$CEL_REGISTRY"
+  out2="$(doctor_watch_follow_lines)" || rc2=$?
+  _doctor_follow_down
+  [ "$rc1" = 0 ] && [ -z "$out1" ] || bad="a change a minute old is not judged yet: rc $rc1: $out1"
+  [ "$rc2" = 1 ] || bad="${bad:-the same change two hours old is named: rc $rc2}"
+  case "$out2" in *"follows 1 of 2 registered workspaces; not following beta"*) ;; *) bad="${bad:-two hours old names the watch: $out2}" ;; esac
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
 _doctor_pi_fixture() {
   _doctor_setup
   export CEL_REGISTRY="$T/registry.yaml"

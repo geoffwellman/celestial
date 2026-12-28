@@ -2374,6 +2374,16 @@ test_every_watch_says_in_its_lock_what_it_follows() {
   sleep 1
   lock="$XDG_RUNTIME_DIR/cel-inbox-watch/root.$p.lock"
   [ "$(cat "$lock" 2>/dev/null)" = "$(printf 'follows\nalpha\nbeta')" ] || bad="the lock says what the watch follows: $(cat "$lock" 2>/dev/null)"
+  # a workspace added: the next mail wakes the watch, which follows it and rewrites the lock - each name once
+  _registry_of alpha beta gamma
+  _say alpha "wake one"
+  sleep 1
+  [ "$(cat "$lock" 2>/dev/null)" = "$(printf 'follows\nalpha\nbeta\ngamma')" ] || bad="${bad:-a workspace added is in the lock, once, and nothing of the first record is left: $(cat "$lock" 2>/dev/null)}"
+  # a workspace removed: the rewrite is shorter than the record it replaces, so the truncation is what is checked
+  _registry_of alpha gamma
+  _say gamma "wake two"
+  sleep 1
+  [ "$(cat "$lock" 2>/dev/null)" = "$(printf 'follows\nalpha\ngamma')" ] || bad="${bad:-a shorter rewrite leaves nothing of the longer one: $(cat "$lock" 2>/dev/null)}"
   kill "$w" 2>/dev/null; wait "$w" 2>/dev/null || true
   kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true
   rm -rf "$XDG_RUNTIME_DIR" "$out" "$REG" "$CEL_INBOX_DIR"; unset XDG_RUNTIME_DIR

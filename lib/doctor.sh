@@ -895,8 +895,12 @@ doctor_exec_load_line() { # -> two lines (the watchers, then the bash ones left)
 # its lock under $XDG_RUNTIME_DIR/cel-inbox-watch/: a line `follows`, then one workspace a line,
 # rewritten on each change. Doctor reads that and nothing else. A lock with no `follows` line (a
 # watch from before that record) is not judged; nor is a watch with no --parent, which keeps no lock.
+# A registry changed after the lock is not judged for a look interval: an idle watch sleeps up to
+# _DOCTOR_WATCH_LOOK_SECS (the longest sleep of Notices::next in rust/crates/cel-inbox/src/watch.rs)
+# before it looks at the registry, so a registration a minute old is not a fault yet.
+_DOCTOR_WATCH_LOOK_SECS=3600
 doctor_watch_follow_lines() { # -> one red line per such watch; 1 when there is one
-  local proc=/proc d pid i w who parent lock n g found reg_out rt="${XDG_RUNTIME_DIR:-}"
+  local proc=/proc d pid i w who parent lock n g found reg_out reg_t rt="${XDG_RUNTIME_DIR:-}"
   local every nreg bad=0
   local -a a=() reg=() ls=() miss=()
   [ -n "$rt" ] || rt="${TMPDIR:-/tmp}"
@@ -933,6 +937,11 @@ doctor_watch_follow_lines() { # -> one red line per such watch; 1 when there is 
       [ "$found" = 1 ] || miss+=("$n")
     done
     [ "${#miss[@]}" -gt 0 ] || continue
+    # A registry changed after the lock and within the look interval: the watch has not had to look yet.
+    if [ "$CEL_REGISTRY" -nt "$lock" ]; then
+      reg_t="$(stat -c %Y "$CEL_REGISTRY" 2>/dev/null)" || reg_t=0
+      [ $(( $(printf '%(%s)T' -1) - reg_t )) -ge "$_DOCTOR_WATCH_LOOK_SECS" ] || continue
+    fi
     pid="${d##*/}"
     printf 'inbox watch of every workspace for %s (pid %s) follows %s of %s registered workspaces; not following %s\n' \
       "$who" "$pid" "$((nreg - ${#miss[@]}))" "$nreg" "${miss[*]}"
