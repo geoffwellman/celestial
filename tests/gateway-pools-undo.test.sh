@@ -342,6 +342,76 @@ test_gateway_pools_undo_names_a_changed_an_added_and_a_gone_account_and_guesses_
   _gw_teardown
 }
 
+# --- b309 a4: what is served, read once, for cel doctor and the Accounts page ---
+
+# A plain claude name served while the pools are applied: the served fact names it, and doctor's line names it with the mend.
+test_gateway_served_fact_and_doctor_name_a_plain_claude_name_served_on_applied_pools() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local sv line
+  sv="$(GW_PLAIN_ALWAYS=1 gateway_served_json)"
+  assert_eq "$(jq -r .state <<<"$sv")" plain
+  assert_contains "$(jq -r '.plain | join(" ")' <<<"$sv")" "claude-opus-5-5"
+  line="$(GW_PLAIN_ALWAYS=1 gateway_pools_doctor_line)"
+  assert_contains "$line" "claude-opus-5-5"
+  assert_contains "$line" "cel gateway pools --apply"
+  _gw_teardown
+}
+
+# No plain name served: the fact is ok and doctor says nothing about it.
+test_gateway_served_fact_is_ok_and_quiet_when_no_plain_name_is_served() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  assert_eq "$(jq -r .state <<<"$(gateway_served_json)")" ok
+  ! grep -q 'still serves' <<<"$(gateway_pools_doctor_line)" || { echo "doctor names a plain name that is not served"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A gateway that does not answer is "not known": never fine, never broken pools.
+test_gateway_served_fact_is_unknown_when_the_gateway_does_not_answer() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  assert_eq "$(jq -r .state <<<"$(GW_MODELS_DOWN=1 gateway_served_json)")" unknown
+  local line; line="$(GW_MODELS_DOWN=1 gateway_pools_doctor_line)"
+  assert_contains "$line" "not known"
+  ! grep -q 'still serves' <<<"$line" || { echo "an unanswering gateway is said to serve plain names"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# The Accounts feed's JSON carries the fact, from the same read the status already makes.
+test_gateway_pools_json_carries_the_served_fact_and_a_cut_apply() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  assert_eq "$(GW_PLAIN_ALWAYS=1 cmd_gateway pools --json | jq -r .served.state)" plain
+  : >"$(gateway_pools_applying_file)"
+  assert_eq "$(cmd_gateway pools --json | jq -r .applying_cut)" true
+  rm -f "$(gateway_pools_applying_file)"
+  _gw_teardown
+}
+
+# A cut apply's record: doctor says the apply was cut off and names the undo.
+test_gateway_pools_doctor_says_a_cut_apply_and_names_the_undo() {
+  _gu_setup
+  : >"$(gateway_pools_applying_file)"
+  local line; line="$(gateway_pools_doctor_line)"
+  assert_contains "$line" "an apply was cut off"
+  assert_contains "$line" "cel gateway pools --undo"
+  _gw_teardown
+}
+
+# b309 item 3: the door is brought up before any account moves; a door that does not answer changes nothing.
+test_gateway_pools_apply_with_a_door_that_does_not_answer_moves_nothing() {
+  _gu_setup
+  _gu_clear_log
+  local rc=0
+  GW_DOOR_DOWN=1 cmd_gateway pools --apply >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "an apply with a door that does not answer was applied"; _gw_teardown; return 1; }
+  [ ! -s "$T/curl.body" ] || { echo "a door that does not answer was followed by a PATCH"; _gw_teardown; return 1; }
+  [ ! -e "$T/live-force" ] || [ "$(cat "$T/live-force")" = false ] || { echo "the switch was touched"; _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_applying_file)" ] || { echo "the record was left behind"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 # --- a3 across the apply: a re-apply keeps the first prefixes, so the undo gives every account its first one ---
 
 test_gateway_pools_reapply_keeps_the_first_prefix_and_the_undo_restores_it() {
