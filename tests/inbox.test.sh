@@ -2307,6 +2307,93 @@ test_watch_keeps_what_it_follows_while_the_registry_is_an_empty_file() {
   [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
 
+# --- b306: a watch of every workspace that starts without the list says so once, on its line; it
+# follows every workspace once the list reads, and the mail sent meanwhile is announced once. On files,
+# and with the mail in a store.
+_list_unreadable() { printf 'workspaces: [not, a, registry\n' > "$CEL_REGISTRY"; }
+_list_without_the_list() { # <files|store>
+  _inbox_registry_fixture
+  _list_unreadable
+  _say beta "sent before the watch"
+  if [ "$1" = store ]; then
+    CEL_ROLE=core "$CEL_ROOT/bin/cel" store switch beta >/dev/null 2>&1 || { echo "could not switch beta"; rm -rf "$REG" "$CEL_INBOX_DIR"; return 1; }
+  fi
+  local out bad=""; out="$(mktemp)"
+  _every_watch_start "$out"
+  sleep 0.5; _say beta "sent while the list cannot be read"; _say alpha "to alpha while the list cannot be read"
+  sleep 1.5
+  [ "$(_told "$out" 'the list of workspaces cannot be read')" = 1 ] || bad="want one line that the list cannot be read: $(cat "$out")"
+  grep -q "the list of workspaces cannot be read: $CEL_REGISTRY: " "$out" || bad="${bad:-the line names the registry file and the reason: $(cat "$out")}"
+  _registry_of alpha beta
+  sleep 4
+  _say alpha "to alpha after the list reads"; _say beta "to beta after the list reads"
+  sleep 1.5; _every_watch_end
+  [ "$(_told "$out" 'can be read again')" = 1 ] || bad="${bad:-want one line that the list can be read again: $(cat "$out")}"
+  [ "$(_told "$out" '^\[beta\] INBOX.*sent while the list cannot be read')" = 1 ] || bad="${bad:-the mail sent meanwhile to beta, once: $(cat "$out")}"
+  [ "$(_told "$out" '^\[alpha\] INBOX.*to alpha while the list cannot be read')" = 1 ] || bad="${bad:-the mail sent meanwhile to alpha, once: $(cat "$out")}"
+  [ "$(_told "$out" 'sent before the watch')" = 0 ] || bad="${bad:-mail from before the watch told as new: $(cat "$out")}"
+  [ "$(_told "$out" 'after the list reads')" = 2 ] || bad="${bad:-the mail after the list reads, once each: $(cat "$out")}"
+  [ "$(grep -n 'can be read again' "$out" | cut -d: -f1)" -lt "$(grep -n 'INBOX.*while the list' "$out" | head -1 | cut -d: -f1)" ] || bad="${bad:-the again line comes before the mail it follows: $(cat "$out")}"
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+test_every_watch_that_starts_without_the_list_says_so_once_and_follows_every_workspace_on_files() {
+  _list_without_the_list files
+}
+test_every_watch_that_starts_without_the_list_says_so_once_and_follows_every_workspace_in_a_store() {
+  rt_mail_cannot_switch "switches the mailbox itself" && return 0
+  _list_without_the_list store
+}
+
+# A list that reads again before its trouble has lasted the limit is not said at all.
+test_every_watch_that_starts_without_the_list_says_nothing_for_a_list_mended_within_its_limit() {
+  _inbox_registry_fixture
+  _list_unreadable
+  local out bad=""; out="$(mktemp)"
+  EP="$(mktemp -d)"
+  CEL_PROC_DIR="$EP" CEL_INBOX_TROUBLE_SECS=3 CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null &
+  EW=$!
+  sleep 1.5; _registry_of alpha beta
+  sleep 3; _every_watch_end
+  case "$(cat "$out")" in *"cannot be read"*|*"can be read again"*) bad="said a trouble mended within its limit: $(cat "$out")" ;; esac
+  rm -f "$out"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A watch of every workspace says in its lock what it follows (`follows`, then one workspace a line), so
+# that doctor can judge it without a guess.
+test_every_watch_says_in_its_lock_what_it_follows() {
+  _inbox_registry_fixture
+  export XDG_RUNTIME_DIR; XDG_RUNTIME_DIR="$(mktemp -d)"
+  sleep 300 & local p=$!
+  local out bad="" lock w
+  out="$(mktemp)"
+  CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces --parent "$p" > "$out" 2>/dev/null &
+  w=$!
+  sleep 1
+  lock="$XDG_RUNTIME_DIR/cel-inbox-watch/root.$p.lock"
+  [ "$(cat "$lock" 2>/dev/null)" = "$(printf 'follows\nalpha\nbeta')" ] || bad="the lock says what the watch follows: $(cat "$lock" 2>/dev/null)"
+  kill "$w" 2>/dev/null; wait "$w" 2>/dev/null || true
+  kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true
+  rm -rf "$XDG_RUNTIME_DIR" "$out" "$REG" "$CEL_INBOX_DIR"; unset XDG_RUNTIME_DIR
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# The wait names one mailbox and reads no list: a list that cannot be read changes nothing for it.
+test_a_wait_for_one_mailbox_is_not_affected_by_a_list_that_cannot_be_read() {
+  _inbox_registry_fixture
+  _list_unreadable
+  ( sleep 1; _say alpha "wake up" ) &
+  local out rc=0
+  out="$(timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for root --workspace alpha 2>&1)" || rc=$?
+  wait
+  rm -rf "$REG" "$CEL_INBOX_DIR"
+  [ "$rc" = 0 ] || { echo "the wait ended $rc: $out"; return 1; }
+  case "$out" in *"wake up"*) ;; *) echo "the wait did not deliver its mail: $out"; return 1 ;; esac
+  case "$out" in *"cannot be read"*) echo "the wait spoke of the list: $out"; return 1 ;; esac
+}
+
 # One wait for root on demo, run to its end (limit <1> secs, max <2> secs); its status in WRC.
 _trouble_wait_run() { # <out> <limit> <max>
   # A wait that stops exits 4: its status is kept here, not taken for a failure under set -e.

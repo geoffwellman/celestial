@@ -34,6 +34,23 @@ pub fn registry_file() -> PathBuf {
     )
 }
 
+/// An I/O failure as a reason a person can read: the system's words without its error number.
+fn io_text(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match s.find(" (os error") {
+        Some(i) => s[..i].to_string(),
+        None => s,
+    }
+}
+
+/// [`io_text`], with the one case a file can be missing for named as it is.
+fn io_why(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "there is no such file".into(),
+        _ => io_text(e),
+    }
+}
+
 /// `cel_alias_norm` (lib/common.sh): lowercase, `[a-z0-9_-]` with every
 /// other run squeezed to one dash, from the first letter on, at most 32
 /// characters, trailing dashes trimmed when shorter. Idempotent.
@@ -459,6 +476,43 @@ impl Ctx {
                 registry_file().display()
             )
         })
+    }
+
+    /// Why the registry cannot be read, for a line that names it: the file's own failure, yq
+    /// missing from PATH, a file with no document in it, or one that is not a registry. Asked
+    /// only when a line is about to be written, so the probe costs nothing while all is well.
+    pub fn registry_why(&self) -> String {
+        let file = registry_file();
+        match std::fs::metadata(&file) {
+            Err(e) => return io_why(&e),
+            Ok(m) if !m.is_file() => return "it is not a file".into(),
+            Ok(_) => {}
+        }
+        if let Err(e) = std::fs::File::open(&file) {
+            return io_why(&e);
+        }
+        if !sys::have("yq") {
+            return "yq is not on PATH".into();
+        }
+        match std::process::Command::new("yq")
+            .args(["-c", "."])
+            .arg(&file)
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            Ok(o) if !o.status.success() => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                match err.lines().map(str::trim).find(|l| !l.is_empty()) {
+                    Some(line) => format!("it could not be parsed: {line}"),
+                    None => "it could not be parsed".into(),
+                }
+            }
+            Ok(o) if o.stdout.iter().all(u8::is_ascii_whitespace) => {
+                "it has no document in it".into()
+            }
+            Ok(_) => "it is not a workspace registry".into(),
+            Err(e) => format!("yq could not be run: {}", io_text(&e)),
+        }
     }
 
     /// The mailboxes a sweep reads: the registry, plus `extra` when it lists it not.

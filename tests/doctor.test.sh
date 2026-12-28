@@ -617,6 +617,47 @@ test_doctor_counts_no_bash_watchers_once_only_rust_ones_remain() {
   assert_eq "$(_doctor_watch_counts)" "3 0"
   rm -rf "$T"
 }
+# --- b306: a watch of every workspace says in its lock what it follows; doctor names one that follows fewer than
+# are registered, and judges no watch it cannot read: a lock with no record (a watch from before it), or a watch with
+# no --parent, which keeps no lock.
+_doctor_follow_fixture() { # two registered workspaces, one running watch of every workspace for root, parent 100
+  T="$(mktemp -d)"
+  export CEL_PROC_DIR="$T/proc" XDG_RUNTIME_DIR="$T/run"
+  export CEL_REGISTRY="$T/registry.yaml"
+  mkdir -p "$T/alpha" "$T/beta" "$T/run/cel-inbox-watch"
+  printf 'workspaces:\n  alpha:\n    path: %s\n  beta:\n    path: %s\n' "$T/alpha" "$T/beta" > "$CEL_REGISTRY"
+  _doctor_watch_proc 100 1 pi pi
+  _doctor_watch_proc 700 100 cel "$T/bin/cel" inbox watch --all-workspaces --for root --parent 100
+}
+_doctor_follow_down() { unset CEL_PROC_DIR XDG_RUNTIME_DIR CEL_REGISTRY; rm -rf "$T"; }
+test_doctor_names_a_watch_of_every_workspace_that_follows_fewer_than_are_registered() {
+  _doctor_follow_fixture
+  printf 'follows\nalpha\n' > "$XDG_RUNTIME_DIR/cel-inbox-watch/root.100.lock"
+  local out rc=0 bad=""
+  out="$(doctor_watch_follow_lines)" || rc=$?
+  _doctor_follow_down
+  [ "$rc" = 1 ] || bad="a watch that follows fewer than are registered is a failure: rc $rc"
+  case "$out" in *"for root (pid 700) follows 1 of 2 registered workspaces; not following beta"*) ;; *) bad="${bad:-it names the watch and what it does not follow: $out}" ;; esac
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+test_doctor_says_nothing_of_a_watch_that_follows_every_registered_workspace() {
+  _doctor_follow_fixture
+  printf 'follows\nbeta\nalpha\n' > "$XDG_RUNTIME_DIR/cel-inbox-watch/root.100.lock"
+  local out rc=0
+  out="$(doctor_watch_follow_lines)" || rc=$?
+  _doctor_follow_down
+  assert_eq "$rc" 0 || return 1
+  assert_eq "$out" "" || return 1
+}
+test_doctor_does_not_judge_a_watch_from_before_the_record() {
+  _doctor_follow_fixture
+  : > "$XDG_RUNTIME_DIR/cel-inbox-watch/root.100.lock"
+  local out rc=0
+  out="$(doctor_watch_follow_lines)" || rc=$?
+  _doctor_follow_down
+  assert_eq "$rc" 0 || return 1
+  assert_eq "$out" "" || return 1
+}
 _doctor_pi_fixture() {
   _doctor_setup
   export CEL_REGISTRY="$T/registry.yaml"

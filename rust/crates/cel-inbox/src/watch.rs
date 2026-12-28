@@ -10,6 +10,7 @@ use cel_format::json::{self, Value};
 use cel_format::lock;
 use cel_format::mailboxes::{clocks, named_error, Follow, Trouble};
 use std::fs::File;
+use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,15 @@ fn trouble_text(ws: &str, t: &Trouble) -> String {
     )
 }
 
+/// What a list that cannot be read says: its file, why, since when; it goes on trying.
+fn list_trouble(file: &Path, why: &str, since: SystemTime) -> String {
+    format!(
+        "the list of workspaces cannot be read: {}: {why}; since {}; it goes on trying, and follows every workspace once it reads",
+        file.display(),
+        since_text(since)
+    )
+}
+
 /// What the end of a told trouble says: the mailbox reads again, or it is no longer
 /// there. A missing mailbox reads as one with no mail, and must not be called readable.
 fn over_text(ctx: &Ctx, ws: &str, since: SystemTime) -> (bool, String) {
@@ -120,6 +130,18 @@ struct Listed {
     file: PathBuf,
     mark: Option<[i64; 6]>,
     unread: Option<Unread>,
+    /// The list could not be read when the watch began, and has not been read since: the
+    /// trouble, from when. Said once, when it has lasted the trouble limit.
+    start: Option<Started>,
+    /// The list reads again after its trouble was said: when the trouble began, for the words.
+    again: Option<SystemTime>,
+}
+
+/// A list that could not be read when its watch began: when that was, and whether it is said.
+struct Started {
+    began: Instant,
+    wall: SystemTime,
+    said: bool,
 }
 
 /// A change of the registry that could not be read yet.
@@ -130,16 +152,34 @@ struct Unread {
 }
 
 impl Listed {
-    /// The registry as it is now. Taken before its names are read, so a change between
-    /// the two is seen on the first look.
-    fn new() -> Listed {
+    /// The registry as it is now, and the watch's first look at its names. Taken before they are
+    /// read, so a change between the two is seen on the first look. A list that cannot be read
+    /// yet is looked at again after a second, as a change that cannot be read is (see `changed`),
+    /// and is said once if it lasts; the mail sent meanwhile is followed from the watch's start.
+    fn new(ctx: &Ctx) -> Listed {
         let file = registry_file();
         let mark = Listed::mark(&file);
-        Listed {
+        let mut l = Listed {
             file,
             mark,
             unread: None,
+            start: None,
+            again: None,
+        };
+        if ctx.registry_known().is_none() {
+            let now = Instant::now();
+            l.unread = Some(Unread {
+                since: cel_format::follow::id_now(),
+                at: now + Duration::from_secs(1),
+                pause: Duration::from_secs(1),
+            });
+            l.start = Some(Started {
+                began: now,
+                wall: SystemTime::now(),
+                said: false,
+            });
         }
+        l
     }
 
     fn mark(file: &Path) -> Option<[i64; 6]> {
@@ -172,6 +212,11 @@ impl Listed {
             (None, None) => cel_format::follow::id_now(),
         };
         if let Some(names) = ctx.registry_now() {
+            if let Some(s) = self.start.take() {
+                if s.said {
+                    self.again = Some(s.wall);
+                }
+            }
             return Some((names, since));
         }
         let pause = last.map_or(Duration::from_secs(1), |u| {
@@ -185,10 +230,36 @@ impl Listed {
         None
     }
 
-    /// How long until an unread change is read again.
-    fn again_in(&self) -> Option<Duration> {
-        let at = self.unread.as_ref()?.at;
-        Some(at.saturating_duration_since(Instant::now()))
+    /// How long until the list is looked at again, or until a list that cannot be read is due to
+    /// be said (`limit` after it began); None when neither is pending.
+    fn again_in(&self, limit: Duration) -> Option<Duration> {
+        let pause = self
+            .unread
+            .as_ref()
+            .map(|u| u.at.saturating_duration_since(Instant::now()));
+        let said = self
+            .start
+            .as_ref()
+            .filter(|s| !s.said)
+            .map(|s| limit.saturating_sub(elapsed(s.began)));
+        [pause, said].into_iter().flatten().min()
+    }
+
+    /// What the list has to say now, once: that it cannot be read, when that has lasted `limit`
+    /// since the watch began; that it can be read again, once it was said. None when nothing.
+    fn tell(&mut self, ctx: &Ctx, limit: Duration) -> Option<String> {
+        if let Some(s) = self.start.as_mut() {
+            if !s.said && elapsed(s.began) >= limit {
+                s.said = true;
+                let why = list_trouble(&self.file, &ctx.registry_why(), s.wall);
+                return Some(format!("cel inbox watch: {why}.\n"));
+            }
+        }
+        let since = self.again.take()?;
+        Some(format!(
+            "cel inbox watch: the list of workspaces can be read again (it could not be read since {}); it follows every registered workspace now.\n",
+            since_text(since)
+        ))
     }
 }
 
@@ -209,6 +280,20 @@ fn refollow(ctx: &Ctx, followed: &mut Vec<Followed>, names: Vec<String>, since: 
             said: None,
         });
     }
+}
+
+/// What an every-watch follows, said in its lock: the file it already holds for its parent. The
+/// first line is `follows`, then one workspace a line. A lock that does not begin so (a watch
+/// from before this, which keeps nothing in its lock) says nothing, and is not judged.
+fn say_follows(lock: Option<&mut File>, followed: &[Followed]) {
+    let Some(f) = lock else { return };
+    let mut body = String::from("follows\n");
+    for x in followed {
+        body.push_str(&x.ws);
+        body.push('\n');
+    }
+    let _ = f.set_len(0);
+    let _ = f.write_all(body.as_bytes());
 }
 
 /// The record a wait keeps of the trouble it has told: its moment, in cel's state
@@ -539,7 +624,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     // ONE WATCH PER PARENT AND READER, by a lock: a short wait covers the
     // old watcher still exiting; anything holding it after that is a live
     // duplicate, and this one exits quietly.
-    let _lock: Option<File> = if parent.is_empty() {
+    let mut lock_file: Option<File> = if parent.is_empty() {
         None
     } else {
         let p = PathBuf::from(runtime_dir())
@@ -557,7 +642,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             Err(_) => None,
         }
     };
-    let mut listed = (every && ctx.sandbox_ws().is_none()).then(Listed::new);
+    let mut listed = (every && ctx.sandbox_ws().is_none()).then(|| Listed::new(ctx));
     let (names, single) = if every {
         (ctx.every_ws(ws), false)
     } else {
@@ -586,10 +671,19 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             }
         }
     }
+    // A watch of the registry is woken by the folder all mail is in, whichever workspaces it
+    // follows now: a workspace the list names later has its mail woken on from the moment it is
+    // followed, and a list that cannot be read yet leaves nothing to follow.
+    if listed.is_some() {
+        dirs.push(ctx.dir.clone());
+    }
     dirs.sort();
     dirs.dedup();
-    if followed.is_empty() {
+    if followed.is_empty() && listed.is_none() {
         return 0;
+    }
+    if every {
+        say_follows(lock_file.as_mut(), &followed);
     }
     let parent = match parent.parse::<i32>() {
         _ if parent.is_empty() => None,
@@ -607,8 +701,14 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         return 1;
     };
     loop {
-        if let Some((names, since)) = listed.as_mut().and_then(|l| l.changed(ctx)) {
-            refollow(ctx, &mut followed, with_extra(names, ws), &since);
+        if let Some(l) = listed.as_mut() {
+            if let Some((names, since)) = l.changed(ctx) {
+                refollow(ctx, &mut followed, with_extra(names, ws), &since);
+                say_follows(lock_file.as_mut(), &followed);
+            }
+            if let Some(text) = l.tell(ctx, limit) {
+                sys::out(text.as_bytes());
+            }
         }
         for f in followed.iter_mut() {
             let mut raws = f.follow.new_lines();
@@ -646,7 +746,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
                             .map(|t| limit.saturating_sub(elapsed(t.since)))
                     }),
             )
-            .chain(listed.as_ref().and_then(Listed::again_in))
+            .chain(listed.as_ref().and_then(|l| l.again_in(limit)))
             .fold(notices.next(), Duration::min);
         match sleep_for(Some(&ino), &sig, &parent, wait) {
             Woke::Signal => return 130,

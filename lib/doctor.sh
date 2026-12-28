@@ -890,6 +890,56 @@ doctor_exec_load_line() { # -> two lines (the watchers, then the bash ones left)
   printf 'bash watchers still running: %s\n' "$b"
   [ "$w" -le "$wmax" ]
 }
+# THE WATCHES OF EVERY WORKSPACE THAT FOLLOW FEWER THAN THE REGISTRY (b306). A watch of every
+# workspace (cel inbox watch --all-workspaces --for <who> --parent <pid>) keeps what it follows in
+# its lock under $XDG_RUNTIME_DIR/cel-inbox-watch/: a line `follows`, then one workspace a line,
+# rewritten on each change. Doctor reads that and nothing else. A lock with no `follows` line (a
+# watch from before that record) is not judged; nor is a watch with no --parent, which keeps no lock.
+doctor_watch_follow_lines() { # -> one red line per such watch; 1 when there is one
+  local proc=/proc d pid i w who parent lock n g found reg_out rt="${XDG_RUNTIME_DIR:-}"
+  local every nreg bad=0
+  local -a a=() reg=() ls=() miss=()
+  [ -n "$rt" ] || rt="${TMPDIR:-/tmp}"
+  if [ -n "${CEL_PROC_DIR:-}" ] && cel_under_suite; then proc="$CEL_PROC_DIR"; fi
+  reg_out="$(registry_names 2>/dev/null)" || return 0
+  [ -n "$reg_out" ] || return 0
+  mapfile -t reg <<<"$reg_out"
+  nreg=${#reg[@]}
+  for d in "$proc"/[0-9]*; do
+    a=(); { mapfile -d '' -t a <"$d/cmdline"; } 2>/dev/null || continue
+    w=-1
+    for ((i=0; i+1<${#a[@]}; i++)); do
+      if [ "${a[$i]}" = inbox ] && [ "${a[$((i+1))]}" = watch ]; then w=$i; break; fi
+    done
+    [ "$w" -ge 0 ] || continue
+    every=0; who=""; parent=""
+    for ((i=w+2; i<${#a[@]}; i++)); do
+      case "${a[$i]}" in
+        --all-workspaces) every=1 ;;
+        --for) who="${a[$((i+1))]-}" ;;
+        --parent) parent="${a[$((i+1))]-}" ;;
+      esac
+    done
+    [ "$every" = 1 ] && [ -n "$parent" ] || continue
+    # The lock's name is the reader's normalised name: a name that is not already normalised is not guessed at.
+    [[ "$who" =~ ^[a-z][a-z0-9_-]{0,31}$ && "$parent" =~ ^[0-9]+$ ]] || continue
+    lock="$rt/cel-inbox-watch/$who.$parent.lock"
+    { mapfile -t ls <"$lock"; } 2>/dev/null || continue
+    [ "${ls[0]-}" = follows ] || continue
+    miss=()
+    for n in "${reg[@]}"; do
+      found=0
+      for g in "${ls[@]:1}"; do [ "$g" = "$n" ] && { found=1; break; }; done
+      [ "$found" = 1 ] || miss+=("$n")
+    done
+    [ "${#miss[@]}" -gt 0 ] || continue
+    pid="${d##*/}"
+    printf 'inbox watch of every workspace for %s (pid %s) follows %s of %s registered workspaces; not following %s\n' \
+      "$who" "$pid" "$((nreg - ${#miss[@]}))" "$nreg" "${miss[*]}"
+    bad=1
+  done
+  return "$bad"
+}
 # THE RATE IS JUDGED OVER 10 TO 30 MINUTES, never over a moment (b262): the
 # kernel's count of processes started since boot, at each of the steward's
 # samples (cel-steward, steps/small.rs), against the oldest sample 10 to 30
@@ -1872,6 +1922,11 @@ cmd_doctor() {
   if execline="$(doctor_exec_load_line)"; then c_ok "${execline%%$'\n'*}"; else c_err "${execline%%$'\n'*}"; fail=1; fi
   c_ok "${execline#*$'\n'}"
   if execline="$(doctor_started_line)"; then c_ok "$execline"; else c_err "$execline"; fail=1; fi
+  local wfl line
+  if ! wfl="$(doctor_watch_follow_lines)"; then
+    while IFS= read -r line; do c_err "$line"; done <<<"$wfl"
+    fail=1
+  fi
   local lockline; lockline="$(doctor_suite_lock_line)"
   [ -z "$lockline" ] || c_warn "$lockline"
 
