@@ -1828,17 +1828,33 @@ quota_pools() { # [--cached]   (the subscription list on stdin otherwise)
   if [ "$v" = null ]; then printf null; else jq -c 'if .applied then .pools else null end' <<<"$v"; fi
 }
 
-# Partition one live roster by the gateway model recorded at launch. Profiles
-# and pool defaults may have changed since. Unknown is never an empty roster.
+# Partition one live roster by where each Claude Code agent's requests go (lib/claude-route.sh): direct (its own login),
+# gateway (the door or the gateway itself, with the model it asks for and its pool), and other (an address that is neither,
+# or a route that cannot be read, said with why). An agent whose process cannot be read is other, never direct.
 _quota_claude_agents() {
   local roster
   command -v cel_agent_list >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/rex.sh"
   roster="$(cel_agent_list 2>/dev/null)" || { printf null; return 0; }
-  jq -c '[.result.agents[]? | objects | select(.agent == "claude" and (.sandbox // "") == "")
-          | {name: (.name // .pane_id // "?"), model: (.gateway_model // "")}]
-          | {direct: (map(select(.model == "") | {name, runtime: "claude"}) | unique_by(.name)),
-             gateway: (map(select(.model != "") | . + {pool: (if .model | contains("/") then .model | split("/")[0] else null end)}) | unique_by(.name))}' <<<"$roster" 2>/dev/null \
-    || printf null
+  _quota_claude_routes "$roster" 2>/dev/null || printf null
+}
+_quota_claude_routes() { # <roster json> -> {direct, gateway, other}
+  declare -F claude_route_of_pid >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
+  local row name pid cwd gm rd routes='[]'
+  while IFS= read -r row; do
+    name="$(jq -r .name <<<"$row")"; pid="$(jq -r '.pid // empty' <<<"$row")"; cwd="$(jq -r '.cwd // ""' <<<"$row")"
+    gm="$(jq -r '.gateway_model // ""' <<<"$row")"
+    rd='{"route":"unknown","model":null,"blocked_by":"its process is not known"}'
+    [ -z "$pid" ] || rd="$(claude_route_of_pid "$pid" "$cwd")"
+    routes="$(jq -c --argjson r "$rd" --arg n "$name" --arg gm "$gm" \
+      '. + [{name: $n, route: $r.route, model: ($r.model // (if $gm == "" then null else $gm end)), blocked_by: $r.blocked_by, provider: $r.provider}]' <<<"$routes")"
+  done < <(jq -c '.result.agents[]? | objects | select(.agent == "claude" and (.sandbox // "") == "")
+    | {name: (.name // .pane_id // "?"), pid, cwd, gateway_model}' <<<"$roster")
+  jq -nc --argjson r "$routes" '{
+    rows: $r,
+    direct: ($r | map(select(.route == "own") | {name, runtime: "claude"}) | unique_by(.name)),
+    gateway: ($r | map(select(.route == "door" or .route == "gateway")
+      | {name, model, pool: (if .model == null then null elif (.model | contains("/")) then (.model | split("/")[0]) else null end)}) | unique_by(.name)),
+    other: ($r | map(select(.route == "elsewhere" or .route == "unknown") | {name, route, blocked_by, provider}))}'
 }
 
 # --- THE ANSWER -------------------------------------------------------------
@@ -1949,7 +1965,8 @@ quota_read_doc() {
   jq -nc --argjson s "$subs" --argjson b "$bal" --argjson o "$pool" --argjson g "$gw" \
     --argjson v "$view" --argjson a "$agents" \
     '{doc: ({subscriptions: $s, balances: $b, orch_pool: $o, gateway: $g}
-            + (if $v == null then {} else {pools: $v.pools, pools_applied: $v.applied, agents_not_in_a_pool: $a.direct, gateway_claude_agents: $a.gateway} end)),
+            + (if $v == null then {} else {pools: $v.pools, pools_applied: $v.applied, agents_not_in_a_pool: $a.direct, gateway_claude_agents: $a.gateway} end)
+            + (if (($a.other // []) | length) == 0 then {} else {claude_other: $a.other} end)),
       pool_view: $v}'
 }
 
@@ -2090,6 +2107,7 @@ if (type == "object") and ((.doc | type) == "object") then
        (($R.doc.gateway_claude_agents // []) | group_by(.pool)[]
         | ["NOTE", "  Claude Code (\(.[0].pool // "gateway without a pool")): \(map(.name) | join(", "))"] | join("\u001f")),
        (["UNPOOL", unpooled_text($R.doc.agents_not_in_a_pool)] | join("\u001f")),
+       (($R.doc.claude_other // [])[] | ["NOTE", "  not in a pool: \(.name) - " + (if .route == "elsewhere" then (if .provider then "its requests go to another provider (" + .provider + ")" else "its requests go to an address that is neither the gateway nor its door" end) else "its route is not known (\(.blocked_by // "unread"))" end)] | join("\u001f")),
        (["BLANK"] | join("\u001f"))
      end),
     (["BHDR"] | join("\u001f")),

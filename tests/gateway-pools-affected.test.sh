@@ -43,6 +43,24 @@ _ga_rex() { # <name> <runtime> <workspace dir> <launch words json array> [gatewa
     {name: $n, agent: $rt, cwd: $ws, role: "solo", workspace: $ws, product: "alpha", pane_id: ("rex/s/" + $n), backend: "rex",
      rex_session: "s", rex_block: $n, rex_scope: "session", pid: $pid, pid_start: $st, agent_status: "idle", relaunch: $rl}
     | if $gm == "" then . else .gateway_model = $gm end' >"$CEL_REX_STATE/$1.json"
+  # A Claude Code process as cel's launch makes it. A row whose receipt names a gateway model (or whose role is bound to a
+  # via: gateway profile, d-bound) has the launch of today: one --settings with the gateway's address and the sign-ins emptied.
+  # d-route has the launch from before #956: the address in its environment, nothing in --settings. d-own has no gateway: its
+  # process is the box's own login.
+  if [ "$2" = claude ]; then
+    local mdl gw settings=""
+    # a restart line that names no model leaves it to the profile; the process has it on its line all the same
+    mdl="$(jq -r 'if index("--model") == null then "" else .[index("--model") + 1] end' <<<"$4")"; mdl="${mdl:-${5:-}}"
+    gw="$(gateway_client_url)"
+    if [ "$1" = d-route ]; then
+      _gwc_claude "$pid" "$3" "" "$mdl" "ANTHROPIC_BASE_URL=$gw"
+    elif [ -n "${5:-}" ] || [ "$1" = d-bound ]; then
+      settings="$(jq -nc --arg b "$gw" '{env: {ANTHROPIC_BASE_URL: $b, ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_API_KEY: ""}, apiKeyHelper: "true"}')"
+      _gwc_claude "$pid" "$3" "$settings" "$mdl"
+    else
+      _gwc_claude "$pid" "$3" "" "$mdl"
+    fi
+  fi
 }
 # A sandbox's receipt as the sandbox keeps it under XDG_DATA_HOME: its agent, its state and the models its token may use.
 _ga_sbx() { # <id> <agent> <state> <models json array> [workspace: alpha by default]
@@ -68,6 +86,43 @@ test_gateway_spelling_after_apply_names_each_spelling_the_gateway_would_serve_or
   [ -z "$bad" ] || { echo "wrong answers:$bad"; return 1; }
 }
 
+# A LIVE CLAUDE AGENT ON THE BOX'S OWN LOGIN IS REFUSED, AND THE APPLY CHANGES NOTHING. Its receipt names no gateway and its process
+# sends nothing elsewhere, so it is paid for by the box's own login: the dry run refuses, names it, and says what to do; no PATCH is
+# sent and no applied file is written. Once it is gone the apply goes ahead.
+test_gateway_apply_refuses_a_live_claude_agent_on_the_own_login_and_changes_nothing() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' d js
+  d="$(_gw_ws own-ws hustle '')"
+  _ga_rex d-own claude "$d" "[$start,\"--model\",\"claude-opus-5-5\"]"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || true
+  assert_eq "$(jq -c '[.affected.refusals[] | .name]' <<<"$js")" '["d-own"]' || { echo "$js"; _ga_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.refusals[0].text' <<<"$js")" "d-own would be paid for by its own login (workspace own-ws; its launch names no profile)" \
+    || { echo "$js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -r '.applied' <<<"$js")" false || { echo "$js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents[] | .name]' <<<"$js")" '[]' || { echo "$js"; _ga_teardown; return 1; }
+  [ "$(_ga_patches)" = 0 ] || { echo "a patch was sent"; _ga_teardown; return 1; }
+  [ ! -e "$CEL_GATEWAY_STATE/pools-applied.json" ] || { echo "an applied file was written"; _ga_teardown; return 1; }
+  rm -f "$CEL_REX_STATE/d-own.json"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || true
+  assert_eq "$(jq -c '.affected.refusals' <<<"$js")" '[]' || { echo "$js"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A RECEIPT THAT SAYS THE GATEWAY AND A PROCESS THAT SAYS THE BOX'S OWN LOGIN: the process wins, the apply refuses, and the row says both.
+test_gateway_apply_refuses_a_gateway_receipt_whose_process_is_on_the_own_login_and_says_both() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' d pid js
+  d="$(_gw_ws both-ws hustle '')"
+  _ga_rex d-both claude "$d" "[$start,\"--model\",\"claude-opus-5-5\"]" claude-opus-5-5
+  pid="$(jq -r .pid "$CEL_REX_STATE/d-both.json")"
+  _gwc_claude "$pid" "$d" "" "claude-opus-5-5"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || true
+  assert_eq "$(jq -c '[.affected.refusals[] | .name]' <<<"$js")" '["d-both"]' || { echo "$js"; _ga_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.refusals[0].text' <<<"$js")" "Its receipt says it was sent to the gateway, but its process says the box's own login" \
+    || { echo "$js"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
 # THE RESTART LINE WORKS AS IT IS PRINTED. A pool this box does not have is taken out of its --model (the launch puts the
 # rest on the workspace's pool: tests/run-cmd-rest.test.sh starts these); a model no launch puts on a pool is said to need one.
 test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
@@ -81,9 +136,7 @@ test_gateway_apply_gives_each_box_agent_a_restart_line_that_works() {
   _ga_rex d-plan claude "$T/ws-none" "[$start,\"--model\",\"opusplan\"]" opusplan
   _ga_rex d-route claude "$T/ws-none" "[$start,\"--model\",\"ompgw-claude/gone/claude-opus-5-5\"]" gone/claude-opus-5-5
   d="$(_gw_ws lane-omp hustle '')"
-  # no gateway id on either receipt. Nothing is bound to d-own's role, so it runs on the box's own login, which the apply does
-  # not touch: not listed. d-bound's role has a gateway profile, so it is on the gateway since before the id was kept.
-  _ga_rex d-own claude "$d" "[$start,\"--model\",\"claude-opus-5-5\"]"
+  # d-bound's role has a gateway profile, so it is on the gateway since before the id was kept.
   b="$(_gw_ws bound hustle $'worker_profiles:\n  gcl: { runtime: claude, model: claude-opus-5-5, via: gateway }\nrole_profiles: { solo: gcl }')"
   _ga_rex d-bound claude "$b" "[$start,\"--model\",\"claude-opus-5-5\"]"
   _ga_rex e-lane omp "$d" '["agent","start","solo","--product","alpha","--lane","e-lane"]'

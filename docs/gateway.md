@@ -296,7 +296,9 @@ counts as cannot tell, never as fine. What is named, with cel's own words:
   gateway id that names no pool on the workspace's own (for Claude Code a bare id and an alias
   too), and a stale pool in the id (`celgw/omp/...`) is taken out of the line. Where no launch
   would take the model (`opusplan`), the line says so. A Claude Code agent on the box's own login
-  is not listed: the apply does not touch it. Box agents alone never ask: they are listed
+  is refused by the apply when its profile has no `via: gateway`: the list names it with its
+  workspace, its profile and the file that holds the fix (add `via: gateway` there), in the same
+  words the launch refuses with. Box agents alone never ask: they are listed
   before and after the apply, and under `--dry-run` too. A lane's model is read from its
   folder's `launch-model` (its restart line does not carry it), when that file is for the
   lane's runtime; a file that cannot be read or parsed is cannot tell. Once pools apply,
@@ -535,10 +537,14 @@ no argument and in no new file. Every other sign-in and provider
 (`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, and the
 six switches `CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY`, `_MANTLE`,
 `_ANTHROPIC_AWS`, `_ANTHROPIC_GOOGLE_CLOUD`) is set to nothing there, which
-removes one that a settings file sets. What Claude Code goes by, from the top: the
-launch's `--settings`, the project's `.claude/settings.local.json` and
-`.claude/settings.json`, the owner's `~/.claude/settings.json`, the shell. So a
-file that names another address or token changes nothing for an agent cel starts.
+  removes one that a settings file sets. What Claude Code goes by, from the top: the
+  launch's `--settings`, the project's `.claude/settings.local.json` and
+  `.claude/settings.json`, the owner's `~/.claude/settings.json`, the shell. So a
+  file that names another address or token changes nothing for an agent cel starts.
+  For a Claude Code already running, cel reads that order (`lib/claude-route.sh`) and says
+  where its requests go: the door, the gateway, another address, or the box's own login. A
+  set provider switch sends its requests to that provider, whatever the address says, and
+  cel names the switch. An address cel cannot read is said as not known, never as the box's own login.
 Before pools are applied the model is the bare id the gateway serves today; once applied it is
 `<pool>/<id>`, and a launch that resolves to no pool is refused before a pane
 spawns. The same goes for a `--model` on the launch and for a lane's remembered

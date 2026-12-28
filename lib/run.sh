@@ -2109,7 +2109,7 @@ $(_gateway_unchecked_line "$(ws_name "$wsdir")" "$unchecked")"
     why="$who would run claude in sandbox $sandbox, and a claude gateway route cannot run in a sandbox yet"
     fix="run it on another runtime, or on the host with a profile that has via: gateway"
   elif [ -n "$profile" ]; then
-    why="$who would run claude on the box's own login: profile $profile has no via: gateway"
+    why="$(gateway_box_login_profile_why "$who" "$profile")"
     fix="add \`via: gateway\` to profile $profile in $wsdir/$(_run_profile_file "$wsdir" "$profile")"
   else
     # The role-profile keys the launch reads, in order: a product agent takes
