@@ -121,9 +121,10 @@ _gwu_kept() {
 # the agent's own launch words with --restart, its --model respelled (_gwu_respell) when the line names a pool. The model its
 # session runs comes before the one its line names (_gateway_row_spelling). A lane's model is
 # read from its folder's launch-model file by _gateway_row_spelling; the respelled --model on its line is read first (as
-# _gateway_row_named reads it). Sets _GWU_RESTARTS: [{name, core, text}], core first.
-_gwu_restarts() { # <kept prefixes json>
-  local kept="$1" box row name rt kind sp ws wsn to words text out='[]' sid sag sws sst smodels m refused
+# _gateway_row_named reads it). An omp or pi agent on a gateway Codex spelling is named as well, after a completed apply only (the
+# Codex key and address are the ones from before it). Sets _GWU_RESTARTS: [{name, core, text}], core first.
+_gwu_restarts() { # <kept prefixes json> <1 when an apply was completed>
+  local kept="$1" applied="$2" box row name rt kind sp ws wsn to words text out='[]' sid sag sws sst smodels m refused
   local -a ms
   # A list that cannot be read is said: without a word, "no agent named" would read as "no agent to restart".
   box="$(_gateway_box_rows 2>/dev/null)" || { box=""; out="$(jq -c '. + [{name: "", core: 0, text: "cel agent list cannot be read, so which agents have to be restarted is not known: after the undo, look at each agent that runs Claude"}]' <<<"$out")"; }
@@ -134,12 +135,24 @@ _gwu_restarts() { # <kept prefixes json>
     [ -n "$name" ] && [ "$rt" != codex ] || continue
     [ -z "$(jq -r '.sandbox // ""' <<<"$row")" ] || continue
     IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$row")
-    [ "$kind" = gw ] && _gwu_refused "$sp" "$kept" || continue
+    [ "$kind" = gw ] || continue
     ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
-    to="$(_gwu_respell "$rt" "$sp")"
-    words="$(_gwa_restart_of "$row" "$to")"
-    if [ -n "$words" ]; then text="agent $name (workspace $wsn): its requests for $sp are refused from then on; restart it on $to: $words"
-    else text="agent $name (workspace $wsn): its requests for $sp are refused from then on; start it by hand on $to"; fi
+    if _gateway_codex_spelling_p "$sp"; then
+      # A Codex id is never refused by the pools, but an omp or pi agent on the gateway's Codex route holds the key or the address
+      # from before the apply, which the undo does not give back. It is named after a completed apply only (a cut one never rewrote
+      # the model files), in its own launch words.
+      case "$rt" in omp|pi) ;; *) continue ;; esac
+      [ "$applied" = 1 ] || continue
+      words="$(_gwa_codex_restart "$row")"
+      text="agent $name (workspace $wsn): its Codex requests may be refused from then on, since its key or its address is the one from before; restart it${words:+: $words}"
+      [ -n "$words" ] || text+=" by hand"
+    else
+      _gwu_refused "$sp" "$kept" || continue
+      to="$(_gwu_respell "$rt" "$sp")"
+      words="$(_gwa_restart_of "$row" "$to")"
+      if [ -n "$words" ]; then text="agent $name (workspace $wsn): its requests for $sp are refused from then on; restart it on $to: $words"
+      else text="agent $name (workspace $wsn): its requests for $sp are refused from then on; start it by hand on $to"; fi
+    fi
     out="$(jq -c --arg n "$name" --arg t "$text" --argjson c "$([ "$name" = core ] && echo 0 || echo 1)" \
       '. + [{name: $n, core: $c, text: $t}]' <<<"$out")"
   done <<<"$box"
@@ -200,7 +213,7 @@ gateway_pools_undo() { # [--dry-run] [--json] [--yes]
   return "$rc"
 }
 _gwu_run() { # [--dry-run] [--json] [--yes]
-  local dry=0 json=0 yes=0 a role rc=0 u f applying accounts resume=0 todo kept row id file before body mk
+  local dry=0 json=0 yes=0 a role rc=0 u f applying accounts resume=0 applied=0 todo kept row id file before body mk
   while [ $# -gt 0 ]; do
     a="$1"
     case "$a" in
@@ -219,6 +232,9 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
   fi
   u="$(gateway_pools_undo_file)"; f="$(gateway_pools_applied_file)"; applying="$(gateway_pools_applying_file)"
   resume=0; [ -f "$u" ] && resume=1
+  # an apply was completed when its applied record is there, or when this undo finishes one that was begun: only then were the
+  # model files rewritten, so only then are the Codex agents named (_gwu_restarts)
+  applied=0; { [ "$resume" = 1 ] || [ -f "$f" ]; } && applied=1
   if [ "$resume" = 0 ] && [ ! -f "$f" ] && [ ! -f "$applying" ]; then
     if _gwu_nothing_applied; then
       _gwu_ok "nothing to undo: no apply is recorded, the gateway serves plain claude names and no account is in a pool"
@@ -238,7 +254,7 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
   kept="$(_gwu_kept)"
   if [ "$dry" = 1 ]; then
     _gwu_say "then: switch force-model-prefix off on the running gateway, write the config, put back $todo prefix(es), forget the kept model catalog, then read the served names and remove $u once they are the names of before"
-    _gwu_restarts "$kept"
+    _gwu_restarts "$kept" "$applied"
     _gwu_say_restarts
     _gwu_say "dry run: nothing was changed"
     _gwu_json 0
@@ -302,7 +318,7 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
   if _gateway_served_look undone "$_GWU_ROWS"; then
     rm -f "$u"
     _gwu_ok "undone: the old names are served again - a bare claude id, and each account's own prefix"
-    _gwu_restarts "$kept"
+    _gwu_restarts "$kept" "$applied"
     _gwu_say_restarts
     _gwu_json 0
     return 0

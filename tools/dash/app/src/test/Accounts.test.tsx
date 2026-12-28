@@ -889,6 +889,19 @@ test("b318: a hold on the apply is said in place of 'Apply to start', and Apply 
   expect(screen.queryByRole("alertdialog")).toBeNull()
 })
 
+test("b320: under a hold a save does not send the owner to Apply, and a pool's own fault is said beside the hold", async () => {
+  feed = accountsFeed({ applied: true, ok: false, faults: [{ field: "gateway.pools.work", line: deadWork }], hold: { text: "applying the gateway pools is on hold: a test." } })
+  saveReply = { status: 200, body: JSON.stringify(saveAnswer({ saved: true, applied: true, apply_waits: true, affected: null, confirm: null })) }
+  const user = userEvent.setup()
+  await open()
+  expect(within(pool("work")).getByRole("alert")).toHaveTextContent("Apply is on hold, and this blocks it too. gateway.pools.work: pool work has no usable account")
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText("Saved, but not in force yet: Apply is on hold, for the reason above.")).toBeInTheDocument()
+  expect(screen.queryByText(/press Apply/i)).toBeNull()
+})
+
 test("b318: with no hold the same page can apply", async () => {
   feed = accountsFeed({ applied: false, ok: true, faults: [], hold: null })
   await open()

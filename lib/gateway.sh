@@ -1855,7 +1855,7 @@ _gateway_pools_contradictions() { # <workspace> <wsdir> <mapped pool>
 # `pools --apply` refuses until it is fixed. Reads only: the merged workspace, its
 # pipelines and its lanes' files.
 _gateway_claude_profile_unbilled() { # <workspace> <wsdir> -> the rows; a look that cannot run: its reason on stderr, rc 1
-  local name="$1" wsdir="$2" wf extra="" f d p prod pn rc=0 rows
+  local name="$1" wsdir="$2" wf extra="" f d p prod pn rc=0 rows field line
   # The merged workspace, read through its descriptor (_yaml_pin). Nothing the look reads may fail silently: each
   # read that fails is the look's reason, in plain words, and the look returns 1.
   _yaml_pin _ws_effective_json "$wsdir" || { echo "its settings cannot be merged" >&2; return 1; }
@@ -1894,7 +1894,8 @@ _gateway_claude_profile_unbilled() { # <workspace> <wsdir> -> the rows; a look t
   # (run.sh: solo, orchestrator, lead, member and lane each take it, and
   # profile_resolve fills an empty runtime from it). A reviewer's binding is
   # excluded above, since it runs on pi. A profile nothing defines is no profile.
-  jq -r --arg w "$name" --arg extra "$extra" --arg dr "$(ws_runtime "$wsdir" orchestrator)" --slurpfile c "/dev/fd/$wf" '
+  # exec: every steward pass runs this for every workspace, and the capture would otherwise start a shell beside jq.
+  rows="$(exec jq -r --arg w "$name" --arg extra "$extra" --arg dr "$(ws_runtime "$wsdir" orchestrator)" --slurpfile c "/dev/fd/$wf" '
     def binds($scope; $rp):
       ($rp // {}) | to_entries[] | select(.key != "reviewer" and .key != "qa") | [.value, "\($scope).\(.key)"];
     $c[0] as $ws
@@ -1906,9 +1907,17 @@ _gateway_claude_profile_unbilled() { # <workspace> <wsdir> -> the rows; a look t
     | group_by(.[0])[]
     | (.[0][0]) as $pn
     | select($P[$pn] != null and ((($P[$pn].runtime // "") | if . == "" then $dr else . end) == "claude") and (($P[$pn].via // "") != "gateway"))
-    | "workspace.\($w).profiles.\($pn)\tworkspace.\($w).profiles.\($pn): profile \($pn) runs claude on the box\u0027s own login (no via: gateway), and \($w) uses it (\(map(.[1]) | unique | join(", "))) - once pools apply its launches are refused; add via: gateway to profile \($pn)"' "/dev/fd/$wf" 2>/dev/null || rc=$?
+    | "workspace.\($w).profiles.\($pn)\tworkspace.\($w).profiles.\($pn): profile \($pn) runs claude on the box\u0027s own login (no via: gateway), and \($w) uses it (\(map(.[1]) | unique | join(", "))) - once pools apply its launches are refused; add via: gateway to profile \($pn)"' "/dev/fd/$wf" 2>/dev/null)" || rc=$?
   exec {wf}<&-
   [ "$rc" = 0 ] || { echo "its settings could not be checked for Claude billing" >&2; return 1; }
+  # the line says which file the fix goes in: the one that names the profile (workspace.yaml, or workspace.local.yaml when only
+  # the box's own file has it), so the owner is not left to find it
+  [ -n "$rows" ] || return 0
+  declare -F _run_profile_file >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/run.sh"
+  while IFS=$'\t' read -r field line <&3; do
+    [ -n "$field" ] || continue
+    printf '%s\t%s in %s\n' "$field" "$line" "$wsdir/$(_run_profile_file "$wsdir" "${field##*.profiles.}")"
+  done 3<<<"$rows"
   return 0
 }
 
@@ -2591,15 +2600,15 @@ _gateway_door_bring_up() {
 # Clients' provider files take the door's URL only on a refresh: a launch keeps
 # the URL a provider was written with, so apply refreshes pi's and OMP's files.
 # 3 is a written file that left an id without capability data (doctor says it).
-_gateway_door_refresh_writers() {
-  local rc
+_gateway_door_refresh_writers() { # sets _GDR_ALL=1 when every model file was rewritten
+  local rc; _GDR_ALL=1
   if have pi || [ -d "$(gateway_pi_dir)" ]; then
     rc=0; GATEWAY_PI_WRITE=refresh gateway_pi_models_write >/dev/null 2>&1 || rc=$?
-    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || _gwp_warn "pi's model file keeps the gateway's URL - cel gateway refresh"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || { _GDR_ALL=0; _gwp_warn "pi's model file keeps the gateway's URL - cel gateway refresh"; }
   fi
   if have "omp" || [ -d "$(gateway_omp_dir)" ]; then
     rc=0; GATEWAY_PI_WRITE=refresh gateway_omp_models_write >/dev/null 2>&1 || rc=$?
-    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || _gwp_warn "OMP's model file keeps the gateway's URL - cel gateway refresh"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || { _GDR_ALL=0; _gwp_warn "OMP's model file keeps the gateway's URL - cel gateway refresh"; }
   fi
   return 0
 }
@@ -2619,6 +2628,14 @@ _gateway_is_pool() { [ -n "$1" ] && gateway_pool_names | grep -qxF -- "$1"; }
 # celgw/<pool>/<id>, and a pool this box does not have).
 gateway_claude_route_p() { # <model spelling>
   case "$1" in "$GATEWAY_OMP_PROVIDER"/*|ompgw-claude/*|ompgw/claude/*) [[ "${1##*/}" == claude-* ]] ;; *) return 1 ;; esac
+}
+
+# A pi model that ends as a Claude id at the gateway when the agent runs in a sandbox, whatever its profile's via: says, since the
+# sandbox's proxy is its only way out: a bare id, anthropic/, claude/, ompgw-claude/ (with a pool or without one) or ompgw/claude/.
+# Another provider's model (openrouter/anthropic/<id>, a Codex id) is not one: it keeps the launch it has.
+gateway_sandbox_claude_p() { # <model spelling>
+  case "$1" in claude-*|anthropic/claude-*|claude/claude-*|ompgw-claude/claude-*|ompgw-claude/*/claude-*|ompgw/claude/claude-*) return 0 ;; esac
+  return 1
 }
 
 # CLAUDE CODE'S SWITCHES TO ANOTHER PROVIDER: any of them in a settings file sends a request past ANTHROPIC_BASE_URL. All that
@@ -2934,20 +2951,30 @@ _gateway_row_route() { # <row json> <the profile its line names, or ""> <workspa
   if [ "$via" = gateway ]; then printf gateway; else printf own; fi
 }
 
+# The epoch second an agent's process began, from its receipt's pid_start (its start in clock ticks since boot, /proc's field 22)
+# and the boot time. The kernel gives the boot in whole seconds, so a second less: the earlier of the two, never later than the
+# start was. Nothing when the receipt has no start, or /proc has no boot time.
+_gateway_row_started() { # <row json>
+  local ticks boot
+  ticks="$(jq -r '.pid_start // "" | tostring' <<<"$1")"
+  [[ "$ticks" =~ ^[0-9]+$ ]] || return 0
+  boot="$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null)"; [ -n "$boot" ] || return 0
+  printf '%s' "$((boot + ticks / $(getconf CLK_TCK) - 1))"
+}
+
 # The model an omp or pi agent's running process has shown in its session (session_model_now), or nothing: another runtime, a
 # session that cannot be read, a process that has answered nothing yet, or a row that does not say when its process began.
 # A row that _gateway_rows_sessions has read keeps the answer (session_model), so that one list reads each session once.
 _gateway_row_session() { # <row json>
-  local rt f ticks boot known
-  IFS=$'\x1f' read -r rt f ticks known < <(jq -r '[(.agent // ""), (.agent_session | if type == "object" then (.value // "") else "" end | tostring),
-    (.pid_start // "" | tostring), (if has("session_model") then "=" + (.session_model // "") else "" end)] | join("\u001f")' <<<"$1")
+  local rt f known started
+  IFS=$'\x1f' read -r rt f known < <(jq -r '[(.agent // ""), (.agent_session | if type == "object" then (.value // "") else "" end | tostring),
+    (if has("session_model") then "=" + (.session_model // "") else "" end)] | join("\u001f")' <<<"$1")
   case "$rt" in omp|pi) ;; *) return 0 ;; esac
   if [ -n "$known" ]; then printf '%s' "${known#=}"; return 0; fi
-  [ -n "$f" ] && [[ "$ticks" =~ ^[0-9]+$ ]] || return 0
-  boot="$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null)"; [ -n "$boot" ] || return 0
+  [ -n "$f" ] || return 0
+  started="$(_gateway_row_started "$1")"; [ -n "$started" ] || return 0
   declare -F session_model_now >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/session-model.sh"
-  # a second less: the kernel gives the time of its boot in whole seconds
-  session_model_now "$f" "$((boot + ticks / $(getconf CLK_TCK) - 1))"
+  session_model_now "$f" "$started"
 }
 
 # The box rows on stdin, each omp and pi one with its session's model, "" when its line has to answer.
@@ -3021,13 +3048,39 @@ _gateway_row_line_spelling() { # <row json>
   if [ -n "$pm" ]; then printf 'gw\t%s' "$pm"; else printf 'unknown\t'; fi
 }
 
+# A Codex id on the gateway's own route: omp's celgw-codex/ or pi's ompgw-codex/ spelling.
+_gateway_codex_spelling_p() { # <spelling>
+  case "$1" in celgw-codex/*|ompgw-codex/*) return 0 ;; esac
+  return 1
+}
+
+# An omp or pi agent on a gateway Codex spelling holds the key it had before the apply, so its requests are refused once the pools
+# apply, until it starts again. It is stale (rc 0) when the pools are not applied yet, when its process began before the first apply
+# had rewritten the model files (first_applied_at, _gwp_stamp_first), or when either time is not known. Any other agent, or a
+# spelling that is not Codex's, is not stale (rc 1).
+_gateway_row_codex_stale() { # <row json> <spelling>
+  local rt at at_s started
+  rt="$(jq -r '.agent // ""' <<<"$1")"
+  case "$rt" in omp|pi) ;; *) return 1 ;; esac
+  _gateway_codex_spelling_p "$2" || return 1
+  gateway_pools_applied || return 0
+  at="$(jq -r '.first_applied_at // ""' "$(gateway_pools_applied_file)" 2>/dev/null)"
+  [ -n "$at" ] && at_s="$(date -u -d "$at" +%s 2>/dev/null)" || return 0
+  started="$(_gateway_row_started "$1")"
+  [ -n "$started" ] || return 0
+  [ "$started" -lt "$at_s" ]
+}
+
 # The fate of one box agent after the apply, as "<verdict> <US> <spelling>": served, refused, unknown (its model is not
-# known) or direct (its profile runs on the box's own login, which the apply does not touch).
+# known) or direct (its profile runs on the box's own login, which the apply does not touch). A Codex spelling the gateway
+# serves is refused when the agent is stale (_gateway_row_codex_stale).
 _gateway_box_verdict() { # <row json> <keep>
-  local kind sp
+  local kind sp v
   IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$1")
   case "$kind" in direct|unknown) printf '%s\x1f' "$kind"; return 0 ;; esac
-  printf '%s\x1f%s' "$(_gateway_spelling_after_apply "$sp" "$2")" "$sp"
+  v="$(_gateway_spelling_after_apply "$sp" "$2")"
+  if [ "$v" = served ] && _gateway_row_codex_stale "$1" "$sp"; then v=refused; fi
+  printf '%s\x1f%s' "$v" "$sp"
 }
 
 # A line the owner is asked about that cannot be read or told, with why, in cel's words.
@@ -3082,6 +3135,19 @@ _gwa_restart_of() { # <box row> [model]
         | join(" ") end' <<<"$1"
 }
 
+# A Codex agent's restart line: its own launch words, with the model its session runs when that is not the one its line starts
+# (_gateway_row_switched). Never respelled: a pool's spelling is for Claude's ids (_gwa_launch_model), and a Codex id has none.
+_gwa_codex_restart() { # <box row>
+  _gwa_restart_of "$1" "$(_gateway_row_switched "$1")"
+}
+
+# What a refused agent's requests are, in the words of its spelling after the apply. A Codex spelling is refused because the agent
+# holds the key it had before the apply (_gateway_row_codex_stale); a Claude one because the gateway no longer serves it.
+_gwa_refused_words() { # <spelling>
+  if _gateway_codex_spelling_p "$1"; then printf 'its Codex requests are refused from then on, since it holds the key from before the apply'
+  else printf 'its Claude requests are refused from then on'; fi
+}
+
 # A refused spelling, as a launch takes it once pools apply. A launch puts a gateway id that names no pool on its workspace's
 # own (_profile_gateway_pool, lib/profiles.sh), so only a named pool this box does not have (celgw/omp/<id>) is taken out.
 # Claude Code's launch on a gateway profile does so for a bare claude id and an alias too. Nothing for a spelling no launch
@@ -3096,6 +3162,34 @@ _gwa_launch_model() { # <spelling> <runtime>
   if [ -z "$(_gateway_spelled_pool "$1")" ]; then printf '%s' "$1"
   elif [[ "$1" == "$GATEWAY_OMP_PROVIDER"/* ]]; then printf '%s/%s' "$GATEWAY_OMP_PROVIDER" "${1##*/}"
   else printf 'ompgw-claude/%s' "${1##*/}"; fi
+}
+
+# THE OPENCODE PROFILES IN THE LIST (b320 a3): OpenCode cannot be started through the gateway after the apply yet, so each profile of
+# OpenCode that goes through it is named in each workspace it is in, as an agent entry: shown, and not in the sum. One read of each
+# registered workspace's merged settings, and one jq over its profiles. A profile's runtime is its own, else the workspace's
+# orchestrator runtime (as _gateway_claude_profile_unbilled reads it); it goes through the gateway by via: gateway, or by a model on a
+# gateway route.
+_gwa_opencode_profiles() {
+  local name path rows p m text file
+  declare -F registry_names >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/registry.sh"
+  declare -F _run_profile_file >/dev/null 2>&1 || . "${BASH_SOURCE[0]%/*}/run.sh"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    path="$(registry_path "$name" 2>/dev/null)" || continue
+    [ -d "$path" ] || continue
+    rows="$(_yqr_ws -r "$_WS_PROFILES"' | ((try .runtime.orchestrator catch null) // "claude") as $dr
+      | to_entries[] | (.value // {}) as $o | (($o.runtime // "") | if . == "" then $dr else . end) as $rt
+      | (($o.model // "") | tostring) as $m
+      | select($rt == "opencode" and ((($o.via // "") == "gateway") or ($m | test("^(ompgw-claude/|ompgw-codex/|celgw)"))))
+      | [.key, $m] | @tsv' "$path")" || { _gwa_unread_add "the profiles of workspace $name" "its settings cannot be read"; continue; }
+    while IFS=$'\t' read -r p m <&3; do
+      [ -n "$p" ] || continue
+      file="$path/$(_run_profile_file "$path" "$p")"
+      text="profile $p of workspace $name ($file): OpenCode cannot be started through the gateway after the apply yet; its agents need another runtime until cel can"
+      _GWA_AGT+=("$(jq -nc --arg n "profile $p" --arg ws "$path" --arg m "$m" --arg t "$text" \
+        '{name: $n, runtime: "opencode", workspace: $ws, model: $m, restart: null, text: $t}')")
+    done 3<<<"$rows"
+  done < <(registry_names 2>/dev/null)
 }
 
 # THE AFFECTED LIST OF AN APPLY, from the plan it would make. Sets _GWP_AFFECTED, the object {runs, sandboxes, agents,
@@ -3138,7 +3232,7 @@ _gateway_affected_compute() { # <plan json>
       case "$verdict" in
         refused)
           stops="$(_gwa_stops_by "$f" "$g")"
-          text="$line: its Claude requests are refused from then on; the step stops when it times out${stops:+, by $stops}; its work is kept; start it again after the apply"
+          text="$line: $(_gwa_refused_words "$sp"); the step stops when it times out${stops:+, by $stops}; its work is kept; start it again after the apply"
           _GWA_RUNS+=("$(jq -nc --arg p "$b" --arg id "$c" --arg step "$d" --arg ag "$e" --arg m "$sp" --arg s "$stops" --arg t "$text" \
             '{product: $p, id: $id, step: $step, agent: $ag, sandbox: null, model: $m, stops_by: ($s | if . == "" then null else . end), text: $t}')")
           ;;
@@ -3193,17 +3287,22 @@ _gateway_affected_compute() { # <plan json>
     case "$verdict" in
       unknown) _gwa_unread_add "agent $name" "its model is not recorded" ;;
       refused)
-        # the model its line starts it on is respelled in the line when the launch would refuse it as it stands; a model that
-        # was chosen in the session is put in the line, or the restart would take the choice back
-        switched="$(_gateway_row_switched "$row")"
-        if [ -n "$switched" ]; then named="$switched"; to="$(_gwa_launch_model "$named" "$rt")"; words="$(_gwa_restart_of "$row" "$to")"
+        if _gateway_codex_spelling_p "$sp"; then
+          words="$(_gwa_codex_restart "$row")"
+          text="agent $name (workspace $wsn): $(_gwa_refused_words "$sp"); restart it after the apply${words:+: $words}"
         else
-          IFS=$'\t' read -r _ named < <(_gateway_row_named "$row")
-          to="$(_gwa_launch_model "$named" "$rt")"
-          words="$(_gwa_restart_of "$row" "$([ "$to" = "$named" ] || printf '%s' "$to")")"
+          # the model its line starts it on is respelled in the line when the launch would refuse it as it stands; a model that
+          # was chosen in the session is put in the line, or the restart would take the choice back
+          switched="$(_gateway_row_switched "$row")"
+          if [ -n "$switched" ]; then named="$switched"; to="$(_gwa_launch_model "$named" "$rt")"; words="$(_gwa_restart_of "$row" "$to")"
+          else
+            IFS=$'\t' read -r _ named < <(_gateway_row_named "$row")
+            to="$(_gwa_launch_model "$named" "$rt")"
+            words="$(_gwa_restart_of "$row" "$([ "$to" = "$named" ] || printf '%s' "$to")")"
+          fi
+          text="agent $name (workspace $wsn): $(_gwa_refused_words "$sp"); restart it after the apply${words:+: $words}"
+          if [ -n "$named" ] && [ -z "$to" ]; then text+="; that line starts it on $named again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi
         fi
-        text="agent $name (workspace $wsn): its Claude requests are refused from then on; restart it after the apply${words:+: $words}"
-        if [ -n "$named" ] && [ -z "$to" ]; then text+="; that line starts it on $named again, which is refused, so give it --model with a pool's own id (<pool>/<id>)"; fi
         _GWA_AGT+=("$(jq -nc --arg n "$name" --arg rt "$rt" --arg ws "$ws" --arg m "$sp" --arg r "$words" --arg t "$text" \
           '{name: $n, runtime: $rt, workspace: $ws, model: $m, restart: ($r | if . == "" then null else . end), text: $t}')")
         ;;
@@ -3224,6 +3323,9 @@ _gateway_affected_compute() { # <plan json>
         ;;
     esac
   done <<<"$sbx"
+
+  # 4. the OpenCode profiles that go through the gateway, one entry each (_gwa_opencode_profiles)
+  _gwa_opencode_profiles
 
   # THE PROGRAMS THAT CEL DID NOT START (lib/gateway-callers.sh): the ones running now, which the owner confirms by name and folder,
   # and the Claude requests without a pool that the gateway's log shows them sending. What cannot be read is an unread line, as the
@@ -3469,7 +3571,7 @@ _gwa_ask() {
 
 # Nothing is applied: the list has something the owner must confirm and was not confirmed.
 _gwa_refuse_unconfirmed() {
-  _gwp_err "nothing applied: read the list above - if it is right, run cel gateway pools --apply --confirm $_GWP_CONFIRM"
+  _gwp_err "nothing applied: read the list above - if it is right, run cel gateway pools --apply --confirm $_GWP_CONFIRM${_GWP_DESPITE:+ --despite-hold $_GWP_DESPITE}"
   return 1
 }
 
@@ -3479,7 +3581,7 @@ _gwa_refuse_changed() {
   _GWP_LIST_CHANGED=true
   _gwa_say_list "The list has changed since it was shown. This is what the apply would stop serving now:"
   _gwa_say_claude
-  _gwp_err "nothing applied: the list changed, or --confirm does not match it - read the list above, then cel gateway pools --apply --confirm $_GWP_CONFIRM"
+  _gwp_err "nothing applied: the list changed, or --confirm does not match it - read the list above, then cel gateway pools --apply --confirm $_GWP_CONFIRM${_GWP_DESPITE:+ --despite-hold $_GWP_DESPITE}"
   return 1
 }
 # The apply itself. Refused - nothing patched, nothing written - while the check
@@ -3653,6 +3755,7 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   # Every bare claude id becomes pool ids: a changed catalog, not a loss.
   gateway_catalog_forget
   _gateway_door_refresh_writers
+  _gwp_stamp_first "$f"
   # THE LOOK: the apply is said done only when the gateway lists what the pools mean.
   if _gateway_served_look applied "$plan"; then
     _gwp_ok "pools applied: the gateway serves claude ids only under their pools (<pool>/<id>); launches name <pool>/<id> from now on (cel gateway refresh re-registers the pi and OMP models)"
@@ -3678,13 +3781,31 @@ _gateway_pools_first_rows() { # <record file>...
     pools: ([.[] | .pool, (.pools // [])[]] | unique)})' "${there[@]}"
 }
 
+# THE FIRST APPLY'S TIME, in the applied record, once pi's and omp's model files are rewritten: an agent that starts before that still
+# takes the key and the address of before, however late in the apply. (A process's start is read a second early, _gateway_row_started,
+# so one from the same second counts as from before.) A record that has the time keeps it; a file that was not rewritten, or a write
+# that fails, leaves it unset, and then every Codex agent counts as one from before, which is the safe side.
+_gwp_stamp_first() { # <applied record>
+  local tmp
+  [ "${_GDR_ALL:-0}" = 1 ] && jq -e '.first_applied_at == null' "$1" >/dev/null 2>&1 || return 0
+  tmp="$(mktemp "$1.XXXXXX")" || return 0
+  if ! jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.first_applied_at = $at' "$1" >"$tmp" \
+     || ! chmod 600 "$tmp" || ! mv -f "$tmp" "$1"; then rm -f "$tmp"; fi
+  return 0
+}
+
 # THE RECORD, written atomically (0600): the applied account rows, each with the prefix it had before the pools (a re-apply keeps
 # the first one: $prev), and the pools by name. Args: <file> <plan json> <prev accounts json>.
 _gwp_write_record() {
-  local tmp
+  local tmp at first
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # the first apply's time is kept through a re-apply (first_applied_at): an agent started after it holds the key the apply gave it. The
+  # first apply has none yet: it is stamped once the model files are rewritten (_gwp_stamp_first)
+  first="$(jq -r '.first_applied_at // ""' "$(gateway_pools_applied_file)" 2>/dev/null)" || first=""
   tmp="$(mktemp "$1.XXXXXX")" || return 1
-  if ! jq -n --argjson plan "$2" --argjson prev "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      '{applied_at: $at, pools: ($plan | group_by(.pool) | map({key: .[0].pool, value: map(.id)}) | from_entries),
+  if ! jq -n --argjson plan "$2" --argjson prev "$3" --arg at "$at" --arg first "$first" \
+      '{applied_at: $at, first_applied_at: (if $first == "" then null else $first end),
+        pools: ($plan | group_by(.pool) | map({key: .[0].pool, value: map(.id)}) | from_entries),
         accounts: ([$plan[] | . as $p | ([$prev[] | select(.id == $p.id)][0]) as $o
           | {id: $p.id, pool: $p.pool, pools: ([$p.pool] + ($o.pools // []) | unique), prefix_before: (if $o == null then $p.prefix else $o.prefix_before end)}]
           # an account the cut or applied record holds and this plan does not keeps its first prefix too
@@ -3769,6 +3890,8 @@ _gwp_rollback() { # <why>
 # off. With the lock held nobody else applies, so an apply's record that is there is one that was cut off.
 _gateway_pools_apply_locked() { # <1 for a dry run, 0 to apply> [the hold's id that --despite-hold named]
   local rc=0
+  # the id is kept for the confirm line the refusals print: the owner's next line must carry it too, or it is refused once
+  _GWP_DESPITE="${2:-}"
   declare -F _gwh_gate >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-hold.sh"
   if ! _gateway_pools_lock_take; then
     _gwp_err "an apply (or an undo) is running - nothing was applied; it ends by itself"

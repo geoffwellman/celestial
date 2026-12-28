@@ -1419,10 +1419,12 @@ test_before_apply_an_omp_launch_with_classes_names_them_on_omps_own_route() {
   _subagent_clean
 }
 
-test_without_classes_the_claude_and_omp_launch_lines_are_unchanged() {
+# With no classes Claude Code's subagents run on the agent's own model: the launch names none, and empties the setting, so that a
+# model in the owner's own settings file does not stand there (b320).
+test_without_classes_a_claude_launch_names_no_subagent_model_and_empties_the_setting() {
   _claude_gw_ws; _pools_apply
   local out; out="$(_claude_launch gcl)"
-  ! grep -q CLAUDE_CODE_SUBAGENT_MODEL <<<"$out" || { echo "a class env without classes"; _pools_clean; return 1; }
+  assert_eq "$(grep -oE 'CLAUDE_CODE_SUBAGENT_MODEL[\\": ]*[a-z/0-9.-]*' <<<"$out" | tr -d '\\": ' | sort -u)" CLAUDE_CODE_SUBAGENT_MODEL || { _pools_clean; return 1; }
   _pools_clean
 }
 

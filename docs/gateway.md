@@ -346,6 +346,10 @@ counts as cannot tell, never as fine. What is named, with cel's own words:
   says what it stands for (`ANTHROPIC_DEFAULT_OPUS_MODEL`), and an agent that takes its model
   from the owner's settings file is judged on that file's new lines too. The apply refuses
   while there is one;
+- an omp or pi agent on a gateway Codex id (`celgw-codex/`, `ompgw-codex/`) holds the key it had before the apply, so it is
+  listed as refused, with its own launch words as its restart line, unless its process began after the applied record's time;
+  a profile of OpenCode that goes through the gateway is listed once per workspace, since OpenCode cannot start through the
+  gateway yet.
 - a source that cannot be read (a sandbox receipt that is not JSON, or `cel agent list`
   that fails), named in `unread` with why.
 
@@ -380,8 +384,9 @@ pi on `ompgw-claude/<pool>/<id>`, a reviewer on `review.pool` (in the
 workspace's `review:` block), core on `core.pool` in the box config's `core:`
 block, a profile on its `pool:` ([profiles](profiles.md)) - and each without one
 on `gateway.default_pool`. That is for core and for a workspace with no pool of its
-own: one that `gateway.workspace_pools` maps bills that pool, and a setting that
-names another is refused at launch. A pool spelled in an explicit `--model` wins, a
+own: one that `gateway.workspace_pools` maps bills that pool, and a setting or an
+explicit `--model` that names another is refused at launch. Without a mapped pool, a
+pool spelled in an explicit `--model` wins. A
 sandbox's `--sandbox-models` names `<pool>/<id>`, and `cel profiles` says which
 pool, where it came from, the overflow and how many of its accounts are usable.
 A gateway Claude launch that resolves to no pool - or names one the box does not
@@ -710,6 +715,10 @@ respelled `--model`, which a launch reads first. The by-hand way, for a record
 that is missing or cannot be read: in the management panel put each claude
 account back to the prefix it had before the apply, then set
 `force-model-prefix` to false with `cel gateway refresh`.
+
+An omp or pi agent on a gateway Codex id is named too, with its own launch words, but only after an apply that was completed: a
+cut-off apply never rewrote the model files. The Codex key or address such an agent holds is the one from before the apply, which
+the undo does not give back.
 
 A second apply after an undo works as the first did: the record is written again,
 and a re-apply keeps each account's first `prefix_before` (the prefix it had before
