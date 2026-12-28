@@ -5491,6 +5491,12 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       member) _REX_TEAM="$team"; _REX_PRODUCT="$product" ;;
     esac
   fi
+  # A declared product's directory is cel's to make: it is not a checkout, so nothing else ever creates it and herdr
+  # would refuse a missing cwd. Asked here, before the check, and made below.
+  local make_cwd=0
+  if [ "$role" = lead ] || { [ "$role" = orchestrator ] && { [ -n "$lane" ] || ws_product_declared "$wsdir" "$product"; }; }; then
+    make_cwd=1
+  fi
   # b302: from here on an agent is stopped or a pane, session or sandbox opened. A read that failed since the first
   # gate (how the runtime resumes a session, the gateway's words) stops the launch here, with everything as it was.
   cel_read_gate || return $?
@@ -5606,12 +5612,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     return 0
   fi
 
-  # A declared product's directory is cel's to make: it is not a checkout,
-  # so nothing else ever creates it and herdr would refuse a missing cwd.
-  if [ "$dry_run" -eq 0 ] && { [ "$role" = lead ] || { [ "$role" = "orchestrator" ] \
-     && { [ -n "$lane" ] || ws_product_declared "$wsdir" "$product"; }; }; }; then
-    mkdir -p "$cwd"
-  fi
+  if [ "$dry_run" -eq 0 ] && [ "$make_cwd" = 1 ]; then mkdir -p "$cwd"; fi
   local -a CREATE_ARGS=(workspace create --cwd "$cwd" --label "$alias_name")
 
   if [ "$dry_run" -eq 1 ]; then

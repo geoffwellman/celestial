@@ -441,7 +441,9 @@ agent_memory:
 
 The numbers shown are the defaults on a 23.4 GiB box with 8 GiB of swap; every
 default is computed from `/proc/meminfo` at launch. A value that is not a whole
-number of MB (or an unknown policy) is the default. `oom_policy` is the agent
+number of MB (or an unknown policy) is the default; a `config.yaml` that is
+there and cannot be read stops the launch, and the slice keeps the limits it
+has. `oom_policy` is the agent
 scope's: `continue` kills only the process the kernel chose, so an agent sees
 its test binary killed and carries on; `kill` ends the agent's whole scope,
 runtime included; `stop` stops it. The per-agent limits apply to new launches
