@@ -420,7 +420,7 @@ test_a_broken_overlay_that_named_a_claude_profile_does_not_refuse_the_committed_
   fi
   # the committed profile gcl is via the gateway: its launch carries the gateway door's base URL, which the
   # box's own login (gcln, no via:) never does. gcl and gcln share a model, so the route is what tells them apart.
-  assert_contains "$out" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { printf '%s\n' "$out"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8319\"" || { printf '%s\n' "$out"; _ws_gateway_clean; return 1; }
   _ws_gateway_clean
 }
 

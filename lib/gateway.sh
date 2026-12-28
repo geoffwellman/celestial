@@ -2409,6 +2409,11 @@ gateway_claude_route_p() { # <model spelling>
   case "$1" in "$GATEWAY_OMP_PROVIDER"/*|ompgw-claude/*|ompgw/claude/*) [[ "${1##*/}" == claude-* ]] ;; *) return 1 ;; esac
 }
 
+# CLAUDE CODE'S SWITCHES TO ANOTHER PROVIDER: any of them in a settings file sends a request past ANTHROPIC_BASE_URL. All that
+# Claude Code 2.1.358 has, each measured (docs/gateway.md). A launch on the gateway route empties every one.
+CLAUDE_ELSEWHERE_ENV=(CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE
+  CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD)
+
 # CLAUDE CODE'S ALIASES ON A GATEWAY ROUTE, as the ids they stand for: a launch sets Claude Code's own alias settings from here,
 # and once pools apply an alias on its line is launched as that id. [1m] is kept; any other spelling is given back as it is.
 gateway_claude_alias_id() { # <alias>

@@ -528,10 +528,18 @@ says `unknown` as unknown. `--check` reads the same and changes nothing; an agen
 run it, and the guard refuses an agent the switch.
 
 **Claude Code through the gateway.** A `via: gateway` profile on
-`runtime: claude` reaches the gateway through Claude Code's own environment:
-`ANTHROPIC_BASE_URL` is the gateway and `ANTHROPIC_AUTH_TOKEN` is the gateway
-key, substituted by the pane at launch and never written to a file. Before pools
-are applied the model is the bare id the gateway serves today; once applied it is
+`runtime: claude` hands Claude Code its whole route in the launch's one
+`--settings`: `ANTHROPIC_BASE_URL` is the gateway (the door once pools apply), and
+an `apiKeyHelper` prints the token from the file it is kept in, so the token is in
+no argument and in no new file. Every other sign-in and provider
+(`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, and the
+six switches `CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY`, `_MANTLE`,
+`_ANTHROPIC_AWS`, `_ANTHROPIC_GOOGLE_CLOUD`) is set to nothing there, which
+removes one that a settings file sets. What Claude Code goes by, from the top: the
+launch's `--settings`, the project's `.claude/settings.local.json` and
+`.claude/settings.json`, the owner's `~/.claude/settings.json`, the shell. So a
+file that names another address or token changes nothing for an agent cel starts.
+Before pools are applied the model is the bare id the gateway serves today; once applied it is
 `<pool>/<id>`, and a launch that resolves to no pool is refused before a pane
 spawns. The same goes for a `--model` on the launch and for a lane's remembered
 model: an id with no pool, or the alias opus, sonnet, haiku or fable, runs on the
