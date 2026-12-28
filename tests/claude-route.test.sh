@@ -51,6 +51,7 @@ _cr_env() { # <pid> [KEY=VALUE...] - its argv carries the --model its launch nam
   _gwc_claude "$1" "$T/folder-$1" "" "${CR_MODEL:-}" "${@:2}"
 }
 _cr_owner() { printf '%s\n' "$1" >"$CLAUDE_CONFIG_DIR/settings.json"; }
+_cr_lay() { jq -c --argjson new "$1" '. * $new' "$CLAUDE_CONFIG_DIR/settings.json" >"$T/laid" && cp "$T/laid" "$CLAUDE_CONFIG_DIR/settings.json"; } # the lines cel gave, put into his file as he does
 _cr_gateway() { printf 'http://127.0.0.1:%s' "$(gateway_port)"; }
 _cr_door() { printf 'http://127.0.0.1:%s' "$(gateway_door_port)"; }
 _cr_read() { # <cwd> <launch --settings json or ""> <launch --model or ""> <shell json>
@@ -192,14 +193,20 @@ test_list_before_apply_names_the_owner_file_and_his_running_session() {
   _cr_teardown
 }
 
-# THE EXACT LINES, BEFORE AND AFTER, TOKEN AS DOTS. His own work bills the box default pool (work here), so his omp/ model becomes
-# work/<id>; the token stays and shows as dots; no key is printed.
-test_list_gives_his_lines_before_and_after_with_the_token_as_dots() {
+# THE EXACT LINES THAT CHANGE, BEFORE AND AFTER, AND NOTHING ELSE. His own work bills the box default pool (work here), so his omp/
+# model becomes work/<id>. The token, the key and the address are in no block, not as dots either: he copies the second one into
+# his file, and a dot would go over the secret.
+test_list_gives_only_his_lines_that_change_and_never_the_token() {
   _cr_setup
   _cr_owner "{\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\",\"ANTHROPIC_AUTH_TOKEN\":\"$_cr_secret\",\"ANTHROPIC_MODEL\":\"omp/claude-opus-5-6\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"omp/claude-haiku-5-5\"}}"
   local out
   out="$(cmd_gateway pools --apply --dry-run 2>&1)" || true
-  assert_contains "$out" '"ANTHROPIC_AUTH_TOKEN": "........"' || { printf '%s\n' "$out"; _cr_teardown; return 1; }
+  case "$out" in *'ANTHROPIC_AUTH_TOKEN"'*|*'........'*|*'ANTHROPIC_BASE_URL"'*) echo "a block holds a line that does not change: $out"; _cr_teardown; return 1 ;; esac
+  # his file with the second block laid over it is his file with the new lines, and its token is the one it had
+  _cr_lay "$(cmd_gateway pools --apply --dry-run --json | jq -r '.affected.claude[1].block')"
+  assert_eq "$(jq -r '.env | [.ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_MODEL, .ANTHROPIC_DEFAULT_HAIKU_MODEL] | join(" ")' "$CLAUDE_CONFIG_DIR/settings.json")" \
+    "$_cr_secret work/claude-opus-5-6 work/claude-haiku-5-5" || { _cr_teardown; return 1; }
+  assert_eq "$(cmd_gateway pools --apply --dry-run --json | jq -r '.affected.owner_file.wants')" null || { _cr_teardown; return 1; }
   assert_contains "$out" '"ANTHROPIC_MODEL": "omp/claude-opus-5-6"' || { printf '%s\n' "$out"; _cr_teardown; return 1; }
   assert_contains "$out" '"ANTHROPIC_MODEL": "work/claude-opus-5-6"' || { printf '%s\n' "$out"; _cr_teardown; return 1; }
   assert_contains "$out" '"ANTHROPIC_DEFAULT_HAIKU_MODEL": "work/claude-haiku-5-5"' || { printf '%s\n' "$out"; _cr_teardown; return 1; }
@@ -271,7 +278,7 @@ test_list_asks_for_his_word_until_his_lines_are_on_the_pool() {
   assert_eq "$(jq -c '[.needs_confirm, .affected.owner_file.wants, .affected.claude[0].asks]' <<<"$js")" '[true,"lines",true]' || { _cr_teardown; return 1; }
   after="$(jq -r '.affected.claude[1].block' <<<"$js")"
   assert_eq "$(jq -r .model <<<"$after")" "work/$(gateway_claude_alias_id opus)" || { _cr_teardown; return 1; }
-  _cr_owner "$after"
+  _cr_lay "$after"
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
   assert_eq "$(jq -c '[.needs_confirm, .affected.owner_file.wants]' <<<"$js")" '[false,null]' || { echo "$js"; _cr_teardown; return 1; }
   # a file that sends there, with no default pool to name: said, and asked for
@@ -366,7 +373,7 @@ test_a_model_the_gateway_wrote_backwards_is_read_as_the_id_it_means() {
   after="$(jq -r '.affected.claude[1].block' <<<"$js")"
   assert_eq "$(jq -r .model <<<"$after")" "work/claude-opus-5-6[1m]" || { _cr_teardown; return 1; }
   # his file with the lines, and the model as /model saves it
-  _cr_owner "$(jq -c --arg m "$(_cr_backwards work/claude-opus-5-6)" '.model = $m' <<<"$after")"
+  _cr_lay "$(jq -c --arg m "$(_cr_backwards work/claude-opus-5-6)" '.model = $m' <<<"$after")"
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "$js"; _cr_teardown; return 1; }
   assert_eq "$(jq -c '[.needs_confirm, .affected.owner_file.wants]' <<<"$js")" '[false,null]' || { echo "$js"; _cr_teardown; return 1; }
   # a model that is not Claude loses its omp/, which no account carries after the apply, and is on no pool
