@@ -62,7 +62,7 @@ Live example for names only: `~/ws/plane/workspace.yaml`.
 |---|---|---|---|---|---|---|---|---|
 | `review.model` | Model for reviewer panes (pi) | model id | runtime default | workspace | owner commits | next reviewer start | no | `lib/workspace.sh:840`; `lib/run.sh:4357` |
 | `review.thinking` | Thinking level for reviewer panes | level | workspace `thinking` | workspace | owner commits | next reviewer start | no | `lib/run.sh:4358` |
-| `review.pool` | Gateway pool reviewers bill to, once pools are applied | pool name | `gateway.default_pool` | workspace | owner commits | next launch after `cel gateway pools --apply` | no | `lib/run.sh:4495`; `lib/gateway.sh:1382` |
+| `review.pool` | Gateway pool reviewers bill to, once pools are applied. For a workspace with no pool of its own; on one that `gateway.workspace_pools` maps, another pool than the mapped one is refused and no reviewer starts | pool name | the workspace's mapped pool, else `gateway.default_pool` | workspace | owner commits | next launch after `cel gateway pools --apply` | no | `lib/run.sh:4495`; `lib/gateway.sh:1382` |
 | `review.overflow` | Overflow pool for reviewers | pool name | none | workspace | owner commits | next launch after pools applied | no | `lib/run.sh:4495`; `lib/gateway.sh:1383` |
 | `review.extra[]` | Extra reviewers or QA agents a PR must have when its files match `paths` | list of `{kind: review / qa, focus: word, paths: [glob]}` | none | workspace | owner commits (policy: never from the local file) | per PR (`review_extra_required`) | no | `lib/review-policy.sh:150-151`, `157-195`, `224-231` |
 | `review.runtime` | **Ignored.** Reviewers always run on pi; a value only produces a warning | (any) | n/a | workspace | n/a | n/a | no | `lib/run.sh:4156-4176` (warns) |

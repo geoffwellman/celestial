@@ -379,7 +379,9 @@ From then on every launch names its pool. omp launches on `celgw/<pool>/<id>`,
 pi on `ompgw-claude/<pool>/<id>`, a reviewer on `review.pool` (in the
 workspace's `review:` block), core on `core.pool` in the box config's `core:`
 block, a profile on its `pool:` ([profiles](profiles.md)) - and each without one
-on `gateway.default_pool`. A pool spelled in an explicit `--model` wins, a
+on `gateway.default_pool`. That is for core and for a workspace with no pool of its
+own: one that `gateway.workspace_pools` maps bills that pool, and a setting that
+names another is refused at launch. A pool spelled in an explicit `--model` wins, a
 sandbox's `--sandbox-models` names `<pool>/<id>`, and `cel profiles` says which
 pool, where it came from, the overflow and how many of its accounts are usable.
 A gateway Claude launch that resolves to no pool - or names one the box does not

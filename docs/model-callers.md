@@ -29,10 +29,14 @@ code only.
 | 9 | pi agent on Codex through the gateway, started after the apply | door | the plain id | names | works |
 | 10 | pi agent on another provider | that provider | the provider's id | read | works, outside the pools |
 | 11 | pi's helpers (subagents) | door | the agent's own model | names, work and personal | works |
-| 12 | PR reviewer, QA agent, shared agent on Claude (always pi) | door, as row 7 | `<pool>/<id>`, from `review.pool`, else the default pool | read; the same launch as row 7 | works since b317 |
+| 47 | pi's compaction | as its session | the session's model | real, work | works |
+| 48 | pi-memory's summary when a session ends | as its session | the session's model, or the one in `PI_MEMORY_EXIT_SUMMARY_MODEL` (Celestial does not set it) | read | as the session; a plain Claude id in that variable is refused |
+| 49 | pi-background-tasks' delegates and fusion runs | as the model they are given | the one chosen for the run; it can be another than the agent's own | read | **not known**: works on a name with the agent's pool, refused on a plain Claude id |
+| 12 | PR reviewer on Claude (always pi) | door, as row 7 | `<pool>/<id>`: the pool its workspace is mapped to; for a workspace with no pool of its own, `review.pool`, else the default pool | real, work and personal: the launch line as Celestial makes it, run without its pane | works since b317. **A `review.pool` that differs from the workspace's own pool is refused at launch**, and no reviewer starts |
+| 51 | QA agent, shared agent on Claude (always pi) | door, as row 7 | `<pool>/<id>`, from its workspace's pool | read; the same launch as row 7 | works since b317 |
 | 13 | PR reviewer on Codex | door | the plain id | read; as row 9 | works |
 | 14 | Claude Code started by Celestial on a gateway profile | door | `<pool>/<id>` | real, personal | works |
-| 15 | Claude Code's subagents and background calls | door | the pool is put on each model setting of the launch | read | works |
+| 15 | Claude Code's subagents and background calls | door | the pool is put on the models behind `opus`, `sonnet`, `haiku` and `fable`, and on the subagents' model when `cel subagents` names a routine one | read | works on those. **Not covered**: a plain Claude id that the owner's own settings or shell give in `ANTHROPIC_SMALL_FAST_MODEL`, or in `CLAUDE_CODE_SUBAGENT_MODEL` with no routine model named, is refused |
 | 16 | Claude Code on the box's own login | none | - | read | refused at launch, on purpose |
 | 17 | OpenCode on Claude | none | - | read | **cannot be started: b319** |
 | 18 | OpenCode on Codex | none | - | read | **cannot be started from a config of before the apply: b319** |
@@ -85,3 +89,6 @@ quota reads, doctor or any health check. Those read lists and usage only.
 | 44 | A pipeline's script step | whatever its command calls | read | **not known** in general |
 | 45 | `cel hermes send` | another machine | read | not touched |
 | 46 | The live test `tests/live/omp-gateway.sh` | a gateway of its own | read | not touched |
+| 50 | The Hindsight memory server | its own providers, set on the server. The helper that agents run beside them only talks to that server | its request log: no Claude name and not the gateway | not touched. Look again when the server's model is changed |
+
+The numbers are names, not an order: a new row takes the next free one, wherever it stands.
