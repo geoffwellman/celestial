@@ -34,7 +34,8 @@ if [ "$name" = cel ]; then
   fi
   if [ "$1 $2" = "inbox send" ]; then
     [ -e "$h/fail-mail" ] && exit 1
-    [ -e "$h/false-ack" ] || printf 'queued for %s in plane\n' "$3"
+    ws=plane; prev=""; for a in "$@"; do [ "$prev" = --workspace ] && ws="$a"; prev="$a"; done
+    [ -e "$h/false-ack" ] || printf 'queued for %s in %s\n' "$3" "$ws"
     exit 0
   fi
   case "$1 $2" in "box sweep-docker"|"host sweep-docker") name=docker-sweep ;; esac
@@ -250,6 +251,22 @@ impl Fx {
         env.insert("FIXTURE_HOME".into(), h.clone().into_os_string());
         // The live checkout mail goes through: the fixture `cel` in h/.local/bin.
         env.insert("CEL_ROOT".into(), h.join(".local").into_os_string());
+        // The registry the monitor's mail waits by. The first workspace, where root's mail goes, is not the one
+        // the clean-up lane runs in.
+        fs::create_dir_all(h.join("ws/first")).unwrap();
+        fs::create_dir_all(h.join("ws/plane/.cel/solo/celestial/lane-disk-cleanup")).unwrap();
+        fs::write(
+            h.join("registry.yaml"),
+            format!(
+                "workspaces:\n  first:\n    path: {0}/ws/first\n    remote: null\n  plane:\n    path: {0}/ws/plane\n",
+                h.display()
+            ),
+        )
+        .unwrap();
+        env.insert(
+            "CEL_REGISTRY".into(),
+            h.join("registry.yaml").into_os_string(),
+        );
         env.insert(
             "PATH".into(),
             OsString::from(format!("{}:/usr/bin:/bin", bin.display())),

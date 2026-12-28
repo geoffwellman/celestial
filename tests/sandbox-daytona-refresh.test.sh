@@ -35,6 +35,8 @@ _dr() {
   rt_fixture_install || return 1
   T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"; D="$T/daytona"
   mkdir -p "$D" "$T/sbin"
+  # Root's mail waits in the first registered workspace, so the box has one.
+  printf 'workspaces:\n  ops:\n    path: %s\n' "$T/ops" >"$XDG_DATA_HOME/cel/registry.yaml"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox" CEL_OFFLOAD_POLL_MS=100
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
   # The one key is the v0 key, which Daytona v2 takes too: this suite's snapshots and sandboxes are v0's, pinned there.

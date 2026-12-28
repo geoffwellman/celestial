@@ -200,8 +200,8 @@ test_omp_inbox_rejecting_send_keeps_mail_and_rearms() { _assert_failed_send_keep
 # Mail ALREADY waiting when the session starts produces no watcher line (the
 # watcher only reacts to new lines), so session_start arms the same coalesced
 # wake new mail uses.
-_omp_backlog_harness() { # <inbox-dir> <mode: idle|draft|none|corrupt>
-  CEL_INBOX_DIR="$1" MODE="$2" CEL_INBOX_ME=widget-orch CEL_INBOX_WS=demo CEL_ROOT="$CEL_ROOT" \
+_omp_backlog_harness() { # <inbox-dir> <mode: idle|draft|none|corrupt> (env BACKLOG_WS: the workspace, default demo; BACKLOG_ALL_WS=0 names only that one)
+  CEL_INBOX_DIR="$1" MODE="$2" CEL_INBOX_ME=widget-orch CEL_INBOX_WS="${BACKLOG_WS:-demo}" CEL_INBOX_ALL_WS="${BACKLOG_ALL_WS:-1}" CEL_ROOT="$CEL_ROOT" \
   CEL_WATCH_PARENT_POLL=1 CEL_INBOX_WAKE_MS=400 HOOK="$HOOK" node --no-warnings - <<'JS'
 const { execFileSync } = require('node:child_process');
 (async () => {
@@ -227,6 +227,18 @@ const { execFileSync } = require('node:child_process');
 JS
 }
 _backlog() { local d; d="$(mktemp -d)"; _omp_backlog_harness "$d" "$1"; rm -rf "$d"; }
+
+# A count that FAILS is not the 0 it prints. A workspace nobody has (not registered, no mailbox) is a count that exits 2
+# and prints 0: the hook reads that as unknown, and the session is told its mail could not be counted.
+test_omp_inbox_unregistered_workspace_is_not_counted_as_zero() {
+  local d reg out
+  d="$(mktemp -d)"; reg="$(mktemp -d)"
+  printf 'workspaces:\n  alpha:\n    path: %s\n' "$reg" >"$reg/registry.yaml"
+  out="$(CEL_REGISTRY="$reg/registry.yaml" BACKLOG_WS=gamma BACKLOG_ALL_WS=0 _omp_backlog_harness "$d" none)"
+  rm -rf "$d" "$reg"
+  assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
+  assert_contains "$(jq -r '[.notes[].m] | join(" ")' <<<"$out")" "could not be counted" || { echo "$out"; return 1; }
+}
 
 test_omp_inbox_backlog_at_start_wakes_idle_session_once() {
   local out; out="$(_backlog idle)"

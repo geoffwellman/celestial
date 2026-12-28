@@ -21,6 +21,7 @@ mod prune;
 mod read;
 pub mod relay;
 pub mod send;
+mod strays;
 mod sys;
 mod watch;
 
@@ -29,7 +30,7 @@ use ident::Ctx;
 pub use ident::SENT_BY_CEL;
 // Who is alive to read a mailbox (the steward's root-mail step), and the
 // workspace a folder names (the run engine's mailbox reads).
-pub use ident::{reader_of, workspace_at};
+pub use ident::{reader_of, registry_file, workspace_at};
 // For ported jobs that mailed through `cmd_inbox` (the steward): the same
 // records under the same locks, called in-process.
 pub use ident::pwd;
@@ -171,6 +172,7 @@ pub fn main(args: &[String]) -> i32 {
         "export" => list::export(&ctx, rest),
         "cursors" => list::cursors(&ctx, rest),
         "workspaces" => list::workspaces(&ctx, rest),
+        "strays" => strays::strays(&ctx, rest),
         "whoami" => {
             match ctx.signer("whoami", "") {
                 Ok(me) => sys::out(format!("{me}\n").as_bytes()),

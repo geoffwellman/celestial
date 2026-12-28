@@ -328,7 +328,7 @@ fn mail(readers: &[(String, String)], msg: &str, fp: &str) -> Result<()> {
 }
 
 fn root_reader() -> (String, String) {
-    ("root".into(), owner_ws())
+    ("root".into(), root_ws())
 }
 
 /// The UTC day's offload line: once a day, when the sandbox spend of offloaded
@@ -415,35 +415,21 @@ fn monthly_marks(said: &mut Said, month: &str, mtd: f64, ceil: f64, errs: &mut V
     }
 }
 
-/// The owner's mailbox: `root`, in the box's first registered workspace (as
-/// the steward addresses it), else `default`.
-fn owner_ws() -> String {
-    let reg = std::env::var_os("CEL_REGISTRY")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| paths::data_home().join("cel/registry.yaml"));
-    let text = fs::read_to_string(reg).unwrap_or_default();
-    let mut inside = false;
-    for l in text.lines() {
-        if !l.starts_with(' ') {
-            inside = l.trim_end() == "workspaces:";
-            continue;
-        }
-        if inside && l.starts_with("  ") && !l.starts_with("   ") {
-            if let Some((name, _)) = l.trim().split_once(':') {
-                let name = name.trim().trim_matches(['"', '\'']);
-                if !name.is_empty() {
-                    return name.to_string();
-                }
-            }
-        }
-    }
-    "default".into()
+/// The workspace the owner's mail waits in: the box's first registered workspace, the rule the
+/// steward and `cel inbox send root` use (registry order). None when none is registered.
+fn owner_ws() -> Option<String> {
+    cel_inbox::send::root_workspace()
+}
+
+/// `owner_ws` as a send names it: always that one, wherever the command is run, so that mail with the same
+/// key folds into one item. Empty when none is registered: `cel inbox` then refuses the send and says why.
+fn root_ws() -> String {
+    owner_ws().unwrap_or_default()
 }
 
 /// `cel inbox send root <msg> --kind escalation --fp <fp>`, by this same binary.
 pub(crate) fn send(msg: &str, fp: &str) -> Result<()> {
-    send_to("root", &owner_ws(), msg, fp)
+    send_to("root", &root_ws(), msg, fp)
 }
 
 /// A `spend` notice for the owner of the box's first workspace, filed
@@ -463,7 +449,10 @@ fn notice(title: &str, msg: &str, group: &str) -> Result<()> {
     };
     let dir = cel_format::mailbox::inbox_dir();
     fs::create_dir_all(&dir)?;
-    if let Err(e) = cel_inbox::notice::file(&dir, &owner_ws(), &n) {
+    let Some(ws) = owner_ws() else {
+        bail!("cel inbox notice: no workspace is registered, so the owner's notice has nowhere to wait");
+    };
+    if let Err(e) = cel_inbox::notice::file(&dir, &ws, &n) {
         bail!("cel inbox notice: {e}");
     }
     Ok(())
@@ -531,7 +520,7 @@ fn send_owed_with(
     let mut errs = Vec::new();
     for o in &r.usage.owed {
         let ws = if o.to == "root" {
-            owner_ws()
+            root_ws()
         } else {
             r.workspace.clone()
         };
@@ -594,7 +583,11 @@ fn send_to(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
             "--kind",
             "escalation",
         ])
-        .args(["--workspace", ws, "--fp", fp]);
+        .args(["--fp", fp]);
+    // An empty or "-" workspace (a receipt that names none) is left to cel inbox, as root's is.
+    if !ws.is_empty() && ws != "-" {
+        c.args(["--workspace", ws]);
+    }
     let o = bounded(&mut c, SEND_LIMIT).map_err(|e| Error(format!("cel inbox send {to}: {e}")))?;
     if !o.status.success() {
         bail!(
@@ -775,14 +768,14 @@ mod tests {
         let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let d = tmp_home();
         std::env::remove_var("CEL_REGISTRY");
-        assert_eq!(owner_ws(), "default");
+        assert_eq!(owner_ws(), None);
         fs::create_dir_all(d.join("cel")).unwrap();
         fs::write(
             d.join("cel/registry.yaml"),
             "workspaces:\n  first:\n    path: /x\n    remote: null\n  second:\n    path: /y\n",
         )
         .unwrap();
-        assert_eq!(owner_ws(), "first");
+        assert_eq!(owner_ws(), Some("first".to_string()));
         fs::remove_dir_all(d).unwrap();
     }
 }

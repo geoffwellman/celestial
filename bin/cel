@@ -578,6 +578,8 @@ cel - the celestial plane
                                 answered for, and refuse a cwd that names none
   cel inbox export|cursors|workspaces   the mailboxes as they are kept, their
                                 cursors and workspaces: reads only
+  cel inbox strays [--json]     unread mail in mailboxes no workspace is registered
+                                under, who has not read it and since when: reads only
   cel inbox wait [--for who] [--parent pid] [--check]
                                 internal (agy's wake, started by its hooks):
                                 block until unread mail, print one notice

@@ -16,7 +16,8 @@ _sbx() { # -> T, SB (state folder); a fresh fake provider and runtime
   export CEL_SANDBOX_FAKE_DIR="$T/fake" DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   unset CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW
 }
-_cel() { "$CEL_ROOT/bin/cel" "$@"; }
+# A test that writes $T/registry.yaml (the proxy tests) has its registry passed to every cel it runs: root's mail waits in its first workspace.
+_cel() { if [ -f "${T:-/nonexistent}/registry.yaml" ]; then CEL_REGISTRY="$T/registry.yaml" "$CEL_ROOT/bin/cel" "$@"; else "$CEL_ROOT/bin/cel" "$@"; fi; }
 _new() { # [create flags...] -> the new sandbox's id on stdout
   _cel sandbox create --provider fake --owner alice --workspace demo "$@" | jq -r .id
 }
@@ -79,7 +80,7 @@ test_sandbox_dispatch_runs_a_job_returns_files_mails_the_result_and_destroys() {
   _sbx || return 1
   _repo "$T/repo" || return 1
   local out id
-  out="$(_cel sandbox dispatch --provider fake --repo "$T/repo" --to widget-orch \
+  out="$(_cel sandbox dispatch --provider fake --repo "$T/repo" --to widget-orch --workspace demo \
     --cmd 'cat README >seen.txt && echo all good' --result seen.txt)" || { echo "dispatch failed: $out"; return 1; }
   id="$(jq -r .id <<<"$out")"
   assert_eq "$(jq -r .exit <<<"$out")" 0 || return 1
@@ -91,11 +92,24 @@ test_sandbox_dispatch_runs_a_job_returns_files_mails_the_result_and_destroys() {
   assert_eq "$(_field "$id" state)" destroyed || return 1
   # A failing job is reported as failed, and still destroyed.
   local rc=0
-  out="$(_cel sandbox dispatch --provider fake --repo "$T/repo" --to widget-orch --cmd 'exit 4')" || rc=$?
+  out="$(_cel sandbox dispatch --provider fake --repo "$T/repo" --to widget-orch --workspace demo --cmd 'exit 4')" || rc=$?
   assert_eq "$rc" 1 || return 1
   id="$(jq -r .id <<<"$out")"
   grep -rqF "sandbox job $id failed: exit 4" "$T/inbox" || { echo "no failure mail"; return 1; }
   assert_eq "$(_field "$id" state)" destroyed || return 1
+  rm -rf "$T"
+}
+
+# Mail to a non-root recipient needs a workspace to wait in: a dispatch with none is refused BEFORE the job runs, so
+# no sandbox is made and nothing is run.
+test_sandbox_dispatch_to_a_recipient_without_a_workspace_is_refused_before_it_runs() {
+  _sbx || return 1
+  _repo "$T/repo" || return 1
+  local out rc=0
+  out="$(cd "$T" && _cel sandbox dispatch --provider fake --repo "$T/repo" --to widget-orch --cmd 'echo ran > ran.txt' 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "dispatch ran: $out"; return 1; }
+  assert_contains "$out" "needs a workspace" || return 1
+  assert_contains "$out" "nothing was run" || return 1
   rm -rf "$T"
 }
 
@@ -368,7 +382,9 @@ test_sandbox_caps_extend_the_sandboxs_own_life() {
 _proxy_at() { # <now> - (re)starts the proxy on $pport against $gport
   [ -z "${PROXY_PID:-}" ] || { kill "$PROXY_PID" 2>/dev/null; wait "$PROXY_PID" 2>/dev/null; }
   : >"$T/proxy.log"
-  env CEL_SANDBOX_NOW="$1" CEL_REGISTRY="$T/no-registry.yaml" CEL_GATEWAY_KEY=gw-secret \
+  # Root's mail waits in the first registered workspace (cel inbox's rule): `ops` here, so root's mailbox is ops.jsonl.
+  printf 'workspaces:\n  ops:\n    path: %s\n' "$T/ops" >"$T/registry.yaml"
+  env CEL_SANDBOX_NOW="$1" CEL_REGISTRY="$T/registry.yaml" CEL_GATEWAY_KEY=gw-secret \
     CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   PROXY_PID=$!
@@ -399,12 +415,12 @@ test_sandbox_per_day_caps_start_again_each_day_and_warn_at_80_percent() {
   local i; for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 7 ] && break; sleep 0.1; done
   code="$(_post)"; assert_eq "$code" 403 || return 1
   assert_contains "$(cat "$T/body")" "a day" || return 1
-  local j; for j in $(seq 1 50); do [ -s "$T/inbox/default.jsonl" ] && [ "$(grep -c "model tokens today" "$T/inbox/demo.jsonl" 2>/dev/null)" = 1 ] && break; sleep 0.1; done
+  local j; for j in $(seq 1 50); do [ -s "$T/inbox/ops.jsonl" ] && [ "$(grep -c "model tokens today" "$T/inbox/demo.jsonl" 2>/dev/null)" = 1 ] && break; sleep 0.1; done
   # Past 80% of the day's tokens: one note to the agent (the relay carries it in) and one to root, with the command.
   assert_eq "$(jq -r 'select(.to == "w1") | .message' "$T/inbox/demo.jsonl" | grep -c "sandbox $id is at 80% of a cap: .* model tokens today; raise it: cel sandbox caps $id --max-tokens 24")" 1 \
     || { echo "agent note:"; cat "$T/inbox/demo.jsonl" 2>/dev/null; return 1; }
-  assert_eq "$(jq -r 'select(.to == "root") | .message' "$T/inbox/default.jsonl" | grep -c "model tokens today")" 1 \
-    || { echo "root note:"; cat "$T/inbox/default.jsonl" 2>/dev/null; return 1; }
+  assert_eq "$(jq -r 'select(.to == "root") | .message' "$T/inbox/ops.jsonl" | grep -c "model tokens today")" 1 \
+    || { echo "root note:"; cat "$T/inbox/ops.jsonl" 2>/dev/null; return 1; }
   # Raised the same day: a new note at the new level.
   _cel sandbox caps "$id" --max-tokens 20 >/dev/null || return 1
   code="$(_post)"; assert_eq "$code" 200 || { cat "$T/body"; return 1; }
@@ -444,7 +460,7 @@ test_sandbox_a_cap_warning_that_hangs_never_holds_up_the_request() {
     --models m1 --max-requests 100 --max-tokens 12 --per-day)" || return 1
   tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
   # Root's and the agent's mailboxes are pipes nobody reads: a send hangs.
-  mkdir -p "$T/inbox"; mkfifo "$T/inbox/demo.jsonl" "$T/inbox/default.jsonl"
+  mkdir -p "$T/inbox"; mkfifo "$T/inbox/demo.jsonl" "$T/inbox/ops.jsonl"
   _proxy_at "" || return 1
   t0="$(date +%s%N)"
   code="$(curl -s -m 10 -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
@@ -456,7 +472,7 @@ test_sandbox_a_cap_warning_that_hangs_never_holds_up_the_request() {
   # And the send really is stuck meanwhile: the request did not wait for it.
   pgrep -f "inbox send w1 sandbox $id" >/dev/null || { echo "no hung send: the test proves nothing"; return 1; }
   # Let the hung sends finish, then stop.
-  timeout 5 cat "$T/inbox/demo.jsonl" >/dev/null 2>&1 & timeout 5 cat "$T/inbox/default.jsonl" >/dev/null 2>&1 &
+  timeout 5 cat "$T/inbox/demo.jsonl" >/dev/null 2>&1 & timeout 5 cat "$T/inbox/ops.jsonl" >/dev/null 2>&1 &
   sleep 1; kill "$PROXY_PID" 2>/dev/null; unset PROXY_PID
   rm -rf "$T"
 }
@@ -472,8 +488,8 @@ test_sandbox_a_cap_warning_that_failed_is_sent_by_the_reaper_to_that_reader_alon
   _proxy_at "" || return 1
   _notes() { [ -f "$T/inbox/$1.jsonl" ] || { echo 0; return; }; jq -r --arg to "$2" --arg m "$3" 'select(.to == $to and (.message | contains($m))) | .id' "$T/inbox/$1.jsonl" | wc -l | tr -d ' '; }
   mkdir -p "$T/inbox"
-  for down in "demo w1" "default root"; do
-    up="default root"; [ "$down" = "demo w1" ] || up="demo w1"
+  for down in "demo w1" "ops root"; do
+    up="ops root"; [ "$down" = "demo w1" ] || up="demo w1"
     out="$(_cel sandbox create --provider fake --owner w1 --purpose agent --workspace demo --agent w1 \
       --models m1 --max-requests 100 --max-tokens 12 --per-day)" || return 1
     tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
@@ -500,7 +516,7 @@ test_sandbox_a_cap_warning_that_failed_is_sent_by_the_reaper_to_that_reader_alon
   for i in $(seq 1 100); do grep -q "$id: the cap warning to w1 was not sent" "$T/proxy.log" && break; sleep 0.1; done
   _cel sandbox destroy "$id" >/dev/null 2>&1
   for i in 1 2; do _cel sandbox reap --once >/dev/null || return 1; done
-  assert_eq "$(_notes default root "$id ended before these warnings could be sent - to w1: ")" 1 || { cat "$T/inbox/default.jsonl"; return 1; }
+  assert_eq "$(_notes ops root "$id ended before these warnings could be sent - to w1: ")" 1 || { cat "$T/inbox/ops.jsonl"; return 1; }
   kill "$PROXY_PID" 2>/dev/null; unset PROXY_PID
   rm -rf "$T"
 }

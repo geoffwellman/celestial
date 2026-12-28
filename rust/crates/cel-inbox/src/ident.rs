@@ -290,7 +290,8 @@ pub struct Ctx {
     /// launcher. The registry is that workspace alone and nothing asks bash.
     sandbox: Option<String>,
     me: OnceCell<String>,
-    registry: OnceCell<Vec<String>>,
+    /// None when the registry cannot be read: not the same as no workspace registered.
+    registry: OnceCell<Option<Vec<String>>>,
 }
 
 /// `names`, and `extra` too when it is set and not among them.
@@ -377,22 +378,29 @@ impl Ctx {
         lead_mailbox(&d, p).unwrap_or_else(|| "root".into())
     }
 
-    /// The mailbox a send goes to: the name given, CEL_INBOX_WS, the cwd's workspace, or
-    /// `default`. A send always has somewhere to go.
-    pub fn ws(&self, name: &str) -> String {
+    /// The workspace a command names: the name given, else (inside a sandbox) its own, else
+    /// CEL_INBOX_WS, else the cwd's workspace. None when none of those names one. A send with
+    /// None is refused, or for root takes the first registered workspace (send::send_workspace).
+    pub fn named_ws(&self, name: &str) -> Option<String> {
         if !name.is_empty() {
-            return name.into();
+            return Some(name.into());
         }
         if let Some(w) = &self.sandbox {
-            return w.clone();
+            return Some(w.clone());
         }
         if let Some(w) = env("CEL_INBOX_WS") {
-            return w;
+            return Some(w);
         }
         match ws_current(&self.pwd).map(|d| ws_name(&d)) {
-            Some(n) if !n.is_empty() => n,
-            _ => "default".into(),
+            Some(n) if !n.is_empty() => Some(n),
+            _ => None,
         }
+    }
+
+    /// The mailbox a read or a maintenance verb works on when it names none: [`Ctx::named_ws`],
+    /// else `default`. A SEND NEVER TAKES THIS fallback.
+    pub fn ws(&self, name: &str) -> String {
+        self.named_ws(name).unwrap_or_else(|| "default".into())
     }
 
     /// The mailbox a read names: the name given or the cwd's workspace; None when
@@ -412,8 +420,12 @@ impl Ctx {
     /// The registered workspaces (`registry_names`), empty when unreadable;
     /// inside a sandbox, its own workspace alone.
     pub fn registry(&self) -> &[String] {
-        self.registry
-            .get_or_init(|| self.registry_now().unwrap_or_default())
+        self.registry_known().unwrap_or(&[])
+    }
+
+    /// The registered workspaces, read once; None when the registry cannot be read.
+    pub fn registry_known(&self) -> Option<&[String]> {
+        self.registry.get_or_init(|| self.registry_now()).as_deref()
     }
 
     /// The registered workspaces as the registry has them at this moment; None when it
@@ -441,7 +453,7 @@ impl Ctx {
     /// What a sweep of every workspace has to say when the registry could not be read: it
     /// knew of none, so "nothing in any workspace" would be untrue. None when it was read.
     pub fn registry_unknown(&self) -> Option<String> {
-        (self.registry().is_empty() && self.registry_now().is_none()).then(|| {
+        self.registry_known().is_none().then(|| {
             format!(
                 "the registry {} is not there or cannot be read, so which workspaces there are is not known",
                 registry_file().display()

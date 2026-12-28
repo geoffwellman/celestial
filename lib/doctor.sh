@@ -1674,6 +1674,25 @@ doctor_decide_bridge_lines() {
   return "$rc"
 }
 
+# THE MAILBOXES NO WORKSPACE HOLDS, WITH UNREAD MAIL (cel inbox strays): one warning per mailbox - its count, when its
+# earliest unread mail was filed, the main recipients, and the command that reads it. The warning goes once that mail
+# is read. One process answers for every mailbox. A warning only: the exit status does not change for it. A mailbox
+# that cannot be read is named as one too.
+doctor_strays_lines() { # -> warning lines, or nothing
+  local json
+  json="$(cmd_inbox strays --json 2>/dev/null || true)"
+  [ -n "$json" ] || return 0
+  jq -r '.strays[]? | "\(.workspace)\t\(.unread)\t\(.since // "an unknown time")\t\([.recipients[:3][] | "\(.recipient) (\(.unread))"] | join(", "))\t\(.recipients[0].recipient)"' <<<"$json" 2>/dev/null \
+    | while IFS=$'\t' read -r ws n since who reader; do
+        c_warn "$ws: $n unread since $since, for $who - no workspace is registered under $ws, so no reader lists it; cel inbox read --for $reader --workspace $ws reads it, and this warning goes once it is read"
+      done
+  jq -r '.unreadable[]? | "\(.workspace)\t\(.reason)"' <<<"$json" 2>/dev/null \
+    | while IFS=$'\t' read -r ws why; do
+        c_warn "$ws: its mail cannot be read ($why) - cel inbox strays names it"
+      done
+  return 0
+}
+
 cmd_doctor() {
   local fail=0
   # one private shim-check record for the whole run (lib/common.sh)
@@ -1776,6 +1795,7 @@ cmd_doctor() {
   else
     c_warn "no registry yet ($CEL_REGISTRY) - created on first cel ws new/add"
   fi
+  doctor_strays_lines
   # A stale launch line is a warning: the orchestrator works, it is just
   # missing what the last update added. A stripped inbox hook, a shared
   # session file, an agent running twice, an agent the steward could not

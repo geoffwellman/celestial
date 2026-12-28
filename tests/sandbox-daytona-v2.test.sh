@@ -22,6 +22,8 @@ _d2() {
   rt_fixture_install || return 1
   T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"; D2="$T/v2"; D0="$T/v0"
   mkdir -p "$D2" "$D0" "$T/sbin"
+  # Root's mail waits in the first registered workspace, so the box has one.
+  printf 'workspaces:\n  ops:\n    path: %s\n' "$T/ops" >"$XDG_DATA_HOME/cel/registry.yaml"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   export FAKE_DAYTONA_V2_KEY="dtn_v2_test_$RANDOM$RANDOM" FAKE_DAYTONA_KEY="dtn_v0_test_$RANDOM$RANDOM"
   export DAYTONA_API_KEY=""

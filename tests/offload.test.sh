@@ -12,6 +12,8 @@ _off_setup() { # -> T, SB; a repo with one commit at $T/repo, the runtime instal
   T="$(mktemp -d)"
   SB="$XDG_DATA_HOME/cel/sandbox"
   export CEL_SANDBOX_FAKE_DIR="$T/fake" DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
+  # Root's mail waits in the first registered workspace, so the box has one.
+  printf 'workspaces:\n  ops:\n    path: %s\n' "$T/ops" >"$XDG_DATA_HOME/cel/registry.yaml"
   export CEL_BUILD_SLOT_DIR="$T/slots" CEL_BUILD_SLOT_POLL=0.1 CEL_OFFLOAD_POLL_MS=100
   # A git that finds no bare repository by itself, as some boxes set it:
   # the sandbox's scripts (which the fake runs with this host's git) name

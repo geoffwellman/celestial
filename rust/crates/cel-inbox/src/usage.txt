@@ -6,6 +6,10 @@ cel inbox - messages between agents that never type into a pane
       same sentence said twenty-four times is one condition, not twenty-four.
       An agent's mail is signed with the name its launch gave it: --from is for
       a person or a service, and an agent that names anyone else is refused.
+      With no --workspace, and standing in no workspace, root's mail waits in
+      the first registered one (core reads root in every workspace); any other
+      recipient is refused and nothing is queued. A name that no workspace is
+      registered under is queued, and a line on stderr says so (cel ws list).
   cel inbox notice <landed|rebased|restart|session|spend|talk|choice|disk|loop> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
       a ROUTINE NOTICE for the owner (also `cel decide notice`): a `cel decide`
       record with routine: true and notice: <kind> and no options - he is
@@ -130,6 +134,12 @@ cel inbox - messages between agents that never type into a pane
       Reads only.
   cel inbox workspaces [--json]
       every workspace that has a mailbox, in name order. Reads only.
+  cel inbox strays [--json]
+      the mailboxes that no workspace is registered under and that hold unread
+      mail: each with its unread count, the time of the earliest unread message
+      and its recipients with their counts. No message text. Reads only: no
+      cursor moves. A mailbox that cannot be read is named and the status is 1;
+      when there is none, the status is 0 and it says so.
 
   For a script that reads or files records itself (cel decide, the risk
   checkpoint, cel fleet). None of them moves a cursor; formats are
