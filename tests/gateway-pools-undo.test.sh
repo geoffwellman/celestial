@@ -557,3 +557,232 @@ test_gateway_apply_dry_run_says_the_window_in_one_sentence_text_and_json() {
   assert_contains "$(jq -r '.affected.window' <<<"$js")" "15 seconds at most in all"
   _gw_teardown
 }
+
+# --- b309: one lock for an apply and an undo; a cut apply is finished by a second apply; the first prefixes survive it ---
+
+# The lock an apply or an undo holds (lib/gateway.sh gateway_pools_lock_file): the test holds it the way a running apply does.
+_gu_hold_lock() { exec 9>"$(gateway_state_dir)/pools.lock" && flock -n 9; }
+_gu_drop_lock() { exec 9>&-; }
+_gu_count() { cat "$1" 2>/dev/null | wc -l | tr -d ' '; }
+_gu_set_prefix() { # <file name> <prefix>
+  jq --arg p "$2" '.prefix = $p' "$(gateway_auth_dir)/$1" >"$T/prefix.tmp" && mv "$T/prefix.tmp" "$(gateway_auth_dir)/$1"
+}
+# The state a cut after the first account leaves: the apply's own record, the first account moved, the other two not.
+_gu_cut_after_first() {
+  _gu_apply || return 1
+  mv "$(gateway_pools_applied_file)" "$(gateway_pools_applying_file)"
+  _gu_set_prefix "$F2" ""
+  _gu_set_prefix "$F3" ""
+}
+# Every PATCH waits <seconds> before the gateway answers it. Its start is noted in patch.started and its end in patch.ended.
+_gu_slow_patches() { # <seconds>
+  mv "$T/bin/curl" "$T/bin/curl.stub"
+  cat >"$T/bin/curl" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *auth-files/fields*) echo started >>"$T/patch.started"; sleep $1; echo ended >>"$T/patch.ended" ;; esac
+exec "$T/bin/curl.stub" "\$@"
+EOF
+  chmod +x "$T/bin/curl"
+  rm -f "$T/patch.started" "$T/patch.ended"
+}
+_gu_wait_started() { # waits (up to 10 s) for the first PATCH to start
+  local i=0
+  while [ ! -s "$T/patch.started" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -s "$T/patch.started" ]
+}
+_gu_wait_patches_ended() { # <count>: waits (up to 10 s) until that many PATCHes have ended
+  local i=0
+  while [ "$(_gu_count "$T/patch.ended")" != "$1" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(_gu_count "$T/patch.ended")" = "$1" ]
+}
+# The cut shows once the lock is free: a probe takes it at once, so this waits (up to 5 s) for the last PATCH's process to close it.
+_gu_wait_cut() {
+  local i=0
+  until [ "$(cmd_gateway pools --json 2>/dev/null | jq -r .applying_cut)" = true ] || [ "$i" -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(cmd_gateway pools --json 2>/dev/null | jq -r .applying_cut)" = true ]
+}
+# A door's pane: herdr answers the pane split and runs the command given to pane run in the background, as a pane's own shell does
+# (it inherits this process's descriptors); the pid of that command is noted in door.pid.
+_gu_door_pane() {
+  cat >"$T/bin/herdr-door" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "workspace list") printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w-box","label":"cel services"}]}}' ;;
+  "pane list") printf '%s\n' '{"result":{"panes":[{"pane_id":"p-box"}]}}' ;;
+  "pane split") printf '%s\n' '{"result":{"pane_id":"p-door"}}' ;;
+  "pane run") bash -c "\${@: -1}" >/dev/null 2>&1 & echo \$! >"$T/door.pid" ;;
+esac
+exit 0
+EOF
+  chmod +x "$T/bin/herdr-door"
+  export CEL_SERVICES_HERDR="$T/bin/herdr-door"
+  # the door's port is a fixture port: the box's own door may hold 8319
+  _gw_pools_config "  door_port: 18319
+  pools:
+    work: { accounts: [\"$SEAT1\", \"$SEAT2\"] }
+    personal: { accounts: [\"$SOLO\"] }"
+}
+# A runtime with the door: its probe answers the usage line, and any other start stays up (a door outlives the apply that starts it).
+_gu_door_outlives() {
+  cat >"$T/bin/cel-door" <<'EOS'
+#!/usr/bin/env bash
+[ "${1:-}" = gateway-door ] && [ "${2:-}" = --probe ] && { echo "usage: cel gateway-door" >&2; exit 2; }
+exec sleep 300
+EOS
+  chmod +x "$T/bin/cel-door"
+  CEL_TEST_DOOR_BIN="$T/bin/cel-door"; export CEL_TEST_DOOR_BIN
+}
+
+# A second apply from a cut one (cut after the first account): it is allowed, says it finishes the cut apply, and the undo that
+# follows gives every account its FIRST prefix (none), not the prefix the cut apply had already moved it to.
+test_gateway_pools_second_apply_finishes_a_cut_apply_and_the_undo_gives_the_first_prefixes() {
+  _gu_setup
+  _gu_cut_after_first || { echo "the cut state could not be made"; _gw_teardown; return 1; }
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "a second apply from a cut one was refused: $out"; _gw_teardown; return 1; }
+  case "$out" in *"finishes an apply that was cut off"*) ;; *) echo "it does not say it finishes the cut apply: $out"; _gw_teardown; return 1 ;; esac
+  assert_eq "$(_gu_prefix "$F1")" work || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" work || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F3")" personal || { _gw_teardown; return 1; }
+  { [ -e "$(gateway_pools_applied_file)" ] && [ ! -e "$(gateway_pools_applying_file)" ]; } || { echo "the finished apply left the wrong records"; _gw_teardown; return 1; }
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || { echo "the undo failed"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" "" || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F2")" "" || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F3")" "" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# The same after a re-apply over applied pools was cut. The cut re-apply moved an account (G) that the first apply never saw: its
+# first prefix (work) is in the cut record only, so a second apply that read the applied record alone would write its current prefix
+# (personal) down as the first one, and the undo would leave G on personal.
+test_gateway_pools_second_apply_after_a_cut_re_apply_keeps_the_first_prefix_of_an_account_the_first_apply_never_saw() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  local gf="claude-feedface-new@example.com.json" gid rc=0 out
+  gid="$(_gw_acct_id uuid-new)"
+  printf '{"type":"claude","access_token":"fixture-g","account_uuid":"uuid-new","organization_uuid":"org-new","prefix":"work"}\n' >"$(gateway_auth_dir)/$gf"
+  _gw_pools_config "  door_port: 18319
+  pools:
+    work: { accounts: [\"$SEAT1\", \"$SEAT2\"] }
+    personal: { accounts: [\"$SOLO\", \"$gid\"] }
+  default_pool: work
+  default_overflow: personal"
+  jq --arg id "$gid" --arg pool personal '.accounts += [{id: $id, pool: $pool, prefix_before: "work"}]' \
+    "$(gateway_pools_applied_file)" >"$(gateway_pools_applying_file)"
+  _gu_set_prefix "$gf" personal
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "the second apply was refused: $out"; _gw_teardown; return 1; }
+  cmd_gateway pools --undo --yes >/dev/null 2>&1 || { echo "the undo failed"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$gf")" work || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" "" || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F3")" "" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# An apply while another apply (or an undo) holds the lock is refused: nothing is changed and the running one is named.
+test_gateway_pools_apply_while_another_runs_is_refused_and_changes_nothing() {
+  _gu_setup
+  _gu_hold_lock || { echo "the test could not hold the lock"; _gw_teardown; return 1; }
+  _gu_clear_log
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  _gu_drop_lock
+  [ "$rc" != 0 ] || { echo "an apply while another runs was applied"; _gw_teardown; return 1; }
+  case "$out" in *"an apply (or an undo) is running"*) ;; *) echo "the refusal does not name the run: $out"; _gw_teardown; return 1 ;; esac
+  [ ! -s "$T/curl.body" ] || { echo "a refused apply sent a PATCH"; _gw_teardown; return 1; }
+  { [ ! -e "$(gateway_pools_applied_file)" ] && [ ! -e "$(gateway_pools_applying_file)" ]; } || { echo "a refused apply wrote a record"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# An undo while an apply holds the lock is refused the same way: the applied record stays, nothing is put back.
+test_gateway_pools_undo_while_an_apply_runs_is_refused_and_changes_nothing() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_hold_lock || { echo "the test could not hold the lock"; _gw_teardown; return 1; }
+  _gu_clear_log
+  local rc=0 out
+  out="$(cmd_gateway pools --undo --yes 2>&1)" || rc=$?
+  _gu_drop_lock
+  [ "$rc" != 0 ] || { echo "an undo while an apply runs was done"; _gw_teardown; return 1; }
+  case "$out" in *"an apply (or an undo) is running"*) ;; *) echo "the refusal does not name the run: $out"; _gw_teardown; return 1 ;; esac
+  [ ! -s "$T/curl.body" ] || { echo "a refused undo sent a PATCH"; _gw_teardown; return 1; }
+  { [ -e "$(gateway_pools_applied_file)" ] && [ ! -e "$(gateway_pools_undo_file)" ]; } || { echo "a refused undo moved the record"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" work || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A second apply while the first one really runs (its PATCHes are slow) is refused, and the first one ends well.
+test_gateway_pools_a_second_apply_while_the_first_runs_is_refused_and_the_first_ends_well() {
+  _gu_setup
+  _gu_slow_patches 2
+  ( cmd_gateway pools --apply >"$T/first.out" 2>&1; echo "$?" >"$T/first.rc" ) &
+  local first=$! before rc=0 out
+  _gu_wait_started || { echo "the first apply never started a PATCH"; wait "$first"; _gw_teardown; return 1; }
+  before="$(_gu_count "$T/patch.started")"
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  wait "$first" || true
+  [ "$rc" != 0 ] || { echo "a second apply while the first runs was applied"; _gw_teardown; return 1; }
+  case "$out" in *"an apply (or an undo) is running"*) ;; *) echo "the refusal does not name the run: $out"; _gw_teardown; return 1 ;; esac
+  [ "$(_gu_count "$T/patch.started")" = "$before" ] || { echo "a refused apply sent a PATCH"; _gw_teardown; return 1; }
+  [ "$(cat "$T/first.rc")" = 0 ] || { echo "the first apply did not end well: $(cat "$T/first.out")"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" work || { _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F3")" personal || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# An apply that is killed while its PATCHes run: the lock is still held by those PATCHes, so the cut is not shown; once the last one is
+# over the lock is free and the cut is shown.
+test_gateway_pools_a_killed_apply_holds_the_lock_while_its_patches_run_and_is_cut_only_after() {
+  _gu_setup
+  _gu_slow_patches 3
+  ( cmd_gateway pools --apply >/dev/null 2>&1 ) &
+  local apid=$!
+  _gu_wait_started || { echo "the apply never started a PATCH"; kill -9 "$apid" 2>/dev/null; _gw_teardown; return 1; }
+  kill -9 "$apid" 2>/dev/null || true
+  wait "$apid" 2>/dev/null || true
+  local held
+  held="$(cmd_gateway pools --json | jq -r .applying_cut)"
+  [ "$held" = false ] || { echo "the cut is shown while the killed apply's PATCHes still hold the lock: $held"; _gw_teardown; return 1; }
+  _gu_wait_patches_ended 3 || { echo "the PATCHes did not end"; _gw_teardown; return 1; }
+  _gu_wait_cut || { echo "the cut is not shown once its PATCHes are over"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A process that outlives a killed apply holds no lock: the door the apply started (in its own pane, inheriting nothing) does not keep
+# the next apply out. The next apply finishes the cut one and is not refused as running.
+test_gateway_pools_a_door_started_by_an_apply_holds_no_lock_when_the_apply_is_killed() {
+  _gu_setup
+  _gu_door_outlives
+  _gu_door_pane
+  _gu_slow_patches 3
+  ( cmd_gateway pools --apply >/dev/null 2>&1 ) &
+  local apid=$!
+  _gu_wait_started || { echo "the apply never started a PATCH"; kill -9 "$apid" 2>/dev/null; _gw_teardown; return 1; }
+  kill -9 "$apid" 2>/dev/null || true
+  wait "$apid" 2>/dev/null || true
+  [ -s "$T/door.pid" ] || { echo "the door was not started, so this cannot tell"; _gw_teardown; return 1; }
+  _gu_wait_patches_ended 3 || { echo "the PATCHes did not end"; kill "$(cat "$T/door.pid")" 2>/dev/null; _gw_teardown; return 1; }
+  _gu_wait_cut || { echo "the cut is not shown: the door holds the lock or the PATCHes still run"; kill "$(cat "$T/door.pid")" 2>/dev/null; _gw_teardown; return 1; }
+  local rc=0 out
+  out="$(cmd_gateway pools --apply 2>&1)" || rc=$?
+  kill "$(cat "$T/door.pid")" 2>/dev/null || true
+  [ "$rc" = 0 ] || { echo "the door keeps the next apply out: $out"; _gw_teardown; return 1; }
+  case "$out" in *"is running"*) echo "the next apply is refused as running: $out"; _gw_teardown; return 1 ;; esac
+  _gw_teardown
+}
+
+# THE WORDS: both ways out, the same words in the dry run's window sentence, the json warning and the doctor line.
+test_gateway_cut_apply_names_both_ways_out_in_the_same_words_everywhere() {
+  _gu_setup
+  local way="until it is finished (apply again) or undone (cel gateway pools --undo)" out js line bad=""
+  out="$(cmd_gateway pools --apply --dry-run 2>&1)" || true
+  case "$out" in *"If the apply is cut off, that lasts $way."*) ;; *) bad="$bad [window]" ;; esac
+  : >"$(gateway_pools_applying_file)"
+  js="$(cmd_gateway pools --json 2>/dev/null)"
+  case "$(jq -r '[.warnings[].line] | join("|")' <<<"$js")" in *"$way"*) ;; *) bad="$bad [json]" ;; esac
+  line="$(gateway_pools_doctor_line)"
+  case "$line" in *"$way"*) ;; *) bad="$bad [doctor]" ;; esac
+  _gw_teardown
+  [ -z "$bad" ] || { echo "the words are not the same:$bad"; return 1; }
+}
