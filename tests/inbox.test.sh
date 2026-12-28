@@ -2136,6 +2136,7 @@ test_watch_says_a_damaged_store_once_and_again_when_it_reads() {
 
 # --- b282: a watch of every workspace keeps to the registry while it runs.
 _registry_of() { # <ws>... - the registry now lists these, replaced whole as cel does
+  local w # a caller keeps its watch's pid in its own w
   { echo 'workspaces:'; for w in "$@"; do mkdir -p "$REG/$w"; printf '  %s:\n    path: %s\n' "$w" "$REG/$w"; done; } > "$REG/next" && mv -f "$REG/next" "$CEL_REGISTRY"
 }
 _every_watch_start() { # <out> - a watch for root on every workspace, its trouble limit in one second
