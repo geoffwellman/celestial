@@ -1085,7 +1085,10 @@ printf '%s\t' "$@" >> "$NOTE_LOG"; printf '\n' >> "$NOTE_LOG"
 row() { [ -n "${MAIL_FROM:-}" ] && [ -e "$MAIL_NOW" ] && [ ! -e "$MAIL_NOW.read" ] \
   && printf '{"id":"7","ts":"2026-12-28T09:00:00Z","kind":"status","from":"%s","message":"carry on please"}' "$MAIL_FROM"; }
 case "$1 $2" in
-  'inbox count') printf '{"items":[%s]}\n' "$(row)" ;;
+  # COUNT_FAILS: so many counts fail once the message is there, before one answers
+  'inbox count') if [ -e "$MAIL_NOW" ] && [ "$(cat "$MAIL_NOW.fails" 2>/dev/null | wc -l)" -lt "${COUNT_FAILS:-0}" ]; then
+      echo x >> "$MAIL_NOW.fails"; exit 1; fi
+    printf '{"items":[%s]}\n' "$(row)" ;;
   'inbox read') row && : > "$MAIL_NOW.read" ;;
   'inbox watch') if [ -n "${MAIL_FROM:-}" ]; then
       for ((i = 0; i < 300; i++)); do [ ! -e "$MAIL_NOW" ] || break; sleep 0.05; done
@@ -1208,6 +1211,14 @@ test_omp_mail_right_after_a_failed_turn_waits_and_the_owners_does_not() {
     assert_eq "$(grep -c '^SENT' "$dir/notes.log")" "$want" || { echo "mail from $from"; cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
     rm -rf "$dir"
   done
+}
+# A count of his mail that failed is not "none of his": it is asked again, or his word would wait for the whole pause.
+test_omp_the_owners_mail_wakes_it_though_the_first_counts_failed() {
+  local dir; dir="$(mktemp -d)"
+  COUNT_FAILS=2 MAIL_FROM=owner _omp_turn_run "$dir" "$(_omp_one_failure "Connection error." ',["wait",{"ms":600}],["mail",{"ms":2500}]')" || { rm -rf "$dir"; return 1; }
+  assert_eq "$(wc -l < "$dir/mail-now.fails" | tr -d ' ')" 2 || { rm -rf "$dir"; return 1; }
+  assert_eq "$(grep -c '^SENT' "$dir/notes.log")" 1 || { cat "$dir/notes.log"; rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
 }
 # A try that comes due while the owner has a line half typed is put off, not lost.
 test_omp_a_due_try_waits_for_an_empty_composer_and_still_comes() {

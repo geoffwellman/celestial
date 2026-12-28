@@ -143,6 +143,26 @@ test_claude_failed_state_note_is_kept_for_the_watcher_and_a_newer_state_replaces
   _claude_native_down
 }
 
+# TWO HOOKS, FINISHING OUT OF ORDER. The prompt's hook is slow; the turn has failed at once, and that note was refused and kept.
+# The older hook must not take its place, write "working" and remove it: the error would be lost and the agent working for good.
+test_claude_a_slow_older_hook_never_takes_the_place_of_a_newer_kept_error() {
+  _claude_native_setup
+  local payload pending="$CEL_REX_RECORD.pending-state"
+  payload="$(jq -c '. + {error: "unknown", last_assistant_message: "API Error: 400 invalid_request_error"}' <<<"$(_claude_native_input StopFailure)")"
+  CN_NOTE_FAIL=1 CEL_ROOT="$CN_DIR/root" bash "$CN_ROOT/tools/hooks/claude-session.sh" <<<"$payload"
+  # the kept error is newer than the hook that ends now
+  jq -c '.seq = "9000000000000000000"' "$pending" > "$pending.t" && mv "$pending.t" "$pending"
+  _claude_native_hook UserPromptSubmit
+  [ -f "$pending" ] || { echo "the newer error is gone"; _claude_native_down; return 1; }
+  assert_eq "$(jq -r '[.state, .error] | join(" ")' "$pending")" "error 400 invalid_request_error" || { _claude_native_down; return 1; }
+  # one that another runtime left is no newer state of this one
+  jq -c '.pid_start = "1"' "$pending" > "$pending.t" && mv "$pending.t" "$pending"
+  _claude_native_hook Stop idle
+  [ ! -e "$pending" ] || { echo "another runtime's note stood in the way"; _claude_native_down; return 1; }
+  assert_eq "$(jq -r .agent_status "$CEL_REX_RECORD")" idle || { _claude_native_down; return 1; }
+  _claude_native_down
+}
+
 test_claude_idle_at_session_start_keeps_an_error_and_a_turn_that_ends_well_clears_it() {
   _claude_native_setup
   local payload

@@ -9,3 +9,4 @@
 ### Fixed
 - omp and Pi: a turn that failed on an API error was written as idle on the host, so mail woke the agent at once into the same full account. It is written as an error with its reason and time.
 - A state note that times out or is refused is kept and written again until it is written, with a pause that grows up to a minute; it no longer leaves the agent shown as working.
+- The steward restarts an orchestrator with no working inbox hook when its last turn ended on an error, as it does when idle, and a recurring job goes on once its agent's errored turn is not tried again.

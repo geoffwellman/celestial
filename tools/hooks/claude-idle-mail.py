@@ -27,6 +27,7 @@ import uuid
 
 POLL_SECONDS = 5
 RETRY_SECONDS = (0, 30, 120)
+OWNER_ASK_SECONDS = 15  # a count of the owner's mail that failed is asked again after this
 HEARTBEAT_SECONDS = 60
 
 def proc_identity(pid):
@@ -221,16 +222,17 @@ def cel_command(root, *args):
 
 
 def owner_waiting(root, target):
-    # Mail from the owner is his own word: it is never held back by a pause. The ids of what waits from him.
+    # Mail from the owner is his own word: it is never held back by a pause. The ids of what waits from him,
+    # or None when cel could not say: that is not "nothing", and is asked again.
     try:
         result = subprocess.run(cel_command(root, "inbox", "count", "--json", "--for", target["name"],
                                             "--workspace", target["workspace"]),
                                 capture_output=True, timeout=10)
         answer = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
+        return None
     if result.returncode != 0 or not isinstance(answer, dict):
-        return ""
+        return None
     return " ".join(str(row.get("id")) for row in answer.get("items", [])
                     if isinstance(row, dict) and row.get("from") == "owner")
 
@@ -269,19 +271,28 @@ def error_turn(root, record, state_path, target, state, fingerprint, now):
     if tell and state.get("told") != since \
             and turn_errors.tell_core(root, target["name"], target["workspace"], tell, reason, model, since):
         state["told"] = since
-    owner = False
-    if mail and now < due:
-        # The owner's mail is asked of cel once per new fingerprint, never on every poll. One word of his is one
-        # wake: a turn that fails before it reads the mail leaves it unread, and is not woken for it again.
-        if state.get("owner_checked") != fingerprint:
-            state["owner_checked"] = fingerprint
-            state["owner_waiting"] = owner_waiting(root, target)
-        owner = bool(set(state["owner_waiting"].split()) - set(state.get("owner_woken", "").split()))
+    # The owner's mail is asked of cel once per new fingerprint, never on every poll; a count that failed is asked
+    # again. One word of his is one wake, early or at the table's time: a turn that fails before it reads the mail
+    # leaves it unread, and is not woken for it again. A wake that went while cel could not say counts for all that
+    # waited then.
+    if mail and state.get("owner_checked") != fingerprint and now >= state.get("owner_ask_at", 0):
+        waiting = owner_waiting(root, target)
+        if waiting is None:
+            state["owner_ask_at"] = now + OWNER_ASK_SECONDS
+        else:
+            state.update(owner_checked=fingerprint, owner_waiting=waiting)
+            state.pop("owner_ask_at", None)
+            if state.get("woken_for") == fingerprint:
+                state["owner_woken"] = waiting
+    known = mail and state.get("owner_checked") == fingerprint
+    owner = known and bool(set(state["owner_waiting"].split()) - set(state.get("owner_woken", "").split()))
     if (shape == "passes" or mail) and (now >= due or owner):
         message_id = str(uuid.uuid4())
         state.update(attempts=state.get("attempts", 0) + 1, last_attempt=now, status="error_tried",
                      message_id=message_id)
-        if owner:
+        if mail:
+            state["woken_for"] = fingerprint
+        if known:
             state["owner_woken"] = state["owner_waiting"]
         atomic_state(state_path, state)
         try:
@@ -297,6 +308,18 @@ def error_turn(root, record, state_path, target, state, fingerprint, now):
         state.pop("next_retry_at", None)
 
 
+def drop_pending(pending, seen):
+    # Removed only while it is still the note that was read. The hook keeps and removes it under the same lock
+    # (claude-session.sh note_state), so a newer one written meanwhile is never the one that goes.
+    with open(str(pending) + ".lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            if pending.read_text() == seen:
+                pending.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def flush_pending_state(root, record_path, target, state, now):
     # A state note the hook could not write is kept beside the receipt, and written again until it
     # is written, with a pause that doubles up to a minute between tries. It is dropped when the
@@ -307,14 +330,16 @@ def flush_pending_state(root, record_path, target, state, now):
         return
     pending = Path(str(record_path) + ".pending-state")
     try:
-        note = json.loads(pending.read_text())
+        seen = pending.read_text()
     except FileNotFoundError:
         return
+    try:
+        note = json.loads(seen)
     except ValueError:
-        pending.unlink(missing_ok=True)
+        drop_pending(pending, seen)
         return
     if note.get("pid") != target["pid"] or str(note.get("pid_start", "")) != str(target["pid_start"]):
-        pending.unlink(missing_ok=True)
+        drop_pending(pending, seen)
         return
     args = ["agent", "note", str(target["pid"]), note["state"], note.get("native", ""), note.get("error", ""),
             str(note.get("until", "")), note.get("model", ""), "", str(note.get("seq", ""))]
@@ -323,11 +348,7 @@ def flush_pending_state(root, record_path, target, state, now):
     except (OSError, subprocess.SubprocessError):
         written = False
     if written:
-        try:
-            if json.loads(pending.read_text()).get("seq") == note.get("seq"):
-                pending.unlink(missing_ok=True)
-        except (FileNotFoundError, ValueError):
-            pass  # the hook wrote it too, or is writing a newer one
+        drop_pending(pending, seen)
         state.pop("flush_wait", None)
         state.pop("flush_next", None)
     else:

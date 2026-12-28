@@ -362,6 +362,38 @@ class TurnErrorTests(unittest.TestCase):
             self.tick("owner-mail-two", 1025, owner="his-1 his-2")
             self.assertEqual(send.call_count, 2, "a new word from him is a new wake")
 
+    def test_a_try_at_its_time_is_the_wake_for_the_owners_mail_that_waits(self):
+        # His mail waits when the table's try comes, and that turn fails before it reads it.
+        with patch.object(idle, "send_wake") as send, patch.object(idle.subprocess, "run"):
+            self.tick("owner-mail", 2000, owner="his-1")
+            self.assertEqual(send.call_count, 1)
+            self.set_error("429 rate_limit", count=2, ts=2005)
+            self.tick("owner-mail", 2012, owner="his-1")
+            self.assertEqual(send.call_count, 1, "the try was the wake for it; the pause holds")
+            self.tick("owner-mail-two", 2020, owner="his-1 his-2")
+            self.assertEqual(send.call_count, 2, "a new word from him is a new wake")
+
+    def test_a_count_of_the_owners_mail_that_failed_is_not_nothing_and_is_asked_again(self):
+        self.set_error("400 invalid_request_error")
+        with patch.object(idle, "send_wake") as send, patch.object(idle.subprocess, "run"), \
+                patch.object(idle, "unread", return_value="mail-1"), \
+                patch.object(idle, "owner_waiting", side_effect=[None, "his-1"], create=True) as asked:
+            for second in (1000, 1005, 1010):
+                idle.tick(str(ROOT), str(self.record), self.state_path, self.target, self.state, second)
+            self.assertEqual((asked.call_count, send.call_count), (1, 0), "asked again after a pause, not on every poll")
+            idle.tick(str(ROOT), str(self.record), self.state_path, self.target, self.state, 1015)
+            self.assertEqual((asked.call_count, send.call_count), (2, 1))
+        with patch.object(idle.subprocess, "run", side_effect=idle.subprocess.TimeoutExpired("cel", 10)):
+            self.assertIsNone(idle.owner_waiting(str(ROOT), self.target))
+
+    def test_a_wake_that_went_while_the_count_failed_counts_for_what_waited(self):
+        with patch.object(idle, "send_wake") as send, patch.object(idle.subprocess, "run"):
+            self.tick("owner-mail", 2000, owner=None)
+            self.assertEqual(send.call_count, 1)
+            self.set_error("429 rate_limit", count=2, ts=2005)
+            self.tick("owner-mail", 2020, owner="his-1")
+            self.assertEqual(send.call_count, 1)
+
     def test_core_is_told_again_when_the_message_could_not_be_sent(self):
         self.set_error("400 invalid_request_error")
         refused, sent = subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)

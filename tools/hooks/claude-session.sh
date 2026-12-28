@@ -39,22 +39,41 @@ pid="$(rex_reporter_pid)" || exit 0
 # A state the note could not be written with is kept beside the receipt, and
 # written again by the watcher until it is written (claude-idle-mail.py,
 # flush_pending_state). The file names the runtime that owes it, so it is
-# dropped with that runtime. Two states owed at once: the newer replaces the
-# older. A newer note that is written removes the file, unless a newer state
-# has been kept meanwhile. The state's number is the moment this hook began
+# dropped with that runtime. The state's number is the moment this hook began
 # ($seq): the watcher may write the same state at the same time, and hooks may
 # finish out of order, so the receipt takes each number once and none that is
-# older than the one it has (lib/rex.sh rex_session_note).
+# older than the one it has (lib/rex.sh rex_session_note). The kept note goes
+# by the same number: a newer state replaces an older one and never the other
+# way round, and a written one is removed only while no newer one is kept. The
+# file is read and changed under one lock, which the watcher takes too. A hook
+# that finds a newer state kept has nothing left to say.
+pending_lock() { # -> _PEND_FD, held; without it for 5 seconds the hook goes on
+  _PEND_FD=""
+  { exec {_PEND_FD}>>"$CEL_REX_RECORD.pending-state.lock"; } 2>/dev/null || return 0
+  flock -w 5 "$_PEND_FD" || return 0
+}
+pending_unlock() { [ -z "$_PEND_FD" ] || exec {_PEND_FD}>&-; _PEND_FD=""; }
+pending_seq() { # <pid start> -> the number of the state this runtime has kept, 0 for none
+  local n
+  n="$(jq -r --argjson pid "$pid" --arg start "$1" 'if .pid == $pid and .pid_start == $start then .seq // "0" else "0" end' \
+    "$CEL_REX_RECORD.pending-state" 2>/dev/null)" || n=0
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  printf '%s' "$n"
+}
 note_state() { # state native [reason until model]
-  local pending="$CEL_REX_RECORD.pending-state" start body cur
+  local pending="$CEL_REX_RECORD.pending-state" start body
   start="$(jq -r '.pid_start // ""' "$CEL_REX_RECORD" 2>/dev/null)" || start=""
   body="$(jq -cn --argjson pid "$pid" --arg start "$start" --arg seq "$seq" --arg state "$1" --arg native "$2" \
     --arg error "${3:-}" --arg until "${4:-}" --arg model "${5:-}" \
     '{pid: $pid, pid_start: $start, seq: $seq, state: $state, native: $native, error: $error, until: $until, model: $model}')" || return 0
-  printf '%s\n' "$body" > "$pending.$$" && mv "$pending.$$" "$pending" || return 0
+  pending_lock
+  if [ "$(pending_seq "$start")" -gt "$seq" ]; then pending_unlock; return 0; fi
+  printf '%s\n' "$body" > "$pending.$$" && mv "$pending.$$" "$pending" || { pending_unlock; return 0; }
+  pending_unlock
   if "$CEL_ROOT/bin/cel" agent note "$pid" "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "" "$seq" >/dev/null 2>&1; then
-    cur="$(jq -r '.seq // 0' "$pending" 2>/dev/null)" || cur=0
-    [ "${cur:-0}" -le "$seq" ] && rm -f "$pending"
+    pending_lock
+    [ "$(pending_seq "$start")" -gt "$seq" ] || rm -f "$pending"
+    pending_unlock
   fi
   return 0
 }

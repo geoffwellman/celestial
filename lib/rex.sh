@@ -267,8 +267,9 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
         end)' <<<"$rows")" || return 1
   fi
   # A turn that ended on an error: its reason, since when, and when it is tried next, from the
-  # one table (tools/hooks/turn_errors.py). Host and sandbox rows share this shape. A roster that says
-  # "error" nowhere starts no process for it: the steward and the dashboard list the agents all day.
+  # one table (tools/hooks/turn_errors.py). For host rows only: a sandbox's row keeps the error its receipt
+  # has, with no next try, since the table does not act on it. A roster that says "error" nowhere starts no
+  # process for it: the steward and the dashboard list the agents all day.
   local at view
   if [[ "$rows" == *'"error"'* ]]; then
     while IFS=$'\t' read -r at view; do

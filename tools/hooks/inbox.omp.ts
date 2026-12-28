@@ -242,12 +242,13 @@ function armErrorFromReceipt(ctx): void {
 }
 // Mail from the owner is his own word: it is never held back by a pause (mail from root is). Asked
 // of cel in the background, one ask at a time; a request that comes meanwhile is asked after it.
+// null: cel could not say. That is not "none of his", and is asked again.
 let ownerAsking = false;
 let ownerQueued = null;
-function askOwnerMail(ctx, then: (owner: boolean) => void): void {
+function askOwnerMail(ctx, then: (owner: boolean | null) => void): void {
   if (ownerAsking) { ownerQueued = { ctx, then }; return; }
   ownerAsking = true;
-  const done = (owner: boolean) => {
+  const done = (owner: boolean | null) => {
     ownerAsking = false;
     then(owner);
     if (ownerQueued) { const next = ownerQueued; ownerQueued = null; askOwnerMail(next.ctx, next.then); }
@@ -256,14 +257,14 @@ function askOwnerMail(ctx, then: (owner: boolean) => void): void {
     execFile(...celCmd(["inbox", "count", "--json", ...wsArgs()]), {
       cwd: (ctx && ctx.cwd) || process.cwd(), encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
     }, (err, out) => {
-      let owner = false;
+      let owner: boolean | null = null;
       try {
         const answer = JSON.parse(String(out));
-        owner = !err && Array.isArray(answer.items) && answer.items.some((row) => row && row.from === "owner");
+        if (!err && Array.isArray(answer.items)) owner = answer.items.some((row) => row && row.from === "owner");
       } catch {}
       done(owner);
     });
-  } catch { done(false); }
+  } catch { done(null); }
 }
 // What a turn that ended on an error is told when it is woken again.
 function errorWakeText(reason: string, mail: string): string {
@@ -401,7 +402,11 @@ export default function celestialInbox(pi): void {
       const held = errorHold;
       const due = held !== null && held.due === true;
       if (held !== null && !due && !held.owner) {
-        askOwnerMail(ctx, (owner) => { if (owner && errorHold === held) { held.owner = true; scheduleWake(ctx); } });
+        askOwnerMail(ctx, (owner) => {
+          if (errorHold !== held) return;
+          if (owner === null) { owed = true; scheduleRetry(ctx); return; }
+          if (owner) { held.owner = true; scheduleWake(ctx); }
+        });
         return;
       }
       const mail = takeMail(ctx); // advances the cursor: before_agent_start won't see it again

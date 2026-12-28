@@ -244,6 +244,15 @@ test_inbox_hooks_restarts_a_stripped_idle_orchestrator_once_and_tells_root() {
   sp_teardown
 }
 
+# A turn that ended on an error has ended: before, omp called that idle, and the restart must not be lost with the word.
+test_inbox_hooks_restarts_a_stripped_orchestrator_whose_turn_ended_on_an_error() {
+  _hooks_box || { sp_teardown; return 1; }
+  _roster "bundle-orch|w:p2|error|omp|$SP_FX/alpha/products/bundle"
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_restarted)" "bundle alpha" || { _root_mail; sp_teardown; return 1; }
+  sp_teardown
+}
+
 test_inbox_hooks_does_not_restart_a_working_stripped_orchestrator_and_says_so_once() {
   _hooks_box || { sp_teardown; return 1; }
   _roster "bundle-orch|w:p2|working|omp|$SP_FX/alpha/products/bundle"
