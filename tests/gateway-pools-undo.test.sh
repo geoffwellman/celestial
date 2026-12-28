@@ -499,3 +499,16 @@ test_guard_refuses_the_pools_undo_to_an_agent() {
   _guard_gateway_pools "cel gateway pools --undo --dry-run" || { echo "--undo --dry-run is not refused"; return 1; }
   return 0
 }
+
+# b309 a1 (the lead's ruling): the list the owner sees before he presses says the window in one sentence, in the dry run's text and
+# in its JSON (the dashboard's dialog reads the same JSON). The switch is on before any account moves; no account is switched off.
+test_gateway_apply_dry_run_says_the_window_in_one_sentence_text_and_json() {
+  _gu_setup
+  local out js
+  out="$(cmd_gateway pools --apply --dry-run 2>&1)" || { echo "dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "From the first account moved, the running gateway serves no plain claude name and no name of another pool"
+  assert_contains "$out" "15 seconds at most in all"
+  js="$(cmd_gateway pools --apply --dry-run --json 2>/dev/null)"
+  assert_contains "$(jq -r '.affected.window' <<<"$js")" "15 seconds at most in all"
+  _gw_teardown
+}
