@@ -1189,8 +1189,9 @@ YAML
 test_before_pools_apply_the_claude_words_name_the_gateway_and_its_key_file() {
   _claude_gw_ws
   _run_gateway_env claude gcl 1
-  assert_eq "${GATEWAY_ENV[0]}" "ANTHROPIC_BASE_URL=http://127.0.0.1:8317" || { _pools_clean; return 1; }
-  assert_eq "${GATEWAY_ENV[1]}" "ANTHROPIC_AUTH_TOKEN=\"\$(cat '$(_gateway_key_file)')\"" || { _pools_clean; return 1; }
+  assert_eq "$_GATEWAY_CLAUDE_BASE" "http://127.0.0.1:8317" || { _pools_clean; return 1; }
+  assert_eq "$_GATEWAY_CLAUDE_TOKEN_FILE" "$(_gateway_key_file)" || { _pools_clean; return 1; }
+  assert_eq "${GATEWAY_ENV[*]}" "CEL_SESSION_ID=gcl" || { _pools_clean; return 1; }
   _pools_clean
 }
 
@@ -1201,21 +1202,71 @@ test_applied_claude_words_name_the_door_and_the_workspace_token_file_never_its_v
   gateway_door_token_ensure alpha || { _pools_clean; return 1; }
   local tok; tok="$(cat "$(gateway_door_token_file alpha)")"
   PROFILE_POOL_WS=alpha _run_gateway_env claude gcl 1 || { _pools_clean; return 1; }
-  assert_eq "${GATEWAY_ENV[0]}" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { _pools_clean; return 1; }
-  assert_eq "${GATEWAY_ENV[1]}" "ANTHROPIC_AUTH_TOKEN=\"\$(cat '$(gateway_door_token_file alpha)')\"" || { _pools_clean; return 1; }
-  ! grep -qF "$tok" <<<"${GATEWAY_ENV[*]}" || { echo "the door token is in the launch words"; _pools_clean; return 1; }
-  ! grep -qF "$(cat "$(_gateway_key_file)")" <<<"${GATEWAY_ENV[*]}" || { echo "the gateway key is in the launch words"; _pools_clean; return 1; }
+  assert_eq "$_GATEWAY_CLAUDE_BASE" "http://127.0.0.1:8319" || { _pools_clean; return 1; }
+  assert_eq "$_GATEWAY_CLAUDE_TOKEN_FILE" "$(gateway_door_token_file alpha)" || { _pools_clean; return 1; }
+  assert_eq "${GATEWAY_ENV[*]}" "CEL_SESSION_ID=gcl" || { _pools_clean; return 1; }
+  ! grep -qF "$tok" <<<"${GATEWAY_ENV[*]} $_GATEWAY_CLAUDE_BASE $_GATEWAY_CLAUDE_TOKEN_FILE" || { echo "the door token is in the launch words"; _pools_clean; return 1; }
   _pools_clean
 }
 
-# The dry-run launch line carries the door's URL and the masked token, and the
+# What a claude gateway launch hands over is the whole route, before and after the apply: the address, a helper that prints the
+# token and nothing else, and every other sign-in or provider emptied, so that no settings file adds one.
+test_a_claude_gateway_launch_leaves_no_part_of_its_route_to_a_settings_file() {
+  _claude_gw_ws
+  local fail=0 applied file s tok
+  for applied in 0 1; do
+    if [ "$applied" = 1 ]; then
+      _pools_apply; gateway_door_token_ensure alpha || fail=1
+      file="$(gateway_door_token_file alpha)"
+    else file="$(_gateway_key_file)"; fi
+    tok="$(cat "$file")"
+    s="$(PROFILE_POOL_WS=alpha; GATEWAY_ENV=(); AGENT_ARGS=(--settings '{"hooks":{"Stop":[]}}')
+      _run_gateway_env claude gcl 1 && _run_claude_settings claude-opus-5-5 1 && printf '%s' "${AGENT_ARGS[1]}")" || fail=1
+    assert_eq "$(jq -r .env.ANTHROPIC_BASE_URL <<<"$s")" "$(gateway_client_url)" || fail=1
+    assert_eq "$(jq -c '[.env | .ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_API_KEY, .CLAUDE_CODE_OAUTH_TOKEN, .CLAUDE_CODE_USE_BEDROCK, .CLAUDE_CODE_USE_VERTEX, .CLAUDE_CODE_USE_FOUNDRY] | unique' <<<"$s")" '[""]' || fail=1
+    assert_eq "$(sh -c "$(jq -r .apiKeyHelper <<<"$s")"; printf .)" "$tok." || { echo "the helper prints something else than the token"; fail=1; }
+    ! grep -qF -- "$tok" <<<"$s" || { echo "the token is in the settings"; fail=1; }
+    assert_eq "$(jq -c .hooks <<<"$s")" '{"Stop":[]}' || fail=1
+  done
+  _pools_clean
+  return "$fail"
+}
+
+# Claude Code reads a resumed session's address and token from the settings of now, so a resume must hand them over again: the
+# settings of a first launch, byte for byte. (_run_resume_resolve stands in for a saved session here.)
+test_a_resumed_claude_gateway_launch_passes_the_settings_of_a_first_launch() {
+  _claude_gw_ws; _pools_apply
+  local first again id=0a1b2c3d-0000-4000-8000-000000000001
+  _claude_settings_of() { grep -o -- '--settings .*apiKeyHelper.*' <<<"$1" | sed "s/ --resume.*//; s/ --model .*//"; }
+  first="$(_claude_launch gcl)" || { echo "the first launch: $first"; _pools_clean; return 1; }
+  [ -n "$(_claude_settings_of "$first")" ] || { echo "no route in the first launch's settings: $first"; _pools_clean; return 1; }
+  _run_resume_resolve() { RESUME_SESSION="$id"; RESTART_PANE=""; AGENT_ARGS+=(--resume "$id"); }
+  again="$(_claude_launch gcl)" || { echo "the resumed launch: $again"; _pools_clean; return 1; }
+  assert_contains "$again" "--resume $id" || { _pools_clean; return 1; }
+  assert_eq "$(_claude_settings_of "$again")" "$(_claude_settings_of "$first")" || { _pools_clean; return 1; }
+  _pools_clean
+}
+
+# A token file that is there and empty would start an agent that is not logged in: refused, as a missing one is.
+test_a_claude_gateway_launch_with_an_empty_token_file_is_refused() {
+  _claude_gw_ws; _pools_apply
+  gateway_door_token_ensure alpha || { _pools_clean; return 1; }
+  : >"$(gateway_door_token_file alpha)"
+  local out rc=0
+  out="$(PROFILE_POOL_WS=alpha _run_gateway_env claude gcl 1 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an empty token file was taken"; _pools_clean; return 1; }
+  assert_contains "$out" "token file is missing, empty, or unreadable" || { _pools_clean; return 1; }
+  _pools_clean
+}
+
+# The dry-run launch line carries the door's URL and the token's file, and the
 # token's value is in no line the launch prints.
 test_applied_dry_launch_line_never_carries_the_door_token() {
   _claude_gw_ws; _pools_apply
   gateway_door_token_ensure alpha || { _pools_clean; return 1; }
   local tok out; tok="$(cat "$(gateway_door_token_file alpha)")"
   out="$(_claude_launch gcl)"
-  assert_contains "$out" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8319\"" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   ! grep -qF "$tok" <<<"$out" || { echo "the door token is in the launch line: $out"; _pools_clean; return 1; }
   _pools_clean
 }

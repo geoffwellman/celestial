@@ -3725,10 +3725,10 @@ _run_restart_confirm() { # <pane> <cwd> <runtime> <name> <argv...>
 # the next may land on another; and the name is the same after a restart or a resume. The launcher's own CEL_SESSION_ID is never
 # read: an agent starts other agents, and theirs would all be its tag, on its one account.
 _run_gateway_env() { # <runtime> <agent-name> [require-key] mutates GATEWAY_ENV
-  local runtime="$1" agent_name="$2" require_key="${3:-1}" token session_var
+  local runtime="$1" agent_name="$2" require_key="${3:-1}" session_var
   # Both runtimes read the CLIProxyAPI api-key file; the gateway answers omp's
   # own `auth-gateway token` with 401.
-  local key_file base
+  local key_file base tokfile
   key_file="$(_gateway_key_file)"
   printf -v session_var 'CEL_SESSION_ID=%q' "$agent_name"
   base="$(gateway_client_url)"
@@ -3741,7 +3741,10 @@ _run_gateway_env() { # <runtime> <agent-name> [require-key] mutates GATEWAY_ENV
       || die "cel run: this launch has no workspace to name its gateway door token - nothing was launched"
     gateway_door_ready \
       || die "the gateway door is not answering on $(gateway_door_url) - cel gateway status (an applied launch goes through it; nothing was launched)"
-    token="\"\$(cat '$(gateway_door_token_file "$PROFILE_POOL_WS")')\""
+    tokfile="$(gateway_door_token_file "$PROFILE_POOL_WS")"
+    if [ "$require_key" = 1 ] && { [ ! -r "$tokfile" ] || [ ! -s "$tokfile" ]; }; then
+      die "the gateway door's token file is missing, empty, or unreadable - cel gateway install (nothing was launched)"
+    fi
   else
     if [ "$require_key" = 1 ] && { [ ! -r "$key_file" ] || [ ! -s "$key_file" ]; }; then
       die "gateway API key file is missing, empty, or unreadable - cel gateway install"
@@ -3750,26 +3753,30 @@ _run_gateway_env() { # <runtime> <agent-name> [require-key] mutates GATEWAY_ENV
     # substitution the pane evaluates, scoped to the launched process. The agent
     # root is pinned by _run_launch_env from the same resolvers the models
     # writers use, so the file written and the file loaded cannot disagree.
-    token="\"\$(cat '$key_file')\""
+    tokfile="$key_file"
   fi
   if [ "$runtime" = claude ]; then
     _GATEWAY_SESSION_ID="$agent_name"
-    GATEWAY_ENV=("ANTHROPIC_BASE_URL=$base" "ANTHROPIC_AUTH_TOKEN=$token" "$session_var")
+    # A CLAUDE LAUNCH SAYS ITS ROUTE IN ITS OWN --settings (_run_claude_settings): the address, an empty token and key, and a
+    # helper that prints the token from this file. Nothing of the route is a shell word.
+    _GATEWAY_CLAUDE_BASE="$base" _GATEWAY_CLAUDE_TOKEN_FILE="$tokfile"
+    GATEWAY_ENV=("$session_var")
     return 0
   fi
-  GATEWAY_ENV=("OMP_GATEWAY_TOKEN=$token" "$session_var")
+  GATEWAY_ENV=("OMP_GATEWAY_TOKEN=\"\$(cat '$tokfile')\"" "$session_var")
 }
 
-# Claude Code's gateway words: the base URL and the key as the pane's
-# substitution, never written; the session key rides the same launch scope.
-# The session id is kept for the settings header (_run_claude_settings).
+# Claude Code's route, kept for its settings (_run_claude_settings): the session id for the header, the address, and the file its
+# token is read from.
 _GATEWAY_SESSION_ID=""
+_GATEWAY_CLAUDE_BASE=""
+_GATEWAY_CLAUDE_TOKEN_FILE=""
 
 # The dry-run masks of GATEWAY_ENV, per runtime: the same words with the values
 # masked, so a dry line shows what is sent without the key.
 _run_gateway_env_mask() { # <runtime> mutates GATEWAY_ENV (for a dry launch line)
   if [ "$1" = claude ]; then
-    GATEWAY_ENV=("ANTHROPIC_BASE_URL=$(gateway_client_url)" "ANTHROPIC_AUTH_TOKEN=****" "CEL_SESSION_ID=****")
+    GATEWAY_ENV=("CEL_SESSION_ID=****")
   else
     GATEWAY_ENV=("OMP_GATEWAY_TOKEN=****" "CEL_SESSION_ID=****")
   fi
@@ -3806,7 +3813,19 @@ _run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS
   [ -z "$bare_id" ] || env_json="$(jq -c --arg v "$pool_prefix$(gateway_model_bare_id "${bare_id%%:*}")" '. + {CLAUDE_CODE_SUBAGENT_MODEL: $v}' <<<"$env_json")"
   bare_id="$(jq -r '.scout // empty' <<<"$classes")"
   [ -z "$bare_id" ] || env_json="$(jq -c --arg v "$pool_prefix$(gateway_model_bare_id "${bare_id%%:*}")" '. + {ANTHROPIC_DEFAULT_HAIKU_MODEL: $v}' <<<"$env_json")"
-  AGENT_ARGS[$((at + 1))]="$(jq -c --argjson e "$env_json" '. + {env: $e}' <<<"${AGENT_ARGS[$((at + 1))]}")" \
+  # THE ROUTE, IN THIS ONE SETTINGS: Claude Code takes it before every settings file and before the shell, so the owner's file
+  # and a project's change none of it (docs/gateway.md). The address the launch sends to; a helper that prints the token from the
+  # file the route reads, since an argument is seen by every user of the box; and every other sign-in or provider emptied, which
+  # removes one that a file sets. The file's path is quoted strictly: a path the helper cannot quote is refused.
+  [ -n "$_GATEWAY_CLAUDE_TOKEN_FILE" ] \
+    || die "cel agent start: claude's gateway route has no token file - nothing was launched"
+  case "$_GATEWAY_CLAUDE_TOKEN_FILE" in *\'*) die "cel agent start: the gateway token file's path has a quote - nothing was launched" ;; esac
+  local helper
+  helper="test -r '$_GATEWAY_CLAUDE_TOKEN_FILE' && tr -d '\n' < '$_GATEWAY_CLAUDE_TOKEN_FILE'"
+  env_json="$(jq -c --arg base "$_GATEWAY_CLAUDE_BASE" '. + {ANTHROPIC_BASE_URL: $base, ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_API_KEY: "",
+    CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_USE_BEDROCK: "", CLAUDE_CODE_USE_VERTEX: "", CLAUDE_CODE_USE_FOUNDRY: ""}' <<<"$env_json")" \
+    || die "cel agent start: could not build claude's gateway env - nothing was launched"
+  AGENT_ARGS[$((at + 1))]="$(jq -c --argjson e "$env_json" --arg h "$helper" '. + {env: $e, apiKeyHelper: $h}' <<<"${AGENT_ARGS[$((at + 1))]}")" \
     || die "cel agent start: claude's settings are not JSON - nothing was launched"
 }
 

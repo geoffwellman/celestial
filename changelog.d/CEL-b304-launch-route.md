@@ -1,0 +1,2 @@
+### Fixed
+- A Claude Code agent on a `via: gateway` profile goes where cel sends it, whatever the owner's `~/.claude/settings.json` or a project's settings file says. Its address and token went by the shell alone, and Claude Code takes a settings file before the shell. They now go in the launch's `--settings`, the token as a command that reads it from its file, and every other sign-in or provider is emptied there. An agent that runs already gets this with its next restart.

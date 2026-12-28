@@ -63,11 +63,12 @@ profiles:
   opus: { runtime: pi, model: claude-opus-5-5, via: gateway, thinking: medium, pool: personal, overflow: work }
 ```
 
-A `via: gateway` profile on `runtime: claude` reaches the gateway the way Claude
-Code takes its endpoint: the launch sets `ANTHROPIC_BASE_URL` to the gateway and
-`ANTHROPIC_AUTH_TOKEN` to the gateway key, read at launch and never written to a
-file, and `--model` names the bare id (`claude-opus-5-5`) before pools are applied
-or `<pool>/<id>` (`work/claude-opus-5-5`) after. The launch's one `--settings`
+A `via: gateway` profile on `runtime: claude` hands Claude Code its route in the
+launch's one `--settings`: the gateway's address and a command that prints the token
+from the file it is kept in. Claude Code takes these before any settings file, so the
+owner's `~/.claude/settings.json` or a project's cannot send the agent elsewhere
+([gateway](gateway.md)). `--model` names the bare id (`claude-opus-5-5`) before pools
+are applied or `<pool>/<id>` (`work/claude-opus-5-5`) after. The `--settings`
 keeps the runtime's hooks and adds the route's model env: the aliases
 `opus`, `sonnet`, `haiku` and `fable` name the same pool, so no alias leaves it.
 A claude profile without `via: gateway` launches exactly as before, on the box's

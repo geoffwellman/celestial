@@ -570,9 +570,9 @@ test_claude_gateway_launch_names_the_pool_model_and_the_gateway_env() {
   _claude_gw_ws; _pools_apply
   local out; out="$(_claude_launch gcl)"
   assert_contains "$out" "--model work/claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
-  assert_contains "$out" "ANTHROPIC_BASE_URL=http://127.0.0.1:8319" || { printf '%s\n' "$out"; _pools_clean; return 1; }
-  ! grep -q 'ANTHROPIC_BASE_URL=http://127.0.0.1:8317' <<<"$out" || { echo "an applied launch still names the gateway: $out"; _pools_clean; return 1; }
-  assert_contains "$out" "ANTHROPIC_AUTH_TOKEN=****" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  assert_contains "$out" "\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8319\"" || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  ! grep -q '"ANTHROPIC_BASE_URL":"http://127.0.0.1:8317"' <<<"$out" || { echo "an applied launch still names the gateway: $out"; _pools_clean; return 1; }
+  assert_contains "$out" "\"ANTHROPIC_AUTH_TOKEN\":\"\"" || { printf '%s\n' "$out"; _pools_clean; return 1; }
   ! grep -q 'ompgw-claude' <<<"$out" || { echo "a claude launch used the pi route: $out"; _pools_clean; return 1; }
   _pools_clean
 }
@@ -628,7 +628,7 @@ test_claude_gateway_launch_before_apply_keeps_the_bare_model() {
   _claude_gw_ws
   local out; out="$(_claude_launch gcl)"
   assert_contains "$out" "--model claude-opus-5-5" || { printf '%s\n' "$out"; _pools_clean; return 1; }
-  assert_contains "$out" "ANTHROPIC_AUTH_TOKEN=****" || { _pools_clean; return 1; }
+  assert_contains "$out" "\"ANTHROPIC_AUTH_TOKEN\":\"\"" || { _pools_clean; return 1; }
   ! grep -q 'work/claude' <<<"$out" || { echo "pool named before apply: $out"; _pools_clean; return 1; }
   _pools_clean
 }
