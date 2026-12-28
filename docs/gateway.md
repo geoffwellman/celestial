@@ -532,8 +532,9 @@ run it, and the guard refuses an agent the switch.
 `--settings`: `ANTHROPIC_BASE_URL` is the gateway (the door once pools apply), and
 an `apiKeyHelper` prints the token from the file it is kept in, so the token is in
 no argument and in no new file. Every other sign-in and provider
-(`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
-`CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY`) is set to nothing there, which
+(`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, and the
+six switches `CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY`, `_MANTLE`,
+`_ANTHROPIC_AWS`, `_ANTHROPIC_GOOGLE_CLOUD`) is set to nothing there, which
 removes one that a settings file sets. What Claude Code goes by, from the top: the
 launch's `--settings`, the project's `.claude/settings.local.json` and
 `.claude/settings.json`, the owner's `~/.claude/settings.json`, the shell. So a

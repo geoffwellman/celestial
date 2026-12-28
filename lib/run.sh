@@ -3823,7 +3823,7 @@ _run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS
   local helper
   helper="test -r '$_GATEWAY_CLAUDE_TOKEN_FILE' && tr -d '\n' < '$_GATEWAY_CLAUDE_TOKEN_FILE'"
   env_json="$(jq -c --arg base "$_GATEWAY_CLAUDE_BASE" '. + {ANTHROPIC_BASE_URL: $base, ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_API_KEY: "",
-    CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_USE_BEDROCK: "", CLAUDE_CODE_USE_VERTEX: "", CLAUDE_CODE_USE_FOUNDRY: ""}' <<<"$env_json")" \
+    CLAUDE_CODE_OAUTH_TOKEN: ""} + ($ARGS.positional | map({(.): ""}) | add)' --args "${CLAUDE_ELSEWHERE_ENV[@]}" <<<"$env_json")" \
     || die "cel agent start: could not build claude's gateway env - nothing was launched"
   AGENT_ARGS[$((at + 1))]="$(jq -c --argjson e "$env_json" --arg h "$helper" '. + {env: $e, apiKeyHelper: $h}' <<<"${AGENT_ARGS[$((at + 1))]}")" \
     || die "cel agent start: claude's settings are not JSON - nothing was launched"

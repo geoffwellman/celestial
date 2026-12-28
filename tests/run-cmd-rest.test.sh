@@ -1223,7 +1223,8 @@ test_a_claude_gateway_launch_leaves_no_part_of_its_route_to_a_settings_file() {
     s="$(PROFILE_POOL_WS=alpha; GATEWAY_ENV=(); AGENT_ARGS=(--settings '{"hooks":{"Stop":[]}}')
       _run_gateway_env claude gcl 1 && _run_claude_settings claude-opus-5-5 1 && printf '%s' "${AGENT_ARGS[1]}")" || fail=1
     assert_eq "$(jq -r .env.ANTHROPIC_BASE_URL <<<"$s")" "$(gateway_client_url)" || fail=1
-    assert_eq "$(jq -c '[.env | .ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_API_KEY, .CLAUDE_CODE_OAUTH_TOKEN, .CLAUDE_CODE_USE_BEDROCK, .CLAUDE_CODE_USE_VERTEX, .CLAUDE_CODE_USE_FOUNDRY] | unique' <<<"$s")" '[""]' || fail=1
+    assert_eq "$(jq -c '[.env | .ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_API_KEY, .CLAUDE_CODE_OAUTH_TOKEN, .CLAUDE_CODE_USE_BEDROCK, .CLAUDE_CODE_USE_VERTEX, .CLAUDE_CODE_USE_FOUNDRY,
+      .CLAUDE_CODE_USE_MANTLE, .CLAUDE_CODE_USE_ANTHROPIC_AWS, .CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD] | unique' <<<"$s")" '[""]' || fail=1
     assert_eq "$(sh -c "$(jq -r .apiKeyHelper <<<"$s")"; printf .)" "$tok." || { echo "the helper prints something else than the token"; fail=1; }
     ! grep -qF -- "$tok" <<<"$s" || { echo "the token is in the settings"; fail=1; }
     assert_eq "$(jq -c .hooks <<<"$s")" '{"Stop":[]}' || fail=1
