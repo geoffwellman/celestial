@@ -864,9 +864,9 @@ that differs:
 | `cel doctor` says | When | Command shown |
 |---|---|---|
 | `match: yes` | the two are the same bytes | none |
-| `fit for use` | they differ only in what never runs as root: the check that a process is under `tests/run.sh` (asked only when the tick is not root), test modules, comments | none |
-| `match: no - what root runs differs: <files> (<newest change>)` | any other line or file of the crate, the pinned compiler or the release profile | yes |
-| `match: no - what differs cannot be told: <why>` | the checkout does not hold one of the commits, the crate has a dependency, or the suite's check is used anywhere else | yes |
+| `fit for use` | they differ only in what never runs as root: the check that a process is under `tests/run.sh` (asked only when the tick is not root), test modules, comments, the workspace's list of crates | none |
+| `match: no - what root runs differs: <files> (<newest change>)` | any other line or file of the crate, the pinned compiler, cargo's configuration or the workspace's build settings | yes |
+| `match: no - what differs cannot be told: <why>` | the checkout does not hold one of the commits; or, in either commit, the crate has a dependency, a build step or a file taken in from elsewhere, or the suite's check is used anywhere else | yes |
 | `root's program ...` | it is missing, cannot be read, can be changed by someone other than root, or is not the one its install recorded | yes |
 
 `cel update` then prints `steward guard out of date: run sudo

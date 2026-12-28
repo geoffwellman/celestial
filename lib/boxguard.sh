@@ -501,18 +501,18 @@ _wd_sha() { local s; s="$(sha256sum < "$1" 2>/dev/null)" && printf '%s' "${s%% *
 # root never reaches, and only the owner can refresh that copy, so he is asked only for what matters. Left out:
 #   - the check that a process is under tests/run.sh, the functions named here: `tick` asks it only when it is NOT
 #     root (`euid != 0 && under_suite()`). One of them named anywhere else fails the comparison;
-#   - a test module that ends its file, whole-line comments and blank lines.
-# Everything else counts: every other line and file of the crate, the compiler and the release profile.
+#   - a test module that ends its file, whole-line comments and blank lines;
+#   - the workspace's list of crates.
+# Everything else counts: every other line and file of the crate, the compiler and the workspace's build settings.
+# What could change root's build from outside those (a dependency, a build step, a file taken in) is not followed:
+# with any of it in either commit, nothing can be told (_wd_root_whole).
 _BOXGUARD_WD_SUITE_FNS='under_suite|under_suite_with|lock_held|lock_held_by|parent_pid|is_suite_runner'
 _wd_root_part() { # <repo> <commit> <file> -> its lines that root runs; fails when that cannot be told
   local text rest
   text="$(git -C "$1" show "$2:$3" 2>/dev/null)" || return 1
   case "$3" in
-    rust/Cargo.toml) sed -n '/^\[profile\.release\]/,/^\[[^p]/p' <<<"$text" | grep -v '^ *#' || true; return 0 ;;
-    */Cargo.toml)
-      # a crate it is built from would change without a line of its own changing
-      [ -z "$(sed -n '/^\[.*dependencies\]/,/^\[/p' <<<"$text" | grep -v -e '^\[' -e '^ *#' -e '^ *$')" ] || return 1
-      grep -v '^ *#' <<<"$text" || true; return 0 ;;
+    rust/Cargo.toml) awk '/^members = \[/ { skip = 1 } !skip && !/^[ \t]*(#|$)/ { print } skip && /\]/ { skip = 0 }' <<<"$text"; return 0 ;;
+    */Cargo.toml) awk '!/^[ \t]*(#|$)/' <<<"$text"; return 0 ;;
     *.rs) ;;
     *) printf '%s\n' "$text"; return 0 ;;
   esac
@@ -535,7 +535,13 @@ _wd_root_part() { # <repo> <commit> <file> -> its lines that root runs; fails wh
         name = l; sub(/^pub(\([a-z]+\))? /, "", name)
         if (name ~ /^fn [a-z_]+\(/) {
           sub(/^fn /, "", name); sub(/\(.*/, "", name)
-          if (name in drop) { while (i <= end && line[i] != "}") i++; continue }
+          if (name in drop) {
+            if (l ~ /\{.*\}[ \t]*$/) continue
+            # to its closing brace; another item before that means its end was not seen
+            for (i++; i <= end && line[i] != "}"; i++) if (line[i] ~ /^[a-z#]/ && line[i] !~ /^where/) exit 3
+            if (i > end) exit 3
+            continue
+          }
         }
         print l
       }
@@ -546,14 +552,39 @@ _wd_root_part() { # <repo> <commit> <file> -> its lines that root runs; fails wh
   if grep -qE "\b(${_BOXGUARD_WD_SUITE_FNS#under_suite|})\b|\bunder_suite\(" <<<"$rest"; then return 1; fi
   printf '%s\n' "$text"
 }
+# Whether what root runs of <commit> is all in the files compared: nothing said, or why that cannot be told. Read
+# whole at both commits, not only where they differ: a crate it is built from, a file it takes in or a caller of the
+# suite's functions can be the same in both while what it leads to changed.
+_wd_root_whole() { # <repo> <commit>
+  local f files text d=rust/crates/cel-watchdog
+  files="$(git -C "$1" ls-tree -r --name-only "$2" -- "$d" 2>/dev/null)" || { printf 'git could not list its files'; return 1; }
+  # only what the manifest holds today; any other line may name a dependency, a build step or a file elsewhere
+  git -C "$1" show "$2:$d/Cargo.toml" 2>/dev/null | awk '
+    /^[ \t]*(#|$)/ { next }
+    /^\[/ { part = $0; if (part != "[package]" && part != "[[bin]]" && part != "[dependencies]") bad = 1; next }
+    part == "[package]" && /^(name|version|edition|rust-version|license|publish|description)(\.workspace)? = / { next }
+    part == "[[bin]]" && (/^name = / || $0 == "path = \"src/main.rs\"") { next }
+    { bad = 1 }
+    END { exit (bad || !NR) }' || { printf 'its Cargo.toml has a dependency or a build setting that is not followed'; return 1; }
+  while IFS= read -r f; do
+    case "$f" in
+      "$d/build.rs") printf 'it has a build step (build.rs)'; return 1 ;;
+      *.rs) ;;
+      *) continue ;;
+    esac
+    text="$(_wd_root_part "$1" "$2" "$f")" || { printf 'which part of %s root runs' "${f##*/}"; return 1; }
+    if grep -qE '\binclude(_str|_bytes)?!|\bpath *= *"' <<<"$text"; then printf '%s takes in another file' "${f##*/}"; return 1; fi
+  done <<<"$files"
+}
 # What differs between two commits in what root runs: 0 and nothing, or 1 and the files with the newest change's
 # subject, or 2 and why it cannot be told.
 _wd_root_differs() { # <repo> <root's commit> <checkout's commit>
-  local f a b files diff="" c
-  local -a paths=(rust/crates/cel-watchdog rust/.cargo rust/rust-toolchain.toml rust/Cargo.toml) changed=()
+  local f a b files diff="" c why
+  local -a paths=(rust/crates/cel-watchdog .cargo rust/.cargo rust/rust-toolchain rust/rust-toolchain.toml rust/Cargo.toml) changed=()
   for c in "$2" "$3"; do
     git -C "$1" cat-file -e "$c^{commit}" 2>/dev/null || { printf 'this checkout does not hold commit %s' "${c:0:12}"; return 2; }
     git -C "$1" cat-file -e "$c:rust/crates/cel-watchdog/src/main.rs" 2>/dev/null || { printf 'commit %s has no such program' "${c:0:12}"; return 2; }
+    why="$(_wd_root_whole "$1" "$c")" || { printf '%s, at commit %s' "$why" "${c:0:12}"; return 2; }
   done
   files="$(git -C "$1" diff --name-only --no-renames "$2" "$3" -- "${paths[@]}" 2>/dev/null)" || { printf 'git could not compare them'; return 2; }
   while IFS= read -r f; do
