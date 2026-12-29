@@ -310,7 +310,7 @@ test_mode_waiter_says_a_restart_that_never_came() {
   assert_eq "$(sort "$T/starts" | uniq -c | tr -s ' ' | paste -sd,)" " 4 core, 4 orchestrator" || bad="$bad [the tries]"
   # an agent that is away for one look, as during another restart of it, is not reported; one that stays away is
   rm -f "$CEL_INBOX_DIR"/*; CEL_ROOT="$real"; _mode_start() { return 0; }
-  printf '1\n0\n0\n' > "$T/rcs"; _here_core_status() { local r; r="$(head -1 "$T/rcs")"; sed -i 1d "$T/rcs"; printf idle; return "$r"; }
+  printf '1\n0\n1\n0\n0\n' > "$T/rcs"; _here_core_status() { local r; r="$(head -1 "$T/rcs")"; sed -i 1d "$T/rcs"; printf idle; return "$r"; }
   CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _here_core_restart_when_idle >/dev/null 2>&1 || bad="$bad [away for one look]"
   [ -z "$(ls "$CEL_INBOX_DIR" | grep jsonl)" ] || bad="$bad [an agent away for one look was reported]"
   _here_core_status() { return 1; }

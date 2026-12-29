@@ -219,7 +219,8 @@ _mode_when_quiet() { # <lock-file> <name> <then-what> -- <status cmd...> -- <rel
          if [ "$gone" -lt 2 ]; then sleep "$again"; waited=$((waited + again)); continue; fi
          c_warn "$name is not live any more - $then"; _MODE_WHY="${_MODE_WHY:+$_MODE_WHY; }it is not running any more"; return 0 ;;
       2) quiet=0 ;;   # the observer stuttered: ask again, decide nothing
-      *) case "$status" in idle|done|error) quiet=$((quiet + 1)) ;; *) quiet=0 ;; esac ;;
+      *) gone=0
+         case "$status" in idle|done|error) quiet=$((quiet + 1)) ;; *) quiet=0 ;; esac ;;
     esac
     if [ "$quiet" -ge 2 ]; then
       rc=0; said="$(mktemp)" || return 1
