@@ -145,7 +145,7 @@ _mode_agent_status() { # <wsdir> <product> [lane]
   roster="$(cel_agent_list 2>/dev/null)" || return 2
   printf '%s' "$roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 || return 2
   printf '%s' "$roster" | jq -er --arg n "$name" --arg c "$cwd" \
-    '[.result.agents[] | select(.name == $n and (.cwd // "") == $c)][0].agent_status // empty' 2>/dev/null \
+    '[.result.agents[] | select(.name == $n and (.cwd // "") == $c)][0] | select(.agent_status) | "\(.agent_status) \(.pid_start // "")"' 2>/dev/null \
     || return 1
 }
 
@@ -195,8 +195,11 @@ _mode_schedule_restart() { # <wsdir> <product> [lane] -> 0 scheduled, 3 one alre
 # has not answered, which a restart would throw away. The relaunch never
 # passes --force, so `cel agent start --restart` itself still refuses a working agent.
 # Gives up after a bound and says so: a waiter must never outlive its reason.
-# The status command prints the agent's status: rc 1 means not live, rc 2
-# means herdr could not be asked.
+# The status command prints the agent's status and, where it is known, the
+# start time of its program: rc 1 means not live, rc 2 means herdr could not
+# be asked.
+# IT ENDS AS DONE WHEN THE AGENT CAME BACK ANOTHER WAY: a program that was started after this waiter is the restart that was asked for
+# (the owner's own line with --force, say), and a second one would cut off what the agent has begun since.
 # A RELAUNCH THAT IS REFUSED IS TRIED AGAIN, up to three times more, each after a pause and two new quiet looks: nobody is there to
 # read a detached waiter's words, and the common refusal passes by itself (a session that was started less than a minute ago is not
 # started again yet, _run_session_claim). When it does not come in the end, _MODE_WHY says why, for the one who asked (_mode_not_back).
@@ -206,13 +209,18 @@ _mode_when_quiet() { # <lock-file> <name> <then-what> -- <status cmd...> -- <rel
   local -a st=() re=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do st+=("$1"); shift; done
   [ $# -gt 0 ] && shift; re=("$@")
-  local status rc quiet=0 waited=0 tries=0 gone=0 said; _MODE_WHY=""
+  local status born mine rc quiet=0 waited=0 tries=0 gone=0 said; _MODE_WHY=""
+  mine="$BASHPID"; mine="$(_shim_pid_start "$mine")" || mine=""   # not inside $( ): BASHPID is that subshell's there
   local poll="${CEL_MODE_POLL_SECS:-5}" limit="${CEL_MODE_WAIT_SECS:-7200}" again="${CEL_MODE_AGAIN_SECS:-30}"
   mkdir -p "$(dirname "$lock")"
   exec 8>"$lock"
   flock -n 8 || { c_warn "a restart of $name is already pending"; return 0; }
   while [ "$waited" -lt "$limit" ]; do
     rc=0; status="$("${st[@]}")" || rc=$?
+    read -r status born <<<"$status" || true
+    if [ "$rc" = 0 ] && [[ "$born" =~ ^[0-9]+$ && "$mine" =~ ^[0-9]+$ ]] && [ "$born" -gt "$mine" ]; then
+      c_ok "$name was started again meanwhile - nothing left to do"; _MODE_WHY=""; return 0
+    fi
     case "$rc" in
       1) # one look without it is no answer: another restart of it may be between the end of the old one and the start of the new
          gone=$((gone + 1)); quiet=0

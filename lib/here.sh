@@ -117,7 +117,7 @@ _here_core_status() {
   local roster; roster="$(cel_agent_list 2>/dev/null)" || return 2
   printf '%s' "$roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 || return 2
   printf '%s' "$roster" | jq -er --arg c "$(_run_core_dir)" \
-    '[.result.agents[]? | select(.name == "core" and (.cwd // "") == $c)][0].agent_status // empty' 2>/dev/null \
+    '[.result.agents[]? | select(.name == "core" and (.cwd // "") == $c)][0] | select(.agent_status) | "\(.agent_status) \(.pid_start // "")"' 2>/dev/null \
     || return 1
 }
 _here_core_relaunch() { CEL_ROLE=core _mode_start core --restart; }
