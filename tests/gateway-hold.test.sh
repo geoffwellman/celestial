@@ -77,6 +77,43 @@ test_gateway_hold_is_placed_and_lifted_by_core_the_owner_and_the_planes_lead_onl
   [ -z "$bad" ] || { echo "wrong:$bad"; return 1; }
 }
 
+# THE LOOK (b326): core, the plane's lead and the owner read the list of the owner's dry run, the same words, with no sum to confirm
+# with. It opens nothing: the apply with or without --dry-run, the save and the undo stay refused to an agent, whatever is in its
+# environment, and it never holds the lock that the owner's apply needs.
+test_gateway_look_gives_core_and_the_lead_the_owners_list_without_a_sum_and_opens_nothing() {
+  _gh_setup
+  local who bad="" his js rc
+  his="$(_owner cmd_gateway pools --apply --dry-run --json)" || bad="$bad [the owner's dry run]"
+  [ "$(jq -r .confirm <<<"$his")" != null ] || bad="$bad [the owner has no sum]"
+  for who in "_core" "_agent widget-lead" "_owner"; do
+    js="$($who cmd_gateway pools look --json 2>/dev/null)" || bad="$bad [$who may not look]"
+    [ "$(jq -cS .affected <<<"$js")" = "$(jq -cS .affected <<<"$his")" ] || bad="$bad [$who sees another list]"
+    [ "$(jq -r .confirm <<<"$js")" = null ] || bad="$bad [$who got a sum]"
+    ! $who cmd_gateway pools look --apply >/dev/null 2>&1 || bad="$bad [$who: look took --apply]"
+  done
+  for who in "_script" "_agent widget-orch" "_agent bundle-lead"; do
+    ! $who cmd_gateway pools look >"$T/said" 2>&1 || bad="$bad [$who looked]"
+    assert_contains "$(cat "$T/said")" "only core, the owner and the plane's lead (widget-lead) may" || bad="$bad [$who is not told why]"
+  done
+  for who in "_core" "_agent widget-lead"; do
+    for rc in "--apply" "--apply --dry-run" "--undo" "--undo --dry-run"; do
+      ! $who cmd_gateway pools $rc >/dev/null 2>&1 || bad="$bad [$who ran $rc]"
+    done
+  done
+  # by the real command, with the look's own mark set by hand: the file sets it back when it is read
+  ! ( unset CEL_ROLE_FILE CEL_INBOX_ME; export CEL_ROLE=core _GWP_LOOK=1; "$CEL_ROOT/bin/cel" gateway pools --apply --dry-run ) >/dev/null 2>&1 \
+    || bad="$bad [the mark in the environment opened the dry run]"
+  js="$( ( unset CEL_ROLE_FILE CEL_INBOX_ME; export CEL_ROLE=core; "$CEL_ROOT/bin/cel" gateway pools look --json ) 2>"$T/said" )" \
+    || bad="$bad [core by the real command: $(cut -c1-300 "$T/said")]"
+  [ "$(jq -cS .affected.agents <<<"$js")" = "$(jq -cS .affected.agents <<<"$his")" ] || bad="$bad [the real command has another list]"
+  # an apply that runs is not disturbed, and the look says so
+  js="$(gateway_pools_locked() { return 0; }; _core cmd_gateway pools look 2>&1)" && bad="$bad [it looked during an apply]"
+  case "$js" in *"look again when it has ended"*) ;; *) bad="$bad [the words: $js]" ;; esac
+  _gh_untouched || bad="$bad [something was changed]"
+  _gw_teardown
+  [ -z "$bad" ] || { echo "wrong:$bad"; return 1; }
+}
+
 test_gateway_hold_only_the_owner_goes_past_it_in_his_shell_and_reads_the_reason_first() {
   _gh_setup
   local id out rc bad="" who

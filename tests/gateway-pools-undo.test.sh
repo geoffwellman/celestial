@@ -523,6 +523,13 @@ test_the_real_undo_command_says_what_the_function_says() {
   # one that is lost on the way is said, and the undo goes on
   fn="$(_gateway_rows_sessions() { head -1; }; cmd_gateway pools --undo --dry-run 2>&1)" || { echo "refused: $fn"; _gw_teardown; return 1; }
   assert_contains "$fn" "cel agent list shows 3 agents and only 1 could be looked at" || { _gw_teardown; return 1; }
+  # a name that cannot be read, a jq that fails on the kept pools, a sandbox receipt that is no JSON: each is said
+  fn="$(jq() { [[ "$*" != "-r .name // \"\"" ]] || return 5; command jq "$@"; }; cmd_gateway pools --undo --dry-run 2>&1)" || true
+  assert_contains "$fn" "an agent of cel agent list whose name cannot be read" || { _gw_teardown; return 1; }
+  fn="$(jq() { [[ "$*" != *'index($p) == null'* ]] || return 5; command jq "$@"; }; cmd_gateway pools --undo --dry-run 2>&1)" || true
+  assert_contains "$fn" "agent worker-omp (workspace" || { _gw_teardown; return 1; }
+  mkdir -p "$XDG_DATA_HOME/cel/sandbox/receipts"; echo '{' >"$XDG_DATA_HOME/cel/sandbox/receipts/bad-one.json"
+  assert_contains "$(cmd_gateway pools --undo --dry-run 2>&1)" "sandbox receipt bad-one.json cannot be read" || { _gw_teardown; return 1; }
   _gw_teardown
 }
 

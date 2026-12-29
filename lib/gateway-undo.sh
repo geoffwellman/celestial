@@ -86,13 +86,14 @@ _gwu_say_list() {
 # Whether the gateway would refuse a model spelling once the pools are off: a pool-spelled claude id whose pool no account
 # keeps. Args: <spelling> <kept prefixes, a JSON array>. A bare id, a codex id or an alias is served.
 _gwu_refused() {
-  local s="$1" pool
+  local s="$1" pool rc=0
   case "$s" in ""|default) return 1 ;; esac
   case "$s" in celgw/*|celgw-codex/*|ompgw/*|ompgw-claude/*|ompgw-codex/*|gw/*) s="${s#*/}" ;; esac
   case "$s" in omp/*|anthropic/*|claude/*) s="${s#*/}" ;; esac
   case "$s" in */*) pool="${s%%/*}"; s="${s#*/}" ;; *) return 1 ;; esac
   _gateway_claude_id_p "$s" || return 1
-  jq -e --arg p "$pool" 'index($p) == null' <<<"$2" >/dev/null
+  jq -e --arg p "$pool" 'index($p) == null' <<<"$2" >/dev/null || rc=$?
+  [ "$rc" != 1 ] # 1 is jq's own "no, it is kept"; a jq that failed is no such answer, so the agent is named
 }
 
 # THE SPELLING A LAUNCH TAKES ONCE THE POOLS ARE OFF, for a line that names a pool: the pool is taken out, and the route is the
@@ -137,7 +138,11 @@ _gwu_restarts() { # <kept prefixes json> <1 when an apply was completed>
     [ -n "$row" ] || continue
     looked=$((looked + 1))
     name="$(jq -r '.name // ""' <<<"$row")"; rt="$(jq -r '.agent // ""' <<<"$row")"
-    [ -n "$name" ] && [ "$rt" != codex ] || continue
+    [ "$rt" != codex ] || continue
+    if [ -z "$name" ]; then
+      out="$(jq -c '. + [{name: "", core: 0, text: "an agent of cel agent list whose name cannot be read: after the undo, look at each agent that runs Claude yourself"}]' <<<"$out")"
+      continue
+    fi
     [ -z "$(jq -r '.sandbox // ""' <<<"$row")" ] || continue
     IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$row")
     if [ -z "$kind" ]; then # never left out in silence
@@ -168,6 +173,10 @@ _gwu_restarts() { # <kept prefixes json> <1 when an apply was completed>
   done <<<"$box"
   while IFS=$'\x1f' read -r sid sag sws sst smodels; do
     [ -n "$sid" ] || continue
+    if [ "$sid" = unreadable ]; then
+      out="$(jq -c --arg f "$sag" '. + [{name: $f, core: 1, text: "sandbox receipt \($f) cannot be read: cel cannot tell whether its agent is refused after the undo"}]' <<<"$out")"
+      continue
+    fi
     refused=""
     IFS=, read -ra ms <<<"$smodels"
     for m in "${ms[@]}"; do _gwu_refused "$m" "$kept" && refused="${refused:+$refused, }$m"; done

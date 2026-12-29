@@ -763,7 +763,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
             )}
             {refusals.length > 0 && (
               <div role="alert" className="ac-warn">
-                <p>Apply is refused until this is mended, since another account would pay for the work:</p>
+                <p>Apply is refused until this is mended:</p>
                 <ul>
                   {refusals.map((entry, i) => (
                     <li key={i}>{entry.text}</li>
