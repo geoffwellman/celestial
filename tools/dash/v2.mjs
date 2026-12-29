@@ -2383,7 +2383,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     // the gateway's pools from the saved copy until the box is read again: named, with the copy's time (as_of)
     const gatewayCopy = gk.v !== undefined && gk.saved === true;
     if (gatewayCopy && !gk.failing) loading.push('gateway');
-    const base = { at: new Date().toISOString(), loading, unavailable, error: gatewayWords, usage, write: writeFeed(), as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null,
+    const base = { at: new Date().toISOString(), loading, unavailable, error: gatewayWords, usage, write: await writeFeed(), as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null,
       from_copy: gatewayCopy ? ['gateway'] : [] };
     if (!st) return { ...base, set: null, ok: null, applied: null, apply_waits: false, faults: [], warnings: [], default_pool: null, default_overflow: null,
       pools: [], accounts: [], workspaces: [], core: { pool: null, from: null } };
@@ -2419,7 +2419,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // (<=65 s), the PATCHes (<=10 s in all), the model files and the look (<=25.5 s) and the read after (<=60 s): about five minutes
   // with a list of 17 s, and a failed one adds 10 s for each account put back. The question's limit grows by 2 s per running agent
   // cel looked at last time.
-  const POOLS = { run: null, looked: 0 };
+  // the last CHANGE (an apply or a save) and the last QUESTION are kept apart: a question never replaces what the owner must restart for
+  const POOLS = { run: null, looked: 0, lastChange: null, lastQuestion: null };
   const APPLY_LIMIT = () => Number(process.env.CEL_DASH_APPLY_LIMIT_MS) || 1200000;
   const PLAN_LIMIT = () => Number(process.env.CEL_DASH_APPLY_PLAN_LIMIT_MS) || 300000 + 2000 * POOLS.looked;
   const WRITE_LIMITS = () => ({ apply_s: Math.round(APPLY_LIMIT() / 1000), plan_s: Math.round(PLAN_LIMIT() / 1000) });
@@ -2438,7 +2439,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     POOLS.run = run;
     run.p = work().catch(() => [502, 'cel did not answer', 'unknown']).then((a) => {
       run.done = true;
-      run.last = { kind, at: new Date().toISOString(), code: a[0], text: a[1] };
+      const done = { kind, at: new Date().toISOString(), code: a[0], text: a[1] };
+      if (kind === 'plan') POOLS.lastQuestion = done; else POOLS.lastChange = done;
       return a;
     });
     let timer;
@@ -2449,8 +2451,17 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     if (run.done) return run.p;
     return [202, JSON.stringify({ running: true, kind, since: run.since, past_limit_s: Math.round(limitMs / 1000), not_ended: true, state }), 'running'];
   };
-  const writeFeed = () => ({ running: POOLS.run && !POOLS.run.done ? { kind: POOLS.run.kind, since: POOLS.run.since } : null,
-    last: POOLS.run && POOLS.run.done ? POOLS.run.last : null, limits: WRITE_LIMITS() });
+  // THE POOLS' LOCK, as cel holds it (lib/gateway.sh gateway_pools_locked): an apply or an undo of the pools that this dashboard did not
+  // start (cel's own terminal, cel's undo) holds it too. A shared probe is refused only by the exclusive holder, and a lock file that is not
+  // there is free. A probe that cannot run says nothing (false), never locked.
+  const poolsLocked = () => new Promise((done) => {
+    const dir = process.env.CEL_GATEWAY_STATE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/gateway');
+    const lock = join(dir, 'pools.lock');
+    if (!existsSync(lock)) return done(false);
+    execFile('flock', ['-s', '-n', lock, '-c', 'true'], { timeout: 5000 }, (err) => done(codeOf(err) === 1));
+  });
+  const writeFeed = async () => ({ running: POOLS.run && !POOLS.run.done ? { kind: POOLS.run.kind, since: POOLS.run.since } : null,
+    last: POOLS.lastChange, question: POOLS.lastQuestion, limits: WRITE_LIMITS(), locked: await poolsLocked() });
   const accountsSave = async (draft) => {
     const text = JSON.stringify(draft);
     if (Buffer.byteLength(text) > ACCOUNTS_MAX) return [400, `a save is the pool settings, at most ${ACCOUNTS_MAX / 1024} KiB`];

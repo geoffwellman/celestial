@@ -175,3 +175,19 @@ test_dash_restart_by_hand_after_a_refusal_leaves_no_second_restart_for_the_tick(
   if grep -q 'restart' "$T/systemctl.log" 2>/dev/null; then echo "the tick restarted it again: $(cat "$T/systemctl.log")"; _dr_down; return 1; fi
   _dr_down
 }
+
+# A FRESH START CLEARS THE OWED RESTART (b334 round): a pending restart that a fresh start has already carried out is not owed twice.
+test_dash_ensure_fresh_start_clears_the_pending_flag_so_the_next_tick_starts_nothing() {
+  _dr_setup
+  export CEL_GATEWAY_STATE="$T/gateway" CEL_SYSTEMD_DIR="$T/units"
+  mkdir -p "$T/units" "$T/logs"; printf 'an older unit\n' >"$T/units/cel-dash.service"
+  _dr_systemctl_stub
+  rm -f "$T/active"
+  : >"$T/logs/restart-pending"
+  _dash_ensure "$PORT" 127.0.0.1 >/dev/null 2>&1 || true
+  [ ! -f "$T/logs/restart-pending" ] || { echo "the fresh start left the pending flag"; _dr_down; return 1; }
+  : >"$T/systemctl.log"
+  _dash_ensure "$PORT" 127.0.0.1 >/dev/null 2>&1 || true
+  if grep -q 'start\|restart' "$T/systemctl.log" 2>/dev/null; then echo "the next tick started it again: $(cat "$T/systemctl.log")"; _dr_down; return 1; fi
+  _dr_down
+}

@@ -1,5 +1,5 @@
 {
-  "write": { "running": null, "last": null, "limits": { "apply_s": 1200, "plan_s": 300 } },
+  "write": { "running": null, "last": null, "question": null, "locked": false, "limits": { "apply_s": 1200, "plan_s": 300 } },
   "at": "2026-12-11T09:00:00.000Z",
   "error": null,
   "loading": [],

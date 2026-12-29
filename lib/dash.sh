@@ -306,6 +306,8 @@ _dash_ensure() { # <port> [pinned host] - none: the tailnet address, else loopba
       >>"$log" 2>&1 &
     pid=$!
   fi
+  # a fresh start is the restart a lock held back: it runs the new code, so the next tick must not start the dashboard again
+  rm -f "$(_dash_pending_file)"
   for i in $(seq 1 20); do
     sleep 0.5
     _dash_answers "$host" "$port" \

@@ -147,3 +147,35 @@ test_dash_accounts_restart_in_the_middle_of_an_apply_leaves_it_cut_and_unknown_t
   assert_eq "$(jq -c .applied "$T/home/accounts-gateway.json")" false || { _da_down; return 1; }
   _da_down
 }
+
+# THE FEED SAYS WHEN THE POOLS' LOCK IS HELD, WHOEVER HOLDS IT (b334): an apply or an undo that this dashboard did not start (cel's own
+# terminal, cel's undo) holds the lock too, and the page must not ask for a press while it runs.
+test_dash_accounts_feed_says_the_pools_lock_is_held_whoever_holds_it() {
+  export CEL_GATEWAY_STATE="$(mktemp -d)"
+  _daa_boot 0.6 300 300 || { rm -rf "$CEL_GATEWAY_STATE"; return 1; }
+  local feed fd
+  feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+  assert_eq "$(jq -c '.write.locked' <<<"$feed")" false || { _da_down; return 1; }
+  exec {fd}>"$CEL_GATEWAY_STATE/pools.lock"
+  flock -x "$fd"
+  feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+  assert_eq "$(jq -c '.write.locked' <<<"$feed")" true || { exec {fd}>&-; _da_down; return 1; }
+  exec {fd}>&-
+  feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+  assert_eq "$(jq -c '.write.locked' <<<"$feed")" false || { _da_down; return 1; }
+  rm -rf "$CEL_GATEWAY_STATE"; unset CEL_GATEWAY_STATE
+  _da_down
+}
+
+# A QUESTION DOES NOT REPLACE THE LAST CHANGE (b334 round): the feed keeps an apply's answer apart from the dry run that came after it, so a
+# later page still shows what the owner must restart for.
+test_dash_accounts_a_question_does_not_replace_the_last_change() {
+  _daa_boot 0.6 300000 300000 || return 1
+  local tok feed
+  tok="$(_daa_tok)"
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply "" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/accounts/apply-plan "" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  feed="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/accounts")"
+  assert_eq "$(jq -c '[.write.last.kind, .write.question.kind]' <<<"$feed")" '["apply","plan"]' || { _da_down; return 1; }
+  _da_down
+}

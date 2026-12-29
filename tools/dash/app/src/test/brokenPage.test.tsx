@@ -42,7 +42,7 @@ const PAGES = [
 ]
 
 // What a copy holds: the fields the rail and the page's own hooks read while they wait. Any other field of a generic break throws.
-const COPY = { at: "2026-12-26T10:00:00Z", loading: [], unavailable: [], reasons: {}, saved: false, as_of: null, from_copy: [], last_good_as_of: null, write: { running: null, last: null, limits: { apply_s: 1200, plan_s: 300 } } }
+const COPY = { at: "2026-12-26T10:00:00Z", loading: [], unavailable: [], reasons: {}, saved: false, as_of: null, from_copy: [], last_good_as_of: null, write: { running: null, last: null, locked: false, question: null, limits: { apply_s: 1200, plan_s: 300 } } }
 function brokenAnswer(field: string | null | undefined, body: Record<string, unknown> = { ...COPY }) {
   // no field named: the body is as given (its own records break)
   if (field === null) return body

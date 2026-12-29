@@ -92,8 +92,12 @@ export interface OwnerFileBack {
 export type WriteKind = "apply" | "plan" | "save"
 export interface WriteFeed {
   running: { kind: WriteKind; since: string } | null
-  last: { kind: WriteKind; at: string; code: number; text: string } | null
+  // the last CHANGE (an apply or a save) and the last QUESTION (cel's dry run), kept apart: a question never replaces a change
+  last: { kind: "apply" | "save"; at: string; code: number; text: string } | null
+  question: { kind: "plan"; at: string; code: number; text: string } | null
   limits: { apply_s: number; plan_s: number }
+  // the pools' lock is held: an apply or an undo runs, whoever started it (the dashboard's own write or cel's)
+  locked: boolean
 }
 
 export interface AccountsFeed {
@@ -531,7 +535,6 @@ export const minutesWords = (seconds: number): string => {
   return `${m} minute${m === 1 ? "" : "s"}`
 }
 // the clock of a moment cel gave, in this box's zone (hh:mm:ss)
-export const clockOf = (at: string): string => clock(at)
 // how long a write has run, in words: seconds under two minutes, then minutes
 const elapsedWords = (since: string, now: number = Date.now()): string => {
   const s = Math.max(0, Math.round((now - Date.parse(since)) / 1000))
@@ -540,10 +543,21 @@ const elapsedWords = (since: string, now: number = Date.now()): string => {
 }
 // what the page says while the write runs: the kind, since when, and that the owner may close the page and must not restart cel
 export function writeWindowWords(kind: WriteKind, since: string): string {
-  if (kind === "plan") return `Looking at your running agents, since ${clockOf(since)}. This can take a minute. Nothing is changed.`
+  if (kind === "plan") return `Looking at your running agents, since ${clock(since)}. This can take up to five minutes, more with many agents. Nothing is changed.`
   const what = kind === "save" ? "Saving the gateway pools" : "Applying the pools"
   const goes = kind === "save" ? "the save goes on" : "the apply goes on"
-  return `${what} now, since ${clockOf(since)} (${elapsedWords(since)}). This usually takes about a minute; it may take longer on a busy box. You can close this page: ${goes}. Do not restart or update cel until it has ended.`
+  return `${what} now, since ${clock(since)} (${elapsedWords(since)}). This can take up to six minutes, longer on a busy box. You can close this page: ${goes}. Do not restart or update cel until it has ended.`
+}
+// THE BOX ABOUT THE POOLS WHILE A WRITE RUNS (b334, the lead's rule): while an apply, a save, the question or an undo of the pools runs, the box
+// says that it runs and asks for nothing. Null when nothing runs: the box then says cel's state. `pressKind` is a write the page is itself waiting for.
+export function busyWords(write: WriteFeed, pressKind: WriteKind | null, waiting: boolean): string | null {
+  const kind = write.running?.kind ?? pressKind
+  if (kind === "apply") return "The apply is running."
+  if (kind === "save") return "The save is running."
+  if (kind === "plan") return "Looking at your running agents. Nothing is changed."
+  // the lock is held by a write whose kind the page does not know: an apply, an undo, or cel's look at what an apply would do
+  if (write.locked || waiting) return "Cel is working on the gateway pools (an apply, an undo or a look at what an apply would do). Nothing is asked of you until it has ended."
+  return null
 }
 // cel's state as `cel gateway pools --json` gave it, in the page's words. While an apply runs, pools not in force yet is not a failure.
 export function writeStateWords(state: { applied: boolean; applying_cut: boolean }, kind: WriteKind | null): string {
