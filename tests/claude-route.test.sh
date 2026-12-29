@@ -734,8 +734,11 @@ test_owner_back_says_absent_and_unreadable_and_names_nothing() {
   rm -f "$CLAUDE_CONFIG_DIR/settings.json"
   out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
   assert_eq "$(jq -c '[.state, .wants]' <<<"$out")" '["absent",null]' || { echo "$out"; _cr_teardown; return 1; }
-  printf '{ not json' >"$CLAUDE_CONFIG_DIR/settings.json"
-  out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
-  assert_eq "$(jq -c '[.state, .wants]' <<<"$out")" '["unreadable",null]' || { echo "$out"; _cr_teardown; return 1; }
+  local bad
+  for bad in '{ not json' '{"model":"work/opus"} {}' '[]' ''; do
+    printf '%s' "$bad" >"$CLAUDE_CONFIG_DIR/settings.json"
+    out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+    assert_eq "$(jq -c '[.state, .wants]' <<<"$out")" '["unreadable",null]' || { echo "$bad: $out"; _cr_teardown; return 1; }
+  done
   _cr_teardown
 }

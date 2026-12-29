@@ -411,7 +411,8 @@ claude_route_owner_back() { # <kept prefixes json>
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then
     jq -nc --arg p "$f" --arg st absent --arg s "$_CLAUDE_ROUTE_SESSIONS_SAY" "$none"; return 0
   fi
-  if [ ! -f "$f" ] || [ ! -r "$f" ] || ! jq -e 'type == "object" and ((.env // {}) | type) == "object"' "$f" >/dev/null 2>&1; then
+  # one object and nothing after it: two documents would make two answers of one
+  if [ ! -f "$f" ] || [ ! -r "$f" ] || ! jq -es 'length == 1 and (.[0] | type == "object" and ((.env // {}) | type) == "object")' "$f" >/dev/null 2>&1; then
     jq -nc --arg p "$f" --arg st unreadable --arg s "$_CLAUDE_ROUTE_SESSIONS_SAY" "$none"; return 0
   fi
   out="$(jq -c --argjson kept "$kept" --argjson mk "$_CLAUDE_ROUTE_MODEL_KEYS" --argjson elsewhere "$(_claude_route_elsewhere)" \

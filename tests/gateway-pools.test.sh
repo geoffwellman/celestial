@@ -198,6 +198,12 @@ test_gateway_pools_json_live_carries_owner_file_back_only_when_not_applied_and_w
   assert_eq "$(gateway_pools_json --pools-only | jq 'has("owner_file_back")')" false || { _gw_teardown; return 1; }
   printf '{"env":{"ANTHROPIC_BASE_URL":"%s","ANTHROPIC_DEFAULT_OPUS_MODEL":"claude-opus-5-6"}}\n' "$(gateway_url)" >"$CLAUDE_CONFIG_DIR/settings.json"
   assert_eq "$(gateway_pools_json --live | jq 'has("owner_file_back")')" false || { echo "a file that needs nothing was carried"; _gw_teardown; return 1; }
+  # a model of another kind, and the door's address alone, name no pool: there is no line to put back, so nothing is said for good
+  local own
+  for own in '{"model":"gemini-3","env":{"ANTHROPIC_BASE_URL":"GATEWAY"}}' '{"model":"other/some-model","env":{"ANTHROPIC_BASE_URL":"GATEWAY"}}' '{"env":{"ANTHROPIC_BASE_URL":"DOOR"}}'; do
+    own="${own/GATEWAY/$(gateway_url)}"; printf '%s\n' "${own/DOOR/$(gateway_door_url)}" >"$CLAUDE_CONFIG_DIR/settings.json"
+    assert_eq "$(gateway_pools_json --live | jq 'has("owner_file_back")')" false || { echo "carried for: $own"; _gw_teardown; return 1; }
+  done
   printf '{"env":{"ANTHROPIC_BASE_URL":"%s","ANTHROPIC_DEFAULT_OPUS_MODEL":"work/claude-opus-5-6"}}\n' "$(gateway_url)" >"$CLAUDE_CONFIG_DIR/settings.json"
   mkdir -p "$(gateway_state_dir)"; : >"$(gateway_pools_applied_file)"
   assert_eq "$(gateway_pools_json --live | jq 'has("owner_file_back")')" false || { echo "applied pools carried it"; _gw_teardown; return 1; }

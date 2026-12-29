@@ -228,6 +228,8 @@ _gwu_say_owner() {
   if [ "$(jq '.strange | length' <<<"$_GWU_OWNER")" -gt 0 ]; then
     _gwu_say "Cel cannot read the model on $(jq -r '.strange | join(", ")' <<<"$_GWU_OWNER"), so it gives no line for it: check it by hand."
   fi
+  # with no line to put back, no session waits for one
+  [ "$(jq -r .before_block <<<"$_GWU_OWNER")" != "{}" ] || return 0
   sessions="$(jq -r .sessions <<<"$_GWU_OWNER")"
   _gwu_say "$sessions"
 }

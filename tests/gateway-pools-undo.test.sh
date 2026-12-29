@@ -140,8 +140,16 @@ test_gateway_pools_undo_says_it_cannot_tell_about_an_unreadable_file_and_still_u
   _gu_setup
   _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
   mkdir -p "$CLAUDE_CONFIG_DIR"
-  printf '{ not json' >"$CLAUDE_CONFIG_DIR/settings.json"
+  # a strange name: said, with no line and no word on sessions that would wait for one
+  printf '{"model":"gemini-3","env":{"ANTHROPIC_BASE_URL":"%s"}}\n' "$(gateway_url)" >"$CLAUDE_CONFIG_DIR/settings.json"
   local out rc=0
+  out="$("$CEL_ROOT/bin/cel" gateway pools --undo --dry-run 2>&1)" || { echo "$out"; _gw_teardown; return 1; }
+  assert_contains "$out" "cannot read the model on model" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  ! grep -q 'until the old lines are back' <<<"$out" || { echo "it speaks of lines it does not give"; _gw_teardown; return 1; }
+  # two documents in one file: the JSON of the undo stays whole
+  printf '{"model":"work/opus"} {}' >"$CLAUDE_CONFIG_DIR/settings.json"
+  assert_eq "$("$CEL_ROOT/bin/cel" gateway pools --undo --dry-run --json | jq -r .owner_file.state)" unreadable || { _gw_teardown; return 1; }
+  printf '{ not json' >"$CLAUDE_CONFIG_DIR/settings.json"
   out="$("$CEL_ROOT/bin/cel" gateway pools --undo --yes 2>&1)" || rc=$?
   [ "$rc" = 0 ] || { echo "undo failed on an unreadable file: $out"; _gw_teardown; return 1; }
   assert_contains "$out" "cel cannot tell" || { printf '%s\n' "$out"; _gw_teardown; return 1; }

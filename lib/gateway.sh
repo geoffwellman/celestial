@@ -2242,15 +2242,17 @@ gateway_pools_json() { # [--pools-only | --live]
   local undo_on=false; [ -f "$(gateway_pools_undo_file)" ] && undo_on=true
   local sv cut=false; sv="$(gateway_served_json)"; gateway_pools_applying_cut && cut=true
   declare -F gateway_pools_hold_json >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-hold.sh"
-  # THE OWNER'S FILE AFTER AN UNDO (b322): named only while the pools are not applied and the file wants a line back. With nothing
+  # THE OWNER'S FILE AFTER AN UNDO (b322): named only while the pools are not applied and the file names a pool that is not served, so
+  # that there is a model line to put back. A model cel cannot read, or the door's address alone, is no such name. With nothing
   # applied, the gateway serves what the accounts carry now, so those prefixes are the ones kept (as the undo's own list keeps them).
   local ofb=null
   if [ "$(jq -r .applied <<<"$out")" != true ]; then
     declare -F claude_route_owner_back >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
     local kept ownr
-    # accounts that cannot be read give no answer here, never a line of his called wrong
+    # when the accounts' list fails there is no answer here
     if kept="$(_gateway_pools_plan '{"pools":[]}' | jq -ce '[.[] | .prefix | select(. != "")] | unique')" \
-        && ownr="$(claude_route_owner_back "$kept" 2>/dev/null)" && jq -e '.wants != null' >/dev/null <<<"$ownr"; then ofb="$ownr"; fi
+        && ownr="$(claude_route_owner_back "$kept" 2>/dev/null)" \
+        && jq -e '.before_block | fromjson | has("model") or ((.env // {}) | del(.ANTHROPIC_BASE_URL) | length > 0)' >/dev/null 2>&1 <<<"$ownr"; then ofb="$ownr"; fi
   fi
   printf '%s' "$out" | jq -c --arg ways "$_GATEWAY_CUT_WAYS" --argjson w "$waits" --argjson u "$undo_on" --argjson sv "$sv" --argjson cut "$cut" --argjson hold "$(gateway_pools_hold_json)" --argjson ofb "$ofb" '.apply_waits = $w | .undo_in_progress = $u
     | (if $ofb == null then . else . + {owner_file_back: $ofb} end)
