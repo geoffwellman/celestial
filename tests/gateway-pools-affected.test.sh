@@ -281,6 +281,11 @@ role_profiles:
       '1 [false,null,false,["a-omp","core","d-claude"],"sbx-1",3]' || { echo "$fault"; cut -c1-600 "$T/err"; _ga_teardown; return 1; }
     assert_contains "$(jq -r .refused <<<"$js")" "THIS CANNOT BE APPLIED NOW, because: " && assert_contains "$(jq -r .refused <<<"$js")" "$why" \
       || { echo "$fault"; _ga_teardown; return 1; }
+    # the list carries the reason itself, for the page; and it gives no sum either when an agent could not be looked at besides
+    assert_contains "$(jq -r '.affected.refusals[0].text' <<<"$js")" "This cannot be applied now, because: " || { echo "$fault"; _ga_teardown; return 1; }
+    js="$(_gateway_rows_sessions() { head -1; }; cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || true
+    assert_eq "$(jq -c '[.confirm, (.affected.refusals | length)]' <<<"$js")" '[null,2]' || { echo "$fault"; _ga_teardown; return 1; }
+    js="$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run --json 2>/dev/null)" || true
     text="$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run 2>&1)" && { echo "$fault: the dry run ended with 0"; _ga_teardown; return 1; }
     assert_contains "$(grep -v '^ *$' <<<"$text" | head -1)" "THIS CANNOT BE APPLIED NOW" || { echo "$fault: $text"; _ga_teardown; return 1; }
     # what hangs on the missing default pool is said, not guessed, and only then

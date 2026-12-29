@@ -2242,7 +2242,18 @@ gateway_pools_json() { # [--pools-only | --live]
   local undo_on=false; [ -f "$(gateway_pools_undo_file)" ] && undo_on=true
   local sv cut=false; sv="$(gateway_served_json)"; gateway_pools_applying_cut && cut=true
   declare -F gateway_pools_hold_json >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway-hold.sh"
-  printf '%s' "$out" | jq -c --arg ways "$_GATEWAY_CUT_WAYS" --argjson w "$waits" --argjson u "$undo_on" --argjson sv "$sv" --argjson cut "$cut" --argjson hold "$(gateway_pools_hold_json)" '.apply_waits = $w | .undo_in_progress = $u
+  # THE OWNER'S FILE AFTER AN UNDO (b322): named only while the pools are not applied and the file wants a line back. With nothing
+  # applied, the gateway serves what the accounts carry now, so those prefixes are the ones kept (as the undo's own list keeps them).
+  local ofb=null
+  if [ "$(jq -r .applied <<<"$out")" != true ]; then
+    declare -F claude_route_owner_back >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
+    local kept ownr
+    # accounts that cannot be read give no answer here, never a line of his called wrong
+    if kept="$(_gateway_pools_plan '{"pools":[]}' | jq -ce '[.[] | .prefix | select(. != "")] | unique')" \
+        && ownr="$(claude_route_owner_back "$kept" 2>/dev/null)" && jq -e '.wants != null' >/dev/null <<<"$ownr"; then ofb="$ownr"; fi
+  fi
+  printf '%s' "$out" | jq -c --arg ways "$_GATEWAY_CUT_WAYS" --argjson w "$waits" --argjson u "$undo_on" --argjson sv "$sv" --argjson cut "$cut" --argjson hold "$(gateway_pools_hold_json)" --argjson ofb "$ofb" '.apply_waits = $w | .undo_in_progress = $u
+    | (if $ofb == null then . else . + {owner_file_back: $ofb} end)
     | .served = $sv | .applying_cut = $cut | .hold = $hold
     | if $cut then .warnings += [{field: "gateway.apply", line: ("gateway.apply: an apply was cut off (pools-applying.json). That lasts " + $ways + ".")}] else . end
     | if $u then .warnings += [{field: "gateway.undo", line: "gateway.undo: an undo of the gateway pools is in progress - cel gateway pools --undo finishes it, and an apply waits until then"}] else . end'
@@ -3577,14 +3588,13 @@ _gwa_claude_sessions() { # <box pids, one a line> -> a JSON array
 #          would be refused, or whose route is not known. What the apply does not touch is said, and asks nothing.
 #   key    what the sum of the list holds of it; it does not change by the minute, or with a second session in a folder
 _gwa_claude_words() {
-  local shape before="" after=""
+  local before="" after=""
   if [ "$(jq -r '.owner_file.wants // empty' <<<"$_GWP_AFFECTED")" = lines ]; then
-    # Only the lines that change: he copies the second block into his file, and one that also held the token, the key or
-    # the helper as dots would put the dots over the secret.
-    shape='def changed($env; $other; $model; $was): ($env | with_entries(select(.value != $other[.key]))) as $e
-      | (if $model != $was and $model != null then {model: $model} else {} end) + (if $e == {} then {} else {env: $e} end);'
-    before="$(jq "$shape .owner_file | changed(.before; .after; .top_model; .top_after)" <<<"$_GWP_AFFECTED")"
-    after="$(jq "$shape .owner_file | changed(.after; .before; .top_after; .top_model)" <<<"$_GWP_AFFECTED")"
+    # Only the lines that change (claude_route_changed): he copies the second block into his file, and one that also held the
+    # token, the key or the helper as dots would put the dots over the secret.
+    declare -F claude_route_changed >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
+    before="$(claude_route_changed "$(jq -c .owner_file <<<"$_GWP_AFFECTED")" before)"
+    after="$(claude_route_changed "$(jq -c .owner_file <<<"$_GWP_AFFECTED")" after)"
   fi
   jq -c --arg before "$before" --arg after "$after" --argjson lines "$_CLAUDE_ROUTE_ALIAS_LINES" '
     # nothing of his changes and only alias lines are added: the aliases he has no line for, by name
@@ -3729,6 +3739,11 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   _gwp_say "$_GWA_WINDOW"
   _gwa_say_list "The apply would stop serving these - each is named, with what happens to it:"
   _gwa_say_claude
+  # why it cannot be applied now is the first refusal of the list too, so the Accounts page shows it with the list; and there is no sum
+  if [ -n "$notnow" ]; then
+    _GWP_CONFIRM="" _GWP_NEEDS=false
+    [ "$_GWP_JSON" != 1 ] || _GWP_AFFECTED="$(jq -c --arg w "$notnow" '.refusals = [{name: "not now", text: ("This cannot be applied now, because: " + ($w | gsub("\n"; "; ")))}] + .refusals' <<<"$_GWP_AFFECTED")"
+  fi
   if [ "$(jq '.refusals | length' <<<"$_GWP_AFFECTED")" -gt 0 ]; then
     [ "$(jq '[.refusals[] | select(.name != "the running agents")] | length' <<<"$_GWP_AFFECTED")" = 0 ] \
       || _gwp_say "Refused: a Claude Code agent of a workspace that bills a pool would be paid for by another account, or by the box's own login:"
@@ -3742,7 +3757,7 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   if [ "$dry" = 1 ]; then
     _gwp_say "  then: write $(gateway_pools_applied_file), rewrite $(gateway_config_file) with force-model-prefix: true (an unprefixed claude id is refused), forget the kept model catalog"
     _gwp_say "  dry run: nothing was changed"
-    [ -z "$notnow" ] || { _GWP_CONFIRM="" _GWP_NEEDS=false; return 1; }
+    [ -z "$notnow" ] || return 1
     return 0
   fi
   # THE OWNER'S WORD ON THE LIST: --confirm must name the list shown, by its sum, whatever the list holds. A list with a run,

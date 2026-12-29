@@ -12,12 +12,19 @@ F3="claude-d00d0001-solo@example.com.json"
 # The box with the seats and two pools, applied. Prints nothing; rc 1 when the apply fails.
 _gu_setup() {
   _gw_setup
+  export CLAUDE_CONFIG_DIR="$T/claude"
   cmd_gateway install --no-start >/dev/null
   _gw_seats_fixture "$(gateway_auth_dir)"
   _gw_two_pools
   _gw_door_bin_stub
 }
 _gu_apply() { local out; out="$(cmd_gateway pools --apply 2>&1)" || { printf "%s\n" "$out"; return 1; }; } # its words, when it fails
+# His settings file as the apply left it: a model line on the pool, with a token that no output may print (b322).
+_gu_owner_pooled() {
+  mkdir -p "$CLAUDE_CONFIG_DIR"
+  printf '{"model":"work/claude-opus-5-6","env":{"ANTHROPIC_BASE_URL":"%s","ANTHROPIC_AUTH_TOKEN":"%s","ANTHROPIC_DEFAULT_OPUS_MODEL":"work/claude-opus-5-6"}}\n' \
+    "$(gateway_url)" "$GW_FIXTURE_SECRET" >"$CLAUDE_CONFIG_DIR/settings.json"
+}
 _gu_prefix() { jq -r '.prefix // ""' "$(gateway_auth_dir)/$1"; }
 _gu_patch_names() { # the names of the PATCHes sent since the file was emptied
   jq -sr '.[].name' "$T/curl.body" 2>/dev/null || true
@@ -77,6 +84,84 @@ test_gateway_pools_undo_restores_every_prefix_and_the_config_and_removes_the_rec
   [ ! -e "$(gateway_pools_applied_file)" ] || { echo "the applied file is still there"; _gw_teardown; return 1; }
   [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the undo record is still there"; _gw_teardown; return 1; }
   assert_contains "$out" "old names are served again"
+  _gw_teardown
+}
+
+# --- b322: the owner's file after the undo: its lines are named, in the apply's shape, after the agents; nothing is written ---
+
+# The dry run names the lines to put back and the sessions' words, and changes nothing.
+test_gateway_pools_undo_dry_run_names_the_owner_file_lines_and_the_sessions() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_owner_pooled
+  local out rc=0
+  out="$("$CEL_ROOT/bin/cel" gateway pools --undo --dry-run 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "the dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "Your Claude Code settings file ($CLAUDE_CONFIG_DIR/settings.json) names pool models" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_contains "$out" '"model": "work/claude-opus-5-6"' || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_contains "$out" '"model": "claude-opus-5-6"' || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_contains "$out" '"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6"' || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_contains "$out" "is started again" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  ! grep -q "$GW_FIXTURE_SECRET" <<<"$out" || { echo "a token was printed"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" work || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# The real undo names the lines after its own words, ends 0, and leaves his file as it is.
+test_gateway_pools_undo_names_the_owner_file_lines_after_the_undo_and_writes_nothing_to_his_file() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_owner_pooled
+  local out rc=0 before
+  before="$(cat "$CLAUDE_CONFIG_DIR/settings.json")"
+  out="$("$CEL_ROOT/bin/cel" gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "undo failed: $out"; _gw_teardown; return 1; }
+  assert_contains "${out%%Your Claude Code*}" "old names are served again" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_contains "$out" '"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6"' || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_eq "$(cat "$CLAUDE_CONFIG_DIR/settings.json")" "$before" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# A file that needs nothing says so in one line, and asks for no session.
+test_gateway_pools_undo_says_a_file_that_needs_nothing_in_one_line() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  mkdir -p "$CLAUDE_CONFIG_DIR"
+  printf '{"env":{"ANTHROPIC_BASE_URL":"%s","ANTHROPIC_DEFAULT_OPUS_MODEL":"claude-opus-5-6"}}\n' "$(gateway_url)" >"$CLAUDE_CONFIG_DIR/settings.json"
+  local out
+  out="$("$CEL_ROOT/bin/cel" gateway pools --undo --dry-run 2>&1)"
+  assert_contains "$out" "Your Claude Code settings file ($CLAUDE_CONFIG_DIR/settings.json) needs nothing after the undo" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  ! grep -q 'is started again' <<<"$out" || { echo "a file that needs nothing names sessions"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# An unreadable file: cel says it cannot tell, and the undo still ends 0 and has undone.
+test_gateway_pools_undo_says_it_cannot_tell_about_an_unreadable_file_and_still_undoes() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  mkdir -p "$CLAUDE_CONFIG_DIR"
+  printf '{ not json' >"$CLAUDE_CONFIG_DIR/settings.json"
+  local out rc=0
+  out="$("$CEL_ROOT/bin/cel" gateway pools --undo --yes 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "undo failed on an unreadable file: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "cel cannot tell" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_contains "$out" "old names are served again" || { printf '%s\n' "$out"; _gw_teardown; return 1; }
+  assert_eq "$(_gu_prefix "$F1")" "" || { _gw_teardown; return 1; }
+  [ ! -e "$(gateway_pools_undo_file)" ] || { echo "the undo record is still there"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
+# The JSON carries the same object under owner_file, and no token.
+test_gateway_pools_undo_json_carries_the_owner_file_as_owner_file() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_owner_pooled
+  local js rc=0
+  js="$("$CEL_ROOT/bin/cel" gateway pools --undo --dry-run --json)" || rc=$?
+  [ "$rc" = 0 ] || { echo "json dry run failed: $js"; _gw_teardown; return 1; }
+  assert_eq "$(jq -Sc '.owner_file | [.state, .wants, .top_model, .top_after, .after.ANTHROPIC_DEFAULT_OPUS_MODEL]' <<<"$js")" \
+    '["ok","lines","work/claude-opus-5-6","claude-opus-5-6","claude-opus-5-6"]' || { echo "$js"; _gw_teardown; return 1; }
+  ! grep -q "$GW_FIXTURE_SECRET" <<<"$js" || { echo "a token was printed"; _gw_teardown; return 1; }
   _gw_teardown
 }
 

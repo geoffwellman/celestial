@@ -23,15 +23,15 @@
 # An account changed since the apply, one added since, and one gone are named and left alone. A second run finds the record
 # and finishes the work the first did not: every step is safe to run again.
 
-_GWU_JSON=0 _GWU_REFUSED="" _GWU_ROWS='[]' _GWU_RESTARTS='[]'
+_GWU_JSON=0 _GWU_REFUSED="" _GWU_ROWS='[]' _GWU_RESTARTS='[]' _GWU_OWNER=null
 _gwu_say() { [ "$_GWU_JSON" = 1 ] || printf '%s\n' "$1"; }
 _gwu_ok() { [ "$_GWU_JSON" = 1 ] || c_ok "$1"; }
 _gwu_err() { if [ "$_GWU_JSON" = 1 ]; then [ -n "$_GWU_REFUSED" ] || _GWU_REFUSED="$1"; else c_err "$1"; fi; }
 _gwu_json() { # <rc>
   [ "$_GWU_JSON" = 1 ] || return 0
   jq -nc --argjson ok "$([ "$1" = 0 ] && echo true || echo false)" --argjson accounts "$_GWU_ROWS" \
-    --argjson restart "$_GWU_RESTARTS" --arg refused "$_GWU_REFUSED" \
-    '{ok: $ok, applied: false, accounts: $accounts, restart: $restart, refused: (if $refused == "" then null else $refused end)}'
+    --argjson restart "$_GWU_RESTARTS" --arg refused "$_GWU_REFUSED" --argjson owner "$_GWU_OWNER" \
+    '{ok: $ok, applied: false, accounts: $accounts, restart: $restart, owner_file: $owner, refused: (if $refused == "" then null else $refused end)}'
 }
 
 # The by-hand words, for a record that is missing or unreadable: what to put back, without the command.
@@ -196,6 +196,42 @@ _gwu_say_restarts() {
   while IFS= read -r t; do _gwu_say "  $t"; done < <(jq -r '.[].text' <<<"$_GWU_RESTARTS")
 }
 
+# THE OWNER'S CLAUDE CODE FILE AFTER THE UNDO (b322): what it needs once the plain names are served again (claude_route_owner_back, asked
+# on the prefixes kept), read only. A look that fails is "cannot tell", and never changes the undo. Sets _GWU_OWNER (JSON).
+_gwu_owner_look() { # <kept prefixes json>
+  declare -F claude_route_owner_back >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
+  _GWU_OWNER="$(claude_route_owner_back "$1" 2>/dev/null)" && [ -n "$_GWU_OWNER" ] \
+    || _GWU_OWNER='{"path":null,"state":"unreadable","wants":null}'
+}
+# The file in words: one line when it needs nothing or cannot be read; otherwise the old lines, the new ones in the apply's shape, the
+# keys cel cannot read, and what the open sessions need.
+_gwu_say_owner() {
+  local -; set +e # a word that cannot be said never ends an undo that is done
+  local path st wants l sessions
+  path="$(jq -r '.path // ""' <<<"$_GWU_OWNER")"; st="$(jq -r '.state // ""' <<<"$_GWU_OWNER")"
+  wants="$(jq -r '.wants // ""' <<<"$_GWU_OWNER")"
+  case "$st" in
+    absent) _gwu_say "Your Claude Code settings file ($path) needs nothing: there is no such file."; return 0 ;;
+    unreadable) _gwu_say "Your Claude Code settings file${path:+ ($path)} cannot be read, so cel cannot tell which of its lines the undo leaves wrong."; return 0 ;;
+  esac
+  if [ -z "$wants" ]; then _gwu_say "Your Claude Code settings file ($path) needs nothing after the undo: its lines are served as they are."; return 0; fi
+  if [ "$(jq -r .before_block <<<"$_GWU_OWNER")" != "{}" ]; then
+    if [ "$wants" = door ]; then
+      _gwu_say "Your Claude Code settings file ($path) sends to the gateway's door, which refuses plain names. Its address and its key go back to the gateway's too (key $(jq -r '.key.name // "apiKeyHelper"' <<<"$_GWU_OWNER"): the key is not shown here). These lines are now:"
+    else
+      _gwu_say "Your Claude Code settings file ($path) names pool models that the gateway serves only with their pool. These lines are now:"
+    fi
+    while IFS= read -r l; do _gwu_say "  $l"; done < <(jq -r .before_block <<<"$_GWU_OWNER")
+    _gwu_say "Put back these lines, and leave every other line as it is:"
+    while IFS= read -r l; do _gwu_say "  $l"; done < <(jq -r .after_block <<<"$_GWU_OWNER")
+  fi
+  if [ "$(jq '.strange | length' <<<"$_GWU_OWNER")" -gt 0 ]; then
+    _gwu_say "Cel cannot read the model on $(jq -r '.strange | join(", ")' <<<"$_GWU_OWNER"), so it gives no line for it: check it by hand."
+  fi
+  sessions="$(jq -r .sessions <<<"$_GWU_OWNER")"
+  _gwu_say "$sessions"
+}
+
 # A PATCH that is done, written down in the record (the accounts put back so far).
 _gwu_mark_done() { # <undo file> <account id>
   local tmp
@@ -275,10 +311,12 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
   _gwu_say_list
   todo="$(jq '[.[] | select(.action == "restore")] | length' <<<"$_GWU_ROWS")"
   kept="$(_gwu_kept)"
+  _gwu_owner_look "$kept"
   if [ "$dry" = 1 ]; then
     _gwu_say "then: switch force-model-prefix off on the running gateway, write the config, put back $todo prefix(es), forget the kept model catalog, then read the served names and remove $u once they are the names of before"
     _gwu_restarts "$kept" "$applied"
     _gwu_say_restarts
+    _gwu_say_owner
     _gwu_say "dry run: nothing was changed"
     _gwu_json 0
     return 0
@@ -343,6 +381,7 @@ _gwu_run() { # [--dry-run] [--json] [--yes]
     _gwu_ok "undone: the old names are served again - a bare claude id, and each account's own prefix"
     _gwu_restarts "$kept" "$applied"
     _gwu_say_restarts
+    _gwu_say_owner
     _gwu_json 0
     return 0
   fi

@@ -180,6 +180,30 @@ role_profiles:
   _gw_teardown
 }
 
+# b322: the owner's file after an undo, for the page. Carried by the --live read only, and only while the pools are not applied and
+# the file wants a line back; the steward's read (no --live) never carries it.
+test_gateway_pools_json_live_carries_owner_file_back_only_when_not_applied_and_wanted() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  _gw_door_bin_stub
+  _gw_two_pools
+  export CLAUDE_CONFIG_DIR="$T/claude"; mkdir -p "$CLAUDE_CONFIG_DIR"
+  printf '{"env":{"ANTHROPIC_BASE_URL":"%s","ANTHROPIC_DEFAULT_OPUS_MODEL":"work/claude-opus-5-6"}}\n' "$(gateway_url)" >"$CLAUDE_CONFIG_DIR/settings.json"
+  local js
+  js="$(gateway_pools_json --live)" || { echo "--live failed"; _gw_teardown; return 1; }
+  assert_eq "$(jq -r '[.applied, .owner_file_back.wants] | join(" ")' <<<"$js")" "false lines" || { echo "$js"; _gw_teardown; return 1; }
+  assert_contains "$(jq -r .owner_file_back.after_block <<<"$js")" '"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6"' || { _gw_teardown; return 1; }
+  assert_eq "$(gateway_pools_json | jq 'has("owner_file_back")')" false || { echo "the steward's read carried it"; _gw_teardown; return 1; }
+  assert_eq "$(gateway_pools_json --pools-only | jq 'has("owner_file_back")')" false || { _gw_teardown; return 1; }
+  printf '{"env":{"ANTHROPIC_BASE_URL":"%s","ANTHROPIC_DEFAULT_OPUS_MODEL":"claude-opus-5-6"}}\n' "$(gateway_url)" >"$CLAUDE_CONFIG_DIR/settings.json"
+  assert_eq "$(gateway_pools_json --live | jq 'has("owner_file_back")')" false || { echo "a file that needs nothing was carried"; _gw_teardown; return 1; }
+  printf '{"env":{"ANTHROPIC_BASE_URL":"%s","ANTHROPIC_DEFAULT_OPUS_MODEL":"work/claude-opus-5-6"}}\n' "$(gateway_url)" >"$CLAUDE_CONFIG_DIR/settings.json"
+  mkdir -p "$(gateway_state_dir)"; : >"$(gateway_pools_applied_file)"
+  assert_eq "$(gateway_pools_json --live | jq 'has("owner_file_back")')" false || { echo "applied pools carried it"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 # The JSON a dashboard reads: accounts with their pool, the pools and their
 # members, every workspace on the box with its mapped pool, the pool it gets
 # and where that comes from, and whether pools are applied. Read-only, so an

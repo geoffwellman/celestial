@@ -76,6 +76,17 @@ export interface PoolUsage {
   }[]
 }
 
+export interface OwnerFileBack {
+  path: string
+  wants: "lines" | "door" | "strange"
+  // cel's own shaping of the lines that change, before and after (the apply's shape): JSON text, indented
+  before_block: string
+  after_block: string
+  strange: string[]
+  key: { name: string; after: string } | null
+  sessions: string
+}
+
 export interface AccountsFeed {
   at: string
   saved?: boolean
@@ -96,6 +107,8 @@ export interface AccountsFeed {
   applying_cut?: boolean
   // a hold on the apply (b318, cel gateway pools hold): cel's own words for who placed it and why
   hold?: { text: string } | null
+  // after an undo (b322): the owner's Claude Code file names pool models that go back to plain names; cel's own blocks, never a token or key
+  owner_file_back?: OwnerFileBack | null
   faults: Fault[]
   warnings: Fault[]
   default_pool: string | null

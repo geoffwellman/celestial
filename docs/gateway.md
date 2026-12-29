@@ -711,6 +711,11 @@ A run cut short leaves `pools-undo.json` behind; the next `cel gateway pools
 here needs a model, an agent or the dashboard: the old names are served again as
 soon as the config and the prefixes are back, and the command says when.
 
+Your own Claude Code settings file (`~/.claude/settings.json`) is read too, and the undo names the lines of it that go back to plain names:
+a model line on a pool that no account keeps, which the gateway now refuses with a 400. A file that sends to the door also needs its address
+and its key back to the gateway's, since the door refuses a plain name; the key is named, never shown. Nothing is written to that file: put
+the named lines back yourself, then start each open Claude Code session again (`claude --continue` or `--resume`): `/model` does not bring a refused session back.
+
 The door is not used after an undo: a launch goes to the gateway itself with its
 key, as before the pools. The door service keeps running and stands idle; its code
 and its policy are untouched. An agent still sending through it names a pool the
