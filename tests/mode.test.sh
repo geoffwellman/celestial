@@ -323,6 +323,31 @@ test_mode_waiter_says_a_restart_that_never_came() {
   [ -z "$bad" ] || { echo "wrong:$bad"; cut -c1-600 <<<"$box"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# The owner restarts core himself (--force) while a waiter still stands: working, a new program, quiet twice. The waiter ends and
+# starts nothing; with the program it was asked to restart it does start one. The status comes from the real roster reading.
+test_mode_waiter_ends_when_the_agent_was_started_again_meanwhile() {
+  _mws
+  local bad="" now="$BASHPID" old; now="$(_shim_pid_start "$now")"; old=$((now - 1))
+  _run_core_dir() { printf '%s/core' "$T"; }
+  _row() { jq -nc --arg n "$1" --arg c "$2" --arg s "$3" --arg b "$4" '{result:{agents:[{name:$n,cwd:$c,agent_status:$s,pid_start:$b}]}}'; }
+  cel_agent_list() { local r; r="$(head -1 "$T/roster")"; sed -i 1d "$T/roster"; printf '%s' "$r"; }
+  _mode_start() { echo "$1" >> "$T/starts"; }; _mode_not_back() { echo "$1" >> "$T/said"; }
+  : > "$T/starts"; : > "$T/said"
+  _run_it() { CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 "$@" >/dev/null 2>&1 || bad="$bad [$1 ended with an error]"; }
+  local c="$T/core" n d; n="$(_run_agent_name bundle/orch)"; d="$(ws_product_dir "$T" bundle)"
+  { _row core "$c" working "$old"; _row core "$c" working $((now + 1)); _row core "$c" idle $((now + 1)); _row core "$c" idle $((now + 1)); } > "$T/roster"
+  _run_it _here_core_restart_when_idle
+  { _row "$n" "$d" working "$old"; _row "$n" "$d" idle $((now + 1)); _row "$n" "$d" idle $((now + 1)); } > "$T/roster"
+  _run_it _mode_restart_when_idle "$T" bundle
+  [ ! -s "$T/starts" ] || bad="$bad [restarted a second time: $(paste -sd, "$T/starts")]"
+  [ ! -s "$T/said" ] || bad="$bad [reported as not back]"
+  { _row core "$c" working "$old"; _row core "$c" idle "$old"; _row core "$c" idle "$old"; } > "$T/roster"
+  _run_it _here_core_restart_when_idle
+  { _row "$n" "$d" idle ""; _row "$n" "$d" idle ""; } > "$T/roster"   # a start time nobody knows changes nothing
+  _run_it _mode_restart_when_idle "$T" bundle
+  assert_eq "$(paste -sd, "$T/starts")" core,orchestrator || bad="$bad [the restart that was asked for]"
+  rm -rf "$T"; [ -z "$bad" ] || { echo "wrong:$bad"; return 1; }
+}
 # herdr not answering is not "the agent is gone": ask again, decide nothing.
 test_mode_waiter_treats_an_unreadable_roster_as_no_answer() {
   _mws
