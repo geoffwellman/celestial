@@ -274,9 +274,47 @@ EOF
   assert_contains "$(_bs_said)" "It says: claude-opus-5-5: quota, tried again at 2031-01-01 13:00; gpt-6.1-sol: model_not_supported, tried again at 2031-01-01 12:00." || { _bs_said; _gw_down; return 1; }
   [[ "$out$(_bs_said)" != *made-up* ]] || { echo "the key was printed"; _gw_down; return 1; }
   # one more name gone, without a word from the gateway, in a run that never served it: the catalog is missing after all
-  printf '%s\n' claude-fable-5-1 claude-sonnet-5-5 > "$T/served"
+  _gw_boot; printf '%s\n' claude-fable-5-1 claude-sonnet-5-5 > "$T/served"
   _gw_tick >/dev/null 2>&1
   assert_eq "$(_gw_restarts)" 1 || { echo "a name nobody explains was not mended"; _gw_down; return 1; }
+  _gw_down
+}
+
+# A gateway that started anew and rests one model: a name it did serve since, and loses later, is a loss within that run too, and no
+# restart. The one restart is one: a tick in which nothing is to be mended does not give a second.
+test_a_loss_within_a_later_run_restarts_nothing_and_the_one_restart_stays_one() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  printf 'made-up' > "$T/gateway/management-key"; chmod 600 "$T/gateway/management-key"
+  local rests='{"files":[{"name":"a","cooldowns":[{"scope":"model","model_key":"gpt-6.1-sol","reason":"model_not_supported","retry_at":"2031-01-01T12:00:00Z"}]}]}'
+  _gw_boot; printf '%s' "$rests" > "$T/accounts"; grep -v gpt-6.1-sol "$T/catalog" > "$T/served"
+  _gw_tick >/dev/null 2>&1
+  grep -v 'gpt-6.1-sol\|claude-sonnet-5-5' "$T/catalog" > "$T/served"
+  _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 0 || { echo "a loss within the later run was restarted"; _gw_down; return 1; }
+  # a start without the catalog: one restart, which does not bring the name back; then the gateway rests it for a tick, then not
+  rm -f "$T/accounts"; _gw_boot; grep -v gpt-6.1-sol "$T/catalog" > "$T/x"; mv "$T/x" "$T/served"; cp "$T/served" "$T/catalog"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "a start without a name was not mended"; _gw_down; return 1; }
+  printf '%s' "$rests" > "$T/accounts"; _gw_tick >/dev/null 2>&1
+  rm -f "$T/accounts"; _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "restarted a second time"; _gw_down; return 1; }
+  _gw_down
+}
+
+# A record from before the run was kept (every box at the update), short at the first tick: nothing is restarted for it, and the next
+# start without the catalog is mended as ever. A loss that wanted no restart does not count as hours without DNS either.
+test_a_record_without_a_run_restarts_nothing_now_and_is_no_blind_spot_later() {
+  _gw_setup
+  mkdir -p "$T/gateway"; jq -Rn '{ids: [inputs]}' < "$T/catalog" > "$T/gateway/catalog.json"
+  grep -v gpt-6.1-sol "$T/catalog" > "$T/served"
+  _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts) $(jq -r '.since // 0' "$T/gateway/catalog.json")" "0 0" || { _gw_down; return 1; }
+  _gw_boot; rm -f "$T/dns"; cp "$T/builtin" "$T/served"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_bs_records)" 1 || { echo "DNS was called missing for hours at once: $(_bs_said)"; _gw_down; return 1; }
+  touch "$T/dns"; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "a later start without the catalog was not mended"; _gw_down; return 1; }
   _gw_down
 }
 
