@@ -120,6 +120,8 @@ if (applyArgs) {
   }
   const changed = Object.entries(s.config.pools).flatMap(([pool, ids]) => ids.map((id) => `claude ${id}: prefix '${pool}'`));
   if (confirm && confirm !== EMPTY_LIST_SUM) out(applyAnswer({ refused: 'nothing applied: the list changed, or --confirm does not match it', list_changed: true }), 1);
+  // a list cel refuses the apply for: the dry run ends with 1 and carries the list with its refusals
+  if (dry && s.list?.refusals?.length) out(applyAnswer({ refused: `nothing applied: ${s.list.refusals[0].text}`, affected: s.list }), 1);
   if (dry) out(applyAnswer({ ok: true, applied: !!s.applied, changed, affected: s.list ?? EMPTY_LIST }));
   s.applied = true;
   delete s.waits; // an apply puts the saved pools in force, so nothing waits

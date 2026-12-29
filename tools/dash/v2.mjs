@@ -2455,6 +2455,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     cannot_tell: strOf(a.cannot_tell),
     // the omp and pi agents whose launch line had to answer, since their session has not since they started (b309)
     by_line: strOf(a.by_line),
+    // how many running agents cel looked at, so an empty list says it did look
+    looked: isObj(a.looked) ? { agents: COUNT_OF(a.looked.agents), text: strOf(a.looked.text) } : null,
     // the window the owner is told before he presses Apply (b309 a1), the same sentence the dry run prints
     window: strOf(a.window),
     // the owner's own Claude Code, and the agents an apply is refused for
@@ -2474,7 +2476,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     const v = jsonOf(r);
     if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools --apply --dry-run did not answer'); return [502, words, kind]; }
     const a = APPLY_ANSWER(v);
-    if (a.refused) return [403, a.refused];
+    // a list cel refuses the apply for (it could not look at every agent) is shown with its refusals, which take the Apply button away
+    if (a.refused && !a.affected?.refusals.length) return [403, a.refused];
     return [200, JSON.stringify(a)];
   };
   // the owner's apply, on the list he was shown when `confirm` is its sum (cel refuses a list that moved). A list cel needs the

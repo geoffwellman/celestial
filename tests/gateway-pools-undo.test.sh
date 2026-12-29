@@ -506,6 +506,26 @@ test_gateway_pools_undo_names_each_agent_to_restart_core_first_with_its_own_line
   _gw_teardown
 }
 
+# Through the real command, which runs under set -e as this suite does not (tests/gateway-pools-affected.test.sh has the apply's half):
+# agents judged by their launch line were left out of the undo's list there.
+test_the_real_undo_command_says_what_the_function_says() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_agent worker-pi pi '["agent","start","worker-pi","--profile","dev","--model","ompgw-claude/work/claude-opus-5-5"]'
+  _gu_agent worker-omp omp '["agent","start","worker-omp","--profile","dev","--model","celgw/work/claude-opus-5-5"]'
+  _gu_agent worker-codex omp '["agent","start","worker-codex","--model","celgw-codex/gpt-6-sol"]'
+  local out fn n rc=0
+  out="$("$CEL_ROOT/bin/cel" gateway pools --undo --dry-run 2>&1)" || rc=$?
+  fn="$(cmd_gateway pools --undo --dry-run 2>&1)"
+  for n in worker-pi worker-omp worker-codex; do assert_contains "$out" "agent $n (workspace" || { echo "$out"; _gw_teardown; return 1; }; done
+  assert_eq "$rc $(grep -c 'agent worker' <<<"$out")" "0 3" || { _gw_teardown; return 1; }
+  assert_eq "$(grep 'agent worker' <<<"$out")" "$(grep 'agent worker' <<<"$fn")" || { _gw_teardown; return 1; }
+  # one that is lost on the way is said, and the undo goes on
+  fn="$(_gateway_rows_sessions() { head -1; }; cmd_gateway pools --undo --dry-run 2>&1)" || { echo "refused: $fn"; _gw_teardown; return 1; }
+  assert_contains "$fn" "cel agent list shows 3 agents and only 1 could be looked at" || { _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 # An agent list that cannot be read is said, never passed over as "nobody to restart".
 test_gateway_pools_undo_says_that_the_agent_list_cannot_be_read() {
   _gu_setup
