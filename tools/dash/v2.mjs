@@ -2311,6 +2311,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // the names the running gateway serves (b309), as cel reads them once: a state, and the plain claude names it serves
   const SERVED = (s) => (isObj(s) && ['not_applied', 'ok', 'plain', 'unknown'].includes(s.state)
     ? { state: s.state, plain: ckArr(s.plain).map(strOf).filter((x) => x) } : null);
+  // the owner's Claude Code file after an undo (b322, cel's claude_route_owner_back): cel names it only while the pools are not applied and
+  // the file wants a line back. Of it only these pass: the path, the wanted state, cel's own two blocks (the model and address lines that
+  // change, never a token, key or helper), the names of the strange keys, the key's name, and cel's words for the sessions.
+  const OWNER_BACK = (o) => (isObj(o) && strOf(o.path) && ['lines', 'door', 'strange'].includes(o.wants)
+    && typeof o.before_block === 'string' && typeof o.after_block === 'string'
+    ? { path: strOf(o.path), wants: o.wants, before_block: o.before_block, after_block: o.after_block,
+        strange: ckArr(o.strange).filter(isStr), key: isObj(o.key) && strOf(o.key.name) ? { name: strOf(o.key.name), after: strOf(o.key.after) || '' } : null,
+        sessions: strOf(o.sessions) || '' } : null);
   const gatewayStatus = async () => {
     const r = await celBox(['gateway', 'pools', '--json'], '', 60000);
     const v = jsonOf(r);
@@ -2320,6 +2328,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     return { status: {
       set: v.set, ok: v.ok, applied: v.applied, apply_waits: v.apply_waits === true,
       served: SERVED(v.served), applying_cut: v.applying_cut === true,
+      owner_file_back: OWNER_BACK(v.owner_file_back),
       hold: isObj(v.hold) ? { text: strOf(v.hold.text) || 'applying the gateway pools is on hold' } : null,
       faults: v.faults.filter(isObj).map(FAULT), warnings: v.warnings.filter(isObj).map(FAULT),
       default_pool: strOf(v.default_pool), default_overflow: strOf(v.default_overflow),

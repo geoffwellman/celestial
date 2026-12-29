@@ -473,6 +473,23 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
               ))}
             </ul>
           )}
+          {feed.owner_file_back && (
+            <section aria-label="Your Claude Code settings file" className="ac-warn">
+              <p>
+                In {feed.owner_file_back.path}, these names are served only once the pools are applied: apply, or put these lines back.
+              </p>
+              {feed.owner_file_back.wants === "door" && (
+                <p>
+                  Its address and its key go back to the gateway's too (key {feed.owner_file_back.key?.name ?? "apiKeyHelper"}: not shown here).
+                </p>
+              )}
+              {feed.owner_file_back.after_block !== "{}" && <pre>{feed.owner_file_back.after_block}</pre>}
+              {feed.owner_file_back.strange.length > 0 && (
+                <p>Cel cannot read the model on {feed.owner_file_back.strange.join(", ")}, so it gives no line for it: check it by hand.</p>
+              )}
+              <p>{feed.owner_file_back.sessions}</p>
+            </section>
+          )}
         </section>
       )}
       {feed && current && (

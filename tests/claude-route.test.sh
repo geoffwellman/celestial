@@ -642,3 +642,103 @@ test_no_claude_route_surface_prints_a_token() {
   ! grep -q "$_cr_secret" <<<"$all" || { echo "a token was printed"; _cr_teardown; return 1; }
   _cr_teardown
 }
+
+# --- b322: his file after an undo (claude_route_owner_back, asked on the prefixes the undo keeps) ---
+
+# A POOL NO ACCOUNT KEEPS COMES OFF HIS LINES. The pool's name goes; the id stays, with a level in brackets and [1m] behind it; a
+# model on a kept pool stays as it is. His token is in no output.
+test_owner_back_takes_an_unkept_pool_off_his_lines_and_keeps_brackets() {
+  _cr_setup
+  _cr_owner "{\"model\":\"work/claude-opus-5-6[1m]\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\",\"ANTHROPIC_AUTH_TOKEN\":\"$_cr_secret\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"work/claude-opus-5-6(high)[1m]\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"personal/claude-haiku-5-5\",\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"claude-sonnet-5-6\"}}"
+  local out
+  out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+  assert_eq "$(jq -c '[.state, .wants, .top_model, .top_after]' <<<"$out")" '["ok","lines","work/claude-opus-5-6[1m]","claude-opus-5-6[1m]"]' || { echo "$out"; _cr_teardown; return 1; }
+  assert_eq "$(jq -Sc '[.before, .after]' <<<"$out")" \
+    '[{"ANTHROPIC_DEFAULT_HAIKU_MODEL":"personal/claude-haiku-5-5","ANTHROPIC_DEFAULT_OPUS_MODEL":"work/claude-opus-5-6(high)[1m]"},{"ANTHROPIC_DEFAULT_HAIKU_MODEL":"claude-haiku-5-5","ANTHROPIC_DEFAULT_OPUS_MODEL":"claude-opus-5-6(high)[1m]"}]' \
+    || { echo "$out"; _cr_teardown; return 1; }
+  ! grep -q "$_cr_secret" <<<"$out" || { echo "the token was printed"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# A POOL THE GATEWAY STILL SERVES STAYS, AND ONLY THE LINE ON A POOL NO ACCOUNT KEEPS CHANGES.
+test_owner_back_keeps_a_pool_the_gateway_still_serves() {
+  _cr_setup
+  _cr_owner "{\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"work/claude-opus-5-6\",\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"personal/claude-sonnet-5-6\"}}"
+  local out
+  out="$(claude_route_owner_back '["work"]')" || { echo "$out"; _cr_teardown; return 1; }
+  assert_eq "$(jq -Sc '[.wants, .before, .after]' <<<"$out")" \
+    '["lines",{"ANTHROPIC_DEFAULT_SONNET_MODEL":"personal/claude-sonnet-5-6"},{"ANTHROPIC_DEFAULT_SONNET_MODEL":"claude-sonnet-5-6"}]' || { echo "$out"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# AN ALIAS AND A PLAIN ID STAY AS THEY ARE. A pool in front of an alias goes like any other pool: the alias is what is left.
+test_owner_back_leaves_an_alias_and_a_plain_id_and_takes_the_pool_off_an_alias() {
+  _cr_setup
+  _cr_owner "{\"model\":\"opus\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"opus[1m]\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"claude-haiku-5-5\"}}"
+  local out
+  out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+  assert_eq "$(jq -Sc '[.wants, .before, .after, .top_model, .top_after]' <<<"$out")" '[null,{},{},"opus","opus"]' || { echo "$out"; _cr_teardown; return 1; }
+  _cr_owner "{\"model\":\"personal/opus\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\"}}"
+  out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+  assert_eq "$(jq -c '[.wants, .top_model, .top_after]' <<<"$out")" '["lines","personal/opus","opus"]' || { echo "$out"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# A FILE ON THE DOOR NEEDS ITS ADDRESS AND ITS KEY BACK TOO, since the door refuses a plain name. The address is shown; the key is
+# named, and the helper that prints it is in no output.
+test_owner_back_sends_a_door_file_back_to_the_gateway_address_and_key_not_shown() {
+  _cr_setup
+  _cr_owner "{\"apiKeyHelper\":\"cat /home/owner/door-token-secret-path\",\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_door)\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"work/claude-opus-5-6\"}}"
+  local out
+  out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+  assert_eq "$(jq -Sc '[.wants, .before.ANTHROPIC_BASE_URL, .after.ANTHROPIC_BASE_URL, .key.name]' <<<"$out")" \
+    "[\"door\",\"$(_cr_door)\",\"$(_cr_gateway)\",\"apiKeyHelper\"]" || { echo "$out"; _cr_teardown; return 1; }
+  assert_contains "$(jq -r .after_block <<<"$out")" "\"ANTHROPIC_BASE_URL\": \"$(_cr_gateway)\"" || { echo "$out"; _cr_teardown; return 1; }
+  ! grep -q 'door-token-secret-path' <<<"$out" || { echo "the key's helper was printed"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# A FILE THAT DOES NOT SEND TO THE GATEWAY OR ITS DOOR IS NOT CHANGED BY AN UNDO: its own login, another address and another provider
+# name nothing.
+test_owner_back_names_nothing_for_a_file_that_does_not_send_to_the_gateway_or_its_door() {
+  _cr_setup
+  local file out
+  while IFS= read -r file; do
+    _cr_owner "$file"
+    out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+    assert_eq "$(jq -Sc '[.state, .wants, .before, .after, .strange, .key]' <<<"$out")" '["ok",null,{},{},[],null]' \
+      || { echo "$file: $out"; _cr_teardown; return 1; }
+  done <<EOF
+{"model":"work/opus","env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"work/claude-opus-5-6"}}
+{"model":"work/opus","env":{"ANTHROPIC_BASE_URL":"https://example.test/v1","ANTHROPIC_DEFAULT_OPUS_MODEL":"work/claude-opus-5-6"}}
+{"env":{"ANTHROPIC_BASE_URL":"$(_cr_gateway)","CLAUDE_CODE_USE_BEDROCK":"1","ANTHROPIC_DEFAULT_OPUS_MODEL":"work/claude-opus-5-6"}}
+EOF
+  _cr_teardown
+}
+
+# A NAME CEL CANNOT READ IS STRANGE: named, with no line given for it. The other lines still come.
+test_owner_back_names_a_name_cel_cannot_read_and_gives_it_no_line() {
+  _cr_setup
+  _cr_owner "{\"env\":{\"ANTHROPIC_BASE_URL\":\"$(_cr_gateway)\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"personal/claude-fable-5-dd-0\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"personal/claude-haiku-5-5\"}}"
+  local out
+  out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+  assert_eq "$(jq -Sc '[.wants, .strange, (.after | has("ANTHROPIC_DEFAULT_OPUS_MODEL")), .after.ANTHROPIC_DEFAULT_HAIKU_MODEL]' <<<"$out")" \
+    '["strange",["ANTHROPIC_DEFAULT_OPUS_MODEL"],false,"claude-haiku-5-5"]' || { echo "$out"; _cr_teardown; return 1; }
+  _cr_teardown
+}
+
+# ABSENT AND UNREADABLE ARE SAID AS THEY ARE AND NAME NOTHING: an absent file needs nothing; an unreadable one is one cel cannot tell about.
+test_owner_back_says_absent_and_unreadable_and_names_nothing() {
+  _cr_setup
+  local out
+  rm -f "$CLAUDE_CONFIG_DIR/settings.json"
+  out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+  assert_eq "$(jq -c '[.state, .wants]' <<<"$out")" '["absent",null]' || { echo "$out"; _cr_teardown; return 1; }
+  local bad
+  for bad in '{ not json' '{"model":"work/opus"} {}' '[]' ''; do
+    printf '%s' "$bad" >"$CLAUDE_CONFIG_DIR/settings.json"
+    out="$(claude_route_owner_back '[]')" || { echo "$out"; _cr_teardown; return 1; }
+    assert_eq "$(jq -c '[.state, .wants]' <<<"$out")" '["unreadable",null]' || { echo "$bad: $out"; _cr_teardown; return 1; }
+  done
+  _cr_teardown
+}

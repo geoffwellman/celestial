@@ -13,6 +13,8 @@
 #   claude_route_billing <route> <model> <workspace pool>   what the request bills: pool:<p> | omp | bare | gone | unpooled | strange | box-login | elsewhere | unknown
 #   claude_route_judge <route> <billing> <workspace pool>   refuse | cut | served | none | unknown, and why it matters
 #   claude_route_owner_report <default pool>                the owner's settings file: its lines as they are and as they would be
+#   claude_route_owner_back <kept prefixes json>            the same file after an undo: the pool names no account keeps, put back (b322)
+#   claude_route_changed <owner object> <before|after>      the lines that change on one side, in the apply's and the undo's shape
 #   claude_route_project_report <workspace dir...>           project settings files that set a route key, by path and key
 
 [ -n "${_CEL_CLAUDE_ROUTE:-}" ] && return 0
@@ -337,6 +339,87 @@ claude_route_owner_report() { # <default pool, may be empty>
   done < <(jq -r '.models[]' <<<"$out")
   if [ "${#odd[@]}" -eq 0 ]; then jq -c 'del(.models) + {strange: []}' <<<"$out"
   else printf '%s\n' "${odd[@]}" | jq -Rnc --argjson o "$out" '[inputs] as $s | $o | del(.models) + {strange: $s, wants: "strange"}'; fi
+}
+
+# THE LINES THAT CHANGE, in one shape for the apply's list and the undo's note (one shape, so the two never say it differently): the
+# side's keys whose value differs from the other side, and the model when it differs. A token, a key or a helper is never in it, not
+# even as dots, so a copied block cannot put dots over a secret. Prints the JSON, indented; "{}" when nothing changes.
+_CLAUDE_ROUTE_CHANGED_JQ='def changed($env; $other; $model; $was): ($env | with_entries(select(.value != $other[.key]))) as $e
+  | (if $model != $was and $model != null then {model: $model} else {} end) + (if $e == {} then {} else {env: $e} end);'
+claude_route_changed() { # <owner file object> <before|after>
+  if [ "$2" = after ]; then jq "$_CLAUDE_ROUTE_CHANGED_JQ"' changed(.after; .before; .top_after; .top_model)' <<<"$1"
+  else jq "$_CLAUDE_ROUTE_CHANGED_JQ"' changed(.before; .after; .top_model; .top_after)' <<<"$1"; fi
+}
+
+# WHAT THE OWNER'S FILE NEEDS AFTER AN UNDO (b322). The undo leaves no pool on a prefix no account keeps, so a model line that names
+# such a pool gets its plain name back; brackets and [1m] stay behind the id; an alias, a plain id and a model on a kept pool stay. A
+# file that sends to the gateway needs its model lines only; one that sends to the door needs its address and its key back to the
+# gateway's too, since the door refuses a plain name (the key is named, never shown). A name cel cannot read is strange: named, no line.
+# Only a file whose address is the gateway or its door can need anything. Read only; nothing is written. A token, a key and a helper
+# are never in the output. Prints {path, state: absent|unreadable|ok, wants: null|lines|door|strange, before, after, top_model,
+# top_after, strange, key, sessions, before_block, after_block}; the blocks are claude_route_changed's shape.
+_CLAUDE_ROUTE_SESSIONS_SAY='An open Claude Code session of yours is refused until the old lines are back and it is started again (claude --continue or --resume): /model does not bring it back, and a new session answers at once.'
+_CLAUDE_ROUTE_BACK_JQ='
+  def unwrapped: sub("^(celgw|celgw-codex|ompgw|ompgw-claude|ompgw-codex|gw)/"; "") | sub("^(omp|anthropic|claude)/"; "");
+  def core: sub("\\[1m\\]$"; "") | sub("\\([^()]*\\)$"; "");
+  def readable: core as $c
+    | ($c | IN("opus", "sonnet", "haiku", "fable", "opusplan", "best", "default", "inherit"))
+      or ($c | test("^(gpt-|codex-|o[0-9])[A-Za-z0-9._:-]*$"))
+      or ($c | test("^claude-[A-Za-z0-9._:-]+$") and (startswith("claude-fable-5-dd-") | not));
+  # a value as the undo leaves it: {to} for the plain name, {strange} for one cel cannot read, {} when it stays
+  def back($kept):
+    if type != "string" or . == "" then {}
+    else plain | unwrapped as $u
+      | (if ($u | contains("/")) then ($u | split("/")[0]) else null end) as $pool
+      | ($u | if $pool == null then . else .[($pool | length) + 1:] end) as $rest
+      | if ($rest | readable | not) then {strange: true}
+        elif $pool == null or ($kept | index($pool)) != null then {}
+        else {to: $rest} end
+    end;
+  def keyset($e; $k): ($e[$k] | type) == "string" and $e[$k] != "";
+  (.env // {}) as $e
+  | ($e.ANTHROPIC_BASE_URL | shown) as $addr
+  | ([$elsewhere[] | select((($e[.] // "") | tostring | length) > 0)] | .[0]) as $provider
+  | (if $provider != null then null elif $addr == $door then "door" elif $addr == $gateway then "gateway" else null end) as $route
+  | ([$mk[] as $k | select(keyset($e; $k)) | {k: $k, raw: $e[$k], b: ($e[$k] | back($kept))}]) as $envs
+  | (if (.model | type) == "string" and .model != "" then {raw: .model, b: (.model | back($kept))} else null end) as $top
+  | ([$envs[] | select(.b.to != null)]) as $moved
+  | ([$envs[] | select(.b.strange == true) | .k] + (if $top != null and $top.b.strange == true then ["model"] else [] end)) as $strange
+  | ($moved | map({key: .k, value: .raw}) | from_entries) as $bef
+  | ($moved | map({key: .k, value: .b.to}) | from_entries) as $aft
+  | (if $top != null and $top.b.to != null then $top.b.to else ($top.raw // null) end) as $top_after
+  | (if $route == null then {} else {
+      wants: (if $route == "door" then "door" elif ($strange | length) > 0 then "strange"
+              elif (($moved | length) > 0 or ($top != null and $top.b.to != null)) then "lines" else null end),
+      before: ($bef + (if $route == "door" then {ANTHROPIC_BASE_URL: $addr} else {} end)),
+      after: ($aft + (if $route == "door" then {ANTHROPIC_BASE_URL: $gateway} else {} end)),
+      top_model: ($top.raw // null), top_after: $top_after, strange: $strange,
+      key: (if $route != "door" then null else {
+        name: (if ((.apiKeyHelper // "") | tostring | length) > 0 then "apiKeyHelper"
+               elif keyset($e; "ANTHROPIC_AUTH_TOKEN") then "ANTHROPIC_AUTH_TOKEN"
+               elif keyset($e; "ANTHROPIC_API_KEY") then "ANTHROPIC_API_KEY"
+               else "apiKeyHelper" end),
+        after: "the gateway'"'"'s key, not shown"} end)} end) as $r
+  | {path: $p, state: "ok", wants: null, before: {}, after: {}, top_model: null, top_after: null, strange: [], key: null}
+    + $r + {sessions: $s}'
+
+claude_route_owner_back() { # <kept prefixes json>
+  declare -F gateway_door_url >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway.sh"
+  local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" kept="${1:-[]}" out
+  local none='{path: $p, state: $st, wants: null, before: {}, after: {}, top_model: null, top_after: null, strange: [], key: null,
+    sessions: $s, before_block: "{}", after_block: "{}"}'
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    jq -nc --arg p "$f" --arg st absent --arg s "$_CLAUDE_ROUTE_SESSIONS_SAY" "$none"; return 0
+  fi
+  # one object and nothing after it: two documents would make two answers of one
+  if [ ! -f "$f" ] || [ ! -r "$f" ] || ! jq -es 'length == 1 and (.[0] | type == "object" and ((.env // {}) | type) == "object")' "$f" >/dev/null 2>&1; then
+    jq -nc --arg p "$f" --arg st unreadable --arg s "$_CLAUDE_ROUTE_SESSIONS_SAY" "$none"; return 0
+  fi
+  out="$(jq -c --argjson kept "$kept" --argjson mk "$_CLAUDE_ROUTE_MODEL_KEYS" --argjson elsewhere "$(_claude_route_elsewhere)" \
+    --arg door "$(gateway_door_url)" --arg gateway "$(gateway_url)" --arg p "$f" --arg s "$_CLAUDE_ROUTE_SESSIONS_SAY" \
+    "$_CLAUDE_ROUTE_SHOWN_JQ$_CLAUDE_ROUTE_PLAIN_JQ$_CLAUDE_ROUTE_BACK_JQ" "$f")" && [ -n "$out" ] || return 1
+  jq -c --arg b "$(claude_route_changed "$out" before)" --arg a "$(claude_route_changed "$out" after)" \
+    '. + {before_block: $b, after_block: $a}' <<<"$out" || return 1
 }
 
 # The project settings files of each given workspace (and its repos) that set an address, a token or key, a helper or a model:

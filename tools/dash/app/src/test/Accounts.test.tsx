@@ -931,6 +931,49 @@ test("b318: with no hold the same page can apply", async () => {
   expect(screen.getByRole("button", { name: "Apply" })).not.toHaveAttribute("aria-disabled", "true")
 })
 
+// b322: after an undo, cel names the owner's Claude Code file: the sentence that holds before an apply too, the lines to put back and the
+// sessions' words. No notice when cel names no file; the hold's notice shows beside it.
+const ownerBack = {
+  path: "/home/owner/.claude/settings.json",
+  state: "ok" as const,
+  wants: "lines" as const,
+  before_block: '{\n  "env": {\n    "ANTHROPIC_DEFAULT_OPUS_MODEL": "work/claude-opus-5-6"\n  }\n}',
+  after_block: '{\n  "env": {\n    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6"\n  }\n}',
+  strange: [],
+  key: null,
+  sessions: "An open Claude Code session of yours is refused until the old lines are back and it is started again (claude --continue or --resume): /model does not bring it back, and a new session answers at once.",
+}
+const ownerNotice = () => screen.getByRole("region", { name: "Your Claude Code settings file" })
+
+test("b322: after an undo the page names the owner's file, the lines to put back and the sessions' words", async () => {
+  feed = accountsFeed({ applied: false, owner_file_back: ownerBack })
+  await open()
+  expect(ownerNotice()).toHaveTextContent("In /home/owner/.claude/settings.json, these names are served only once the pools are applied: apply, or put these lines back.")
+  expect(ownerNotice()).toHaveTextContent('"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6"')
+  expect(ownerNotice()).toHaveTextContent("An open Claude Code session of yours is refused until the old lines are back and it is started again")
+})
+
+test("b322: a file on the door says its address and key go back to the gateway's, the key not shown", async () => {
+  feed = accountsFeed({ applied: false, owner_file_back: { ...ownerBack, wants: "door", key: { name: "apiKeyHelper", after: "the gateway's key, not shown" } } })
+  await open()
+  expect(ownerNotice()).toHaveTextContent("Its address and its key go back to the gateway's too")
+  expect(ownerNotice()).toHaveTextContent("apiKeyHelper")
+})
+
+test("b322: no notice when cel names no file", async () => {
+  feed = accountsFeed({ applied: false, owner_file_back: null })
+  await open()
+  expect(screen.queryByRole("region", { name: "Your Claude Code settings file" })).toBeNull()
+  expect(screen.queryByText(/served only once the pools are applied/)).toBeNull()
+})
+
+test("b322: the hold's notice and the file's notice both show", async () => {
+  feed = accountsFeed({ applied: false, ok: true, faults: [], hold: { text: "applying the gateway pools is on hold: a test." }, owner_file_back: ownerBack })
+  await open()
+  expect(screen.getByRole("alert")).toHaveTextContent("ON HOLD: applying the gateway pools is on hold: a test.")
+  expect(ownerNotice()).toHaveTextContent("these names are served only once the pools are applied: apply, or put these lines back.")
+})
+
 test("b309: an apply cut off leaves a line that names both ways out, in the shell's words", async () => {
   feed = accountsFeed({ applied: false, applying_cut: true })
   await open()
