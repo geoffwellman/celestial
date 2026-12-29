@@ -206,7 +206,7 @@ _mode_when_quiet() { # <lock-file> <name> <then-what> -- <status cmd...> -- <rel
   local -a st=() re=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do st+=("$1"); shift; done
   [ $# -gt 0 ] && shift; re=("$@")
-  local status rc quiet=0 waited=0 tries=0 said; _MODE_WHY=""
+  local status rc quiet=0 waited=0 tries=0 gone=0 said; _MODE_WHY=""
   local poll="${CEL_MODE_POLL_SECS:-5}" limit="${CEL_MODE_WAIT_SECS:-7200}" again="${CEL_MODE_AGAIN_SECS:-30}"
   mkdir -p "$(dirname "$lock")"
   exec 8>"$lock"
@@ -214,7 +214,10 @@ _mode_when_quiet() { # <lock-file> <name> <then-what> -- <status cmd...> -- <rel
   while [ "$waited" -lt "$limit" ]; do
     rc=0; status="$("${st[@]}")" || rc=$?
     case "$rc" in
-      1) c_warn "$name is not live any more - $then"; _MODE_WHY="${_MODE_WHY:+$_MODE_WHY; }it is not running any more"; return 0 ;;
+      1) # one look without it is no answer: another restart of it may be between the end of the old one and the start of the new
+         gone=$((gone + 1)); quiet=0
+         if [ "$gone" -lt 2 ]; then sleep "$again"; waited=$((waited + again)); continue; fi
+         c_warn "$name is not live any more - $then"; _MODE_WHY="${_MODE_WHY:+$_MODE_WHY; }it is not running any more"; return 0 ;;
       2) quiet=0 ;;   # the observer stuttered: ask again, decide nothing
       *) case "$status" in idle|done|error) quiet=$((quiet + 1)) ;; *) quiet=0 ;; esac ;;
     esac
@@ -223,8 +226,8 @@ _mode_when_quiet() { # <lock-file> <name> <then-what> -- <status cmd...> -- <rel
       "${re[@]}" >"$said" 2>&1 || rc=$?
       cat "$said"
       if [ "$rc" = 0 ]; then rm -f "$said"; _MODE_WHY=""; return 0; fi
-      # its last words, on one line, without colours
-      _MODE_WHY="$(sed 's/\x1b\[[0-9;]*m//g' "$said" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//' | tail -c 400)"
+      # the line it was refused with (die), else its last one: without colours, and nothing else of what a launch prints
+      _MODE_WHY="$(sed 's/\x1b\[[0-9;]*m//g; s/^[[:space:]]*//; s/[[:space:]]*$//' "$said" | awk 'NF { last = $0 } /^✗ / { die = $0 } END { print (die != "" ? substr(die, index(die, " ") + 1) : last) }' | cut -c1-400)"
       rm -f "$said"; [ -n "$_MODE_WHY" ] || _MODE_WHY="the start failed without a word (exit $rc)"
       tries=$((tries + 1))
       [ "$tries" -lt 4 ] || return "$rc"
@@ -235,14 +238,14 @@ _mode_when_quiet() { # <lock-file> <name> <then-what> -- <status cmd...> -- <rel
     sleep "$poll"; waited=$((waited + poll))
   done
   c_err "$name was not idle within ${limit}s - not restarted; $then"
-  _MODE_WHY="it was busy the whole time ($((limit / 60)) minutes)"
+  _MODE_WHY="${_MODE_WHY:+$_MODE_WHY; then }it was busy the whole time ($((limit / 60)) minutes)"
   return 1
 }
 # A RESTART THAT WAS PROMISED AND DID NOT COME IS SAID WHERE IT IS SEEN WITHOUT THE AGENT: the owner gets a to-do for core, since
 # nobody else can start it; core gets a mail for any other agent. With the reason and the line that starts it by hand.
-_mode_not_back() { # <name> <why> <line>
-  local ws; declare -F registry_names >/dev/null || . "$CEL_ROOT/lib/registry.sh"
-  ws="$(registry_names 2>/dev/null | head -n1 || true)"
+_mode_not_back() { # <name> <why> <line> [the agent's workspace]
+  local ws="${4:-}"; declare -F registry_names >/dev/null || . "$CEL_ROOT/lib/registry.sh"
+  [ -n "$ws" ] || ws="$(registry_names 2>/dev/null | head -n1 || true)"
   if [ "$1" = core ]; then
     CEL_ROLE=core "$CEL_ROOT/bin/cel" decide todo ${ws:+--workspace "$ws"} --urgent --title "Core did not restart" \
       --happened "The restart of core that was asked for did not come. The reason cel gives: $2." \
@@ -252,18 +255,21 @@ _mode_not_back() { # <name> <why> <line>
       --from cel-mode --kind status ${ws:+--workspace "$ws"} >/dev/null
   fi || c_err "could not say that $1 did not restart: $2"
 }
+# THE RELAUNCH IS A PROCESS OF ITS OWN: a refusal inside it (die) ends that process and not the waiter, which has to try again or to
+# tell; and it runs under its own errexit, which a function called with `|| rc=$?` would lose.
+_mode_start() { "$CEL_ROOT/bin/cel" agent start "$@" 8>&-; } # 8: the waiter's lock, not for what it starts
 _mode_relaunch() { # <wsdir> <product> [lane]
   # From the workspace directory, so no registry lookup stands between the
   # waiter and the one launch path that picks the role from `mode:`.
-  if [ -n "${3:-}" ]; then ( cd "$1" && cmd_run solo --product "$2" --lane "$3" --restart )
-  else ( cd "$1" && cmd_run orchestrator --product "$2" --restart ); fi
+  if [ -n "${3:-}" ]; then ( cd "$1" && _mode_start solo --product "$2" --lane "$3" --restart )
+  else ( cd "$1" && _mode_start orchestrator --product "$2" --restart ); fi
 }
 _mode_restart_when_idle() { # <wsdir> <product> [lane]
   local who="$2-orch" lock="$1/.cel/mode-restart-$2.lock" line="cel agent start orchestrator --product $2 --restart" rc=0
   [ -z "${3:-}" ] || { who="$(_run_agent_name "$2/$3")"; lock="$1/.cel/mode-restart-$2.lane-$3.lock"; line="cel agent start solo --product $2 --lane $3 --restart"; }
   _mode_when_quiet "$lock" "$who" "the new mode applies at its next launch" \
     -- _mode_agent_status "$1" "$2" ${3:+"$3"} -- _mode_relaunch "$1" "$2" ${3:+"$3"} || rc=$?
-  [ -z "$_MODE_WHY" ] || _mode_not_back "$who" "$_MODE_WHY" "$line --workspace $(ws_name "$1")"
+  [ -z "$_MODE_WHY" ] || _mode_not_back "$who" "$_MODE_WHY" "$line --workspace $(ws_name "$1")" "$(ws_name "$1")"
   return "$rc"
 }
 

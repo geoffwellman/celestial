@@ -192,7 +192,7 @@ _rec() { printf '%s\n' "$*" >> "$T/launched"; }
 test_mode_lane_waiter_relaunches_the_lane() {
   _mws
   _mode_stub_roster "$T/.cel/solo/bundle/lane-ui" bundle-ui idle
-  cmd_run() { printf '%s\n' "$*" >> "$T/calls"; }
+  _mode_start() { printf '%s\n' "$*" >> "$T/calls"; }
   CEL_MODE_POLL_SECS=0 _mode_restart_when_idle "$T" bundle ui >/dev/null
   assert_eq "$(cat "$T/calls")" "solo --product bundle --lane ui --restart"
   ( cd "$T" && CEL_MODE_LAUNCH=_rec _mode_schedule_restart "$T" bundle ui )
@@ -246,7 +246,7 @@ test_mode_waiter_restarts_after_two_quiet_polls_without_force() {
   local seq="$T/statuses"
   printf 'working\nidle\nworking\nidle\ndone\n' > "$seq"
   _mode_agent_status() { local s; s="$(head -1 "$seq")"; sed -i 1d "$seq"; printf '%s' "$s"; }
-  cmd_run() { printf '%s\n' "$*" >> "$T/calls"; }
+  _mode_start() { printf '%s\n' "$*" >> "$T/calls"; }
   CEL_MODE_POLL_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null
   assert_eq "$(cat "$T/calls")" "orchestrator --product bundle --restart"
   assert_eq "$(wc -l < "$seq" | tr -d ' ')" 0
@@ -255,7 +255,7 @@ test_mode_waiter_restarts_after_two_quiet_polls_without_force() {
 test_mode_waiter_never_restarts_a_blocked_agent() {
   _mws
   _mode_agent_status() { printf blocked; }
-  cmd_run() { echo restarted >> "$T/calls"; }
+  _mode_start() { echo restarted >> "$T/calls"; }
   ! CEL_MODE_POLL_SECS=1 CEL_MODE_WAIT_SECS=3 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 \
     || { echo "waiter reported success over a blocked agent"; rm -rf "$T"; return 1; }
   [ ! -s "$T/calls" ] || { echo "restarted over a pending approval"; rm -rf "$T"; return 1; }
@@ -264,7 +264,7 @@ test_mode_waiter_never_restarts_a_blocked_agent() {
 test_mode_waiter_restarts_an_agent_whose_turn_ended_on_an_error() {
   _mws
   _mode_agent_status() { printf error; }
-  cmd_run() { printf '%s\n' "$*" >> "$T/calls"; }
+  _mode_start() { printf '%s\n' "$*" >> "$T/calls"; }
   CEL_MODE_POLL_SECS=1 CEL_MODE_WAIT_SECS=10 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 || true
   assert_eq "$(cat "$T/calls")" "orchestrator --product bundle --restart"
   rm -rf "$T"
@@ -276,13 +276,13 @@ test_mode_waiter_tries_a_refused_restart_again_once_the_agent_is_quiet() {
   local seq="$T/statuses" rc=0
   printf 'error\nerror\nworking\nerror\nidle\n' > "$seq"
   _mode_agent_status() { local s; s="$(head -1 "$seq")"; sed -i 1d "$seq"; printf '%s' "$s"; }
-  cmd_run() { printf 'left %s\n' "$(wc -l < "$seq" | tr -d ' ')" >> "$T/calls"; [ "$(wc -l < "$T/calls")" -ge 2 ]; }
+  _mode_start() { printf 'left %s\n' "$(wc -l < "$seq" | tr -d ' ')" >> "$T/calls"; [ "$(wc -l < "$T/calls")" -ge 2 ]; }
   CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 || rc=$?
   assert_eq "$rc $(paste -sd, "$T/calls")" "0 left 3,left 0" || { rm -rf "$T"; return 1; }
   # one that is refused each time ends, and says that it failed
   : > "$T/calls"; rc=0
   _mode_agent_status() { printf idle; }
-  cmd_run() { echo refused >> "$T/calls"; return 1; }
+  _mode_start() { echo refused >> "$T/calls"; return 1; }
   CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 || rc=$?
   assert_eq "$rc $(wc -l < "$T/calls" | tr -d ' ')" "1 4" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -295,16 +295,29 @@ test_mode_waiter_says_a_restart_that_never_came() {
   export CEL_INBOX_DIR="$T/inbox" CEL_REGISTRY="$T/said-registry.yaml"; mkdir -p "$CEL_INBOX_DIR"
   printf 'workspaces:\n  bundlews: {path: "%s"}\n' "$T" > "$CEL_REGISTRY"
   _mode_agent_status() { printf idle; }; _here_core_status() { printf error; }; _run_core_dir() { printf '%s/core' "$T"; }
-  cmd_run() { printf '\033[31m  x\033[0m another launch claimed it\n' >&2; return 1; }
+  # the launch itself is refused as it is for real: a `cel` that dies; every other verb is the real one
+  local real="$CEL_ROOT"; mkdir -p "$T/plane/bin"; ln -s "$real/lib" "$T/plane/lib"
+  printf '#!/usr/bin/env bash\nif [ "$1 $2" = "agent start" ]; then echo "$3" >> %q; . %q; echo "a line with a detail"; die "another launch claimed it"; fi\nCEL_ROOT=%q exec %q "$@"\n' \
+    "$T/starts" "$real/lib/common.sh" "$real" "$real/bin/cel" > "$T/plane/bin/cel"; chmod +x "$T/plane/bin/cel"
+  CEL_ROOT="$T/plane"
   CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 && bad="$bad [a failed restart ended with 0]"
   CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _here_core_restart_when_idle >/dev/null 2>&1 && bad="$bad [core: a failed restart ended with 0]"
   box="$(cat "$CEL_INBOX_DIR"/*.jsonl)"
-  jq -se 'any(.[]; .to == "root" and (tostring | contains("The restart of bundle-orch that was asked for did not come. The reason: x another launch claimed it. To start it by hand: cel agent start orchestrator --product bundle --restart")))' <<<"$box" >/dev/null \
+  jq -se 'any(.[]; .to == "root" and (tostring | contains("The restart of bundle-orch that was asked for did not come. The reason: another launch claimed it. To start it by hand: cel agent start orchestrator --product bundle --restart")))' <<<"$box" >/dev/null \
     || bad="$bad [core did not hear of the agent]"
-  jq -se '[.[] | select(.to == "owner" and .todo == true)] | length == 1 and (.[0] | .title == "Core did not restart" and (.happened | contains("x another launch claimed it")) and (.action | contains("cel agent start core --restart")))' <<<"$box" >/dev/null \
+  jq -se '[.[] | select(.to == "owner" and .todo == true)] | length == 1 and (.[0] | .title == "Core did not restart" and (.happened | contains("The reason cel gives: another launch claimed it.")) and (.action | contains("cel agent start core --restart")))' <<<"$box" >/dev/null \
     || bad="$bad [the owner did not hear of core]"
+  assert_eq "$(sort "$T/starts" | uniq -c | tr -s ' ' | paste -sd,)" " 4 core, 4 orchestrator" || bad="$bad [the tries]"
+  # an agent that is away for one look, as during another restart of it, is not reported; one that stays away is
+  rm -f "$CEL_INBOX_DIR"/*; CEL_ROOT="$real"; _mode_start() { return 0; }
+  printf '1\n0\n0\n' > "$T/rcs"; _here_core_status() { local r; r="$(head -1 "$T/rcs")"; sed -i 1d "$T/rcs"; printf idle; return "$r"; }
+  CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _here_core_restart_when_idle >/dev/null 2>&1 || bad="$bad [away for one look]"
+  [ -z "$(ls "$CEL_INBOX_DIR" | grep jsonl)" ] || bad="$bad [an agent away for one look was reported]"
+  _here_core_status() { return 1; }
+  CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _here_core_restart_when_idle >/dev/null 2>&1
+  grep -q 'it is not running any more' "$CEL_INBOX_DIR"/*.jsonl || bad="$bad [an agent that stays away was not reported]"
   # one that comes says nothing more
-  rm -f "$CEL_INBOX_DIR"/*; cmd_run() { return 0; }
+  rm -f "$CEL_INBOX_DIR"/*; _here_core_status() { printf error; }
   CEL_MODE_POLL_SECS=0 _here_core_restart_when_idle >/dev/null 2>&1 || bad="$bad [a restart that came failed]"
   [ -z "$(ls "$CEL_INBOX_DIR" | grep jsonl)" ] || bad="$bad [a restart that came was reported]"
   [ -z "$bad" ] || { echo "wrong:$bad"; cut -c1-600 <<<"$box"; rm -rf "$T"; return 1; }
@@ -315,7 +328,7 @@ test_mode_waiter_treats_an_unreadable_roster_as_no_answer() {
   _mws
   local seq="$T/rcs"; printf '2\n2\n0\n0\n' > "$seq"
   _mode_agent_status() { local r; r="$(head -1 "$seq")"; sed -i 1d "$seq"; printf idle; return "$r"; }
-  cmd_run() { echo restarted >> "$T/calls"; }
+  _mode_start() { echo restarted >> "$T/calls"; }
   CEL_MODE_POLL_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null
   assert_eq "$(cat "$T/calls")" restarted
   rm -rf "$T"
@@ -323,7 +336,7 @@ test_mode_waiter_treats_an_unreadable_roster_as_no_answer() {
 test_mode_waiter_gives_up_when_the_agent_is_gone() {
   _mws
   _mode_agent_status() { return 1; }
-  cmd_run() { echo restarted >> "$T/calls"; }
+  _mode_start() { echo restarted >> "$T/calls"; }
   CEL_MODE_POLL_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1
   [ ! -s "$T/calls" ] || { rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -333,7 +346,7 @@ test_mode_waiter_steps_aside_for_a_pending_one() {
   _mws
   exec 7>"$T/.cel/mode-restart-bundle.lock"; flock -n 7
   _mode_agent_status() { printf idle; }
-  cmd_run() { echo restarted >> "$T/calls"; }
+  _mode_start() { echo restarted >> "$T/calls"; }
   CEL_MODE_POLL_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1
   exec 7>&-
   [ ! -s "$T/calls" ] || { echo "two waiters both restarted"; rm -rf "$T"; return 1; }

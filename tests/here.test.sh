@@ -122,7 +122,7 @@ test_here_core_waiter_restarts_core_after_two_quiet_polls() {
   export CEL_CORE_DIR="$T/core"
   local seq="$T/statuses"; printf 'working\nidle\nidle\n' > "$seq"
   _here_core_status() { local s; s="$(head -1 "$seq")"; sed -i 1d "$seq"; printf '%s' "$s"; }
-  cmd_run() { printf '%s\n' "$*" >> "$T/relaunched"; }
+  _mode_start() { printf '%s\n' "$*" >> "$T/relaunched"; }
   assert_contains "$(_as orchestrator bundle-orch --restart-core-when-idle 2>&1)" "only core"
   [ ! -s "$T/relaunched" ] || { echo "a product agent relaunched core"; rm -rf "$T"; return 1; }
   ( CEL_MODE_POLL_SECS=0 CEL_ROLE=core cmd_here --restart-core-when-idle ) >/dev/null

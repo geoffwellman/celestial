@@ -120,7 +120,7 @@ _here_core_status() {
     '[.result.agents[]? | select(.name == "core" and (.cwd // "") == $c)][0].agent_status // empty' 2>/dev/null \
     || return 1
 }
-_here_core_relaunch() { cmd_run core --restart; }
+_here_core_relaunch() { CEL_ROLE=core _mode_start core --restart; }
 _here_core_restart_when_idle() {
   local rc=0
   _mode_when_quiet "$(_run_core_dir)/restart.lock" core "start it with cel agent start core" \
