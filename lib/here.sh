@@ -122,8 +122,11 @@ _here_core_status() {
 }
 _here_core_relaunch() { cmd_run core --restart; }
 _here_core_restart_when_idle() {
+  local rc=0
   _mode_when_quiet "$(_run_core_dir)/restart.lock" core "start it with cel agent start core" \
-    -- _here_core_status -- _here_core_relaunch
+    -- _here_core_status -- _here_core_relaunch || rc=$?
+  [ -z "$_MODE_WHY" ] || _mode_not_back core "$_MODE_WHY" "cel agent start core --restart"
+  return "$rc"
 }
 
 cmd_here() {
@@ -182,7 +185,7 @@ cmd_here() {
       if [ "$who" = core ]; then
         _mode_detach cel-core-restart env CEL_ROLE=core "$CEL_ROOT/bin/cel" here --restart-core-when-idle || rc=$?
         case "$rc" in
-          0) printf 'core restarts on its own session once this turn ends\n' ;;
+          0) printf 'core restarts on its own session once this turn ends. If it is not back after ten minutes, run in your own terminal: cel agent start core --restart (with --force only if that refuses because core is working)\n' ;;
           3) printf 'a restart of core is already pending\n' ;;
           *) die "cel here restart: could not schedule it - run: cel agent start core --restart" ;;
         esac

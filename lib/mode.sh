@@ -197,28 +197,60 @@ _mode_schedule_restart() { # <wsdir> <product> [lane] -> 0 scheduled, 3 one alre
 # Gives up after a bound and says so: a waiter must never outlive its reason.
 # The status command prints the agent's status: rc 1 means not live, rc 2
 # means herdr could not be asked.
+# A RELAUNCH THAT IS REFUSED IS TRIED AGAIN, up to three times more, each after a pause and two new quiet looks: nobody is there to
+# read a detached waiter's words, and the common refusal passes by itself (a session that was started less than a minute ago is not
+# started again yet, _run_session_claim). When it does not come in the end, _MODE_WHY says why, for the one who asked (_mode_not_back).
+_MODE_WHY=""
 _mode_when_quiet() { # <lock-file> <name> <then-what> -- <status cmd...> -- <relaunch cmd...>
   local lock="$1" name="$2" then="$3"; shift 3; [ "${1:-}" = -- ] && shift
   local -a st=() re=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do st+=("$1"); shift; done
   [ $# -gt 0 ] && shift; re=("$@")
-  local status rc quiet=0 waited=0
-  local poll="${CEL_MODE_POLL_SECS:-5}" limit="${CEL_MODE_WAIT_SECS:-7200}"
+  local status rc quiet=0 waited=0 tries=0 said; _MODE_WHY=""
+  local poll="${CEL_MODE_POLL_SECS:-5}" limit="${CEL_MODE_WAIT_SECS:-7200}" again="${CEL_MODE_AGAIN_SECS:-30}"
   mkdir -p "$(dirname "$lock")"
   exec 8>"$lock"
   flock -n 8 || { c_warn "a restart of $name is already pending"; return 0; }
   while [ "$waited" -lt "$limit" ]; do
     rc=0; status="$("${st[@]}")" || rc=$?
     case "$rc" in
-      1) c_warn "$name is not live any more - $then"; return 0 ;;
+      1) c_warn "$name is not live any more - $then"; _MODE_WHY="${_MODE_WHY:+$_MODE_WHY; }it is not running any more"; return 0 ;;
       2) quiet=0 ;;   # the observer stuttered: ask again, decide nothing
       *) case "$status" in idle|done|error) quiet=$((quiet + 1)) ;; *) quiet=0 ;; esac ;;
     esac
-    if [ "$quiet" -ge 2 ]; then "${re[@]}"; return $?; fi
+    if [ "$quiet" -ge 2 ]; then
+      rc=0; said="$(mktemp)" || return 1
+      "${re[@]}" >"$said" 2>&1 || rc=$?
+      cat "$said"
+      if [ "$rc" = 0 ]; then rm -f "$said"; _MODE_WHY=""; return 0; fi
+      # its last words, on one line, without colours
+      _MODE_WHY="$(sed 's/\x1b\[[0-9;]*m//g' "$said" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//' | tail -c 400)"
+      rm -f "$said"; [ -n "$_MODE_WHY" ] || _MODE_WHY="the start failed without a word (exit $rc)"
+      tries=$((tries + 1))
+      [ "$tries" -lt 4 ] || return "$rc"
+      c_warn "$name was not restarted (try $tries of 4) - trying again in ${again}s"
+      quiet=0; sleep "$again"; waited=$((waited + again))
+      continue
+    fi
     sleep "$poll"; waited=$((waited + poll))
   done
   c_err "$name was not idle within ${limit}s - not restarted; $then"
+  _MODE_WHY="it was busy the whole time ($((limit / 60)) minutes)"
   return 1
+}
+# A RESTART THAT WAS PROMISED AND DID NOT COME IS SAID WHERE IT IS SEEN WITHOUT THE AGENT: the owner gets a to-do for core, since
+# nobody else can start it; core gets a mail for any other agent. With the reason and the line that starts it by hand.
+_mode_not_back() { # <name> <why> <line>
+  local ws; declare -F registry_names >/dev/null || . "$CEL_ROOT/lib/registry.sh"
+  ws="$(registry_names 2>/dev/null | head -n1 || true)"
+  if [ "$1" = core ]; then
+    CEL_ROLE=core "$CEL_ROOT/bin/cel" decide todo ${ws:+--workspace "$ws"} --urgent --title "Core did not restart" \
+      --happened "The restart of core that was asked for did not come. The reason cel gives: $2." \
+      --action "Run this in your own terminal: $3. Only if that refuses because core 'is working', run it with --force at the end; that cuts off whatever core is doing." >/dev/null
+  else
+    CEL_SENT_BY_CEL=1 "$CEL_ROOT/bin/cel" inbox send root "The restart of $1 that was asked for did not come. The reason: $2. To start it by hand: $3" \
+      --from cel-mode --kind status ${ws:+--workspace "$ws"} >/dev/null
+  fi || c_err "could not say that $1 did not restart: $2"
 }
 _mode_relaunch() { # <wsdir> <product> [lane]
   # From the workspace directory, so no registry lookup stands between the
@@ -227,10 +259,12 @@ _mode_relaunch() { # <wsdir> <product> [lane]
   else ( cd "$1" && cmd_run orchestrator --product "$2" --restart ); fi
 }
 _mode_restart_when_idle() { # <wsdir> <product> [lane]
-  local who="$2-orch" lock="$1/.cel/mode-restart-$2.lock"
-  [ -z "${3:-}" ] || { who="$(_run_agent_name "$2/$3")"; lock="$1/.cel/mode-restart-$2.lane-$3.lock"; }
+  local who="$2-orch" lock="$1/.cel/mode-restart-$2.lock" line="cel agent start orchestrator --product $2 --restart" rc=0
+  [ -z "${3:-}" ] || { who="$(_run_agent_name "$2/$3")"; lock="$1/.cel/mode-restart-$2.lane-$3.lock"; line="cel agent start solo --product $2 --lane $3 --restart"; }
   _mode_when_quiet "$lock" "$who" "the new mode applies at its next launch" \
-    -- _mode_agent_status "$1" "$2" ${3:+"$3"} -- _mode_relaunch "$1" "$2" ${3:+"$3"}
+    -- _mode_agent_status "$1" "$2" ${3:+"$3"} -- _mode_relaunch "$1" "$2" ${3:+"$3"} || rc=$?
+  [ -z "$_MODE_WHY" ] || _mode_not_back "$who" "$_MODE_WHY" "$line --workspace $(ws_name "$1")"
+  return "$rc"
 }
 
 cmd_mode() { # [product] [solo] [--workspace w] [--no-restart]

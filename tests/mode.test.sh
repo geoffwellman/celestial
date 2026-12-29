@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/mode.sh"
+source "$CEL_ROOT/lib/here.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
 # `bundle` is declared over widget+gadget; `lone` is an implicit product (its
 # own repo). The fixture carries comments and flow-style maps on purpose: the
@@ -265,6 +267,47 @@ test_mode_waiter_restarts_an_agent_whose_turn_ended_on_an_error() {
   cmd_run() { printf '%s\n' "$*" >> "$T/calls"; }
   CEL_MODE_POLL_SECS=1 CEL_MODE_WAIT_SECS=10 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 || true
   assert_eq "$(cat "$T/calls")" "orchestrator --product bundle --restart"
+  rm -rf "$T"
+}
+# A second restart within a minute of the first is refused by the launch (its session was claimed moments ago), and nobody reads a
+# detached waiter: it tries again, only after two new quiet looks, and stops after four tries.
+test_mode_waiter_tries_a_refused_restart_again_once_the_agent_is_quiet() {
+  _mws
+  local seq="$T/statuses" rc=0
+  printf 'error\nerror\nworking\nerror\nidle\n' > "$seq"
+  _mode_agent_status() { local s; s="$(head -1 "$seq")"; sed -i 1d "$seq"; printf '%s' "$s"; }
+  cmd_run() { printf 'left %s\n' "$(wc -l < "$seq" | tr -d ' ')" >> "$T/calls"; [ "$(wc -l < "$T/calls")" -ge 2 ]; }
+  CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc $(paste -sd, "$T/calls")" "0 left 3,left 0" || { rm -rf "$T"; return 1; }
+  # one that is refused each time ends, and says that it failed
+  : > "$T/calls"; rc=0
+  _mode_agent_status() { printf idle; }
+  cmd_run() { echo refused >> "$T/calls"; return 1; }
+  CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc $(wc -l < "$T/calls" | tr -d ' ')" "1 4" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# b328 a2: a restart that does not come in the end is said where it is seen without the agent, by the real commands: a to-do of the
+# owner's for core, a mail to core for another agent, each with the reason and the line.
+test_mode_waiter_says_a_restart_that_never_came() {
+  _mws; rt_fixture_install || { rm -rf "$T"; return 1; }
+  local bad="" box
+  export CEL_INBOX_DIR="$T/inbox" CEL_REGISTRY="$T/said-registry.yaml"; mkdir -p "$CEL_INBOX_DIR"
+  printf 'workspaces:\n  bundlews: {path: "%s"}\n' "$T" > "$CEL_REGISTRY"
+  _mode_agent_status() { printf idle; }; _here_core_status() { printf error; }; _run_core_dir() { printf '%s/core' "$T"; }
+  cmd_run() { printf '\033[31m  x\033[0m another launch claimed it\n' >&2; return 1; }
+  CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _mode_restart_when_idle "$T" bundle >/dev/null 2>&1 && bad="$bad [a failed restart ended with 0]"
+  CEL_MODE_POLL_SECS=0 CEL_MODE_AGAIN_SECS=0 _here_core_restart_when_idle >/dev/null 2>&1 && bad="$bad [core: a failed restart ended with 0]"
+  box="$(cat "$CEL_INBOX_DIR"/*.jsonl)"
+  jq -se 'any(.[]; .to == "root" and (tostring | contains("The restart of bundle-orch that was asked for did not come. The reason: x another launch claimed it. To start it by hand: cel agent start orchestrator --product bundle --restart")))' <<<"$box" >/dev/null \
+    || bad="$bad [core did not hear of the agent]"
+  jq -se '[.[] | select(.to == "owner" and .todo == true)] | length == 1 and (.[0] | .title == "Core did not restart" and (.happened | contains("x another launch claimed it")) and (.action | contains("cel agent start core --restart")))' <<<"$box" >/dev/null \
+    || bad="$bad [the owner did not hear of core]"
+  # one that comes says nothing more
+  rm -f "$CEL_INBOX_DIR"/*; cmd_run() { return 0; }
+  CEL_MODE_POLL_SECS=0 _here_core_restart_when_idle >/dev/null 2>&1 || bad="$bad [a restart that came failed]"
+  [ -z "$(ls "$CEL_INBOX_DIR" | grep jsonl)" ] || bad="$bad [a restart that came was reported]"
+  [ -z "$bad" ] || { echo "wrong:$bad"; cut -c1-600 <<<"$box"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # herdr not answering is not "the agent is gone": ask again, decide nothing.
