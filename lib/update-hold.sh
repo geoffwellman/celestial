@@ -105,8 +105,30 @@ _uh_who() { # <verb for cel decide's message>
 }
 
 # THE PLANE'S PRODUCT: the product that owns the repo this checkout is (its origin's name, as workspace.yaml names it), in
-# the workspace the checkout is in. Nothing when the plane is not in a workspace on this box.
-_uh_plane_ws() { ws_of_checkout "$CEL_ROOT" 2>/dev/null; }
+# the workspace the checkout is in, or else in the one registered workspace that has this repo under this address: the installed
+# plane stands outside every workspace, and the workspace has a clone of its own. Two that have it are no answer, so nobody is
+# taken for its lead. Nothing when no workspace on this box has it.
+_uh_repo_address() { # <git url> -> host/path, the same for git@host:path, ssh:// and https://
+  local u="$1"
+  case "$u" in *://*) u="${u#*://}"; u="${u#*@}" ;; *@*:*) u="${u#*@}"; u="${u/://}" ;; *) return 0 ;; esac
+  u="${u%/}"; printf '%s' "${u%.git}"
+}
+_uh_plane_ws() {
+  local mine n d u found=""
+  ws_of_checkout "$CEL_ROOT" 2>/dev/null && return 0
+  mine="$(_uh_repo_address "$(git -C "$CEL_ROOT" remote get-url origin 2>/dev/null)")"
+  [ -n "$mine" ] || return 1
+  declare -F registry_names >/dev/null || . "${BASH_SOURCE[0]%/*}/registry.sh"
+  while IFS= read -r n; do
+    d="$(registry_path "$n" 2>/dev/null)"; [ -n "$d" ] && [ -f "$d/workspace.yaml" ] || continue
+    while IFS= read -r u; do
+      [ "$(_uh_repo_address "$u")" = "$mine" ] || continue
+      [ -z "$found" ] || return 1
+      found="$d"; break
+    done < <(_yqr -r '(.repos // [])[] | .url // empty' "$d/workspace.yaml" 2>/dev/null)
+  done < <(registry_names 2>/dev/null)
+  [ -n "$found" ] && printf '%s' "$found"
+}
 _uh_plane_product() {
   local wsdir repo
   wsdir="$(_uh_plane_ws)" || return 0
