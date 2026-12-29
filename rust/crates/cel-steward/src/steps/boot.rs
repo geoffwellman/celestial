@@ -11,6 +11,7 @@
 //! ```text
 //! say <ok|warn|err> <line>        a line for the journal
 //! notice <title> <what happened>  the owner's routine `restart` notice
+//! mail <title> <text>             the same news for core, in root's mailbox
 //! ```
 //!
 //! A notice is filed in-process as the steward (cel_inbox::notice), in the
@@ -114,7 +115,7 @@ fn relay(t: &mut Tick, f: &str, group: &str) -> Step<()> {
             (Some("say"), Some("ok"), Some(s)) => ok(s),
             (Some("say"), Some("warn"), Some(s)) => warn(s),
             (Some("say"), Some("err"), Some(s)) => err(s),
-            (Some("notice"), Some(title), Some(happened)) => {
+            (Some(what @ ("notice" | "mail")), Some(title), Some(happened)) => {
                 if ws.is_none() {
                     let names = t.ask_quiet(&["registry_names"])?.out;
                     ws = Some(names.split('\n').next().unwrap_or("").to_string());
@@ -123,7 +124,7 @@ fn relay(t: &mut Tick, f: &str, group: &str) -> Step<()> {
                 if w.is_empty() {
                     continue;
                 }
-                if !notice(t, w, title, happened, group) {
+                if what == "mail" || !notice(t, w, title, happened, group) {
                     t.inbox.send(
                         w,
                         "root",

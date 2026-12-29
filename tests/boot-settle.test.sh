@@ -55,19 +55,24 @@ EOF
 #!/usr/bin/env bash
 case "$*" in
   *is-active*cel-auth-gateway.service) exit 0 ;;
+  *"show -p InvocationID --value cel-auth-gateway.service") cat "$GW/run" ;;
   *"restart cel-auth-gateway.service")
-    printf 'restart\n' >> "$GW/restarts"
+    printf 'restart\n' >> "$GW/restarts"; printf 'x' >> "$GW/run"
     if [ -e "$GW/dns" ]; then cp "$GW/catalog" "$GW/served"; else cp "$GW/builtin" "$GW/served"; fi ;;
 esac
 exit 0
 EOF
+  # the gateway's list of its accounts (management), when a test gives one
+  printf '#!/usr/bin/env bash\ncase "$*" in */v0/management/auth-files*) cat "$GW/accounts" 2>/dev/null || exit 7 ;; *) exit 7 ;; esac\n' > "$T/bin/curl"
   printf '#!/usr/bin/env bash\n[ -e "$GW/dns" ] || exit 2\nprintf "185.199.108.133 %%s\\n" "$2"\n' > "$T/bin/getent"
   chmod +x "$T/bin/"*
   touch "$T/up" "$T/dns"
+  printf 'run1' > "$T/run"
   cp "$T/catalog" "$T/served"
   export GW="$T"
 }
 _gw_down() { rm -rf "$T"; }
+_gw_boot() { printf 'x' >> "$T/run"; } # the gateway started anew, by a reboot: its unit has another InvocationID
 _gw_tick() { # [NAME=VALUE...] - one tick of the gateway_catalog step
   env PATH="$T/bin:$PATH" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" \
     CEL_CONFIG_FILE="$T/config.yaml" CEL_GATEWAY_STATE="$T/gateway" CEL_GATEWAY_STUB="$T/bin/gw" \
@@ -84,7 +89,7 @@ _gw_restarts() { grep -c . "$T/restarts" 2>/dev/null || echo 0; }
 test_a_gateway_started_without_dns_serves_the_full_catalog_once_dns_answers() {
   _gw_setup
   _gw_tick >/dev/null 2>&1
-  rm -f "$T/dns"; cp "$T/builtin" "$T/served"
+  rm -f "$T/dns"; _gw_boot; cp "$T/builtin" "$T/served"
   local out
   out="$(_gw_tick 2>&1)"
   assert_eq "$(_gw_served)" "claude-fable-5-1 claude-opus-5-5 gpt-6.1-sol" || { _gw_down; return 1; }
@@ -97,13 +102,13 @@ test_a_gateway_started_without_dns_serves_the_full_catalog_once_dns_answers() {
   _gw_down
 }
 
-# a2. Serving, and /v1/models lacks ids it served before: restarted once, the
+# a2. Started anew, and /v1/models lacks ids it served before: restarted once, the
 # journal and the owner told, and the next tick - the list whole again - does
 # nothing more.
 test_a_gateway_whose_list_shrinks_is_restarted_once_and_says_so() {
   _gw_setup
   _gw_tick >/dev/null 2>&1
-  printf '%s\n' claude-fable-5-1 claude-opus-5-5 gpt-6.1-sol > "$T/served"
+  _gw_boot; printf '%s\n' claude-fable-5-1 claude-opus-5-5 gpt-6.1-sol > "$T/served"
   local out
   out="$(_gw_tick 2>&1)"
   assert_eq "$(_gw_restarts)" 1 || { echo "$out"; _gw_down; return 1; }
@@ -131,7 +136,7 @@ test_catalog_watch_does_not_restart_when_bare_ids_become_pool_ids() {
   out="$(_gw_tick 2>&1)"
   assert_eq "$(_gw_restarts)" 0 || { echo "restarted on pool ids: $out"; _gw_down; return 1; }
   assert_eq "$(_bs_records)" 0 || { _gw_down; return 1; }
-  grep -v 'claude-sonnet-5-5' "$T/served" > "$T/x" && mv "$T/x" "$T/served"
+  _gw_boot; grep -v 'claude-sonnet-5-5' "$T/served" > "$T/x" && mv "$T/x" "$T/served"
   out="$(_gw_tick 2>&1)"
   assert_eq "$(_gw_restarts)" 1 || { echo "a model gone from every pool was not seen: $out"; _gw_down; return 1; }
   assert_contains "$out" "lacked 1 of the 5 models it served before (claude-sonnet-5-5)" || { _gw_down; return 1; }
@@ -146,7 +151,7 @@ test_catalog_watch_does_not_restart_when_bare_ids_become_pool_ids() {
 test_a_gateway_that_stays_short_is_restarted_once_never_in_a_loop() {
   _gw_setup
   _gw_tick >/dev/null 2>&1
-  cp "$T/builtin" "$T/catalog"; cp "$T/builtin" "$T/served"
+  _gw_boot; cp "$T/builtin" "$T/catalog"; cp "$T/builtin" "$T/served"
   _gw_tick >/dev/null 2>&1
   assert_eq "$(_gw_restarts)" 1 || { _gw_down; return 1; }
   local out
@@ -172,7 +177,7 @@ test_a_gateway_that_stays_short_is_restarted_once_never_in_a_loop() {
 test_a_gateway_still_loading_after_its_restart_keeps_the_full_list() {
   _gw_setup
   _gw_tick >/dev/null 2>&1
-  cp "$T/builtin" "$T/served"
+  _gw_boot; cp "$T/builtin" "$T/served"
   _gw_tick >/dev/null 2>&1
   assert_eq "$(_gw_restarts)" 1 || { _gw_down; return 1; }
   # still loading: the built-in catalog for the moment
@@ -197,7 +202,7 @@ test_a_gateway_still_loading_after_its_restart_keeps_the_full_list() {
 test_a_gateway_dns_never_back_keeps_serving_and_tells_the_owner_once() {
   _gw_setup
   _gw_tick >/dev/null 2>&1
-  rm -f "$T/dns"; cp "$T/builtin" "$T/served"
+  rm -f "$T/dns"; _gw_boot; cp "$T/builtin" "$T/served"
   _gw_tick >/dev/null 2>&1
   assert_eq "$(_bs_records)" 0 || { echo "told inside the bound"; _gw_down; return 1; }
   # the loss is 11 minutes old: past the bound
@@ -218,6 +223,162 @@ test_a_gateway_dns_never_back_keeps_serving_and_tells_the_owner_once() {
   assert_eq "$(_gw_served)" "claude-fable-5-1 claude-fable-5-2 claude-opus-5-5 claude-sonnet-5-5 gpt-6.1-sol" || { _gw_down; return 1; }
   assert_eq "$(_bs_cards)" 1 || { _gw_down; return 1; }
   assert_contains "$(_bs_said)" "the steward restarted the gateway once" || { _gw_down; return 1; }
+  _gw_down
+}
+
+_gw_core_mail() { jq -rs '[.[] | select(.to == "root") | .text // .body // .message // ""] | join("\n")' "$T/inbox/alpha.jsonl" 2>/dev/null; }
+
+# b327 a2: the gateway served a model and took it off its list in the same run: the provider refused it, or all its accounts are at
+# their limit. A restart is no cure and cuts everybody's requests: none is made, and the owner hears of each name once.
+test_a_model_lost_while_the_gateway_runs_restarts_nothing_and_is_said_once() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  grep -v gpt-6.1-sol "$T/catalog" > "$T/served"
+  local out i
+  out="$(_gw_tick 2>&1)"
+  assert_eq "$(_gw_restarts)" 0 || { echo "restarted for one refused model: $out"; _gw_down; return 1; }
+  assert_contains "$out" "the model gateway lacks 1 of the 5 models it served before (gpt-6.1-sol) - not restarted" || { echo "$out"; _gw_down; return 1; }
+  assert_contains "$(_bs_said)" "The gateway took them off itself: it does that when the provider refuses a model" || { _bs_said; _gw_down; return 1; }
+  for i in 1 2 3; do _gw_tick >/dev/null 2>&1; done
+  assert_eq "$(_gw_restarts) $(_bs_records)" "0 1" || { echo "said again, or restarted late"; _gw_down; return 1; }
+  # a second name is news, once
+  grep -v 'gpt-6.1-sol\|claude-opus-5-5' "$T/catalog" > "$T/served"
+  _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts) $(_bs_records)" "0 2" || { _bs_said; _gw_down; return 1; }
+  # both come back by themselves, and the full list was kept all along
+  cp "$T/catalog" "$T/served"
+  out="$(_gw_tick 2>&1)"
+  assert_contains "$out" "serves every model it served before again" || { echo "$out"; _gw_down; return 1; }
+  assert_eq "$(jq -c '[(.ids | length), .gone]' "$T/gateway/catalog.json")" '[5,null]' || { _gw_down; return 1; }
+  # and a later start without the catalog is still mended (a3), and core is told why
+  _gw_boot; cp "$T/builtin" "$T/served"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "a start without the catalog was not mended"; _gw_down; return 1; }
+  assert_contains "$(_gw_core_mail)" "it started anew and came up without 2 of the 5 models it served before" || { _gw_core_mail; _gw_down; return 1; }
+  _gw_down
+}
+
+# b327 a2, in the gateway's own word (the account as CLIProxyAPI 8.0.29 lists it after one refusal, and at a limit): the notice says the
+# reason and the time, and a model with such a word is no missing catalog, not even right after a start. One without it still is.
+test_a_model_the_gateway_says_it_rests_is_named_with_its_reason_and_restarts_nothing() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  printf 'made-up' > "$T/gateway/management-key"; chmod 600 "$T/gateway/management-key"
+  cat > "$T/accounts" <<'EOF'
+{"files":[{"name":"codex-a.json","status":"error","unavailable":true,"cooldowns":[{"scope":"model","model_key":"gpt-6.1-sol","reason":"model_not_supported","retry_at":"2031-01-01T12:00:00.142197579Z","remaining_seconds":43200,"http_status":400}]},
+ {"name":"claude-b.json","status":"error","unavailable":true,"cooldowns":[{"scope":"model","model_key":"claude-opus-5-5","reason":"quota","retry_at":"2031-01-01T13:00:00Z","remaining_seconds":104,"backoff_level":0,"http_status":429}]}]}
+EOF
+  _gw_boot; grep -v 'gpt-6.1-sol\|claude-opus-5-5' "$T/catalog" > "$T/served"
+  local out; out="$(TZ=UTC _gw_tick 2>&1; _gw_tick 2>&1)"
+  assert_eq "$(_gw_restarts) $(_bs_records)" "0 1" || { echo "$out"; _bs_said; _gw_down; return 1; }
+  assert_contains "$(_bs_said)" "It says: claude-opus-5-5: quota, tried again at 2031-01-01 13:00; gpt-6.1-sol: model_not_supported, tried again at 2031-01-01 12:00." || { _bs_said; _gw_down; return 1; }
+  [[ "$out$(_bs_said)" != *made-up* ]] || { echo "the key was printed"; _gw_down; return 1; }
+  # one more name gone, without a word from the gateway, in a run that never served it: the catalog is missing after all
+  _gw_boot; printf '%s\n' claude-fable-5-1 claude-sonnet-5-5 > "$T/served"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "a name nobody explains was not mended"; _gw_down; return 1; }
+  _gw_down
+}
+
+# A gateway that started anew and rests one model: a name it did serve since, and loses later, is a loss within that run too, and no
+# restart. The one restart is one: a tick in which nothing is to be mended does not give a second.
+test_a_loss_within_a_later_run_restarts_nothing_and_the_one_restart_stays_one() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  printf 'made-up' > "$T/gateway/management-key"; chmod 600 "$T/gateway/management-key"
+  local rests='{"files":[{"name":"a","cooldowns":[{"scope":"model","model_key":"gpt-6.1-sol","reason":"model_not_supported","retry_at":"2031-01-01T12:00:00Z"}]}]}'
+  _gw_boot; printf '%s' "$rests" > "$T/accounts"; grep -v gpt-6.1-sol "$T/catalog" > "$T/served"
+  _gw_tick >/dev/null 2>&1
+  grep -v 'gpt-6.1-sol\|claude-sonnet-5-5' "$T/catalog" > "$T/served"
+  _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 0 || { echo "a loss within the later run was restarted"; _gw_down; return 1; }
+  # a start without the catalog: one restart, which does not bring the name back; then the gateway rests it for a tick, then not
+  rm -f "$T/accounts"; _gw_boot; grep -v gpt-6.1-sol "$T/catalog" > "$T/x"; mv "$T/x" "$T/served"; cp "$T/served" "$T/catalog"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "a start without a name was not mended"; _gw_down; return 1; }
+  printf '%s' "$rests" > "$T/accounts"; _gw_tick >/dev/null 2>&1
+  rm -f "$T/accounts"; _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "restarted a second time"; _gw_down; return 1; }
+  _gw_down
+}
+
+# A record from before the run was kept (every box at the update), short at the first tick: nothing is restarted for it, and the next
+# start without the catalog is mended as ever. A loss that wanted no restart does not count as hours without DNS either.
+test_a_record_without_a_run_restarts_nothing_now_and_is_no_blind_spot_later() {
+  _gw_setup
+  mkdir -p "$T/gateway"; jq -Rn '{ids: [inputs]}' < "$T/catalog" > "$T/gateway/catalog.json"
+  grep -v gpt-6.1-sol "$T/catalog" > "$T/served"
+  _gw_tick >/dev/null 2>&1; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts) $(jq -r '.since // 0' "$T/gateway/catalog.json")" "0 0" || { _gw_down; return 1; }
+  _gw_boot; rm -f "$T/dns"; cp "$T/builtin" "$T/served"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_bs_records)" 1 || { echo "DNS was called missing for hours at once: $(_bs_said)"; _gw_down; return 1; }
+  touch "$T/dns"; _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "a later start without the catalog was not mended"; _gw_down; return 1; }
+  _gw_down
+}
+
+# A tick that cannot tell the run, while a restart waits for DNS, forgets nothing: once DNS is back the restart comes.
+test_a_tick_that_cannot_tell_the_run_does_not_lose_a_restart_that_waits() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  _gw_boot; rm -f "$T/dns"; cp "$T/builtin" "$T/served"
+  _gw_tick >/dev/null 2>&1
+  local run; run="$(cat "$T/run")"
+  : > "$T/run"; _gw_tick >/dev/null 2>&1
+  printf '%s' "$run" > "$T/run"; touch "$T/dns"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "the restart that waited was lost"; _gw_down; return 1; }
+  _gw_down
+}
+
+# b327 a1: an apply or an undo of the pools changes many names at once. While one runs, or was cut off, the steward neither restarts
+# the gateway nor keeps the list of the moment - not even when the gateway started anew.
+test_nothing_is_restarted_while_the_pools_are_applied_or_undone() {
+  local how out fd
+  for how in runs apply-cut undo-cut; do
+    _gw_setup
+    _gw_tick >/dev/null 2>&1
+    local before; before="$(cat "$T/gateway/catalog.json")"
+    _gw_boot; printf 'gpt-6.1-sol\n' > "$T/served"
+    fd=""
+    case "$how" in
+      runs) exec {fd}>"$T/gateway/pools.lock"; flock -x "$fd" ;;
+      apply-cut) printf '{"applied_at":"2026-01-01T00:00:00Z","accounts":[]}\n' > "$T/gateway/pools-applying.json" ;;
+      undo-cut) printf '{"accounts":[]}\n' > "$T/gateway/pools-undo.json" ;;
+    esac
+    out="$(_gw_tick 2>&1; _gw_tick 2>&1)"
+    [ -z "$fd" ] || exec {fd}>&-
+    assert_eq "$(_gw_restarts) $(_bs_records)" "0 0" || { echo "$how: $out"; _gw_down; return 1; }
+    assert_eq "$(cat "$T/gateway/catalog.json")" "$before" || { echo "$how: the list of the moment was kept"; _gw_down; return 1; }
+    _gw_down
+  done
+}
+
+# The other race: a tick read the names before the apply and wrote its list after the apply had forgotten it. That list stands for
+# the names of before, so it is replaced and measures nothing; the same after the undo.
+test_a_list_kept_from_before_an_apply_or_undo_measures_nothing_after_it() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  _gw_boot; cp "$T/builtin" "$T/served"
+  printf '{"applied_at":"2026-01-01T00:00:00Z","accounts":[]}\n' > "$T/gateway/pools-applied.json"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts) $(_bs_records) $(jq '.ids | length' "$T/gateway/catalog.json")" "0 0 3" || { _gw_down; return 1; }
+  rm "$T/gateway/pools-applied.json"; _gw_boot; printf 'gpt-6.1-sol\n' > "$T/served"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts) $(_bs_records) $(jq '.ids | length' "$T/gateway/catalog.json")" "0 0 1" || { _gw_down; return 1; }
+  _gw_down
+}
+
+# An apply cannot begin in the middle of the steward's restart: the restart holds the pools' lock, and gives it to nothing it starts.
+test_the_stewards_restart_holds_the_pools_lock() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  _gw_boot; cp "$T/builtin" "$T/served"
+  sed -i 's|^case |case "$*" in *restart*) if flock -x -n "$GW/gateway/pools.lock" true; then echo free; else echo held; fi > "$GW/lock-seen"; ls -l /proc/$$/fd \| grep -c pools.lock >> "$GW/lock-seen" ;; esac\n&|' "$T/bin/systemctl"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { _gw_down; return 1; }
+  assert_eq "$(paste -sd' ' "$T/lock-seen")" "held 0" || { cat "$T/lock-seen"; _gw_down; return 1; }
   _gw_down
 }
 

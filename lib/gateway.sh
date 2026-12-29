@@ -579,17 +579,61 @@ _gateway_start() {
 #     catalog - then tells the owner once more and never restarts it again
 #     for this loss. With the host resolving, the catalog itself lists fewer
 #     models now: the shorter list is kept from then on.
+# A LOSS IN ONE AND THE SAME RUN OF THE GATEWAY IS NEVER RESTARTED: a run that
+# served a model did fetch the catalog, so the gateway took the name off itself -
+# the provider refused the model, or every account for it is at its limit or
+# switched off. That is said once and mends itself. So the record carries the run
+# seen last (_gateway_run_id) and every name that run has served (`had`), and only a
+# name the present run never served, and gives no reason for, can be a missing catalog.
+# Nor is anything looked at while an apply or an undo of the pools runs or is cut
+# off, and a list kept from before one of them is no measure after it (`pools`).
 # All of them back clears it. One loss is at most one restart and one notice
 # (updated as it goes), never a loop. `cel gateway logout` forgets the kept
 # list: dropping an account drops its models on purpose.
 #
 # What it prints is what the step says (rust/crates/cel-steward/src/steps/
 # boot.rs), one record a line: `say <ok|warn|err> <line>` for the journal,
-# `notice <title> <what happened>` for the owner.
+# `notice <title> <what happened>` for the owner, `mail <title> <text>` for core.
 _GATEWAY_CATALOG_HOST=raw.githubusercontent.com
 _GATEWAY_CATALOG_TITLE="The model gateway is serving fewer models than it did"
 _gateway_catalog_file() { printf '%s/catalog.json' "$(gateway_state_dir)"; }
 gateway_catalog_forget() { rm -f "$(_gateway_catalog_file)"; }
+
+# Which run of the gateway answers now: a word that changes at each start. The unit's own when a unit runs it, else the process that
+# holds its port, with its start time. Nothing when neither can be told.
+_gateway_run_id() {
+  local id="" pid
+  if _gateway_unit_active; then id="$(systemctl --user show -p InvocationID --value cel-auth-gateway.service 2>/dev/null)" || id=""; fi
+  if [ -z "$id" ]; then
+    declare -F _orphans_port_pids >/dev/null || . "${BASH_SOURCE[0]%/*}/orphans.sh"
+    pid="$(_orphans_port_pids "$(gateway_port)" | head -n 1)"
+    [ -z "$pid" ] || id="$pid $(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)"
+  fi
+  printf '%s' "$id"
+}
+# The pools the served names stand for: the applied record's own time, or nothing.
+_gateway_catalog_pools() { jq -r '.applied_at // ""' "$(gateway_pools_applied_file)" 2>/dev/null || true; }
+# Do the names change now: an apply or an undo runs, or was cut off?
+_gateway_pools_moving() { gateway_pools_locked || [ -f "$(gateway_pools_applying_file)" ] || [ -f "$(gateway_pools_undo_file)" ]; }
+# Why the gateway serves these no longer, in its own word: an account that was refused a model, or is at its limit for it, carries a
+# cooldown with the model's name, the reason and the time of the next try (CLIProxyAPI 8.0.29, GET /v0/management/auth-files). One line
+# for each name that has one: <id> TAB <reason> TAB <retry at, UTC>. Nothing when the gateway does not say.
+_gateway_catalog_cooldowns() { # <missing ids, one a line>
+  [ -f "$(_gateway_mgmt_key_file)" ] || return 0
+  _gateway_account_list "$(_gateway_mgmt_key)" | jq -r --arg m "$1" '
+    [.files[]? | .cooldowns[]? | select(.scope == "model") | {id: (.model_key // "" | tostring), why: (.reason // "refused" | tostring | gsub("[^ -~]"; " ") | .[0:60]), at: (.retry_at // "" | tostring | .[0:19])}]
+    | group_by(.id) | map(min_by(.at)) | .[] | select(.id | IN($m | split("\n")[])) | [.id, .why, .at] | @tsv' 2>/dev/null || true
+}
+# The one restart, with the pools' lock held shared: no apply and no undo can begin in the middle of it. rc 2: one of them was first,
+# so nothing was restarted. The restart itself gets no descriptor, for what it starts outlives this.
+_gateway_catalog_restart() { # <the pools the list was read under>
+  local fd rc=0
+  exec {fd}>>"$(gateway_pools_lock_file)" || return 2
+  if ! flock -s -n "$fd" || _gateway_pools_moving || [ "$(_gateway_catalog_pools)" != "$1" ]; then exec {fd}>&-; return 2; fi
+  gateway_restart {fd}>&- || rc=1
+  exec {fd}>&-
+  return "$rc"
+}
 
 # Does the catalog host resolve? A lookup while DNS is down can hang for the
 # resolver's whole timeout, so it is bounded. With no getent it cannot be
@@ -639,11 +683,12 @@ gateway_restart() { # -> the command it ran; on failure, with the last line it s
   return 1
 }
 
-_gateway_catalog_save() { # <ids, one a line> [since restarted dns_said still_said looked]
+_gateway_catalog_save() { # <ids, one a line> <the present run> <what it has served> <pools> [since restarted dns_said still_said looked] [gone, said]
   local f tmp; f="$(_gateway_catalog_file)"
   tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" || return 1
-  if jq -Rn --argjson s "${2:-0}" --argjson r "${3:-0}" --argjson d "${4:-0}" --argjson x "${5:-0}" --argjson l "${6:-0}" \
-      '{ids: [inputs | select(length > 0)]}
+  if jq -Rn --arg run "$2" --arg h "$3" --arg p "$4" --argjson s "${5:-0}" --argjson r "${6:-0}" --argjson d "${7:-0}" --argjson x "${8:-0}" --argjson l "${9:-0}" --arg g "${10:-}" \
+      '{ids: [inputs | select(length > 0)], run: $run, had: ($h | split("\n") | map(select(. != ""))), pools: $p}
+       + (if $g != "" then {gone: ($g | split("\n"))} else {} end)
        + (if $s > 0 then {since: $s, restarted: $r, dns_said: $d, still_said: $x, looked: $l} else {} end)' \
       <<<"$1" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$f"; then
     return 0
@@ -796,32 +841,67 @@ gateway_callers_mailed() { # <applied at, UTC ISO>, or "cut <the cut apply's tim
 gateway_catalog_tick() {
   gateway_installed && gateway_ready || return 0
   gateway_models_catalog_tick
-  local served; served="$(_gateway_served_ids)" || return 0
+  _gateway_pools_moving && return 0
+  local served pools run
+  pools="$(_gateway_catalog_pools)"; run="$(_gateway_run_id)"
+  served="$(_gateway_served_ids)" || return 0
   [ -n "$served" ] || return 0
+  # begun, or begun and done, while the list was read: it is no measure of anything
+  if _gateway_pools_moving || [ "$(_gateway_catalog_pools)" != "$pools" ]; then return 0; fi
   local st kept missing now="$EPOCHSECONDS" since restarted dns_said still_said looked
   st="$(jq -ce 'if type == "object" then . else empty end' "$(_gateway_catalog_file)" 2>/dev/null)" || st='{}'
   kept="$(jq -r '.ids // [] | .[] | strings' <<<"$st" | LC_ALL=C sort -u)"
-  if [ -z "$kept" ]; then _gateway_catalog_save "$served"; return 0; fi
+  if [ -z "$kept" ] || [ "$(jq -r '.pools // ""' <<<"$st")" != "$pools" ]; then _gateway_catalog_save "$served" "$run" "$served" "$pools"; return 0; fi
   read -r since restarted dns_said still_said looked \
     < <(jq -r '[.since, .restarted, .dns_said, .still_said, .looked] | map(if type == "number" then floor else 0 end) | @tsv' <<<"$st")
   missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$kept") <(printf '%s\n' "$served"))"
+  # what the present run has served: a new run begins with what it serves now. A record from before the run was kept, or a run that
+  # cannot be told, is taken for one that served them all, so nothing is restarted for it; the next start is told from it again.
+  local ran had hold="" gone; ran="$(jq -r '.run // ""' <<<"$st")"; gone="$(jq -r '.gone // [] | .[]' <<<"$st" | LC_ALL=C sort -u)"
+  # The record of what a run has served stays as it was while the run cannot be told (`hold`).
+  if [ -z "$run" ]; then run="$ran"; had="$kept"; hold="$(jq -r '.had // [] | .[]' <<<"$st")"; [ -n "$ran" ] || hold="$kept"
+  elif [ -z "$ran" ]; then had="$kept"
+  elif [ "$run" = "$ran" ]; then had="$({ jq -r '.had // [] | .[]' <<<"$st"; printf '%s\n' "$served"; } | grep . | LC_ALL=C sort -u)"
+  else had="$served"; fi
+  hold="${hold:-$had}"
   if [ -z "$missing" ]; then
-    [ "${since:-0}" -eq 0 ] \
+    { [ "${since:-0}" -eq 0 ] && [ -z "$gone" ]; } \
       || printf 'say\tok\tthe model gateway serves every model it served before again%s\n' \
         "$([ "${restarted:-0}" -gt 0 ] && printf ', after one restart')"
     local new; new="$(LC_ALL=C comm -13 <(printf '%s\n' "$kept") <(printf '%s\n' "$served"))"
     [ -z "$new" ] || _gateway_catalog_new_ids_say "$new"
-    _gateway_catalog_save "$(printf '%s\n%s\n' "$kept" "$served" | LC_ALL=C sort -u)"
+    _gateway_catalog_save "$(printf '%s\n%s\n' "$kept" "$served" | LC_ALL=C sort -u)" "$run" "$hold" "$pools"
     return 0
   fi
   local lost host="$_GATEWAY_CATALOG_HOST" title="$_GATEWAY_CATALOG_TITLE"
   lost="$(grep -c . <<<"$missing") of the $(grep -c . <<<"$kept") models it served before ($(paste -sd, <<<"$missing" | sed 's/,/, /g'))"
+  local cool never id_ why_ at_ words=""; cool="$(_gateway_catalog_cooldowns "$missing")"
+  never="$(LC_ALL=C comm -23 <(printf '%s\n' "$missing") <({ printf '%s\n' "$had"; cut -f1 <<<"$cool"; } | grep . | LC_ALL=C sort -u))"
+  if [ -z "$never" ]; then
+    # the present run served each of them, or says itself why it is gone: no restart, and each name is said once
+    if [ -n "$(LC_ALL=C comm -13 <(printf '%s\n' "$gone") <(printf '%s\n' "$missing"))" ]; then
+      while IFS=$'\t' read -r id_ why_ at_; do
+        [ -z "$id_" ] || words+="${words:+; }$id_: $why_${at_:+, tried again at $(date -d "${at_}Z" '+%Y-%m-%d %H:%M' 2>/dev/null || printf '%s UTC' "$at_")}"
+      done <<<"$cool"
+      local why="The gateway took them off itself: it does that when the provider refuses a model, or when every account for it is at its limit or switched off.${words:+ It says: $words.} They come back by themselves once an account can use them again, and a restart is no cure, so the steward does not restart it."
+      [ -n "$words" ] || [ -n "$ran" ] || why="The steward cannot tell whether the gateway started anew since, so it does not restart it. If agents are refused on those models, restart it by hand: $(_gateway_restart_cmd)."
+      printf 'say\twarn\tthe model gateway lacks %s - not restarted\n' "$lost"
+      printf 'notice\t%s\t%s\n' "$title" "/v1/models lacks $lost. $why"
+    fi
+    # a loss before it that did want the one restart keeps its record: this one gives it no second
+    _gateway_catalog_save "$kept" "$run" "$hold" "$pools" "$since" "$restarted" "$dns_said" "$still_said" "$looked" "$(printf '%s\n%s\n' "$gone" "$missing" | grep . | LC_ALL=C sort -u)"
+    return 0
+  fi
   [ "${since:-0}" -gt 0 ] || since="$now"
+  lost="$(grep -c . <<<"$never") of the $(grep -c . <<<"$kept") models it served before ($(paste -sd, <<<"$never" | sed 's/,/, /g'))"
   if [ "${restarted:-0}" -eq 0 ]; then
     if gateway_catalog_host_resolves; then
-      local how
+      local how hrc=0
       restarted="$now"
-      if how="$(gateway_restart)"; then
+      how="$(_gateway_catalog_restart "$pools")" || hrc=$?
+      [ "$hrc" != 2 ] || return 0
+      if [ "$hrc" = 0 ]; then
+        printf 'mail\t%s\t%s\n' "The steward restarted the model gateway" "it started anew and came up without $lost, since it had not fetched its model catalog. It was restarted once ($how); requests that were running then were cut."
         printf 'say\tok\trestarted the model gateway once (%s): /v1/models lacked %s\n' "$how" "$lost"
         printf 'notice\t%s\t%s\n' "$title" "/v1/models lacked $lost. CLIProxyAPI fetches its model catalog only when it starts, and $host resolves again, so the steward restarted the gateway once ($how) to fetch it; agents on those models failed until then. It is not restarted again for this."
       else
@@ -847,13 +927,13 @@ gateway_catalog_tick() {
     if gateway_catalog_host_resolves; then
       printf 'say\twarn\tafter one restart the model gateway still lacks %s; %s resolves, so that is the catalog now\n' "$lost" "$host"
       printf 'notice\t%s\t%s\n' "$title" "After one restart /v1/models still lacks $lost, and $host resolves, so the catalog itself lists fewer models now. The steward keeps the shorter list from here and does not restart the gateway for these again."
-      _gateway_catalog_save "$served"
+      _gateway_catalog_save "$(LC_ALL=C comm -23 <(printf '%s\n' "$kept") <(printf '%s\n' "$never"))" "$run" "$hold" "$pools" 0 0 0 0 0 "$gone"
       return 0
     fi
     printf 'say\twarn\tafter one restart the model gateway still lacks %s, and %s does not resolve\n' "$lost" "$host"
     printf 'notice\t%s\t%s\n' "$title" "After one restart /v1/models still lacks $lost, and $host does not resolve. The steward does not restart it again for this; once DNS works, restart it by hand: $(_gateway_restart_cmd)."
   fi
-  _gateway_catalog_save "$kept" "$since" "$restarted" "$dns_said" "$still_said" "$looked"
+  _gateway_catalog_save "$kept" "$run" "$hold" "$pools" "$since" "$restarted" "$dns_said" "$still_said" "$looked" "$gone"
 }
 
 # --- the pi provider ------------------------------------------------------
