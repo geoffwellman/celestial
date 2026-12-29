@@ -5,7 +5,7 @@ import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field"
 import { Input } from "@ui-sdk/react/input"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { Usage } from "../api"
 import { NO_ANSWER, usePress } from "../press"
 import { Account, ReadingLine } from "../usageAccount"
@@ -41,7 +41,16 @@ import {
   type PoolUsage,
   type WriteAnswer,
   type Window,
+  type Running,
+  type WriteKind,
+  type WriteFeed,
+  type AccountsFeed,
+  pastLimitWords,
+  runningOf,
+  writeStateWords,
+  writeWindowWords,
 } from "../accounts"
+import type { Sent } from "../api"
 
 // The pickers' own values for "no pool" and "the box default": a pool name starts with a letter, so these never clash with one.
 const NO_POOL = "(none)"
@@ -169,6 +178,20 @@ function PoolBox({
 
 // cel's reason for a write that did not happen: its refusal, its faults, or the
 // dashboard's own words when no answer came.
+// The page's words after a write it did not wait for has ended (cel's own answer, as the feed keeps it): the same words the answer
+// gets when the page is waiting for it.
+function lastWords(last: WriteFeed["last"]): string[] {
+  if (!last) return []
+  const sent: Sent = { ok: last.code >= 200 && last.code < 300, status: last.code, text: last.text, unknown: false }
+  if (last.kind === "plan") return sent.ok ? ["The list is ready: press Apply to see what it would stop serving."] : [`Not checked: ${last.text}`]
+  if (last.kind === "save") {
+    const r = saveOf(sent)
+    return r.ok && r.answer.saved ? ["Saved.", ...r.answer.changed] : [`Not saved: ${reasonOf(r)}`]
+  }
+  const r = applyOf(sent)
+  return r.ok && r.answer.applied ? ["Applied.", ...r.answer.changed] : [`Not applied: ${reasonOf(r)}`]
+}
+
 function reasonOf(r: { ok: boolean; text?: string; answer?: WriteAnswer }): string {
   if (!r.answer) return r.ok ? "cel did not write it" : (r.text ?? "")
   const a = r.answer
@@ -207,6 +230,36 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const [planText, setPlanText] = useState<string | null>(null)
   const [planning, setPlanning] = useState(false)
   const [busy, setBusy] = useState(false)
+  // the window the page says before cel answers (b334): which write is being pressed
+  const [windowFor, setWindowFor] = useState<WriteKind | null>(null)
+  // a write cel was not ended for, or a write whose answer the page lost: the kind (null when lost) and its server start, and the feed it
+  // was waiting from. The next feed says how it ended; when it cannot say, the page reads cel's state and says so.
+  const [waiting, setWaiting] = useState<{ kind: WriteKind | null; since: string | null; from: AccountsFeed | null } | null>(null)
+  useEffect(() => {
+    if (!feed || !waiting || feed === waiting.from) return
+    const w = feed.write
+    if (waiting.kind && w.last && w.last.kind === waiting.kind && waiting.since && w.last.at >= waiting.since) {
+      setWaiting(null)
+      setSaid(lastWords(w.last))
+      return
+    }
+    if (w.running) return
+    setWaiting(null)
+    const lead = waiting.kind
+      ? "The dashboard lost track of it before cel answered (it was restarted, or the connection was lost). "
+      : "The page did not get cel's answer, so it does not know how this ended. "
+    setSaid([lead + writeStateWords({ applied: feed.applied === true, applying_cut: feed.applying_cut === true }, null)])
+  }, [feed, waiting])
+  const awaitWrite = (kind: WriteKind, running: Running) => {
+    setWaiting({ kind, since: running.since, from: feed })
+    setSaid([pastLimitWords(running, feed?.write.limits ?? null)])
+    refresh()
+  }
+  const unknownEnd = () => {
+    setWaiting({ kind: null, since: null, from: feed })
+    setSaid(["The page did not get cel's answer, so it does not know how this ended. It reads cel's state now."])
+    refresh()
+  }
   const [said, setSaid] = useState<string[]>([])
   const [newName, setNewName] = useState("")
   const [newFault, setNewFault] = useState<string | null>(null)
@@ -216,7 +269,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   // a copy is not acted on: Save, Apply and each switch wait for the gateway's live answer, and the page says so (copied.ts).
   // The usage is not what they act on, so a usage still from a copy holds nothing.
   const held = heldWhile(feed, "gateway")
-  const working = busy || pressing !== null || held !== null
+  const working = busy || pressing !== null || held !== null || !!feed?.write.running || waiting !== null
 
   // The draft starts as the saved pools and is what Save posts; nothing is written until Save. An unreadable
   // gateway has no saved pools to start from, so there is no draft to edit or save.
@@ -234,12 +287,20 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
     if (!feed || !current || working || !dirty) return
     const sent = current
     setBusy(true)
+    setWindowFor("save")
     const pressed = await press("Saving the gateway pools.", () => sendSave(bodyOf(sent, savedDraftOf(feed))))
     setBusy(false)
+    setWindowFor(null)
+    if (pressed.kind === "answered") {
+      const running = runningOf(pressed.sent)
+      if (running) {
+        awaitWrite("save", running)
+        return
+      }
+    }
     // a server error is no answer from cel either: the change may or may not have been made
     if (pressed.kind !== "answered" || pressed.sent.unknown) {
-      setSaid([NO_ANSWER])
-      refresh()
+      unknownEnd()
       return
     }
     const r = saveOf(pressed.sent)
@@ -260,8 +321,17 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const openApply = async () => {
     if (!canApply || working || planning) return
     setPlanning(true)
+    setWindowFor("plan")
     const pressed = await press("Checking what Apply would stop serving.", sendApplyPlan)
     setPlanning(false)
+    setWindowFor(null)
+    if (pressed.kind === "answered") {
+      const running = runningOf(pressed.sent)
+      if (running) {
+        awaitWrite("plan", running)
+        return
+      }
+    }
     const r = pressed.kind === "answered" && !pressed.sent.unknown ? applyOf(pressed.sent) : null
     setPlan(r?.answer ?? null)
     setPlanText(r?.answer ? null : r && !r.ok ? r.text : NO_ANSWER)
@@ -273,11 +343,19 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const apply = async (confirm: string | null) => {
     if (working) return
     setBusy(true)
+    setWindowFor("apply")
     const pressed = await press("Applying the saved gateway pools.", () => sendApply(confirm))
     setBusy(false)
+    setWindowFor(null)
+    if (pressed.kind === "answered") {
+      const running = runningOf(pressed.sent)
+      if (running) {
+        awaitWrite("apply", running)
+        return
+      }
+    }
     if (pressed.kind !== "answered" || pressed.sent.unknown) {
-      setSaid([NO_ANSWER])
-      refresh()
+      unknownEnd()
       return
     }
     const r = applyOf(pressed.sent)
@@ -416,6 +494,8 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
           <p key={l}>{l}</p>
         ))}
         {pressing && <p>{pressing}</p>}
+        {windowFor && feed && <p>{writeWindowWords(windowFor, feed.write.limits)}</p>}
+        {!windowFor && !pressing && feed?.write.running && <p>{writeWindowWords(feed.write.running.kind, feed.write.limits)}</p>}
         {said.map((l) => (
           <p key={l}>{l}</p>
         ))}

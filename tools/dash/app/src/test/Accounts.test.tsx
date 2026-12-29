@@ -47,6 +47,14 @@ const posted: { url: string; body: unknown; csrf: string | null }[] = []
 // a held answer: while `gate` is set a POST waits for it; `failing` makes cel give no answer at all
 let gate: Promise<void> | null = null
 let failing = false
+// the question's dry run held until it resolves (b334: a list that takes a minute)
+let planGate: Promise<void> | null = null
+// run when a POST is answered, to move the feed as the dashboard would after a restart or an answer (b334)
+let afterApply: (() => void) | null = null
+const running = (kind: "apply" | "save" | "plan", over: Record<string, unknown> = {}) => ({
+  running: true, kind, since: "2026-12-29T09:00:00.000Z", past_limit_s: 1200, not_ended: true,
+  state: { applied: false, applying_cut: false, undo_in_progress: false }, ...over,
+})
 
 // the zone is pinned: 15:40 UTC is 10:40 in New York, so the clock reads the same on any box
 beforeEach(() => vi.stubEnv("TZ", "America/New_York"))
@@ -60,6 +68,8 @@ beforeEach(() => {
   planReply = null
   gate = null
   failing = false
+  planGate = null
+  afterApply = null
   asked.length = 0
   posted.length = 0
   const token = document.querySelector('meta[name="cel-csrf-token"]') ?? Object.assign(document.createElement("meta"), { name: "cel-csrf-token" })
@@ -73,6 +83,7 @@ beforeEach(() => {
         posted.push({ url, body: init.body ? JSON.parse(String(init.body)) : null, csrf: new Headers(init.headers).get("x-cel-csrf") })
         // the check of what Apply would stop serving is read, not applied: it is never held
         if (url.endsWith("/apply-plan")) {
+          if (planGate) await planGate
           if (planReply) return new Response(planReply.body, { status: planReply.status })
           return Response.json(applyAnswer({}), { status: 200 })
         }
@@ -82,6 +93,7 @@ beforeEach(() => {
           const sw = switchReply ?? { status: 200, body: JSON.stringify(switchAnswer(posted[posted.length - 1].body)) }
           return new Response(sw.body, { status: sw.status })
         }
+        afterApply?.()
         const reply = url.endsWith("/save") ? saveReply : applyReply
         if (reply) return new Response(reply.body, { status: reply.status })
         const answer = url.endsWith("/save")
@@ -692,7 +704,8 @@ test("Save says it is saving at once, and when cel gives no answer it says so an
   await user.click(screen.getByRole("button", { name: "Save" }))
   expect(screen.getByText("Saving the gateway pools.")).toBeInTheDocument()
   resolve()
-  expect(await screen.findByText(NO_ANSWER)).toBeInTheDocument()
+  // the answer was lost, so the page does not know whether the save happened: it reads cel's state and says that it did so (b334)
+  expect(await screen.findByText("The page did not get cel's answer, so it does not know how this ended. As cel reads the pools now: not in force yet; no apply was cut off; no apply is running.")).toBeInTheDocument()
   expect(screen.getByRole("combobox", { name: "Pool of four@example.invalid" })).toHaveTextContent("personal")
   expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled", "true")
 })
@@ -990,4 +1003,82 @@ test("b309 a1: the Apply question says the window in one sentence before its lis
   await user.click(screen.getByRole("button", { name: "Apply" }))
   const dialog = await screen.findByRole("alertdialog")
   expect(within(dialog).getByText(windowLine)).toBeInTheDocument()
+})
+
+// b334: cel is not ended by the page. The page waits, says so, and when it cannot know how a write ended it reads cel's state.
+test("b334 a2: while cel looks at the list the page says it is looking, and that this can take a minute", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  planGate = promise
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  expect(await screen.findByText(/Looking at what Apply would stop serving\. This can take a minute/)).toBeInTheDocument()
+  resolve()
+  expect(await screen.findByRole("alertdialog")).toBeInTheDocument()
+})
+
+test("b334 a3: while an apply runs the page says it may take up to 20 minutes and that the page may be closed, and a second press sends nothing", async () => {
+  const user = userEvent.setup()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  gate = promise
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  expect(await screen.findByText(/may take up to 20 minutes\. You can close this page: cel goes on\./)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  resolve()
+  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(applies()).toHaveLength(1)
+})
+
+test("b334 a3: a page opened while cel is applying says so, holds Apply, and starts no other", async () => {
+  feed = accountsFeed({ write: { running: { kind: "apply", since: "2026-12-29T09:00:00.000Z" }, last: null, limits: { apply_s: 1200, plan_s: 300 } } })
+  await open()
+  expect(await screen.findByText(/Applying the saved gateway pools can take a minute or more/)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
+  expect(applies()).toHaveLength(0)
+})
+
+test("b334 a4: an apply the page was not waiting for ends in cel's own words, and never as an error", async () => {
+  const user = userEvent.setup()
+  applyReply = { status: 202, body: JSON.stringify(running("apply")) }
+  afterApply = () => {
+    feed = accountsFeed({ applied: true, write: { running: null, limits: { apply_s: 1200, plan_s: 300 }, last: { kind: "apply", at: "2026-12-29T09:00:30.000Z", code: 200, text: JSON.stringify(applyAnswer({ ok: true, applied: true, changed: ["claude a21332: prefix 'work'"] })) } } })
+  }
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(screen.getByText("claude a21332: prefix 'work'")).toBeInTheDocument()
+  expect(screen.queryByText(/Not applied/)).toBeNull()
+})
+
+test("b334 a4/a5: when the dashboard lost the apply, the page says so, reads cel's state, and says an apply was cut off", async () => {
+  const user = userEvent.setup()
+  applyReply = { status: 202, body: JSON.stringify(running("apply")) }
+  afterApply = () => {
+    feed = accountsFeed({ applied: false, applying_cut: true, write: { running: null, last: null, limits: { apply_s: 1200, plan_s: 300 } } })
+  }
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  expect(await screen.findByText("The dashboard lost track of it before cel answered (it was restarted, or the connection was lost). As cel reads the pools now: not in force yet; an apply was cut off: apply again to finish it; no apply is running.")).toBeInTheDocument()
+  expect(screen.queryByText(/Not applied/)).toBeNull()
+  expect(screen.getByText(/An apply was cut off before it finished/)).toBeInTheDocument()
+})
+
+test("b334 a6: a save cel is not waited for says so, and Save is held", async () => {
+  const user = userEvent.setup()
+  saveReply = { status: 202, body: JSON.stringify(running("save")) }
+  afterApply = () => {
+    feed = accountsFeed({ write: { running: { kind: "save", since: "2026-12-29T09:00:00.000Z" }, last: null, limits: { apply_s: 1200, plan_s: 300 } } })
+  }
+  await open()
+  await user.click(screen.getByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText(/Cel was not ended\. It has been at it for more than 20 minutes and is still running\./)).toBeInTheDocument()
+  expect(saves()).toHaveLength(1)
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
 })

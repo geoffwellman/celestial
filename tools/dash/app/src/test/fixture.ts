@@ -653,6 +653,7 @@ export const checked = (over: Partial<Checked> = {}): Checked => ({
 export const accountsFeed = (over: Partial<AccountsFeed> = {}): AccountsFeed => ({
   at: "2026-12-11T09:00:00.000Z",
   error: null,
+  write: { running: null, last: null, limits: { apply_s: 1200, plan_s: 300 } },
   loading: [],
   unavailable: [],
   set: true,
