@@ -173,8 +173,9 @@ LINES
 
 # A MODEL CHOSEN IN THE SESSION IS WHAT THE AGENT RUNS, whatever its launch line and receipt still name. The line of a-switch
 # starts it on a model of the Codex accounts, which the apply does not touch, and its session has been on a claude one since: it
-# is listed, and its restart line names the model it is on. b-switch went the other way and is not cut off. c-dark's receipt
-# names no model at all, and its session does: it is listed, not one that cannot be told.
+# is listed, and its restart line names the model it is on. b-switch is the other way: its line starts it on a claude model, and its
+# session has moved to a Codex id of the gateway, which it holds the key for from before the apply, so it is listed too, on that id.
+# c-dark's receipt names no model at all, and its session does: it is listed, not one that cannot be told.
 test_gateway_apply_judges_an_agent_by_the_model_its_session_runs() {
   _ga_setup
   local start='"agent","start","orchestrator","--product","alpha"' js
@@ -186,9 +187,96 @@ test_gateway_apply_judges_an_agent_by_the_model_its_session_runs() {
   _ga_session c-dark "$(_ga_said ompgw-claude claude-opus-5-6)"
   js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
   assert_eq "$(jq -c '[.affected.agents[] | [.name, .model, .restart]] | sort' <<<"$js")" \
-    '[["a-switch","ompgw-claude/claude-opus-5-6","cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart"],["c-dark","ompgw-claude/claude-opus-5-6","cel agent start orchestrator --product alpha --restart"]]' \
+    '[["a-switch","ompgw-claude/claude-opus-5-6","cel agent start orchestrator --product alpha --model ompgw-claude/claude-opus-5-6 --restart"],["b-switch","celgw-codex/gpt-6-sol","cel agent start orchestrator --product alpha --model celgw-codex/gpt-6-sol --restart"],["c-dark","ompgw-claude/claude-opus-5-6","cel agent start orchestrator --product alpha --restart"]]' \
     || { _ga_teardown; return 1; }
   assert_eq "$(jq -c '[.affected.unread, .affected.by_line]' <<<"$js")" '[[],null]' || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A CODEX AGENT ON THE GATEWAY IS LISTED WITH ITS OWN WORDS (b320 a1): an omp or pi agent whose line starts it on a gateway Codex id holds
+# the key it had before the apply, so once the pools apply its requests are refused until it starts again. Its restart line is its own
+# launch words, never respelled to a pool (a Codex id has none). An agent on the direct OpenAI route is not refused, and is not listed.
+test_gateway_apply_names_a_codex_agent_on_the_gateway_with_its_own_line_and_its_codex_words() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' js
+  _ga_rex a-codex omp "$T/ws-none" "[$start,\"--model\",\"celgw-codex/gpt-6-sol\"]" celgw-codex/gpt-6-sol
+  _ga_rex b-codex pi "$T/ws-none" "[$start,\"--model\",\"ompgw-codex/gpt-6-sol\"]"
+  _ga_rex c-native omp "$T/ws-none" "[$start,\"--model\",\"openai-codex/gpt-6-sol\"]"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents[] | [.name, .model, .restart]]' <<<"$js")" \
+    '[["a-codex","celgw-codex/gpt-6-sol","cel agent start orchestrator --product alpha --model celgw-codex/gpt-6-sol --restart"],["b-codex","ompgw-codex/gpt-6-sol","cel agent start orchestrator --product alpha --model ompgw-codex/gpt-6-sol --restart"]]' \
+    || { echo "$js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -r '.affected.agents[] | select(.name == "b-codex") | .text' <<<"$js")" \
+    "agent b-codex (workspace ws-none): its Codex requests are refused from then on, since it holds the key from before the apply; restart it after the apply: cel agent start orchestrator --product alpha --model ompgw-codex/gpt-6-sol --restart" \
+    || { echo "$js"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# ONCE THE POOLS APPLY, A CODEX AGENT IS JUDGED BY WHEN ITS PROCESS BEGAN (b320 a1): one that began before the applied record's time still
+# holds the key from before, and is listed at a re-apply; one that began after it holds the new key, and is not listed.
+test_gateway_apply_with_the_pools_applied_lists_a_codex_agent_started_before_the_apply_and_not_one_after() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' js
+  _ga_rex a-old omp "$T/ws-none" "[$start,\"--model\",\"celgw-codex/gpt-6-sol\"]" celgw-codex/gpt-6-sol
+  sleep 2
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "the apply failed"; _ga_teardown; return 1; }
+  sleep 2
+  _ga_rex b-new pi "$T/ws-none" "[$start,\"--model\",\"ompgw-codex/gpt-6-sol\"]"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents[].name]' <<<"$js")" '["a-old"]' || { echo "$js"; _ga_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.agents[0].text' <<<"$js")" "its Codex requests are refused from then on, since it holds the key from before the apply" \
+    || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A RE-APPLY KEEPS THE FIRST APPLY'S TIME (b320 a1, first_applied_at): an agent started after the first apply and before a second holds the key
+# the first gave it, so a third look does not list it; one started before the first apply is still listed.
+test_gateway_apply_a_reapply_does_not_make_an_agent_started_between_two_applies_stale() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' js
+  _ga_rex a-first omp "$T/ws-none" "[$start,\"--model\",\"celgw-codex/gpt-6-sol\"]" celgw-codex/gpt-6-sol
+  sleep 2
+  # an agent that starts while the apply runs, before the model files are rewritten, holds the old key: the writers' stub starts one,
+  # without the apply's open files, or its process would go on holding the apply's lock
+  eval "$(declare -f _gateway_door_refresh_writers | sed '1s/_gateway_door_refresh_writers/_ga_writers/')"
+  _gateway_door_refresh_writers() {
+    [ -e "$T/window" ] || { : >"$T/window"; sleep 2
+      ( for fd in /proc/"$BASHPID"/fd/*; do fd="${fd##*/}"; [ "$fd" -le 2 ] || eval "exec $fd>&-"; done
+        _ga_rex a-window omp "$T/ws-none" "[$start,\"--model\",\"celgw-codex/gpt-6-sol\"]" ); }
+    _ga_writers
+  }
+  cmd_gateway pools --apply >/dev/null 2>&1 || { echo "the first apply failed"; _ga_teardown; return 1; }
+  sleep 2
+  _ga_rex b-mid pi "$T/ws-none" "[$start,\"--model\",\"ompgw-codex/gpt-6-sol\"]"
+  sleep 2
+  cmd_gateway pools --apply >"$T/second" 2>&1 || { echo "the second apply failed"; tail -5 "$T/second"; _ga_teardown; return 1; }
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents[].name] | sort' <<<"$js")" '["a-first","a-window"]' \
+    || { jq -c '{applied_at, first_applied_at}' "$(gateway_pools_applied_file)"; tail -5 "$T/second"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# AN OPENCODE PROFILE THAT GOES THROUGH THE GATEWAY IS NAMED, ONCE PER WORKSPACE IT IS IN (b320 a3): OpenCode cannot be started through the
+# gateway after the apply yet. It is an agent entry of the list, with its workspace, and it is not in the sum the owner confirms. An OpenCode
+# profile on the box's own login, and a pi profile through the gateway, are not named.
+test_gateway_apply_names_each_opencode_profile_that_goes_through_the_gateway_and_no_other() {
+  _ga_setup
+  local before d js
+  before="$(_ga_sum)"
+  d="$(_gw_ws oc-ws hustle "profiles:
+  oc-gw: { runtime: opencode, model: celgw/omp/claude-opus-5-6, via: gateway }
+  oc-route: { runtime: opencode, model: ompgw-codex/gpt-6-sol }
+  oc-own: { runtime: opencode, model: anthropic/claude-opus-5-6 }
+  pi-gw: { runtime: pi, model: ompgw-claude/claude-opus-5-6, via: gateway }")"
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '[.affected.agents[] | [.name, .runtime, .model, .restart]]' <<<"$js")" \
+    '[["profile oc-gw","opencode","celgw/omp/claude-opus-5-6",null],["profile oc-route","opencode","ompgw-codex/gpt-6-sol",null]]' \
+    || { echo "$js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -r '.affected.agents[0].text' <<<"$js")" \
+    "profile oc-gw of workspace oc-ws ($d/workspace.yaml): OpenCode cannot be started through the gateway after the apply yet; its agents need another runtime until cel can" \
+    || { echo "$js"; _ga_teardown; return 1; }
+  assert_eq "$(jq -c '.needs_confirm' <<<"$js")" false || { _ga_teardown; return 1; }
+  assert_eq "$(_ga_sum)" "$before" || { _ga_teardown; return 1; }
   _ga_teardown
 }
 
@@ -464,6 +552,25 @@ test_gateway_apply_names_a_pipeline_run_in_progress_with_its_step_and_what_happe
   assert_eq "$rc" 1
   assert_eq "$(jq -c '[.applied, .needs_confirm]' <<<"$js")" '[false,true]'
   [ "$(_ga_patches)" = 0 ] || { echo "a run that would break was patched past"; _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# THE RUN'S STEP ON A GATEWAY CODEX ID IS NAMED IN THE CODEX WORDS (b320 a1): the step's agent holds the key from before the apply, so the run
+# line says its Codex requests are refused, not its Claude ones.
+test_gateway_apply_names_a_pipeline_run_on_a_codex_id_in_the_codex_words() {
+  _ga_setup
+  rt_fixture_install || { echo "no built runtime to read the run with"; _ga_teardown; return 1; }
+  sample_runs "$T/samples" || { echo "the sample runs did not make"; _ga_teardown; return 1; }
+  declare -F registry_add >/dev/null || . "$CEL_ROOT/lib/registry.sh"
+  registry_add sample "$SAMPLE_WS" ""
+  local agent js
+  agent="$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline run show "$SAMPLE_PRODUCT" "$SAMPLE_LIVE" --json | jq -r '[.steps[] | select(.state == "running") | .agent][0]')"
+  [ -n "$agent" ] && [ "$agent" != null ] || { echo "the live run has no running agent step"; _ga_teardown; return 1; }
+  _ga_rex "$agent" omp "$SAMPLE_WS" '["agent","start","orchestrator","--product","widget","--session-backend","rex","--model","celgw-codex/gpt-6-sol"]' celgw-codex/gpt-6-sol
+  js="$(cmd_gateway pools --apply --dry-run --json)" || { echo "dry run failed: $js"; _ga_teardown; return 1; }
+  assert_contains "$(jq -r '.affected.runs[0].text' <<<"$js")" \
+    "its Codex requests are refused from then on, since it holds the key from before the apply" || { echo "$js"; _ga_teardown; return 1; }
+  case "$(jq -r '.affected.runs[0].text' <<<"$js")" in *"Claude requests"*) echo "the run names Claude"; _ga_teardown; return 1 ;; esac
   _ga_teardown
 }
 

@@ -1173,6 +1173,80 @@ test_a_claude_code_launch_writes_the_class_models_into_its_subagent_env_in_its_p
   # scouting is the haiku alias's model, still in the pool
   assert_contains "$out" "ANTHROPIC_DEFAULT_HAIKU_MODEL" || { _pools_clean; return 1; }
   ! grep -q 'celgw\|[^/]claude-haiku-5-5' <<<"$(grep -o 'ANTHROPIC_DEFAULT_HAIKU_MODEL[^,}]*' <<<"$out")" || { echo "haiku alias left the pool"; _pools_clean; return 1; }
+  # the small fast model runs on what the haiku alias runs on, the scout class's model in the pool (b320 a4)
+  assert_contains "$(grep -o 'ANTHROPIC_SMALL_FAST_MODEL[^,}]*' <<<"$out")" 'work/claude-haiku-5-5' || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  _pools_clean
+}
+
+# A PI STEP IN A SANDBOX, ONE TABLE OF SPELLINGS (b320 a2): the proxy is the only way out of a sandbox, and a model that reaches the gateway
+# (a bare claude id, anthropic/, ompgw-claude/, or a profile with via: gateway) goes on its workspace's pool once pools apply, since its
+# sandbox names the model the proxy serves. A model of another provider keeps the launch origin/main makes, before and after an apply.
+# Before an apply nothing changes for any row.
+test_a_pi_step_in_a_sandbox_goes_on_its_workspaces_pool_only_when_its_model_reaches_the_gateway() {
+  _pools_ws; _pools_config
+  # spelling|whether the gateway serves it (the pool goes on it once pools apply)
+  local rows=(
+    "claude-opus-5-5|gw"
+    "anthropic/claude-opus-5-5|gw"
+    "ompgw-claude/claude-opus-5-5|gw"
+    "openrouter/anthropic/claude-opus-5-5|other"
+    "google/gemini-3|other"
+    "openai-codex/gpt-6-sol|other"
+    "gpt-6-sol|other"
+  )
+  local r i=0 spelling kind prof out models before after
+  {
+    printf 'profiles:\n'
+    for r in "${rows[@]}"; do i=$((i + 1)); printf '  pi-%d: { runtime: pi, model: %s }\n' "$i" "${r%%|*}"; done
+    # these name a pool themselves, which means something only once pools apply; this workspace is mapped to none, so the name wins
+    printf '  pi-work: { runtime: pi, model: ompgw-claude/work/claude-opus-5-5 }\n  pi-personal: { runtime: pi, model: ompgw-claude/personal/claude-opus-5-5 }\n'
+  } >>"$T/workspace.yaml"
+  # the dry run asks rex for its sessions: a stub answers, as the fence requires
+  mkdir -p "$T/bin"; printf '#!/bin/sh\ncase "$*" in *"ls --json"*) echo %s ;; *) exit 0 ;; esac\n' "'{\"sessions\":[]}'" >"$T/bin/rex"
+  chmod +x "$T/bin/rex"; export CEL_REX_BIN="$T/bin/rex"
+  local bad=""
+  i=0
+  for r in "${rows[@]}"; do
+    i=$((i + 1)); spelling="${r%%|*}"; kind="${r##*|}"; prof="pi-$i"
+    before="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_launch "$T" widget step "$prof" local-docker --dry-run 2>&1)" \
+      || { echo "$before"; _pools_clean; return 1; }
+    models="$(grep -o -- '--models [^ ]*' <<<"$before" | head -1 | cut -d' ' -f2)"
+    [ "$models" = "${spelling##*/}" ] || bad="$bad [$spelling before: $models]"
+  done
+  _pools_apply
+  i=0
+  for r in "${rows[@]}"; do
+    i=$((i + 1)); spelling="${r%%|*}"; kind="${r##*|}"; prof="pi-$i"
+    after="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_launch "$T" widget step "$prof" local-docker --dry-run 2>&1)" \
+      || { echo "$after"; _pools_clean; return 1; }
+    models="$(grep -o -- '--models [^ ]*' <<<"$after" | head -1 | cut -d' ' -f2)"
+    if [ "$kind" = gw ]; then want="work/${spelling##*/}"; else want="${spelling##*/}"; fi
+    [ "$models" = "$want" ] || bad="$bad [$spelling after: $models, want $want]"
+  done
+  for want in work personal; do
+    after="$(. "$CEL_ROOT/lib/pipeline.sh" && pipeline_launch "$T" widget step "pi-$want" local-docker --dry-run 2>&1)" || bad="$bad [pool $want in the model: $after]"
+    models="$(grep -o -- '--models [^ ]*' <<<"$after" | head -1 | cut -d' ' -f2)"
+    [ "$models" = "$want/claude-opus-5-5" ] || bad="$bad [pool $want in the model: $models]"
+  done
+  # THE LANE REMEMBERS A --model, so the pipeline passes none: a job's lane launched after an apply must start again after an undo, or
+  # when its profile names another model
+  mkdir -p "$T/fake/bin"; printf '#!/bin/sh\necho "ARGS $*"\n' >"$T/fake/bin/cel"; chmod +x "$T/fake/bin/cel"
+  after="$(. "$CEL_ROOT/lib/pipeline.sh"; . "$CEL_ROOT/lib/gateway.sh"; . "$CEL_ROOT/lib/profiles.sh"; CEL_ROOT="$T/fake"; pipeline_launch "$T" widget job-nightly pi-2 local-docker --restart --fresh 2>&1)"
+  [[ "$after" == *"--sandbox-models work/claude-opus-5-5"* ]] || bad="$bad [the job's line: $after]"
+  [[ "$after" != *"--model "* ]] || bad="$bad [the job's line names a model that its lane would remember: $after]"
+  unset CEL_REX_BIN
+  _pools_clean
+  [ -z "$bad" ] || { echo "wrong:$bad"; return 1; }
+}
+
+# A PLAIN CLAUDE ID IN THE OWNER'S FILE NAMES NO SUBAGENT MODEL THE POOL SERVES (b320 a4): with no routine class in the box's config, the
+# launch's subagent model is blanked, so the file's value does not stand and subagents take the agent's own model, as without a file.
+test_a_claude_code_launch_without_a_routine_class_blanks_the_subagent_model_in_its_settings() {
+  _claude_gw_ws; _pools_apply; _classes_config
+  sed -i '/alpha.routine/d' "$CEL_CONFIG_FILE"
+  local out; out="$(_claude_launch gcl)"
+  assert_contains "$out" 'CLAUDE_CODE_SUBAGENT_MODEL":""' || { printf '%s\n' "$out"; _pools_clean; return 1; }
+  ! grep -q 'CLAUDE_CODE_SUBAGENT_MODEL":"[a-z]' <<<"$out" || { echo "a subagent model was named without a routine class: $out"; _pools_clean; return 1; }
   _pools_clean
 }
 

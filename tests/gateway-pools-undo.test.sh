@@ -573,6 +573,26 @@ test_gateway_pools_undo_restarts_a_lane_on_its_respelled_model() {
   _gw_teardown
 }
 
+# AN OMP OR PI AGENT ON A GATEWAY CODEX ID IS NAMED BY THE UNDO AFTER A COMPLETED APPLY, AND NOT AFTER A CUT ONE (b320 a1): its key or its
+# address is the one from before, which the undo does not give back. An apply that was cut off never rewrote the model files, so it names
+# nothing of that kind.
+test_gateway_pools_undo_names_a_codex_agent_on_the_gateway_after_a_completed_apply_and_not_after_a_cut_one() {
+  _gu_setup
+  _gu_apply || { echo "apply failed"; _gw_teardown; return 1; }
+  _gu_agent cx-pi pi '["agent","start","cx-pi","--model","ompgw-codex/gpt-6-sol"]'
+  local out rc=0 ws="${T##*/}"
+  out="$(cmd_gateway pools --undo --dry-run 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "dry run failed: $out"; _gw_teardown; return 1; }
+  assert_contains "$out" "agent cx-pi (workspace $ws): its Codex requests may be refused from then on, since its key or its address is the one from before; restart it: cel agent start cx-pi --model ompgw-codex/gpt-6-sol --restart" \
+    || { echo "$out"; _gw_teardown; return 1; }
+  # the apply cut off before its last step: its record is still pools-applying.json, and pools-applied.json is not there
+  mv "$(gateway_pools_applied_file)" "$(gateway_pools_applying_file)"
+  out="$(cmd_gateway pools --undo --dry-run 2>&1)" || rc=$?
+  assert_contains "$out" "dry run: nothing was changed" || { echo "$out"; _gw_teardown; return 1; }
+  case "$out" in *"its Codex requests may be refused"*) echo "a cut apply names the Codex agent: $out"; _gw_teardown; return 1 ;; esac
+  _gw_teardown
+}
+
 # --- the guard: an agent is refused the undo as it is refused the apply ---
 
 test_guard_refuses_the_pools_undo_to_an_agent() {

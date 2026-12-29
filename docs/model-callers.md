@@ -36,14 +36,14 @@ code only.
 | 51 | QA agent, shared agent on Claude (always pi) | door, as row 7 | `<pool>/<id>`, from its workspace's pool | read; the same launch as row 7 | works since b317 |
 | 13 | PR reviewer on Codex | door | the plain id | read; as row 9 | works |
 | 14 | Claude Code started by Celestial on a gateway profile | door | `<pool>/<id>` | real, personal | works |
-| 15 | Claude Code's subagents and background calls | door | the pool is put on the models behind `opus`, `sonnet`, `haiku` and `fable`, and on the subagents' model when `cel subagents` names a routine one | read | works on those. **Not covered**: a plain Claude id that the owner's own settings or shell give in `ANTHROPIC_SMALL_FAST_MODEL`, or in `CLAUDE_CODE_SUBAGENT_MODEL` with no routine model named, is refused |
+| 15 | Claude Code's subagents and background calls | door | the pool is put on the models behind `opus`, `sonnet`, `haiku` and `fable`, on the small fast model, and on the subagents' model when `cel subagents` names a routine one; with none named the subagents take the agent's own model, whatever the owner's settings file says | names, work: a subagent; the small fast model did not occur | works |
 | 16 | Claude Code on the box's own login | none | - | read | refused at launch, on purpose |
 | 17 | OpenCode on Claude | none | - | read | **cannot be started: b319** |
 | 18 | OpenCode on Codex | none | - | read | **cannot be started from a config of before the apply: b319** |
 | 19 | OpenCode's titles and compaction | as its session | as its session | read | as rows 17 and 18 |
 | 20 | Codex CLI | OpenAI, on its own login | its own id | read | works, not touched |
 | 21 | agy | Google, on its own login | its own id | read | works, not touched |
-| 22 | Any gateway agent that runs at the moment of the apply | Claude: the gateway, under its old name. Codex: the door, with the key of before | the old name | real for Claude; names for Codex | refused until it is restarted. The list before the apply names it on Claude; on Codex: **b320**. After an undo a Codex one stays refused until it is restarted |
+| 22 | Any gateway agent that runs at the moment of the apply | Claude: the gateway, under its old name. Codex: the door, with the key of before | the old name | real for Claude; names for Codex | refused until it is restarted. The list before the apply names it with its restart line. After an undo a Codex one stays refused until it is restarted, and the undo names it |
 
 ## Agents in a sandbox
 
@@ -54,7 +54,7 @@ the door. The proxy holds an agent to the model names it was made with.
 |---|---|---|---|---|
 | 23 | New pi sandbox on Claude | `<pool>/<id>` | read | works |
 | 24 | New pi sandbox on Codex | the plain id | read | works |
-| 25 | Pipeline step or recurring job in a sandbox | the pool, when its profile says `via: gateway` | read | works with it; **refused without it: b320** |
+| 25 | Pipeline step or recurring job in a sandbox, on pi | its workspace's pool, when its model is a Claude id of the gateway's. A model of another provider is not changed, and one that ends in a Claude id (`openrouter/anthropic/<id>`) reaches the gateway under the plain name | read, and the launch line in a test | works; the last kind is refused |
 | 26 | Sandbox made before the apply | the old name | read | refused on Claude; the list before the apply names it |
 | 27 | The same sandbox, started again on a pool's name | its old allowed names | read | refused by the proxy: it needs a new sandbox |
 | 28 | Claude Code in a sandbox | - | read | refused at launch, on purpose |

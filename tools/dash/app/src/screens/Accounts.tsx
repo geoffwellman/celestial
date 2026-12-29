@@ -74,9 +74,11 @@ function PoolBox({
   onRename,
   onRemove,
   blocked,
+  held,
 }: {
   name: string
   blocked: string | null
+  held: boolean
   members: string[]
   usage: PoolUsage | undefined
   saved: boolean
@@ -108,7 +110,7 @@ function PoolBox({
       <p className="ac-state">{saved ? stateWords(usage) : "Not saved yet: its usage shows once saved"}</p>
       {blocked && (
         <p className="ac-blocked" role="alert">
-          <b>Apply is blocked.</b> {blocked}
+          <b>{held ? "Apply is on hold, and this blocks it too." : "Apply is blocked."}</b> {blocked}
         </p>
       )}
       {facts.length > 0 && (
@@ -243,7 +245,10 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
     const r = saveOf(pressed.sent)
     if (r.ok && r.answer.saved) {
       setDraft((d) => (d === sent ? null : d))
-      const why = needsConfirm(r.answer.affected) ? "applying it may stop work that is running. Press Apply to see what." : "press Apply to put it in force."
+      // under a hold Apply is off, so the owner is not sent to it
+      const why = feed.hold
+        ? "Apply is on hold, for the reason above."
+        : needsConfirm(r.answer.affected) ? "applying it may stop work that is running. Press Apply to see what." : "press Apply to put it in force."
       setSaid([r.answer.apply_waits ? `Saved, but not in force yet: ${why}` : "Saved.", ...r.answer.changed])
       refresh()
       return
@@ -547,6 +552,7 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
               onRename={(to) => rename(name, to)}
               onRemove={() => remove(name)}
               blocked={savedNames.includes(name) ? (feed.faults.find((f) => f.field === `gateway.pools.${name}`)?.line ?? null) : null}
+              held={!!feed.hold}
             />
           ))}
         </section>

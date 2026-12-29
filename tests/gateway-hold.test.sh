@@ -100,6 +100,24 @@ test_gateway_hold_only_the_owner_goes_past_it_in_his_shell_and_reads_the_reason_
   [ -z "$bad" ] || { echo "wrong:$bad"; return 1; }
 }
 
+# THE OWNER WHO GOES PAST A HOLD IS TOLD THE LINE THAT CARRIES IT (b320 a5): a list that needs his word is refused without --confirm, and the
+# line it prints for the next try names --despite-hold with the id, or that try is refused once more.
+test_gateway_hold_the_confirm_line_for_a_go_past_names_the_despite_option() {
+  _gh_setup
+  local id out sum
+  _core cmd_gateway pools hold --why "a reason" >/dev/null
+  id="$(jq -r .id "$(gateway_pools_hold_file)")"
+  # a sandbox agent the apply would break: the list needs the owner's word
+  mkdir -p "$XDG_DATA_HOME/cel/sandbox/receipts"
+  jq -nc '{schema: 1, id: "sbx-one", owner: "alpha-lane", workspace: "alpha", provider: "daytona", purpose: "agent", state: "running",
+    agent: "alpha-lane", caps: {models: ["claude-opus-5-5"]}, usage: {}, created_at: 1, updated_at: 1, last_active_at: 1,
+    expires_at: 9999999999, idle_secs: 0}' >"$XDG_DATA_HOME/cel/sandbox/receipts/sbx-one.json"
+  out="$(_owner cmd_gateway pools --apply --despite-hold "$id" 2>&1)" || true
+  sum="$(_owner cmd_gateway pools --apply --dry-run --json | jq -r .confirm)"
+  assert_contains "$out" "--apply --confirm $sum --despite-hold $id" || { echo "$out"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 test_gateway_hold_never_holds_the_undo_and_a_save_on_applied_pools_applies_nothing() {
   _gh_setup
   local out bad="" before

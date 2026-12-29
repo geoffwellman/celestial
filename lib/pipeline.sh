@@ -95,7 +95,7 @@ _CEL_PIPELINE=1
 # same way, with --restart --fresh (src/recurring.rs): a fresh session each
 # job.
 pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbox-image <digest>] [--sandbox-size <size>] [--repo <name>] [--base-ref <branch>] [--restart --fresh]
-  local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m sm
+  local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m sm rt via
   local -a args=(agent start solo --product "$product" --lane "$lane" --session-backend rex "${@:6}")
   [ -z "$profile" ] || args+=(--profile "$profile")
   if [ -n "$provider" ]; then
@@ -105,9 +105,14 @@ pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbo
     m="$(profile_get "$ws" "$p" model)"
     [ -n "$m" ] || { echo "profile '$p' names no model, so the sandbox's capped model token could use none"; return 1; }
     # once gateway pools are applied the gateway serves a Claude id only as
-    # <pool>/<id> (the profile's pool:, else the box default)
+    # <pool>/<id> (the profile's pool:, else the box default). A claude profile takes its pool only through via: gateway, and its launch
+    # refuses the other (lib/run.sh _run_box_login_refuse). A PI profile takes it whatever its via: says, when its model reaches the
+    # gateway from a sandbox as a Claude id (gateway_sandbox_claude_p): the launch puts the same pool on it (lib/run.sh). Any other
+    # provider's model keeps the launch it has. NEVER a --model here: the lane remembers one, so it would outlive an undo.
     sm="${m##*/}"
-    if gateway_pools_applied && [ "$(profile_get "$ws" "$p" via)" = gateway ] && [[ "$sm" == claude-* ]]; then
+    rt="$(profile_get "$ws" "$p" runtime)"; [ -n "$rt" ] || rt="$(ws_runtime "$ws" orchestrator)"
+    via="$(profile_get "$ws" "$p" via)"
+    if gateway_pools_applied && [[ "$sm" == claude-* ]] && { [ "$via" = gateway ] || { [ "$rt" = pi ] && gateway_sandbox_claude_p "$m"; }; }; then
       gateway_pool_for "$(ws_name "$ws")" "$m" "$(profile_get "$ws" "$p" pool)" "$(profile_get "$ws" "$p" overflow)" "profile $p pool:" \
         || { echo "profile '$p': $GATEWAY_POOL_VETO"; return 1; }
       sm="$GATEWAY_POOL/$sm"

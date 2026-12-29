@@ -3789,9 +3789,14 @@ _run_claude_settings() { # <model spelling> <gateway: 1|0> - rewrites AGENT_ARGS
   declare -F subagent_models_for >/dev/null || . "${BASH_SOURCE[0]%/*}/subagents.sh"
   local classes bare_id; classes="$(subagent_models_for "${PROFILE_POOL_WS:-$(ws_name "${wsdir:-}" 2>/dev/null)}")"
   bare_id="$(jq -r '.routine // empty' <<<"$classes")"
-  [ -z "$bare_id" ] || env_json="$(jq -c --arg v "$pool_prefix$(gateway_model_bare_id "${bare_id%%:*}")" '. + {CLAUDE_CODE_SUBAGENT_MODEL: $v}' <<<"$env_json")"
+  # With no routine class, a subagent model in the owner's file must not stand: "" leaves subagents on the agent's own model,
+  # as they are without one.
+  if [ -n "$bare_id" ]; then env_json="$(jq -c --arg v "$pool_prefix$(gateway_model_bare_id "${bare_id%%:*}")" '. + {CLAUDE_CODE_SUBAGENT_MODEL: $v}' <<<"$env_json")"
+  else env_json="$(jq -c '. + {CLAUDE_CODE_SUBAGENT_MODEL: ""}' <<<"$env_json")"; fi
   bare_id="$(jq -r '.scout // empty' <<<"$classes")"
   [ -z "$bare_id" ] || env_json="$(jq -c --arg v "$pool_prefix$(gateway_model_bare_id "${bare_id%%:*}")" '. + {ANTHROPIC_DEFAULT_HAIKU_MODEL: $v}' <<<"$env_json")"
+  # Claude Code's small fast model is its haiku-class one: it runs on what the haiku alias runs on, the scout class's model included.
+  env_json="$(jq -c '. + {ANTHROPIC_SMALL_FAST_MODEL: .ANTHROPIC_DEFAULT_HAIKU_MODEL}' <<<"$env_json")"
   # THE ROUTE, IN THIS ONE SETTINGS: Claude Code takes it before every settings file and before the shell, so the owner's file
   # and a project's change none of it (docs/gateway.md). The address the launch sends to; a helper that prints the token from the
   # file the route reads, since an argument is seen by every user of the box; and every other sign-in or provider emptied, which
@@ -5086,6 +5091,14 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     PROFILE_MODEL="$model" PROFILE_VETO="" PROFILE_VIA=gateway
     if [ "$runtime" = omp ]; then _profile_gateway_pool "$GATEWAY_OMP_PROVIDER"; else _profile_gateway_pool ompgw-claude; fi \
       || die "cel agent start: --model $model is refused - $PROFILE_VETO"
+    model="$PROFILE_MODEL"
+  elif [ -n "$sandbox" ] && [ "$runtime" = pi ] && [ "$role" != reviewer ] && [ "${PROFILE_VIA:-}" != gateway ] \
+    && gateway_pools_applied && gateway_sandbox_claude_p "$model"; then
+    # A SANDBOX'S PI AGENT reaches a Claude model only through the proxy, at the gateway, so once pools apply it goes on its
+    # workspace's pool without via: gateway too. Done here and never by a --model on the line: a lane remembers that one, and it
+    # would outlive an undo and a change of the profile.
+    PROFILE_MODEL="$model" PROFILE_VETO="" PROFILE_VIA=gateway
+    _profile_gateway_pool ompgw-claude || die "cel agent start: model $model is refused - $PROFILE_VETO"
     model="$PROFILE_MODEL"
   fi
   [ -z "$thinking_opt" ] || thinking="$thinking_opt"

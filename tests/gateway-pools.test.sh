@@ -524,6 +524,26 @@ test_gateway_pools_check_faults_a_workspace_profile_that_contradicts_its_mapped_
   _gw_teardown
 }
 
+# A SANDBOXED STEP'S PROFILE ON CLAUDE WITH NO `via: gateway` IS NAMED WITH THE FILE THAT HOLDS THE FIX (b320 a2): its step's launch in the
+# sandbox is refused once the pools apply (lib/run.sh _run_box_login_refuse), before anything moves, so the apply stops here, and the line
+# says which pipeline uses the profile and which file to add `via: gateway` to. The launch itself is left as it is: it never reaches the
+# gateway with a bare id, and it could not take a pooled one either, since its profile has no route.
+test_gateway_pools_check_names_the_file_of_a_profile_a_sandboxed_step_uses_without_via_gateway() {
+  _gw_setup
+  cmd_gateway install --no-start >/dev/null
+  _gw_seats_fixture "$(gateway_auth_dir)"
+  local d; d="$(_gw_ws alpha hustle "profiles:
+  sbx: { runtime: claude, model: claude-opus-5-5 }")"
+  mkdir -p "$d/.cel/pipelines"
+  printf '%s\n' 'pipeline: alpha' 'version: 1' 'steps:' '  - id: implement' '    kind: agent' '    lifespan: one-time' '    profile: sbx' \
+    '    runs_on:' '      sandbox: daytona' >"$d/.cel/pipelines/alpha.yaml"
+  _gw_two_pools
+  _gw_pools_check
+  assert_contains "$POOLS_OUT" "profile sbx runs claude on the box's own login (no via: gateway), and alpha uses it (a step of pipeline alpha) - once pools apply its launches are refused; add via: gateway to profile sbx in $d/workspace.yaml" \
+    || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  _gw_teardown
+}
+
 # A claude profile that a workspace uses (a role binding, a pipeline step or
 # recurring job, a lane's launch-profile) with no `via: gateway` is a fault of the
 # pools: once they apply, every launch of it is refused, so --check names it, and
@@ -544,7 +564,7 @@ role_profiles:
   default_pool: work"
   _gw_pools_check
   assert_eq "$POOLS_RC" 0 || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
-  assert_contains "$POOLS_OUT" "workspace.alpha.profiles.gcl: profile gcl runs claude on the box's own login (no via: gateway), and alpha uses it (role_profiles.orchestrator) - once pools apply its launches are refused; add via: gateway to profile gcl - stops --apply until fixed" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
+  assert_contains "$POOLS_OUT" "workspace.alpha.profiles.gcl: profile gcl runs claude on the box's own login (no via: gateway), and alpha uses it (role_profiles.orchestrator) - once pools apply its launches are refused; add via: gateway to profile gcl in $d/workspace.yaml - stops --apply until fixed" || { printf '%s\n' "$POOLS_OUT"; _gw_teardown; return 1; }
   assert_eq "$(cmd_gateway pools --json | jq -c '[[.faults[].field], [.unbilled[].field]]')" '[[],["workspace.alpha.profiles.gcl"]]' || { _gw_teardown; return 1; }
   # a save is not blocked by it: the warning is said and the settings are written
   printf '%s' "{\"pools\":{\"work\":[\"$SEAT1\",\"$SEAT2\"],\"personal\":[\"$SOLO\"]},\"default_pool\":\"work\"}" >"$T/keep.json"
