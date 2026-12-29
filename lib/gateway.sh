@@ -857,18 +857,20 @@ gateway_catalog_tick() {
   missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$kept") <(printf '%s\n' "$served"))"
   # what the present run has served: a new run begins with what it serves now. A record from before the run was kept, or a run that
   # cannot be told, is taken for one that served them all, so nothing is restarted for it; the next start is told from it again.
-  local ran had gone; ran="$(jq -r '.run // ""' <<<"$st")"; gone="$(jq -r '.gone // [] | .[]' <<<"$st" | LC_ALL=C sort -u)"
-  if [ -z "$run" ]; then run="$ran"; had="$kept"
+  local ran had hold="" gone; ran="$(jq -r '.run // ""' <<<"$st")"; gone="$(jq -r '.gone // [] | .[]' <<<"$st" | LC_ALL=C sort -u)"
+  # The record of what a run has served stays as it was while the run cannot be told (`hold`).
+  if [ -z "$run" ]; then run="$ran"; had="$kept"; hold="$(jq -r '.had // [] | .[]' <<<"$st")"; [ -n "$ran" ] || hold="$kept"
   elif [ -z "$ran" ]; then had="$kept"
   elif [ "$run" = "$ran" ]; then had="$({ jq -r '.had // [] | .[]' <<<"$st"; printf '%s\n' "$served"; } | grep . | LC_ALL=C sort -u)"
   else had="$served"; fi
+  hold="${hold:-$had}"
   if [ -z "$missing" ]; then
     { [ "${since:-0}" -eq 0 ] && [ -z "$gone" ]; } \
       || printf 'say\tok\tthe model gateway serves every model it served before again%s\n' \
         "$([ "${restarted:-0}" -gt 0 ] && printf ', after one restart')"
     local new; new="$(LC_ALL=C comm -13 <(printf '%s\n' "$kept") <(printf '%s\n' "$served"))"
     [ -z "$new" ] || _gateway_catalog_new_ids_say "$new"
-    _gateway_catalog_save "$(printf '%s\n%s\n' "$kept" "$served" | LC_ALL=C sort -u)" "$run" "$had" "$pools"
+    _gateway_catalog_save "$(printf '%s\n%s\n' "$kept" "$served" | LC_ALL=C sort -u)" "$run" "$hold" "$pools"
     return 0
   fi
   local lost host="$_GATEWAY_CATALOG_HOST" title="$_GATEWAY_CATALOG_TITLE"
@@ -887,7 +889,7 @@ gateway_catalog_tick() {
       printf 'notice\t%s\t%s\n' "$title" "/v1/models lacks $lost. $why"
     fi
     # a loss before it that did want the one restart keeps its record: this one gives it no second
-    _gateway_catalog_save "$kept" "$run" "$had" "$pools" "$since" "$restarted" "$dns_said" "$still_said" "$looked" "$(printf '%s\n%s\n' "$gone" "$missing" | grep . | LC_ALL=C sort -u)"
+    _gateway_catalog_save "$kept" "$run" "$hold" "$pools" "$since" "$restarted" "$dns_said" "$still_said" "$looked" "$(printf '%s\n%s\n' "$gone" "$missing" | grep . | LC_ALL=C sort -u)"
     return 0
   fi
   [ "${since:-0}" -gt 0 ] || since="$now"
@@ -925,13 +927,13 @@ gateway_catalog_tick() {
     if gateway_catalog_host_resolves; then
       printf 'say\twarn\tafter one restart the model gateway still lacks %s; %s resolves, so that is the catalog now\n' "$lost" "$host"
       printf 'notice\t%s\t%s\n' "$title" "After one restart /v1/models still lacks $lost, and $host resolves, so the catalog itself lists fewer models now. The steward keeps the shorter list from here and does not restart the gateway for these again."
-      _gateway_catalog_save "$(LC_ALL=C comm -23 <(printf '%s\n' "$kept") <(printf '%s\n' "$never"))" "$run" "$had" "$pools" 0 0 0 0 0 "$gone"
+      _gateway_catalog_save "$(LC_ALL=C comm -23 <(printf '%s\n' "$kept") <(printf '%s\n' "$never"))" "$run" "$hold" "$pools" 0 0 0 0 0 "$gone"
       return 0
     fi
     printf 'say\twarn\tafter one restart the model gateway still lacks %s, and %s does not resolve\n' "$lost" "$host"
     printf 'notice\t%s\t%s\n' "$title" "After one restart /v1/models still lacks $lost, and $host does not resolve. The steward does not restart it again for this; once DNS works, restart it by hand: $(_gateway_restart_cmd)."
   fi
-  _gateway_catalog_save "$kept" "$run" "$had" "$pools" "$since" "$restarted" "$dns_said" "$still_said" "$looked" "$gone"
+  _gateway_catalog_save "$kept" "$run" "$hold" "$pools" "$since" "$restarted" "$dns_said" "$still_said" "$looked" "$gone"
 }
 
 # --- the pi provider ------------------------------------------------------

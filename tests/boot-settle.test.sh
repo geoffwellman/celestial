@@ -318,6 +318,20 @@ test_a_record_without_a_run_restarts_nothing_now_and_is_no_blind_spot_later() {
   _gw_down
 }
 
+# A tick that cannot tell the run, while a restart waits for DNS, forgets nothing: once DNS is back the restart comes.
+test_a_tick_that_cannot_tell_the_run_does_not_lose_a_restart_that_waits() {
+  _gw_setup
+  _gw_tick >/dev/null 2>&1
+  _gw_boot; rm -f "$T/dns"; cp "$T/builtin" "$T/served"
+  _gw_tick >/dev/null 2>&1
+  local run; run="$(cat "$T/run")"
+  : > "$T/run"; _gw_tick >/dev/null 2>&1
+  printf '%s' "$run" > "$T/run"; touch "$T/dns"
+  _gw_tick >/dev/null 2>&1
+  assert_eq "$(_gw_restarts)" 1 || { echo "the restart that waited was lost"; _gw_down; return 1; }
+  _gw_down
+}
+
 # b327 a1: an apply or an undo of the pools changes many names at once. While one runs, or was cut off, the steward neither restarts
 # the gateway nor keeps the list of the moment - not even when the gateway started anew.
 test_nothing_is_restarted_while_the_pools_are_applied_or_undone() {
