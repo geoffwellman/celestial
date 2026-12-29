@@ -256,6 +256,54 @@ test_the_real_apply_command_says_what_the_function_says() {
   _ga_teardown
 }
 
+# THE LIST BEFORE THE POOLS CAN BE APPLIED (b326), by the real command, for each thing that stands in the way: the reason is said first,
+# the list is whole, it ends with 1 and gives no sum, and nothing is sent.
+test_the_real_dry_run_shows_its_whole_list_while_the_pools_cannot_be_applied_yet() {
+  local start='"agent","start","orchestrator","--product","alpha"' fault why js text rc f
+  for fault in "no default pool" "no account works" "a profile without via"; do
+    _ga_setup
+    _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/omp/claude-opus-5-6\"]"
+    _ga_rex core pi "$T/ws-none" '["agent","start","core","--model","ompgw-claude/claude-opus-5-6"]'
+    _ga_rex d-claude claude "$T/ws-none" "[$start]" claude-opus-5-6
+    _ga_sbx sbx-1 g-box running '["claude-opus-5-6"]'
+    case "$fault" in
+      "no default pool") sed -i '/^ *default_pool:/d' "$CEL_CONFIG_FILE"; why="core.pool: core would get no pool" ;;
+      "no account works")
+        for f in "$(gateway_auth_dir)"/claude-*.json; do jq -c '.disabled = true' "$f" >"$T/r" && cat "$T/r" >"$f"; done
+        why="has no usable account" ;;
+      *) _gw_ws alpha hustle "worker_profiles:
+  gcl: { runtime: claude, model: claude-opus-5-5 }
+role_profiles:
+  orchestrator: gcl" >/dev/null; why="profile gcl runs claude on the box's own login" ;;
+    esac
+    rc=0; js="$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run --json 2>"$T/err")" || rc=$?
+    assert_eq "$rc $(jq -c '[.ok, .confirm, .needs_confirm, ([.affected.agents[].name] | sort), .affected.sandboxes[0].id, .affected.looked.agents]' <<<"$js")" \
+      '1 [false,null,false,["a-omp","core","d-claude"],"sbx-1",3]' || { echo "$fault"; cut -c1-600 "$T/err"; _ga_teardown; return 1; }
+    assert_contains "$(jq -r .refused <<<"$js")" "THIS CANNOT BE APPLIED NOW, because: " && assert_contains "$(jq -r .refused <<<"$js")" "$why" \
+      || { echo "$fault"; _ga_teardown; return 1; }
+    text="$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run 2>&1)" && { echo "$fault: the dry run ended with 0"; _ga_teardown; return 1; }
+    assert_contains "$(grep -v '^ *$' <<<"$text" | head -1)" "THIS CANNOT BE APPLIED NOW" || { echo "$fault: $text"; _ga_teardown; return 1; }
+    # what hangs on the missing default pool is said, not guessed, and only then
+    f=0; [ "$fault" != "no default pool" ] || f=3
+    assert_eq "$(jq '[.affected.agents[] | select(.text | contains("no pool is settled for it yet"))] | length' <<<"$js")" "$f" || { echo "$fault"; _ga_teardown; return 1; }
+    # the apply itself is refused as it was
+    rc=0; "$CEL_ROOT/bin/cel" gateway pools --apply >/dev/null 2>&1 || rc=$?
+    assert_eq "$rc $(_ga_patches)" "1 0" || { echo "$fault"; _ga_teardown; return 1; }
+    _ga_teardown
+  done
+}
+
+# A Claude Code agent whose workspace has no pool, on a model with a pool's name: who would pay for it hangs on the default pool. It was
+# left out of the list without a word.
+test_gateway_apply_says_that_a_claude_agent_with_no_pool_settled_cannot_be_judged() {
+  _ga_setup
+  sed -i '/^ *default_pool:/d' "$CEL_CONFIG_FILE"
+  _ga_rex d-claude claude "$T/ws-none" '["agent","start","orchestrator","--product","alpha"]' work/claude-opus-5-6
+  local js; js="$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run --json 2>/dev/null)" || true
+  assert_contains "$(jq -r '.affected.unread[].text' <<<"$js")" "cannot tell about agent d-claude: no pool is settled for its workspace" || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
 # A LIST THAT COULD NOT LOOK IS NO LIST: one live record that is no roster row makes cel agent list fail, and the real command says so,
 # refuses, and does not end with 0 - the dry run included, and not even with the sum given.
 test_the_real_apply_command_refuses_when_the_agents_cannot_be_read() {
@@ -288,6 +336,13 @@ test_gateway_apply_never_drops_an_agent_when_a_step_of_its_judgement_fails() {
   done
   rc=0; js="$(_gwa_claude_row() { _GWA_REFUSALS+=(""); }; cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || rc=$?
   assert_eq "$rc" 1 && assert_contains "$(jq -r .refused <<<"$js")" "the list could not be put together" || { _ga_teardown; return 1; }
+  # the name that cannot be read, and a sandbox whose model gets no verdict
+  _ga_sbx sbx-1 g-box running '["claude-opus-5-6"]'
+  js="$(jq() { [[ "$*" != "-r .name // \"\"" ]] || return 5; command jq "$@"; }; cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || true
+  assert_eq "$(jq -r '[.affected.unread[].line] | join(",")' <<<"$js")" "an agent of cel agent list" || { _ga_teardown; return 1; }
+  js="$(_gateway_spelling_after_apply() { return 1; }; cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || true
+  assert_eq "$(jq -r '[.affected.unread[].line] | join(",")' <<<"$js")" "sandbox sbx-1" || { _ga_teardown; return 1; }
+  rm -f "$XDG_DATA_HOME/cel/sandbox/receipts/sbx-1.json"
   : >"$_looks"; rc=0
   out="$(_gwa_claude_row() { echo x >>"$_looks"; if [ "$(grep -c x "$_looks")" = 1 ]; then _GWA_LEFT=1
       else _GWA_REFUSALS+=('{"name":"late","text":"late would be paid for by its own login."}'); fi; }

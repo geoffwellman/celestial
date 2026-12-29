@@ -542,6 +542,10 @@ cel - the celestial plane
                                 ON HOLD until it is lifted (core, the plane's lead
                                 and the owner). The undo is never held
   cel gateway pools lift        lift it
+  cel gateway pools look [--json]
+                                what --apply would stop serving now, reading only,
+                                also while it cannot be applied yet (core, the
+                                plane's lead and the owner; no sum to confirm with)
   cel gateway pools set [--file f] [--check] [--dry-run] [--json]
                                 save the pool settings as JSON (owner only; --check
                                 and --dry-run are open to agents)

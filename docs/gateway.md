@@ -258,6 +258,11 @@ launch whose workspace cannot be told is refused rather than billed to a guessed
 pool. A map entry for a workspace this box does not have is a warning, since the
 map may be written before the workspace is created.
 
+Until the pools are applied, a plain model name carries no pool and the gateway picks
+any account for it: an agent of a work workspace can be paid for by a personal account,
+and the other way round, its helpers included. After the apply and the agent's restart
+each request names the pool of its workspace.
+
 **Applying the pools.** `cel gateway pools --apply --dry-run` lists each claude
 account with the prefix it has and the pool it would get, and changes nothing.
 `cel gateway pools --apply` then:
@@ -484,6 +489,12 @@ owner's word; `list_changed` is true when `--confirm` names a list that is no lo
 one shown. Under `--dry-run` the same object is printed and nothing changes. Only the
 owner applies: the verb and the guard both refuse an agent, and
 `--apply --dry-run` is refused to agents as well.
+
+A dry run shows its list also while the pools cannot be applied yet (no default pool, no
+account that works in a pool, a profile without `via: gateway`): it says why not first,
+ends with 1 and gives no sum. `cel gateway pools look [--json]` is the same list for core
+and the lead of the product that owns the plane, reading only: they check it against `cel
+agent list` in good time, and get no sum to confirm with.
 
 **The door (the pool fence).** A launch that names its workspace's pool is
 routing, not a fence: one gateway key reaches every pool, so an agent's
