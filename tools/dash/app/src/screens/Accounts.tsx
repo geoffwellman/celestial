@@ -778,8 +778,9 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
             )}
           </div>
           <div data-slot="row" className="ac-ask-end">
-            <AlertDialogClose>{refusals.length > 0 ? "Close" : "Cancel"}</AlertDialogClose>
-            {refusals.length === 0 && (
+            <AlertDialogClose>{refusals.length > 0 || !applyList ? "Close" : "Cancel"}</AlertDialogClose>
+            {/* never offered without the list: he would press it without having been shown what it stops */}
+            {applyList && refusals.length === 0 && (
               <AlertDialogClose data-variant="solid" value="confirm" onClick={() => void apply(asks ? (plan?.confirm ?? null) : null)}>
                 {asks ? "Apply and accept these" : "Apply pools"}
               </AlertDialogClose>

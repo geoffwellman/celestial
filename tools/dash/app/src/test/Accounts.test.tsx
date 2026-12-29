@@ -306,6 +306,28 @@ test("a program cel did not start is named in the list; the requests, what canno
   expect(applies()[0].body).toEqual({ confirm: "5555555555555555" })
 })
 
+test("Apply is not offered when cel did not give its list", async () => {
+  planReply = { status: 502, body: "cel gateway pools --apply --dry-run did not answer" }
+  feed = accountsFeed({ applied: false })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("did not answer")
+  expect(within(dialog).queryByRole("button", { name: /Apply/ })).toBeNull()
+  expect(applies()).toHaveLength(0)
+})
+
+test("an empty list says how many running agents were looked at", async () => {
+  const looked = { agents: 16, text: "Looked at 16 running agents, all that cel agent list shows." }
+  planReply = { status: 200, body: JSON.stringify(applyAnswer({ affected: { runs: [], sandboxes: [], agents: [], unread: [], programs: [], requests: null, cannot_tell: null, looked, claude: [], refusals: [] } })) }
+  feed = accountsFeed({ applied: false })
+  const user = userEvent.setup()
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  expect(await screen.findByRole("alertdialog")).toHaveTextContent(looked.text)
+})
+
 // The question names his own Claude Code as the terminal does: the lines of his file now and after, and what the apply leaves alone.
 const ownLines = [
   { text: "Your Claude Code settings file /home/someone/.claude/settings.json sends to the gateway with these lines, which it refuses from then on:", block: '{\n  "model": "opus"\n}', asks: true },

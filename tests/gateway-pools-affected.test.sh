@@ -229,6 +229,93 @@ test_gateway_apply_with_the_pools_applied_lists_a_codex_agent_started_before_the
   _ga_teardown
 }
 
+# THROUGH THE REAL COMMAND, as the owner runs it. bin/cel runs under set -e and this suite does not: under it the list named no running
+# agent at all, with exit code 0, while every test that calls the function saw them named. So on a box with one of each kind the
+# command must say, word for word, what the function says.
+test_the_real_apply_command_says_what_the_function_says() {
+  _ga_setup
+  local start='"agent","start","orchestrator","--product","alpha"' js fn text rc=0
+  _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/omp/claude-opus-5-6\"]"
+  _ga_rex b-pi pi "$T/ws-none" "[$start]"
+  _ga_session b-pi "$(_ga_said ompgw-claude claude-opus-5-6)"
+  _ga_rex c-codex pi "$T/ws-none" "[$start,\"--model\",\"ompgw-codex/gpt-6-sol\"]"
+  _ga_rex d-claude claude "$T/ws-none" "[$start]" claude-opus-5-6
+  _ga_rex e-unknown omp "$T/ws-none" "[$start]"
+  _ga_rex f-native omp "$T/ws-none" "[$start,\"--model\",\"openai-codex/gpt-6-sol\"]"
+  _ga_sbx sbx-1 g-box running '["claude-opus-5-6"]'
+  js="$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run --json 2>"$T/err")" || rc=$?
+  fn="$(cmd_gateway pools --apply --dry-run --json 2>/dev/null)"
+  assert_eq "$rc $(jq -c '[.affected.agents[].name] | sort' <<<"$js")" '0 ["a-omp","b-pi","c-codex","d-claude"]' \
+    || { cut -c1-600 "$T/err"; _ga_teardown; return 1; }
+  assert_eq "$(jq -cS '.affected | {runs, sandboxes, agents, unread, by_line}' <<<"$js")" "$(jq -cS '.affected | {runs, sandboxes, agents, unread, by_line}' <<<"$fn")" \
+    || { _ga_teardown; return 1; }
+  assert_eq "$(jq -r .confirm <<<"$js")" "$(jq -r .confirm <<<"$fn")" || { _ga_teardown; return 1; }
+  text="$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run 2>&1)"
+  for rc in a-omp b-pi c-codex d-claude; do assert_contains "$text" "$rc (workspace ws-none)" || { _ga_teardown; return 1; }; done
+  assert_contains "$text" "agent e-unknown" && assert_contains "$text" "sandbox sbx-1" || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A LIST THAT COULD NOT LOOK IS NO LIST: one live record that is no roster row makes cel agent list fail, and the real command says so,
+# refuses, and does not end with 0 - the dry run included, and not even with the sum given.
+test_the_real_apply_command_refuses_when_the_agents_cannot_be_read() {
+  _ga_setup
+  local out js rc=0
+  _ga_rex a-omp omp "$T/ws-none" '["agent","start","orchestrator","--product","alpha","--model","celgw/omp/claude-opus-5-6"]'
+  jq -c 'del(.rex_block)' "$CEL_REX_STATE/a-omp.json" >"$T/r" && mv "$T/r" "$CEL_REX_STATE/a-omp.json"
+  js="$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run --json 2>/dev/null)" || rc=$?
+  assert_eq "$rc $(jq -c '[.ok, .affected.refusals[0].name, .affected.looked.text]' <<<"$js")" '1 [false,"the running agents",null]' || { _ga_teardown; return 1; }
+  assert_contains "$(jq -r .refused <<<"$js")" "Cel could not look at every running agent (cel agent list cannot be read)" || { _ga_teardown; return 1; }
+  rc=0; out="$("$CEL_ROOT/bin/cel" gateway pools --apply --confirm "$(jq -r .confirm <<<"$js")" 2>&1)" || rc=$?
+  assert_eq "$rc $(_ga_patches)" "1 0" || { echo "$out"; _ga_teardown; return 1; }
+  assert_contains "$out" "nothing applied: Cel could not look at every running agent" || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# A STEP THAT FAILS WHILE AN AGENT IS JUDGED never drops it (errexit is off in the list): a Claude Code agent whose judge says nothing, or
+# whose refusal cannot be written down, is a cannot-tell line or a refused apply. Then the same for a refusal that only the second look
+# finds, right before the first switch: nothing is sent.
+test_gateway_apply_never_drops_an_agent_when_a_step_of_its_judgement_fails() {
+  _ga_setup
+  declare -F claude_route_judge >/dev/null || . "$CEL_ROOT/lib/claude-route.sh"
+  local js out rc=0 start='["agent","start","orchestrator","--product","alpha"]' n _looks="$T/looks" # not f: the apply has its own
+  _ga_rex d-own claude "$T/ws-none" "$start"
+  js="$(cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || true
+  assert_eq "$(jq '.affected.refusals | length' <<<"$js")" 1 || { echo "the control is not refused"; _ga_teardown; return 1; }
+  for n in 0 1; do
+    js="$(claude_route_judge() { return "$n"; }; cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || true
+    assert_eq "$(jq -r '[.affected.unread[].line] | join(",")' <<<"$js")" "agent d-own" || { echo "the judge said nothing, rc $n"; _ga_teardown; return 1; }
+  done
+  rc=0; js="$(_gwa_claude_row() { _GWA_REFUSALS+=(""); }; cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 1 && assert_contains "$(jq -r .refused <<<"$js")" "the list could not be put together" || { _ga_teardown; return 1; }
+  : >"$_looks"; rc=0
+  out="$(_gwa_claude_row() { echo x >>"$_looks"; if [ "$(grep -c x "$_looks")" = 1 ]; then _GWA_LEFT=1
+      else _GWA_REFUSALS+=('{"name":"late","text":"late would be paid for by its own login."}'); fi; }
+    cmd_gateway pools --apply 2>&1)" || rc=$?
+  assert_eq "$rc $(grep -c x "$_looks") $(_ga_patches)" "1 2 0" || { echo "$out"; _ga_teardown; return 1; }
+  assert_contains "$out" "nothing applied: late would be paid for by its own login." || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
+# An agent that cel agent list shows and the list lost on the way is the same: refused, with both counts. An empty list says how many it
+# looked at, so that it cannot be taken for one that did not look.
+test_gateway_apply_says_how_many_agents_it_looked_at_and_refuses_when_one_is_missing() {
+  _ga_setup
+  local js rc=0 start='"agent","start","orchestrator","--product","alpha"'
+  _ga_rex f-native omp "$T/ws-none" "[$start,\"--model\",\"openai-codex/gpt-6-sol\"]"
+  _ga_rex g-native omp "$T/ws-none" "[$start,\"--model\",\"openai-codex/gpt-6-sol\"]"
+  assert_contains "$("$CEL_ROOT/bin/cel" gateway pools --apply --dry-run 2>&1)" "Looked at 2 running agents, all that cel agent list shows." || { _ga_teardown; return 1; }
+  js="$(_gateway_rows_sessions() { head -1; }; cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 1 || { _ga_teardown; return 1; }
+  assert_contains "$(jq -r .refused <<<"$js")" "cel agent list shows 2 and only 1 could be looked at" || { _ga_teardown; return 1; }
+  # an entry that was made and is not in the list: refused as well, with a list that says so
+  _ga_rex a-omp omp "$T/ws-none" "[$start,\"--model\",\"celgw/omp/claude-opus-5-6\"]"
+  rc=0; js="$(_gwa_arr_json() { printf '[]'; }; cmd_gateway pools --apply --dry-run --json 2>/dev/null)" || rc=$?
+  assert_eq "$rc $(jq -c '[.affected.unread[0].line, (.affected.refusals | length)]' <<<"$js")" '1 ["the running agents",1]' || { _ga_teardown; return 1; }
+  assert_contains "$(jq -r .refused <<<"$js")" "the list could not be put together" || { _ga_teardown; return 1; }
+  _ga_teardown
+}
+
 # A RE-APPLY KEEPS THE FIRST APPLY'S TIME (b320 a1, first_applied_at): an agent started after the first apply and before a second holds the key
 # the first gave it, so a third look does not list it; one started before the first apply is still listed.
 test_gateway_apply_a_reapply_does_not_make_an_agent_started_between_two_applies_stale() {

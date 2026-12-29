@@ -123,18 +123,28 @@ _gwu_kept() {
 # read from its folder's launch-model file by _gateway_row_spelling; the respelled --model on its line is read first (as
 # _gateway_row_named reads it). An omp or pi agent on a gateway Codex spelling is named as well, after a completed apply only (the
 # Codex key and address are the ones from before it). Sets _GWU_RESTARTS: [{name, core, text}], core first.
+# Errexit is off in here (local - puts it back), as in _gateway_affected_compute: under bin/cel's set -e an agent judged by its launch
+# line lost its verdict and was left out.
 _gwu_restarts() { # <kept prefixes json> <1 when an apply was completed>
-  local kept="$1" applied="$2" box row name rt kind sp ws wsn to words text out='[]' sid sag sws sst smodels m refused
+  local -; set +e
+  local kept="$1" applied="$2" box row name rt kind sp ws wsn to words text out='[]' sid sag sws sst smodels m refused listed looked=0
   local -a ms
   # A list that cannot be read is said: without a word, "no agent named" would read as "no agent to restart".
   box="$(_gateway_box_rows 2>/dev/null)" || { box=""; out="$(jq -c '. + [{name: "", core: 0, text: "cel agent list cannot be read, so which agents have to be restarted is not known: after the undo, look at each agent that runs Claude"}]' <<<"$out")"; }
+  listed="$(grep -c . <<<"$box")"
   box="$(_gateway_rows_sessions <<<"$box")"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
+    looked=$((looked + 1))
     name="$(jq -r '.name // ""' <<<"$row")"; rt="$(jq -r '.agent // ""' <<<"$row")"
     [ -n "$name" ] && [ "$rt" != codex ] || continue
     [ -z "$(jq -r '.sandbox // ""' <<<"$row")" ] || continue
     IFS=$'\t' read -r kind sp < <(_gateway_row_spelling "$row")
+    if [ -z "$kind" ]; then # never left out in silence
+      out="$(jq -c --arg n "$name" --argjson c "$([ "$name" = core ] && echo 0 || echo 1)" \
+        '. + [{name: $n, core: $c, text: "agent \($n): cel cannot tell which model it runs; if it is refused after the undo, restart it"}]' <<<"$out")"
+      continue
+    fi
     [ "$kind" = gw ] || continue
     ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
     if _gateway_codex_spelling_p "$sp"; then
@@ -165,7 +175,11 @@ _gwu_restarts() { # <kept prefixes json> <1 when an apply was completed>
     text="sandbox $sid (agent $sag, workspace $sws): its requests for $refused are refused from then on; its work is kept; start it again after the undo"
     out="$(jq -c --arg n "$sid" --arg t "$text" '. + [{name: $n, core: 1, text: $t}]' <<<"$out")"
   done < <(_gateway_sandbox_rows)
-  _GWU_RESTARTS="$(jq -c 'sort_by(.core)' <<<"$out")"
+  # a failed step above leaves out empty, and a lost agent leaves the count short: said, never a shorter list. The undo is the way
+  # back, so it is not refused for it.
+  _GWU_RESTARTS="$(jq -ce --argjson a "$looked" --argjson b "$listed" 'if $a == $b then . else . + [{name: "", core: 0,
+    text: "cel agent list shows \($b) agents and only \($a) could be looked at: after the undo, look at each agent that runs Claude yourself"}] end | sort_by(.core)' <<<"$out")" \
+    || _GWU_RESTARTS='[{"name":"","core":0,"text":"cel could not work out which agents have to be restarted: after the undo, look at each agent that runs Claude yourself"}]'
 }
 _gwu_say_restarts() {
   [ "$(jq length <<<"$_GWU_RESTARTS")" -gt 0 ] || return 0

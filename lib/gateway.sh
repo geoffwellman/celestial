@@ -3088,6 +3088,18 @@ _gwa_unread_add() { # <line> <why>
   _GWA_UNREAD+=("$(jq -nc --arg l "$1" --arg w "$2" '{line: $l, why: $w, text: ("cannot tell about " + $l + ": " + $w)}')")
 }
 
+# The refusal of a list that is not whole: cel could not look at every agent, or could not put the list together.
+_gwa_blind_row() { # <why>
+  jq -nc --arg w "$1" '{name: "the running agents",
+    text: "Cel could not look at every running agent (\($w)), so this list may leave one out that the apply would cut off. Run cel agent list to see why, then run this again."}'
+}
+# EVERY AGENT LOOKED AT LEAVES SOMETHING: an entry (named, refused, or cannot tell), or the judge's own word that the apply leaves it
+# alone (_GWA_LEFT=1). One that left neither had a step fail on the way, and is a cannot-tell line.
+_GWA_LEFT=0
+_gwa_made() { printf '%s' "$((${#_GWA_RUNS[@]} + ${#_GWA_SBX[@]} + ${#_GWA_AGT[@]} + ${#_GWA_UNREAD[@]} + ${#_GWA_REFUSALS[@]}))"; }
+_gwa_accounted() { # <name> <the entries made before it was judged>
+  [ "$_GWA_LEFT" = 1 ] || [ "$(_gwa_made)" -gt "$2" ] || _gwa_unread_add "agent $1" "what becomes of it could not be told"
+}
 # The entries, each a JSON object on a line, as one JSON array ([] for none).
 _gwa_arr_json() { # [entry...]
   if [ "$#" -eq 0 ]; then printf '[]'; else printf '%s\n' "$@" | jq -sc .; fi
@@ -3198,7 +3210,13 @@ _gwa_opencode_profiles() {
 # whether there is any of them. Box agents are
 # listed but are not in the sum: the owner is never asked about a box agent alone. A step, sandbox or agent is named
 # once: a run's step is listed with its run, and its agent is not listed again on its own.
+#
+# ERREXIT IS OFF IN HERE (local - puts it back). bin/cel runs under set -e, and a `read < <(f)` inside f's own process substitution
+# answers 1 when the text has no line end, so under it the judge ended before it had said its verdict: the owner's own command named
+# no running agent at all, with exit code 0, while every test that called this function named them. A verdict that is empty all the
+# same is an unread line, never nothing.
 _gateway_affected_compute() { # <plan json>
+  local -; set +e
   declare -F claude_route_read >/dev/null || . "${BASH_SOURCE[0]%/*}/claude-route.sh"
   local plan="$1" keep out box="" sbx="" matched="" matched_sbx="" kind a b c d e f g verdict sp named switched refused row name rt ws wsn words text
   local line stops sbrs sid sag sws sst smodels rids rmodels unk what to by_line=""
@@ -3209,7 +3227,16 @@ _gateway_affected_compute() { # <plan json>
   [ -n "$ownr" ] || ownr='{"path":null,"state":"unreadable"}'
   [ "$(jq -r '.wants // empty' <<<"$ownr")" != lines ] || _GWA_OWNER_AFTER="$(jq -c .layer_after <<<"$ownr")"
   _GWA_RUNS=() _GWA_SBX=() _GWA_AGT=() _GWA_UNREAD=() _GWA_REFUSALS=()
-  if out="$(_gateway_box_rows)"; then box="$(_gateway_rows_sessions <<<"$out")"; else _gwa_unread_add "the box's agents" "cel agent list cannot be read"; fi
+  # How many agents cel agent list shows, and how many of them were judged below: a list that is short of one refuses the apply.
+  local listed=0 looked=0 made
+  _GWA_BLIND=""
+  if out="$(_gateway_box_rows)"; then
+    listed="$(grep -c . <<<"$out")"
+    box="$(_gateway_rows_sessions <<<"$out")"
+  else
+    _GWA_BLIND="cel agent list cannot be read"
+    _gwa_unread_add "the box's agents" "$_GWA_BLIND"
+  fi
   while IFS=$'\x1f' read -r a b c d e; do
     [ -n "$a" ] || continue
     if [ "$a" = unreadable ]; then _gwa_unread_add "sandbox receipt $b" "it is not JSON, so its sandbox cannot be read"; continue; fi
@@ -3236,7 +3263,8 @@ _gateway_affected_compute() { # <plan json>
           _GWA_RUNS+=("$(jq -nc --arg p "$b" --arg id "$c" --arg step "$d" --arg ag "$e" --arg m "$sp" --arg s "$stops" --arg t "$text" \
             '{product: $p, id: $id, step: $step, agent: $ag, sandbox: null, model: $m, stops_by: ($s | if . == "" then null else . end), text: $t}')")
           ;;
-        unknown) _gwa_unread_add "$line" "its model is not known" ;;
+        served|direct) ;;
+        *) _gwa_unread_add "$line" "its model is not known" ;;
       esac
       continue
     fi
@@ -3252,7 +3280,8 @@ _gateway_affected_compute() { # <plan json>
           refused)
             rids="${rids:+$rids, }$sid"; matched_sbx+="$sid"$'\n'
             case ", $rmodels, " in *", $refused, "*) ;; *) rmodels="${rmodels:+$rmodels, }$refused" ;; esac ;;
-          unknown) unk=1 ;;
+          served) ;;
+          *) unk=1 ;;
         esac
       done <<<"$sbrs"
       if [ -n "$rids" ]; then
@@ -3272,6 +3301,7 @@ _gateway_affected_compute() { # <plan json>
   # 2. the box agents that no run names: listed by name, with the restart each needs
   while IFS= read -r row; do
     [ -n "$row" ] || continue
+    looked=$((looked + 1))
     name="$(jq -r '.name // ""' <<<"$row")"
     rt="$(jq -r '.agent // ""' <<<"$row")"
     [ -n "$name" ] && [ "$rt" != codex ] || continue
@@ -3279,12 +3309,14 @@ _gateway_affected_compute() { # <plan json>
     grep -qxF -- "$name" <<<"$matched" && continue
     # A claude agent with a live process is read from that process (where its requests really go); one with none keeps the
     # receipt's route, as before, since its process cannot say where it would send them.
-    if [ "$rt" = claude ] && [ -n "$(jq -r '.pid // empty' <<<"$row")" ]; then _gwa_claude_row "$row" "$keep"; continue; fi
+    _GWA_LEFT=0 made="$(_gwa_made)"
+    if [ "$rt" = claude ] && [ -n "$(jq -r '.pid // empty' <<<"$row")" ]; then _gwa_claude_row "$row" "$keep"; _gwa_accounted "$name" "$made"; continue; fi
     IFS=$'\x1f' read -r verdict sp < <(_gateway_box_verdict "$row" "$keep")
     ws="$(jq -r '.workspace // ""' <<<"$row")"; wsn="${ws##*/}"
     # served or not, an agent whose session has not answered was judged by its launch line, and that is said
     case "$rt" in omp|pi) [ "$verdict" = unknown ] || [ -n "$(_gateway_row_session "$row")" ] || by_line+="${by_line:+, }$name" ;; esac
     case "$verdict" in
+      served|direct) _GWA_LEFT=1 ;;
       unknown) _gwa_unread_add "agent $name" "its model is not recorded" ;;
       refused)
         if _gateway_codex_spelling_p "$sp"; then
@@ -3307,7 +3339,12 @@ _gateway_affected_compute() { # <plan json>
           '{name: $n, runtime: $rt, workspace: $ws, model: $m, restart: ($r | if . == "" then null else . end), text: $t}')")
         ;;
     esac
+    _gwa_accounted "$name" "$made"
   done <<<"$box"
+  if [ "$looked" != "$listed" ]; then
+    _GWA_BLIND="cel agent list shows $listed and only $looked could be looked at"
+    _gwa_unread_add "the box's agents" "$_GWA_BLIND"
+  fi
 
   # 3. the sandbox agents that no run names
   while IFS=$'\x1f' read -r sid sag sws sst smodels; do
@@ -3315,12 +3352,13 @@ _gateway_affected_compute() { # <plan json>
     grep -qxF -- "$sid" <<<"$matched_sbx" && continue
     IFS=$'\x1f' read -r verdict refused < <(_gwa_sandbox_verdict "$smodels" "$keep")
     case "$verdict" in
-      unknown) _gwa_unread_add "sandbox $sid" "its model is not recorded or not known" ;;
+      served) ;;
       refused)
         text="sandbox $sid (agent $sag, workspace $sws): its Claude requests are refused from then on; its work is kept; start it again after the apply"
         _GWA_SBX+=("$(jq -nc --arg id "$sid" --arg ag "$sag" --arg ws "$sws" --arg st "$sst" --arg models "$smodels" --arg refused "$refused" --arg t "$text" \
           '{id: $id, agent: $ag, workspace: $ws, state: $st, models: ($models | split(",")), refused: $refused, text: $t}')")
         ;;
+      *) _gwa_unread_add "sandbox $sid" "its model is not recorded or not known" ;;
     esac
   done <<<"$sbx"
 
@@ -3353,6 +3391,7 @@ _gateway_affected_compute() { # <plan json>
         [{name: "your Claude Code settings file", text: "Your Claude Code settings file \($o.path)\(why($o.strange)) Put a model there that cel knows, \($o.pool // "<pool>")/<id>, and run this again."}] else [] end)
       + ([$s[] | select(.billing == "strange")] | unique_by(.folder, .model)
         | map({name: "your Claude Code in \(.folder)", text: "Your Claude Code in \(.folder)\(why([.model])) Choose another with /model there, or end it, and run this again."}))')"
+  [ -z "$_GWA_BLIND" ] || j_refusals="$(jq -c --argjson b "$(_gwa_blind_row "$_GWA_BLIND")" '. + [$b]' <<<"$j_refusals")"
   projs="$({ while IFS= read -r n; do dir="$(registry_path "$n" 2>/dev/null)"; [ -z "$dir" ] || printf '%s\n' "$dir"; done < <(registry_names 2>/dev/null); } \
     | { mapfile -t dirs; [ "${#dirs[@]}" -eq 0 ] || claude_route_project_report "${dirs[@]}"; } | jq -sc .)"
   [ -n "$projs" ] || projs='[]'
@@ -3363,10 +3402,21 @@ _gateway_affected_compute() { # <plan json>
   _GWP_AFFECTED="$(jq -nc --argjson runs "$j_runs" --argjson sandboxes "$j_sbx" --argjson agents "$j_agt" --argjson unread "$j_unr" \
     --argjson programs "$j_progs" --argjson requests "$j_req" --argjson cannot "$j_cannot" \
     --argjson refusals "$j_refusals" --argjson owner "$ownr" --argjson sessions "$sess" --argjson projects "$projs" --arg line "$by_line" \
+    --argjson looked "$looked" --arg blind "$_GWA_BLIND" \
     '{runs: $runs, sandboxes: $sandboxes, agents: $agents, unread: $unread, programs: $programs, requests: $requests, cannot_tell: $cannot,
+      looked: {agents: $looked, text: (if $blind != "" then null else "Looked at \($looked) running agent\(if $looked == 1 then "" else "s" end), all that cel agent list shows." end)},
       by_line: (if $line == "" then null else "Judged by the launch line, since no answer of the session since the agent started can be read: \($line). A model chosen there since then is not seen." end),
       refusals: $refusals, owner_file: ($owner | del(.layer_after)), claude_sessions: $sessions, project_files: $projects}')"
   _GWP_AFFECTED="$(jq -c --argjson c "$(_gwa_claude_words)" '.claude = $c' <<<"$_GWP_AFFECTED")"
+  # Errexit is off, so a step that failed above has not stopped anything: every entry made must be in the list, or it is no list.
+  if ! jq -e --argjson n "$((${#_GWA_RUNS[@]} + ${#_GWA_SBX[@]} + ${#_GWA_AGT[@]} + ${#_GWA_UNREAD[@]}))" \
+      --argjson r "${#_GWA_REFUSALS[@]}" \
+      '(.runs + .sandboxes + .agents + .unread | length) == $n and (.refusals | length) >= $r and (.claude | type) == "array"' >/dev/null 2>&1 <<<"$_GWP_AFFECTED"; then
+    _GWA_BLIND="the list could not be put together"
+    _GWP_AFFECTED="$(jq -nc --argjson b "$(_gwa_blind_row "$_GWA_BLIND")" '{runs: [], sandboxes: [], agents: [], programs: [], requests: null, cannot_tell: null,
+      unread: [{line: "the running agents", why: "the list could not be put together", text: "cannot tell about the running agents: the list could not be put together"}],
+      looked: null, by_line: null, refusals: [$b], owner_file: null, claude_sessions: [], project_files: [], claude: []}')"
+  fi
   # the sum leaves out each sandbox's state (an idle stop is not a change to the list the owner was shown) and each program's pid and
   # the requests' count (both change by the minute); a program is confirmed by its name and its folder, and of his own Claude Code
   # what asks for his word, by its key
@@ -3407,12 +3457,13 @@ _gwa_claude_row() { # <box row> <the pools the plan keeps>
   # again, on his pool: that is another account paying for its work, so it is refused here.
   local later=""
   if [ "$route" = gateway ] && [ -n "${_GWA_OWNER_AFTER:-}" ] && [ "$verdict" != refuse ]; then
-    local _CLAUDE_ROUTE_OWNER_LAYER="$_GWA_OWNER_AFTER" rd2 b2
+    local _CLAUDE_ROUTE_OWNER_LAYER="$_GWA_OWNER_AFTER" rd2 b2 v2
     rd2="$(claude_route_of_pid "$pid" "$cwd")"
     b2="$(claude_route_billing "$(jq -r .route <<<"$rd2")" "$(jq -r '.model // empty' <<<"$rd2")" "$wp")"
-    if [ "$(claude_route_judge "$(jq -r .route <<<"$rd2")" "$b2" "$wp")" = refuse ]; then
+    v2="$(claude_route_judge "$(jq -r .route <<<"$rd2")" "$b2" "$wp")"
+    if [ "$v2" = refuse ]; then
       verdict=refuse billing="$b2" later=" once your settings file has its new lines" model="$(jq -r '.model // empty' <<<"$rd2")"
-    fi
+    elif [ -z "$v2" ]; then verdict=""; fi # the second judge failed: nothing can be said of it (_gwa_accounted)
     _CLAUDE_ROUTE_OWNER_LAYER=""
   fi
   # the restart line is the receipt path's: the model its line starts it on is respelled when the launch would refuse it as it stands
@@ -3456,6 +3507,9 @@ _gwa_claude_row() { # <box row> <the pools the plan keeps>
         '{name: $n, runtime: "claude", workspace: $ws, model: $m, restart: ($r | if . == "" then null else . end), text: $t}')") ;;
     unknown)
       _gwa_unread_add "agent $name" "its route is not known ($(jq -r '.blocked_by // "unread"' <<<"$rd"))" ;;
+    served) _GWA_LEFT=1 ;;
+    # no pool to judge it by: none is set for its workspace, or the settings could not be read
+    none) _gwa_unread_add "agent $name" "no pool is settled for its workspace, so who would pay for it is not known" ;;
   esac
 }
 
@@ -3549,7 +3603,7 @@ _gwa_say_list() { # <heading>
     _gwp_say "$1"
     while IFS= read -r t; do _gwp_say "  $t"; done < <(jq -r '(.runs + .sandboxes + .programs + .unread + .agents)[].text' <<<"$_GWP_AFFECTED")
   fi
-  while IFS= read -r t; do _gwp_say "$t"; done < <(jq -r '(.requests.text // empty), (.cannot_tell // empty), (.by_line // empty)' <<<"$_GWP_AFFECTED")
+  while IFS= read -r t; do _gwp_say "$t"; done < <(jq -r '(.looked.text // empty), (.requests.text // empty), (.cannot_tell // empty), (.by_line // empty)' <<<"$_GWP_AFFECTED")
 }
 
 # The box agents that need a restart, by name with the restart each needs - before the apply and after it.
@@ -3636,9 +3690,11 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   _gwa_say_list "The apply would stop serving these - each is named, with what happens to it:"
   _gwa_say_claude
   if [ "$(jq '.refusals | length' <<<"$_GWP_AFFECTED")" -gt 0 ]; then
-    _gwp_say "Refused: a Claude Code agent of a workspace that bills a pool would be paid for by another account, or by the box's own login:"
+    [ "$(jq '[.refusals[] | select(.name != "the running agents")] | length' <<<"$_GWP_AFFECTED")" = 0 ] \
+      || _gwp_say "Refused: a Claude Code agent of a workspace that bills a pool would be paid for by another account, or by the box's own login:"
     while IFS= read -r t; do _gwp_say "  $t"; done < <(jq -r '.refusals[].text' <<<"$_GWP_AFFECTED")
-    if [ "$dry" != 1 ]; then
+    # a dry run that could not look at every agent is no answer either, so it does not end with 0
+    if [ "$dry" != 1 ] || [ -n "$_GWA_BLIND" ]; then
       _gwp_err "nothing applied: $(jq -r '[.refusals[].text] | join(" ")' <<<"$_GWP_AFFECTED")"
       return 1
     fi
@@ -3683,6 +3739,10 @@ _gateway_pools_apply_run() { # <1 for a dry run, 0 to apply>
   # come or gone since the owner was shown it. A box agent alone never changes the sum.
   local shown="$_GWP_CONFIRM"
   _gateway_affected_compute "$plan"
+  # a refusal that was not there at the first look is no matter of the sum: it refuses, in its own words
+  if [ "$(jq '.refusals | length' <<<"$_GWP_AFFECTED")" != 0 ]; then
+    _gwp_err "nothing applied: $(jq -r '[.refusals[].text] | join(" ")' <<<"$_GWP_AFFECTED")"; return 1
+  fi
   if [ "$_GWP_CONFIRM" != "$shown" ]; then _gwa_refuse_changed; return 1; fi
   f="$(gateway_pools_applied_file)"; applying="$(gateway_pools_applying_file)"
   # THE RECORD FIRST: written as the apply begins, before the door, the switch and any PATCH, so a cut apply leaves a record the
