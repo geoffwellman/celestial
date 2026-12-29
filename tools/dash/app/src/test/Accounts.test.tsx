@@ -1012,7 +1012,8 @@ test("b334 a2: while cel looks at the list the page says it is looking, and that
   planGate = promise
   await open()
   await user.click(screen.getByRole("button", { name: "Apply" }))
-  expect(await screen.findByText(/Looking at what Apply would stop serving\. This can take a minute/)).toBeInTheDocument()
+  expect(await screen.findByText(/^Looking at your running agents, since \d\d:\d\d:\d\d\. This can take a minute\. Nothing is changed\.$/)).toBeInTheDocument()
+  expect(screen.queryByText(/cut off/)).toBeNull()
   resolve()
   expect(await screen.findByRole("alertdialog")).toBeInTheDocument()
 })
@@ -1024,7 +1025,8 @@ test("b334 a3: while an apply runs the page says it may take up to 20 minutes an
   await open()
   await user.click(screen.getByRole("button", { name: "Apply" }))
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
-  expect(await screen.findByText(/may take up to 20 minutes\. You can close this page: cel goes on\./)).toBeInTheDocument()
+  expect(await screen.findByText(/^Applying the pools now, since \d\d:\d\d:\d\d \(\d+ seconds?\)\. This usually takes about a minute; it may take longer on a busy box\. You can close this page: the apply goes on\. Do not restart or update cel until it has ended\.$/)).toBeInTheDocument()
+  expect(screen.queryByText(/20 minutes/)).toBeNull()
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
   await user.click(screen.getByRole("button", { name: "Apply" }))
   resolve()
@@ -1035,7 +1037,7 @@ test("b334 a3: while an apply runs the page says it may take up to 20 minutes an
 test("b334 a3: a page opened while cel is applying says so, holds Apply, and starts no other", async () => {
   feed = accountsFeed({ write: { running: { kind: "apply", since: "2026-12-29T09:00:00.000Z" }, last: null, limits: { apply_s: 1200, plan_s: 300 } } })
   await open()
-  expect(await screen.findByText(/Applying the saved gateway pools can take a minute or more/)).toBeInTheDocument()
+  expect(await screen.findByText(/^Applying the pools now, since \d\d:\d\d:\d\d/)).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
   expect(applies()).toHaveLength(0)
 })
@@ -1049,7 +1051,7 @@ test("b334 a4: an apply the page was not waiting for ends in cel's own words, an
   await open()
   await user.click(screen.getByRole("button", { name: "Apply" }))
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
-  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(await screen.findByText(/^Applied at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
   expect(screen.getByText("claude a21332: prefix 'work'")).toBeInTheDocument()
   expect(screen.queryByText(/Not applied/)).toBeNull()
 })
@@ -1081,4 +1083,46 @@ test("b334 a6: a save cel is not waited for says so, and Save is held", async ()
   expect(await screen.findByText(/Cel was not ended\. It has been at it for more than 20 minutes and is still running\./)).toBeInTheDocument()
   expect(saves()).toHaveLength(1)
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
+})
+
+// b334: the last thing cel did is said by a page opened later, with what to restart and the owner's own Claude Code lines.
+test("b334 a3: an apply that went through while no page was open is said on the next page, with its restart list and the Claude Code lines", async () => {
+  const affected = {
+    runs: [], sandboxes: [], unread: [], programs: [], requests: null, cannot_tell: null, refusals: [], by_line: null, looked: null, window: null,
+    agents: [{ name: "alpha-lane", runtime: "claude", workspace: "alpha", model: "claude-opus-5-5", restart: "cel agent start solo --restart", text: "agent alpha-lane (workspace alpha): restart it after the apply" }],
+    claude: [{ text: "Your own Claude Code settings name a pool model: change these lines.", block: 'model = "claude-opus-5-5"', asks: true }],
+  }
+  feed = accountsFeed({
+    applied: true,
+    write: { running: null, limits: { apply_s: 1200, plan_s: 300 }, last: { kind: "apply", at: "2026-12-29T09:15:10.000Z", code: 200, text: JSON.stringify(applyAnswer({ ok: true, applied: true, changed: ["claude a21332: prefix 'work'"], affected })) } },
+  })
+  await open()
+  expect(await screen.findByText(/^Applied at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
+  expect(screen.getByText("claude a21332: prefix 'work'")).toBeInTheDocument()
+  expect(screen.getByText("agent alpha-lane (workspace alpha): restart it after the apply")).toBeInTheDocument()
+  expect(screen.getByText("Your own Claude Code settings name a pool model: change these lines.")).toBeInTheDocument()
+  expect(screen.getByText('model = "claude-opus-5-5"')).toBeInTheDocument()
+})
+
+// b334: an old answer (here a save) is never the answer to a new apply: the new press's own answer is what the page says
+test("b334 a4: an old save that was the last thing is not shown as the answer to a new apply", async () => {
+  const user = userEvent.setup()
+  feed = accountsFeed({ write: { running: null, limits: { apply_s: 1200, plan_s: 300 }, last: { kind: "save", at: "2026-12-29T09:00:00.000Z", code: 200, text: JSON.stringify(saveAnswer({ ok: true, saved: true, changed: ["old save line"] })) } } })
+  applyReply = { status: 200, body: JSON.stringify(applyAnswer({ ok: true, applied: true, changed: ["new apply line"] })) }
+  await open()
+  expect(await screen.findByText(/^Saved at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(screen.getByText("new apply line")).toBeInTheDocument()
+  expect(screen.queryByText(/Saved at/)).toBeNull()
+  expect(screen.queryByText("old save line")).toBeNull()
+})
+
+// b334: a running save says that it saves, and does not speak of an apply
+test("b334 a2: a running save is said as a save, since when", async () => {
+  feed = accountsFeed({ write: { running: { kind: "save", since: "2026-12-29T09:00:00.000Z" }, last: null, limits: { apply_s: 1200, plan_s: 300 } } })
+  await open()
+  expect(await screen.findByText(/^Saving the gateway pools now, since \d\d:\d\d:\d\d/)).toBeInTheDocument()
+  expect(screen.queryByText(/the apply goes on/)).toBeNull()
 })

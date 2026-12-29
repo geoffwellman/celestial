@@ -2425,7 +2425,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   const WRITE_LIMITS = () => ({ apply_s: Math.round(APPLY_LIMIT() / 1000), plan_s: Math.round(PLAN_LIMIT() / 1000) });
   // cel's state as `cel gateway pools --json` gives it now (the words the page says about a write it did not wait for)
   const gatewayState = async () => {
-    const v = jsonOf(await celBox(['gateway', 'pools', '--json'], '', 20000));
+    const v = jsonOf(await celBox(['gateway', 'pools', '--json'], '', 60000));
     return isObj(v) ? { applied: v.applied === true, applying_cut: v.applying_cut === true, undo_in_progress: v.undo_in_progress === true } : null;
   };
   // one pools write at a time: its answer (cel's own, as [code, text, kind]) when cel gives it within the limit; past the limit the answer
