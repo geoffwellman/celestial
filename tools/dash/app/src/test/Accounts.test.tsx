@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -247,7 +247,7 @@ test("the owner moves an account between pools, out of every pool, and maps a wo
       workspace_pools: { alpha: "work", bundle: "personal", beta: "personal" },
     },
   })
-  expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
+  expect(await screen.findByRole("status")).toHaveTextContent(/Saved at \d\d:\d\d:\d\d\./)
 })
 
 test("a save cel refuses says why in its words and keeps the draft", async () => {
@@ -277,7 +277,7 @@ test("Apply waits for a saved draft, asks first, and posts to the owner's apply 
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0]).toEqual({ url: "/api/v2/accounts/apply", body: null, csrf: "test-token" })
-  expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
+  expect(await screen.findByRole("status")).toHaveTextContent(/Applied at \d\d:\d\d:\d\d\./)
 })
 
 test("Apply asks with cel's own list: each line as cel words it, and the button accepts that list by its sum", async () => {
@@ -295,7 +295,7 @@ test("Apply asks with cel's own list: each line as cel words it, and the button 
   await user.click(within(dialog).getByRole("button", { name: "Apply and accept these" }))
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0].body).toEqual({ confirm: "0123456789abcdef" })
-  expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
+  expect(await screen.findByRole("status")).toHaveTextContent(/Applied at \d\d:\d\d:\d\d\./)
 })
 
 test("a program cel did not start is named in the list; the requests, what cannot be told and who was judged by the launch line sit under it as paragraphs, and Apply asks for it", async () => {
@@ -532,7 +532,7 @@ test("from a box with no pools, the owner adds work and personal, places four ac
     default_overflow: null,
     workspace_pools: { workco: "work", home: "personal", hustle: "personal", client: "personal" },
   })
-  expect(await screen.findByRole("status")).toHaveTextContent("Saved.")
+  expect(await screen.findByRole("status")).toHaveTextContent(/Saved at \d\d:\d\d:\d\d\./)
 }, 20000)
 
 test("a pool name cel would refuse is refused on the screen with the reason, and no pool is added", async () => {
@@ -688,7 +688,7 @@ test("Save says it is saving at once, holds Save and Apply until cel answers, an
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
   await user.click(save)
   resolve()
-  expect(await screen.findByText("Saved.")).toBeInTheDocument()
+  expect(await screen.findByText(/^Saved at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
   expect(screen.queryByText("Saving the gateway pools.")).toBeNull()
   expect(saves()).toHaveLength(1)
 })
@@ -720,7 +720,7 @@ test("Apply says it is applying the saved pools at once, and holds until cel ans
   expect(screen.getByText("Applying the saved gateway pools.")).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
   resolve()
-  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(await screen.findByText(/^Applied at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
   expect(applies()).toHaveLength(1)
 })
 
@@ -863,7 +863,7 @@ test("a save whose answer says the re-apply waits says the saved pools are not i
   await user.click(screen.getByRole("button", { name: "Save" }))
   await waitFor(() => expect(saves()).toHaveLength(1))
   expect(await screen.findByText("Saved, but not in force yet: applying it may stop work that is running. Press Apply to see what.")).toBeInTheDocument()
-  expect(screen.queryByText("Saved.")).toBeNull()
+  expect(screen.queryByText(/^Applied at \d\d:\d\d:\d\d\.$/)).toBeNull()
 })
 
 test("a save that waits for another reason never says that running work would stop", async () => {
@@ -896,7 +896,7 @@ test("the Apply question opens from that state, and Apply in it puts the saved p
   await user.click(within(dialog).getByRole("button", { name: "Apply pools" }))
   await waitFor(() => expect(applies()).toHaveLength(1))
   expect(applies()[0]).toEqual({ url: "/api/v2/accounts/apply", body: null, csrf: "test-token" })
-  expect(await screen.findByRole("status")).toHaveTextContent("Applied.")
+  expect(await screen.findByRole("status")).toHaveTextContent(/Applied at \d\d:\d\d:\d\d\./)
 })
 
 test("b309: applied pools that still serve a plain claude name say so at the top of the pools part, with the mend", async () => {
@@ -1030,7 +1030,7 @@ test("b334 a3: while an apply runs the page says it may take up to 20 minutes an
   expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
   await user.click(screen.getByRole("button", { name: "Apply" }))
   resolve()
-  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(await screen.findByText(/^Applied at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
   expect(applies()).toHaveLength(1)
 })
 
@@ -1113,7 +1113,7 @@ test("b334 a4: an old save that was the last thing is not shown as the answer to
   expect(await screen.findByText(/^Saved at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "Apply" }))
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
-  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(await screen.findByText(/^Applied at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
   expect(screen.getByText("new apply line")).toBeInTheDocument()
   expect(screen.queryByText(/Saved at/)).toBeNull()
   expect(screen.queryByText("old save line")).toBeNull()
@@ -1167,7 +1167,7 @@ test("b334 box: while the press is in flight the box says the apply is running, 
   expect((document.querySelector(".ac-state-box")?.textContent ?? "")).not.toMatch(/Apply to start|puts them in force/)
   afterApply = () => { feed = accountsFeed({ applied: true }) }
   resolve()
-  expect(await screen.findByText("Applied.")).toBeInTheDocument()
+  expect(await screen.findByText(/^Applied at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
   await waitFor(() => expect((document.querySelector(".ac-state-box")?.textContent ?? "")).toMatch(/Applied: the gateway serves each pool/))
 })
 
@@ -1184,11 +1184,41 @@ test("b334 round: a save that only saved shows no restart list, and a question d
 test("b334 round: a press refused because another save runs says that yours did not start, and says nothing about a limit", async () => {
   const user = userEvent.setup()
   applyReply = { status: 409, body: JSON.stringify({ running: true, kind: "save", since: "2026-12-29T09:00:00.000Z", not_ended: true, state: null }) }
+  // the refresh after the refusal brings the other save: the box shows it, and the line stands beside it
+  afterApply = () => { feed = accountsFeed({ write: { running: { kind: "save", since: "2026-12-29T09:00:00.000Z" }, last: null, locked: true, question: null, limits: { apply_s: 1200, plan_s: 300 } } }) }
   await open()
   await user.click(screen.getByRole("button", { name: "Apply" }))
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  expect(await screen.findByText("The save is running.")).toBeInTheDocument()
   expect(await screen.findByText(/^Another save is running since \d\d:\d\d:\d\d\. Yours was not started\.$/)).toBeInTheDocument()
   expect(screen.queryByText(/more than|was not ended|did not say what state/)).toBeNull()
+})
+
+test("b334 round: a refused press's line follows the other write when the refresh brings another start, and stands", async () => {
+  const user = userEvent.setup()
+  applyReply = { status: 409, body: JSON.stringify({ running: true, kind: "save", since: "2026-12-29T09:00:00.000Z", not_ended: true, state: null }) }
+  afterApply = () => { feed = accountsFeed({ write: { running: { kind: "save", since: "2026-12-29T09:30:00.000Z" }, last: null, locked: true, question: null, limits: { apply_s: 1200, plan_s: 300 } } }) }
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  // the line carries the other save's start from the refreshed feed (09:30 UTC, in this box's zone), not the 409's (09:00)
+  const at = new Date("2026-12-29T09:30:00.000Z")
+  const local = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}:${String(at.getSeconds()).padStart(2, "0")}`
+  expect(await screen.findByText(`Another save is running since ${local}. Yours was not started.`)).toBeInTheDocument()
+  expect(screen.getByText("The save is running.")).toBeInTheDocument()
+  expect(screen.queryByText(/did not get cel's answer|lost track/)).toBeNull()
+})
+
+test("b334 round: a refused press's line names the other kind when the refresh brings another kind, and stands", async () => {
+  const user = userEvent.setup()
+  applyReply = { status: 409, body: JSON.stringify({ running: true, kind: "save", since: "2026-12-29T09:00:00.000Z", not_ended: true, state: null }) }
+  afterApply = () => { feed = accountsFeed({ write: { running: { kind: "apply", since: "2026-12-29T09:00:00.000Z" }, last: null, locked: true, question: null, limits: { apply_s: 1200, plan_s: 300 } } }) }
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  expect(await screen.findByText("The apply is running.")).toBeInTheDocument()
+  expect(await screen.findByText(/^Another apply is running since \d\d:\d\d:\d\d\. Yours was not started\.$/)).toBeInTheDocument()
+  expect(screen.queryByText(/^Another save is running/)).toBeNull()
 })
 
 // b334 round: an answer lost while the apply still runs: the running line shows, and the lost-answer words do not
@@ -1200,11 +1230,14 @@ test("b334 round: an answer lost while the apply still runs shows the running li
   await open()
   await user.click(screen.getByRole("button", { name: "Apply" }))
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  // the press is in flight: its own line shows, and the feed has not said anything yet
+  expect(await screen.findByText("Applying the saved gateway pools.")).toBeInTheDocument()
   feed = accountsFeed({ write: { running: { kind: "apply", since: "2026-12-29T09:00:00.000Z" }, last: null, locked: true, question: null, limits: { apply_s: 1200, plan_s: 300 } } })
   resolve()
-  // the words that said the page did not know are replaced by the running line once the feed says it runs
+  // wait for the press to end (its own line goes), then for the running line; the lost-answer words must never appear
+  await waitFor(() => expect(screen.queryByText("Applying the saved gateway pools.")).toBeNull())
   await waitFor(() => expect(screen.getByText(/^Applying the pools now, since \d\d:\d\d:\d\d/)).toBeInTheDocument())
-  await waitFor(() => expect(screen.queryByText(/does not know how this ended/)).toBeNull())
+  expect(screen.queryByText(/does not know how this ended/)).toBeNull()
 })
 
 // b334 round: while a write runs the box holds the lines that ask for a press or state a plain name or a cut apply
@@ -1227,4 +1260,85 @@ test("b334 round: a press that cel has not ended past its wait shows the past-li
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
   expect(await screen.findByText(/^Cel was not ended\. It has been at it for more than 20 minutes/)).toBeInTheDocument()
   expect(screen.queryByText(/^Applying the pools now, since/)).toBeNull()
+})
+
+// b334 round 2 (A): a save on pools already in force, with no hold, is a real apply: its restart list and Claude lines are shown
+const inForceSave = (over: Record<string, unknown>) => saveAnswer({ ok: true, saved: true, applied: true, apply_waits: false, changed: ["pool work: 1 account"], affected: { runs: [], sandboxes: [], agents: [{ text: "widget-orch restarts" }], unread: [], programs: [], requests: null, cannot_tell: null, claude: [{ text: "Claude Code line: restart it", block: null }], refusals: [] }, ...over })
+test("b334 round 2 A: a save that applies at once shows its restart list and Claude lines in the direct answer", async () => {
+  const user = userEvent.setup()
+  saveReply = { status: 200, body: JSON.stringify(inForceSave({})) }
+  await open()
+  await user.click(await screen.findByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText("Restart these now: each is refused until it restarts on its pool.")).toBeInTheDocument()
+  expect(screen.getByText("widget-orch restarts")).toBeInTheDocument()
+  expect(screen.getByText("Claude Code line: restart it")).toBeInTheDocument()
+})
+
+test("b334 round 2 A: a saved change shown later (LastChange) shows the restart list only when the save was a real apply", async () => {
+  feed = accountsFeed({ write: { running: null, locked: false, question: null, limits: { apply_s: 1200, plan_s: 300 }, last: { kind: "save", at: "2026-12-29T09:00:30.000Z", code: 200, text: JSON.stringify(inForceSave({})) } } })
+  await open()
+  expect(await screen.findByRole("region", { name: "The last change" })).toBeInTheDocument()
+  expect(screen.getByText("Restart these now: each is refused until it restarts on its pool.")).toBeInTheDocument()
+  expect(screen.getByText("widget-orch restarts")).toBeInTheDocument()
+})
+
+test("b334 round 2 A: a save that waits for an apply shows no restart list and no Claude line", async () => {
+  const user = userEvent.setup()
+  saveReply = { status: 200, body: JSON.stringify(inForceSave({ apply_waits: true, applied: false })) }
+  await open()
+  await user.click(await screen.findByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText(/^Saved, but not in force yet:/)).toBeInTheDocument()
+  expect(screen.queryByText("Restart these now: each is refused until it restarts on its pool.")).toBeNull()
+  expect(screen.queryByText("widget-orch restarts")).toBeNull()
+  expect(screen.queryByText("Claude Code line: restart it")).toBeNull()
+})
+
+test("b334 round 2 A: a save on pools not applied shows no restart list and no Claude line", async () => {
+  const user = userEvent.setup()
+  saveReply = { status: 200, body: JSON.stringify(inForceSave({ applied: false, apply_waits: false })) }
+  await open()
+  await user.click(await screen.findByRole("combobox", { name: "Pool of four@example.invalid" }))
+  await user.click(await screen.findByRole("option", { name: "personal" }))
+  await user.click(screen.getByRole("button", { name: "Save" }))
+  expect(await screen.findByText(/^Saved at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
+  expect(screen.queryByText("Restart these now: each is refused until it restarts on its pool.")).toBeNull()
+  expect(screen.queryByText("widget-orch restarts")).toBeNull()
+})
+
+// b334 round 2 D: an apply or an undo run from a terminal (the lock held, no dashboard write) holds Apply, Save and the switches
+test("b334 round 2 D: while the pools lock is held by a write this page did not start, Apply, Save and the switches are held", async () => {
+  feed = accountsFeed({ write: { running: null, last: null, locked: true, question: null, limits: { apply_s: 1200, plan_s: 300 } } })
+  await open()
+  expect(await screen.findByText("Cel is working on the gateway pools (an apply, an undo or a look at what an apply would do). Nothing is asked of you until it has ended.")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
+  expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true")
+  const switches = screen.getAllByRole("switch", { name: /^Switch / })
+  expect(switches.length).toBeGreaterThan(0)
+  for (const s of switches) expect(s.getAttribute("aria-disabled")).toBe("true")
+})
+
+// b334 round 2 E: an apply's answer after the owner's own press and on a page opened later is the same words and lists, with cel's time
+test("b334 round 2 E: an apply's answer after the owner's own press and on a page opened later has the same words and lists", async () => {
+  const user = userEvent.setup()
+  const text = JSON.stringify(applyAnswer({ ok: true, applied: true, changed: ["claude a21332: prefix 'work'"], affected: { runs: [], sandboxes: [], agents: [{ text: "widget-orch restarts" }], unread: [], programs: [], requests: null, cannot_tell: null, claude: [{ text: "Claude Code line: restart it", block: null }], refusals: [] } }))
+  applyReply = { status: 200, body: text }
+  await open()
+  await user.click(screen.getByRole("button", { name: "Apply" }))
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Apply pools" }))
+  const ownRegion = await screen.findByRole("region", { name: "The last change" })
+  expect(within(ownRegion).getByText(/^Applied at \d\d:\d\d:\d\d\.$/)).toBeInTheDocument()
+  expect(within(ownRegion).getByText("claude a21332: prefix 'work'")).toBeInTheDocument()
+  expect(within(ownRegion).getByText("Restart these now: each is refused until it restarts on its pool.")).toBeInTheDocument()
+  expect(within(ownRegion).getByText("widget-orch restarts")).toBeInTheDocument()
+  expect(within(ownRegion).getByText("Claude Code line: restart it")).toBeInTheDocument()
+  const ownWords = ownRegion.textContent?.replace(/\d\d:\d\d:\d\d/, "HH:MM:SS")
+  cleanup()
+  feed = accountsFeed({ applied: true, write: { running: null, locked: false, question: null, limits: { apply_s: 1200, plan_s: 300 }, last: { kind: "apply", at: "2026-12-29T09:00:30.000Z", code: 200, text } } })
+  await open()
+  const laterRegion = await screen.findByRole("region", { name: "The last change" })
+  expect(laterRegion.textContent?.replace(/\d\d:\d\d:\d\d/, "HH:MM:SS")).toBe(ownWords)
 })

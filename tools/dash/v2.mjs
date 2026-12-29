@@ -2458,7 +2458,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     const dir = process.env.CEL_GATEWAY_STATE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/gateway');
     const lock = join(dir, 'pools.lock');
     if (!existsSync(lock)) return done(false);
-    execFile('flock', ['-s', '-n', lock, '-c', 'true'], { timeout: 5000 }, (err) => done(codeOf(err) === 1));
+    execFile('flock', ['-s', '-n', lock, 'true'], { timeout: 5000 }, (err) => done(codeOf(err) === 1));
   });
   const writeFeed = async () => ({ running: POOLS.run && !POOLS.run.done ? { kind: POOLS.run.kind, since: POOLS.run.since } : null,
     last: POOLS.lastChange, question: POOLS.lastQuestion, limits: WRITE_LIMITS(), locked: await poolsLocked() });
