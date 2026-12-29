@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { sendControl, type Sent } from "./api"
-import { resetAt } from "./format"
+import { clock, resetAt } from "./format"
 import { failedWords } from "./press"
 import { useLive } from "./live"
 
@@ -87,6 +87,19 @@ export interface OwnerFileBack {
   sessions: string
 }
 
+// What the server does with the pools' writes (b334): the one running now (its kind and start), the last one that ended (cel's own answer),
+// and the limits, in seconds, that the page waits by. No limit ends a write: past one the page is told so.
+export type WriteKind = "apply" | "plan" | "save"
+export interface WriteFeed {
+  running: { kind: WriteKind; since: string } | null
+  // the last CHANGE (an apply or a save) and the last QUESTION (cel's dry run), kept apart: a question never replaces a change
+  last: { kind: "apply" | "save"; at: string; code: number; text: string } | null
+  question: { kind: "plan"; at: string; code: number; text: string } | null
+  limits: { apply_s: number; plan_s: number }
+  // the pools' lock is held: an apply or an undo runs, whoever started it (the dashboard's own write or cel's)
+  locked: boolean
+}
+
 export interface AccountsFeed {
   at: string
   saved?: boolean
@@ -94,6 +107,7 @@ export interface AccountsFeed {
   from_copy?: string[]
   last_good_as_of?: string | null
   error: string | null
+  write: WriteFeed
   loading: string[]
   unavailable: string[]
   set: boolean | null
@@ -336,7 +350,7 @@ export function useAccounts(): AccountsState {
         const response = await fetch("/api/v2/accounts", { signal: controller.signal, headers: { accept: "application/json" } })
         if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
         const data = (await response.json()) as AccountsFeed
-        if (data.loading.length) next = LOADING_REFRESH_MS
+        if (data.loading.length || data.write.running) next = LOADING_REFRESH_MS
         if (alive) setState({ data, error: null })
       } catch (error) {
         if (!alive || controller.signal.aborted) return
@@ -494,3 +508,74 @@ export const sendApplyPlan = (): Promise<Sent> => sendControl("/api/v2/accounts/
 // `confirm`, the sum of the list he was shown, so cel applies that list and no other.
 export const sendApply = (confirm: string | null): Promise<Sent> =>
   sendControl("/api/v2/accounts/apply", confirm === null ? undefined : JSON.stringify({ confirm }))
+
+// cel was not ended and is still running: the server's answer (202, or 409 when another write of the pools runs), with cel's
+// state as `cel gateway pools --json` gives it at that moment. Null for any other answer.
+export interface Running {
+  running: true
+  kind: WriteKind
+  since: string
+  past_limit_s?: number
+  not_ended?: boolean
+  state: { applied: boolean; applying_cut: boolean; undo_in_progress: boolean } | null
+}
+export function runningOf(sent: Sent): Running | null {
+  try {
+    const v = JSON.parse(sent.text) as Partial<Running> | null
+    return v && typeof v === "object" && v.running === true ? (v as Running) : null
+  } catch {
+    return null
+  }
+}
+
+// THE PAGE'S WORDS ABOUT A WRITE THAT RUNS ON (b334, b334). Each says what runs, since when, and what the owner may do; no limit appears
+// while it runs.
+export const minutesWords = (seconds: number): string => {
+  const m = Math.max(1, Math.round(seconds / 60))
+  return `${m} minute${m === 1 ? "" : "s"}`
+}
+// the clock of a moment cel gave, in this box's zone (hh:mm:ss)
+// how long a write has run, in words: seconds under two minutes, then minutes
+const elapsedWords = (since: string, now: number = Date.now()): string => {
+  const s = Math.max(0, Math.round((now - Date.parse(since)) / 1000))
+  if (s < 120) return s === 1 ? "1 second" : `${s} seconds`
+  return `${Math.round(s / 60)} minutes`
+}
+// what the page says while the write runs: the kind, since when, and that the owner may close the page and must not restart cel
+export function writeWindowWords(kind: WriteKind, since: string): string {
+  if (kind === "plan") return `Looking at your running agents, since ${clock(since)}. This can take up to five minutes, more with many agents. Nothing is changed.`
+  const what = kind === "save" ? "Saving the gateway pools" : "Applying the pools"
+  const goes = kind === "save" ? "the save goes on" : "the apply goes on"
+  return `${what} now, since ${clock(since)} (${elapsedWords(since)}). This can take up to six minutes, longer on a busy box. You can close this page: ${goes}. Do not restart or update cel until it has ended.`
+}
+// THE BOX ABOUT THE POOLS WHILE A WRITE RUNS (b334, the lead's rule): while an apply, a save, the question or an undo of the pools runs, the box
+// says that it runs and asks for nothing. Null when nothing runs: the box then says cel's state. `pressKind` is a write the page is itself waiting for.
+export function busyWords(write: WriteFeed, pressKind: WriteKind | null, waiting: boolean): string | null {
+  const kind = write.running?.kind ?? pressKind
+  if (kind === "apply") return "The apply is running."
+  if (kind === "save") return "The save is running."
+  if (kind === "plan") return "Looking at your running agents. Nothing is changed."
+  // the lock is held by a write whose kind the page does not know: an apply, an undo, or cel's look at what an apply would do
+  if (write.locked || waiting) return "Cel is working on the gateway pools (an apply, an undo or a look at what an apply would do). Nothing is asked of you until it has ended."
+  return null
+}
+// cel's state as `cel gateway pools --json` gave it, in the page's words. While an apply runs, pools not in force yet is not a failure.
+export function writeStateWords(state: { applied: boolean; applying_cut: boolean }, kind: WriteKind | null): string {
+  const pools = state.applied ? "in force" : kind === "apply" ? "not in force yet, because the apply is still running" : "not in force yet"
+  const cut = state.applying_cut ? "an apply was cut off: apply again to finish it" : "no apply was cut off"
+  const running = kind === "plan" ? "nothing has been changed" : kind === "save" ? "the save is still running" : kind === "apply" ? "an apply is running" : "no apply is running"
+  return `As cel reads the pools now: ${pools}; ${cut}; ${running}.`
+}
+// the page's words for a write cel was not ended for (the answer past its limit)
+export function pastLimitWords(running: Running, limits: WriteFeed["limits"] | null): string {
+  if (running.kind === "plan") {
+    const window = limits ? minutesWords(running.past_limit_s ?? limits.plan_s) : "the limit"
+    return `Cel was not ended. It is still looking at your running agents after more than ${window}. Nothing has been changed.`
+  }
+  const window = limits ? minutesWords(running.past_limit_s ?? limits.apply_s) : "the limit"
+  const goes = running.kind === "save" ? "the save goes on" : "the apply goes on"
+  const head = `Cel was not ended. It has been at it for more than ${window} and is still running.`
+  const tail = `You can close this page: ${goes}. Do not restart or update cel until it has ended.`
+  if (!running.state) return `${head} Cel did not say what state the pools are in. ${tail}`
+  return `${head} ${writeStateWords(running.state, running.kind)} ${tail}`
+}

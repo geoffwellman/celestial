@@ -5,7 +5,7 @@ import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field"
 import { Input } from "@ui-sdk/react/input"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { Usage } from "../api"
 import { NO_ANSWER, usePress } from "../press"
 import { Account, ReadingLine } from "../usageAccount"
@@ -39,9 +39,20 @@ import {
   type Draft,
   type GatewayAccount,
   type PoolUsage,
+  type SaveAnswer,
   type WriteAnswer,
   type Window,
+  type Running,
+  type WriteKind,
+  type WriteFeed,
+  type AccountsFeed,
+  pastLimitWords,
+  runningOf,
+  writeStateWords,
+  writeWindowWords,
 } from "../accounts"
+import type { Sent } from "../api"
+import { busyWords } from "../accounts"
 
 // The pickers' own values for "no pool" and "the box default": a pool name starts with a letter, so these never clash with one.
 const NO_POOL = "(none)"
@@ -169,6 +180,64 @@ function PoolBox({
 
 // cel's reason for a write that did not happen: its refusal, its faults, or the
 // dashboard's own words when no answer came.
+// The page's words after a write it did not wait for has ended (cel's own answer, as the feed keeps it): the same words the answer
+// gets when the page is waiting for it.
+// What cel's answer to the last write said (b334): its time, its words, and the lines the owner needs after it: what to restart and his own
+// Claude Code lines, as cel's answer held them. Shown while it is the last thing that happened; a new write replaces it.
+interface LastParts { head: string[]; restart: string[]; claude: { text: string; block: string | null }[] }
+function lastParts(last: NonNullable<WriteFeed["last"]>): LastParts {
+  const sent: Sent = { ok: last.code >= 200 && last.code < 300, status: last.code, text: last.text, unknown: false }
+  const at = clock(last.at)
+  const affected = (answer: { affected?: { agents?: { text: string }[]; claude?: { text: string; block: string | null }[] } | null } | undefined) => ({
+    restart: (answer?.affected?.agents ?? []).map((a) => a.text),
+    claude: (answer?.affected?.claude ?? []).map((c) => ({ text: c.text, block: c.block })),
+  })
+  if (last.kind === "save") {
+    const r = saveOf(sent)
+    if (!(r.ok && r.answer.saved)) return { head: [`Not saved at ${at}: ${reasonOf(r)}`], restart: [], claude: [] }
+    return { head: [`Saved at ${at}.`, ...r.answer.changed], ...savedInForce(r.answer) }
+  }
+  const r = applyOf(sent)
+  if (!(r.ok && r.answer.applied)) return { head: [`Not applied at ${at}: ${reasonOf(r)}`], restart: [], claude: [] }
+  return { head: [`Applied at ${at}.`, ...r.answer.changed], ...affected(r.answer) }
+}
+// A save that is also a real apply (pools in force, no hold, nothing unchecked: cel applies it at once) moves the prefixes of the accounts
+// now, so its restart list and Claude Code lines are the owner's to act on. A save that waits for an apply, or that leaves the pools not
+// applied, changed nothing in force: none of those lines.
+function savedInForce(answer: SaveAnswer): { restart: string[]; claude: { text: string; block: string | null }[] } {
+  if (!(answer.saved && answer.applied && !answer.apply_waits)) return { restart: [], claude: [] }
+  return {
+    restart: (answer.affected?.agents ?? []).map((a) => a.text),
+    claude: (answer.affected?.claude ?? []).map((c) => ({ text: c.text, block: c.block })),
+  }
+}
+function LastChange({ last }: { last: NonNullable<WriteFeed["last"]> }) {
+  const parts = lastParts(last)
+  return (
+    <section aria-label="The last change" className="ac-last">
+      {parts.head.map((l) => (
+        <p key={l}>{l}</p>
+      ))}
+      {parts.restart.length > 0 && (
+        <>
+          <p>Restart these now: each is refused until it restarts on its pool.</p>
+          <ul>
+            {parts.restart.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {parts.claude.map((c, i) => (
+        <div key={i}>
+          <p>{c.text}</p>
+          {c.block && <pre>{c.block}</pre>}
+        </div>
+      ))}
+    </section>
+  )
+}
+
 function reasonOf(r: { ok: boolean; text?: string; answer?: WriteAnswer }): string {
   if (!r.answer) return r.ok ? "cel did not write it" : (r.text ?? "")
   const a = r.answer
@@ -207,7 +276,89 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const [planText, setPlanText] = useState<string | null>(null)
   const [planning, setPlanning] = useState(false)
   const [busy, setBusy] = useState(false)
+  // the window the page says before cel answers (b334): which write is being pressed
+  const [windowFor, setWindowFor] = useState<{ kind: WriteKind; since: string } | null>(null)
+  // the running line's clock: it moves while a write runs
+  const [, setTick] = useState(0)
+  const running = windowFor !== null || feed?.write.running != null
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => setTick((n) => n + 1), 1000)
+    return () => clearInterval(timer)
+  }, [running])
+  // a write cel was not ended for, or a write whose answer the page lost: the kind (null when lost) and its server start, and the feed it
+  // was waiting from. The next feed says how it ended; when it cannot say, the page reads cel's state and says so.
+  const [waiting, setWaiting] = useState<{ kind: WriteKind | null; since: string | null; from: AccountsFeed | null; refused?: boolean } | null>(null)
+  useEffect(() => {
+    if (!feed || !waiting || feed === waiting.from) return
+    const w = feed.write
+    // the feed says a write runs: the page takes its kind and start, so the running line and the answer later are this write's.
+    // Said is cleared only where the lost answer's words are replaced by the running line, which is truer; a refused press's line
+    // and a past-limit line stay with their press (a refused line is shown from the state, so it follows the feed)
+    if (w.running && (waiting.kind !== w.running.kind || waiting.since !== w.running.since)) {
+      setWaiting({ ...waiting, kind: w.running.kind, since: w.running.since })
+      if (waiting.kind === null) setSaid([])
+      return
+    }
+    // the feed says it runs and the page knows it: the running line says so (the box holds the rest)
+    if (w.running) return
+    // the other write a refused press waited for has ended: that is said, and the press is not started
+    if (waiting.refused) {
+      setWaiting(null)
+      setSaid(["The other write has ended. Yours was not started: press again to start it."])
+      return
+    }
+    // cel's answer to this write is the feed's last CHANGE (LastChange shows it), not the page's own: a question's answer is kept apart
+    if (waiting.kind && waiting.kind !== "plan" && w.last && w.last.kind === waiting.kind && waiting.since && w.last.at >= waiting.since) {
+      setWaiting(null)
+      setSaid([])
+      return
+    }
+    if (waiting.kind === "plan" && w.question && waiting.since && w.question.at >= waiting.since) {
+      setWaiting(null)
+      setSaid([`Cel finished looking at your running agents at ${clock(w.question.at)}. Press Apply to see the list.`])
+      return
+    }
+    if (w.running) return
+    setWaiting(null)
+    if (waiting.kind === "plan") {
+      setSaid(["The dashboard lost track of the question before cel answered (it was restarted, or the connection was lost). Nothing is changed. Press Apply to look again."])
+      return
+    }
+    const lead = waiting.kind
+      ? "The dashboard lost track of it before cel answered (it was restarted, or the connection was lost). "
+      : "The page did not get cel's answer, so it does not know how this ended. "
+    setSaid([lead + writeStateWords({ applied: feed.applied === true, applying_cut: feed.applying_cut === true }, null)])
+  }, [feed, waiting])
+  // refused: another write holds the pools (409), so this press was not started; the page says which write runs and waits for it
+  const awaitWrite = (kind: WriteKind, running: Running, refused: boolean) => {
+    setOwn(null)
+    if (refused) {
+      // the line is shown from the state below, so it follows the feed's kind and start while the other write runs
+      setWaiting({ kind: running.kind, since: running.since, from: feed, refused: true })
+      setSaid([])
+    } else {
+      setWaiting({ kind, since: running.since, from: feed })
+      setSaid([pastLimitWords(running, feed?.write.limits ?? null)])
+    }
+    refresh()
+  }
+  const unknownEnd = () => {
+    // the feed already says the write runs: the page knows its kind and start, and no lost-answer words are true
+    if (feed?.write.running) {
+      setWaiting({ kind: feed.write.running.kind, since: feed.write.running.since, from: null })
+      setSaid([])
+      setOwn(null)
+      refresh()
+      return
+    }
+    setWaiting({ kind: null, since: null, from: feed })
+    setSaid(["The page did not get cel's answer, so it does not know how this ended. It reads cel's state now."])
+    refresh()
+  }
   const [said, setSaid] = useState<string[]>([])
+  // cel's answer to THIS page's own press (an apply, or a save), shown as LastChange from the same text until the feed carries it (E)
+  const [own, setOwn] = useState<{ kind: "apply" | "save"; at: string; code: number; text: string } | null>(null)
   const [newName, setNewName] = useState("")
   const [newFault, setNewFault] = useState<string | null>(null)
   // an account's switch the owner is asked about: the account and the state it would be set to
@@ -216,7 +367,11 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   // a copy is not acted on: Save, Apply and each switch wait for the gateway's live answer, and the page says so (copied.ts).
   // The usage is not what they act on, so a usage still from a copy holds nothing.
   const held = heldWhile(feed, "gateway")
-  const working = busy || pressing !== null || held !== null
+  const working = busy || pressing !== null || held !== null || !!feed?.write.running || feed?.write.locked === true || waiting !== null
+  // what the box says while a write runs (b334): the write, and nothing that asks for a press
+  const runningWords = feed ? busyWords(feed.write, windowFor?.kind ?? null, waiting !== null) : null
+  // the answer shown: this page's own press until the feed carries the same answer; then the feed's copy (the same text, with cel's time)
+  const lastShown = own && feed?.write.last?.text === own.text ? feed.write.last : (own ?? feed?.write.last ?? null)
 
   // The draft starts as the saved pools and is what Save posts; nothing is written until Save. An unreadable
   // gateway has no saved pools to start from, so there is no draft to edit or save.
@@ -234,12 +389,22 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
     if (!feed || !current || working || !dirty) return
     const sent = current
     setBusy(true)
+    setOwn(null)
+    setSaid([])
+    setWindowFor({ kind: "save", since: new Date().toISOString() })
     const pressed = await press("Saving the gateway pools.", () => sendSave(bodyOf(sent, savedDraftOf(feed))))
     setBusy(false)
+    setWindowFor(null)
+    if (pressed.kind === "answered") {
+      const running = runningOf(pressed.sent)
+      if (running) {
+        awaitWrite("save", running, pressed.sent.status === 409)
+        return
+      }
+    }
     // a server error is no answer from cel either: the change may or may not have been made
     if (pressed.kind !== "answered" || pressed.sent.unknown) {
-      setSaid([NO_ANSWER])
-      refresh()
+      unknownEnd()
       return
     }
     const r = saveOf(pressed.sent)
@@ -249,7 +414,9 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
       const why = feed.hold
         ? "Apply is on hold, for the reason above."
         : needsConfirm(r.answer.affected) ? "applying it may stop work that is running. Press Apply to see what." : "press Apply to put it in force."
-      setSaid([r.answer.apply_waits ? `Saved, but not in force yet: ${why}` : "Saved.", ...r.answer.changed])
+      // one answer, shown once: LastChange has the time, the changes, and the restart list and Claude lines when it applied
+      setOwn({ kind: "save", at: new Date().toISOString(), code: pressed.sent.status, text: pressed.sent.text })
+      setSaid(r.answer.apply_waits ? [`Saved, but not in force yet: ${why}`] : [])
       refresh()
       return
     }
@@ -260,8 +427,19 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const openApply = async () => {
     if (!canApply || working || planning) return
     setPlanning(true)
+    setOwn(null)
+    setSaid([])
+    setWindowFor({ kind: "plan", since: new Date().toISOString() })
     const pressed = await press("Checking what Apply would stop serving.", sendApplyPlan)
     setPlanning(false)
+    setWindowFor(null)
+    if (pressed.kind === "answered") {
+      const running = runningOf(pressed.sent)
+      if (running) {
+        awaitWrite("plan", running, pressed.sent.status === 409)
+        return
+      }
+    }
     const r = pressed.kind === "answered" && !pressed.sent.unknown ? applyOf(pressed.sent) : null
     setPlan(r?.answer ?? null)
     setPlanText(r?.answer ? null : r && !r.ok ? r.text : NO_ANSWER)
@@ -273,17 +451,28 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
   const apply = async (confirm: string | null) => {
     if (working) return
     setBusy(true)
+    setOwn(null)
+    setSaid([])
+    setWindowFor({ kind: "apply", since: new Date().toISOString() })
     const pressed = await press("Applying the saved gateway pools.", () => sendApply(confirm))
     setBusy(false)
+    setWindowFor(null)
+    if (pressed.kind === "answered") {
+      const running = runningOf(pressed.sent)
+      if (running) {
+        awaitWrite("apply", running, pressed.sent.status === 409)
+        return
+      }
+    }
     if (pressed.kind !== "answered" || pressed.sent.unknown) {
-      setSaid([NO_ANSWER])
-      refresh()
+      unknownEnd()
       return
     }
     const r = applyOf(pressed.sent)
     if (r.ok && r.answer.applied) {
       setPlan(null)
-      setSaid(["Applied.", ...r.answer.changed])
+      setOwn({ kind: "apply", at: new Date().toISOString(), code: pressed.sent.status, text: pressed.sent.text })
+      setSaid([])
       refresh()
       return
     }
@@ -415,10 +604,14 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
         {lines.map((l) => (
           <p key={l}>{l}</p>
         ))}
-        {pressing && <p>{pressing}</p>}
+        {pressing && windowFor?.kind !== "plan" && <p>{pressing}</p>}
+        {windowFor && <p>{writeWindowWords(windowFor.kind, windowFor.since)}</p>}
+        {waiting?.refused && waiting.kind && waiting.since && <p>{`Another ${waiting.kind === "plan" ? "question" : waiting.kind} is running since ${clock(waiting.since)}. Yours was not started.`}</p>}
+        {!windowFor && !pressing && said.length === 0 && !waiting?.refused && feed?.write.running && <p>{writeWindowWords(feed.write.running.kind, feed.write.running.since)}</p>}
         {said.map((l) => (
           <p key={l}>{l}</p>
         ))}
+        {!pressing && !windowFor && !waiting && !feed?.write.running && lastShown && (said.length === 0 || own) && <LastChange last={lastShown} />}
       </div>
       {feed && current && Object.keys(current.pools).length === 0 && (
         <section aria-label="No pools are set" className="ac-empty">
@@ -441,7 +634,8 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
           )}
           {/* a cut apply, or a plain name still served, makes each of these untrue: its own line below says the state instead. A hold takes
               the place of the two that ask for Apply */}
-          {feed.applying_cut !== true && !(feed.applied === true && feed.served?.state === "plain") && !(feed.hold && (waits || !feed.applied)) && (
+          {runningWords !== null && <p>{runningWords}</p>}
+          {runningWords === null && feed.applying_cut !== true && !(feed.applied === true && feed.served?.state === "plain") && !(feed.hold && (waits || !feed.applied)) && (
             <p>
               {waits
                 ? "The saved pools are not in force yet: the gateway still serves the pools applied before. Apply puts them in force."
@@ -450,13 +644,13 @@ export function Accounts({ usage, usageAt = null }: { usage: Usage | null | unde
                   : "Saved, not applied yet: every agent still uses every account. Apply to start."}
             </p>
           )}
-          {feed.applying_cut === true && (
+          {runningWords === null && feed.applying_cut === true && (
             <p className="ac-warn" role="alert">An apply was cut off before it finished: some accounts may be in their pools and others not. That lasts until it is finished (apply again) or undone (cel gateway pools --undo).</p>
           )}
-          {feed.applied === true && feed.served?.state === "plain" && (
+          {runningWords === null && feed.applied === true && feed.served?.state === "plain" && (
             <p className="ac-warn" role="alert">The running gateway still serves a claude name without a pool ({feed.served.plain.join(", ")}). Apply again to mend it.</p>
           )}
-          {feed.applied === true && feed.served?.state === "unknown" && (
+          {runningWords === null && feed.applied === true && feed.served?.state === "unknown" && (
             <p className="ac-warn">The gateway does not answer, so the names it serves are not known.</p>
           )}
           {feed.ok === false && (

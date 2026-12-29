@@ -2383,7 +2383,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     // the gateway's pools from the saved copy until the box is read again: named, with the copy's time (as_of)
     const gatewayCopy = gk.v !== undefined && gk.saved === true;
     if (gatewayCopy && !gk.failing) loading.push('gateway');
-    const base = { at: new Date().toISOString(), loading, unavailable, error: gatewayWords, usage, as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null,
+    const base = { at: new Date().toISOString(), loading, unavailable, error: gatewayWords, usage, write: await writeFeed(), as_of: gk.v !== undefined ? new Date(gk.at).toISOString() : null,
       from_copy: gatewayCopy ? ['gateway'] : [] };
     if (!st) return { ...base, set: null, ok: null, applied: null, apply_waits: false, faults: [], warnings: [], default_pool: null, default_overflow: null,
       pools: [], accounts: [], workspaces: [], core: { pool: null, from: null } };
@@ -2410,17 +2410,71 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
     const gk = kept('gateway-pools', { ttlMs: POOLS_TTL(), fn: gatewayFetch, savedAs: { kind: 'accounts', key: 'gateway' }, fresh: true });
     if (gk.p) await gk.p;
   };
+  // ---- the pools' writes cel may run for minutes (b334) ----------------------
+  // THE SERVER NEVER ENDS A REAL APPLY. A save, an apply and the question before an apply (cel's dry run) are jobs of this server:
+  // started at once, with no timer on cel, and they go on when the browser leaves. The page waits up to a limit; past it the page is
+  // told that cel was not ended, and what `cel gateway pools --json` says now. One at a time: a second press or a second tab finds the
+  // running job and starts nothing. The limits are only how long the page waits. They sit well above what cel takes: the list alone
+  // is 16-17 s on the owner's box (measured 2026-12-29), and an apply makes the list twice, then the door (<=55 s), the switch
+  // (<=65 s), the PATCHes (<=10 s in all), the model files and the look (<=25.5 s) and the read after (<=60 s): about five minutes
+  // with a list of 17 s, and a failed one adds 10 s for each account put back. The question's limit grows by 2 s per running agent
+  // cel looked at last time.
+  // the last CHANGE (an apply or a save) and the last QUESTION are kept apart: a question never replaces what the owner must restart for
+  const POOLS = { run: null, looked: 0, lastChange: null, lastQuestion: null };
+  const APPLY_LIMIT = () => Number(process.env.CEL_DASH_APPLY_LIMIT_MS) || 1200000;
+  const PLAN_LIMIT = () => Number(process.env.CEL_DASH_APPLY_PLAN_LIMIT_MS) || 300000 + 2000 * POOLS.looked;
+  const WRITE_LIMITS = () => ({ apply_s: Math.round(APPLY_LIMIT() / 1000), plan_s: Math.round(PLAN_LIMIT() / 1000) });
+  // cel's state as `cel gateway pools --json` gives it now (the words the page says about a write it did not wait for)
+  const gatewayState = async () => {
+    const v = jsonOf(await celBox(['gateway', 'pools', '--json'], '', 60000));
+    return isObj(v) ? { applied: v.applied === true, applying_cut: v.applying_cut === true, undo_in_progress: v.undo_in_progress === true } : null;
+  };
+  // one pools write at a time: its answer (cel's own, as [code, text, kind]) when cel gives it within the limit; past the limit the answer
+  // is 202, cel is not ended, and the state is read now. A write that finishes while the state is read gives its own answer.
+  const poolsWrite = async (kind, limitMs, work) => {
+    if (POOLS.run && !POOLS.run.done) {
+      return [409, JSON.stringify({ running: true, kind: POOLS.run.kind, since: POOLS.run.since, not_ended: true, state: null }), 'running'];
+    }
+    const run = { kind, since: new Date().toISOString(), done: false, last: null };
+    POOLS.run = run;
+    run.p = work().catch(() => [502, 'cel did not answer', 'unknown']).then((a) => {
+      run.done = true;
+      const done = { kind, at: new Date().toISOString(), code: a[0], text: a[1] };
+      if (kind === 'plan') POOLS.lastQuestion = done; else POOLS.lastChange = done;
+      return a;
+    });
+    let timer;
+    const first = await Promise.race([run.p, new Promise((r) => { timer = setTimeout(() => r(null), limitMs); })]);
+    clearTimeout(timer);
+    if (first) return first;
+    const state = await gatewayState();
+    if (run.done) return run.p;
+    return [202, JSON.stringify({ running: true, kind, since: run.since, past_limit_s: Math.round(limitMs / 1000), not_ended: true, state }), 'running'];
+  };
+  // THE POOLS' LOCK, as cel holds it (lib/gateway.sh gateway_pools_locked): an apply or an undo of the pools that this dashboard did not
+  // start (cel's own terminal, cel's undo) holds it too. A shared probe is refused only by the exclusive holder, and a lock file that is not
+  // there is free. A probe that cannot run says nothing (false), never locked.
+  const poolsLocked = () => new Promise((done) => {
+    const dir = process.env.CEL_GATEWAY_STATE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/gateway');
+    const lock = join(dir, 'pools.lock');
+    if (!existsSync(lock)) return done(false);
+    execFile('flock', ['-s', '-n', lock, 'true'], { timeout: 5000 }, (err) => done(codeOf(err) === 1));
+  });
+  const writeFeed = async () => ({ running: POOLS.run && !POOLS.run.done ? { kind: POOLS.run.kind, since: POOLS.run.since } : null,
+    last: POOLS.lastChange, question: POOLS.lastQuestion, limits: WRITE_LIMITS(), locked: await poolsLocked() });
   const accountsSave = async (draft) => {
     const text = JSON.stringify(draft);
     if (Buffer.byteLength(text) > ACCOUNTS_MAX) return [400, `a save is the pool settings, at most ${ACCOUNTS_MAX / 1024} KiB`];
-    const r = await celBox(['gateway', 'pools', 'set', '--json'], text);
-    const v = jsonOf(r);
-    if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools set did not answer'); return [502, words, kind]; }
-    const a = SAVE_ANSWER(v);
-    if (a.refused) return [403, a.refused];
-    await gatewayReread();
-    if (!a.saved) return [409, JSON.stringify(a)];
-    return [200, JSON.stringify(a)];
+    return poolsWrite('save', APPLY_LIMIT(), async () => {
+      const r = await celBox(['gateway', 'pools', 'set', '--json'], text, 0);
+      const v = jsonOf(r);
+      if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools set did not answer'); return [502, words, kind]; }
+      const a = SAVE_ANSWER(v);
+      if (a.refused) return [403, a.refused];
+      await gatewayReread();
+      if (!a.saved) return [409, JSON.stringify(a)];
+      return [200, JSON.stringify(a)];
+    });
   };
   // One account's switch: cel's own verb, which refuses an agent itself and reads the state back. The id is checked
   // here first (a plain account id, never a path or a flag); cel's answer is passed on, its words included.
@@ -2480,11 +2534,13 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // (cleaned as APPLY_ANSWER cleans the same fields)
   const SAVE_ANSWER = (v) => ({ ...WRITE_ANSWER(v), apply_waits: v.apply_waits === true, affected: AFFECTED(v.affected), confirm: strOf(v.confirm) });
   // the list an apply would stop serving: cel's dry run, which changes nothing (cel refuses an agent itself)
-  const accountsApplyPlan = async () => {
-    const r = await celBox(['gateway', 'pools', '--apply', '--dry-run', '--json']);
+  const accountsApplyPlan = () => poolsWrite('plan', PLAN_LIMIT(), planWork);
+  const planWork = async () => {
+    const r = await celBox(['gateway', 'pools', '--apply', '--dry-run', '--json'], '', 0);
     const v = jsonOf(r);
     if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools --apply --dry-run did not answer'); return [502, words, kind]; }
     const a = APPLY_ANSWER(v);
+    POOLS.looked = a.affected?.looked?.agents ?? POOLS.looked;
     // a list cel refuses the apply for (it could not look at every agent) is shown with its refusals, which take the Apply button away
     if (a.refused && !a.affected?.refusals.length) return [403, a.refused];
     return [200, JSON.stringify(a)];
@@ -2492,10 +2548,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
   // the owner's apply, on the list he was shown when `confirm` is its sum (cel refuses a list that moved). A list cel needs the
   // owner's word on, or one that moved, is cel's answer: a 409 carrying the list, not a refusal in words.
   const CONFIRM_SUM = /^[0-9a-f]{16}$/;
-  const accountsApply = async (confirm = '') => {
+  const accountsApply = (confirm = '') => poolsWrite('apply', APPLY_LIMIT(), () => applyWork(confirm));
+  const applyWork = async (confirm = '') => {
     const args = ['gateway', 'pools', '--apply', '--json'];
     if (confirm) args.push('--confirm', confirm);
-    const r = await celBox(args);
+    const r = await celBox(args, '', 0);
     const v = jsonOf(r);
     if (!isObj(v)) { const [words, kind] = noAnswer(r, 'cel gateway pools --apply did not answer'); return [502, words, kind]; }
     const a = APPLY_ANSWER(v);
@@ -4618,7 +4675,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
         try { body = await readBody(req, ACCOUNTS_MAX * 2); } catch { res.writeHead(400, outcomeHeaders(400)).end('invalid request body'); return true; }
         if (!isObj(body)) { res.writeHead(400, { 'content-type': 'text/plain', ...outcomeHeaders(400) }).end('a save is the pool settings as an object'); return true; }
         const [code, text, kind] = await accountsSave(Object.fromEntries(POOL_KEYS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]])));
-        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
+        res.writeHead(code, { 'content-type': [200, 202, 409].includes(code) ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner's switch of one gateway account on or off (the Accounts screen): cel's verb; a dashboard an agent started refuses it
@@ -4634,7 +4691,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
       // the list an apply would stop serving, before the owner is asked (the Accounts screen's question)
       if (name === 'accounts/apply-plan') {
         const [code, text, kind] = await accountsApplyPlan();
-        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
+        res.writeHead(code, { 'content-type': [200, 202, 409].includes(code) ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner's apply; `confirm` is the sum of the list he was shown (absent when nothing needs his word)
@@ -4647,7 +4704,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, inboxMail, REGISTR
           return true;
         }
         const [code, text, kind] = await accountsApply(confirm);
-        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
+        res.writeHead(code, { 'content-type': [200, 202, 409].includes(code) ? 'application/json' : 'text/plain', 'cache-control': 'no-store', ...outcomeHeaders(code, kind) }).end(text);
         return true;
       }
       // the owner's enable, disable, run, add and set-workspace of a bot (the Bots page): cel's own verb; a dashboard an agent started refuses each

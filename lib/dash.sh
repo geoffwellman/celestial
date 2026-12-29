@@ -216,6 +216,20 @@ _dash_unit_install() { # <port> <pinned host, or empty> <log>
 # _DASH_WAITING=1 when ensure found (or started) a dashboard that waits for
 # the tailnet address and answers nowhere yet.
 _DASH_WAITING=0
+# THE DASHBOARD IS NOT RESTARTED WHILE A GATEWAY POOLS APPLY RUNS (b334). The apply is the dashboard's own child in the owner's session: a
+# restart of the unit ends it, and an apply cut off leaves some accounts moved and others not. So cel's own restarts wait while the pools'
+# lock is held (an apply, or an undo of one). A restart that waited leaves a pending flag, and the next tick does it.
+_DASH_APPLY_WORDS='an apply (or an undo) of the gateway pools is running - the dashboard is left as it is until it has ended'
+_dash_pending_file() { printf '%s/restart-pending' "$(_dash_log_dir)"; }
+_dash_pools_running() {
+  declare -F gateway_pools_locked >/dev/null || . "${BASH_SOURCE[0]%/*}/gateway.sh"
+  gateway_pools_locked
+}
+_dash_hold_for_pools() { # <unit restart? 1|0>: says it, and keeps a unit restart for the next tick
+  c_warn "dash: $_DASH_APPLY_WORDS"
+  if [ "$1" -eq 1 ]; then mkdir -p "$(_dash_log_dir)"; : >"$(_dash_pending_file)"; fi
+  return 0
+}
 _dash_ensure() { # <port> [pinned host] - none: the tailnet address, else loopback
   local port="$1" pin="${2:-}" host log unit=0 moved="" wait="" wpid
   host="${pin:-$(dash_host)}"
@@ -228,8 +242,11 @@ _dash_ensure() { # <port> [pinned host] - none: the tailnet address, else loopba
   if [ "$unit" -eq 1 ] && ! _dash_unit_install "$port" "$pin" "$log"; then
     [ -f "$(_dash_unit_dir)/$DASH_UNIT.service" ] || unit=0
   fi
+  # a restart that a lock held back is still owed (the unit install above resets the flag)
+  if [ -f "$(_dash_pending_file)" ]; then _DASH_UNIT_CHANGED=1; fi
   if [ "$_DASH_UNIT_CHANGED" -eq 1 ] \
     && [ "$(systemctl --user is-active "$DASH_UNIT.service" 2>/dev/null || true)" = active ]; then
+    if _dash_pools_running; then _dash_hold_for_pools 1; return 0; fi
     systemctl --user stop "$DASH_UNIT.service" >/dev/null 2>&1 || true
     if ! _dash_wait_port_free "$host" "$port"; then
       c_err "dash: port $port still in use after ${CEL_DASH_PORT_WAIT_S:-15}s - not restarting $DASH_UNIT.service"
@@ -237,6 +254,7 @@ _dash_ensure() { # <port> [pinned host] - none: the tailnet address, else loopba
     fi
     systemctl --user restart "$DASH_UNIT.service" >/dev/null 2>&1 \
       || { c_err "dash: systemctl --user restart $DASH_UNIT.service failed - see $log"; return 1; }
+    rm -f "$(_dash_pending_file)"
     local j; for j in $(seq 1 20); do
       sleep 0.5
       _dash_answers "$host" "$port" \
@@ -265,6 +283,7 @@ _dash_ensure() { # <port> [pinned host] - none: the tailnet address, else loopba
   # other device reaches it. It is stopped and started again below, on the
   # address it would have chosen had there been one.
   if [ -z "$pin" ] && [ "$host" != 127.0.0.1 ] && _dash_answers 127.0.0.1 "$port"; then
+    if _dash_pools_running; then _dash_hold_for_pools 0; return 0; fi
     c_warn "dash: serving on 127.0.0.1:$port only - moving it to the tailnet address $host"
     [ "$unit" -eq 0 ] || systemctl --user stop "$DASH_UNIT.service" >/dev/null 2>&1 || true
     _dash_stop "$port" >/dev/null || { c_err "dash: the dashboard on 127.0.0.1:$port would not stop - not moving it"; return 1; }
@@ -287,6 +306,8 @@ _dash_ensure() { # <port> [pinned host] - none: the tailnet address, else loopba
       >>"$log" 2>&1 &
     pid=$!
   fi
+  # a fresh start is the restart a lock held back: it runs the new code, so the next tick must not start the dashboard again
+  rm -f "$(_dash_pending_file)"
   for i in $(seq 1 20); do
     sleep 0.5
     _dash_answers "$host" "$port" \
@@ -351,6 +372,14 @@ _dash_stop() { # <port>...
 # its port answers: a server that answers on the old code is the failure
 # this exists to catch (an update left it on 685e4ed for a day).
 _dash_restart() { # <port> [pinned host]
+  # refused while an apply or an undo of the gateway pools runs (cel update says so and leaves the dashboard as it is)
+  if _dash_pools_running; then
+    mkdir -p "$(_dash_log_dir)"; : >"$(_dash_pending_file)"
+    c_err "dash: $_DASH_APPLY_WORDS"
+    return 1
+  fi
+  # this restart is the one the pending tick would have done: it is not owed twice
+  rm -f "$(_dash_pending_file)"
   # The unit first (a stop is the switch from a transient or forked server to
   # the installed one), then anything forked outside it; the port-free wait
   # in ensure still covers a listener that lingers.
