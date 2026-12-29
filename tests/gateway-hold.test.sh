@@ -8,6 +8,7 @@ source "$CEL_ROOT/lib/gateway-hold.sh"
 source "$CEL_ROOT/tests/lib/gateway-helpers.sh"
 source "$CEL_ROOT/lib/update-hold.sh"
 source "$CEL_ROOT/lib/decide.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 # the helpers' made-up process table holds no shell of a person: here the terminal seam alone says who is one
 _decide_human_chain() { return 0; }
 # the plane's product and the mailbox names of these tests
@@ -73,6 +74,37 @@ test_gateway_hold_is_placed_and_lifted_by_core_the_owner_and_the_planes_lead_onl
     [ -e "$(gateway_pools_hold_file)" ] || bad="$bad [$who took it away]"
   done
   ! _core cmd_gateway pools hold --why "  " >/dev/null 2>&1 || bad="$bad [a hold with no reason]"
+  _gw_teardown
+  [ -z "$bad" ] || { echo "wrong:$bad"; return 1; }
+}
+
+# THE PLANE'S LEAD ON A BOX WHERE THE PLANE IS INSTALLED OUTSIDE EVERY WORKSPACE, and the workspace has its own clone of the repo: the
+# real command, with its own way to the product (every other test here puts `widget` in its place).
+test_gateway_look_and_hold_know_the_planes_lead_when_the_plane_stands_outside_the_workspace() {
+  _gh_setup
+  local bad="" plane="$T/plane" said
+  rt_fixture_install || { _gw_teardown; return 1; } # an agent's name is the runtime's to say (cel inbox whoami)
+  git clone -q --shared "$CEL_ROOT" "$plane" 2>/dev/null && git -C "$plane" remote set-url origin https://example.invalid/acme/gadget.git
+  rm -rf "$plane/lib" "$plane/bin"; cp -r "$CEL_ROOT/lib" "$CEL_ROOT/bin" "$plane/"
+  mkdir -p "$T/home/alpha/repos/gadget" "$T/home/beta/repos/gadget"
+  printf 'name: beta\nrepos:\n  - {name: gadget, url: "https://example.invalid/other/gadget.git"}\nproducts:\n  - {name: bundle, repos: [gadget]}\n' >"$T/home/beta/workspace.yaml"
+  printf 'name: alpha\nrepos:\n  - {name: gadget, url: "git@example.invalid:acme/gadget.git"}\nproducts:\n  - {name: widget, repos: [gadget]}\n' >"$T/home/alpha/workspace.yaml"
+  printf 'workspaces:\n  beta: {path: "%s/home/beta"}\n  alpha: {path: "%s/home/alpha"}\n' "$T" "$T" >"$T/plane-registry.yaml"
+  _as() { # <agent> <verb words...>: that agent's own shell, the real command
+    local me="$1"; shift
+    ( unset CEL_ROLE_FILE; export CEL_ROLE=product-lead CEL_INBOX_ME="$me" CEL_DECIDE_TTY=0 CEL_ROOT="$plane" CEL_REGISTRY="$T/plane-registry.yaml"
+      cd "$T/home/alpha" && "$plane/bin/cel" gateway pools "$@" ) 2>&1
+  }
+  said="$(_as widget-lead look)" || bad="$bad [the lead may not look: $(cut -c1-300 <<<"$said")]"
+  said="$(_as widget-lead hold --why "looked at by the lead")" || bad="$bad [the lead may not hold: $(cut -c1-300 <<<"$said")]"
+  said="$(_as widget-lead lift)" || bad="$bad [the lead may not lift: $(cut -c1-300 <<<"$said")]"
+  # the product of a workspace that has another repo of that name is not the plane's
+  said="$(_as bundle-lead look)" && bad="$bad [another product's lead looked]"
+  assert_contains "$said" "the plane's lead (widget-lead) may" || bad="$bad [the refusal does not name him: $said]"
+  # two workspaces that have this very repo: cel cannot tell whose the plane is, so neither lead is
+  sed -i 's|other/gadget|acme/gadget|' "$T/home/beta/workspace.yaml"
+  for said in widget-lead bundle-lead; do ! _as "$said" look >/dev/null || bad="$bad [$said looked though two workspaces have the repo]"; done
+  unset -f _as
   _gw_teardown
   [ -z "$bad" ] || { echo "wrong:$bad"; return 1; }
 }
